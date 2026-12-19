@@ -32,8 +32,8 @@ identical.
 import os
 import sys
 
-FROZEN_VERBS = ("record", "report", "compare", "top", "doctor",
-                "qualify", "bind-profile", "help", "version")
+FROZEN_VERBS = ("record", "report", "compare", "activity", "top",
+                "doctor", "qualify", "bind-profile", "help", "version")
 FROZEN_TOP_FLAGS = ("--help", "--version", "-h")
 FROZEN_FLAGS = {
     "record": ("--bridge", "--capability", "--cp-object",
@@ -48,16 +48,18 @@ FROZEN_FLAGS = {
                "--policy", "--strict", "-h"),
     "compare": ("--format", "--help", "--left-epoch", "--left-role",
                 "--left-workload", "--metric", "--right-epoch",
-                "--right-role", "--right-workload", "-h"),
+                "--right-role", "--right-workload", "--show-samples", "-h"),
+    "activity": ("--allow-partial", "--bins", "--format", "--help",
+                 "--pool-windows", "-h"),
     "top": ("--allow-partial", "--bridge", "--capability",
-            "--compact", "--cp-object", "--device",
+            "--compact", "--compare-at", "--cp-object", "--device",
             "--duration", "--full", "--help", "--host-object",
             "--host-profile", "--interval", "--journal-callers",
             "--journal-object", "--journal-profile",
             "--lc-object", "--long-lived-after",
             "--max-events-bytes", "--max-line-bytes",
-            "--max-session-bytes", "--object", "--output",
-            "--profile", "--profiles-dir", "--strict", "-h"),
+            "--max-session-bytes", "--no-wait", "--object", "--output",
+            "--profile", "--profiles-dir", "--refresh-range", "--strict", "-h"),
     "doctor": ("--bridge", "--capability", "--cp-object",
                "--help", "--host-object", "--host-profile",
                "--journal-callers", "--journal-object",
@@ -72,19 +74,26 @@ FROZEN_FLAGS = {
                      "--profile", "--profile-id", "--profiles-dir",
                      "-h"),
 }
-FROZEN_FORMAT_VALUES = ("text", "json", "markdown")
+FROZEN_FORMAT_VALUES = {
+    "report": ("text", "json", "markdown", "conversion-timing", "virtio-hook-mix"),
+    "compare": ("text", "json"),
+    "activity": ("text", "json"),
+}
 FROZEN_NOVALUE_FLAGS = ("--help", "--allow-partial", "--compact", "--full",
                           "--json", "--load-check", "--strict",
-                          "--journal-callers", "-h")
+                          "--journal-callers", "--show-samples",
+                          "--no-wait", "--pool-windows", "-h")
 
 # One-line zsh descriptions; flag presence (not these words)
 # is what the drift guard pins.
 _ZSH_DESC = {
     "-h": "show help",
     "--allow-partial": "drop a truncated final record",
+    "--bins": "number of equal time bins",
     "--bridge": "explicit bridge path",
     "--capability": "extra channel ids",
     "--compact": "short verdict headlines",
+    "--compare-at": "compare file order and event time at this replay cut",
     "--cp-object": "copy channel object",
     "--device": "device rows to show",
     "--duration": "capture seconds",
@@ -108,15 +117,19 @@ _ZSH_DESC = {
     "--max-line-bytes": "per-record cap",
     "--max-session-bytes": "session file cap",
     "--metric": "metric id to compare",
+    "--no-wait": "skip replay refresh waits",
     "--object": "attempt channel object",
     "--output": "capture directory",
     "--policy": "authored policy file",
+    "--pool-windows": "include retained pool sample windows",
     "--profile": "profile id or path",
     "--profile-id": "minted profile id",
     "--profiles-dir": "profiles directory",
+    "--refresh-range": "capture-relative replay refresh range",
     "--right-epoch": "right epoch",
     "--right-role": "right logical role",
     "--right-workload": "right workload id",
+    "--show-samples": "include independently retained sample counts",
     "--strict": "exit 4 unless complete",
 }
 
@@ -136,11 +149,12 @@ def render_bash():
     for verb in sorted(FROZEN_FLAGS):
         lines.append('_memveil_flags_%s="%s"' % (
             verb.replace("-", "_"), " ".join(FROZEN_FLAGS[verb])))
-    lines.append('_memveil_format_values="%s"' % " ".join(
-        FROZEN_FORMAT_VALUES))
+    for verb in sorted(FROZEN_FORMAT_VALUES):
+        lines.append('_memveil_formats_%s="%s"' % (
+            verb, " ".join(FROZEN_FORMAT_VALUES[verb])))
     lines.extend([
         "_memveil() {",
-        "    local cur verb prev flags",
+        "    local cur verb prev flags formats",
         "    COMPREPLY=()",
         '    cur="${COMP_WORDS[COMP_CWORD]:-}"',
         '    if [ "${COMP_CWORD}" -eq 1 ]; then',
@@ -157,8 +171,10 @@ def render_bash():
         '    case "$verb" in',
     ])
     for verb in sorted(FROZEN_FLAGS):
-        lines.append('        %s) flags="$_memveil_flags_%s" ;;'
-                     % (verb, verb.replace("-", "_")))
+        formats = ('; formats="$_memveil_formats_%s"' % verb
+                   if verb in FROZEN_FORMAT_VALUES else "")
+        lines.append('        %s) flags="$_memveil_flags_%s"%s ;;'
+                     % (verb, verb.replace("-", "_"), formats))
     lines.extend([
         "        *) return 0 ;;",
         "    esac",
@@ -168,9 +184,9 @@ def render_bash():
         "        return 0",
         "    fi",
         '    prev="${COMP_WORDS[COMP_CWORD-1]:-}"',
-        '    if [ "$prev" = "--format" ]; then',
+        '    if [ "$prev" = "--format" ] && [ -n "${formats:-}" ]; then',
         "        COMPREPLY=( $(compgen -W "
-        '"$_memveil_format_values" -- "$cur") )',
+        '"$formats" -- "$cur") )',
         "        return 0",
         "    fi",
         "    return 0",
@@ -189,7 +205,7 @@ def _zsh_opt(verb, flag):
         # colon parks the values in the message and completes
         # nothing.
         return "'--format[%s]:format:(%s)'" % (
-            desc, " ".join(FROZEN_FORMAT_VALUES))
+            desc, " ".join(FROZEN_FORMAT_VALUES[verb]))
     if flag in FROZEN_NOVALUE_FLAGS:
         return "'%s[%s]'" % (flag, desc)
     return "'%s[%s]:value:_files'" % (flag, desc)

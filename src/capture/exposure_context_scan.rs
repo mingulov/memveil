@@ -32,6 +32,7 @@ use crate::analysis::exposure_context::{
     Context, ContextFact, FIXTURE_FORMAT, SOURCE_ID, project_fact, read_context,
 };
 use crate::capture::mapping_scan::{CoverageCtx, SourceRead};
+use crate::capture::swap_activity;
 use crate::model::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN,
 };
@@ -55,8 +56,8 @@ pub const MAX_CONTEXT_SAMPLES: usize = 4096;
 /// Fixed counters on the context resample count sample
 /// beside gap boundaries: four per-control fact counts,
 /// usable facts, gap intervals, gap ticks, plus up to
-/// four per-control missing-source counters.
-pub const CONTEXT_FIXED_COUNTERS: usize = 11;
+/// four per-control missing-source counters, empty swap reads, and swap page counters.
+pub const CONTEXT_FIXED_COUNTERS: usize = 12 + swap_activity::MAX_SAMPLE_COUNTS;
 /// Most gap spans the resample may persist: every span
 /// needs its from/to boundary counters within the
 /// session replay bound, so the collector stops bounded
@@ -158,6 +159,8 @@ pub struct TickRecord {
     pub tick: u64,
     /// Monotonic read time in nanoseconds.
     pub ts_ns: u64,
+    /// Kernel-view vmstat swap counters, absent when unread or unparseable.
+    pub swap_pages: Option<swap_activity::Pages>,
     /// Samples built, in emission order.
     pub samples: Vec<BuiltSample>,
     /// Controls skipped (failed or malformed reads).
@@ -220,6 +223,10 @@ pub struct ContextScan {
     pub residual: &'static str,
     /// (swap, dump, hibernation, module) fact counts.
     pub counts: (u64, u64, u64, u64),
+    /// Successful empty swap table observations, counted separately from swap rows.
+    pub swap_empty_ticks: u64,
+    /// Optional aggregate swap activity from adjacent, monotonic read pairs.
+    pub swap_activity: swap_activity::Activity,
     /// Number of ticks with an absent source for each live control.
     pub missing_counts: [u64; 4],
     /// Facts with an observed (usable) control value;
@@ -235,10 +242,8 @@ pub struct ContextScan {
     /// per break, with boundaries.
     pub gaps: Vec<ResampleGap>,
     /// Parsed context: facts plus the reader's own
-    /// fact-span view (an idle swap tick emits no fact,
-    /// so the reader spans it; the authoritative gaps
-    /// above derive from scheduled ticks plus
-    /// per-control read outcomes instead).
+    /// fact-span view; authoritative gaps above derive from scheduled
+    /// ticks and per-control read outcomes instead.
     pub context: Context,
     /// Tick to monotonic stamp, in record order.
     pub tick_ts: Vec<(u64, u64)>,
@@ -594,8 +599,8 @@ fn swap_backing(source: &str) -> &'static str {
 /// grammatical basename; encryption is never minted:
 /// topology below a source stays unobserved); deleted
 /// rows stay unresolved with no carried name, since the
-/// listed object is stale. Zero rows is an idle control
-/// with no sample and no loss.
+/// listed object is stale. A successfully read zero-row swap table
+/// emits an empty-inventory point; it is not an inferred no-swap state.
 /// Denied controls emit denied samples, absent
 /// facilities emit unsupported samples, and failed or
 /// malformed reads skip their control so the reader
@@ -662,6 +667,17 @@ pub fn classify_tick(inputs: &ContextInputs, tick: u64) -> TickOutcome {
         hibernation_class(inputs),
     );
     emit(&mut out, tick, &mut ordinal, "module", module_class(inputs));
+    // Preserve the established singleton ordinals when the swap table is
+    // empty. This positive observation adds no filename or topology detail.
+    if matches!(&inputs.swaps, SourceRead::Present(rows) if rows.is_empty()) {
+        out.samples.push(BuiltSample {
+            sample_id: format!("swap-{tick}-{ordinal}"),
+            tick,
+            control: "swap",
+            native: 0,
+            detail: vec![("inventory".to_string(), "empty".to_string())],
+        });
+    }
     out
 }
 
@@ -757,6 +773,12 @@ fn parse_swaps(reader: &EvidenceReader, text: &str) -> SourceRead<Vec<SwapRow>> 
         });
     }
     SourceRead::Present(rows)
+}
+
+/// Sample only the two ordinary Linux page counters from the kernel view.
+pub fn read_swap_pages(reader: &EvidenceReader) -> Option<swap_activity::Pages> {
+    let raw = read_evidence(reader, "/proc/vmstat", swap_activity::MAX_VMSTAT_BYTES).ok()?;
+    swap_activity::parse_swap_pages(&raw)
 }
 
 /// Read the eight context sources through one evidence
@@ -861,10 +883,8 @@ fn render_snapshot(records: &[TickRecord], capture_id: &str) -> String {
 /// ticks plus per-control read outcomes.
 ///
 /// A tick covers a control when the tick sampled it
-/// (observed, denied, and unsupported samples all
-/// observe) or when the tick read swap idle (a
-/// present-but-empty table: no sample, no loss, fully
-/// observed). Skipped ticks and ticks the schedule
+/// (observed, denied, and unsupported samples all observe, including a
+/// successful empty swap table). Skipped ticks and ticks the schedule
 /// never fired cover nothing. Each live control keeps
 /// its own covered series: consecutive covered ticks
 /// wider than the unit interval apart span one gap.
@@ -881,11 +901,6 @@ pub fn derive_gaps(records: &[TickRecord]) -> Vec<ResampleGap> {
                 .iter()
                 .any(|sample| sample.control == *control);
             if sampled {
-                covered.push(record.tick);
-                continue;
-            }
-            let skipped = record.skipped_controls.iter().any(|name| name == control);
-            if *control == "swap" && !skipped {
                 covered.push(record.tick);
             }
         }
@@ -911,13 +926,14 @@ pub fn derive_gaps(records: &[TickRecord]) -> Vec<ResampleGap> {
 /// lock read, a future hibernation method, a
 /// half-observed module control). Observed swap facts
 /// always carry a decided backing and path state, so
-/// they count; unknown controls never do.
+/// they count. A positively empty inventory alone is not a pre-existing
+/// usable-control witness for the mint gate. Unknown controls never count.
 fn fact_is_usable(fact: &ContextFact) -> bool {
     if fact.status != "observed" {
         return false;
     }
     match fact.control.as_str() {
-        "swap" => true,
+        "swap" => !fact.swap_inventory_empty,
         "dump" | "hibernation" | "module" | "nic" | "device" => {
             !matches!(fact.mode.as_deref(), None | Some("unknown"))
         }
@@ -968,8 +984,10 @@ pub fn scan_ticks(
     let context = read_context(&text).map_err(|err| err.to_string())?;
     refused = refused.saturating_add(context.refused_samples as u64);
     let mut counts = (0u64, 0u64, 0u64, 0u64);
+    let mut swap_empty_ticks = 0u64;
     for fact in &context.facts {
         match fact.control.as_str() {
+            "swap" if fact.swap_inventory_empty => swap_empty_ticks += 1,
             "swap" => counts.0 += 1,
             "dump" => counts.1 += 1,
             "hibernation" => counts.2 += 1,
@@ -997,7 +1015,19 @@ pub fn scan_ticks(
     // Reserve only counters actually emitted by this scan.
     // The collector uses the more conservative constant to
     // leave room for missing sources on a later close tick.
-    let actual_fixed = 7 + missing_counts.iter().filter(|count| **count > 0).count();
+    let sampled_swap = records
+        .iter()
+        .map(|record| swap_activity::Read {
+            tick: record.tick,
+            time_ns: record.ts_ns,
+            pages: record.swap_pages,
+        })
+        .collect::<Vec<_>>();
+    let swap_activity = swap_activity::summarize(&sampled_swap);
+    let actual_fixed = 7
+        + swap_activity.counters().count()
+        + usize::from(swap_empty_ticks > 0)
+        + missing_counts.iter().filter(|count| **count > 0).count();
     let replay_gaps = (MAX_SAMPLE_COUNTS - actual_fixed) / 2;
     if gaps.len() > replay_gaps {
         return Err(format!(
@@ -1024,6 +1054,8 @@ pub fn scan_ticks(
         status: "partial",
         residual,
         counts,
+        swap_empty_ticks,
+        swap_activity,
         missing_counts,
         usable,
         gap_intervals,
@@ -1037,20 +1069,20 @@ pub fn scan_ticks(
 /// Project context facts to exposure facts, keying
 /// stamps by tick.
 ///
-/// Each fact's tick keys its monotonic read stamp. Any
-/// break (a tick with no recorded stamp) fails the
-/// whole projection closed rather than attaching a
-/// wrong interval to a fact.
+/// Each fact's tick keys exactly one monotonic read stamp. Missing and
+/// ambiguous ticks refuse instead of silently attaching a different interval.
 pub fn project_facts(scan: &ContextScan) -> Result<Vec<ExposureFact>, String> {
+    let mut stamps = scan.tick_ts.clone();
+    stamps.sort_unstable_by_key(|(tick, _)| *tick);
+    if let Some(pair) = stamps.windows(2).find(|p| p[0].0 == p[1].0) {
+        return Err(format!("ambiguous tick stamp at {}", pair[0].0));
+    }
     let mut facts = Vec::with_capacity(scan.context.facts.len());
     for entry in &scan.context.facts {
-        let ts = scan
-            .tick_ts
-            .iter()
-            .find(|(tick, _)| *tick == entry.tick)
-            .map(|(_, ts)| *ts)
-            .ok_or_else(|| format!("tick {} has no recorded stamp", entry.tick))?;
-        facts.push(project_fact(entry, ts));
+        let i = stamps
+            .binary_search_by_key(&entry.tick, |(tick, _)| *tick)
+            .map_err(|_| format!("tick {} has no recorded stamp", entry.tick))?;
+        facts.push(project_fact(entry, stamps[i].1));
     }
     Ok(facts)
 }
@@ -1119,6 +1151,14 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
         ("gap-intervals".to_string(), scan.gap_intervals),
         ("gap-ticks".to_string(), scan.gap_ticks),
     ];
+    counts.extend(
+        scan.swap_activity
+            .counters()
+            .map(|(key, value)| (key.to_string(), value)),
+    );
+    if scan.swap_empty_ticks > 0 {
+        counts.push(("swap-empty-ticks".to_string(), scan.swap_empty_ticks));
+    }
     for (index, control) in LIVE_CONTROLS.iter().enumerate() {
         if scan.missing_counts[index] > 0 {
             counts.push((

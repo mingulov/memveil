@@ -53,12 +53,28 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
         ) | (
             "mapping-inventory-scan",
             "count",
-            "dax-devices" | "dax-entries" | "mmio-entries" | "pci-devices"
+            "dax-devices"
+                | "dax-entries"
+                | "mmio-entries"
+                | "pci-devices"
+                | "dax-extents-measured"
+                | "dax-extents-redacted"
+                | "dax-extents-unqualified"
+                | "mmio-extents-measured"
+                | "mmio-extents-redacted"
+                | "mmio-extents-unqualified"
         ) | (
             "egress-controls",
             "count",
             "dump-facts"
                 | "swap-facts"
+                | "swap-empty-ticks"
+                | "swap-counter-reads"
+                | "swap-counter-pairs"
+                | "swap-counter-reset-pairs"
+                | "swap-counter-censored-pairs"
+                | "swap-pages-in"
+                | "swap-pages-out"
                 | "hibernation-facts"
                 | "module-facts"
                 | "usable-facts"
@@ -112,4 +128,52 @@ pub(super) fn render(rep: &Report) -> String {
         "{{\n    \"scope\": \"capture-wide\",\n    \"sources\": {sources},\n    \"samples\": {samples},\n    \"fact_counts\": {facts},\n    \"object_counts\": {generations},\n    \"withheld_facts\": \"{}\"\n  }}",
         rep.exposure_facts_withheld
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::exposure::BaselineSample;
+
+    #[test]
+    fn mapping_extent_count_buckets_are_visible_but_absence_stays_absent() {
+        let mut rep = Report::default();
+        rep.exposure.samples.push(BaselineSample {
+            source_id: "mapping-inventory-scan".into(),
+            units: "count".into(),
+            counts: vec![
+                ("mmio-extents-measured".into(), 0),
+                ("mmio-extents-redacted".into(), 24),
+                ("mmio-extents-unqualified".into(), 1),
+                ("dax-devices".into(), 1),
+                ("mapping-address-label".into(), 99),
+            ],
+            ..BaselineSample::example()
+        });
+        let json = render(&rep);
+        assert!(json.contains("\"mmio-extents-measured\": \"0\""));
+        assert!(json.contains("\"mmio-extents-redacted\": \"24\""));
+        assert!(json.contains("\"mmio-extents-unqualified\": \"1\""));
+        assert!(!json.contains("dax-extents"));
+        assert!(!json.contains("mapping-address-label"));
+    }
+
+    #[test]
+    fn swap_activity_zero_is_rendered_but_unapproved_names_are_omitted() {
+        let mut rep = Report::default();
+        rep.exposure.samples.push(BaselineSample {
+            source_id: "egress-controls".into(),
+            units: "count".into(),
+            counts: vec![
+                ("swap-pages-in".into(), 0),
+                ("swap-pages-out".into(), 12),
+                ("arbitrary-instance-label".into(), 99),
+            ],
+            ..BaselineSample::example()
+        });
+        let json = render(&rep);
+        assert!(json.contains("\"swap-pages-in\": \"0\""));
+        assert!(json.contains("\"swap-pages-out\": \"12\""));
+        assert!(!json.contains("arbitrary-instance-label"));
+    }
 }

@@ -15,6 +15,97 @@ def require(condition, context):
         raise ValueError(context)
 
 
+def verify_synthetic_replays(cli, root, schema_version):
+    """Check sealed operator examples with the installed binary, not a source build."""
+    examples = root / "examples"
+
+    def report(name, strict_rc, events, groups):
+        capture = examples / name
+        document = json.loads(cli("report", "--format", "json", "--strict", capture,
+                                  expected=(strict_rc,)).stdout)
+        integrity = document["integrity"]
+        require(document["schema_version"] == schema_version and document["synthetic"] is True,
+                f"{name}: wrong report schema or missing synthetic provenance")
+        require(integrity["status"] == "verified" and integrity["commitment"] == "verified"
+                and integrity["verified_events"] == str(events),
+                f"{name}: unexpected event integrity or seal")
+        rows = document["observations"]["fact_counts"]
+        actual = {(row["source_id"], row["semantics"]): row["retained"] for row in rows}
+        require(len(rows) == len(groups) and actual == groups, f"{name}: unexpected fact groups: {actual}")
+        available = {row["source_id"] for row in document["observations"]["sources"]
+                     if row["status"] == "available"}
+        require({source for source, _ in groups} <= available, f"{name}: a fixture source is unavailable")
+        return document
+
+    def bounce_scope(document, known_count):
+        metric, = [metric for metric in document["metrics"] if metric["name"] == "bounce_attempts"
+                   and metric["dimensions"]["device_id"] is None]
+        if known_count is None:
+            require(document["capabilities"]["bounce_attempts"]["status"] == "unavailable"
+                    and metric["value"] is None and metric["measurement"] == "unavailable",
+                    "absent attempt source was rendered as a measured value")
+        else:
+            require(metric["value"] == str(known_count) and metric["measurement"] == "observed",
+                    "scripted SWIOTLB attempt disappeared")
+
+    dma = "ordinary-dma-synthetic"
+    bounce_scope(report(dma, 0, 17, {
+        ("dma-virtio-paths", "lifecycle"): "3",
+        ("dma-virtio-paths", "result"): "5",
+        ("dma-virtio-paths", "state"): "1",
+    }), 1)
+    dma_text = cli("report", "--format", "text", examples / dma).stdout
+    require("1 linked bounce, 2 no matched bounce with coverage" in dma_text
+            and "2 retained generations, 1 use window, 3 observed use-hook calls" in dma_text,
+            "DMA/virtio summary lost the bounce link or queue-use distinction")
+    policy = json.loads(cli("report", "--format", "json", "--strict", "--policy",
+                            examples / "policies/dma-queue-demo.json", examples / dma,
+                            expected=(5,)).stdout)
+    outcomes = policy["policy_results"]
+    require(len(outcomes) == 2 and {row["rule_id"]: row["result"] for row in outcomes} == {
+        "no-queue-use": "violates",
+        "device-peer-permitted": "inconclusive",
+    } and all("dmq-1-1-use" in row["evidence_ids"] for row in outcomes),
+            "sealed DMA policy lost the proved violation or overstated the inconclusive rule")
+
+    buffers = "ordinary-buffers-synthetic"
+    bounce_scope(report(buffers, 4, 12, {("heap-dmabuf-objects", "result"): "12"}), None)
+    buffers_text = cli("report", "--format", "markdown", examples / buffers).stdout
+    require("1 confirmed allocation, 1 unresolved FD association, 2 successful mmaps, "
+            "1 importer map, 1 final release" in buffers_text,
+            "DMA-BUF summary lost distinct lifecycle observations")
+
+    tdx = "tdx-interfaces"
+    bounce_scope(report(tdx, 4, 5, {
+        ("tdx-conversions", "request"): "2",
+        ("tdx-conversions", "result"): "1",
+        ("tdx-conversions", "native_rejection"): "1",
+        ("tdx-ve-metadata", "native_rejection"): "1",
+    }), None)
+    tdx_text = cli("report", "--format", "text", examples / tdx).stdout
+    require(all(any(cue in line and "tdx-conversions" in line for line in tdx_text.splitlines())
+                for cue in ("requested=share", "requested=restore"))
+            and any("tdx-ve-metadata" in line and "result=-1" in line for line in tdx_text.splitlines()),
+            "TDX replay lost the requested directions or separate VE")
+
+    comparison = examples / "observations-compare"
+    for case, rc, compatibility, reason, delta in (
+        ("changed", 0, "compatible", "compatible", 4096),
+        ("reference", 0, "compatible", "compatible", 0),
+        ("missing", 4, "unavailable", "metric-missing", None),
+    ):
+        result = json.loads(cli("compare", comparison / "reference", comparison / case,
+                                "--left-role", "baseline", "--right-role", "candidate",
+                                "--left-workload", "synthetic-demo", "--right-workload", "synthetic-demo",
+                                "--left-epoch", "1", "--right-epoch", "1", "--metric", "pool-used-bytes",
+                                "--format", "json", expected=(rc,)).stdout)
+        row, = result["rows"]
+        require(result["workload_provenance"] == "caller-asserted"
+                and (row["source"], row["metric"], row["scope"]) == ("sharing-census", "pool-used-bytes", "guest-view")
+                and (row["compatibility"], row["reason"], row["delta"]) == (compatibility, reason, delta),
+                f"{case}: comparison confused changed, quiet, and missing observations")
+
+
 def verify(bundle, image):
     stamp = json.loads((bundle / "BUILD.json").read_text(encoding="utf-8"))
     executable = bundle / "bin/memveil"
@@ -25,6 +116,9 @@ def verify(bundle, image):
                  "profiles/manifest.txt", "licenses/toolchain/musl-COPYRIGHT",
                  "licenses/toolchain/libunwind-LICENSE.TXT", "licenses/toolchain/Rust-LICENSE-APACHE"):
         require((bundle / path).stat().st_size > 0, f"empty or absent portable component: {path}")
+    schema = json.loads((bundle / "schemas/report-v0.4.0.schema.json").read_bytes())
+    version = schema["properties"]["schema_version"]["const"]
+    require(version == "0.4.0", "packaged report schema does not declare 0.4.0")
     files = sorted((bundle / "bpf").glob("*.bpf.o"))
     require(bool(files), "portable bundle has no BPF inspection copies")
     hashes = []
@@ -69,8 +163,10 @@ def verify(bundle, image):
         require(not compare.stdout and "snapshot unverified" in compare.stderr, "compare accepted unbound evidence")
         policy = cli("report", "--policy", root / "examples/policies/closed-scope.json", capture, expected=(2,))
         require(not policy.stdout and "snapshot unverified" in policy.stderr, "policy accepted unbound evidence")
+        verify_synthetic_replays(cli, root, version)
     print(f"{image or 'local'}: {digest}; {len(files)} embedded objects; doctor={doctor['verdict']}; "
-          "report=30 attempts; top=208 attempts and 35002 copy bytes; compare/policy refuse unbound input")
+          "report=30 attempts; top=208 attempts and 35002 copy bytes; compare/policy refuse unbound input; "
+          "sealed DMA, DMA-BUF, TDX, native policy and changed/quiet/missing controls verified")
 
 
 def verify_hookless(bundle):

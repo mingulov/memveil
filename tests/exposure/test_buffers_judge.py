@@ -600,6 +600,24 @@ def test_w6_recycle_passes():
     assert judgment.passed(), judgment.failures
 
 
+def test_w2_preserves_typed_get_put_and_rejects_reversed_legs():
+    session, facts, witness, oracle, tracefs = baseline_w2()
+    hook_facts = [f for f in facts if f.get("direction") == "importer-ref"]
+    assert len(hook_facts) == 2
+    for fact in hook_facts:
+        kind = judge.evidence_parts(fact)[1]
+        fact["direction"] = {judge.K_GET: "ref-get-observed",
+                             judge.K_PUT: "ref-put-observed"}[kind]
+    judgment = judge.judge("w2", session, facts, witness, oracle, tracefs)
+    assert judgment.passed(), judgment.failures
+    hook_facts[0]["direction"], hook_facts[1]["direction"] = (
+        hook_facts[1]["direction"], hook_facts[0]["direction"])
+    judgment = judge.judge("w2", session, facts, witness, oracle, tracefs)
+    assert not judgment.passed()
+    assert sum(f.startswith("exact-object-tuple")
+               for f in judgment.failures) == 2, judgment.failures
+
+
 def test_w2_requires_dynamic_on_dynamic_path():
     # On the dynamic oracle path a static verdict fails: the
     # true leg reads dynamic.

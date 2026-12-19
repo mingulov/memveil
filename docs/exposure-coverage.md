@@ -35,7 +35,16 @@ and one fact event per label-matched MMIO/DAX entry:
 classes match kernel label keywords (labels are
 hints, classes are closed), regions with unmatched
 labels stay out of scope and uncounted, and the flat
-scan counts nested entries separately, and
+scan counts nested entries separately. A complete DAX bus listing can
+supply a retained device count even when both required iomem and PCI reads
+are unavailable. In that case coverage remains partial and the count
+(including zero for a readable empty listing) describes only registered
+entries in this view. A missing or unreadable DAX listing without other
+qualifying evidence does not establish zero or DAX support.
+For a uniquely bound, commitment-verified mapping sample, the text report
+locates the sweep's measured read span relative to capture start. That short
+snapshot is not a continuous description of the capture window.
+
 `record --capability exposure-context` runs a hookless
 egress resample on profiles that declare it (candidate
 status: swap, dump, hibernation, and module control
@@ -62,6 +71,22 @@ land with test evidence on an admitted cell; the
 reserved journal names refuse the same way.
 Ordinary-Linux evidence never qualifies a
 confidential-guest claim.
+
+On ordinary Linux, `swap-pages-in` and `swap-pages-out` in the
+`egress-controls` observation count kernel-reported pages across adjacent
+valid reads. A missing read or a counter decrease censors the corresponding
+interval, so these are totals only over the accepted pairs. They describe the
+kernel view, not a process, device, transfer in bytes, or encryption state.
+A zero with an accepted pair is measured quiet; a missing count is unknown.
+
+The text egress-control timeline separately locates retained `/proc/swaps`
+inventory reads by their first and last sample stamps, using only directly
+observed records from the matching snapshot source. `empty` means a
+readable table explicitly reported no entries; `listed-entry` means at
+least one entry was retained at a sampled tick, not that all rows were
+retained. A class shown as `unobserved` or a tick with no retained evidence
+is not an empty reading. These point summaries neither describe the state
+between samples nor measure swap-page activity or device behavior.
 
 ## Capability families
 

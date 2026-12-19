@@ -36,7 +36,8 @@
 
 use crate::capture::correlation::{CorrelationError, CorrelationRegistry};
 use crate::model::exposure::{
-    ChannelQuality, ExposureFact, ExposureObject, Maybe, Quality, Uncertainty, example_quality,
+    BaselineSample, ChannelQuality, CoverageSource, ExposureFact, ExposureObject, Maybe, Quality,
+    Uncertainty, VIRTIO_HOOK_MIX_SCOPE, example_quality,
 };
 use std::collections::BTreeMap;
 
@@ -352,6 +353,200 @@ pub struct ResolvedQueues {
     /// Events outside the window (or undecodable),
     /// counted, never silent.
     pub dropped_out_of_window: u64,
+}
+
+const HOOK_MIX_NAMES: [&str; 6] = [
+    "virtio-add-entry",
+    "virtio-get-buf-return",
+    "virtio-kick-entry",
+    "virtio-notify-entry",
+    "virtio-uncatalogued-record",
+    "virtio-outside-window-record",
+];
+const PRODUCER_UNLINKED: &str = "virtio-producer-unlinked-use";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VirtioHookMix {
+    pub sites: [u64; 4],
+    /// All queue record kinds for generations which could not be retained.
+    pub uncatalogued: u64,
+    pub outside_window: u64,
+    /// An existing producer counter, not part of the retained denominator.
+    pub producer_unlinked: Option<u64>,
+}
+
+impl VirtioHookMix {
+    pub(crate) fn retained(&self) -> Option<u64> {
+        let count = self.sites.into_iter().try_fold(0u64, u64::checked_add)?;
+        (count <= super::dma::DMA_MAX_RETAINED as u64).then_some(count)
+    }
+
+    fn settled_for_zero(quality: &Quality) -> bool {
+        use crate::model::exposure::{AGGREGATE, DETAIL, TERMINAL};
+        quality[DETAIL].status == "complete_for_scope"
+            && quality[DETAIL].loss.is_none_or(|lost| lost == 0)
+            && [AGGREGATE, TERMINAL].iter().all(|&channel| {
+                quality[channel].status == "complete_for_scope" && quality[channel].loss == Some(0)
+            })
+    }
+
+    // A literal empty retained cohort needs its own positive source
+    // evidence. An absent sample or an empty queue catalog is not this.
+    fn proves_zero(&self, source: &CoverageSource) -> bool {
+        use super::dma::{
+            DMA_CAPABILITY, DMA_NAMESPACE, DMA_PAGE_PROFILE, DMA_PHASE, DMA_SUBJECT_ID,
+        };
+        self.uncatalogued == 0
+            && self.outside_window == 0
+            && self.producer_unlinked == Some(0)
+            && source.source_id == DM_SOURCE
+            && source.capability == DMA_CAPABILITY
+            && source.subject_id == DMA_SUBJECT_ID
+            && source.address_namespace == DMA_NAMESPACE
+            && source.phase == DMA_PHASE
+            && !source.profile_id.is_empty()
+            && source.profile_id != DMA_PAGE_PROFILE
+            && source.status == "available"
+            && source.reason == "none"
+            && source.window_start_ns > 0
+            && source.window_start_ns < source.window_end_ns
+            && Self::settled_for_zero(&source.quality)
+    }
+
+    fn accounted(&self) -> Option<u64> {
+        self.retained()?
+            .checked_add(self.uncatalogued)?
+            .checked_add(self.outside_window)
+    }
+
+    pub(crate) fn from_queues(
+        queues: &ResolvedQueues,
+        producer_unlinked: Option<u64>,
+    ) -> Option<Self> {
+        let mut sites = [0u64; 4];
+        for line in &queues.lines {
+            for (sum, add) in
+                sites
+                    .iter_mut()
+                    .zip([line.adds, line.completions, line.kicks, line.notifies])
+            {
+                *sum = sum.checked_add(add)?;
+            }
+        }
+        let mix = Self {
+            sites,
+            uncatalogued: u64::try_from(queues.unlinked.len()).ok()?,
+            outside_window: queues.dropped_out_of_window,
+            producer_unlinked,
+        };
+        let fact_total = queues
+            .facts
+            .iter()
+            .filter(|fact| fact.kind == DM_FACT_QUEUE_USE_WINDOW)
+            .try_fold(0u64, |sum, fact| sum.checked_add(fact.length_bytes))?;
+        (mix.retained()? == fact_total).then_some(mix)
+    }
+
+    pub(crate) fn sample(&self, source: &CoverageSource, visited: u64) -> Option<BaselineSample> {
+        let retained = self.retained()?;
+        if self.accounted()? > visited
+            || visited > super::dma::DMA_MAX_RETAINED as u64
+            || retained == 0 && !self.proves_zero(source)
+        {
+            return None;
+        }
+        let [add, get, kick, notify] = self.sites;
+        let mut counts: Vec<_> = HOOK_MIX_NAMES
+            .into_iter()
+            .zip([
+                add,
+                get,
+                kick,
+                notify,
+                self.uncatalogued,
+                self.outside_window,
+            ])
+            .map(|(name, count)| (name.to_string(), count))
+            .collect();
+        if let Some(count) = self.producer_unlinked {
+            counts.push((PRODUCER_UNLINKED.to_string(), count));
+        }
+        // This is a retained interval, not an inventory baseline.
+        let mut quality = source.quality.clone();
+        quality[crate::model::exposure::BASELINE] = ChannelQuality {
+            status: "unavailable".into(),
+            loss: None,
+        };
+        if self.uncatalogued != 0 || self.outside_window != 0 || self.producer_unlinked != Some(0) {
+            quality[crate::model::exposure::DETAIL] = ChannelQuality {
+                status: "partial".into(),
+                loss: None,
+            };
+            quality[crate::model::exposure::AGGREGATE] = ChannelQuality {
+                status: "partial".into(),
+                loss: None,
+            };
+        }
+        Some(BaselineSample {
+            sample_id: VIRTIO_HOOK_MIX_SCOPE.into(),
+            source_id: DM_SOURCE.into(),
+            start_time: source.window_start_ns,
+            end_time: source.window_end_ns,
+            scope: VIRTIO_HOOK_MIX_SCOPE.into(),
+            counts,
+            units: "count".into(),
+            visited,
+            returned: retained,
+            bounded: self.uncatalogued != 0,
+            atomicity: "interval".into(),
+            quality,
+        })
+    }
+
+    pub(crate) fn from_sample(sample: &BaselineSample, source: &CoverageSource) -> Option<Self> {
+        if !(6..=7).contains(&sample.counts.len())
+            || sample.sample_id != VIRTIO_HOOK_MIX_SCOPE
+            || sample.scope != VIRTIO_HOOK_MIX_SCOPE
+            || sample.source_id != DM_SOURCE
+            || source.source_id != DM_SOURCE
+            || sample.units != "count"
+            || sample.atomicity != "interval"
+            || sample.start_time != source.window_start_ns
+            || sample.end_time != source.window_end_ns
+            || sample.start_time >= sample.end_time
+            || sample.visited > super::dma::DMA_MAX_RETAINED as u64
+        {
+            return None;
+        }
+        let mut values = [None; 6];
+        let mut producer_unlinked = None;
+        for (name, value) in &sample.counts {
+            let slot = if name == PRODUCER_UNLINKED {
+                &mut producer_unlinked
+            } else {
+                &mut values[HOOK_MIX_NAMES
+                    .iter()
+                    .position(|candidate| name == candidate)?]
+            };
+            if slot.replace(*value).is_some() {
+                return None;
+            }
+        }
+        let [add, get, kick, notify, uncatalogued, outside_window] = values;
+        let mix = Self {
+            sites: [add?, get?, kick?, notify?],
+            uncatalogued: uncatalogued?,
+            outside_window: outside_window?,
+            producer_unlinked,
+        };
+        let retained = mix.retained()?;
+        (retained == sample.returned
+            && mix.accounted()? <= sample.visited
+            && sample.bounded == (mix.uncatalogued != 0)
+            && (retained != 0
+                || mix.proves_zero(source) && Self::settled_for_zero(&sample.quality)))
+        .then_some(mix)
+    }
 }
 
 /// Maximum timestamp-candidate pairs evaluated per window, counting

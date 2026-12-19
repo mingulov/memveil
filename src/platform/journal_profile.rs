@@ -21,7 +21,7 @@
 //! exists anymore.
 
 use crate::model::journal_event::{fields, text, uint};
-use crate::model::scan::{Scanner, object_is_empty};
+use crate::model::scan::{Scanner, array_is_empty, array_next, object_is_empty};
 use crate::platform::reader::read_host_file;
 
 /// The provisional journal candidate id (the default).
@@ -155,6 +155,8 @@ pub struct JournalProfileBinding {
     pub page_size: u64,
     /// True when the document carries caller labels.
     pub callers_admitted: bool,
+    /// Hook declarations; empty if absent or not a string inventory.
+    pub hooks: Vec<String>,
     /// Bound config hash, or "" when null.
     pub config_sha256: String,
     /// Bound BTF hash, or "" when null.
@@ -242,6 +244,28 @@ pub fn parse_journal_binding(
         return Ok(binding);
     }
     parse_shaped_binding(data, PROFILE_FIELDS)
+}
+
+/// Read just the declared hook names. Discovery does not judge attachment
+/// compatibility; missing or malformed inventories cannot match a loader.
+fn declared_hooks(span: &[u8]) -> Option<Vec<String>> {
+    let mut scan = Scanner::new(span);
+    scan.skip_ws();
+    scan.begin_array("journal hooks").ok()?;
+    let mut hooks = Vec::new();
+    if !array_is_empty(&mut scan, "journal hooks").ok()? {
+        loop {
+            scan.skip_ws();
+            hooks.push(scan.parse_string("journal hooks").ok()?);
+            if !array_next(&mut scan, "journal hooks").ok()? {
+                break;
+            }
+        }
+    }
+    scan.end_array("journal hooks").ok()?;
+    scan.skip_ws();
+    scan.expect_end("journal hooks").ok()?;
+    Some(hooks)
 }
 
 /// Parse one document against one closed shape.
@@ -393,6 +417,7 @@ fn parse_shaped_binding(
         architecture,
         page_size,
         callers_admitted,
+        hooks: declared_hooks(found["hooks"]).unwrap_or_default(),
         config_sha256,
         btf_sha256,
         object_sha256,

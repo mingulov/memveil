@@ -83,6 +83,22 @@ pub fn parse_duration_ns(text: &str) -> Result<u64, DurationError> {
     Ok(v * mult)
 }
 
+/// Replay-specific precision: whole milliseconds or the existing duration grammar.
+pub(crate) fn parse_duration_ns_with_millis(text: &str) -> Result<u64, DurationError> {
+    let Some(ms) = text.strip_suffix("ms") else {
+        return parse_duration_ns(text);
+    };
+    let value = crate::model::validate::parse_u64(ms)
+        .ok()
+        .filter(|&value| value != 0)
+        .ok_or_else(|| DurationError {
+            message: format!("bad duration: {text}"),
+        })?;
+    value.checked_mul(1_000_000).ok_or_else(|| DurationError {
+        message: "duration overflows nanoseconds".to_string(),
+    })
+}
+
 /// Parse DURATION to whole seconds.
 ///
 /// The grammar only yields whole-second multiples, so the division is

@@ -734,6 +734,50 @@ fn journal_unmatched_exits_stay_apart() {
     let generated = dir.join("report.json");
     std::fs::write(&generated, &out.stdout).expect("stage generated JSON");
     assert_schema_valid(&generated);
+    let timing = run_report_dir(&dir, &["--format", "conversion-timing"]);
+    assert_eq!(timing.status.code(), Some(0));
+    let timing = String::from_utf8_lossy(&timing.stdout);
+    assert!(timing.contains("\"matched_operations\":\"1\""));
+    assert!(timing.contains("\"unmatched_exits\":\"1\""));
+    assert!(timing.contains("\"unmatched_by_direction\":{\"decrypt\":\"1\",\"encrypt\":\"0\"}"));
+    assert!(timing.contains("\"native_outcome\":\"failure\",\"samples\":\"0\""));
+    let (pooled, sized) = timing.split_once(r#","requested_size_bands":"#).unwrap();
+    assert_eq!(pooled.matches(r#""samples":"1""#).count(), 1);
+    assert_eq!(sized.matches(r#""samples":"1""#).count(), 1);
+    assert!(sized.contains(r#""native_outcome":"success","requested_pages_band":"1""#));
+    assert!(!sized.contains(r#""native_outcome":"failure""#));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn journal_size_timing_reports_exact_small_retained_group_ranks() {
+    const SESSION: &str = "journal-small-ranks";
+    let mut events = String::new();
+    for i in 0..24 {
+        let mut row = StagedLine::admitted(i, i + 1);
+        row.ts_ns = 1_000_100_000 + i * 1_000;
+        row.entry_ns = row.ts_ns - (90_000 + i * 13);
+        row.pages = 512;
+        events.push_str(&row.render(SESSION));
+    }
+    let dir = stage_journal(
+        "small-ranks",
+        SESSION,
+        &events,
+        &[
+            (r#""entries": "1""#, r#""entries": "24""#),
+            (r#""exits": "1""#, r#""exits": "24""#),
+            (r#""matched_results": "1""#, r#""matched_results": "24""#),
+        ],
+    );
+    let out = run_report_dir(&dir, &["--format", "conversion-timing"]);
+    assert_eq!(out.status.code(), Some(0), "{:?}", out.stderr);
+    let json = String::from_utf8_lossy(&out.stdout);
+    assert!(json.contains(r#""verified_events":"24""#));
+    let band = json.split_once(r#""requested_size_bands":"#).unwrap().1;
+    assert!(band.contains(r#""requested_pages_band":"17-512","samples":"24""#));
+    assert!(band.contains(r#""p50_ns":{"lower":"90143","upper":"90143"}"#));
+    assert!(band.contains(r#""p95_ns":{"lower":"90286","upper":"90286"}"#));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

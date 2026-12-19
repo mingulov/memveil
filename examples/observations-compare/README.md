@@ -22,6 +22,8 @@ sharing-census/sample-1/pool-used-bytes compatible compatible 4096 bytes guest-v
 exit 0
 ```
 
+You can use the exact row name printed above as the selector: `--metric sharing-census/sample-1/pool-used-bytes`. A bare counter name selects it across matching samples; the three-part name selects only that source and sample. For example, when a capture has separate `direct-map-baseline` and `direct-map-close` samples, a qualified selector can isolate the closing sample. An absent sample gives an unavailable row, not a fallback to the baseline.
+
 For a quiet control, replace `"$EX/changed"` with `"$EX/reference"`: the delta is `0`, exit 0. For a missing observation, use `"$EX/missing"`: the row says `unavailable metric-missing -`, and the command exits 4 rather than treating missing as zero. The inputs intentionally change only the sample value/availability; they are not measurements of a workload.
 
 For maintainers, `tests/observations_compare_examples.rs` deterministically constructs these fixtures from an existing synthetic test fixture with the project's session encoder and version-3 commitment helper, and checks their bytes and the real CLI outputs. Recreate them from a source checkout with `MEMVEIL_WRITE_SYNTHETIC_EXAMPLES=1 cargo test --locked --test observations_compare_examples`; review the resulting changes before committing. The checked-in files themselves require neither Rust nor a source checkout to replay.

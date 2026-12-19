@@ -84,7 +84,12 @@ fn tarball_layout() {
             );
         }
     }
-    for name in ["README.md", "run.sh"] {
+    let report_schema = "schemas/report-v0.4.0.schema.json";
+    assert_eq!(
+        fs::read(set.bundle.join("docs").join(report_schema)).expect("packaged report schema"),
+        fs::read(h::pristine_root().join(report_schema)).expect("report schema in source"),
+    );
+    for name in ["README.md", "run.sh", "check-window.py"] {
         let rel = format!("examples/ordinary-observations/{name}");
         let staged =
             fs::read(set.bundle.join(&rel)).expect("bundle lacks ordinary observation example");

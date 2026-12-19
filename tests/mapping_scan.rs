@@ -153,6 +153,63 @@ fn scan_present_dax_devices_count() {
 }
 
 #[test]
+fn a_whole_dax_listing_is_partial_evidence_even_without_other_inventory_sources() {
+    let ctx = CoverageCtx {
+        profile_id: "synthetic-dax-bus".to_string(),
+        cell: "ordinary-linux".to_string(),
+        start_ns: 100,
+        end_ns: 200,
+        terminal_status: "partial".to_string(),
+        terminal_loss: None,
+    };
+    for (dax, expected) in [
+        (SourceRead::Present(vec![]), Some(0)),
+        (
+            SourceRead::Present(vec!["synthetic-dax-a".into(), "synthetic-dax-b".into()]),
+            Some(2),
+        ),
+        (SourceRead::Absent, None),
+        (SourceRead::Denied, None),
+        (SourceRead::Failed, None),
+        (SourceRead::Capped, None),
+    ] {
+        let inputs = MappingInputs {
+            iomem: SourceRead::Denied,
+            pci_devices: SourceRead::Absent,
+            dax_devices: dax,
+        };
+        let shot = scan(&inputs, "synthetic-dax-bus").expect("scan");
+        let (coverage, sample) = build_coverage(&shot, &ctx);
+        assert_eq!(
+            coverage.status,
+            if expected.is_some() {
+                "partial"
+            } else {
+                "unavailable"
+            },
+            "{inputs:?}"
+        );
+        assert_eq!(coverage.reason, "access-denied", "{inputs:?}");
+        assert_eq!(
+            sample.counts,
+            expected
+                .map(|n| vec![("dax-devices".into(), n)])
+                .unwrap_or_default(),
+            "{inputs:?}"
+        );
+        assert_eq!(
+            sample.bounded,
+            inputs.dax_devices == SourceRead::Capped,
+            "{inputs:?}"
+        );
+        assert_eq!(coverage.quality[4].status, "partial");
+        assert!(project_facts(&shot, 100, 200).expect("projects").is_empty());
+        coverage.validate().expect("coverage validates");
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
 fn project_fact_maps_inventory_to_evidence() {
     let shot = scan(&inputs(SourceRead::Present(IOMEM.to_string())), "cap-1").expect("parses");
     assert_eq!(shot.sizes.len(), shot.inventory.facts.len());
@@ -260,6 +317,71 @@ fn build_coverage_pins_row_and_sample() {
 }
 
 #[test]
+fn extent_counts_separate_positive_redacted_and_unqualified_inventory() {
+    let input = inputs(SourceRead::Present(
+        concat!(
+            "00001000-00001000 : PCI synthetic\n",
+            "00000000-00000000 : PCI synthetic\n",
+            "00002000-00002010 : persistent memory\n",
+            "00000000-00000000 : persistent memory\n",
+            "00003000-00003000 : MMIO synthetic\n",
+        )
+        .to_string(),
+    ));
+    let mut shot = scan(&input, "cap-1").expect("bounded synthetic fixture");
+    // Generic unsupported is not the scanner's zero-bounds redaction marker.
+    shot.inventory.facts[4].configuration = "unsupported".to_string();
+    let ctx = CoverageCtx {
+        profile_id: "prof-1".into(),
+        cell: "ordinary-linux".into(),
+        start_ns: 100,
+        end_ns: 200,
+        terminal_status: "partial".into(),
+        terminal_loss: None,
+    };
+    let (row, sample) = build_coverage(&shot, &ctx);
+    assert_eq!(row.status, "available");
+    assert_eq!(sample.returned, 5);
+    for (name, value) in [
+        ("mmio-extents-measured", 1),
+        ("mmio-extents-redacted", 1),
+        ("mmio-extents-unqualified", 1),
+        ("dax-extents-measured", 1),
+        ("dax-extents-redacted", 1),
+        ("dax-extents-unqualified", 0),
+    ] {
+        assert!(
+            sample.counts.contains(&(name.into(), value)),
+            "wrong or missing {name}: {:?}",
+            sample.counts
+        );
+    }
+    let projected = project_facts(&shot, 100, 200).expect("ordinary facts project");
+    assert_eq!(
+        projected[0].length_bytes, 1,
+        "known one-byte extent is not the redaction sentinel"
+    );
+    assert_eq!(
+        projected[1].length_bytes, 0,
+        "original fact encoding stays unchanged"
+    );
+
+    for source in [SourceRead::Denied, SourceRead::Absent, SourceRead::Failed] {
+        let shot = scan(&inputs(source), "cap-1")
+            .expect("unknown source should still report bus inventory");
+        let (row, sample) = build_coverage(&shot, &ctx);
+        assert_eq!(row.status, "partial");
+        assert!(
+            sample
+                .counts
+                .iter()
+                .all(|(name, _)| !name.contains("-extents-")),
+            "unread scan must not invent zero extent counts"
+        );
+    }
+}
+
+#[test]
 fn scan_absent_dax_without_sysfs_stays_unknown() {
     // An absent DAX bus with an unreadable PCI tree is
     // indistinguishable from an unmounted sysfs: no
@@ -291,7 +413,19 @@ fn scan_absent_dax_without_sysfs_stays_unknown() {
         .iter()
         .map(|(name, _)| name.as_str())
         .collect();
-    assert_eq!(names, vec!["dax-entries", "mmio-entries"]);
+    assert_eq!(
+        names,
+        vec![
+            "dax-entries",
+            "mmio-entries",
+            "dax-extents-measured",
+            "dax-extents-redacted",
+            "dax-extents-unqualified",
+            "mmio-extents-measured",
+            "mmio-extents-redacted",
+            "mmio-extents-unqualified"
+        ]
+    );
 }
 
 #[test]
@@ -330,7 +464,19 @@ fn scan_capped_listing_marks_bounded() {
         .iter()
         .map(|(name, _)| name.as_str())
         .collect();
-    assert_eq!(names, vec!["dax-entries", "mmio-entries"]);
+    assert_eq!(
+        names,
+        vec![
+            "dax-entries",
+            "mmio-entries",
+            "dax-extents-measured",
+            "dax-extents-redacted",
+            "dax-extents-unqualified",
+            "mmio-extents-measured",
+            "mmio-extents-redacted",
+            "mmio-extents-unqualified"
+        ]
+    );
 }
 
 #[test]

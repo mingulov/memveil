@@ -173,7 +173,7 @@ binding of each snapshot, never equal opaque ids.
 Run it as `memveil compare LEFT RIGHT --left-role ROLE
 --right-role ROLE --left-workload ID --right-workload ID
 --left-epoch N --right-epoch N [--metric ID ...]
-[--format text|json]`: each side binds a logical role, a
+[--format text|json] [--show-samples]`: each side binds a logical role, a
 caller-asserted workload id, and an explicit epoch, and
 each requested metric compares over the paired baseline
 sample. Compatible metrics carry exact deltas; the rest
@@ -182,6 +182,14 @@ side must be sealed: sealed means its local integrity
 digest verifies. Exit
 0 carries exact rows, 2 refuses an invalid request or
 capture with no rows, and 4 carries refused rows.
+
+Use `--show-samples` to see each side's literal retained count even when
+an unsettled capture bars a delta. It requires a verified session commitment
+and exactly one available or partial source row covering the sample. Each
+value carries its own unit, capture-relative bounds and quality. The
+synthetic marker is the capture’s declaration, not a provenance guarantee.
+A retained zero is not a missing value. This option changes neither delta nor exit;
+it does not estimate a rate or infer a change between runs.
 
 ## Bounds
 

@@ -223,92 +223,206 @@ fn put_opt_i64(buf: &mut Vec<u8>, has: bool, v: i64) {
     }
 }
 
-fn put_fact_channel(buf: &mut Vec<u8>, quality: &Quality, index: usize) -> Result<(), EncodeError> {
-    buf.extend_from_slice(b"{\"status\":");
-    put_str(buf, &quality[index].status)?;
-    buf.extend_from_slice(b",\"loss_count\":");
-    match quality[index].loss {
-        Some(loss) => put_qu64(buf, loss),
-        None => buf.extend_from_slice(b"null"),
+// The fact field traversal is shared: conservative preflight must not
+// silently omit a field which the actual writer would serialize.
+trait FactOutput {
+    fn literal(&mut self, value: &[u8]);
+    fn text(&mut self, value: &str) -> Result<(), EncodeError>;
+    fn qu64(&mut self, value: u64);
+    fn i64(&mut self, value: i64);
+}
+impl FactOutput for Vec<u8> {
+    fn literal(&mut self, value: &[u8]) {
+        self.extend_from_slice(value);
     }
-    buf.push(b'}');
+    fn text(&mut self, value: &str) -> Result<(), EncodeError> {
+        put_str(self, value)
+    }
+    fn qu64(&mut self, value: u64) {
+        put_qu64(self, value);
+    }
+    fn i64(&mut self, value: i64) {
+        put_i64(self, value);
+    }
+}
+struct FactUpperBound(usize);
+impl FactOutput for FactUpperBound {
+    fn literal(&mut self, value: &[u8]) {
+        self.0 = self.0.saturating_add(value.len());
+    }
+    fn text(&mut self, value: &str) -> Result<(), EncodeError> {
+        // Canonical quoting emits at most six bytes per input byte (\u00XX).
+        self.0 = self
+            .0
+            .saturating_add(2)
+            .saturating_add(value.len().saturating_mul(6));
+        Ok(())
+    }
+    fn qu64(&mut self, _: u64) {
+        self.0 = self.0.saturating_add(22);
+    }
+    fn i64(&mut self, _: i64) {
+        self.0 = self.0.saturating_add(20);
+    }
+}
+/// Sufficient only: false means run the real encoder, not refuse the line.
+/// The caller's base bounds all non-fact line bytes, including newline.
+pub(crate) fn fact_definitely_fits(base: usize, fact: &ExposureFact) -> bool {
+    let mut bound = FactUpperBound(base);
+    put_fact(&mut bound, fact).is_ok() && bound.0 <= MAX_LINE_BYTES
+}
+
+#[cfg(test)]
+mod fact_sizing_tests {
+    use super::*;
+    #[test]
+    fn guaranteed_fit_implies_the_canonical_line_fits_and_fallback_stays_exact() {
+        let make = || Event {
+            kind: "exposure_fact".into(),
+            has_fact: true,
+            ts_ns: u64::MAX,
+            seq: u64::MAX,
+            session_id: "s".repeat(90),
+            source_profile_id: "p".repeat(64),
+            ..Default::default()
+        };
+        let base = encode_event_line(&make()).unwrap().len();
+        let mut yes = 0;
+        let mut fallback_ok = 0;
+        let mut fallback_err = 0;
+        for value in ["a", "\x01", "é", "\""] {
+            for n in [0, 1, 80, 500, 1300, 2000, 11000, 64000, 65533, 70000] {
+                let mut e = make();
+                let mut f = ExposureFact::example("id", "object-lifetimes", u64::MAX);
+                f.operation_id = value.repeat(n);
+                f.offset = u64::MAX;
+                f.generation = u64::MAX;
+                f.native_result = Some(i64::MIN);
+                f.observed_start = u64::MAX;
+                f.parent_operation_id.present = true;
+                f.parent_operation_id.value = Some("test".into());
+                f.object_token.reason = "bounded-test".into();
+                let proven = fact_definitely_fits(base, &f);
+                e.fact = f;
+                let real = encode_event_line(&e);
+                if proven {
+                    assert!(real.is_ok());
+                    yes += 1
+                } else if real.is_ok() {
+                    fallback_ok += 1
+                } else {
+                    fallback_err += 1
+                }
+            }
+        }
+        // The slow path is necessary even for *legal* long lines. Pin
+        // the inclusive 64 KiB boundary against canonical emitted bytes.
+        let mut e = make();
+        let initial = encode_event_line(&e).unwrap().len();
+        for n in [MAX_LINE_BYTES - 1, MAX_LINE_BYTES, MAX_LINE_BYTES + 1] {
+            e.fact.operation_id = "a".repeat(n - initial);
+            assert!(!fact_definitely_fits(base, &e.fact));
+            let exact = encode_event_line(&e);
+            if n <= MAX_LINE_BYTES {
+                assert_eq!(exact.unwrap().len(), n);
+            } else {
+                assert!(exact.is_err());
+            }
+        }
+        assert!(yes > 0 && fallback_ok > 0 && fallback_err > 0);
+    }
+}
+
+fn put_fact_channel(
+    buf: &mut impl FactOutput,
+    quality: &Quality,
+    index: usize,
+) -> Result<(), EncodeError> {
+    buf.literal(b"{\"status\":");
+    buf.text(&quality[index].status)?;
+    buf.literal(b",\"loss_count\":");
+    match quality[index].loss {
+        Some(loss) => buf.qu64(loss),
+        None => buf.literal(b"null"),
+    }
+    buf.literal(b"}");
     Ok(())
 }
 
-fn put_fact(buf: &mut Vec<u8>, fact: &ExposureFact) -> Result<(), EncodeError> {
-    buf.extend_from_slice(b"{\"evidence_id\":");
-    put_str(buf, &fact.evidence_id)?;
-    buf.extend_from_slice(b",\"source_id\":");
-    put_str(buf, &fact.source_id)?;
-    buf.extend_from_slice(b",\"epoch\":");
-    put_qu64(buf, fact.epoch);
-    buf.extend_from_slice(b",\"operation_id\":");
-    put_str(buf, &fact.operation_id)?;
-    buf.extend_from_slice(b",\"kind\":");
-    put_str(buf, &fact.kind)?;
-    buf.extend_from_slice(b",\"direction\":");
-    put_str(buf, &fact.direction)?;
-    buf.extend_from_slice(b",\"generation\":");
-    put_qu64(buf, fact.generation);
-    buf.extend_from_slice(b",\"offset\":");
-    put_qu64(buf, fact.offset);
-    buf.extend_from_slice(b",\"length_bytes\":");
-    put_qu64(buf, fact.length_bytes);
-    buf.extend_from_slice(b",\"native_result\":");
+fn put_fact(buf: &mut impl FactOutput, fact: &ExposureFact) -> Result<(), EncodeError> {
+    buf.literal(b"{\"evidence_id\":");
+    buf.text(&fact.evidence_id)?;
+    buf.literal(b",\"source_id\":");
+    buf.text(&fact.source_id)?;
+    buf.literal(b",\"epoch\":");
+    buf.qu64(fact.epoch);
+    buf.literal(b",\"operation_id\":");
+    buf.text(&fact.operation_id)?;
+    buf.literal(b",\"kind\":");
+    buf.text(&fact.kind)?;
+    buf.literal(b",\"direction\":");
+    buf.text(&fact.direction)?;
+    buf.literal(b",\"generation\":");
+    buf.qu64(fact.generation);
+    buf.literal(b",\"offset\":");
+    buf.qu64(fact.offset);
+    buf.literal(b",\"length_bytes\":");
+    buf.qu64(fact.length_bytes);
+    buf.literal(b",\"native_result\":");
     match fact.native_result {
-        Some(result) => put_i64(buf, result),
-        None => buf.extend_from_slice(b"null"),
+        Some(result) => buf.i64(result),
+        None => buf.literal(b"null"),
     }
-    buf.extend_from_slice(b",\"caller_class\":");
-    put_str(buf, &fact.caller_class)?;
-    buf.extend_from_slice(b",\"peer_class\":");
-    put_str(buf, &fact.peer_class)?;
-    buf.extend_from_slice(b",\"clock_domain\":");
-    put_str(buf, &fact.clock_domain)?;
-    buf.extend_from_slice(b",\"observed_interval\":{\"start\":");
-    put_qu64(buf, fact.observed_start);
-    buf.extend_from_slice(b",\"end\":");
-    put_qu64(buf, fact.observed_end);
-    buf.extend_from_slice(b",\"uncertainty\":");
-    put_qu64(buf, fact.observed_uncertainty);
-    buf.extend_from_slice(b"},\"semantics\":");
-    put_str(buf, &fact.semantics)?;
-    buf.extend_from_slice(b",\"quality\":{\"detail\":");
+    buf.literal(b",\"caller_class\":");
+    buf.text(&fact.caller_class)?;
+    buf.literal(b",\"peer_class\":");
+    buf.text(&fact.peer_class)?;
+    buf.literal(b",\"clock_domain\":");
+    buf.text(&fact.clock_domain)?;
+    buf.literal(b",\"observed_interval\":{\"start\":");
+    buf.qu64(fact.observed_start);
+    buf.literal(b",\"end\":");
+    buf.qu64(fact.observed_end);
+    buf.literal(b",\"uncertainty\":");
+    buf.qu64(fact.observed_uncertainty);
+    buf.literal(b"},\"semantics\":");
+    buf.text(&fact.semantics)?;
+    buf.literal(b",\"quality\":{\"detail\":");
     put_fact_channel(buf, &fact.quality, DETAIL)?;
-    buf.extend_from_slice(b",\"aggregate\":");
+    buf.literal(b",\"aggregate\":");
     put_fact_channel(buf, &fact.quality, AGGREGATE)?;
-    buf.extend_from_slice(b",\"identity\":");
+    buf.literal(b",\"identity\":");
     put_fact_channel(buf, &fact.quality, IDENTITY)?;
-    buf.extend_from_slice(b",\"baseline\":");
+    buf.literal(b",\"baseline\":");
     put_fact_channel(buf, &fact.quality, BASELINE)?;
-    buf.extend_from_slice(b",\"terminal\":");
+    buf.literal(b",\"terminal\":");
     put_fact_channel(buf, &fact.quality, TERMINAL)?;
-    buf.push(b'}');
+    buf.literal(b"}");
     if fact.object_token.present {
-        buf.extend_from_slice(b",\"object_token\":");
+        buf.literal(b",\"object_token\":");
         match fact.object_token.value.as_ref() {
-            Some(token) => put_str(buf, token)?,
-            None => buf.extend_from_slice(b"null"),
+            Some(token) => buf.text(token)?,
+            None => buf.literal(b"null"),
         }
     }
     if !fact.object_token.reason.is_empty() {
-        buf.extend_from_slice(b",\"object_token_reason\":");
-        put_str(buf, &fact.object_token.reason)?;
+        buf.literal(b",\"object_token_reason\":");
+        buf.text(&fact.object_token.reason)?;
     }
     if fact.parent_operation_id.present {
-        buf.extend_from_slice(b",\"parent_operation_id\":");
+        buf.literal(b",\"parent_operation_id\":");
         match fact.parent_operation_id.value.as_ref() {
-            Some(parent) => put_str(buf, parent)?,
-            None => buf.extend_from_slice(b"null"),
+            Some(parent) => buf.text(parent)?,
+            None => buf.literal(b"null"),
         }
     }
     if !fact.parent_operation_id.reason.is_empty() {
-        buf.extend_from_slice(b",\"parent_operation_id_reason\":");
-        put_str(buf, &fact.parent_operation_id.reason)?;
+        buf.literal(b",\"parent_operation_id_reason\":");
+        buf.text(&fact.parent_operation_id.reason)?;
     }
     if !fact.native_result_reason.is_empty() {
-        buf.extend_from_slice(b",\"native_result_reason\":");
-        put_str(buf, &fact.native_result_reason)?;
+        buf.literal(b",\"native_result_reason\":");
+        buf.text(&fact.native_result_reason)?;
     }
     Ok(())
 }

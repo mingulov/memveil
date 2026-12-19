@@ -26,7 +26,8 @@ import re
 import subprocess
 import sys
 
-VERBS = ("record", "report", "compare", "top", "doctor", "qualify", "bind-profile")
+VERBS = ("record", "report", "compare", "activity", "top", "doctor",
+         "qualify", "bind-profile")
 
 
 def fail(message):

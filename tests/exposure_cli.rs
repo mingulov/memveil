@@ -1002,6 +1002,73 @@ fn compare_two_census_intervals_bind_individually() {
 }
 
 #[test]
+fn compare_can_select_the_exact_scope_printed_for_a_metric() {
+    // Two disjoint synthetic snapshots carry the same counter. Only close
+    // changes between captures; a printed qualified id can select just it.
+    let left = mint_compare_capture("qualified-before", true, true, add_two_census_intervals);
+    let right = mint_compare_capture("qualified-after", true, true, |session| {
+        add_two_census_intervals(session);
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|row| row.sample_id == "direct-map-close")
+            .unwrap();
+        sample.counts[0].1 += 3;
+    });
+    let count = "direct-4k-slots";
+    let close = "direct-map-census/direct-map-close/direct-4k-slots";
+    let baseline = "direct-map-census/direct-map-baseline/direct-4k-slots";
+    for (selector, expected, other) in [
+        (close, "compatible compatible 3 count", baseline),
+        (baseline, "compatible compatible 0 count", close),
+    ] {
+        let out = run_compare(&compare_args(&left, &right, &["--metric", selector]));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains(selector) && text.contains(expected) && !text.contains(other),
+            "{text}"
+        );
+    }
+    let out = run_compare(&compare_args(&left, &right, &["--metric", count]));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text.contains(close) && text.contains(baseline));
+    let missing = "direct-map-census/not-observed/direct-4k-slots";
+    let out = run_compare(&compare_args(&left, &right, &["--metric", missing]));
+    assert_eq!(out.status.code(), Some(4));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains(missing)
+            && text.contains("unavailable metric-missing")
+            && !text.contains(close)
+    );
+    let duplicate = run_compare(&compare_args(
+        &left,
+        &right,
+        &["--metric", count, "--metric", close],
+    ));
+    assert_eq!(duplicate.status.code(), Some(2));
+    assert!(duplicate.stdout.is_empty());
+    let invalid = run_compare(&compare_args(
+        &left,
+        &right,
+        &["--metric", "direct-map-census//direct-4k-slots"],
+    ));
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+    for path in [left, right] {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
 fn compare_census_sample_outside_source_window_is_unavailable() {
     let capture = mint_compare_capture("outside-source-interval", true, true, |session| {
         add_two_census_intervals(session);
@@ -1031,6 +1098,7 @@ fn compare_census_sample_outside_source_window_is_unavailable() {
         &["--metric", "direct-4k-slots"],
     ));
     assert_eq!(out.status.code(), Some(4), "unbound interval must refuse");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("source-window-unbound"));
 }
 
 #[test]
@@ -1100,6 +1168,292 @@ fn compare_overlapping_census_rows_refuse_ambiguous_sample() {
         &["--metric", "direct-4k-slots"],
     ));
     assert_eq!(out.status.code(), Some(4), "ambiguous interval must refuse");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("source-window-unbound"));
+}
+
+fn readout_object(
+    object: &memveil::platform::policy_reader::Json,
+    key: &str,
+) -> memveil::platform::policy_reader::Json {
+    use memveil::platform::policy_reader::Json;
+    let Json::Obj(fields) = object else {
+        panic!("expected object for {key}")
+    };
+    fields
+        .iter()
+        .find(|(name, _)| name == key)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .1
+        .clone()
+}
+
+fn one_readout_row(output: &std::process::Output) -> memveil::platform::policy_reader::Json {
+    use memveil::platform::policy_reader::{Json, parse_json};
+    let doc = parse_json(std::str::from_utf8(&output.stdout).expect("UTF-8")).expect("JSON");
+    let Json::Arr(rows) = readout_object(&doc, "rows") else {
+        panic!("rows")
+    };
+    let [row] = rows.try_into().expect("one row");
+    row
+}
+
+#[test]
+fn compare_readouts_keep_literal_observations_without_promoting_refused_delta() {
+    use memveil::platform::policy_reader::Json;
+    let left = mint_compare_capture("readout-left", false, true, |session| {
+        add_mapping_state(session, 0);
+        let source = session.exposure.sources.last_mut().expect("source");
+        source.status = "partial".to_string();
+        source.reason = "no-safe-source".to_string();
+    });
+    let right = mint_compare_capture("readout-right", false, true, |session| {
+        add_mapping_state(session, 24);
+        session.exposure.samples.last_mut().expect("sample").bounded = true;
+    });
+    let normal = ["--metric", "mmio-entries", "--format", "json"];
+    let old = run_compare(&compare_args(&left, &right, &normal));
+    let mut extra = normal.to_vec();
+    extra.push("--show-samples");
+    let out = run_compare(&compare_args(&left, &right, &extra));
+    assert_eq!(out.status.code(), Some(4), "{:?}", out.stderr);
+    assert_eq!(out.status.code(), old.status.code());
+    let row = one_readout_row(&out);
+    let Json::Obj(fields) = &row else {
+        panic!("row")
+    };
+    let base = Json::Obj(
+        fields
+            .iter()
+            .filter(|(k, _)| k != "left_sample" && k != "right_sample")
+            .cloned()
+            .collect(),
+    );
+    assert_eq!(base, one_readout_row(&old));
+    assert_eq!(readout_object(&row, "delta"), Json::Null);
+    assert_eq!(
+        readout_object(&row, "reason"),
+        Json::Str("terminal-unsettled".into())
+    );
+    let l = readout_object(&row, "left_sample");
+    let r = readout_object(&row, "right_sample");
+    assert_eq!(readout_object(&l, "value"), Json::Num("0".into()));
+    assert_eq!(readout_object(&r, "value"), Json::Num("24".into()));
+    assert_eq!(
+        readout_object(&l, "source_status"),
+        Json::Str("partial".into())
+    );
+    assert_eq!(
+        readout_object(&l, "window_start_offset_ns"),
+        Json::Num("100".into())
+    );
+    assert_eq!(readout_object(&r, "bounded"), Json::Bool(true));
+    assert_eq!(readout_object(&l, "terminal_settled"), Json::Bool(false));
+    let text = run_compare(&compare_args(
+        &left,
+        &right,
+        &["--metric", "mmio-entries", "--show-samples"],
+    ));
+    assert_eq!(text.status.code(), Some(4));
+    assert!(
+        std::str::from_utf8(&text.stdout)
+            .unwrap()
+            .contains("left retained sample: 0 count")
+    );
+    for path in [left, right] {
+        std::fs::remove_dir_all(path).expect("remove test capture");
+    }
+}
+
+#[test]
+fn compare_readouts_withhold_unbound_uncommitted_and_missing_values() {
+    use memveil::platform::policy_reader::Json;
+    let control = mint_compare_capture("readout-control", true, true, |s| add_mapping_state(s, 7));
+    for (name, commitment, reason) in [
+        ("uncommitted", false, "session-uncommitted"),
+        ("ambiguous-source", true, "source-window-unbound"),
+        ("duplicate-sample", true, "sample-ambiguous"),
+        ("missing", true, "metric-missing"),
+        ("unavailable-source", true, "source-unavailable"),
+    ] {
+        let other = mint_compare_capture(&format!("readout-{name}"), false, commitment, |s| {
+            if name == "missing" {
+                return;
+            }
+            add_mapping_state(s, 99);
+            if name == "ambiguous-source" {
+                let mut row = s.exposure.sources.last().expect("source").clone();
+                row.window_end_ns += 1;
+                s.exposure.sources.push(row);
+            } else if name == "duplicate-sample" {
+                let mut sample = s.exposure.samples.last().expect("sample").clone();
+                sample.counts[0].1 = 123;
+                s.exposure.samples.push(sample);
+            } else if name == "unavailable-source" {
+                s.exposure.sources.last_mut().expect("source").status = "unavailable".into();
+            }
+        });
+        let out = run_compare(&compare_args(
+            &control,
+            &other,
+            &[
+                "--metric",
+                "mmio-entries",
+                "--show-samples",
+                "--format",
+                "json",
+            ],
+        ));
+        assert_eq!(out.status.code(), Some(4), "{name}: {:?}", out.stderr);
+        let row = one_readout_row(&out);
+        assert_eq!(
+            readout_object(&readout_object(&row, "left_sample"), "value"),
+            Json::Num("7".into())
+        );
+        let right = readout_object(&row, "right_sample");
+        assert_eq!(readout_object(&right, "value"), Json::Null);
+        assert_eq!(readout_object(&right, "reason"), Json::Str(reason.into()));
+        assert_eq!(readout_object(&row, "delta"), Json::Null);
+        std::fs::remove_dir_all(other).expect("remove test capture");
+    }
+    std::fs::remove_dir_all(control).expect("remove control capture");
+}
+
+fn write_duplicate_sample_control(tag: &str, values: &[Option<u64>], sibling: u64) -> PathBuf {
+    use memveil::capture::live::{LiveWriter, WriterSource};
+    use memveil::capture::writer::CommittedStream;
+    use memveil::model::session::{Capability, StopState};
+
+    // Generate fresh, settled synthetic sample metadata. This uses the
+    // ordinary writer with no event rows; no existing capture is restamped.
+    let mut session = parse_session(include_bytes!("fixtures/reader/exposure-030/session.json"))
+        .expect("synthetic session template parses");
+    assert!(session.synthetic);
+    session.session_id = format!("compare-duplicate-control-{tag}");
+    session.devices.clear();
+    session.cap_bounce_attempts = Capability {
+        status: "unavailable".to_string(),
+        reason: "Synthetic sample comparison has no attempt source.".to_string(),
+        ..Capability::default()
+    };
+    session.q_terminal.status = "complete_for_scope".to_string();
+    session.q_terminal.has_loss_count = true;
+    session.q_terminal.loss_count = 0;
+    session.stop = StopState {
+        outcome: "complete".to_string(),
+        budget_ms: 5000,
+        admission_closed: true,
+        quiescence_observed: true,
+        drain_completed: true,
+        counters_valid: true,
+        ..StopState::default()
+    };
+    session.exposure.samples.clear();
+    add_mapping_state(&mut session, 0);
+    let template = session
+        .exposure
+        .samples
+        .pop()
+        .expect("mapping sample template");
+    for value in values {
+        let mut sample = template.clone();
+        sample.counts.clear();
+        if let Some(value) = value {
+            sample.counts.push(("mmio-entries".to_string(), *value));
+        }
+        session.exposure.samples.push(sample);
+    }
+    let mut distinct = template;
+    distinct.sample_id = "mapping-sweep-secondary".to_string();
+    distinct.counts[0].1 = sibling;
+    session.exposure.samples.push(distinct);
+
+    let dir = std::env::temp_dir().join(format!(
+        "memveil-compare-duplicate-control-{tag}-{}",
+        std::process::id()
+    ));
+    let mut writer = LiveWriter::new();
+    let created = writer.create(dir.to_str().unwrap(), 1 << 20);
+    assert!(created.ok, "{}", created.message);
+    session.has_integrity = true;
+    session.integrity = CommittedStream::new().snapshot();
+    session.has_commitment = true;
+    session.commitment.version = "3".to_string();
+    let canonical = canonical_commitment(&session).expect("encode synthetic binding");
+    session.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+    let finalized = writer.finalize(
+        encode_session(&session)
+            .expect("encode synthetic controls")
+            .as_bytes(),
+    );
+    assert_eq!(finalized.status, "finalized", "{}", finalized.note);
+    dir
+}
+
+#[test]
+fn compare_settled_duplicate_samples_never_choose_one_by_order() {
+    use memveil::platform::policy_reader::{Json, parse_json};
+    const PRIMARY: &str = "mapping-inventory-scan/mapping-sweep-count/mmio-entries";
+    const SIBLING: &str = "mapping-inventory-scan/mapping-sweep-secondary/mmio-entries";
+    let left = write_duplicate_sample_control("left", &[Some(7)], 3);
+    let mut results = Vec::new();
+    let mut directories = vec![left.clone()];
+    for (tag, values) in [
+        ("forward", [Some(99), Some(123)]),
+        ("reverse", [Some(123), Some(99)]),
+        ("empty-last", [Some(99), None]),
+        ("empty-first", [None, Some(99)]),
+    ] {
+        let right = write_duplicate_sample_control(tag, &values, 11);
+        for show_samples in [false, true] {
+            let mut extra = vec!["--metric", PRIMARY, "--metric", SIBLING, "--format", "json"];
+            if show_samples {
+                extra.push("--show-samples");
+            }
+            let out = run_compare(&compare_args(&left, &right, &extra));
+            let doc = parse_json(std::str::from_utf8(&out.stdout).unwrap())
+                .unwrap_or_else(|_| panic!("{tag}: {:?}", out.stderr));
+            let Json::Arr(rows) = readout_object(&doc, "rows") else {
+                panic!("rows")
+            };
+            let [primary, sibling] = rows.as_slice() else {
+                panic!("two scoped rows: {rows:?}")
+            };
+            assert_eq!(
+                readout_object(sibling, "sample"),
+                Json::Str("mapping-sweep-secondary".into())
+            );
+            assert_eq!(readout_object(sibling, "delta"), Json::Num("8".into()));
+            assert_eq!(
+                readout_object(primary, "sample"),
+                Json::Str("mapping-sweep-count".into())
+            );
+            if show_samples {
+                assert_eq!(
+                    readout_object(&readout_object(primary, "right_sample"), "reason"),
+                    Json::Str("sample-ambiguous".into())
+                );
+            }
+            results.push((
+                tag,
+                show_samples,
+                out.status.code(),
+                readout_object(primary, "reason"),
+                readout_object(primary, "delta"),
+            ));
+        }
+        directories.push(right);
+    }
+    assert!(
+        results.iter().all(|(_, _, code, reason, delta)| {
+            *code == Some(4)
+                && *reason == Json::Str("sample-ambiguous".into())
+                && *delta == Json::Null
+        }),
+        "a repeated exact id must never select a comparison candidate: {results:?}"
+    );
+    for dir in directories {
+        std::fs::remove_dir_all(dir).expect("remove control capture");
+    }
 }
 
 // W6: two independently captured, sealed, settled inputs under
@@ -1149,7 +1503,10 @@ fn compare_cli_unsettled_or_legacy_refuses_requested_metrics() {
     let out = run_compare(&compare_args(&settled, &unsettled, &[]));
     assert_eq!(out.status.code(), Some(4));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("unavailable"), "refused rows: {stdout}");
+    assert!(
+        stdout.contains("terminal-unsettled"),
+        "retained but unsettled: {stdout}"
+    );
     assert!(
         !stdout.contains("compatible"),
         "no delta-bearing row: {stdout}"
@@ -1161,11 +1518,21 @@ fn compare_cli_unsettled_or_legacy_refuses_requested_metrics() {
     let out = run_compare(&compare_args(&settled, &legacy, &[]));
     assert_eq!(out.status.code(), Some(4));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("unavailable"), "refused rows: {stdout}");
+    assert!(
+        stdout.contains("session-uncommitted"),
+        "event-only seal: {stdout}"
+    );
     assert!(
         !stdout.contains("compatible"),
         "no delta-bearing row: {stdout}"
     );
+    // A missing session binding outranks settlement in either order; neither
+    // side can turn retained numbers into an established comparison.
+    for (a, b) in [(&legacy, &unsettled), (&unsettled, &legacy)] {
+        let out = run_compare(&compare_args(a, b, &["--metric", "pool-used-bytes"]));
+        assert_eq!(out.status.code(), Some(4));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("session-uncommitted"));
+    }
     // Requested metric absent from point-sample inputs: the
     // inputs never fabricate it.
     let mapped = mint_compare_capture("w7-mapped", true, true, |session| {
@@ -1180,7 +1547,7 @@ fn compare_cli_unsettled_or_legacy_refuses_requested_metrics() {
     assert_eq!(out.status.code(), Some(4));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("absent-metric") && stdout.contains("unavailable"),
+        stdout.contains("absent-metric") && stdout.contains("metric-missing"),
         "absent metric refused: {stdout}"
     );
     assert!(
@@ -1386,6 +1753,38 @@ fn compare_cli_non_utf8_events_refuse_whole_file() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+// Compare and report operate on the same ordinary session document. Padding
+// a valid synthetic example by one byte past the common reader limit must
+// not make it valid in just one of the two commands.
+#[test]
+fn compare_cli_honors_shared_session_byte_limit() {
+    let capture = mint_compare_capture("session-budget", true, true, |_| {});
+    let path = capture.join("session.json");
+    let mut session = std::fs::read(&path).expect("fixture session");
+    let limit = memveil::capture::reader::DEFAULT_MAX_SESSION_BYTES;
+    session.resize(limit, b' ');
+    std::fs::write(&path, &session).expect("at budget");
+    let args = compare_args(&capture, &capture, &["--metric", "pool-used-bytes"]);
+    let exact = run_compare(&args);
+    assert_eq!(
+        exact.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&exact.stderr)
+    );
+    session.push(b' ');
+    std::fs::write(&path, &session).expect("one over budget");
+    let over = run_compare(&args);
+    std::fs::remove_dir_all(&capture).expect("remove only generated fixture");
+    assert_eq!(
+        over.status.code(),
+        Some(2),
+        "oversized session must not produce a delta"
+    );
+    assert!(over.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&over.stderr).contains("session.json too large"));
 }
 
 // W10: invalid compare requests refuse with exit 2 and no rows.

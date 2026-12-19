@@ -25,11 +25,12 @@ use std::path::PathBuf;
 
 const SHORT_DESC: &str = "swiotlb bounce-attempt capture and offline replay on x86-64 Linux";
 
-const MAN_FILES: [&str; 8] = [
+const MAN_FILES: [&str; 9] = [
     "usr/share/man/man1/memveil.1",
     "usr/share/man/man1/memveil-record.1",
     "usr/share/man/man1/memveil-report.1",
     "usr/share/man/man1/memveil-compare.1",
+    "usr/share/man/man1/memveil-activity.1",
     "usr/share/man/man1/memveil-top.1",
     "usr/share/man/man1/memveil-doctor.1",
     "usr/share/man/man1/memveil-qualify.1",
@@ -46,10 +47,11 @@ const DEB_ONLY_FILES: [&str; 2] = [
     "usr/share/lintian/overrides/memveil",
 ];
 
-const FROZEN_VERBS: [&str; 9] = [
+const FROZEN_VERBS: [&str; 10] = [
     "record",
     "report",
     "compare",
+    "activity",
     "top",
     "doctor",
     "qualify",
@@ -244,10 +246,16 @@ fn file_list_exact() {
         .map(|rel| format!("usr/share/memveil/profiles/{rel}"))
         .collect();
     profiles.insert("usr/share/memveil/profiles/manifest.txt".to_string());
-    let docs: BTreeSet<String> = doc_rels
+    let mut docs: BTreeSet<String> = doc_rels
         .into_iter()
         .map(|rel| format!("usr/share/memveil/docs/{rel}"))
         .collect();
+    docs.insert("usr/share/memveil/docs/schemas/report-v0.4.0.schema.json".to_string());
+    docs.extend(
+        repo_tree_files(&root, "examples", "")
+            .into_iter()
+            .map(|rel| format!("usr/share/memveil/docs/examples/{rel}")),
+    );
     let libs: BTreeSet<String> = files
         .keys()
         .filter(|p| p.starts_with("usr/lib/memveil/"))
@@ -655,6 +663,8 @@ fn installed_man_matches_current_help() {
     for verb in [
         "record",
         "report",
+        "compare",
+        "activity",
         "top",
         "doctor",
         "qualify",

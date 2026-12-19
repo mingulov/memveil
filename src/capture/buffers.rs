@@ -24,7 +24,7 @@ use crate::platform::btf::resolve_btf_member;
 use crate::platform::iterator::{FdIterator, IterOutcome};
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
-use crate::platform::profiles::read_live_btf;
+use crate::platform::profiles::{BUFFERS_EVENTS_ONLY_PROFILE, read_live_btf};
 use crate::platform::reader::{open_evidence_reader, read_host_file};
 use crate::platform::runtime::embedded_object;
 use aya::maps::{Array, Map, MapData, RingBuf};
@@ -814,6 +814,139 @@ pub fn buffers_preflight(root: &str) -> BuffersPreflightVerdict {
     }
 }
 
+/// Intentional event-only selection does not request the snapshot iterator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BuffersScope {
+    #[default]
+    WithSnapshots,
+    EventsOnly,
+}
+
+impl BuffersScope {
+    pub(crate) fn for_profile(profile_id: &str) -> Self {
+        if profile_id == BUFFERS_EVENTS_ONLY_PROFILE {
+            Self::EventsOnly
+        } else {
+            Self::WithSnapshots
+        }
+    }
+
+    pub(crate) fn scans(self) -> bool {
+        self == Self::WithSnapshots
+    }
+}
+
+/// Scope-specific preflight refusal, shared by passive and recording paths.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BuffersGateFailure {
+    pub reason: String,
+    pub unknown: bool,
+}
+
+fn judge_buffers_preflight(
+    preflight: BuffersPreflightVerdict,
+    scope: BuffersScope,
+    heap_present: impl FnOnce() -> bool,
+    tracepoints_present: impl FnOnce() -> bool,
+) -> Result<[u64; 5], BuffersGateFailure> {
+    let refused = |reason: &str| BuffersGateFailure {
+        reason: reason.to_string(),
+        unknown: false,
+    };
+    if !preflight.ok {
+        return Err(BuffersGateFailure {
+            reason: preflight.reason,
+            unknown: preflight.unknown,
+        });
+    }
+    if !heap_present() {
+        return Err(refused("buffers heap unavailable: no system heap"));
+    }
+    if scope.scans() && !preflight.iter_target {
+        return Err(refused("buffers iterator unavailable: no bpf_iter_dmabuf"));
+    }
+    if !tracepoints_present() {
+        return Err(refused("buffers tracepoints unavailable"));
+    }
+    Ok(preflight.offsets)
+}
+
+/// Preserve the live event gates for both explicit scopes. Only a
+/// requested iterator needs its independent target in the running BTF.
+pub(crate) fn buffers_gate(
+    root: &str,
+    scope: BuffersScope,
+) -> Result<[u64; 5], BuffersGateFailure> {
+    judge_buffers_preflight(
+        buffers_preflight(root),
+        scope,
+        || buffers_heap_present(root),
+        || buffers_tracepoints_present(root),
+    )
+}
+
+#[cfg(test)]
+fn checked_buffers_gate() -> BuffersPreflightVerdict {
+    BuffersPreflightVerdict {
+        ok: true,
+        unknown: false,
+        offsets: [1, 2, 3, 4, 5],
+        iter_target: false,
+        reason: String::new(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn events_only_still_requires_all_the_event_legs() {
+    let scope = BuffersScope::EventsOnly;
+    assert_eq!(
+        judge_buffers_preflight(checked_buffers_gate(), scope, || true, || true),
+        Ok([1, 2, 3, 4, 5])
+    );
+    let full = judge_buffers_preflight(
+        checked_buffers_gate(),
+        BuffersScope::WithSnapshots,
+        || true,
+        || panic!("existing iterator refusal comes before reading formats"),
+    )
+    .unwrap_err();
+    assert!(full.reason.contains("iterator unavailable"));
+    assert!(
+        judge_buffers_preflight(
+            checked_buffers_gate(),
+            scope,
+            || false,
+            || panic!("no tracepoint read after absent system heap")
+        )
+        .unwrap_err()
+        .reason
+        .contains("heap unavailable")
+    );
+    assert!(
+        judge_buffers_preflight(checked_buffers_gate(), scope, || true, || false)
+            .unwrap_err()
+            .reason
+            .contains("tracepoints unavailable")
+    );
+    let unreadable = BuffersPreflightVerdict {
+        ok: false,
+        unknown: true,
+        reason: "live BTF unavailable".into(),
+        ..checked_buffers_gate()
+    };
+    assert!(
+        judge_buffers_preflight(
+            unreadable,
+            scope,
+            || panic!("no heap read after live BTF refusal"),
+            || panic!("no tracepoint read after live BTF refusal")
+        )
+        .unwrap_err()
+        .unknown
+    );
+}
+
 /// Native buffers source: explicit ELF bytes plus one owned session.
 ///
 /// Native diagnostics never export verifier contents: every failure
@@ -1359,6 +1492,12 @@ impl FixtureBuffers {
             relative: false,
             base_ns: 0,
         }
+    }
+
+    /// Scripted snapshots left unconsumed.
+    #[cfg(test)]
+    pub(crate) fn unconsumed_snapshot_count(&self) -> usize {
+        self.scans.len()
     }
 
     /// Script records with entry/exit as offsets from the

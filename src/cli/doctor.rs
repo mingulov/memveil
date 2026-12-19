@@ -26,11 +26,8 @@ use crate::capture::journal_admission::{
     JournalDispatch, JournalRefusal, admit_journal, fix_for_discovery, gather_journal_evidence,
 };
 
-use crate::capture::buffers::{
-    BUFFERS_PROFILE_NOT_ADMITTED, buffers_heap_present, buffers_preflight,
-    buffers_tracepoints_present,
-};
-use crate::capture::dma::{DMA_PROFILE_NOT_ADMITTED, dma_preflight};
+use crate::capture::buffers::{BUFFERS_PROFILE_NOT_ADMITTED, BuffersScope, buffers_gate};
+use crate::capture::dma::{DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight};
 use crate::capture::lifetimes::{LIFETIMES_PROFILE_NOT_ADMITTED, lifetimes_preflight};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
@@ -127,8 +124,9 @@ pub fn doctor_usage() -> String {
         "Profiles resolve from the executable location, never from\n",
         "the caller's working directory.\n",
         "Passive by default: no BPF load, no bridge access;\n",
-        "--load-check loads every requested object without attaching.\n",
-        "Journal selections stay load-unchecked.\n",
+        "--load-check checks attempt, lifecycle and copy objects without attaching.\n",
+        "DMA, buffers, object-lifetimes, journal and host objects stay load-unchecked.\n",
+        "A ready census does not prove its optional direct-map traversal.\n",
         "conversion-journal selects only global wrapper requests/results.\n",
         "--profile selects the journal document and, like record,\n",
         "the ordinary explicit profile in the rows and\n",
@@ -146,9 +144,9 @@ pub fn doctor_usage() -> String {
         "  --capability LIST\n",
         "                    comma-separated capability ids, or all\n",
         "                    (default all).\n",
-        "  --load-check      load every requested object without\n",
-        "                    attaching. Journal selections stay\n",
-        "                    load-unchecked.\n",
+        "  --load-check      try the attempt, lifecycle and copy\n",
+        "                    loads without attaching. Other requested\n",
+        "                    probe objects remain load-unchecked.\n",
         "\n",
         "artifact overrides (rarely needed):\n",
         "  --object PATH     attempt channel object (default:\n",
@@ -1018,19 +1016,29 @@ fn host_reason_code(dispatch: &HostDispatch) -> String {
 ///
 /// A refused whole set, or any row below its bar, reads
 /// unavailable. An admitted set reads ready only when every
-/// requested object proved its load; journal selections stay
-/// explicitly load-unchecked (the journal row loads nothing
-/// and no journal load check exists), as do passive runs.
+/// mandatory channel has a load witness or is hookless. An admitted
+/// capability outside that roster stays explicitly load-unchecked; so do
+/// passive runs. An optional census traversal is not a mandatory object.
 fn doctor_verdict_name(
     whole_ok: bool,
     all_ok: bool,
     loading: bool,
-    journal_selected: bool,
-    host_selected: bool,
+    selected: &[String],
 ) -> &'static str {
+    // Do not award load proof just because a capability is outside the
+    // loader roster. Only the ordinary hookless core can succeed without
+    // loading anything; its optional direct-map traversal is separate.
+    let checked = !selected.is_empty()
+        && selected.iter().all(|id| {
+            !load_kind(id).is_empty()
+                || matches!(
+                    id.as_str(),
+                    CAP_CENSUS | CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT
+                )
+        });
     if !whole_ok || !all_ok {
         "unavailable"
-    } else if loading && !journal_selected && !host_selected {
+    } else if loading && checked {
         "ready"
     } else {
         "ready-load-unchecked"
@@ -1175,27 +1183,10 @@ fn apply_lifetimes_preflight(decision: ScanDecision, root: &str, caps: &[String]
 /// sites (the whole-set decision and the assess row) judge
 /// through this helper, so doctor refuses exactly where
 /// record refuses.
-fn buffers_leg_failure(root: &str) -> Option<(String, bool)> {
-    let preflight = buffers_preflight(root);
-    if !preflight.ok {
-        return Some((preflight.reason, preflight.unknown));
-    }
-    if !buffers_heap_present(root) {
-        return Some((
-            "buffers heap unavailable: no system heap".to_string(),
-            false,
-        ));
-    }
-    if !preflight.iter_target {
-        return Some((
-            "buffers iterator unavailable: no bpf_iter_dmabuf".to_string(),
-            false,
-        ));
-    }
-    if !buffers_tracepoints_present(root) {
-        return Some(("buffers tracepoints unavailable".to_string(), false));
-    }
-    None
+fn buffers_leg_failure(root: &str, profile_id: &str) -> Option<(String, bool)> {
+    buffers_gate(root, BuffersScope::for_profile(profile_id))
+        .err()
+        .map(|failure| (failure.reason, failure.unknown))
 }
 
 /// Judge the buffers legs after a successful whole-set
@@ -1209,7 +1200,7 @@ fn apply_buffers_preflight(decision: ScanDecision, root: &str, caps: &[String]) 
     if !caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS) {
         return decision;
     }
-    match buffers_leg_failure(root) {
+    match buffers_leg_failure(root, &decision.profile.profile_id) {
         None => decision,
         Some((reason, unknown)) => ScanDecision {
             ok: false,
@@ -1231,7 +1222,7 @@ fn apply_dma_preflight(decision: ScanDecision, root: &str, caps: &[String]) -> S
     if !caps.iter().any(|cap| cap == CAP_DMA_PATHS) {
         return decision;
     }
-    let preflight = dma_preflight(root);
+    let preflight = dma_preflight(root, DmaScope::for_profile(&decision.profile.profile_id));
     if preflight.ok {
         return decision;
     }
@@ -1452,13 +1443,11 @@ fn decide_doctor_whole(
 /// admitted capability to unavailable with that
 /// check's code. Bad roots, profiles, or capability lists yield an
 /// unavailable report naming the failure; the exit-code mapping lives in
-/// `run_doctor_opts`. Under `--load-check` on the live host, every
-/// admitted loadable object loads without attaching: loaded objects
-/// read `available` and the verdict is `ready` only when every
-/// requested object loaded. Hookless rows satisfy the check at
-/// load-unchecked (nothing exists to load); the journal row loads
-/// nothing either, but journal selections keep the verdict
-/// explicitly load-unchecked until a journal load check exists.
+/// `run_doctor_opts`. On the live host, `--load-check` tries the three
+/// supported load checks without attaching. Successfully loaded objects
+/// read `available` and the verdict is `ready` only when every mandatory
+/// channel is covered. Hookless core rows need no load; other selected
+/// channels without a load check keep the verdict explicitly load-unchecked.
 /// Preflight facts collect alongside the gate facts
 /// from the same reader; error reports keep them empty. Observed
 /// facts append `preflight ...` notes after the existing ones, so
@@ -1958,7 +1947,8 @@ fn assess_doctor_inner(
             // live binding clears, exactly like record:
             // any failure demotes the row under the dma
             // code.
-            let preflight = dma_preflight(&opts.root);
+            let scope = DmaScope::for_profile(&pick.profile.profile_id);
+            let preflight = dma_preflight(&opts.root, scope);
             if !preflight.ok {
                 if preflight.unknown {
                     entry.status = "unknown".to_string();
@@ -1972,12 +1962,27 @@ fn assess_doctor_inner(
                 continue;
             }
         }
+        if cap == CAP_DMA_PATHS
+            && DmaScope::for_profile(&pick.profile.profile_id) == DmaScope::PageCoherent
+        {
+            entry.evidence.push(
+                "page mapping and coherent allocation only; scatter-gather and virtio queues not selected"
+                    .to_string(),
+            );
+        }
         if cap == CAP_SHARED_BUFFERS {
             // The object/BTF/heap/iterator/tracepoint legs
             // judge after live binding clears, exactly
             // like record: any failure demotes the row
             // under the buffers code.
-            if let Some((reason, unknown)) = buffers_leg_failure(&opts.root) {
+            if !BuffersScope::for_profile(&pick.profile.profile_id).scans() {
+                entry
+                    .evidence
+                    .push("events-only scope: no iterator or baseline enumeration".to_string());
+            }
+            if let Some((reason, unknown)) =
+                buffers_leg_failure(&opts.root, &pick.profile.profile_id)
+            {
                 if unknown {
                     entry.status = "unknown".to_string();
                 } else {
@@ -2231,9 +2236,7 @@ fn assess_doctor_inner(
     }
     let names = out.requested.join(", ");
     let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
-    let host_selected = ask.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES);
-    out.verdict =
-        doctor_verdict_name(whole.ok, all_ok, loading, journal_selected, host_selected).to_string();
+    out.verdict = doctor_verdict_name(whole.ok, all_ok, loading, &ask.caps).to_string();
     if !whole.ok {
         out.summary = clip_n(&format!("unavailable: {}", whole.refusal), 1024);
     } else if out.verdict == "ready" {
@@ -2281,7 +2284,10 @@ fn assess_doctor_inner(
     // starting collection.  Keep fixture assessments independent of the
     // machine running them, and preserve a more specific existing refusal.
     if out.origin == "live" && (out.verdict == "ready" || out.verdict == "ready-load-unchecked") {
-        let timens = crate::platform::clock::check_timens_live();
+        let timens = crate::platform::clock::check_timens_for_record(&ask.caps, true);
+        if timens.ok && !timens.message.is_empty() && out.notes.len() < 16 {
+            out.notes.push(timens.message.clone());
+        }
         apply_record_clock_preflight(&mut out, &timens);
     }
     out
@@ -4974,8 +4980,9 @@ mod tests {
         // loads the journal object: help must say journal
         // selections stay load-unchecked.
         let help = doctor_usage();
+        assert!(!help.contains("load every requested object"));
         assert!(
-            help.contains("Journal selections stay load-unchecked."),
+            help.contains("journal and host objects stay load-unchecked."),
             "{help}"
         );
     }
@@ -4990,21 +4997,64 @@ mod tests {
         // journal selections stay explicitly load-unchecked
         // under --load-check, as do passive runs.
         use super::doctor_verdict_name;
-        for (whole, all, loading, journal, host, want) in [
-            (false, true, true, false, false, "unavailable"),
-            (true, false, true, false, false, "unavailable"),
-            (true, true, true, false, false, "ready"),
-            (true, true, true, true, false, "ready-load-unchecked"),
-            (true, true, true, false, true, "ready-load-unchecked"),
-            (true, true, false, false, false, "ready-load-unchecked"),
-            (true, true, false, true, false, "ready-load-unchecked"),
-            (true, true, false, false, true, "ready-load-unchecked"),
-            (false, false, false, false, false, "unavailable"),
+        for (whole, all, loading, names, expected) in [
+            (false, true, true, "dma-paths", "unavailable"),
+            (true, false, true, "attempt-trace", "unavailable"),
+            (
+                true,
+                true,
+                true,
+                "attempt-trace,mapping-lifecycle,copy-actual",
+                "ready",
+            ),
+            (
+                true,
+                true,
+                true,
+                "mapping-inventory,exposure-context",
+                "ready",
+            ),
+            (true, true, true, "census,mapping-inventory", "ready"),
+            (
+                true,
+                true,
+                true,
+                "conversion-journal",
+                "ready-load-unchecked",
+            ),
+            (true, true, true, "host-interfaces", "ready-load-unchecked"),
+            (true, true, true, "shared-buffers", "ready-load-unchecked"),
+            (
+                true,
+                true,
+                true,
+                "attempt-trace,dma-paths",
+                "ready-load-unchecked",
+            ),
+            (true, true, true, "object-lifetimes", "ready-load-unchecked"),
+            (
+                true,
+                true,
+                true,
+                "unknown-future-channel",
+                "ready-load-unchecked",
+            ),
+            (true, true, false, "attempt-trace", "ready-load-unchecked"),
+            (
+                true,
+                true,
+                false,
+                "conversion-journal",
+                "ready-load-unchecked",
+            ),
+            (true, true, false, "host-interfaces", "ready-load-unchecked"),
+            (false, false, false, "shared-buffers", "unavailable"),
         ] {
+            let ids = names.split(',').map(str::to_owned).collect::<Vec<_>>();
             assert_eq!(
-                doctor_verdict_name(whole, all, loading, journal, host),
-                want,
-                "whole={whole} all={all} loading={loading} journal={journal} host={host}"
+                doctor_verdict_name(whole, all, loading, &ids),
+                expected,
+                "whole={whole} all={all} loading={loading} names={names}"
             );
         }
     }

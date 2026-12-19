@@ -18,10 +18,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
-const FROZEN_VERBS: [&str; 9] = [
+const FROZEN_VERBS: [&str; 10] = [
     "record",
     "report",
     "compare",
+    "activity",
     "top",
     "doctor",
     "qualify",
@@ -37,7 +38,7 @@ const FROZEN_TOP_FLAGS: [&str; 3] = ["--help", "--version", "-h"];
 /// binds FROZEN_TOP_FLAGS alone); they are pinned here so a
 /// typo'd example token fails naming it.
 const FROZEN_TOP_EXAMPLE_FLAGS: [&str; 3] = ["--output", "--duration", "--strict"];
-const FROZEN_FLAGS: [(&str, &[&str]); 7] = [
+const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
     (
         "record",
         &[
@@ -89,6 +90,18 @@ const FROZEN_FLAGS: [(&str, &[&str]); 7] = [
             "--right-epoch",
             "--right-role",
             "--right-workload",
+            "--show-samples",
+            "-h",
+        ],
+    ),
+    (
+        "activity",
+        &[
+            "--allow-partial",
+            "--bins",
+            "--format",
+            "--help",
+            "--pool-windows",
             "-h",
         ],
     ),
@@ -99,23 +112,29 @@ const FROZEN_FLAGS: [(&str, &[&str]); 7] = [
             "--bridge",
             "--capability",
             "--compact",
+            "--compare-at",
             "--cp-object",
             "--device",
             "--duration",
             "--full",
             "--help",
+            "--host-object",
+            "--host-profile",
             "--interval",
             "--journal-callers",
             "--journal-object",
+            "--journal-profile",
             "--lc-object",
             "--long-lived-after",
             "--max-events-bytes",
             "--max-line-bytes",
             "--max-session-bytes",
+            "--no-wait",
             "--object",
             "--output",
             "--profile",
             "--profiles-dir",
+            "--refresh-range",
             "--strict",
             "-h",
         ],
@@ -173,8 +192,21 @@ const FROZEN_FLAGS: [(&str, &[&str]); 7] = [
         ],
     ),
 ];
-const FROZEN_FORMAT_VALUES: [&str; 3] = ["text", "json", "markdown"];
-const FROZEN_NOVALUE_FLAGS: [&str; 9] = [
+const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 3] = [
+    (
+        "report",
+        &[
+            "text",
+            "json",
+            "markdown",
+            "conversion-timing",
+            "virtio-hook-mix",
+        ],
+    ),
+    ("compare", &["text", "json"]),
+    ("activity", &["text", "json"]),
+];
+const FROZEN_NOVALUE_FLAGS: [&str; 12] = [
     "--help",
     "--allow-partial",
     "--compact",
@@ -184,11 +216,15 @@ const FROZEN_NOVALUE_FLAGS: [&str; 9] = [
     "--strict",
     "--journal-callers",
     "-h",
+    "--show-samples",
+    "--no-wait",
+    "--pool-windows",
 ];
-const MAN_VERBS: [&str; 7] = [
+const MAN_VERBS: [&str; 8] = [
     "record",
     "report",
     "compare",
+    "activity",
     "top",
     "doctor",
     "qualify",
@@ -363,7 +399,7 @@ fn synopsis_arity(text: &str, verb: &str) -> (BTreeSet<String>, BTreeSet<String>
     (takes_value, bare)
 }
 
-/// The closed `--format` enum from the report synopsis bracket.
+/// The closed `--format` enum from a verb’s synopsis bracket.
 fn format_values_from_synopsis(text: &str) -> BTreeSet<String> {
     let para = text.split("\n\n").next().unwrap_or("").replace('\n', " ");
     let open = "[--format ";
@@ -379,7 +415,14 @@ fn format_values_from_synopsis(text: &str) -> BTreeSet<String> {
 }
 
 fn check_format_values(verb: &str, live: &BTreeSet<String>) {
-    let frozen: BTreeSet<&str> = FROZEN_FORMAT_VALUES.into_iter().collect();
+    let frozen: BTreeSet<&str> = FROZEN_FORMAT_VALUES
+        .iter()
+        .find(|(name, _)| *name == verb)
+        .unwrap_or_else(|| panic!("no frozen --format values for {verb}"))
+        .1
+        .iter()
+        .copied()
+        .collect();
     let seen: BTreeSet<&str> = live.iter().map(String::as_str).collect();
     assert!(
         seen == frozen,
@@ -547,8 +590,18 @@ fn frozen_value_arity_matches_synopsis() {
 #[test]
 fn frozen_format_values_match_synopsis() {
     let bin = release_bin();
-    let live = format_values_from_synopsis(&run_help(&bin, "report"));
-    check_format_values("report", &live);
+    for (verb, flags) in FROZEN_FLAGS {
+        let has_format = FROZEN_FORMAT_VALUES.iter().any(|(name, _)| *name == verb);
+        assert_eq!(
+            flags.contains(&"--format"),
+            has_format,
+            "{verb} --format roster"
+        );
+        if has_format {
+            let live = format_values_from_synopsis(&run_help(&bin, verb));
+            check_format_values(verb, &live);
+        }
+    }
 }
 
 #[test]
@@ -556,14 +609,18 @@ fn format_guard_catches_extra_value() {
     // Negative control for the closed --format enum: an
     // in-memory synopsis offering xml must fail the guard,
     // naming the verb, the flag, and the extra value.
-    let live =
-        format_values_from_synopsis("usage: memveil report [--format text|json|markdown|xml] DIR");
+    let live = format_values_from_synopsis(concat!(
+        "usage: memveil report [--format ",
+        "text|json|markdown|conversion-timing|virtio-hook-mix|xml] DIR"
+    ));
     assert_eq!(
         live,
         BTreeSet::from([
             "text".to_string(),
             "json".to_string(),
             "markdown".to_string(),
+            "conversion-timing".to_string(),
+            "virtio-hook-mix".to_string(),
             "xml".to_string(),
         ])
     );
@@ -596,7 +653,8 @@ print("VERBS=" + ",".join(module.FROZEN_VERBS))
 print("TOP=" + ",".join(module.FROZEN_TOP_FLAGS))
 for verb in sorted(module.FROZEN_FLAGS):
     print("FLAGS:" + verb + "=" + ",".join(module.FROZEN_FLAGS[verb]))
-print("FORMAT=" + ",".join(module.FROZEN_FORMAT_VALUES))
+for verb in sorted(module.FROZEN_FORMAT_VALUES):
+    print("FORMAT:" + verb + "=" + ",".join(module.FROZEN_FORMAT_VALUES[verb]))
 print("NOVALUE=" + ",".join(sorted(module.FROZEN_NOVALUE_FLAGS)))
 "#;
     let out = Command::new("python3")
@@ -637,11 +695,22 @@ fn generator_frozen_matches_pins() {
         let want: Vec<String> = frozen_flags(verb).iter().map(ToString::to_string).collect();
         assert_eq!(get(&key), want, "gen-completions flags for {verb} drifted");
     }
-    let format: Vec<String> = FROZEN_FORMAT_VALUES
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    assert_eq!(get("FORMAT"), format, "--format values drifted");
+    assert_eq!(
+        dumped
+            .iter()
+            .filter(|(key, _)| key.starts_with("FORMAT:"))
+            .count(),
+        FROZEN_FORMAT_VALUES.len(),
+        "generator has an extra or missing --format enum"
+    );
+    for (verb, formats) in FROZEN_FORMAT_VALUES {
+        let expected: Vec<String> = formats.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            get(&format!("FORMAT:{verb}")),
+            expected,
+            "{verb} --format values drifted"
+        );
+    }
     let mut novalue: Vec<String> = FROZEN_NOVALUE_FLAGS
         .iter()
         .map(ToString::to_string)
@@ -789,10 +858,6 @@ fn gen_completions_covers_frozen() {
             assert!(zsh.contains(flag), "zsh lacks memveil {verb} {flag}");
         }
     }
-    for value in FROZEN_FORMAT_VALUES {
-        assert!(bash.contains(value), "bash lacks --format {value}");
-        assert!(zsh.contains(value), "zsh lacks --format {value}");
-    }
     if !on_path("bash") {
         eprintln!("skip: bash absent, syntax gate runs where bash exists");
         return;
@@ -817,10 +882,18 @@ fn gen_completions_zsh_format_action() {
     let out = dir.join("comp");
     gen_completions(&script, &out);
     let zsh = std::fs::read_to_string(out.join("_memveil")).expect("zsh reads back");
-    assert!(
-        zsh.contains("'--format[output format]:format:(text json markdown)'"),
-        "zsh --format action: {zsh}"
-    );
+    for (verb, formats) in FROZEN_FORMAT_VALUES {
+        let branch = zsh
+            .split_once(&format!("        {verb})\n"))
+            .and_then(|(_, tail)| tail.split_once("            ;;"))
+            .unwrap_or_else(|| panic!("zsh has no {verb} completion branch"))
+            .0;
+        let action = format!("'--format[output format]:format:({})'", formats.join(" "));
+        assert!(
+            branch.contains(&action),
+            "{verb} zsh --format action: {branch}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -882,27 +955,13 @@ fn gen_completions_bash_functional() {
     };
     assert_eq!(complete(&["memveil", ""], 1), sorted(&FROZEN_VERBS));
     assert_eq!(complete(&["memveil", "-"], 1), sorted(&FROZEN_TOP_FLAGS));
-    assert_eq!(
-        complete(&["memveil", "record", "-"], 2),
-        sorted(frozen_flags("record"))
-    );
-    // Every flag-bearing verb gets the full-set case: the
-    // hyphenated `bind-profile` stem once emitted an invalid
-    // bash identifier (empty completion + `command not found`
-    // on source), and `doctor`/`qualify` had no functional
-    // coverage at all.
-    assert_eq!(
-        complete(&["memveil", "bind-profile", "-"], 2),
-        sorted(frozen_flags("bind-profile"))
-    );
-    assert_eq!(
-        complete(&["memveil", "doctor", "-"], 2),
-        sorted(frozen_flags("doctor"))
-    );
-    assert_eq!(
-        complete(&["memveil", "qualify", "-"], 2),
-        sorted(frozen_flags("qualify"))
-    );
+    for (verb, flags) in FROZEN_FLAGS {
+        assert_eq!(
+            complete(&["memveil", verb, "-"], 2),
+            sorted(flags),
+            "{verb} bash flags"
+        );
+    }
     assert_eq!(
         complete(&["memveil", "report", "--for"], 2),
         vec!["--format".to_string()]
@@ -914,10 +973,14 @@ fn gen_completions_bash_functional() {
         complete(&["memveil", "top", "--allow"], 2),
         vec!["--allow-partial".to_string()]
     );
-    assert_eq!(
-        complete(&["memveil", "report", "--format", ""], 3),
-        sorted(&FROZEN_FORMAT_VALUES)
-    );
+    for (verb, formats) in FROZEN_FORMAT_VALUES {
+        assert_eq!(
+            complete(&["memveil", verb, "--format", ""], 3),
+            sorted(formats),
+            "{verb} bash --format values"
+        );
+    }
+    assert!(complete(&["memveil", "top", "--format", ""], 3).is_empty());
     assert!(complete(&["memveil", "record", "--output", ""], 3).is_empty());
     assert!(complete(&["memveil", "bogus", "--"], 2).is_empty());
     let _ = std::fs::remove_dir_all(&dir);

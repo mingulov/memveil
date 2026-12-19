@@ -11,6 +11,11 @@ From the unpacked portable bundle root:
 ```sh
 bin/memveil report --format text examples/ordinary-dma-synthetic
 bin/memveil report --format markdown examples/ordinary-dma-synthetic
+```
+
+For terminal replay:
+
+```sh
 bin/memveil top --compact --interval 1s examples/ordinary-dma-synthetic
 ```
 

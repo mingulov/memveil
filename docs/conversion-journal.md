@@ -40,6 +40,14 @@ different distribution image does not admit a source. Admission, actual
 attachment and complete observation remain separate. A profile status word
 does not qualify an artifact. Caller measurements require separate evidence.
 
+The standalone TDX and two Hyper-V TDX **journal** templates describe
+prepare/finish hooks. The shipped journal producer and native attachment
+catalogue observe the generic wrappers described above. Those declarations
+are not interchangeable: matching hashes alone would not demonstrate that
+the attached hook set and ABI implement a TDX journal template. The separate
+TDX `host-interfaces` object and its synthetic replay do not qualify the
+`conversion-journal` source or establish live hardware behavior.
+
 ## Conversion witness
 
 Shipping `record` asserts no owned module, so driven tuples carry unresolved

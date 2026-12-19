@@ -22,13 +22,10 @@
 //! not a refusal).
 
 use super::buffers::NativeBuffers;
-use super::buffers::{
-    BUFFERS_PROFILE_NOT_ADMITTED, buffers_heap_present, buffers_preflight,
-    buffers_tracepoints_present,
-};
+use super::buffers::{BUFFERS_PROFILE_NOT_ADMITTED, BuffersScope, buffers_gate};
 use super::collector::{Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult};
 use super::dma::NativeDma;
-use super::dma::{DMA_PROFILE_NOT_ADMITTED, dma_preflight};
+use super::dma::{DMA_PAGE_PROFILE, DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight};
 use super::host::{
     HostDispatch, HostReadiness, HostRuntimeEvidence, NativeHost, admit_host,
     fix_for_host_discovery, gather_host_evidence, host_loader_for_bin, host_preflight,
@@ -75,9 +72,9 @@ use crate::platform::narrow::{
     read_live_config, verify_object, verify_object_program,
 };
 use crate::platform::profiles::{
-    Profile, ProfileHook, default_receipts_dir, hook_site_paths_agree, load_profiles,
-    parse_profile_bytes, select_attempt_hook, select_profile, tracing_gap, verify_live_interfaces,
-    verify_live_receipt, verify_qualification_receipt,
+    BUFFERS_EVENTS_ONLY_PROFILE, Profile, ProfileHook, default_receipts_dir, hook_site_paths_agree,
+    load_profiles, parse_profile_bytes, select_attempt_hook, select_profile, tracing_gap,
+    verify_live_interfaces, verify_live_receipt, verify_qualification_receipt,
 };
 use crate::platform::reader::{
     host_file_denied, open_evidence_reader, read_evidence, read_host_file, readlink_self,
@@ -1532,6 +1529,24 @@ fn live_doc(doc: &Profile) -> bool {
     }
     !parse_narrow_note(&doc.identity.source.note).ok
 }
+/// The optional ordinary subprofiles require an explicit standalone
+/// selection and live verification. Neither can be a default fallback.
+fn explicit_ordinary_scope(profile_id: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match profile_id {
+        DMA_PAGE_PROFILE => Some((
+            CAP_DMA_PATHS,
+            "page/coherent DMA requires standalone dma-paths and live verification",
+            DMA_PROFILE_NOT_ADMITTED,
+        )),
+        BUFFERS_EVENTS_ONLY_PROFILE => Some((
+            CAP_SHARED_BUFFERS,
+            "events-only profile requires standalone shared-buffers and live verification",
+            BUFFERS_PROFILE_NOT_ADMITTED,
+        )),
+        _ => None,
+    }
+}
+
 /// Decide admission: scan, object statics, hook, binding.
 ///
 /// Explicit mode resolves one doc (file first, then id)
@@ -1663,12 +1678,23 @@ pub fn decide_record(
     let want_explicit = has_explicit;
     if want_explicit {
         match resolve_explicit_doc(explicit, profiles, kernel) {
-            Ok(doc) => candidates.push(doc),
+            Ok(doc) => {
+                if let Some((capability, reason, code)) = explicit_ordinary_scope(&doc.profile_id)
+                    && (ask.caps.as_slice() != [capability]
+                        || doc.status != "reference-unvalidated"
+                        || !live_doc(&doc))
+                {
+                    return refuse_scan_code(reason.to_string(), code);
+                }
+                candidates.push(doc);
+            }
             Err(diagnostic) => return refuse_scan(diagnostic),
         }
     } else {
         for p in profiles {
-            if covers(kernel, p) {
+            // Reduced scopes are never automatic fallbacks, even in an
+            // external manifest that deliberately lists them.
+            if explicit_ordinary_scope(&p.profile_id).is_none() && covers(kernel, p) {
                 candidates.push(p.clone());
             }
         }
@@ -3293,9 +3319,10 @@ pub fn run_collector_with<W: WriterSource>(
     // failure refuses under the single dma code. Dma has
     // no runtime-technology leg: the ordinary host profile
     // binds the channel wherever live verification passes.
+    let dma_scope = DmaScope::for_profile(&decision.profile.profile_id);
     let mut dma_preflight_offsets: Option<[u64; 3]> = None;
     if precheck.caps.iter().any(|cap| cap == CAP_DMA_PATHS) {
-        let preflight = dma_preflight(root);
+        let preflight = dma_preflight(root, dma_scope);
         if !preflight.ok {
             return RunResult {
                 exit_code: EXIT_REFUSAL,
@@ -3308,69 +3335,35 @@ pub fn run_collector_with<W: WriterSource>(
                 trusted: true,
             };
         }
-        dma_preflight_offsets = Some(preflight.offsets);
+        if dma_scope == DmaScope::Full {
+            dma_preflight_offsets = Some(preflight.offsets);
+        }
     }
-    // The buffers geometry/offset preflight runs after live
-    // binding clears and before any loader call, with the
-    // heap-presence, iterator-target, and tracepoint-presence
-    // legs behind it: every failure refuses under the single
-    // buffers code. Like dma, buffers has no
-    // runtime-technology leg: the ordinary host profile binds
-    // the channel wherever live verification passes.
-    let mut buffers_preflight_offsets: Option<[u64; 5]> = None;
+    // The selected scope controls only whether a snapshot iterator is
+    // requested. Shared object, event BTF, heap and tracepoint checks
+    // remain identical and precede loader construction in both scopes.
+    let mut buffers_preflight_offsets = None;
     if precheck.caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS) {
-        let preflight = buffers_preflight(root);
-        if !preflight.ok {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic: preflight.reason.clone(),
-                fix: String::new(),
-                code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
-                unknown: preflight.unknown,
-                trusted: true,
-            };
+        match buffers_gate(
+            root,
+            BuffersScope::for_profile(&decision.profile.profile_id),
+        ) {
+            Ok(offsets) => buffers_preflight_offsets = Some(offsets),
+            Err(failure) => {
+                return RunResult {
+                    exit_code: EXIT_REFUSAL,
+                    end_reason: String::new(),
+                    outcome: String::new(),
+                    diagnostic: failure.reason,
+                    fix: String::new(),
+                    code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
+                    unknown: failure.unknown,
+                    trusted: true,
+                };
+            }
         }
-        if !buffers_heap_present(root) {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic: "buffers heap unavailable: no system heap".to_string(),
-                fix: String::new(),
-                code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
-                unknown: false,
-                trusted: true,
-            };
-        }
-        if !preflight.iter_target {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic: "buffers iterator unavailable: no bpf_iter_dmabuf".to_string(),
-                fix: String::new(),
-                code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
-                unknown: false,
-                trusted: true,
-            };
-        }
-        if !buffers_tracepoints_present(root) {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic: "buffers tracepoints unavailable".to_string(),
-                fix: String::new(),
-                code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
-                unknown: false,
-                trusted: true,
-            };
-        }
-        buffers_preflight_offsets = Some(preflight.offsets);
     }
-    let timens = check_timens_live();
+    let timens = crate::platform::clock::check_timens_for_record(&precheck.caps, root.is_empty());
     if !timens.ok {
         return RunResult {
             exit_code: EXIT_REFUSAL,
@@ -3489,6 +3482,12 @@ pub fn run_collector_with<W: WriterSource>(
     }
     cfg.guest = env.guest.clone();
     cfg.evidence.push(decision_item(decision.reason.clone()));
+    if timens.ok && !timens.message.is_empty() {
+        cfg.evidence.push(value_item(
+            "clock.time_namespace".into(),
+            "compiled-out.builtin-proc-config".into(),
+        ));
+    }
     cfg.evidence.push(value_item(
         "object.sha256".to_string(),
         decision.object_sha.clone(),
@@ -3613,6 +3612,7 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
+    dma.set_scope(dma_scope);
     if want_dma && let Some(offsets) = dma_preflight_offsets {
         dma.set_preflighted_offsets(offsets);
     }
@@ -3928,6 +3928,44 @@ mod tests {
         let buffers_mixed = parse_requested_caps("attempt-trace,shared-buffers");
         assert!(buffers_mixed.ok, "{}", buffers_mixed.err);
         assert!(dma_mixed.unwired.is_empty());
+    }
+
+    #[test]
+    fn buffers_events_only_requires_an_explicit_standalone_live_profile() {
+        use crate::capture::buffers::BUFFERS_PROFILE_NOT_ADMITTED;
+        use crate::model::exposure::CAP_SHARED_BUFFERS;
+        use crate::platform::profiles::{
+            BUFFERS_EVENTS_ONLY_PROFILE, Profile, parse_profile_bytes,
+        };
+        let doc = parse_profile_bytes(include_bytes!(
+            "../../profiles/explicit/linux-7.0.14-x86-buffers-events-only.json"
+        ))
+        .expect("experimental profile parses");
+        let decide = |doc: Profile, explicit: bool, capability: &str| {
+            decide_record(
+                "/nonexistent-buffers-readiness-root",
+                &scan_kernel(),
+                &[doc],
+                BUFFERS_EVENTS_ONLY_PROFILE,
+                explicit,
+                "",
+                "",
+                "",
+                capability,
+                "",
+                "",
+            )
+        };
+        let automatic = decide(doc.clone(), false, CAP_SHARED_BUFFERS);
+        assert_eq!(automatic.refusal, "no profile covers this kernel");
+        let mixed = decide(doc.clone(), true, "attempt-trace,shared-buffers");
+        assert_eq!(mixed.refusal_code, BUFFERS_PROFILE_NOT_ADMITTED);
+        assert!(mixed.refusal.contains("standalone"));
+        let mut validated = doc;
+        validated.status = "validated".to_string();
+        let forbidden = decide(validated, true, CAP_SHARED_BUFFERS);
+        assert_eq!(forbidden.refusal_code, BUFFERS_PROFILE_NOT_ADMITTED);
+        assert!(forbidden.refusal.contains("live verification"));
     }
 
     fn scan_kernel() -> KernelInfo {
@@ -4930,6 +4968,59 @@ mod tests {
             "{}",
             decision.refusal
         );
+    }
+
+    #[test]
+    fn page_coherent_dma_requires_explicit_standalone_live_admission() {
+        let doc = crate::platform::profiles::parse_profile_bytes(include_bytes!(
+            "../../profiles/explicit/linux-x86-64-dma-page-coherent.json"
+        ))
+        .expect("narrow profile");
+        assert_eq!(doc.profile_id, super::DMA_PAGE_PROFILE);
+        let kernel = scan_kernel();
+        let root = fixture("tests/fixtures/scan/notracing");
+        let profiles_dir = fixture("tests/fixtures/scan/profiles");
+        let decide = |docs: &[crate::platform::profiles::Profile], selector: &str, caps: &str| {
+            decide_record(
+                &root,
+                &kernel,
+                docs,
+                selector,
+                !selector.is_empty(),
+                "",
+                "",
+                "",
+                caps,
+                &profiles_dir,
+                "",
+            )
+        };
+        let default = decide(std::slice::from_ref(&doc), "", "dma-paths");
+        assert!(!default.ok);
+        assert!(
+            default.refusal.contains("no profile covers"),
+            "{}",
+            default.refusal
+        );
+        let mixed = decide(
+            std::slice::from_ref(&doc),
+            &doc.profile_id,
+            "dma-paths,attempt-trace",
+        );
+        assert!(!mixed.ok);
+        assert!(
+            mixed.refusal.contains("requires standalone dma-paths"),
+            "{}",
+            mixed.refusal
+        );
+        let mut wrong_status = doc.clone();
+        wrong_status.status = "validated".into();
+        let exact_without_live = decide(
+            std::slice::from_ref(&wrong_status),
+            &wrong_status.profile_id,
+            "dma-paths",
+        );
+        assert!(!exact_without_live.ok);
     }
 
     #[test]

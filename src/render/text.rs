@@ -12,7 +12,8 @@ use super::context::{measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
 use crate::analysis::journal_regions::JournalRegions;
-use crate::model::exposure::{DETAIL, ExposureFact, Quality};
+use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_SHARE};
+use crate::model::exposure::{DETAIL, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN};
 use crate::model::metric::Metric;
 use crate::model::report::Report;
 use crate::model::session::Channel;
@@ -81,6 +82,50 @@ fn quality_loss_text(quality: &Quality) -> String {
         None => out.push_str("unknown"),
     }
     out
+}
+
+/// Bind only the literal, commitment-verified mapping sweep sample.
+/// Source coverage may include the closing record's timestamp by widening
+/// its exclusive end. The observed read span must not inherit that change.
+fn mapping_read_offsets(rep: &Report) -> Option<(u64, u64)> {
+    const SOURCE: &str = "mapping-inventory-scan";
+    if rep.integrity_status != "verified" || rep.commitment_status != "verified" {
+        return None;
+    }
+    let mut samples =
+        rep.exposure.samples.iter().filter(|sample| {
+            sample.source_id == SOURCE && sample.sample_id == "mapping-sweep-count"
+        });
+    let sample = samples.next()?;
+    if samples.next().is_some()
+        || sample.units != "count"
+        || sample.scope != "guest-view"
+        || sample.atomicity != "interval"
+        || !sample.counts.iter().any(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "mmio-entries" | "dax-entries" | "pci-devices" | "dax-devices"
+            )
+        })
+        || sample.start_time < rep.window_start_ns
+        || sample.start_time > sample.end_time
+        || sample.end_time > rep.window_end_ns
+    {
+        return None;
+    }
+    let mut sources = rep.exposure.sources.iter().filter(|source| {
+        source.source_id == SOURCE
+            && source.window_start_ns <= sample.start_time
+            && sample.end_time <= source.window_end_ns
+            && (sample.start_time < source.window_end_ns
+                || source.window_start_ns == source.window_end_ns)
+    });
+    let source = sources.next()?;
+    (sources.next().is_none() && matches!(source.status.as_str(), "available" | "partial"))
+        .then_some((
+            sample.start_time - rep.window_start_ns,
+            sample.end_time - rep.window_start_ns,
+        ))
 }
 
 /// Exposure coverage, objects, and baseline samples, or ""
@@ -171,6 +216,12 @@ fn exposure_text(rep: &Report) -> String {
         out.push_str(&quality_loss_text(&sample.quality));
         out.push('\n');
     }
+    if let Some((start, end)) = mapping_read_offsets(rep) {
+        out.push_str(&format!(
+            "  mapping inventory sweep: +{start} to +{end} ns from capture start ({} ns read span; snapshot only)\n",
+            end - start,
+        ));
+    }
     if let Some(deltas) =
         crate::capture::direct_map::reconcile_report_samples(&rep.session_id, &rep.exposure)
     {
@@ -199,6 +250,7 @@ fn exposure_text(rep: &Report) -> String {
             out.push_str("]\n");
         }
     }
+    out.push_str(&super::context_timeline::render(rep));
     out.push_str(&exposure_facts_text(rep));
     out
 }
@@ -246,9 +298,29 @@ fn policy_text(rep: &Report) -> String {
     out
 }
 
-/// A typed TDX request label is not a resulting memory state. Older
-/// captures record transport direction only, so they get no label.
-pub(super) fn tdx_request_marker(fact: &ExposureFact) -> &'static str {
+fn lifetime_callback_marker(fact: &ExposureFact) -> Option<&'static str> {
+    if fact.source_id != "object-lineage"
+        || fact.kind != LT_FACT_KIND
+        || fact.semantics != "lifecycle"
+        || fact.clock_domain != WINDOW_CLOCK_DOMAIN
+        || fact.native_result.is_none()
+    {
+        return None;
+    }
+    match fact.direction.as_str() {
+        LT_FACT_SHARE => Some(" callback=share"),
+        LT_FACT_RESTORE => Some(" callback=restore"),
+        _ => None,
+    }
+}
+
+/// These labels come from typed recorded payloads, not an independent
+/// certification or a resulting memory state. TDX transport-direction
+/// labels in older captures do not identify a requested conversion.
+pub(super) fn exposure_operation_marker(fact: &ExposureFact) -> &'static str {
+    if let Some(marker) = lifetime_callback_marker(fact) {
+        return marker;
+    }
     match (
         fact.source_id.as_str(),
         fact.kind.as_str(),
@@ -261,6 +333,26 @@ pub(super) fn tdx_request_marker(fact: &ExposureFact) -> &'static str {
             " requested=restore"
         }
         _ => "",
+    }
+}
+
+pub(super) fn push_exposure_fact_window(out: &mut String, fact: &ExposureFact) {
+    // The lifetime writer uses zero for an unmatched entry and encodes
+    // uncertainty as end minus start. Keep its known return, not [0,end).
+    if lifetime_callback_marker(fact).is_some()
+        && fact.observed_start == 0
+        && fact.observed_end != 0
+        && fact.observed_uncertainty == fact.observed_end
+    {
+        out.push_str("entry unknown; return at ");
+        out.push_str(&format_u64(fact.observed_end));
+        out.push_str(" ns");
+    } else {
+        out.push('[');
+        out.push_str(&format_u64(fact.observed_start));
+        out.push(',');
+        out.push_str(&format_u64(fact.observed_end));
+        out.push(')');
     }
 }
 
@@ -282,7 +374,7 @@ fn exposure_facts_text(rep: &Report) -> String {
         out.push_str(&escape_text(&fact.kind));
         out.push(' ');
         out.push_str(&escape_text(&fact.semantics));
-        out.push_str(tdx_request_marker(fact));
+        out.push_str(exposure_operation_marker(fact));
         out.push_str(" peer=");
         out.push_str(&escape_text(&fact.peer_class));
         out.push_str(" result=");
@@ -290,11 +382,9 @@ fn exposure_facts_text(rep: &Report) -> String {
             Some(result) => out.push_str(&result.to_string()),
             None => out.push_str(&escape_text(&fact.native_result_reason)),
         }
-        out.push_str(" [");
-        out.push_str(&format_u64(fact.observed_start));
-        out.push(',');
-        out.push_str(&format_u64(fact.observed_end));
-        out.push_str(")\n");
+        out.push(' ');
+        push_exposure_fact_window(&mut out, fact);
+        out.push('\n');
     }
     out
 }
@@ -500,26 +590,345 @@ fn pool_occupancy(rep: &Report) -> (Option<u64>, Option<u64>, usize, usize) {
     (used, cap, full, gauges.len())
 }
 
+/// Show offline residency only once the final bytes and metadata bear
+/// a verified commitment. All counts concern the retained cohort.
+fn dma_buf_residency_lines(rep: &Report) -> Vec<String> {
+    if rep.integrity_context != "capture"
+        || rep.integrity_status != "verified"
+        || rep.commitment_status != "verified"
+    {
+        return Vec::new();
+    }
+    let Some(history) = crate::analysis::buffer_residency::summarize(rep) else {
+        return Vec::new();
+    };
+    if let Some(clipped) = history.clipped {
+        use crate::analysis::buffer_residency::TurnoverClip;
+        let reason = match clipped {
+            TurnoverClip::Candidates(n) => {
+                format!("report budget withheld {n} possible endpoint observations")
+            }
+            TurnoverClip::Unclassified => {
+                "withheld report detail could not be classified".to_string()
+            }
+        };
+        return vec![format!(
+            "DMA-BUF turnover: unavailable ({reason}; ordering and uniqueness unproven)"
+        )];
+    }
+    let mut lines = vec![format!(
+        "DMA-BUF turnover (retained lineages): {} paired, {} export only, {} final release only, {} unresolved; {} unqualified endpoint observations",
+        history.paired,
+        history.export_only,
+        history.release_only,
+        history.unresolved,
+        history.unqualified,
+    )];
+    let (Some(median), Some(longest)) = (history.median_ns, history.longest_ns) else {
+        lines.push(
+            "DMA-BUF paired timing: unavailable without a qualified ordered pair".to_string(),
+        );
+        return lines;
+    };
+    let overlap = history.peak_overlap.map_or_else(
+        || "positive overlap not established".to_string(),
+        |peak| format!("peak overlap at least {peak} among paired spans"),
+    );
+    lines.push(format!(
+        "DMA-BUF export-to-final-release observation bounds: median {}, longest {}; {overlap}",
+        buffer_observation_interval(median),
+        buffer_observation_interval(longest),
+    ));
+    lines
+}
+
+fn buffer_observation_interval((min, max): (u64, u64)) -> String {
+    let millis = |ns: u64| {
+        let whole = ns / 1_000_000;
+        let fraction = ns % 1_000_000;
+        if fraction == 0 {
+            whole.to_string()
+        } else {
+            let digits = format!("{fraction:06}");
+            format!("{whole}.{}", digits.trim_end_matches('0'))
+        }
+    };
+    if min == max {
+        format!("{} ms", millis(min))
+    } else {
+        format!("{} to {} ms", millis(min), millis(max))
+    }
+}
+
+fn dma_buf_importer_gap_line(rep: &Report) -> Option<String> {
+    if rep.integrity_context != "capture"
+        || rep.integrity_status != "verified"
+        || rep.commitment_status != "verified"
+    {
+        return None;
+    }
+    let gap = crate::analysis::buffer_residency::importer_gap(rep)?;
+    let line = "DMA-BUF importer map-to-unmap observation gap";
+    if gap.clipped {
+        return Some(format!("{line}: unavailable (retained detail clipped)"));
+    }
+    if gap.anonymous_observation {
+        return Some(format!(
+            "{line}: unavailable (an edge observation has no usable identity)"
+        ));
+    }
+    let Some(median) = gap.median_ns else {
+        return Some(format!(
+            "{line}: unavailable (no qualified ordered cycle; {} unresolved; {} unqualified edge rows)",
+            gap.unresolved, gap.unqualified
+        ));
+    };
+    Some(format!(
+        "{line}: median {} ({} paired, {} unresolved; {} unqualified edge rows); callback timing, not DMA lifetime",
+        buffer_observation_interval(median),
+        gap.paired,
+        gap.unresolved,
+        gap.unqualified,
+    ))
+}
+
+/// Only a verified final capture can establish a reference cohort.
+fn dma_buf_reference_activity_line(rep: &Report) -> Option<String> {
+    if rep.integrity_context != "capture"
+        || rep.integrity_status != "verified"
+        || rep.commitment_status != "verified"
+    {
+        return None;
+    }
+    let activity = crate::analysis::buffer_residency::reference_activity(rep)?;
+    let Some(peak) = activity.max_per_generation else {
+        return Some(format!(
+            "DMA-BUF reference activity: unavailable without a qualified generation; {} retained typed rows not grouped",
+            activity.unqualified,
+        ));
+    };
+    let inventory = if activity.iterator_excluded {
+        "recorded events-only profile; collector reported inventory not requested"
+    } else {
+        "inventory may contribute put observations"
+    };
+    Some(format!(
+        "DMA-BUF reference activity: {} qualified retained rows across {} capture-local generations, max {peak} on one, {} with both saved get and put roles; {} retained typed rows not grouped ({inventory}; not pairs or holder counts)",
+        activity.qualified,
+        activity.generations,
+        activity.generations_with_both_roles,
+        activity.unqualified,
+    ))
+}
+
+/// Render bounded diagnostic counts only alongside a verified final capture.
+/// The generic environment annotation is not itself commitment-bound.
+fn dma_buf_allocation_join_line(rep: &Report) -> Option<String> {
+    use crate::capture::buffer_ledger::{
+        ALLOCATION_JOIN_EVIDENCE, AllocationJoinCounts, AllocationJoinReason,
+    };
+    if rep.integrity_context != "capture"
+        || rep.integrity_status != "verified"
+        || rep.commitment_status != "verified"
+    {
+        return None;
+    }
+    let mut matching = rep
+        .env
+        .evidence
+        .iter()
+        .filter(|row| row.source == ALLOCATION_JOIN_EVIDENCE);
+    let value = matching.next()?;
+    if matching.next().is_some() || value.item_type != "provenance" {
+        return None;
+    }
+    let counts = AllocationJoinCounts::parse(&value.interpretation)?;
+    let confirmed = counts.count(AllocationJoinReason::Confirmed);
+    let mut line = format!(
+        "DMA-BUF allocation joins (collector annotation, not commitment-bound): {confirmed}/{} retained successful ioctl rows confirmed",
+        counts.total()
+    );
+    let causes: Vec<_> = counts
+        .withheld()
+        .map(|(n, reason)| format!("{reason}: {n}"))
+        .collect();
+    if !causes.is_empty() {
+        line.push_str("; withheld: ");
+        line.push_str(&causes.join(", "));
+    }
+    Some(line)
+}
+
+/// Show a bounded view of how retained use windows distribute over queue
+/// generations. Tokens are only join keys: display ordinals never reveal
+/// the token or the vdev/queue wire slot. Missing windows do not prove idle.
+fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<String> {
+    const ROW_LIMIT: usize = 4;
+    struct Scope<'a> {
+        token: &'a str,
+        queue: usize,
+        generation: u64,
+        identity_usable: bool,
+        partial: bool,
+        windows: u64,
+        calls: Option<u64>,
+    }
+    let proved = |quality: &crate::model::exposure::ChannelQuality| {
+        quality.status == "complete_for_scope" && quality.loss == Some(0)
+    };
+    let mut coverage = rep
+        .exposure
+        .sources
+        .iter()
+        .filter(|row| row.source_id == source)
+        .peekable();
+    let source_partial = rep.exposure_facts_withheld > 0
+        || coverage.peek().is_none()
+        || coverage.any(|row| {
+            row.status != "available" || [0, 2, 4].iter().any(|&i| !proved(&row.quality[i]))
+        });
+    let count = |n: u64, noun| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
+    let mut scopes: Vec<Scope<'_>> = Vec::with_capacity(ROW_LIMIT);
+    let mut queue_count = 0;
+    for object in rep.exposure.objects.iter().filter(|row| {
+        row.origin_source == source
+            && row.object_class == "queue"
+            && row.namespace == "session_token"
+            && row.generation != 0
+    }) {
+        let token = object.object_token.as_str();
+        if let Some(duplicate) = scopes
+            .iter_mut()
+            .find(|row| row.token == token && row.generation == object.generation)
+        {
+            // Even a duplicate past the display cap voids that join.
+            duplicate.identity_usable = false;
+            continue;
+        }
+        if scopes.len() == ROW_LIMIT {
+            continue;
+        }
+        let queue = scopes
+            .iter()
+            .find(|row| row.token == token)
+            .map(|row| row.queue)
+            .unwrap_or_else(|| {
+                queue_count += 1;
+                queue_count
+            });
+        scopes.push(Scope {
+            token,
+            queue,
+            generation: object.generation,
+            identity_usable: !object.uncertainty.alias_unknown && !object.uncertainty.reuse_unknown,
+            partial: source_partial
+                || object.uncertainty.loss_unknown
+                || object.uncertainty.events_missed,
+            windows: 0,
+            calls: Some(0),
+        });
+    }
+    let mut unrepresented = 0;
+    for fact in rep.exposure_facts.iter().filter(|fact| {
+        fact.source_id == source
+            && fact.kind == "queue-use-window"
+            && fact.direction == "uses-unknown"
+    }) {
+        let scope = scopes.iter_mut().find(|row| {
+            row.identity_usable
+                && fact.semantics == "state"
+                && fact.object_token.present
+                && fact.object_token.value.as_deref() == Some(row.token)
+                && fact.generation == row.generation
+                && proved(&fact.quality[2])
+        });
+        if let Some(scope) = scope {
+            scope.windows += 1;
+            scope.calls = scope
+                .calls
+                .and_then(|total| total.checked_add(fact.length_bytes));
+            scope.partial |= !proved(&fact.quality[0]) || !proved(&fact.quality[4]);
+        } else {
+            unrepresented += 1;
+        }
+    }
+    let mut lines: Vec<_> = scopes
+        .iter()
+        .map(|row| {
+            let evidence = if !row.identity_usable {
+                "queue identity uncertain; use not attributed".to_string()
+            } else if row.windows == 0 {
+                "no retained use window".to_string()
+            } else {
+                let calls = row.calls.map_or_else(
+                    || "unknown observed use-hook calls (count overflow)".to_string(),
+                    |n| count(n, "observed use-hook call"),
+                );
+                format!("{}, {calls}", count(row.windows, "retained use window"))
+            };
+            let partial = if row.partial {
+                "; scope completeness unproven"
+            } else {
+                ""
+            };
+            format!(
+                "virtio queue scope {} generation {} (capture-local): {evidence}{partial}",
+                row.queue, row.generation,
+            )
+        })
+        .collect();
+    if total > scopes.len() as u64 {
+        lines.push(format!(
+            "virtio queue scope detail: {} not shown",
+            count(
+                total - scopes.len() as u64,
+                "additional retained generation row"
+            ),
+        ));
+    }
+    if unrepresented > 0 {
+        lines.push(format!(
+            "virtio queue scope detail: {} not represented in scope detail (unshown or unusable queue identity)",
+            count(unrepresented, "retained use window"),
+        ));
+    }
+    lines
+}
+
 /// Explain retained ordinary observations without treating wire slots as
 /// generic bytes or equating a quiet/partial capture with absent activity.
 /// The same bounded view is used by text, Markdown and replay top.
 fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
+    use crate::capture::buffer_ledger::{BF_REF_GET, BF_REF_LEGACY, BF_REF_PUT};
     const DMA: &str = "dma-virtio-paths";
     const BUFFERS: &str = "heap-dmabuf-objects";
     let saw_source = |id| rep.exposure.sources.iter().any(|row| row.source_id == id);
     let count = |n: u64, noun| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
+    let mut lines = Vec::new();
     let dma = rep
         .exposure_facts
         .iter()
         .filter(|fact| fact.source_id == DMA);
-    let queues = rep
-        .exposure
-        .objects
-        .iter()
-        .filter(|row| row.origin_source == DMA && row.object_class == "queue")
-        .count() as u64;
-    let mut lines = Vec::new();
+    let full =
+        !rep.exposure.sources.iter().any(|row| {
+            row.source_id == DMA && row.profile_id == crate::capture::dma::DMA_PAGE_PROFILE
+        });
+    let queues = if full {
+        rep.exposure
+            .objects
+            .iter()
+            .filter(|row| row.origin_source == DMA && row.object_class == "queue")
+            .count() as u64
+    } else {
+        0
+    };
     if saw_source(DMA) || queues > 0 || dma.clone().next().is_some() {
+        let label = if full {
+            "DMA paths"
+        } else {
+            lines.push("DMA scope: page mapping and coherent allocation only; scatter-gather and virtio queue coverage unavailable (not selected)".to_string());
+            "DMA page/coherent"
+        };
         let mut operations = 0;
         let mut outcomes = [0; 3];
         let mut paths = [0; 3];
@@ -548,7 +957,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
                 {
                     releases += 1;
                 }
-                ("queue-use-window", "uses-unknown") => {
+                ("queue-use-window", "uses-unknown") if full => {
                     use_windows += 1;
                     calls = calls.and_then(|total| total.checked_add(fact.length_bytes));
                 }
@@ -556,35 +965,45 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
             }
         }
         if operations == 0 && releases == 0 {
-            lines.push("DMA paths: no outer results retained".to_string());
+            lines.push(format!("{label}: no outer results retained"));
+        } else if !full {
+            lines.push(format!(
+                "{label}: {} ({} successful, {} failed, {} unknown), {}; SWIOTLB association not observed",
+                count(operations, "retained map/alloc result"),
+                outcomes[0], outcomes[1], outcomes[2],
+                count(releases, "unmap/free observation"),
+            ));
         } else {
             lines.push(format!(
-                "DMA paths: {} ({} successful, {} failed, {} unknown), {}; SWIOTLB association: {}, {} no matched bounce with coverage, {} unknown (not a physical DMA path)",
+                "{label}: {} ({} successful, {} failed, {} unknown), {}; SWIOTLB association: {}, {} no matched bounce with coverage, {} unknown (not a physical DMA path)",
                 count(operations, "retained map/alloc result"),
                 outcomes[0], outcomes[1], outcomes[2],
                 count(releases, "unmap/free observation"),
                 count(paths[0], "linked bounce"), paths[1], paths[2],
             ));
         }
-        let queue_summary = if use_windows > 0 {
-            let calls = calls.map_or_else(
-                || "unknown observed use-hook calls (count overflow)".to_string(),
-                |total| count(total, "observed use-hook call"),
-            );
-            format!(
-                "{}, {}, {calls} (not I/O operations)",
-                count(queues, "retained generation"),
-                count(use_windows, "use window")
-            )
-        } else if queues > 0 {
-            format!(
-                "{}, no use windows retained",
-                count(queues, "retained generation")
-            )
-        } else {
-            "no generations or use windows retained".to_string()
-        };
-        lines.push(format!("virtio queues: {queue_summary}"));
+        if full {
+            let queue_summary = if use_windows > 0 {
+                let calls = calls.map_or_else(
+                    || "unknown observed use-hook calls (count overflow)".to_string(),
+                    |total| count(total, "observed use-hook call"),
+                );
+                format!(
+                    "{}, {}, {calls} (not I/O operations)",
+                    count(queues, "retained generation"),
+                    count(use_windows, "use window")
+                )
+            } else if queues > 0 {
+                format!(
+                    "{}, no use windows retained",
+                    count(queues, "retained generation")
+                )
+            } else {
+                "no generations or use windows retained".to_string()
+            };
+            lines.push(format!("virtio queues: {queue_summary}"));
+            lines.extend(virtio_queue_scope_lines(rep, DMA, queues));
+        }
     }
     let buffer_facts = rep
         .exposure_facts
@@ -606,8 +1025,30 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
     }
     let generations = states.iter().sum();
     if saw_source(BUFFERS) || generations > 0 || buffer_facts.clone().next().is_some() {
+        if rep.exposure.sources.iter().any(|row| {
+            row.source_id == BUFFERS
+                && !crate::capture::buffers::BuffersScope::for_profile(&row.profile_id).scans()
+        }) {
+            lines.push("DMA-BUF scope: events only; baseline inventory and scan-dependent conclusions unavailable".to_string());
+        }
         let mut events = [0; 5];
+        let mut references = [0; 3];
         for fact in buffer_facts {
+            if fact.kind == "buffer-transition"
+                && fact.semantics == "result"
+                && fact.native_result == Some(0)
+            {
+                let bucket = match fact.direction.as_str() {
+                    BF_REF_GET => Some(0),
+                    BF_REF_PUT => Some(1),
+                    BF_REF_LEGACY => Some(2),
+                    _ => None,
+                };
+                if let Some(bucket) = bucket {
+                    references[bucket] += 1;
+                    continue;
+                }
+            }
             events[match (fact.kind.as_str(), fact.direction.as_str()) {
                 ("buffer-transition", "alloc-confirmed") => 0,
                 ("buffer-transition", "unknown-unjoined-fd") => 1,
@@ -618,7 +1059,11 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
             }] += 1;
         }
         if generations == 0 && events.iter().all(|n| *n == 0) {
-            lines.push("DMA-BUF: no generations or matching lifecycle facts retained".to_string());
+            if references == [0; 3] {
+                lines.push(
+                    "DMA-BUF: no generations or matching lifecycle facts retained".to_string(),
+                );
+            }
         } else {
             lines.push(format!(
                 "DMA-BUF: {} ({} pre-existing, {} live, {} released, {} unknown); retained facts: {}, {}, {}, {}, {}",
@@ -628,7 +1073,30 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
                 count(events[4], "final release"),
             ));
         }
+        let mut roles = Vec::new();
+        if references[0] > 0 {
+            roles.push(count(references[0], "retained get"));
+        }
+        if references[1] > 0 {
+            roles.push(count(references[1], "retained put"));
+        }
+        if references[2] > 0 {
+            roles.push(format!(
+                "{} (direction unknown)",
+                count(references[2], "legacy observation")
+            ));
+        }
+        if !roles.is_empty() {
+            lines.push(format!(
+                "DMA-BUF linked reference hooks: {} (not holder counts; inventory can contribute puts when enabled)",
+                roles.join(", ")
+            ));
+        }
     }
+    lines.extend(dma_buf_reference_activity_line(rep));
+    lines.extend(dma_buf_allocation_join_line(rep));
+    lines.extend(dma_buf_residency_lines(rep));
+    lines.extend(dma_buf_importer_gap_line(rep));
     if !lines.is_empty() && rep.exposure_facts_withheld > 0 {
         lines.push("ordinary observations: additional exposure facts withheld; counts cover retained detail only".to_string());
     }
@@ -1440,6 +1908,163 @@ mod tests {
     }
 
     #[test]
+    fn join_diagnostics_label_unique_bounded_annotations_on_a_verified_capture() {
+        use crate::capture::buffer_ledger::ALLOCATION_JOIN_EVIDENCE;
+        use crate::model::session::EvidenceItem;
+
+        let mut rep = Report {
+            integrity_context: "capture".into(),
+            integrity_status: "verified".into(),
+            commitment_status: "verified".into(),
+            ..Default::default()
+        };
+        let row = EvidenceItem {
+            item_type: "provenance".into(),
+            source: ALLOCATION_JOIN_EVIDENCE.into(),
+            interpretation: "v1;confirmed=1;no_fd=1;competing_fd=0;no_export=0;competing_export=0;competing_reverse=1;reverse_unproved=0;work_limit=1;transport_unproved=0".into(),
+        };
+        assert_eq!(dma_buf_allocation_join_line(&rep), None);
+        rep.env.evidence.push(row.clone());
+        assert_eq!(
+            dma_buf_allocation_join_line(&rep).as_deref(),
+            Some(
+                "DMA-BUF allocation joins (collector annotation, not commitment-bound): 1/4 retained successful ioctl rows confirmed; withheld: no eligible FD install: 1, competing reverse links: 1, join work limit reached: 1"
+            )
+        );
+        rep.commitment_status = "unverified".into();
+        assert_eq!(dma_buf_allocation_join_line(&rep), None);
+        rep.commitment_status = "verified".into();
+        rep.env.evidence.push(row);
+        assert_eq!(dma_buf_allocation_join_line(&rep), None);
+        rep.env.evidence.pop();
+        for bad in ["+1", "00001", "65536", "999999", "fd-12345"] {
+            rep.env.evidence[0].interpretation = rep.env.evidence[0].interpretation.replacen(
+                "no_fd=1;",
+                &format!("no_fd={bad};"),
+                1,
+            );
+            assert_eq!(dma_buf_allocation_join_line(&rep), None);
+            rep.env.evidence[0].interpretation = rep.env.evidence[0].interpretation.replacen(
+                &format!("no_fd={bad};"),
+                "no_fd=1;",
+                1,
+            );
+        }
+    }
+
+    #[test]
+    fn join_diagnostics_does_not_assert_loss_when_transport_is_unproved() {
+        use crate::capture::buffer_ledger::ALLOCATION_JOIN_EVIDENCE;
+        use crate::model::session::EvidenceItem;
+
+        let mut rep = Report {
+            integrity_context: "capture".into(),
+            integrity_status: "verified".into(),
+            commitment_status: "verified".into(),
+            ..Default::default()
+        };
+        rep.env.evidence.push(EvidenceItem {
+            item_type: "provenance".into(),
+            source: ALLOCATION_JOIN_EVIDENCE.into(),
+            interpretation: "v1;confirmed=0;no_fd=0;competing_fd=0;no_export=0;competing_export=0;competing_reverse=0;reverse_unproved=0;work_limit=0;transport_unproved=1".into(),
+        });
+        assert_eq!(
+            dma_buf_allocation_join_line(&rep).as_deref(),
+            Some(
+                "DMA-BUF allocation joins (collector annotation, not commitment-bound): 0/1 retained successful ioctl rows confirmed; withheld: transport integrity unproved: 1"
+            )
+        );
+    }
+
+    #[test]
+    fn page_coherent_summary_explicitly_withholds_unselected_queue_and_sg_coverage() {
+        use crate::model::exposure::CoverageSource;
+        let source = crate::capture::dma::DMA_SOURCE_ID;
+        let rep = Report {
+            exposure: SessionExposure {
+                sources: vec![CoverageSource {
+                    source_id: source.into(),
+                    profile_id: crate::capture::dma::DMA_PAGE_PROFILE.into(),
+                    ..CoverageSource::example()
+                }],
+                ..Default::default()
+            },
+            exposure_facts: vec![ExposureFact {
+                kind: "dma-operation".into(),
+                direction: "map-to-device-unknown".into(),
+                ..ExposureFact::example("page-map", source, 1)
+            }],
+            ..Default::default()
+        };
+        let out = ordinary_observation_lines(&rep).join("\n");
+        assert!(
+            out.contains("scatter-gather and virtio queue coverage unavailable (not selected)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("DMA page/coherent: 1 retained map/alloc result (1 successful"),
+            "{out}"
+        );
+        assert!(!out.contains("virtio queues:"), "{out}");
+        assert!(!out.contains("matched bounce"), "{out}");
+        assert!(out.contains("SWIOTLB association not observed"), "{out}");
+    }
+
+    #[test]
+    fn buffer_reference_summary_separates_typed_hooks_from_legacy_rows() {
+        let source = "heap-dmabuf-objects";
+        let fact = |direction: &str| ExposureFact {
+            kind: "buffer-transition".into(),
+            direction: direction.into(),
+            semantics: "result".into(),
+            ..ExposureFact::example("bfb-7-1234567-77", source, 1)
+        };
+        let report = Report {
+            exposure_facts: vec![
+                fact("ref-get-observed"),
+                fact("ref-put-observed"),
+                fact("ref-put-observed"),
+                fact("importer-ref"),
+                fact("unknown-unlinked-put"),
+                ExposureFact {
+                    source_id: "dma-virtio-paths".into(),
+                    ..fact("ref-get-observed")
+                },
+                ExposureFact {
+                    native_result: Some(-1),
+                    ..fact("ref-put-observed")
+                },
+            ],
+            ..Default::default()
+        };
+        let out = ordinary_observation_lines(&report).join("\n");
+        assert!(
+            out.contains(
+                "1 retained get, 2 retained puts, 1 legacy observation (direction unknown)"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("not holder counts"), "{out}");
+        assert!(out.contains("inventory can contribute puts"), "{out}");
+        assert!(!out.contains("1234567"), "{out}");
+
+        let legacy = Report {
+            exposure_facts: vec![fact("importer-ref")],
+            ..Default::default()
+        };
+        let out = ordinary_observation_lines(&legacy).join("\n");
+        assert!(
+            out.contains("1 legacy observation (direction unknown)"),
+            "{out}"
+        );
+        assert!(!out.contains("0 retained"), "{out}");
+        assert!(
+            !out.contains("no generations or matching lifecycle facts"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn ordinary_summary_never_calls_unavailable_or_overflow_zero() {
         use crate::model::exposure::{CoverageSource, ExposureFact};
         let source = "dma-virtio-paths";
@@ -1476,6 +2101,173 @@ mod tests {
         assert!(
             render_compact(&overflow).contains("unknown observed use-hook calls (count overflow)")
         );
+    }
+
+    #[test]
+    fn buffers_events_only_marks_inventory_unavailable() {
+        use crate::model::exposure::CoverageSource;
+        let mut rep = Report {
+            exposure: SessionExposure {
+                sources: vec![CoverageSource {
+                    source_id: "heap-dmabuf-objects".to_string(),
+                    capability: "shared-buffers".to_string(),
+                    profile_id: crate::platform::profiles::BUFFERS_EVENTS_ONLY_PROFILE.to_string(),
+                    ..CoverageSource::example()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let limitation = "DMA-BUF scope: events only; baseline inventory and scan-dependent conclusions unavailable";
+        assert!(render_text(&rep, "").contains(limitation));
+        assert!(super::super::markdown::render_markdown(&rep, "").contains(limitation));
+        assert!(render_compact(&rep).contains(limitation));
+        rep.exposure.sources[0].profile_id = "linux-7.0.14-x86-buffers-ordinary".to_string();
+        assert!(!render_text(&rep, "").contains(limitation));
+    }
+
+    fn queue_scope_object(token: &str, generation: u64) -> ExposureObject {
+        ExposureObject {
+            object_token: token.to_string(),
+            generation,
+            object_class: "queue".to_string(),
+            origin_source: "dma-virtio-paths".to_string(),
+            ..ExposureObject::example()
+        }
+    }
+
+    fn queue_scope_use(
+        token: &str,
+        generation: u64,
+        calls: u64,
+    ) -> crate::model::exposure::ExposureFact {
+        use crate::model::exposure::ExposureFact;
+        let mut fact = ExposureFact::example("fixture-use", "dma-virtio-paths", 1);
+        fact.kind = "queue-use-window".to_string();
+        fact.direction = "uses-unknown".to_string();
+        fact.semantics = "state".to_string();
+        fact.object_token.value = Some(token.to_string());
+        fact.generation = generation;
+        fact.length_bytes = calls;
+        fact.offset = 69729341;
+        fact
+    }
+
+    #[test]
+    fn virtio_scope_detail_distinguishes_two_queues_and_reuse() {
+        let objects = vec![
+            queue_scope_object("sensitive-a", 1),
+            queue_scope_object("sensitive-b", 1),
+            queue_scope_object("sensitive-a", 2),
+        ];
+        let mut uncertain = queue_scope_use("sensitive-a", 2, 29);
+        uncertain.quality[2].status = "partial".to_string();
+        uncertain.quality[2].loss = None;
+        let mut unrelated = queue_scope_use("sensitive-b", 1, 108);
+        unrelated.source_id = "heap-dmabuf-objects".to_string();
+        let rep = Report {
+            exposure: SessionExposure {
+                objects,
+                ..Default::default()
+            },
+            exposure_facts: vec![
+                queue_scope_use("sensitive-a", 1, 3),
+                queue_scope_use("sensitive-b", 1, 11),
+                uncertain,
+                unrelated,
+            ],
+            exposure_facts_withheld: 1,
+            ..Default::default()
+        };
+        for result in [
+            render_text(&rep, ""),
+            super::super::markdown::render_markdown(&rep, ""),
+            render_compact(&rep),
+        ] {
+            let scoped = result
+                .lines()
+                .filter(|line| line.contains("virtio queue scope"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for want in [
+                "scope 1 generation 1 (capture-local): 1 retained use window, 3 observed use-hook calls",
+                "scope 2 generation 1 (capture-local): 1 retained use window, 11 observed use-hook calls",
+                "scope 1 generation 2 (capture-local): no retained use window",
+                "1 retained use window not represented in scope detail",
+            ] {
+                assert!(scoped.contains(want), "missing {want:?}: {scoped:?}");
+            }
+            assert!(result.contains("3 use windows, 43 observed use-hook calls"));
+            assert!(result.contains("additional exposure facts withheld"));
+            assert!(!scoped.contains("sensitive-"));
+            assert!(!scoped.contains("69729341"));
+            assert!(!scoped.contains("idle"));
+        }
+    }
+
+    #[test]
+    fn virtio_scope_detail_caps_rows_and_keeps_overflow_unknown() {
+        let objects = (1..=5)
+            .map(|n| queue_scope_object(&format!("synthetic-{n}"), 1))
+            .collect();
+        let rep = Report {
+            exposure: SessionExposure {
+                objects,
+                ..Default::default()
+            },
+            exposure_facts: vec![
+                queue_scope_use("synthetic-1", 1, u64::MAX),
+                queue_scope_use("synthetic-1", 1, 1),
+                queue_scope_use("synthetic-5", 1, 4),
+            ],
+            ..Default::default()
+        };
+        let observed = render_compact(&rep);
+        assert!(observed.contains("scope 1 generation 1 (capture-local): 2 retained use windows, unknown observed use-hook calls (count overflow)"));
+        assert!(!observed.contains("scope 5 generation 1"));
+        assert!(observed.contains("1 additional retained generation row not shown"));
+        assert!(observed.contains("1 retained use window not represented in scope detail"));
+    }
+
+    #[test]
+    fn virtio_scope_detail_distinguishes_missing_complete_and_partial_source_coverage() {
+        use crate::model::exposure::{CoverageSource, example_quality};
+
+        let mut rep = Report {
+            exposure: SessionExposure {
+                objects: vec![queue_scope_object("test-queue", 1)],
+                ..Default::default()
+            },
+            exposure_facts: vec![queue_scope_use("test-queue", 1, 3)],
+            ..Default::default()
+        };
+        let row = |report: &Report| {
+            let line = ordinary_observation_lines(report)
+                .into_iter()
+                .find(|line| line.starts_with("virtio queue scope 1 generation 1"))
+                .expect("exact retained queue observation");
+            assert!(
+                line.contains("1 retained use window, 3 observed use-hook calls"),
+                "{line}"
+            );
+            line
+        };
+
+        // A prefix or foreign report can retain a join without a source
+        // coverage row: the observation is useful, not complete evidence.
+        assert!(row(&rep).contains("scope completeness unproven"));
+        rep.exposure.sources.push(CoverageSource {
+            source_id: "dma-virtio-paths".to_string(),
+            capability: "dma-paths".to_string(),
+            status: "available".to_string(),
+            reason: "none".to_string(),
+            quality: example_quality(),
+            ..CoverageSource::example()
+        });
+        assert!(!row(&rep).contains("scope completeness unproven"));
+        rep.exposure.sources[0].quality[2].status = "partial".to_string();
+        rep.exposure.sources[0].quality[2].loss = None;
+        assert!(row(&rep).contains("scope completeness unproven"));
     }
 
     #[test]
@@ -1540,6 +2332,84 @@ mod tests {
             render_text(&rep, ""),
             golden("tests/golden/report-attempts.txt")
         );
+    }
+
+    fn mapping_span_case() -> Report {
+        use crate::model::exposure::{BaselineSample, CoverageSource};
+        let mut rep = Report {
+            synthetic: true,
+            has_exposure: true,
+            integrity_status: "verified".into(),
+            commitment_status: "verified".into(),
+            window_start_ns: 100,
+            window_end_ns: 1_000,
+            ..Default::default()
+        };
+        rep.exposure.sources.push(CoverageSource {
+            source_id: "mapping-inventory-scan".into(),
+            capability: "mapping-inventory".into(),
+            subject_id: "guest-kernel-memory-management".into(),
+            phase: "observed".into(),
+            status: "partial".into(),
+            reason: "no-safe-source".into(),
+            window_start_ns: 950,
+            // Encloses a fact at the end but not part of the read interval.
+            window_end_ns: 986,
+            ..CoverageSource::example()
+        });
+        rep.exposure.samples.push(BaselineSample {
+            sample_id: "mapping-sweep-count".into(),
+            source_id: "mapping-inventory-scan".into(),
+            start_time: 950,
+            end_time: 985,
+            scope: "guest-view".into(),
+            counts: vec![("dax-devices".into(), 0)],
+            units: "count".into(),
+            atomicity: "interval".into(),
+            ..BaselineSample::example()
+        });
+        rep
+    }
+
+    #[test]
+    fn mapping_read_span_is_the_literal_sample_not_the_widened_coverage_interval() {
+        let rep = mapping_span_case();
+        let view = render_text(&rep, "");
+        assert!(view.contains("mapping inventory sweep: +850 to +885 ns from capture start (35 ns read span; snapshot only)"), "{view}");
+        assert!(!view.contains("+886 ns"), "{view}");
+    }
+
+    #[test]
+    fn mapping_read_span_omits_unbound_legacy_and_unavailable_samples() {
+        for case in [
+            "legacy",
+            "prefix",
+            "source-missing",
+            "source-ambiguous",
+            "sample-ambiguous",
+            "outside-source",
+            "outside-capture",
+            "reverse",
+            "empty-counts",
+            "unavailable",
+        ] {
+            let mut rep = mapping_span_case();
+            match case {
+                "legacy" => rep.commitment_status = "absent".into(),
+                "prefix" => rep.integrity_status = "checkpoint_prefix".into(),
+                "source-missing" => rep.exposure.sources.clear(),
+                "source-ambiguous" => rep.exposure.sources.push(rep.exposure.sources[0].clone()),
+                "sample-ambiguous" => rep.exposure.samples.push(rep.exposure.samples[0].clone()),
+                "outside-source" => rep.exposure.sources[0].window_end_ns = 980,
+                "outside-capture" => rep.window_end_ns = 980,
+                "reverse" => rep.exposure.samples[0].end_time = 930,
+                "empty-counts" => rep.exposure.samples[0].counts.clear(),
+                "unavailable" => rep.exposure.sources[0].status = "unavailable".into(),
+                _ => unreachable!(),
+            }
+            let view = render_text(&rep, "");
+            assert!(!view.contains("mapping inventory sweep:"), "{case}: {view}");
+        }
     }
 
     #[test]

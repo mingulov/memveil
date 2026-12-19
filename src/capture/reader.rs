@@ -5224,7 +5224,7 @@ impl CaptureReader {
         }
         self.prev_seq = ev.seq;
         self.has_prev = true;
-        self.pending = Vec::new();
+        self.pending.clear();
         Ok(ev)
     }
 
@@ -5712,7 +5712,7 @@ impl CaptureReader {
     /// bytes remain. Byte bounds match the schema validator's line
     /// iterator exactly.
     fn fill_line(&mut self) -> Result<bool, ReadError> {
-        self.pending = Vec::new();
+        self.pending.clear();
         self.staged_final = false;
         loop {
             if self.pos >= self.end {
@@ -5727,34 +5727,55 @@ impl CaptureReader {
                 self.refill()?;
                 continue;
             }
-            let b = self.chunk[self.pos];
-            self.pos += 1;
-            self.total += 1;
-            if self.total > self.limits.max_events_bytes {
+
+            // Inspect at most the first byte past either bound. The
+            // terminator consumes budget too. If both bounds fail on
+            // the same byte, the total cap still takes precedence.
+            let stream_room = self.limits.max_events_bytes.saturating_sub(self.total);
+            let line_room = self
+                .limits
+                .max_line_bytes
+                .saturating_sub(self.pending.len());
+            let available = &self.chunk[self.pos..self.end];
+            let scan = &available[..available
+                .len()
+                .min(stream_room.min(line_room).saturating_add(1))];
+            let start = scan.as_ptr();
+            // SAFETY: scan is a live readable slice of exactly scan.len()
+            // bytes; memchr does not modify it and returns null or a
+            // pointer within that slice.
+            let lf = unsafe { libc::memchr(start.cast(), i32::from(b'\n'), scan.len()) };
+            let terminated = !lf.is_null();
+            let content = if terminated {
+                lf.addr() - start.addr()
+            } else {
+                scan.len()
+            };
+            let consumed = content + usize::from(terminated);
+            self.pos += consumed;
+            self.total += consumed;
+            // Do not save an over-budget stream byte. In the line-cap
+            // error case the old reader retained the offending content
+            // byte; keep that same framing state.
+            self.pending
+                .extend_from_slice(&scan[..content.min(stream_room)]);
+            if consumed > stream_room {
                 return Err(ReadError {
                     code: READ_TOO_BIG,
                     line_no: 0,
                     message: "events.ndjson too large".to_string(),
                 });
             }
-            if b == 0x0A {
-                if self.pending.len() + 1 > self.limits.max_line_bytes {
-                    return Err(ReadError {
-                        code: READ_TOO_BIG,
-                        line_no: self.lineno + 1,
-                        message: "line too large".to_string(),
-                    });
-                }
-                self.lineno += 1;
-                return Ok(true);
-            }
-            self.pending.push(b);
-            if self.pending.len() > self.limits.max_line_bytes {
+            if consumed > line_room {
                 return Err(ReadError {
                     code: READ_TOO_BIG,
                     line_no: self.lineno + 1,
                     message: "line too large".to_string(),
                 });
+            }
+            if terminated {
+                self.lineno += 1;
+                return Ok(true);
             }
         }
     }
@@ -6338,12 +6359,29 @@ fn open_regular_stream_bytes(raw: &[u8], what: &str) -> Result<i32, ReadError> {
     }
 }
 
+/// Open a finalized regular capture member for an offline consumer that
+/// needs the literal bytes rather than the typed event iterator. Reuse
+/// the reader's descriptor checks rather than reopening the path.
+pub(crate) fn open_regular_input(
+    path: &std::path::Path,
+    what: &str,
+) -> Result<std::fs::File, ReadError> {
+    use std::os::fd::FromRawFd;
+    let fd = open_regular_stream_bytes(path.as_os_str().as_bytes(), what)?;
+    // SAFETY: the successful call transfers its single owned descriptor.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
 /// Read a small file without ever over-allocating past limit.
 ///
 /// Chunks stream through a fixed 64 KiB buffer; the running total is
 /// checked before each chunk lands, so a huge file is rejected after one
 /// chunk over the bound instead of being read fully.
-fn read_bounded_bytes(raw: &[u8], what: &str, limit: usize) -> Result<Vec<u8>, ReadError> {
+pub(crate) fn read_bounded_bytes(
+    raw: &[u8],
+    what: &str,
+    limit: usize,
+) -> Result<Vec<u8>, ReadError> {
     let fd = open_regular_stream_bytes(raw, what)?;
     let mut chunk = [0u8; CHUNK_BYTES];
     let mut out = Vec::new();
@@ -7361,6 +7399,91 @@ mod tests {
         assert_eq!(r.ref_sync_at(0), ("m1".to_string(), 9));
         let err = r.finish_checks().unwrap_err();
         assert_eq!((err.code, err.line_no), (READ_INVALID, 5));
+    }
+
+    #[test]
+    fn reader_reuses_line_buffer_between_records() {
+        let mut reader =
+            read_capture(&fixture("multi-chunk"), false, default_limits()).expect("open");
+        assert!(reader.has_more().expect("stage"));
+        let capacity = reader.pending.capacity();
+        let pointer = reader.pending.as_ptr();
+        assert!(capacity > 0);
+        let first = reader.next_event().expect("first event");
+        assert!(reader.pending.is_empty());
+        assert_eq!(reader.pending.capacity(), capacity);
+        assert_eq!(reader.pending.as_ptr(), pointer);
+        assert_eq!(reader.next_event().expect("next event").seq, first.seq + 1);
+    }
+
+    #[test]
+    fn reader_line_staging_agrees_with_a_byte_oracle() {
+        // Test the framing step, not the event parser: no JSON is needed.
+        // Match earliest offending byte, including total-limit priority
+        // when both limits fail on that same byte.
+        let cases: &[&[u8]] = &[
+            b"",
+            b"\n",
+            b"a\r\nb\nc",
+            b"aaaaaaa\n",
+            b"aaa",
+            b"\n\nabc\nzz\n",
+            b"\xff\x00\n\r",
+        ];
+        for &data in cases {
+            for max_line in 0..=data.len() + 1 {
+                for max_total in 0..=data.len() + 1 {
+                    let mut reader = CaptureReader::new();
+                    reader.chunk[..data.len()].copy_from_slice(data);
+                    reader.end = data.len();
+                    reader.stream_eof = true;
+                    reader.limits.max_line_bytes = max_line;
+                    reader.limits.max_events_bytes = max_total;
+                    let mut seen = 0;
+                    let mut line = 0;
+                    // Continue once past each refused byte. The framing
+                    // cursor position and prefix should agree even there.
+                    while seen <= data.len() {
+                        let mut pending = Vec::new();
+                        let mut tail = false;
+                        let expected = loop {
+                            let Some(&byte) = data.get(seen) else {
+                                tail = !pending.is_empty();
+                                line += usize::from(tail);
+                                break Ok(tail);
+                            };
+                            seen += 1;
+                            if seen > max_total {
+                                break Err((0, "events.ndjson too large"));
+                            }
+                            if byte == b'\n' {
+                                if pending.len() + 1 > max_line {
+                                    break Err((line + 1, "line too large"));
+                                }
+                                line += 1;
+                                break Ok(true);
+                            }
+                            pending.push(byte);
+                            if pending.len() > max_line {
+                                break Err((line + 1, "line too large"));
+                            }
+                        };
+                        let got = reader.fill_line();
+                        let result = got.as_ref().copied().map_err(|error| {
+                            assert_eq!(error.code, READ_TOO_BIG);
+                            (error.line_no, error.message.as_str())
+                        });
+                        assert_eq!(result, expected, "{data:?} / {max_line} / {max_total}");
+                        assert_eq!(reader.pending, pending);
+                        assert_eq!((reader.pos, reader.total), (seen, seen));
+                        assert_eq!((reader.lineno, reader.staged_final), (line, tail));
+                        if tail || result == Ok(false) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

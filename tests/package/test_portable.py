@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise the portable ELF and package source-selection contracts."""
 
+import hashlib
 import importlib.util
 
 import pathlib
@@ -105,11 +106,47 @@ class TrackedPackageTests(unittest.TestCase):
     def test_only_tracked_package_files_are_included(self):
         (self.root / "examples" / "notes.local.md").write_bytes(b"Local build note\n")
         self.assertEqual(self.git("status", "--porcelain"), "")
-        self.package.stage_tracked_tree(self.root, self.head, "examples", self.out)
+        roster = self.package.stage_tracked_tree(self.root, self.head, "examples", self.out)
+        self.assertEqual(roster, {
+            "README.md": hashlib.sha256(b"public example\n").hexdigest(),
+            "nested/run.sh": hashlib.sha256(b"#!/bin/sh\nexit 0\n").hexdigest(),
+        })
         files = sorted(str(p.relative_to(self.out)) for p in self.out.rglob("*") if p.is_file())
         self.assertEqual(files, ["README.md", "nested/run.sh"])
         self.assertEqual((self.out / "README.md").read_bytes(), b"public example\n")
         self.assertEqual((self.out / "nested/run.sh").stat().st_mode & 0o777, 0o755)
+
+    def test_relocated_portable_toolchain_paths(self):
+        repo = self.root
+        home = self.root.parent / "home"
+        cargo = self.root.parent / "cargo-store"
+        rustup = self.root.parent / "rustup-store"
+        env = {"HOME": str(home), "CARGO_HOME": str(cargo),
+               "RUSTUP_HOME": str(rustup), "OTHER_CACHE": "/unrelated"}
+        self.assertEqual(set(self.package.portable_toolchain_remaps(env, str(repo))), {
+            f"--remap-path-prefix={cargo}=/build-cargo",
+            f"--remap-path-prefix={rustup}=/build-rustup",
+        })
+        env.update(CARGO_HOME=str(home / ".cargo"), RUSTUP_HOME="rustup")
+        self.assertEqual(self.package.portable_toolchain_remaps(env, str(repo)), [])
+
+    def test_gnu_report_schema_pins_one_path(self):
+        schemas = self.root / "schemas"
+        (schemas / "elsewhere").mkdir(parents=True)
+        name = "report-v0.4.0.schema.json"
+        payload = b'{"value":"shipped schema"}\n'
+        (schemas / name).write_bytes(payload)
+        (schemas / "elsewhere" / name).write_bytes(b"nested duplicate\n")
+        self.commit()
+        rel, digest = self.package.stage_gnu_report_schema(self.root, self.head, self.out)
+        self.assertEqual(rel, f"docs/schemas/{name}")
+        self.assertEqual((self.out / rel).read_bytes(), payload)
+        self.assertEqual(digest, hashlib.sha256(payload).hexdigest())
+        self.assertEqual(list((self.out / "docs/schemas").iterdir()), [self.out / rel])
+        export = self.root.parent / "export-bundle"
+        self.assertEqual(self.package.stage_gnu_report_schema(self.root, "export", export),
+                         (rel, digest))
+        self.assertEqual((export / rel).read_bytes(), payload)
 
     def test_tracked_symlinks_are_refused(self):
         (self.root / "examples" / "alias.md").symlink_to("README.md")

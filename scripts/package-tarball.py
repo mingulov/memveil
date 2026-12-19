@@ -691,7 +691,7 @@ def _git_tree_blobs(root, oids, env):
 
 
 def stage_tracked_tree(root, commit, source, destination, *, include=None):
-    """Stage public data from the exact committed paths, never local scratch."""
+    """Stage commit blobs and return their path-to-digest roster."""
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("GIT_")}
     listing = subprocess.check_output(
@@ -710,7 +710,7 @@ def stage_tracked_tree(root, commit, source, destination, *, include=None):
         if rel == path or "\\" in rel or any(
                 part in ("", ".", "..") for part in rel.split("/")):
             raise ValueError(f"invalid staged Git path in {source}")
-        if include is not None and not include(os.path.basename(rel)):
+        if include is not None and not include(rel):
             continue
         if kind != "blob" or mode not in ("100644", "100755"):
             raise ValueError(f"{path} is not a regular Git blob")
@@ -726,6 +726,26 @@ def stage_tracked_tree(root, commit, source, destination, *, include=None):
         with open(dest, "wb") as handle:
             handle.write(content[oid])
         os.chmod(dest, mode)
+    return {rel: hashlib.sha256(content[oid]).hexdigest()
+            for rel, oid, _mode in selected}
+
+
+def stage_gnu_report_schema(root, revision, staged):
+    # Stage only the exact current public report contract, not the legacy
+    # format inventory or similarly named nested schemas.
+    name = "report-v0.4.0.schema.json"
+    dest = os.path.join(staged, "docs", "schemas")
+    if revision != "export":
+        digest = stage_tracked_tree(root, revision, "schemas", dest,
+                                    include=lambda rel: rel == name)[name]
+    else:
+        source = os.path.join(root, "schemas", name)
+        if not os.path.isfile(source) or os.path.islink(source):
+            fail("missing or aliased current report schema: " + name)
+        digest = sha256_file(source)
+        os.makedirs(dest, exist_ok=True)
+        shutil.copy2(source, os.path.join(dest, name))
+    return "docs/schemas/" + name, digest
 
 
 def root_markers_present(root):
@@ -1016,6 +1036,24 @@ def remap_build_paths(env, rust_dir):
     env.pop("RUSTFLAGS", None)
 
 
+def portable_toolchain_remaps(env, rust_dir):
+    """Remap explicitly relocated Cargo/Rustup dirs for portable builds."""
+    covered = {os.path.abspath(rust_dir), os.path.realpath(rust_dir)}
+    if home := env.get("HOME"):
+        covered.update((os.path.abspath(home), os.path.realpath(home)))
+    candidates = {}
+    for key, mapped in (("CARGO_HOME", "/build-cargo"),
+                        ("RUSTUP_HOME", "/build-rustup")):
+        if configured := env.get(key):
+            path = os.path.abspath(os.path.join(rust_dir, configured))
+            for prefix in (path, os.path.realpath(path)):
+                if not any(os.path.commonpath((root, prefix)) == root
+                           for root in covered):
+                    candidates[prefix] = mapped
+    return [f"--remap-path-prefix={prefix}={candidates[prefix]}"
+            for prefix in sorted(candidates, key=lambda p: (len(p), p))]
+
+
 def build_release_binary(rust_dir, target_dir,
                          bin_name="memveil", *, target=None):
     """Build release in-flow, return cargo's own binary path.
@@ -1042,6 +1080,11 @@ def build_release_binary(rust_dir, target_dir,
         # target-cpu=native, custom linker flags, or the GNU target config.
         env["CARGO_ENCODED_RUSTFLAGS"] = ""
     remap_build_paths(env, rust_dir)
+    if target is not None:
+        # The nested pinned eBPF build receives these same encoded flags.
+        extra_remaps = portable_toolchain_remaps(env, rust_dir)
+        if extra_remaps:
+            env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f" + "\x1f".join(extra_remaps)
     try:
         proc = subprocess.run(
             ["cargo",
@@ -2356,14 +2399,17 @@ def main(argv):
         # Keep the existing GNU payload selection. A Git build stages
         # commit blobs, rather than copying whatever sits in the checkout.
         # A Git-free source export still has only its supplied file tree.
+        expected_data = {}
         for source, include in (
-                ("profiles", lambda name: name == "manifest.txt" or name.endswith(".json")),
-                ("docs", lambda name: name.endswith(".md")),
+                ("profiles", lambda rel: os.path.basename(rel) == "manifest.txt" or rel.endswith(".json")),
+                ("docs", lambda rel: rel.endswith(".md")),
                 ("examples", None), ("LICENSES", None)):
             dest = os.path.join(staged, source)
             if memveil_rev != "export":
                 try:
-                    stage_tracked_tree(root, memveil_rev, source, dest, include=include)
+                    roster = stage_tracked_tree(root, memveil_rev, source, dest, include=include)
+                    expected_data.update((source + "/" + rel, digest)
+                                         for rel, digest in roster.items())
                 except (ValueError, subprocess.CalledProcessError) as err:
                     fail(str(err))
                 continue
@@ -2375,14 +2421,20 @@ def main(argv):
             for base, dirs, files in os.walk(origin):
                 dirs.sort()
                 for name in sorted(files):
-                    if include(name):
-                        src = os.path.join(base, name)
-                        entry = os.path.join(dest, os.path.relpath(src, origin))
+                    src = os.path.join(base, name)
+                    rel = os.path.relpath(src, origin)
+                    if include(rel):
+                        entry = os.path.join(dest, rel)
                         os.makedirs(os.path.dirname(entry), exist_ok=True)
                         shutil.copy2(src, entry)
         for name in ("quickstart.md", "support.md", "privacy.md"):
             if not os.path.isfile(os.path.join(staged, "docs", name)):
                 fail("missing docs/%s" % name)
+        try:
+            schema_path, schema_digest = stage_gnu_report_schema(root, memveil_rev, staged)
+        except (ValueError, subprocess.CalledProcessError) as err:
+            fail(str(err))
+        expected_data[schema_path] = schema_digest
         for leaf in ("real-capture", "lifecycle-copy"):
             example = os.path.join(staged, "examples", leaf)
             for name in ("events.ndjson", "session.json"):
@@ -2547,29 +2599,36 @@ def main(argv):
                 problems.append("staged crate text missing: %s" % rel)
             elif sha256_file(full) != sha256_file(source):
                 problems.append("staged crate text differs: %s" % rel)
-        # Tree-derived copies must equal the input tree bytes and
-        # cover the whole input selection (a deletion under
-        # staging is otherwise invisible).
-        for prefix in ("docs", "profiles", "examples", "LICENSES"):
-            base = os.path.join(root, prefix)
-            for current, _dirs, files in os.walk(base):
-                for name in sorted(files):
-                    if prefix == "docs" and not name.endswith(".md"):
-                        continue
-                    if prefix == "profiles" and not (
-                            name == "manifest.txt"
-                            or name.endswith(".json")):
-                        continue
-                    src = os.path.join(current, name)
-                    rel = prefix + "/" + os.path.relpath(
-                        src, base).replace(os.sep, "/")
-                    full = os.path.join(staged, *rel.split("/"))
-                    if not os.path.isfile(full) or os.path.islink(full):
-                        problems.append(
-                            "expected tree copy missing: %s" % rel)
-                    elif sha256_file(full) != sha256_file(src):
-                        problems.append(
-                            "staged copy differs from tree: %s" % rel)
+        # Verify the same exact Git selection we staged; ignored local
+        # material must not become required (or be read) on this pass.
+        for rel, digest in expected_data.items():
+            full = os.path.join(staged, *rel.split("/"))
+            if not os.path.isfile(full) or os.path.islink(full):
+                problems.append("expected data copy missing: %s" % rel)
+            elif sha256_file(full) != digest:
+                problems.append("staged data copy differs from source: %s" % rel)
+        if memveil_rev == "export":
+            # Git-free exports only have the supplied tree.
+            for prefix in ("docs", "profiles", "examples", "LICENSES"):
+                base = os.path.join(root, prefix)
+                for current, _dirs, files in os.walk(base):
+                    for name in sorted(files):
+                        if prefix == "docs" and not name.endswith(".md"):
+                            continue
+                        if prefix == "profiles" and not (
+                                name == "manifest.txt"
+                                or name.endswith(".json")):
+                            continue
+                        src = os.path.join(current, name)
+                        rel = prefix + "/" + os.path.relpath(
+                            src, base).replace(os.sep, "/")
+                        full = os.path.join(staged, *rel.split("/"))
+                        if not os.path.isfile(full) or os.path.islink(full):
+                            problems.append(
+                                "expected tree copy missing: %s" % rel)
+                        elif sha256_file(full) != sha256_file(src):
+                            problems.append(
+                                "staged copy differs from tree: %s" % rel)
         if sha256_file(os.path.join(staged, "LICENSE")) != \
                 sha256_file(os.path.join(root, "LICENSE")):
             problems.append("staged LICENSE differs from tree")

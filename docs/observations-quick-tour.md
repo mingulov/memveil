@@ -51,7 +51,9 @@ MEMVEIL="$PWD/bin/memveil" MEMVEIL_PROFILES_DIR="$PWD/profiles" \
 ```
 
 The helper deliberately creates two **separate** windows, first idle,
-then a bounded file write. A policy or comparison may still be unable
+then a bounded file write on your chosen scratch filesystem. Check
+`workload-window.json` for timing containment; it does not attribute I/O
+or prove coverage. A policy or comparison may still be unable
 to bind a verified, complete scope. A passive source check is not a
 guarantee that recording will pass its clock or finalization checks.
 Read the per-source reasons; do not turn an unavailable channel into zero.

@@ -39,6 +39,54 @@ const BPF_MAP_TYPE_PERCPU_ARRAY: u32 = 6;
 
 /// Coverage source id.
 pub const DMA_SOURCE_ID: &str = "dma-virtio-paths";
+/// The only explicit profile that selects the limited native program set.
+pub(crate) const DMA_PAGE_PROFILE: &str = "linux-x86-64-dma-page-coherent";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DmaScope {
+    #[default]
+    Full,
+    PageCoherent,
+}
+
+impl DmaScope {
+    pub(crate) fn for_profile(profile: &str) -> Self {
+        if profile == DMA_PAGE_PROFILE {
+            Self::PageCoherent
+        } else {
+            Self::Full
+        }
+    }
+
+    pub(crate) fn includes_target(self, target: &str) -> bool {
+        self == Self::Full
+            || matches!(
+                target,
+                "dma_map_page_attrs"
+                    | "dma_unmap_page_attrs"
+                    | "dma_alloc_attrs"
+                    | "dma_free_attrs"
+            )
+    }
+
+    fn subject_id(self) -> &'static str {
+        match self {
+            Self::Full => DMA_SUBJECT_ID,
+            Self::PageCoherent => "guest-driver-dma",
+        }
+    }
+
+    fn attach_specs(self) -> impl Iterator<Item = AttachSpec> {
+        dma_attach_specs()
+            .into_iter()
+            .filter(move |spec| self.includes_target(&spec.target_a))
+    }
+
+    fn includes_record(self, observation: &DmaObservation) -> bool {
+        self == Self::Full
+            || matches!(observation, DmaObservation::Op(completion) if completion.nents == 0)
+    }
+}
 /// Coverage capability id.
 pub const DMA_CAPABILITY: &str = "dma-paths";
 /// Coverage subject id.
@@ -489,7 +537,7 @@ pub fn check_dma_object_geometry(elf: &[u8]) -> bool {
 /// geometry, and the three queue-identity members must
 /// resolve from the root BTF. Admission refuses case (i)
 /// on any failure; the resolved offsets carry into the loader.
-pub fn dma_preflight(root: &str) -> PreflightVerdict {
+pub(crate) fn dma_preflight(root: &str, scope: DmaScope) -> PreflightVerdict {
     let refused_verdict = |reason: String| PreflightVerdict {
         ok: false,
         unknown: false,
@@ -519,6 +567,16 @@ pub fn dma_preflight(root: &str) -> PreflightVerdict {
             return unknown_verdict(format!("dma offsets unavailable: {}", bread.reason));
         }
         return refused_verdict(format!("dma offsets unavailable: {}", bread.reason));
+    }
+    // The limited program set never reads a queue or virtio member.
+    // Live BTF and every remaining hook signature are still required.
+    if scope == DmaScope::PageCoherent {
+        return PreflightVerdict {
+            ok: true,
+            unknown: false,
+            offsets: [0; 3],
+            reason: String::new(),
+        };
     }
     for need in MEMBER_NEEDS {
         let resolved = resolve_btf_member(&btf, need.aggregate, need.member);
@@ -578,6 +636,8 @@ pub struct NativeDma {
     elf: Vec<u8>,
     /// Checked offsets carried from admission preflight.
     preflighted_offsets: Option<[u64; 3]>,
+    /// The admitted program set; full is the default.
+    scope: DmaScope,
     /// Owned session while open.
     session: Option<NativeSession>,
 }
@@ -588,6 +648,7 @@ impl NativeDma {
         Self {
             elf: Vec::new(),
             preflighted_offsets: None,
+            scope: DmaScope::Full,
             session: None,
         }
     }
@@ -602,6 +663,10 @@ impl NativeDma {
     /// re-resolving.
     pub fn set_preflighted_offsets(&mut self, offsets: [u64; 3]) {
         self.preflighted_offsets = Some(offsets);
+    }
+
+    pub(crate) fn set_scope(&mut self, scope: DmaScope) {
+        self.scope = scope;
     }
 
     /// Stage the embedded dma object bytes, when present.
@@ -684,14 +749,16 @@ impl DmaKernel for NativeDma {
                 return refused("dma map geometry");
             }
         }
-        let Some(offsets) = self.member_offsets() else {
-            return refused("dma offsets unavailable");
-        };
-        for (slot, offset) in offsets.iter().enumerate() {
-            if !write_array_u64(&mut bpf, "mv_dm_offs", slot as u32, *offset)
-                || read_array_u64(&bpf, "mv_dm_offs", slot as u32) != Some(*offset)
-            {
+        if self.scope == DmaScope::Full {
+            let Some(offsets) = self.member_offsets() else {
                 return refused("dma offsets unavailable");
+            };
+            for (slot, offset) in offsets.iter().enumerate() {
+                if !write_array_u64(&mut bpf, "mv_dm_offs", slot as u32, *offset)
+                    || read_array_u64(&bpf, "mv_dm_offs", slot as u32) != Some(*offset)
+                {
+                    return refused("dma offsets unavailable");
+                }
             }
         }
         let consumer = match bpf.map("mv_dma") {
@@ -727,7 +794,7 @@ impl DmaKernel for NativeDma {
             Ok(btf) => btf,
             Err(_) => return refused("dma attach failed"),
         };
-        for spec in dma_attach_specs() {
+        for spec in self.scope.attach_specs() {
             let loaded = match spec.kind {
                 AttachKind::FEntry => session
                     .bpf
@@ -1040,6 +1107,7 @@ impl DmaKernel for FixtureDma {
 /// completions with loss evidence.
 #[derive(Debug, Clone, Default)]
 pub struct DmaCapture {
+    scope: DmaScope,
     /// Retained queue events in ring order.
     pub queues: Vec<QueueObservation>,
     /// Retained outer completions in ring order.
@@ -1066,6 +1134,13 @@ impl DmaCapture {
         Self::default()
     }
 
+    pub(crate) fn for_scope(scope: DmaScope) -> Self {
+        Self {
+            scope,
+            ..Self::default()
+        }
+    }
+
     /// Tap one persisted bounce attempt for the pre-pass
     /// join (bounded, overflow marks transport loss). The
     /// device rides alongside in lockstep: one entry per
@@ -1090,6 +1165,11 @@ impl DmaCapture {
             return Consumed::Invalid;
         };
         self.drained += 1;
+        if !self.scope.includes_record(&observation) {
+            self.invalid_records += 1;
+            self.transport_loss = true;
+            return Consumed::Invalid;
+        }
         if self.queues.len() + self.ops.len() >= DMA_MAX_RETAINED {
             self.invalid_records += 1;
             self.transport_loss = true;
@@ -1178,12 +1258,18 @@ pub fn build_dma_coverage(
     // identity and baseline stay complete (each published
     // identity is proved, and no baseline is claimed).
     let lossy = capture.transport_loss || !close.ok();
+    let scope = DmaScope::for_profile(profile_id);
+    let limited = scope == DmaScope::PageCoherent;
     let (status, reason) = if lossy {
         ("partial", "quarantined")
+    } else if limited {
+        // This is a deliberate subset of the existing source, not a
+        // new source id or a claim that the full catalog was observed.
+        ("partial", "channel-not-recorded")
     } else {
         ("available", "none")
     };
-    let detail = if lossy {
+    let detail = if lossy || limited {
         "partial"
     } else {
         "complete_for_scope"
@@ -1198,7 +1284,7 @@ pub fn build_dma_coverage(
         source_id: DMA_SOURCE_ID.to_string(),
         capability: DMA_CAPABILITY.to_string(),
         profile_id: profile_id.to_string(),
-        subject_id: DMA_SUBJECT_ID.to_string(),
+        subject_id: scope.subject_id().to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: DMA_NAMESPACE.to_string(),
         phase: DMA_PHASE.to_string(),
@@ -1212,16 +1298,21 @@ pub fn build_dma_coverage(
                 loss: None,
             },
             ChannelQuality {
-                status: settled.to_string(),
-                loss: settled_loss,
+                status: if limited { "partial" } else { settled }.to_string(),
+                loss: if limited { None } else { settled_loss },
             },
             ChannelQuality {
                 status: "complete_for_scope".to_string(),
                 loss: Some(0),
             },
             ChannelQuality {
-                status: "complete_for_scope".to_string(),
-                loss: Some(0),
+                status: if limited {
+                    "unavailable"
+                } else {
+                    "complete_for_scope"
+                }
+                .to_string(),
+                loss: (!limited).then_some(0),
             },
             ChannelQuality {
                 status: settled.to_string(),
@@ -1239,11 +1330,12 @@ pub fn build_unavailable_dma_coverage(
     window_start_ns: u64,
     window_end_ns: u64,
 ) -> CoverageSource {
+    let scope = DmaScope::for_profile(profile_id);
     CoverageSource {
         source_id: DMA_SOURCE_ID.to_string(),
         capability: DMA_CAPABILITY.to_string(),
         profile_id: profile_id.to_string(),
-        subject_id: DMA_SUBJECT_ID.to_string(),
+        subject_id: scope.subject_id().to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: DMA_NAMESPACE.to_string(),
         phase: DMA_PHASE.to_string(),
@@ -1376,6 +1468,25 @@ mod tests {
         assert_eq!(object.programs.len(), 16);
         assert_eq!(object.maps.len(), EXPECTED_DM_MAPS.len());
         assert!(object.btf.is_some(), "object keeps BTF");
+    }
+
+    #[test]
+    fn page_coherent_loader_has_six_original_ordered_hooks_and_no_queue_or_sg() {
+        let scope = DmaScope::for_profile(DMA_PAGE_PROFILE);
+        let full = DmaScope::for_profile("linux-7.0.14-x86-dma-ordinary");
+        assert_eq!(full.attach_specs().count(), 16);
+        let admitted: Vec<_> = scope.attach_specs().map(|spec| spec.program).collect();
+        assert_eq!(
+            admitted,
+            [
+                "mv_dm_map_page_exit",
+                "mv_dm_alloc_exit",
+                "mv_dm_map_page_enter",
+                "mv_dm_unmap_page",
+                "mv_dm_alloc_enter",
+                "mv_dm_free",
+            ]
+        );
     }
 
     #[test]

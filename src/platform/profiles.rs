@@ -67,6 +67,10 @@ pub const MAX_PROFILE_LAYOUTS_V012: usize = 64;
 /// Cap for /proc/kallsyms reads during hook arbitration.
 pub const MAX_KALLSYMS_BYTES: usize = 67_108_864;
 
+/// Explicit ordinary profile that requests events without the snapshot iterator.
+/// It is not part of the automatic profile manifest.
+pub(crate) const BUFFERS_EVENTS_ONLY_PROFILE: &str = "linux-7.0.14-x86-buffers-events-only";
+
 const MANIFEST_CAP: usize = 65536;
 const PROFILE_CAP: usize = 1_048_576;
 const INSTALLED_PROFILES_DIR: &str = "/usr/share/memveil/profiles";
@@ -1815,9 +1819,19 @@ pub fn tracing_gap(doc: &Profile, caps: &[String]) -> String {
         } else if cap == CAP_OBJECT_LIFETIMES {
             lt_trace()
         } else if cap == CAP_DMA_PATHS {
+            let scope = crate::capture::dma::DmaScope::for_profile(&doc.profile_id);
             dm_trace()
+                .into_iter()
+                .filter(|target| scope.includes_target(&target.function))
+                .collect()
         } else if cap == CAP_SHARED_BUFFERS {
-            bf_trace()
+            let mut wants = bf_trace();
+            if doc.profile_id == BUFFERS_EVENTS_ONLY_PROFILE {
+                // Only this standalone scope drops the iterator declaration.
+                // All tracing event hooks still verify against the frozen set.
+                wants.retain(|want| want.function != "bpf_iter_dmabuf");
+            }
+            wants
         } else {
             cp_trace()
         };
@@ -4656,6 +4670,44 @@ mod tests {
     }
 
     #[test]
+    fn page_coherent_dma_profile_keeps_exactly_the_page_and_alloc_hooks() {
+        let path = include_bytes!("../../profiles/linux-7.0.14-x86-dma-ordinary.json");
+        let mut profile = parse_profile_bytes(path).expect("frozen profile parses");
+        let caps = vec!["dma-paths".to_string()];
+        let full_targets = [
+            "fentry:dma_map_page_attrs",
+            "fexit:dma_map_page_attrs",
+            "fentry:dma_unmap_page_attrs",
+            "fentry:dma_alloc_attrs",
+            "fexit:dma_alloc_attrs",
+            "fentry:dma_free_attrs",
+        ];
+        let cap = profile.caps.iter_mut().find(|c| c.id == caps[0]).unwrap();
+        cap.hooks
+            .retain(|name| full_targets.contains(&name.as_str()));
+        assert_eq!(cap.hooks.len(), 6);
+        assert!(tracing_gap(&profile, &caps).contains("missing frozen hook"));
+
+        profile.profile_id = crate::capture::dma::DMA_PAGE_PROFILE.into();
+        assert_eq!(tracing_gap(&profile, &caps), "");
+        let bundled = parse_profile_bytes(include_bytes!(
+            "../../profiles/explicit/linux-x86-64-dma-page-coherent.json"
+        ))
+        .expect("bundled reference parses");
+        assert_eq!(bundled.profile_id, profile.profile_id);
+        assert_eq!(tracing_gap(&bundled, &caps), "");
+        assert!(!include_str!("../../profiles/manifest.txt").contains(&bundled.profile_id));
+        let cap = profile.caps.iter_mut().find(|c| c.id == caps[0]).unwrap();
+        cap.hooks.retain(|name| name != "fexit:dma_map_page_attrs");
+        assert!(tracing_gap(&profile, &caps).contains("fexit:dma_map_page_attrs"));
+
+        let cap = profile.caps.iter_mut().find(|c| c.id == caps[0]).unwrap();
+        cap.hooks.push("fexit:dma_map_page_attrs".into());
+        cap.hooks.push("fentry:dma_map_sg_attrs".into());
+        assert!(tracing_gap(&profile, &caps).contains("binds no frozen"));
+    }
+
+    #[test]
     fn parse_tracing_missing_signature_rejects() {
         let doc = tracing_doc().replace(
             ",\"signature\":\"phys_addr_t swiotlb_tbl_map_single(struct device *dev)\"",
@@ -5280,6 +5332,37 @@ mod tests {
             .filter(|hook| hook.kind == "tracepoint" && hook.name.starts_with("dma_buf:"))
             .count();
         assert_eq!(tracepoints, 5);
+    }
+
+    #[test]
+    fn event_only_buffers_profile_keeps_the_frozen_event_contract() {
+        let doc = parse_profile_bytes(include_bytes!(
+            "../../profiles/explicit/linux-7.0.14-x86-buffers-events-only.json"
+        ))
+        .expect("explicit profile parses");
+        let caps = caps_of(&["shared-buffers"]);
+        assert_eq!(doc.profile_id, BUFFERS_EVENTS_ONLY_PROFILE);
+        assert_eq!(doc.status, "reference-unvalidated");
+        assert_eq!(doc.caps.len(), 1);
+        assert_eq!(doc.caps[0].hooks.len(), bf_trace().len() - 1);
+        assert_eq!(tracing_gap(&doc, &caps), "");
+        assert!(
+            !load_profiles(&profiles_dir())
+                .unwrap()
+                .iter()
+                .any(|p| p.profile_id == doc.profile_id)
+        );
+        let mut normal = doc.clone();
+        normal.profile_id = "linux-7.0.14-x86-buffers-ordinary".to_string();
+        assert!(tracing_gap(&normal, &caps).contains("missing frozen hook fentry:bpf_iter_dmabuf"));
+        let mut missing_event = doc;
+        missing_event.caps[0]
+            .hooks
+            .retain(|hook| hook != "fexit:dma_buf_release");
+        assert!(
+            tracing_gap(&missing_event, &caps)
+                .contains("missing frozen hook fexit:dma_buf_release")
+        );
     }
 
     #[test]

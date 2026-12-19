@@ -44,8 +44,18 @@ pub const BF_FACT_BUFFER_TRANSITION: &str = "buffer-transition";
 pub const BF_FACT_EDGE_TRANSITION: &str = "buffer-edge-transition";
 /// Buffers fact kind: scan verdicts (C24-C29).
 pub const BF_FACT_SCAN_AGREEMENT: &str = "buffer-scan-agreement";
+/// Native event-envelope role, shared by the collector and analysis.
+pub(crate) const BF_TRANSITIONS_HOOK: &str = "buffers:transitions";
+/// Backend for that native event-envelope role.
+pub(crate) const BF_TRACE_BACKEND: &str = "tracing";
 /// Unobserved caller class (no caller ever crosses the ring).
 pub const BF_CALLER_UNOBSERVED: &str = "unobserved";
+/// A linked dma_buf_get observation, not a holder identity or count.
+pub(crate) const BF_REF_GET: &str = "ref-get-observed";
+/// A linked dma_buf_put observation, including possible inventory activity.
+pub(crate) const BF_REF_PUT: &str = "ref-put-observed";
+/// Legacy fact emitted for either hook. Its direction is not typed.
+pub(crate) const BF_REF_LEGACY: &str = "importer-ref";
 
 /// One normalized buffer event (kinds 1-7).
 #[derive(Debug, Clone)]
@@ -229,6 +239,137 @@ pub struct UnlinkedBufferUse {
     pub ordinal: u64,
 }
 
+/// Closed outcomes for the existing C3 join decision. These describe
+/// retained successful ioctl rows, never all allocation attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum AllocationJoinReason {
+    /// A unique forward and reverse join was confirmed.
+    Confirmed,
+    /// No eligible FD install in the fully examined slice.
+    NoFdCandidate,
+    /// At least two eligible FD installs.
+    CompetingFd,
+    /// No eligible export in the fully examined slice.
+    NoExportCandidate,
+    /// At least two eligible exports.
+    CompetingExport,
+    /// Another retained window or FD install competes.
+    CompetingReverse,
+    /// Reverse check did not prove a containing window.
+    ReverseUnproved,
+    /// The bounded search did not settle uniqueness.
+    WorkLimit,
+    /// Transport loss prevents all positive joins.
+    TransportUnproved,
+}
+
+use AllocationJoinReason as JoinReason;
+
+const JOIN_OUTCOMES: [(JoinReason, &str, &str); 9] = [
+    (JoinReason::Confirmed, "confirmed", "confirmed"),
+    (JoinReason::NoFdCandidate, "no_fd", "no eligible FD install"),
+    (
+        JoinReason::CompetingFd,
+        "competing_fd",
+        "competing FD installs",
+    ),
+    (
+        JoinReason::NoExportCandidate,
+        "no_export",
+        "no eligible export",
+    ),
+    (
+        JoinReason::CompetingExport,
+        "competing_export",
+        "competing exports",
+    ),
+    (
+        JoinReason::CompetingReverse,
+        "competing_reverse",
+        "competing reverse links",
+    ),
+    (
+        JoinReason::ReverseUnproved,
+        "reverse_unproved",
+        "reverse window unproved",
+    ),
+    (
+        JoinReason::WorkLimit,
+        "work_limit",
+        "join work limit reached",
+    ),
+    (
+        JoinReason::TransportUnproved,
+        "transport_unproved",
+        "transport integrity unproved",
+    ),
+];
+
+/// A bounded summary with no FD numbers, tokens, inodes or timestamps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AllocationJoinCounts([u64; JOIN_OUTCOMES.len()]);
+
+/// Committed metadata key for the join diagnostic, not a new wire event.
+pub(crate) const ALLOCATION_JOIN_EVIDENCE: &str = "heap-dmabuf-objects.allocation_join";
+
+impl AllocationJoinCounts {
+    /// Number of retained synchronous ioctl rows assigned this outcome.
+    pub fn count(self, reason: AllocationJoinReason) -> u64 {
+        self.0[reason as usize]
+    }
+
+    /// The denominator: retained in-window successful ioctl rows.
+    pub fn total(self) -> u64 {
+        self.0.into_iter().sum()
+    }
+
+    fn increment(&mut self, reason: JoinReason) {
+        self.0[reason as usize] += 1;
+    }
+
+    pub(crate) fn evidence(self) -> Option<String> {
+        (self.total() > 0).then(|| {
+            let mut evidence = "v1".to_string();
+            for (reason, key, _) in JOIN_OUTCOMES {
+                use std::fmt::Write as _;
+                write!(&mut evidence, ";{key}={}", self.count(reason)).expect("write string");
+            }
+            evidence
+        })
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let mut fields = text.split(';');
+        if fields.next()? != "v1" {
+            return None;
+        }
+        let mut result = Self::default();
+        for (reason, key, _) in JOIN_OUTCOMES {
+            let (name, value) = fields.next()?.split_once('=')?;
+            if name != key
+                || value.is_empty()
+                || value.len() > 5
+                || (value.len() > 1 && value.starts_with('0'))
+                || !value.as_bytes().iter().all(u8::is_ascii_digit)
+            {
+                return None;
+            }
+            result.0[reason as usize] = value.parse().ok()?;
+        }
+        let cap = super::buffers::BUFFERS_MAX_RETAINED as u64;
+        (fields.next().is_none() && (1..=cap).contains(&result.total())).then_some(result)
+    }
+
+    pub(crate) fn withheld(self) -> impl Iterator<Item = (u64, &'static str)> {
+        JOIN_OUTCOMES
+            .into_iter()
+            .filter(|(reason, _, _)| *reason != JoinReason::Confirmed)
+            .map(move |(reason, _, label)| (self.count(reason), label))
+            .filter(|(count, _)| *count != 0)
+    }
+}
+
 /// Buffers ledger output.
 #[derive(Debug, Clone)]
 pub struct ResolvedBuffers {
@@ -253,6 +394,8 @@ pub struct ResolvedBuffers {
     /// withholds after a per-leg work cap. Reverse lookups use a separate
     /// index and at most one bounded install slice per forward claim.
     pub candidate_probes: u64,
+    /// Classification of each retained in-window successful ioctl once.
+    pub allocation_join_counts: AllocationJoinCounts,
 }
 
 fn in_window(entry_ns: u64, exit_ns: u64, start_ns: u64, end_ns: u64) -> bool {
@@ -458,7 +601,11 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
     let mut confirmed_fds: HashSet<u64> = HashSet::new();
     let mut identity_failures = 0u64;
     let mut candidate_probes = 0u64;
-    if !loss {
+    let retained_ioctls = ioctls.len() as u64;
+    let mut allocation_join_counts = AllocationJoinCounts::default();
+    if loss {
+        allocation_join_counts.0[JoinReason::TransportUnproved as usize] = retained_ioctls;
+    } else {
         // Candidate indexes bound the join: each ioctl probes
         // only same-fd installs and same-lineage exports
         // (ino plus the exact wire token and generation)
@@ -536,6 +683,14 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
                 }
             }
             if matched.len() != 1 || examined < end - start {
+                let reason = if matched.len() > 1 {
+                    JoinReason::CompetingFd
+                } else if examined < end - start {
+                    JoinReason::WorkLimit
+                } else {
+                    JoinReason::NoFdCandidate
+                };
+                allocation_join_counts.increment(reason);
                 continue;
             }
             let fd_obs = matched[0];
@@ -569,6 +724,14 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
                 }
             }
             if matched.len() != 1 || examined < end - start {
+                let reason = if matched.len() > 1 {
+                    JoinReason::CompetingExport
+                } else if examined < end - start {
+                    JoinReason::WorkLimit
+                } else {
+                    JoinReason::NoExportCandidate
+                };
+                allocation_join_counts.increment(reason);
                 continue;
             }
             claims.push((*matched[0], *fd_obs));
@@ -601,8 +764,14 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
             let mut ambiguous_fds = HashSet::new();
             for (export, fd) in claims {
                 let fd_end = fd.entry_ns.max(fd.exit_ns);
-                if windows[&fd.aux_fd].containing(fd.entry_ns, fd_end) != 1 {
+                let reverse = windows[&fd.aux_fd].containing(fd.entry_ns, fd_end);
+                if reverse != 1 {
                     ambiguous_fds.insert(fd.ordinal);
+                    allocation_join_counts.increment(if reverse == 0 {
+                        JoinReason::ReverseUnproved
+                    } else {
+                        JoinReason::CompetingReverse
+                    });
                     continue;
                 }
                 let installs = &installs_by_lineage[&(export.ino, export.token, export.generation)];
@@ -610,29 +779,34 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
                     &installs[installs.partition_point(|other| other.entry_ns <= export.exit_ns)..];
                 // The selected install is part of this slice. An unchecked
                 // alternative can only withhold a claim, never confirm one.
-                if later.len() > JOIN_SLICE_WORK_CAP
-                    || later.iter().any(|other| {
-                        other.ordinal != fd.ordinal
-                            && windows.get(&other.aux_fd).is_some_and(|group| {
-                                group.containing(
-                                    export.entry_ns.min(other.entry_ns),
-                                    export
-                                        .entry_ns
-                                        .max(export.exit_ns)
-                                        .max(other.entry_ns)
-                                        .max(other.exit_ns),
-                                ) > 0
-                            })
-                    })
-                {
+                if later.len() > JOIN_SLICE_WORK_CAP {
+                    allocation_join_counts.increment(JoinReason::WorkLimit);
                     continue;
                 }
+                if later.iter().any(|other| {
+                    other.ordinal != fd.ordinal
+                        && windows.get(&other.aux_fd).is_some_and(|group| {
+                            group.containing(
+                                export.entry_ns.min(other.entry_ns),
+                                export
+                                    .entry_ns
+                                    .max(export.exit_ns)
+                                    .max(other.entry_ns)
+                                    .max(other.exit_ns),
+                            ) > 0
+                        })
+                }) {
+                    allocation_join_counts.increment(JoinReason::CompetingReverse);
+                    continue;
+                }
+                allocation_join_counts.increment(JoinReason::Confirmed);
                 confirmed_exports.insert(export.ordinal);
                 confirmed_fds.insert(fd.ordinal);
             }
             identity_failures = ambiguous_fds.len() as u64;
         }
     }
+    debug_assert_eq!(allocation_join_counts.total(), retained_ioctls);
     let mut lines: HashMap<(u64, u64), LineAccum> = HashMap::new();
     let mut lines_by_ino: HashMap<u64, (u64, u64)> = HashMap::new();
     let mut edge_lines: HashMap<u64, EdgeAccum> = HashMap::new();
@@ -792,6 +966,7 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
         dropped_out_of_window: dropped,
         identity_failures,
         candidate_probes,
+        allocation_join_counts,
     }
 }
 
@@ -1099,12 +1274,11 @@ fn classify_buffer(
                 ));
                 return;
             }
-            // Importer reference observed: the kernel took
-            // a reference (observed kernel-side only, never
-            // a userspace holder claim).
+            // The linked kernel get hook is direct observation;
+            // it does not identify a holder or measure a refcount.
             push_fact(buffer_fact(
                 obs,
-                "importer-ref",
+                BF_REF_GET,
                 Some((obs.token, obs.generation)),
                 input.close_ok,
                 &quality,
@@ -1128,13 +1302,12 @@ fn classify_buffer(
                 ));
                 return;
             }
-            // Importer reference released: the kernel
-            // dropped a reference (observed kernel-side
-            // only), including on a key-matching
-            // pre-existing line.
+            // A linked put hook includes key-matching pre-existing
+            // lines; it can also come from the inventory iterator.
+            // Unlike the release tracepoint, it does not close a line.
             push_fact(buffer_fact(
                 obs,
-                "importer-ref",
+                BF_REF_PUT,
                 Some((obs.token, obs.generation)),
                 input.close_ok,
                 &quality,

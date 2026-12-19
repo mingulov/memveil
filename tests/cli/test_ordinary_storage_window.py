@@ -1,0 +1,329 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Owned-file control orchestration without invoking the kernel capture stack."""
+import json
+import os
+import runpy
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, call, patch
+
+SCRIPT = Path(__file__).resolve().parents[2] / "examples/ordinary-storage-io/run-window.py"
+FAKE_MEMVEIL = r'''
+import json, os, signal, sys, time
+from pathlib import Path
+
+args = sys.argv[1:]
+state = Path(os.environ["TEST_STATE"])
+case = os.environ.get("TEST_CASE")
+def now():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+with (state / "calls").open("a") as out:
+    print(json.dumps(args), file=out)
+verb = args[0]
+if verb == "doctor":
+    sys.exit(3 if case == "refused" else 0)
+if verb == "record":
+    directory = Path(args[args.index("--output") + 1])
+    if case == "record-refused":
+        sys.exit(3)
+    directory.mkdir()
+    (state / "read-finished").unlink(missing_ok=True)
+    start = now()
+    if case == "startup-refused":
+        sys.exit(3)
+    budget = args[args.index("--max-events-bytes") + 1]
+    capped = case == "size-stop" or case == "budget-matrix" and budget == "131072"
+    ready_start = start - 50_000_000  # The native ready line reports startup, not attach.
+    ready_line = f"ready session=test-session start_ns={ready_start}\n"
+    sys.stdout.write(ready_line * (2 if case == "two-ready" else 1))
+    sys.stdout.flush()
+    limit = time.monotonic() + (0.25 if case == "two-ready" else 2)
+    while not (state / "read-finished").exists() and time.monotonic() < limit:
+        time.sleep(0.01)
+    interrupted = False
+    if case == "slow-close":
+        def handle_term(_signum, _frame):
+            global interrupted
+            interrupted = True
+        signal.signal(signal.SIGTERM, handle_term)
+        close_time = time.monotonic() + 5.2
+        while not interrupted and time.monotonic() < close_time:
+            time.sleep(0.01)
+    end = now() + 100_000_000
+    session = {
+        "session_id": "wrong-session" if case == "wrong-session" else "test-session",
+        "synthetic": False,
+        "capture": {
+            "mode": "live",
+            "finalized": True,
+            "end_reason": "signal" if interrupted else (
+                "size_limit" if capped else "duration"),
+            "window": {
+                "start_ns": str(start - (100_000_000 if case == "wrong-floor" else 0)),
+                "end_ns": str(end),
+            },
+        },
+    }
+    (directory / "session.json").write_text(json.dumps(session))
+    sys.exit(0)
+if verb == "report":
+    session = json.loads((Path(args[-1]) / "session.json").read_text())
+    capped = session["capture"]["end_reason"] == "size_limit"
+    print(json.dumps({"session_id":"test-session", "synthetic": False,
+                      "quality": {"terminal": {"status": "partial"}},
+                      "integrity": {"status":"verified", "commitment":
+                          "absent" if case == "unbound" else "verified",
+                          "verified_bytes": "2048" if capped else "4096",
+                          "verified_events": "1" if capped else "2"}}))
+    sys.exit(0)
+sys.exit("unexpected memveil command")
+'''
+
+FAKE_STORAGE = '''
+set -eu
+printf '%s\n' "$1" >>"$TEST_STATE/storage"
+if [[ $1 == preflight ]]; then
+    [[ "$#" -eq 3 ]]
+    if [[ "${TEST_CASE:-}" == same-mount ]]; then
+        exit 3
+    fi
+    exit 0
+fi
+[[ "$#" -eq 2 && $1 == read ]]
+touch "$TEST_STATE/read-finished"
+if [[ "${TEST_CASE:-}" == short-read ]]; then
+    exit 3
+fi
+'''
+
+
+class OrdinaryStorageWindow(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.work = self.root / "prepared"
+        self.work.mkdir()
+        self.output = self.root / "output"
+        self.env = {**os.environ, "TEST_STATE": str(self.root)}
+        self.fake_memveil = self.root / "memveil"
+        self.fake_memveil.write_text(f"#!{sys.executable}\n{FAKE_MEMVEIL}")
+        self.fake_memveil.chmod(0o700)
+        (self.root / "run.sh").write_text(FAKE_STORAGE)
+
+    def invoke(self, case="", close_allowance=None, extra=()):
+        self.assertTrue(SCRIPT.is_file(), "the timed direct-read command is missing")
+        driver = self.root / SCRIPT.name
+        shutil.copyfile(SCRIPT, driver)
+        command = [sys.executable, "-B"]
+        if close_allowance is not None:
+            code = ("import runpy,sys; main=runpy.run_path(sys.argv.pop(1))['main'];"
+                    f"main.__globals__['RECORD_CLOSE_ALLOWANCE_S']={close_allowance};"
+                    "raise SystemExit(main())")
+            command += ["-c", code]
+        return subprocess.run(
+            [*command, str(driver), "--memveil", str(self.fake_memveil),
+             "--profiles-dir", "profiles", "--profile", "example-id",
+             "--capability", "attempt-trace,dma-paths", "--duration", "4",
+             *extra, str(self.work), str(self.output)],
+            env={**self.env, "TEST_CASE": case},
+            capture_output=True, text=True, check=False, timeout=8,
+        )
+
+    def receipt(self):
+        return json.loads((self.output / "workload-window.json").read_text())
+
+    def verbs(self):
+        calls = self.root / "calls"
+        return [json.loads(row) for row in calls.read_text().splitlines()] if calls.exists() else []
+
+    def storage(self):
+        return (self.root / "storage").read_text().splitlines()
+
+    def test_runs_one_read_in_the_same_explicit_verified_window(self):
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.storage(), ["preflight", "read"])
+        doctor, record, report = self.verbs()
+        self.assertEqual(doctor[0], "doctor")
+        self.assertEqual(record[0], "record")
+        self.assertEqual(record[1:len(doctor)], doctor[1:])
+        self.assertIn("33554432", record)
+        self.assertEqual(report[:3], ["report", "--format", "json"])
+        receipt = self.receipt()
+        self.assertEqual(receipt["status"], "contained")
+        self.assertEqual(receipt["workload_bytes"], 64 * 1024 * 1024)
+        self.assertLess(int(receipt["start_offset_ns"]), int(receipt["end_offset_ns"]))
+        self.assertNotIn("test-session", json.dumps(receipt))
+
+    def test_same_mount_refusal_starts_no_capture_or_read(self):
+        result = self.invoke("same-mount")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(self.storage(), ["preflight"])
+        self.assertEqual(self.verbs(), [])
+        self.assertFalse(self.output.exists())
+
+    def test_doctor_refusal_starts_no_record_or_read(self):
+        self.assertEqual(self.invoke("refused").returncode, 3)
+        self.assertEqual(self.storage(), ["preflight"])
+        self.assertEqual([x[0] for x in self.verbs()], ["doctor"])
+        self.assertEqual(self.receipt()["reason"], "doctor-refused")
+
+    def test_missing_and_duplicate_ready_never_start_the_read(self):
+        for case in ("startup-refused", "two-ready"):
+            with self.subTest(case=case):
+                self.assertEqual(self.invoke(case).returncode, 3)
+                self.assertNotIn("read", self.storage())
+                self.assertEqual(self.receipt()["reason"], "no-unique-readiness")
+                shutil.rmtree(self.output)
+
+    def test_read_failure_and_unverified_window_keep_unproven_status(self):
+        cases = {
+            "short-read": "direct-read-failed",
+            "unbound": "unverified-active-window",
+            "wrong-session": "unverified-active-window",
+            "wrong-floor": "unverified-active-window",
+            "size-stop": "unexpected-end-reason",
+        }
+        for case, reason in cases.items():
+            with self.subTest(case=case):
+                result = self.invoke(case)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertTrue((self.output / "capture" / "session.json").is_file())
+                self.assertEqual(self.receipt()["status"], "unproven")
+                self.assertEqual(self.receipt()["reason"], reason)
+                (self.root / "read-finished").unlink()
+                shutil.rmtree(self.output)
+
+    def test_finalization_does_not_extend_the_half_open_active_window(self):
+        prove = runpy.run_path(str(SCRIPT))["prove"]
+        floor = 2_000_000_000
+        cutoff = 6_000_000_000
+        end = cutoff + 50_000_000
+        ready = ("known", floor - 50_000_000)
+        session = {"session_id": "known", "synthetic": False,
+                   "capture": {"mode": "live", "finalized": True, "end_reason": "duration",
+                               "window": {"start_ns": str(floor), "end_ns": str(end)}}}
+        report = {"session_id": "known", "synthetic": False,
+                  "integrity": {"status": "verified", "commitment": "verified"}}
+        self.assertIsNone(prove(session, report, ready, floor, cutoff - 1, 4)[0])
+        self.assertEqual(prove(session, report, ready, floor - 1, cutoff - 1, 4)[0],
+                         "outside-capture-window")
+        self.assertEqual(prove(session, report, ready, floor, cutoff, 4)[0],
+                         "outside-requested-window")
+        self.assertEqual(prove(session, report, ready, floor, end, 4)[0],
+                         "outside-capture-window")
+
+    def test_late_signal_archive_keeps_report_but_never_certifies_the_workload(self):
+        result = self.invoke("slow-close", close_allowance=0.1)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(self.receipt()["status"], "unproven")
+        self.assertEqual(self.receipt()["reason"], "record-finalization-timeout")
+        self.assertTrue((self.output / "capture.report.json").is_file())
+        session = json.loads((self.output / "capture" / "session.json").read_text())
+        self.assertEqual(session["capture"]["end_reason"], "signal")
+
+    def test_active_work_consumes_the_same_absolute_completion_budget(self):
+        wait_record = runpy.run_path(str(SCRIPT))["wait_record"]
+        record = Mock()
+        record.wait.return_value = 0
+        with patch.dict(wait_record.__globals__, {"now": Mock(return_value=18_000_000_000)}):
+            self.assertEqual(wait_record(record, 10_000_000_000, 4), 0)
+        record.wait.assert_called_once_with(timeout=41)
+        record.reset_mock()
+        with patch.dict(wait_record.__globals__, {"now": Mock(return_value=59_000_000_000)}):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                wait_record(record, 10_000_000_000, 4)
+        record.wait.assert_not_called()
+
+    def test_record_cleanup_never_waits_unbounded_after_the_stop_attempt(self):
+        stop_record = runpy.run_path(str(SCRIPT))["stop_record"]
+        record = Mock(pid=1999)
+        record.poll.return_value = None
+        record.wait.side_effect = subprocess.TimeoutExpired("owned recorder", timeout=1)
+        with patch("os.killpg") as kill:
+            self.assertFalse(stop_record(record))
+        record.terminate.assert_called_once()
+        kill.assert_called_once()
+        self.assertEqual(record.wait.call_args_list, [call(timeout=8), call(timeout=2)])
+
+    def test_explicit_native_event_budget_and_independent_verified_readout(self):
+        result = self.invoke("size-stop", extra=("--max-events-bytes", "131072"))
+        self.assertEqual(result.returncode, 3, result.stderr)
+        receipt = self.receipt()
+        self.assertEqual(receipt["max_events_bytes"], 131072)
+        self.assertEqual(receipt["reason"], "unexpected-end-reason")
+        self.assertEqual(receipt["recording"]["reported_end_reason"], "size_limit")
+        self.assertEqual(receipt["recording"]["verified_event_bytes"], "2048")
+        self.assertEqual(receipt["recording"]["verified_events"], "1")
+        self.assertEqual(receipt["recording"]["exit_code"], 0)
+        self.assertEqual(receipt["read_status"], "completed")
+        self.assertIn("131072", self.verbs()[1])
+        self.assertNotIn("start_offset_ns", receipt)
+
+    def test_native_refusal_is_not_a_zero_capture(self):
+        result = self.invoke("record-refused", extra=("--max-events-bytes", "131072"))
+        self.assertEqual(result.returncode, 3, result.stderr)
+        recording = self.receipt()["recording"]
+        self.assertFalse(recording["verified_finalized"])
+        self.assertEqual(recording["exit_code"], 3)
+        self.assertIsNone(recording["reported_end_reason"])
+        self.assertIsNone(recording["verified_event_bytes"])
+        self.assertIsNone(recording["verified_events"])
+        self.assertEqual(self.storage(), ["preflight"])
+
+    def test_budget_series_runs_abba_and_keeps_all_outcomes(self):
+        result = self.invoke("budget-matrix", extra=(
+            "--max-events-bytes", "131072", "--compare-max-events-bytes", "8388608"))
+        self.assertEqual(result.returncode, 3, result.stderr)
+        summary = json.loads((self.output / "budget-sweep.json").read_text())
+        rows = summary["trials"]
+        self.assertEqual([x["max_events_bytes"] for x in rows], [131072, 8388608, 8388608, 131072])
+        self.assertEqual([x["status"] for x in rows], ["unproven", "contained", "contained", "unproven"])
+        self.assertEqual([x["recording"]["reported_end_reason"] for x in rows],
+                         ["size_limit", "duration", "duration", "size_limit"])
+        for trial in rows:
+            self.assertTrue((self.output / trial["trial"] / "workload-window.json").is_file())
+        self.assertEqual(self.storage(), ["preflight"]+["read"]*4)
+        budgets = [cmd[cmd.index("--max-events-bytes")+1] for cmd in self.verbs() if cmd[0] == "record"]
+        self.assertEqual(budgets, ["131072", "8388608", "8388608", "131072"])
+
+    def test_series_doctor_refusal_leaves_an_explicit_unrun_plan(self):
+        result = self.invoke("refused", extra=(
+            "--max-events-bytes", "131072", "--compare-max-events-bytes", "8388608"))
+        self.assertEqual(result.returncode, 3, result.stderr)
+        summary = json.loads((self.output / "budget-sweep.json").read_text())
+        rows = summary["trials"]
+        self.assertEqual([row["status"] for row in rows], ["unproven", "not-run", "not-run", "not-run"])
+        self.assertEqual(rows[0]["reason"], "doctor-refused")
+        self.assertEqual([x[0] for x in self.verbs()], ["doctor"])
+
+    def test_invalid_budget_or_unbounded_series_never_starts_native_recording(self):
+        for extra in (
+            ("--max-events-bytes", "131071"),
+            ("--max-events-bytes", "33554433"),
+            ("--compare-max-events-bytes", "33554432"),
+            ("--compare-max-events-bytes", "131072", "--duration", "16"),
+        ):
+            with self.subTest(extra=extra):
+                result = self.invoke(extra=extra)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(self.verbs(), [])
+
+    def test_does_not_overwrite_existing_output(self):
+        self.output.mkdir()
+        sentinel = self.output / "owned"
+        sentinel.write_text("unchanged")
+        result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(sentinel.read_text(), "unchanged")
+        self.assertEqual(self.verbs(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

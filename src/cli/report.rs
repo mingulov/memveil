@@ -12,21 +12,28 @@
 //! failure on an accepted report is an internal error and exits 1.
 //! An oversized render exits 2 via report_failed, mirroring invalid input.
 
+use super::virtio_hook_mix::{Replay as VirtioHookMixReplay, VIRTIO_HOOK_MIX_FORMAT};
 use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
 use crate::analysis::exposure_policy::{EvalInput, Evaluation, evaluate, strict_exit};
 use crate::analysis::journal_conversions::{JournalAnalyzer, apply_journal_checkpoint};
+use crate::analysis::lifetime_timing::LifetimeTiming;
+use crate::analysis::tdx_phase_timing::TdxTiming;
 use crate::capture::exposure_records::snapshot_json;
 use crate::capture::reader::{
     CaptureReader, DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
     ReaderLimits, read_capture, read_capture_os, read_remedy,
 };
-use crate::cli::durations::parse_duration_ns;
-use crate::model::exposure::{JOURNAL_CAPABILITIES, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
+use crate::cli::durations::parse_duration_ns_with_millis;
+use crate::model::event::Event;
+use crate::model::exposure::{
+    CoverageSource, JOURNAL_CAPABILITIES, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES,
+};
 use crate::model::policy::validate_policy;
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::platform::policy_reader::read_policy_file;
 use crate::platform::stdout::write_stdout;
+use crate::render::journal_timing::{CONVERSION_TIMING_FORMAT, render as render_conversion_timing};
 use crate::render::json::render_journal_json;
 use crate::render::markdown::render_journal_markdown;
 use crate::render::render::render;
@@ -94,7 +101,7 @@ pub fn check_rendered_size(text: &str, limit: usize) -> Result<(), CliError> {
 /// Parsed report arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportOptions {
-    /// Output format: text, json, or markdown.
+    /// Output format: text, json, markdown, or a scoped experimental view.
     pub format: String,
     /// Recover a verified checkpoint prefix or truncated legacy tail.
     pub allow_partial: bool,
@@ -158,7 +165,7 @@ pub fn final_capture_summary(text: &str, path: &str, capture_exit: i64) -> i64 {
 /// Usage text for the report verb.
 pub fn report_usage() -> String {
     concat!(
-        "usage: memveil report [--format text|json|markdown] [--allow-partial]\n",
+        "usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix] [--allow-partial]\n",
         "       [--strict] [--policy FILE] [--long-lived-after DURATION]\n",
         "       [--max-line-bytes N] [--max-session-bytes N]\n",
         "       [--max-events-bytes N] DIR\n",
@@ -168,19 +175,23 @@ pub fn report_usage() -> String {
         "to metrics, and print one report on stdout. Diagnostics go to\n",
         "stderr. Counts always cover the whole capture window.\n",
         "\n",
-        "  --format NAME     text (default), json, or markdown.\n",
+        "  --format NAME     text (default), json, markdown, conversion-timing, or virtio-hook-mix.\n",
+        "                    conversion-timing is experimental JSON for retained\n",
+        "                    journal, object-lifetimes or TDX callback intervals.\n",
+        "                    virtio-hook-mix reports retained queue hook types.\n",
         "  --allow-partial   recover a verified checkpoint prefix, or\n",
         "                    allow a truncated legacy final record.\n",
         "  --strict          exit 4 unless the report verdict is\n",
-        "                    complete.\n",
+        "                    complete. Object-lifetime and TDX timing also need\n",
+        "                    a finalized capture with verified session commitment.\n",
         "  --policy FILE     evaluate one authored policy file\n",
         "                    against the capture and show the\n",
         "                    per-rule results.\n",
         "  --long-lived-after DURATION\n",
         "                    enable the informational long-lived\n",
-        "                    finding past this open age. DURATION is\n",
-        "                    a decimal count with optional unit s,\n",
-        "                    m, or h (bare digits mean seconds).\n",
+        "                    finding past this open age, plus count\n",
+        "                    bounds for observed mapping births.\n",
+        "                    Units: ms, s, m, h (bare digits: s).\n",
         "  --max-line-bytes N\n",
         "                    per-record cap, at most 65536.\n",
         "  --max-session-bytes N\n",
@@ -602,6 +613,13 @@ const REPORT_VALUE_FLAGS: &[&str] = &[
     "--policy",
 ];
 
+fn report_format_supported(format: &str) -> bool {
+    matches!(
+        format,
+        "text" | "json" | "markdown" | CONVERSION_TIMING_FORMAT | VIRTIO_HOOK_MIX_FORMAT
+    )
+}
+
 /// Parse report arguments without the leading verb.
 pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
     let expanded = expand_flag_eq(args, REPORT_VALUE_FLAGS);
@@ -617,7 +635,7 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
                 });
             }
             let v = args[i + 1].as_str();
-            if v != "text" && v != "json" && v != "markdown" {
+            if !report_format_supported(v) {
                 return Err(CliError {
                     message: format!("unknown format: {v}"),
                 });
@@ -636,7 +654,7 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
                     message: "--long-lived-after needs a value".to_string(),
                 });
             }
-            match parse_duration_ns(&args[i + 1]) {
+            match parse_duration_ns_with_millis(&args[i + 1]) {
                 Ok(ns) => opts.long_lived_after_ns = ns,
                 Err(e) => {
                     return Err(CliError {
@@ -752,7 +770,7 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
                 }));
             }
             match args[i + 1].to_str() {
-                Some(v) if v == "text" || v == "json" || v == "markdown" => {
+                Some(v) if report_format_supported(v) => {
                     opts.format = v.to_string();
                 }
                 Some(v) => {
@@ -780,7 +798,7 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
                 // The duration refusal echoes its input.
                 return Err(OsParseFail::Silent);
             };
-            match parse_duration_ns(text) {
+            match parse_duration_ns_with_millis(text) {
                 Ok(ns) => opts.long_lived_after_ns = ns,
                 Err(e) => {
                     return Err(OsParseFail::Message(CliError {
@@ -1012,6 +1030,48 @@ pub fn run_report(args: &[String]) -> i64 {
     run_report_parsed(&opts, None)
 }
 
+struct ExposureTimings {
+    lifetimes: Option<Box<LifetimeTiming>>,
+    tdx: Option<Box<TdxTiming>>,
+}
+
+impl ExposureTimings {
+    fn new(sources: &[CoverageSource]) -> Option<Self> {
+        let lifetimes = LifetimeTiming::new(sources).map(Box::new);
+        let tdx = TdxTiming::new(sources).map(Box::new);
+        (lifetimes.is_some() || tdx.is_some()).then_some(Self { lifetimes, tdx })
+    }
+
+    fn observe(&mut self, ev: &Event) {
+        if let Some(lifetimes) = &mut self.lifetimes {
+            lifetimes.observe(ev);
+        }
+        if let Some(tdx) = &mut self.tdx {
+            tdx.observe(ev);
+        }
+    }
+}
+
+/// A typed timing window uses declared exposure-source metadata as
+/// well as event rows. Strict completion needs both verified layers;
+/// an event-only seal is still useful for non-strict retained replay.
+fn committed_timing_window(reader: &CaptureReader) -> bool {
+    reader.session.finalized
+        && !reader.checkpoint_prefix
+        && !reader.partial
+        && reader.integrity_verified
+        && reader.commitment_verified
+}
+
+fn report_journal_analyzer(reader: &CaptureReader, opts: &ReportOptions) -> JournalAnalyzer {
+    let analyzer = JournalAnalyzer::new(reader.session.clone());
+    if opts.format == CONVERSION_TIMING_FORMAT {
+        analyzer.with_recorded_timing()
+    } else {
+        analyzer
+    }
+}
+
 /// Run the journal report pipeline; return the exit code.
 ///
 /// Mirrors the ordinary pipeline with the journal reducer: duplicate
@@ -1020,7 +1080,7 @@ pub fn run_report(args: &[String]) -> i64 {
 /// prefix demotes any complete channel, and the journal renderers
 /// print the reduction. Exits match the ordinary convention exactly.
 fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
-    let mut analyzer = JournalAnalyzer::new(reader.session.clone());
+    let mut analyzer = report_journal_analyzer(reader, opts);
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
@@ -1073,6 +1133,20 @@ fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
         );
     }
     let text = match opts.format.as_str() {
+        CONVERSION_TIMING_FORMAT => {
+            let Some((text, _)) = render_conversion_timing(
+                &reduced.report,
+                Some((&reduced, &reader.session.journal.profile_id)),
+                None,
+                None,
+                &[],
+            ) else {
+                let _ =
+                    write_stderr("memveil report: internal error: conversion timing unavailable\n");
+                return EXIT_INTERNAL;
+            };
+            text
+        }
         "json" => render_journal_json(&reduced.report, &reduced.summary, ""),
         "markdown" => {
             render_journal_markdown(&reduced.report, &reduced.summary, &reduced.regions, "")
@@ -1112,9 +1186,14 @@ fn run_combined_report(
     reader: &mut CaptureReader,
     opts: &ReportOptions,
     policy: Option<&Evaluation>,
+    mut exposure_timing: Option<ExposureTimings>,
 ) -> i64 {
-    let mut journal = JournalAnalyzer::new(reader.session.clone());
-    let mut ordinary = Analyzer::new(reader.session.clone());
+    let mut journal = report_journal_analyzer(reader, opts);
+    let mut ordinary = Analyzer::with_lifetime_threshold(
+        reader.session.clone(),
+        opts.has_long_lived_after
+            .then_some(opts.long_lived_after_ns),
+    );
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
@@ -1138,6 +1217,9 @@ fn run_combined_report(
         };
         if let Err(message) = routed {
             return report_failed("memveil report: cannot reduce capture: ", &message);
+        }
+        if let Some(timing) = &mut exposure_timing {
+            timing.observe(&ev);
         }
     }
     let mut reduced = match journal.finish(reader.session.window_end_ns, reader.partial) {
@@ -1209,7 +1291,25 @@ fn run_combined_report(
         rep.policy_results = outcome.results.clone();
         rep.policy_overall = outcome.overall.clone();
     }
+    let mut conversion_incomplete = false;
     let text = match opts.format.as_str() {
+        CONVERSION_TIMING_FORMAT => {
+            let Some((text, incomplete)) = render_conversion_timing(
+                &reduced.report,
+                Some((&reduced, &reader.session.journal.profile_id)),
+                exposure_timing
+                    .as_ref()
+                    .and_then(|t| t.lifetimes.as_deref()),
+                exposure_timing.as_ref().and_then(|t| t.tdx.as_deref()),
+                &reader.session.exposure.objects,
+            ) else {
+                let _ =
+                    write_stderr("memveil report: internal error: conversion timing unavailable\n");
+                return EXIT_INTERNAL;
+            };
+            conversion_incomplete = incomplete;
+            text
+        }
         "json" => {
             let journal_doc = render_journal_json(&reduced.report, &reduced.summary, "")
                 .trim_end()
@@ -1263,6 +1363,15 @@ fn run_combined_report(
     if reader.checkpoint_prefix {
         return EXIT_INCOMPLETE;
     }
+    if opts.format == CONVERSION_TIMING_FORMAT {
+        if opts.strict
+            && (conversion_incomplete
+                || (exposure_timing.is_some() && !committed_timing_window(reader)))
+        {
+            return EXIT_INCOMPLETE;
+        }
+        return exit_for_report(&reduced.report, opts.strict);
+    }
     match policy {
         Some(outcome) => exit_for_policy_report(
             &rep,
@@ -1275,6 +1384,38 @@ fn run_combined_report(
             exit_for_report(&reduced.report, opts.strict).max(exit_for_report(&rep, opts.strict))
         }
     }
+}
+
+/// Bound the policy's second read as well as the standard capture reader.
+/// For an open checkpoint only the committed prefix belongs to the input:
+/// even a single probe of the suffix would read outside that evidence.
+fn read_policy_part(
+    input: impl std::io::Read,
+    name: &str,
+    limit: usize,
+    prefix: Option<u64>,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let limit = limit as u64;
+    let too_large = || format!("cannot read capture: {name} too large");
+    if prefix.is_some_and(|n| n > limit) {
+        return Err(too_large());
+    }
+    // A final file needs one extra byte to distinguish "exactly the limit"
+    // from "too large". A checkpoint never needs to examine a suffix.
+    let bound = prefix.unwrap_or_else(|| limit.saturating_add(1));
+    let mut bytes = Vec::new();
+    input
+        .take(bound)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read capture: {name}: {e}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    if prefix.is_some_and(|n| bytes.len() as u64 != n) {
+        return Err("cannot read capture: checkpoint prefix exceeds events file".to_string());
+    }
+    Ok(bytes)
 }
 
 /// Evaluate the authored policy at `policy_path` against the
@@ -1290,6 +1431,7 @@ fn evaluate_policy(
     reader: &CaptureReader,
     dir: &std::path::Path,
     policy_path: &str,
+    limits: ReaderLimits,
 ) -> Result<Evaluation, String> {
     let policy = read_policy_file(std::path::Path::new(policy_path)).map_err(|err| {
         if err.code == "io-error" {
@@ -1305,28 +1447,30 @@ fn evaluate_policy(
     } else {
         "session.json"
     };
-    let session_bytes = std::fs::read(dir.join(session_name))
-        .map_err(|err| format!("cannot read capture: {session_name}: {err}"))?;
-    let events_bytes = std::fs::read(dir.join("events.ndjson"))
-        .map_err(|err| format!("cannot read capture: events.ndjson: {err}"))?;
-    let session_text =
-        String::from_utf8(session_bytes).map_err(|_| format!("{session_name} is not UTF-8"))?;
-    // Recovery evaluates the committed prefix, never the unverified
-    // tail: truncate the raw bytes first (a byte-length slice is
-    // always safe), then decode only the prefix, so excluded tail
-    // bytes can neither break decoding nor enter the snapshot.
-    let prefix_bytes: &[u8] = if reader.checkpoint_prefix {
-        let prefix = reader.session.integrity.events_bytes as usize;
-        if prefix > events_bytes.len() {
-            return Err("cannot read capture: checkpoint prefix exceeds events file".to_string());
-        }
-        &events_bytes[..prefix]
-    } else {
-        &events_bytes[..]
+    let open = |name: &str| {
+        std::fs::File::open(dir.join(name))
+            .map_err(|err| format!("cannot read capture: {name}: {err}"))
     };
+    let session_bytes = read_policy_part(
+        open(session_name)?,
+        session_name,
+        limits.max_session_bytes,
+        None,
+    )?;
+    let prefix = reader
+        .checkpoint_prefix
+        .then_some(reader.session.integrity.events_bytes);
+    let events_bytes = read_policy_part(
+        open("events.ndjson")?,
+        "events.ndjson",
+        limits.max_events_bytes,
+        prefix,
+    )?;
+    let session_text =
+        std::str::from_utf8(&session_bytes).map_err(|_| format!("{session_name} is not UTF-8"))?;
     let events_text =
-        std::str::from_utf8(prefix_bytes).map_err(|_| "events.ndjson is not UTF-8".to_string())?;
-    let snapshot = snapshot_json(&session_text, events_text);
+        std::str::from_utf8(&events_bytes).map_err(|_| "events.ndjson is not UTF-8".to_string())?;
+    let snapshot = snapshot_json(session_text, events_text);
     let input = EvalInput::from_snapshot(&snapshot, policy.subject_scope.clone())
         .map_err(|err| format!("cannot evaluate policy: {}", err.message))?;
     evaluate(&policy, &input).map_err(|err| format!("cannot evaluate policy: {}", err.message))
@@ -1337,6 +1481,21 @@ fn evaluate_policy(
 /// `dir_os` carries the raw capture directory when the words did
 /// not decode; otherwise the report opens `opts.dir`.
 fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
+    if opts.format == CONVERSION_TIMING_FORMAT
+        && (opts.policy.is_some() || opts.has_long_lived_after)
+    {
+        return report_failed(
+            "memveil report: ",
+            "conversion-timing cannot be combined with --policy or --long-lived-after",
+        );
+    }
+    if opts.format == VIRTIO_HOOK_MIX_FORMAT && (opts.policy.is_some() || opts.has_long_lived_after)
+    {
+        return report_failed(
+            "memveil report: ",
+            "virtio-hook-mix cannot be combined with --policy or --long-lived-after",
+        );
+    }
     let limits = ReaderLimits {
         max_session_bytes: opts.max_session_bytes,
         max_line_bytes: opts.max_line_bytes,
@@ -1350,19 +1509,64 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         Ok(reader) => reader,
         Err(e) => return report_read_failed(&e.message),
     };
+    if opts.format == VIRTIO_HOOK_MIX_FORMAT {
+        let mut replay = VirtioHookMixReplay::new(&reader.session);
+        loop {
+            match reader.has_more() {
+                Ok(false) => break,
+                Ok(true) => {}
+                Err(err) => return report_read_failed(&err.message),
+            }
+            match reader.next_event() {
+                Ok(ev) => replay.observe(&ev),
+                Err(err) => return report_read_failed(&err.message),
+            }
+        }
+        let (text, incomplete) = replay.render(
+            reader.session.finalized
+                && !reader.checkpoint_prefix
+                && !reader.partial
+                && reader.integrity_verified
+                && reader.commitment_verified,
+            reader.session.synthetic,
+        );
+        if write_stdout(&text).is_err() {
+            let _ = write_stderr("memveil report: cannot write stdout\n");
+            return EXIT_INTERNAL;
+        }
+        return if reader.checkpoint_prefix || (opts.strict && incomplete) {
+            EXIT_INCOMPLETE
+        } else {
+            EXIT_OK
+        };
+    }
+    let mut exposure_timing = if opts.format == CONVERSION_TIMING_FORMAT {
+        ExposureTimings::new(&reader.session.exposure.sources)
+    } else {
+        None
+    };
+    if opts.format == CONVERSION_TIMING_FORMAT
+        && !reader.session.has_journal
+        && exposure_timing.is_none()
+    {
+        return report_failed(
+            "memveil report: ",
+            "conversion-timing requires a conversion journal, object-lifetimes or TDX source",
+        );
+    }
     let dir_path: &std::path::Path = match dir_os {
         Some(raw) => std::path::Path::new(raw),
         None => std::path::Path::new(&opts.dir),
     };
     let policy_outcome: Option<Evaluation> = match opts.policy.as_deref() {
         None => None,
-        Some(path) => match evaluate_policy(&reader, dir_path, path) {
+        Some(path) => match evaluate_policy(&reader, dir_path, path, limits) {
             Ok(outcome) => Some(outcome),
             Err(detail) => return report_failed("memveil report: ", &detail),
         },
     };
     if reader.session.has_journal && reader.session.has_exposure {
-        return run_combined_report(&mut reader, opts, policy_outcome.as_ref());
+        return run_combined_report(&mut reader, opts, policy_outcome.as_ref(), exposure_timing);
     }
     if reader.session.has_journal {
         // Journal-only captures carry no exposure lineage, so
@@ -1371,7 +1575,11 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         debug_assert!(policy_outcome.is_none());
         return run_journal_report(&mut reader, opts);
     }
-    let mut analyzer = Analyzer::new(reader.session.clone());
+    let mut analyzer = Analyzer::with_lifetime_threshold(
+        reader.session.clone(),
+        opts.has_long_lived_after
+            .then_some(opts.long_lived_after_ns),
+    );
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
@@ -1390,6 +1598,9 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         };
         if let Err(e) = analyzer.consume(&ev) {
             return report_failed("memveil report: cannot reduce capture: ", &e.message);
+        }
+        if let Some(timing) = &mut exposure_timing {
+            timing.observe(&ev);
         }
     }
     let mut rep = match analyzer.finish(reader.session.window_end_ns, reader.partial) {
@@ -1432,11 +1643,27 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         rep.policy_results = outcome.results.clone();
         rep.policy_overall = outcome.overall.clone();
     }
-    let text = match render(&rep, &opts.format, "") {
-        Ok(text) => text,
-        Err(_) => {
-            let _ = write_stderr("memveil report: internal error: cannot render report\n");
+    let mut conversion_incomplete = false;
+    let text = if let Some(timing) = exposure_timing.as_ref() {
+        let Some((text, incomplete)) = render_conversion_timing(
+            &rep,
+            None,
+            timing.lifetimes.as_deref(),
+            timing.tdx.as_deref(),
+            &reader.session.exposure.objects,
+        ) else {
+            let _ = write_stderr("memveil report: internal error: conversion timing unavailable\n");
             return EXIT_INTERNAL;
+        };
+        conversion_incomplete = incomplete;
+        text
+    } else {
+        match render(&rep, &opts.format, "") {
+            Ok(text) => text,
+            Err(_) => {
+                let _ = write_stderr("memveil report: internal error: cannot render report\n");
+                return EXIT_INTERNAL;
+            }
         }
     };
     if let Err(e) = check_rendered_size(&text, MAX_RENDERED_BYTES) {
@@ -1453,6 +1680,13 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
     }
     if reader.checkpoint_prefix {
         return EXIT_INCOMPLETE;
+    }
+    if exposure_timing.is_some() {
+        return if opts.strict && (conversion_incomplete || !committed_timing_window(&reader)) {
+            EXIT_INCOMPLETE
+        } else {
+            EXIT_OK
+        };
     }
     match policy_outcome.as_ref() {
         Some(outcome) => exit_for_policy_report(
@@ -1476,8 +1710,70 @@ mod tests {
     use crate::model::report::Report;
     use std::os::unix::ffi::OsStrExt;
 
+    #[test]
+    fn typed_timing_window_rejects_an_intact_event_seal_without_session_commitment() {
+        use super::{CaptureReader, committed_timing_window, read_capture};
+        use crate::capture::reader::default_limits;
+
+        fn finish(file: &str, allow_partial: bool) -> CaptureReader {
+            let mut reader = read_capture(file, allow_partial, default_limits()).unwrap();
+            while reader.has_more().unwrap() {
+                reader.next_event().unwrap();
+            }
+            reader
+        }
+
+        let verified = finish("examples/tdx-interfaces", false);
+        assert!(committed_timing_window(&verified));
+        let event_only = finish("tests/fixtures/journal/success", false);
+        assert!(event_only.session.finalized && event_only.integrity_verified);
+        assert!(!event_only.commitment_verified);
+        assert!(!committed_timing_window(&event_only));
+        let open = finish("tests/fixtures/journal/open-checkpoint", true);
+        assert!(open.checkpoint_prefix);
+        assert!(!committed_timing_window(&open));
+    }
+
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn policy_prefix_never_reads_beyond_the_verified_cut() {
+        use std::io::Cursor;
+        let mut input = Cursor::new(b"ok\ntail");
+        assert_eq!(
+            super::read_policy_part(&mut input, "events.ndjson", 3, Some(3)).unwrap(),
+            b"ok\n"
+        );
+        assert_eq!(input.position(), 3);
+        let mut empty = Cursor::new(b"tail");
+        assert!(
+            super::read_policy_part(&mut empty, "events.ndjson", 0, Some(0))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(empty.position(), 0);
+        let mut short = Cursor::new(b"ok");
+        assert!(
+            super::read_policy_part(&mut short, "events.ndjson", 5, Some(3))
+                .unwrap_err()
+                .contains("exceeds events file")
+        );
+        let mut oversized = Cursor::new(b"ordinary");
+        assert!(
+            super::read_policy_part(&mut oversized, "session.json", 3, None)
+                .unwrap_err()
+                .contains("too large")
+        );
+        assert_eq!(oversized.position(), 4);
+        let mut over_limit = Cursor::new(b"ordinary");
+        assert!(
+            super::read_policy_part(&mut over_limit, "events.ndjson", 2, Some(3))
+                .unwrap_err()
+                .contains("too large")
+        );
+        assert_eq!(over_limit.position(), 0);
     }
 
     #[test]
@@ -2250,7 +2546,9 @@ mod tests {
     #[test]
     fn report_usage_shape() {
         let text = report_usage();
-        assert!(text.starts_with("usage: memveil report [--format text|json|markdown]"));
+        assert!(text.starts_with(
+            "usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix]"
+        ));
         assert!(text.contains("--long-lived-after DURATION"));
         assert!(text.contains("--policy FILE"));
         assert!(text.contains("at most 4294967296"));

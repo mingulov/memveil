@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Retained source for the ordinary DMA oracle
 
 `memveil_dma_oracle.c` is the exact source at

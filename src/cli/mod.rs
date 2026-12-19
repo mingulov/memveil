@@ -14,3 +14,6 @@ pub mod qualify;
 pub mod record;
 pub mod report;
 pub mod top;
+mod virtio_hook_mix;
+
+pub mod activity;

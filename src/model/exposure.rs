@@ -101,6 +101,9 @@ pub const SEMANTICS: [&str; 6] = [
     "state",
     "native_rejection",
 ];
+/// Readout-only interval over the saved virtio queue hook records.
+pub(crate) const VIRTIO_HOOK_MIX_SCOPE: &str = "virtio-retained-hook-mix-v1";
+
 /// Frozen observation phases.
 pub const PHASES: [&str; 3] = ["boot", "pre_attach", "observed"];
 /// Frozen source statuses.

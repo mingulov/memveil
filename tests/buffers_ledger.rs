@@ -21,7 +21,8 @@
 //! observe FAIL, revert).
 
 use memveil::capture::buffer_ledger::{
-    BufferObservation, BuffersInput, EdgeObservation, ScanInput, ScanRowInput, resolve_buffers,
+    AllocationJoinReason, BufferObservation, BuffersInput, EdgeObservation, ScanInput,
+    ScanRowInput, resolve_buffers,
 };
 use memveil_ebpf_common::{
     MV_BF_ATTACH, MV_BF_DETACH, MV_BF_EXPORT, MV_BF_FD_INSTALL, MV_BF_GET, MV_BF_IOCTL_ALLOC,
@@ -413,14 +414,19 @@ fn pin3_put_before_last_ref_keeps_live() {
         vec![],
     ));
     let verdicts = verdicts(&resolved);
-    assert_eq!(
-        verdicts
+    for (operation, direction) in [
+        ("op-bf-1", "ref-get-observed"),
+        ("op-bf-2", "ref-put-observed"),
+    ] {
+        let fact = resolved
+            .facts
             .iter()
-            .filter(|v| v.as_str() == "importer-ref")
-            .count(),
-        2,
-        "{verdicts:?}"
-    );
+            .find(|f| f.operation_id == operation)
+            .expect("linked kernel reference hook");
+        assert_eq!(fact.direction, direction, "{verdicts:?}");
+        assert_eq!(fact.native_result, Some(0));
+        assert_eq!(fact.caller_class, "unobserved");
+    }
     assert!(!verdicts.contains(&"released".to_string()), "{verdicts:?}");
     assert_eq!(resolved.lines.len(), 1);
     assert_eq!(resolved.lines[0].state, "live");
@@ -1095,7 +1101,7 @@ fn attach_before_export_reconciles_no_phantom() {
 
 /// Pre-existing use then release: release and put on a
 /// key-matching pre-existing line resolve terminally
-/// (released plus importer-ref) instead of unlinking; a
+/// (released plus a put observation) instead of unlinking; a
 /// key mismatch still unlinks.
 #[test]
 fn pre_existing_use_then_release_resolves_terminal() {
@@ -1116,7 +1122,7 @@ fn pre_existing_use_then_release_resolves_terminal() {
         "{terminal_verdicts:?}"
     );
     assert!(
-        terminal_verdicts.contains(&"importer-ref".to_string()),
+        terminal_verdicts.contains(&"ref-put-observed".to_string()),
         "{terminal_verdicts:?}"
     );
     assert!(
@@ -2788,6 +2794,68 @@ fn export_leg_overlap_one_match_confirms_all_with_bounded_work() {
     assert_eq!(resolved.candidate_probes, 2 * windows);
 }
 
+#[test]
+fn allocation_join_diagnostics_separate_ineligible_missing_and_competing_observations() {
+    use AllocationJoinReason::*;
+    let call = ioctl(9, 10);
+    let export = buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1);
+    let fd = buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 9, 0, 3);
+    let second_export = BufferObservation {
+        ordinal: 2,
+        ..export.clone()
+    };
+    let second_fd = BufferObservation {
+        ordinal: 4,
+        ..fd.clone()
+    };
+    for (rows, reason, expected) in [
+        (vec![call.clone(), export.clone()], NoFdCandidate, 1),
+        (vec![call.clone(), fd.clone()], NoExportCandidate, 1),
+        (vec![call.clone(), fd.clone(), second_fd], CompetingFd, 1),
+        (
+            vec![call.clone(), fd.clone(), export.clone(), second_export],
+            CompetingExport,
+            1,
+        ),
+        (
+            vec![call.clone(), ioctl(9, 11), fd.clone(), export.clone()],
+            CompetingReverse,
+            2,
+        ),
+        (vec![call.clone(), fd.clone(), export.clone()], Confirmed, 1),
+    ] {
+        let resolved = resolve_buffers(&input(rows, vec![], vec![]));
+        assert_eq!(resolved.allocation_join_counts.total(), expected);
+        assert_eq!(
+            resolved.allocation_join_counts.count(reason),
+            expected,
+            "{reason:?}"
+        );
+        assert_eq!(
+            verdicts(&resolved)
+                .iter()
+                .filter(|v| v.as_str() == "alloc-confirmed")
+                .count(),
+            usize::from(reason == Confirmed),
+        );
+    }
+
+    let failed = BufferObservation {
+        result: -1,
+        ..call.clone()
+    };
+    let resolved = resolve_buffers(&input(vec![failed], vec![], vec![]));
+    assert_eq!(resolved.allocation_join_counts.total(), 0);
+
+    let mut broken = input(vec![call, fd, export], vec![], vec![]);
+    broken.transport_loss = true;
+    let resolved = resolve_buffers(&broken);
+    assert_eq!(resolved.allocation_join_counts.total(), 1);
+    assert_eq!(resolved.allocation_join_counts.count(TransportUnproved), 1);
+    assert_eq!(resolved.candidate_probes, 0);
+    assert!(!verdicts(&resolved).iter().any(|v| v == "alloc-confirmed"));
+}
+
 /// Same-fd overlap withholds all with a bounded install
 /// leg: overlapping ioctl windows share fd 9, every
 /// install entry lands inside every window, but every
@@ -2835,6 +2903,19 @@ fn install_leg_overlap_zero_match_withholds_with_bounded_work() {
     // past a withheld install leg (without the cap this
     // shape costs windows-squared visits).
     assert_eq!(resolved.candidate_probes, 128 * windows);
+    assert_eq!(resolved.allocation_join_counts.total(), windows);
+    assert_eq!(
+        resolved
+            .allocation_join_counts
+            .count(AllocationJoinReason::WorkLimit),
+        windows
+    );
+    assert_eq!(
+        resolved
+            .allocation_join_counts
+            .count(AllocationJoinReason::NoFdCandidate),
+        0
+    );
 }
 
 /// Disjoint recycled-inode windows confirm all at unchanged

@@ -53,11 +53,14 @@ K_DETACH = 9
 K_MAP = 10
 K_UNMAP = 11
 
+# Preserve historical inputs without accepting reversed new labels.
+TYPED_REFERENCE = {K_GET: "ref-get-observed", K_PUT: "ref-put-observed"}
+
 # Verdicts that assert a positive observation (everything else
 # is unknown-family, use-qualified, or scan-level).
 POSITIVES = frozenset([
     "born", "alloc-confirmed", "live-observation", "use-observed",
-    "released", "importer-ref", "edge-attached",
+    "released", "importer-ref", *TYPED_REFERENCE.values(), "edge-attached",
     "edge-attached-dynamic", "edge-attached-pre-existing",
     "edge-mapped", "edge-unmapped", "edge-detached",
 ])
@@ -476,11 +479,16 @@ def check_exact_object_tuples(judgment, facts, allowed, lineages):
         if fact.get("kind") != KIND_BUFFER:
             continue
         _, kind, _, _ = evidence_parts(fact)
+        direction = fact.get("direction")
+        # A typed hook must match that exact kind and the same
+        # workload position that admitted the historical fact.
+        expected = direction
+        if direction is not None and TYPED_REFERENCE.get(kind) == direction:
+            expected = "importer-ref"
         judgment.check(
             "exact-object-tuple",
-            (kind, fact.get("direction")) in allowed,
-            "kind %s verdict %s" % (kind,
-                                    fact.get("direction")))
+            (kind, expected) in allowed,
+            "kind %s verdict %s" % (kind, direction))
         token = token_of(fact)
         if token is not None:
             judgment.check(

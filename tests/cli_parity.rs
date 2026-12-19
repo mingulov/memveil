@@ -117,7 +117,7 @@ fn no_verb_prints_usage_to_stderr() {
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with(
-        "usage: memveil <record|report|compare|top|doctor|qualify|bind-profile|help|version> [args]\n"
+        "usage: memveil <record|report|compare|activity|top|doctor|qualify|bind-profile|help|version> [args]\n"
     ));
 }
 
@@ -364,13 +364,14 @@ fn help_bytes_pinned_rust() {
     // --version byte-pinned. Help prose describes the shipped
     // product (embedded objects, linked loader, explicit-only
     // minting); any wording change re-pins here deliberately.
-    const TOP_HELP: &str = r#"usage: memveil <record|report|compare|top|doctor|qualify|bind-profile|help|version> [args]
+    const TOP_HELP: &str = r#"usage: memveil <record|report|compare|activity|top|doctor|qualify|bind-profile|help|version> [args]
 
 Explain shared-memory (swiotlb bounce) I/O on x86-64 Linux. Verbs:
   doctor        can this machine be measured? (passive, no root)
   record        capture bounce attempts (+ optional lifecycle/copy) to a directory (root)
   report        explain one capture: text, JSON, or Markdown (no root)
   compare       compare two captures metric by metric (no root)
+  activity      locate retained bounce and copy bursts in a capture (no root)
   top           watch live, or replay a capture over time
 advanced:
   qualify       prove this host once; store a local receipt for extra channels
@@ -386,13 +387,14 @@ erasure. Exit 0 includes partial evidence — read `verdict:` or
 use `--strict`. Metadata only; captures carry per-boot/kernel
 fingerprints. See docs/support.md.
 "#;
-    const HELP_VERB: &str = r#"usage: memveil <record|report|compare|top|doctor|qualify|bind-profile|help|version> [args]
+    const HELP_VERB: &str = r#"usage: memveil <record|report|compare|activity|top|doctor|qualify|bind-profile|help|version> [args]
 
 Explain shared-memory (swiotlb bounce) I/O on x86-64 Linux. Verbs:
   doctor        can this machine be measured? (passive, no root)
   record        capture bounce attempts (+ optional lifecycle/copy) to a directory (root)
   report        explain one capture: text, JSON, or Markdown (no root)
   compare       compare two captures metric by metric (no root)
+  activity      locate retained bounce and copy bursts in a capture (no root)
   top           watch live, or replay a capture over time
 advanced:
   qualify       prove this host once; store a local receipt for extra channels
@@ -410,12 +412,15 @@ fingerprints. See docs/support.md.
 "#;
     const COMPARE_HELP: &str = r#"usage: memveil compare LEFT RIGHT --left-role ROLE --right-role ROLE \
   --left-workload ID --right-workload ID --left-epoch N --right-epoch N \
-  [--metric ID ...] [--format text|json]
+  [--metric ID ...] [--format text|json] [--show-samples]
 
 Compare two captures metric by metric over paired baseline samples.
+Use --metric NAME across samples or --metric SOURCE/SAMPLE/NAME for one printed row.
 Each side binds a logical role, a caller-asserted workload id, and an
 explicit epoch; no side defaults. Compatible metrics carry exact
 deltas; the rest refuse per metric with a typed reason and no delta.
+--show-samples adds retained values and their scope on each side. It
+does not change deltas, refusals, or exits.
 Each side must be sealed: sealed means its local integrity digest
 verifies. Roles are logical names, never capture ids. Exits: 0 exact rows,
 2 invalid request or capture with no rows, 4 refused rows.
@@ -499,7 +504,7 @@ erasure. Exit 0 includes partial evidence — read `verdict:` or
 use `--strict`. Metadata only; captures carry per-boot/kernel
 fingerprints. See docs/support.md.
 "#;
-    const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown] [--allow-partial]
+    const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix] [--allow-partial]
        [--strict] [--policy FILE] [--long-lived-after DURATION]
        [--max-line-bytes N] [--max-session-bytes N]
        [--max-events-bytes N] DIR
@@ -509,19 +514,23 @@ Explain one capture: the common case is memveil report DIR
 to metrics, and print one report on stdout. Diagnostics go to
 stderr. Counts always cover the whole capture window.
 
-  --format NAME     text (default), json, or markdown.
+  --format NAME     text (default), json, markdown, conversion-timing, or virtio-hook-mix.
+                    conversion-timing is experimental JSON for retained
+                    journal, object-lifetimes or TDX callback intervals.
+                    virtio-hook-mix reports retained queue hook types.
   --allow-partial   recover a verified checkpoint prefix, or
                     allow a truncated legacy final record.
   --strict          exit 4 unless the report verdict is
-                    complete.
+                    complete. Object-lifetime and TDX timing also need
+                    a finalized capture with verified session commitment.
   --policy FILE     evaluate one authored policy file
                     against the capture and show the
                     per-rule results.
   --long-lived-after DURATION
                     enable the informational long-lived
-                    finding past this open age. DURATION is
-                    a decimal count with optional unit s,
-                    m, or h (bare digits mean seconds).
+                    finding past this open age, plus count
+                    bounds for observed mapping births.
+                    Units: ms, s, m, h (bare digits: s).
   --max-line-bytes N
                     per-record cap, at most 65536.
   --max-session-bytes N
@@ -550,9 +559,11 @@ use `--strict`. Metadata only; captures carry per-boot/kernel
 fingerprints. See docs/support.md.
 "#;
     const TOP_VERB_HELP: &str = r#"usage: memveil top [--interval DURATION] [--device NAME]
+       [--refresh-range START:END] [--no-wait]
        [--strict] [--compact] [--full] [--long-lived-after DURATION]
        [--allow-partial] [--max-line-bytes N]
        [--max-session-bytes N] [--max-events-bytes N] DIR
+   or: memveil top DIR --compare-at DURATION [--allow-partial]
    or: memveil top --output DIR [--object PATH]
        [--duration SEC] [--max-events-bytes N]
        [--bridge PATH] [--profile ID|PATH]
@@ -575,13 +586,27 @@ verdict-plus-headlines block; only the final block
 prints the full report.
 With --output, observe the live system instead, retaining
 the capture in DIR while printing the same summaries.
-Refreshes cover events in consumption order; a disordered event
-below a printed horizon reaches the final summary only, never a
-revised refresh.
+Replay refreshes show the file prefix seen so far, not every
+record before the displayed timestamp. Later rows can have earlier
+timestamps; they never revise an already printed refresh.
 Diagnostics go to stderr.
 
   --interval DURATION
-                    wall sleep between refreshes, default 1s.
+                    refresh cadence and wall wait, default 1s;
+                    replay also accepts millisecond units (ms).
+  --refresh-range START:END
+                    replay only: display interim refreshes in
+                    the half-open capture-relative range;
+                    offsets accept s, m, h, ms, and start may
+                    be zero. Every event still contributes to
+                    prefix state and the full final report.
+  --no-wait         replay only: skip the wall wait between refreshes.
+  --compare-at DURATION
+                    offline only: compare file-prefix and timestamp
+                    totals strictly before each capture-relative cut.
+                    The cut may be zero; accepts s, m, h, or ms.
+                    Repeat for up to 16 distinct cuts (ascending order).
+                    No animation or device filtering.
   --device NAME     show only this device's per-device rows
                     (exact device id or catalog name);
                     analysis still covers the whole capture.
@@ -589,7 +614,9 @@ Diagnostics go to stderr.
                     matching no device warns once.
   --long-lived-after DURATION
                     enable the informational long-lived
-                    finding past this open age.
+                    finding past this open age. Replay also
+                    shows mapping lifetime count bounds and
+                    accepts milliseconds (ms).
   --strict          exit 4 unless the final verdict is
                     complete (live mode also runs the
                     collection strictly).
@@ -608,6 +635,7 @@ explicit paths name files.
 
 Example:
   memveil top --interval 1s /tmp/cap1
+  memveil top --no-wait --interval 100ms --refresh-range 2s:3s /tmp/cap1
   sudo memveil top --output /tmp/cap2 --duration 10
 
 DURATION is a decimal count with optional unit s, m, or h
@@ -644,8 +672,9 @@ is unavailable or unknown, 2 on usage or internal errors.
 Profiles resolve from the executable location, never from
 the caller's working directory.
 Passive by default: no BPF load, no bridge access;
---load-check loads every requested object without attaching.
-Journal selections stay load-unchecked.
+--load-check checks attempt, lifecycle and copy objects without attaching.
+DMA, buffers, object-lifetimes, journal and host objects stay load-unchecked.
+A ready census does not prove its optional direct-map traversal.
 conversion-journal selects only global wrapper requests/results.
 --profile selects the journal document and, like record,
 the ordinary explicit profile in the rows and
@@ -663,9 +692,9 @@ admission semantics. Host selections stay load-unchecked.
   --capability LIST
                     comma-separated capability ids, or all
                     (default all).
-  --load-check      load every requested object without
-                    attaching. Journal selections stay
-                    load-unchecked.
+  --load-check      try the attempt, lifecycle and copy
+                    loads without attaching. Other requested
+                    probe objects remain load-unchecked.
 
 artifact overrides (rarely needed):
   --object PATH     attempt channel object (default:

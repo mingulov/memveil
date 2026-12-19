@@ -7,6 +7,7 @@ pub mod btf;
 pub mod capabilities;
 pub mod capturefiles;
 pub mod clock;
+mod clock_config;
 pub mod evidence;
 pub mod gzip;
 pub mod hash;

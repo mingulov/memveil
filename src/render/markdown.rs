@@ -15,8 +15,8 @@
 use super::context::{measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use super::text::{
-    attestation_text, escape_text, integrity_line, journal_summary_lines, summary_lines,
-    tdx_request_marker, verdict_line,
+    attestation_text, escape_text, exposure_operation_marker, integrity_line,
+    journal_summary_lines, push_exposure_fact_window, summary_lines, verdict_line,
 };
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
 use crate::analysis::journal_regions::JournalRegions;
@@ -285,7 +285,7 @@ fn exposure_facts_markdown(rep: &Report) -> String {
         out.push_str(&escape_text(&fact.kind));
         out.push_str(" | ");
         out.push_str(&fact.semantics);
-        out.push_str(tdx_request_marker(fact));
+        out.push_str(exposure_operation_marker(fact));
         out.push_str(" | ");
         out.push_str(&fact.peer_class);
         out.push_str(" | ");
@@ -293,11 +293,9 @@ fn exposure_facts_markdown(rep: &Report) -> String {
             Some(result) => out.push_str(&result.to_string()),
             None => out.push_str(&escape_text(&fact.native_result_reason)),
         }
-        out.push_str(" | [");
-        out.push_str(&format_u64(fact.observed_start));
-        out.push(',');
-        out.push_str(&format_u64(fact.observed_end));
-        out.push_str(") |\n");
+        out.push_str(" | ");
+        push_exposure_fact_window(&mut out, fact);
+        out.push_str(" |\n");
     }
     out
 }

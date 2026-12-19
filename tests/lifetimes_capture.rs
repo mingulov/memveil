@@ -24,6 +24,7 @@ use memveil::capture::lifetimes::{
 };
 use memveil::capture::live::LiveWriter;
 use memveil::model::encode::{canonical_commitment, encode_session};
+use memveil::model::event::parse_event;
 use memveil::model::exposure::TERMINAL;
 use memveil::model::session::{Session, parse_session};
 use memveil::platform::hash::sha256_hex;
@@ -419,6 +420,33 @@ fn run_mixed_capture(tag: &str) -> PathBuf {
     run_mixed_capture_with(tag, &mut journal)
 }
 
+#[test]
+fn mixed_capture_keeps_independent_native_callback_widths() {
+    let capture = run_mixed_capture("conversion-timing-independence");
+    let result = std::process::Command::new(bin())
+        .args(["report", "--format", "conversion-timing"])
+        .arg(&capture)
+        .output()
+        .expect("run conversion timing report");
+    assert_eq!(result.status.code(), Some(0), "{:?}", result.stderr);
+    let body = String::from_utf8_lossy(&result.stdout);
+    let (journal, typed) = body.split_once(r#","object_lifetimes":"#).unwrap();
+    let (lifetimes, tdx) = typed.split_once(r#","tdx_conversions":"#).unwrap();
+    assert!(journal.contains(r#""journal":{"profile_id":"matrix-journal""#));
+    assert!(journal.contains(r#""matched_operations":"1""#));
+    assert!(journal.contains(r#""min_ns":"1999990","max_ns":"1999990""#));
+    assert!(lifetimes.contains(r#""records":"1""#));
+    assert!(lifetimes.contains(r#""min_ns":"6","max_ns":"6""#));
+    let (journal_pooled, journal_sizes) =
+        journal.split_once(r#","requested_size_bands":"#).unwrap();
+    assert_eq!(journal_pooled.matches(r#""samples":"1""#).count(), 1);
+    assert!(journal_sizes.contains(r#""requested_pages_band":"2-16","samples":"1""#));
+    let (callback_widths, _) = lifetimes.split_once(r#","paired_callback_gap":"#).unwrap();
+    assert_eq!(callback_widths.matches(r#""samples":"1""#).count(), 1);
+    assert_eq!(tdx, "null}\n");
+    let _ = std::fs::remove_dir_all(capture.parent().unwrap());
+}
+
 /// A journal leg that stays silent: the session still
 /// seals a journal block, but no journal event line
 /// exists for the per-event profile check.
@@ -517,7 +545,9 @@ fn lifetimes_only_config(output: &str) -> CollectorConfig {
         has_attempt: false,
         has_journal: false,
         journal_only: false,
-        profile_id: "matrix-lifetimes".to_string(),
+        // The ordinary capture profile is independent of the selected
+        // object-lifetimes source document.
+        profile_id: "matrix-capture".to_string(),
         has_lifetimes: true,
         lifetimes_cell: "sev-snp".to_string(),
         lifetimes_profile: "matrix-lifetimes".to_string(),
@@ -646,6 +676,114 @@ fn cross_cpu_rewound_sequence_releases_through_replay() {
         String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
         "replay verifies"
     );
+    let latency = std::process::Command::new(bin())
+        .args(["report", "--strict", "--format", "conversion-timing"])
+        .arg(&out)
+        .output()
+        .expect("run conversion timing report");
+    assert_eq!(latency.status.code(), Some(0), "{:?}", latency.stderr);
+    let body = String::from_utf8_lossy(&latency.stdout);
+    assert!(body.contains("\"kind\":\"conversion-timing\""));
+    assert!(body.contains("\"object_lifetimes\":"));
+    assert!(body.contains("\"min_ns\":\"50\",\"max_ns\":\"50\""));
+    assert!(body.contains("\"min_ns\":\"40\",\"max_ns\":\"40\""));
+    assert!(body.contains("\"unknown_entry\":\"0\""));
+    assert!(
+        body.contains(r#""paired_callback_gap":{"status":"retained-scope","samples":"1""#),
+        "retained pair stays qualified under the lifetime source profile: {body}"
+    );
+    assert!(body.contains(
+        r#""boundary":"share-return-to-restore-entry","gap_ns":{"min_ns":"10","max_ns":"10""#
+    ));
+    assert!(!body.contains("lt-7"));
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn verified_single_callbacks_report_distances_to_source_boundaries_through_replay() {
+    let early_share = Lifetime {
+        transition: MV_LT_CREATED,
+        dir: MV_LT_DIR_SHARE,
+        seq: 0,
+        entry_ns: 100,
+        exit_ns: 150,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let later_share = Lifetime {
+        seq: 1,
+        token: 8,
+        entry_ns: 300,
+        exit_ns: 350,
+        ..early_share
+    };
+    let restore = Lifetime {
+        dir: MV_LT_DIR_RESTORE,
+        transition: MV_LT_RELEASED,
+        seq: 2,
+        token: 9,
+        entry_ns: 500,
+        exit_ns: 550,
+        ..early_share
+    };
+    let quarantined = Lifetime {
+        transition: MV_LT_QUARANTINED,
+        seq: 3,
+        token: 10,
+        entry_ns: 700,
+        exit_ns: 750,
+        ..early_share
+    };
+    let out = run_lifetimes_capture(
+        "single-callback-window-distance",
+        vec![early_share, later_share, restore, quarantined],
+    );
+    let session = parse_session(&std::fs::read(out.join("session.json")).unwrap()).unwrap();
+    let source = session
+        .exposure
+        .sources
+        .iter()
+        .find(|row| row.source_id == "object-lineage")
+        .unwrap();
+    assert!(
+        session.window_end_ns > source.window_end_ns,
+        "must use source close, not finalization"
+    );
+    assert!(
+        source.window_start_ns > session.window_start_ns,
+        "must use source start, not generic capture start"
+    );
+    let facts: Vec<_> = std::fs::read_to_string(out.join("events.ndjson"))
+        .unwrap()
+        .lines()
+        .map(|line| parse_event(line.as_bytes()).unwrap())
+        .filter(|ev| ev.has_fact && ev.fact.source_id == "object-lineage")
+        .map(|ev| ev.fact)
+        .collect();
+    assert_eq!(facts.len(), 4);
+    // These are elapsed positions in the declared source window. No
+    // unobserved callback position or wrapper length enters the oracle.
+    let early = source.window_end_ns - facts[0].observed_end;
+    let late = source.window_end_ns - facts[1].observed_end;
+    let leading = facts[2].observed_start - source.window_start_ns;
+    assert_eq!(early - late, 200);
+    let replay = std::process::Command::new(bin())
+        .args(["report", "--strict", "--format", "conversion-timing"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(replay.status.code(), Some(0), "{:?}", replay.stderr);
+    let body = String::from_utf8_lossy(&replay.stdout);
+    let (_, gap) = body.split_once(r#""paired_callback_gap":"#).unwrap();
+    assert!(gap.contains(
+        r#""status":"retained-scope","samples":"0","missing_share":"1","missing_restore":"3""#
+    ));
+    assert!(gap.contains(&format!(
+        r#""unpaired_boundary_distances_ns":{{"source_start_to_restore_entry":{{"samples":"1","min_ns":"{leading}","max_ns":"{leading}"}},"share_return_to_source_end":{{"samples":"2","min_ns":"{late}","max_ns":"{early}"}}}}"#
+    )), "must measure only eligible positions inside the source window: {gap}");
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
@@ -696,6 +834,19 @@ fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
     assert!(
         String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
         "replay verifies"
+    );
+    let latency = std::process::Command::new(bin())
+        .args(["report", "--format", "conversion-timing"])
+        .arg(&out)
+        .output()
+        .expect("run conversion timing report");
+    assert_eq!(latency.status.code(), Some(0), "{:?}", latency.stderr);
+    let body = String::from_utf8_lossy(&latency.stdout);
+    let gap = body.split_once(r#""paired_callback_gap":"#).unwrap().1;
+    assert!(gap.contains(r#""status":"retained-scope","samples":"0""#));
+    assert!(gap.contains(r#""ambiguous":"1""#));
+    assert!(
+        gap.contains(r#""share_return_to_source_end":{"samples":"0","min_ns":null,"max_ns":null}"#)
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
@@ -764,6 +915,40 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
         String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
         "replay verifies"
     );
+    let markdown = std::process::Command::new(bin())
+        .args(["report", "--format", "markdown"])
+        .arg(&out)
+        .output()
+        .expect("run Markdown report");
+    assert!(markdown.status.success(), "{:?}", markdown.stderr);
+    let rows = [&report, &markdown].map(|output| {
+        let body = String::from_utf8_lossy(&output.stdout);
+        body.lines()
+            .filter(|line| line.contains("lifetime-transition"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        rows.iter().all(|rows| rows.len() == 2
+            && rows[0].contains("callback=share")
+            && rows[0].contains("[7000100,7000150)")
+            && rows[1].contains("callback=restore")
+            && rows[1].contains("entry unknown; return at 7000200 ns")
+            && !rows[1].contains("[0,")),
+        "both reports must keep the known pair of boundaries but label the unknown entry: {rows:?}"
+    );
+    let latency = std::process::Command::new(bin())
+        .args(["report", "--format", "conversion-timing"])
+        .arg(&out)
+        .output()
+        .expect("run conversion timing report");
+    assert_eq!(latency.status.code(), Some(0), "{:?}", latency.stderr);
+    let body = String::from_utf8_lossy(&latency.stdout);
+    assert!(body.contains("\"kind\":\"conversion-timing\""));
+    assert!(body.contains("\"object_lifetimes\":"));
+    assert!(body.contains("\"min_ns\":\"50\",\"max_ns\":\"50\""));
+    assert!(body.contains("\"unknown_entry\":\"1\""));
+    assert!(!body.contains("\"min_ns\":\"200\""));
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
@@ -1927,6 +2112,7 @@ fn commitment_binds_journal_block_counter() {
 
 fn mixed_attempt_config(output: &str) -> CollectorConfig {
     let mut cfg = mixed_config(output);
+    cfg.profile_id = "matrix-capture".to_string();
     cfg.has_attempt = true;
     cfg
 }
@@ -2096,10 +2282,32 @@ fn packaged_bindings_persist_nonidle_legacy_events_through_mixed_replay() {
     assert!(session.has_exposure);
     assert_eq!(session.exposure.objects.len(), 1);
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
-    assert!(
-        events.contains("\"kind\":\"bounce_attempt\""),
-        "legacy event persists"
-    );
+    let rows: Vec<_> = events
+        .lines()
+        .map(|line| parse_event(line.as_bytes()).expect("writer event parses"))
+        .collect();
+    let attempt = rows
+        .iter()
+        .find(|event| event.kind == "bounce_attempt")
+        .expect("legacy event persists");
+    assert_eq!(attempt.source_profile_id, "matrix-capture");
+    let journal = rows
+        .iter()
+        .find(|event| event.has_journal)
+        .expect("journal event persists");
+    assert_eq!(journal.source_profile_id, "matrix-journal");
+    let source = session
+        .exposure
+        .sources
+        .iter()
+        .find(|source| source.source_id == "object-lineage")
+        .expect("life coverage persists");
+    assert_eq!(source.profile_id, "matrix-lifetimes");
+    let lifetime = rows
+        .iter()
+        .find(|event| event.has_fact && event.fact.source_id == "object-lineage")
+        .expect("life event persists");
+    assert_eq!(lifetime.source_profile_id, source.profile_id);
     assert!(
         session_text.contains("\"name\":\"0000:00:0c.0\""),
         "legacy device cataloged"
@@ -2523,6 +2731,48 @@ fn run_mixed_capture_with_lt<J: JournalKernel, L: LifetimesKernel>(
     );
     assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
     out
+}
+
+#[test]
+fn mixed_capture_does_not_cite_journal_when_unknown_lifetime_may_compete() {
+    let known = Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq: 0,
+        entry_ns: 12,
+        exit_ns: 18,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let unknown = Lifetime {
+        transition: MV_LT_QUARANTINED,
+        seq: 1,
+        entry_ns: 0,
+        exit_ns: 20,
+        token: 8,
+        ..known
+    };
+    let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    counters[LT_CNT_EMITTED] = 2;
+    let mut lifetimes = FixtureLifetimes::new_relative(skew_all(vec![known, unknown]), counters);
+    let mut journal = OneJournal {
+        sent: false,
+        control: vec![],
+    };
+    let out = run_mixed_capture_with_lt("unknown-competitor", &mut journal, &mut lifetimes);
+    let session = parse_session(&std::fs::read(out.join("session.json")).unwrap()).unwrap();
+    assert_eq!(session.exposure.objects.len(), 2);
+    for line in &session.exposure.objects {
+        assert_eq!(line.state_evidence.len(), 1);
+        assert!(line.state_evidence[0].starts_with("lt-"));
+    }
+    let report = report_text(&out);
+    assert_eq!(report.status.code(), Some(0), "{:?}", report.stderr);
+    assert!(String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"));
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
 #[test]

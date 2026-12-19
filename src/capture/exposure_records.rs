@@ -2305,7 +2305,7 @@ fn non_fact_shape_valid(
 
 /// Seal verification outcome over a snapshot's literal bytes.
 ///
-/// Reports arise only from [`verify_sealed_snapshot`]: fields are
+/// Reports arise only from shared seal verification: fields are
 /// private with read-only getters, so no caller can forge a
 /// verified report.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2675,29 +2675,89 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     let JsonValue::Object(top) = &value else {
         return Err(SealError::new("snapshot", "expected object"));
     };
+    let Some(JsonValue::Object(session)) = find_field(top, "session") else {
+        return Err(SealError::new("session", "expected object"));
+    };
+    let expected_session = snapshot_session_id(session)?;
+    let Some(JsonValue::Array(lines)) = find_field(top, "event_lines") else {
+        return Err(SealError::new("event_lines", "expected array"));
+    };
+    let lines = lines.iter().map(|line| match line {
+        JsonValue::Str(text) => Ok(text.as_str()),
+        _ => Err(SealError::new("event_lines", "expected string lines")),
+    });
+    verify_session_lines(
+        session,
+        expected_session,
+        SnapshotLines(lines, std::marker::PhantomData),
+    )
+}
+
+/// A literal event source can lend the current line until the next call.
+/// This lets both JSON snapshot strings and an offline file's reusable
+/// line buffer use the same seal without allocating one String per row.
+pub(crate) trait SealedLines {
+    fn next_literal(&mut self) -> Result<Option<&str>, SealError>;
+}
+
+struct SnapshotLines<'a, I>(I, std::marker::PhantomData<&'a str>);
+
+impl<'a, I: Iterator<Item = Result<&'a str, SealError>>> SealedLines for SnapshotLines<'a, I> {
+    fn next_literal(&mut self) -> Result<Option<&str>, SealError> {
+        self.0.next().transpose()
+    }
+}
+
+/// Verify a capture directly from its session and literal event lines. Compare
+/// needs neither a JSON transport wrapper nor the whole events file in memory.
+/// Preserve the wrapper's session nesting budget and pass the event bytes,
+/// including their original terminators, through the same proof checks.
+pub(crate) fn verify_capture_lines(
+    session_text: &str,
+    lines: impl SealedLines,
+) -> Result<SealReport, SealError> {
+    let mut parser = Parser::new(session_text);
+    let value = parser
+        .parse_value(1)
+        .map_err(|err| SealError::new(err.what, err.message))?;
+    parser.skip_ws();
+    if parser.peek().is_some() {
+        return Err(SealError::new("record", "trailing bytes"));
+    }
+    let JsonValue::Object(session) = &value else {
+        return Err(SealError::new("session", "expected object"));
+    };
+    let expected_session = snapshot_session_id(session)?;
+    verify_session_lines(session, expected_session, lines)
+}
+
+fn snapshot_session_id(session: &[(String, JsonValue)]) -> Result<&str, SealError> {
+    match find_field(session, "session_id") {
+        Some(JsonValue::Str(id)) => Ok(id.as_str()),
+        _ => Err(SealError::new("session_id", "expected string")),
+    }
+}
+
+fn verify_session_lines(
+    session: &[(String, JsonValue)],
+    expected_session: &str,
+    mut lines: impl SealedLines,
+) -> Result<SealReport, SealError> {
     let unsealed = SealReport {
         verified: false,
         commitment_verified: false,
         bytes: 0,
         lines: 0,
     };
-    let Some(JsonValue::Object(session)) = find_field(top, "session") else {
-        return Err(SealError::new("session", "expected object"));
-    };
-    let expected_session = match find_field(session, "session_id") {
-        Some(JsonValue::Str(id)) => id.as_str(),
-        _ => return Err(SealError::new("session_id", "expected string")),
-    };
     let contract = session_contract(session);
-    let Some(JsonValue::Array(lines)) = find_field(top, "event_lines") else {
-        return Err(SealError::new("event_lines", "expected array"));
-    };
     // The seal digests the literal stream without a second copy:
     // the shared streaming hasher folds each line once, and a byte
     // counter stands in for the buffer length at the length check.
     let mut seal_hash = Sha256::new();
     let mut literal_len: u64 = 0;
-    let mut kinds: Vec<String> = Vec::new();
+    let mut kinds = [0_u64; INTEGRITY_KINDS.len()];
+    let mut counted_kinds = 0_u64;
+    let mut line_count = 0_u64;
     let mut fact_keys: Vec<SealedEvidenceKey> = Vec::new();
     let window = session_window(session);
     // Coverage and device bindings index once per snapshot,
@@ -2706,10 +2766,9 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     let devices = session_devices(session);
     let mut lines_ok = contract.is_some() && window.is_some() && !duplicate_coverage(session);
     let mut contained_ok = true;
-    for (position, line) in lines.iter().enumerate() {
-        let JsonValue::Str(text) = line else {
-            return Err(SealError::new("event_lines", "expected string lines"));
-        };
+    while let Some(text) = lines.next_literal()? {
+        let position = line_count;
+        line_count += 1;
         if !text.ends_with('\n') {
             return Err(SealError::new("event_lines", "missing trailing newline"));
         }
@@ -2732,7 +2791,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
         };
         let identity = fields.and_then(line_identity);
         match identity {
-            Some((kind, Some(seq))) if seq == position as u64 => {
+            Some((kind, Some(seq))) if seq == position => {
                 let fields = fields.expect("identity parsed");
                 // Every line belongs to the snapshot's own session,
                 // mirroring the capture reader's per-event check; a
@@ -2848,7 +2907,12 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                         lines_ok = false;
                     }
                 }
-                kinds.push(kind);
+                if let Some(index) = integrity_kind_index(&kind) {
+                    kinds[index] += 1;
+                    counted_kinds += 1;
+                } else {
+                    lines_ok = false;
+                }
             }
             Some(_) => {
                 return Err(SealError::new("event_lines", "sequence mismatch"));
@@ -2934,16 +2998,16 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
             lines: seal.lines,
         });
     }
-    let mut census_ok = kinds.len() as u64 == seal.lines;
+    let mut census_ok = counted_kinds == seal.lines;
     for (name, count) in &seal.kinds {
-        let seen = kinds.iter().filter(|kind| *kind == name).count() as u64;
-        if seen != *count {
+        let seen = integrity_kind_index(name).map(|index| kinds[index]);
+        if seen != Some(*count) {
             census_ok = false;
         }
     }
     let verified = census_ok
         && seal.bytes == literal_len
-        && seal.lines == lines.len() as u64
+        && seal.lines == line_count
         && seal_hash.copy_finish() == seal.digest;
     Ok(SealReport {
         verified,
@@ -5226,6 +5290,34 @@ mod tests {
     }
 
     #[test]
+    fn direct_capture_seal_preserves_snapshot_results_and_errors() {
+        let session = include_str!("../../examples/ordinary-dma-synthetic/session.json");
+        let events = include_str!("../../examples/ordinary-dma-synthetic/events.ndjson");
+        let reference = |lines: &str| verify_sealed_snapshot(&snapshot_json(session, lines));
+        assert!(reference(events).unwrap().commitment_verified());
+        let mut reordered: Vec<&str> = events.split_inclusive('\n').collect();
+        reordered.swap(0, 1);
+        for input in [
+            events.to_string(),
+            events.trim_end_matches('\n').to_string(),
+            events.replacen('\n', "\r\n", 1),
+            reordered.concat(),
+            String::new(),
+        ] {
+            assert_eq!(
+                verify_capture_lines(
+                    session,
+                    SnapshotLines(
+                        input.split_inclusive('\n').map(Ok),
+                        std::marker::PhantomData
+                    )
+                ),
+                reference(&input)
+            );
+        }
+    }
+
+    #[test]
     fn snapshot_splice_preserves_literal_line_bytes() {
         // The splice carries literal line bytes into event_lines:
         // a missing final newline or CRLF endings change the
@@ -7297,6 +7389,8 @@ mod tests {
             status: "available",
             residual: "none",
             counts: (1, 1, 0, 0),
+            swap_empty_ticks: 0,
+            swap_activity: Default::default(),
             missing_counts: [0; 4],
             usable: 2,
             gap_intervals: 0,
