@@ -34,7 +34,7 @@ Never reuse a frozen schema number or modify old schemas to carry new fields.
 Session/report 0.1.4 are the current integrity outputs, adding the
 committed-byte integrity record, verification result and checkpoint contract
 in [capture integrity](../docs/capture-integrity.md); integrity keeps event
-0.1.2 unchanged. Session 0.1.5 adds the optional nameless device filter.
+0.1.2 unchanged. Session 0.1.5 adds the optional nameless device filter. Session 0.3.4 covers explicitly requested workload boundaries and requires a version-4 metadata commitment; it does not change event records.
 The journal's session/event/report 0.2.0 line is readable but not
 produced: report/top replay journal captures (no admitted journal
 profile), and journal reports emit 0.2.0. Session/event 0.3.0 are

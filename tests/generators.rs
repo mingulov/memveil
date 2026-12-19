@@ -18,10 +18,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
-const FROZEN_VERBS: [&str; 10] = [
+const FROZEN_VERBS: [&str; 11] = [
     "record",
     "report",
     "compare",
+    "profile",
     "activity",
     "top",
     "doctor",
@@ -38,7 +39,7 @@ const FROZEN_TOP_FLAGS: [&str; 3] = ["--help", "--version", "-h"];
 /// binds FROZEN_TOP_FLAGS alone); they are pinned here so a
 /// typo'd example token fails naming it.
 const FROZEN_TOP_EXAMPLE_FLAGS: [&str; 3] = ["--output", "--duration", "--strict"];
-const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
+const FROZEN_FLAGS: [(&str, &[&str]); 9] = [
     (
         "record",
         &[
@@ -84,6 +85,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
     (
         "compare",
         &[
+            "--explain",
             "--format",
             "--help",
             "--left-epoch",
@@ -94,6 +96,18 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
             "--right-role",
             "--right-workload",
             "--show-samples",
+            "-h",
+        ],
+    ),
+    (
+        "profile",
+        &[
+            "--epoch",
+            "--format",
+            "--help",
+            "--metric",
+            "--output",
+            "--workload",
             "-h",
         ],
     ),
@@ -195,7 +209,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
         ],
     ),
 ];
-const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 3] = [
+const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 4] = [
     (
         "report",
         &[
@@ -208,9 +222,11 @@ const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 3] = [
         ],
     ),
     ("compare", &["text", "json"]),
+    ("profile", &["text", "json"]),
     ("activity", &["text", "json"]),
 ];
-const FROZEN_NOVALUE_FLAGS: [&str; 12] = [
+const FROZEN_NOVALUE_FLAGS: [&str; 13] = [
+    "--explain",
     "--help",
     "--allow-partial",
     "--compact",
@@ -224,10 +240,11 @@ const FROZEN_NOVALUE_FLAGS: [&str; 12] = [
     "--no-wait",
     "--pool-windows",
 ];
-const MAN_VERBS: [&str; 8] = [
+const MAN_VERBS: [&str; 9] = [
     "record",
     "report",
     "compare",
+    "profile",
     "activity",
     "top",
     "doctor",

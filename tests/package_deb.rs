@@ -25,11 +25,12 @@ use std::path::PathBuf;
 
 const SHORT_DESC: &str = "guest-side memory sharing and I/O tracing for x86-64 Linux";
 
-const MAN_FILES: [&str; 9] = [
+const MAN_FILES: [&str; 10] = [
     "usr/share/man/man1/memveil.1",
     "usr/share/man/man1/memveil-record.1",
     "usr/share/man/man1/memveil-report.1",
     "usr/share/man/man1/memveil-compare.1",
+    "usr/share/man/man1/memveil-profile.1",
     "usr/share/man/man1/memveil-activity.1",
     "usr/share/man/man1/memveil-top.1",
     "usr/share/man/man1/memveil-doctor.1",
@@ -47,10 +48,11 @@ const DEB_ONLY_FILES: [&str; 2] = [
     "usr/share/lintian/overrides/memveil",
 ];
 
-const FROZEN_VERBS: [&str; 10] = [
+const FROZEN_VERBS: [&str; 11] = [
     "record",
     "report",
     "compare",
+    "profile",
     "activity",
     "top",
     "doctor",
@@ -664,6 +666,7 @@ fn installed_man_matches_current_help() {
         "record",
         "report",
         "compare",
+        "profile",
         "activity",
         "top",
         "doctor",

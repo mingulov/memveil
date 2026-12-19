@@ -571,6 +571,8 @@ type RetainedSamples = BTreeMap<String, BTreeMap<String, Result<RetainedSample, 
 pub struct ExtractedSide {
     /// Capture session id.
     pub session_id: String,
+    /// True if the capture declares synthetic provenance.
+    pub(crate) synthetic: bool,
     /// Exact bytes of the session used to derive this comparison.
     pub(crate) session_digest: String,
     /// Event digest verified against those same session bytes.
@@ -695,23 +697,39 @@ pub(crate) fn extract_side_with_readouts(
     epoch: u64,
     show_samples: bool,
 ) -> Result<ExtractedSide, String> {
-    use crate::capture::reader::{
-        self, DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
-    };
-    use std::os::unix::ffi::OsStrExt;
+    use crate::capture::reader;
+    let session = reader::open_regular_input(&dir.join("session.json"), "session.json")
+        .map_err(|err| err.message)?;
+    let events = reader::open_regular_input(&dir.join("events.ndjson"), "events.ndjson")
+        .map_err(|err| err.message)?;
+    extract_side_from_open_files(session, events, workload, epoch, show_samples)
+}
 
-    let session_bytes = reader::read_bounded_bytes(
-        dir.join("session.json").as_os_str().as_bytes(),
-        "session.json",
-        DEFAULT_MAX_SESSION_BYTES,
-    )
-    .map_err(|err| err.message)?;
+/// Verify and extract using the exact caller-opened file descriptions.
+/// This avoids reopening the files after the caller validates their identity.
+pub(crate) fn extract_side_from_open_files(
+    session_input: std::fs::File,
+    input: std::fs::File,
+    workload: &str,
+    epoch: u64,
+    show_samples: bool,
+) -> Result<ExtractedSide, String> {
+    use crate::capture::reader::{
+        DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
+    };
+    use std::io::Read;
+    let mut session_bytes = Vec::new();
+    session_input
+        .take(DEFAULT_MAX_SESSION_BYTES as u64 + 1)
+        .read_to_end(&mut session_bytes)
+        .map_err(|_| "cannot read session".to_string())?;
+    if session_bytes.len() > DEFAULT_MAX_SESSION_BYTES {
+        return Err("session.json too large".to_string());
+    }
     let session_text =
         String::from_utf8(session_bytes).map_err(|_| "session.json is not UTF-8".to_string())?;
     let session = crate::model::session::parse_session(session_text.as_bytes())
         .map_err(|err| format!("session {}: {}", err.what, err.message))?;
-    let input = reader::open_regular_input(&dir.join("events.ndjson"), "events.ndjson")
-        .map_err(|err| err.message)?;
     let lines = LiteralEventLines::new(
         std::io::BufReader::with_capacity(DEFAULT_MAX_LINE_BYTES, input),
         DEFAULT_MAX_LINE_BYTES,
@@ -856,6 +874,7 @@ pub(crate) fn extract_side_with_readouts(
     }
     Ok(ExtractedSide {
         session_id: session.session_id.clone(),
+        synthetic: session.synthetic,
         session_digest: crate::platform::hash::sha256_hex(session_text.as_bytes()),
         event_digest: session.integrity.events_sha256.clone(),
         usable,
@@ -1147,6 +1166,34 @@ mod line_budget_tests {
     use super::LiteralEventLines;
     use crate::capture::exposure_records::SealedLines;
     use std::io::Cursor;
+
+    #[test]
+    fn opened_capture_members_remain_pinned_after_path_replacement() {
+        use super::extract_side_from_open_files;
+        use crate::platform::test_support::TestDir;
+        use std::{fs, path::Path};
+
+        let temp = TestDir::create("memveil-profile-pinned").unwrap();
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/observations-compare");
+        for name in ["session.json", "events.ndjson"] {
+            fs::copy(base.join("reference").join(name), temp.path().join(name)).unwrap();
+        }
+        let session = fs::File::open(temp.path().join("session.json")).unwrap();
+        let events = fs::File::open(temp.path().join("events.ndjson")).unwrap();
+        for name in ["session.json", "events.ndjson"] {
+            fs::remove_file(temp.path().join(name)).unwrap();
+            fs::copy(base.join("changed").join(name), temp.path().join(name)).unwrap();
+        }
+        let side =
+            extract_side_from_open_files(session, events, "synthetic-demo", 1, true).unwrap();
+        assert_eq!(side.session_id, "example-reference");
+        assert_eq!(
+            side.retained_readout("sharing-census/sample-1/pool-used-bytes")
+                .unwrap()
+                .0,
+            0
+        );
+    }
 
     #[test]
     fn exact_byte_budgets_keep_utf8_and_literal_line_endings() {

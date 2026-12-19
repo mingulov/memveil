@@ -20,3 +20,4 @@ pub mod report;
 pub(crate) mod scan;
 pub mod session;
 pub mod validate;
+pub mod workload;

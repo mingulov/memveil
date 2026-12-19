@@ -44,13 +44,18 @@ class ReferenceWorkflow(unittest.TestCase):
         meta = json.loads((self.ref / "reference.json").read_text())
         self.assertEqual(meta["format"], "memveil-reference-v1")
         self.assertEqual(meta["workload_provenance"], "caller-asserted")
+        self.assertTrue(meta["synthetic"])
+        observation = meta["observations"][0]
+        self.assertIn("source_status", observation)
+        self.assertIn("baseline_quality", observation)
+        self.assertIn("terminal_settled", observation)
         self.assertNotIn(str(self.root), json.dumps(meta))
         shutil.rmtree(self.capture)
         result = self.compare()
         self.assertEqual(result.returncode, 0, result.stderr)
         row, = json.loads(result.stdout)["rows"]
         self.assertEqual(row["interpretation"], "observed-change")
-        self.assertEqual(row["delta"], 4096)
+        self.assertEqual(row["delta"], "4096")
 
     def test_workload_path_is_not_persisted(self):
         result = subprocess.run(

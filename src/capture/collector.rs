@@ -991,6 +991,7 @@ pub struct Collector {
     attach_ns: u64,
     detach_ns: u64,
     ready_ns: u64,
+    workload: Option<super::workload::WorkloadTracker>,
     detach_begin_ns: u64,
     attempt_attach_done_ns: u64,
     attempt_detach_begin_ns: u64,
@@ -1209,7 +1210,12 @@ pub fn budget_gate(cfg: &CollectorConfig, overrides: &[(BudgetLoader, u64)]) -> 
 }
 
 impl Collector {
-    /// A fresh collector over one config.
+    /// Install the optional receipt pipe before capture starts.
+    pub(crate) fn set_workload(&mut self, workload: Option<super::workload::WorkloadTracker>) {
+        self.workload = workload;
+    }
+
+    /// Construct a collector over an admitted configuration.
     pub fn new(cfg: CollectorConfig) -> Self {
         let dma_scope = super::dma::DmaScope::for_profile(&cfg.dma_profile);
         Self {
@@ -1303,6 +1309,7 @@ impl Collector {
             attach_ns: 0,
             detach_ns: 0,
             ready_ns: 0,
+            workload: None,
             detach_begin_ns: 0,
             attempt_attach_done_ns: 0,
             attempt_detach_begin_ns: 0,
@@ -4943,6 +4950,13 @@ impl Collector {
         // the close sample follow in the loop and close
         // paths.
         self.sample_context_open(clock);
+        if let Some(workload) = &mut self.workload {
+            let ready = clock.now();
+            if ready == 0 || ready < self.attach_ns || ready == u64::MAX {
+                return "workload readiness clock invalid".to_string();
+            }
+            workload.mark_ready(ready);
+        }
         println!(
             "ready session={} start_ns={}",
             self.session_id,
@@ -5195,7 +5209,8 @@ impl Collector {
         }
         // The duration budget starts at readiness (attach),
         // not at pre-init: init latency must not burn it.
-        let deadline = checked_add(self.attach_ns, dur_ns);
+        let hard_deadline = checked_add(self.attach_ns, dur_ns);
+        let mut deadline = hard_deadline;
         // After an admitted frame its gate has just checked signals.
         let mut gated = false;
         loop {
@@ -5214,6 +5229,10 @@ impl Collector {
             }
             gated = false;
             let now = clock.now();
+            if let Some(workload) = &mut self.workload {
+                workload.tick(&self.session_id, now, hard_deadline, clock);
+                deadline = workload.deadline(hard_deadline);
+            }
             if now >= deadline {
                 self.latch("duration".to_string());
                 return "closed".to_string();
@@ -7607,14 +7626,20 @@ impl Collector {
             Ok(mut assembled) => {
                 assembled.has_integrity = true;
                 assembled.integrity = integrity;
+                if let Some(workload) = &self.workload {
+                    assembled.workload_boundary = Some(workload.boundary());
+                    assembled.commitment.version =
+                        crate::model::integrity::WORKLOAD_COMMITMENT_VERSION.to_string();
+                }
                 // The versioned commitment seals after
                 // integrity attaches (it chains the event
                 // digest). Journal-content-only sessions
                 // (0.2.0, journal-only or mixed without
-                // exposure) and integrity-less sessions
-                // keep v1-only bytes.
+                // exposure) normally keep v1-only bytes.
+                // Opting in to a workload boundary always
+                // requires the version-4 commitment.
                 let journal_content_only = assembled.has_journal && !assembled.has_exposure;
-                if assembled.has_integrity && !journal_content_only {
+                if !journal_content_only || assembled.workload_boundary.is_some() {
                     let canonical = match canonical_commitment(&assembled) {
                         Ok(canonical) => canonical,
                         Err(_) => return self.drop_unfinalizable(writer),

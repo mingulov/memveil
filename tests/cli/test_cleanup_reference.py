@@ -47,6 +47,18 @@ class Admission(unittest.TestCase):
         x=experiment('fast'); x['events'][0]['data']['resolution']='identity_only'
         with self.assertRaises(ValueError): characterize(x)
 
+    def test_valid_arrival_reordering_is_not_event_reordering(self):
+        x=experiment('slow'); expected=characterize(x)
+        x['events'][0],x['events'][1]=x['events'][1],x['events'][0]
+        for i,event in enumerate(x['events'],1): event['seq']=str(i)
+        self.assertEqual(characterize(x),expected)
+
+    def test_invalid_sequence_and_tied_transition_is_withheld(self):
+        x=experiment('slow'); x['events'][0],x['events'][1]=x['events'][1],x['events'][0]
+        with self.assertRaises(ValueError): characterize(x)
+        x=experiment('slow'); x['events'][1]['ts_ns']=x['events'][0]['ts_ns']
+        with self.assertRaises(ValueError): characterize(x)
+
     def test_failure_is_not_restore(self):
         x=characterize(experiment('failure'))
         self.assertEqual((x['unknown_bytes'],x['completed'],x['failure_code']),(4096,False,-5))

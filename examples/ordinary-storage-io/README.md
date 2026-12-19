@@ -48,6 +48,16 @@ timing receipt. Neither this receipt nor an inventory sample establishes
 continuous observation of the workload.
 
 
+On recorders that support it, add `--observe-after-ms 250` to request a
+quarter-second of post-read guest time. The 4-second duration and byte budget
+still cap collection. The helper sends a single receipt through the private
+recorder stdin pipe after the successful read and closes the pipe. Completion
+is bracketed by the caller's monotonic clock and is not the time of the
+last kernel I/O, the recorder's exit, or a hardware state transition.
+The native session commitment binds the accepted boundary. If the receipt
+does not match or the active horizon falls short, the timing check is
+unproven; the capture and independently valid observations are kept.
+
 The helper's recorder deadline is measured from observed readiness:
 requested duration plus 45 seconds for close and publication. This is a
 wrapper allowance, not a native latency guarantee or an extension of the

@@ -32,7 +32,7 @@ identical.
 import os
 import sys
 
-FROZEN_VERBS = ("record", "report", "compare", "activity", "top",
+FROZEN_VERBS = ("record", "report", "compare", "profile", "activity", "top",
                 "doctor", "qualify", "bind-profile", "help", "version")
 FROZEN_TOP_FLAGS = ("--help", "--version", "-h")
 FROZEN_FLAGS = {
@@ -47,9 +47,10 @@ FROZEN_FLAGS = {
                "--max-line-bytes", "--max-session-bytes",
                "--policy", "--require-channels", "--source", "--source-profile",
                "--strict", "-h"),
-    "compare": ("--format", "--help", "--left-epoch", "--left-role",
+    "compare": ("--explain", "--format", "--help", "--left-epoch", "--left-role",
                 "--left-workload", "--metric", "--right-epoch",
                 "--right-role", "--right-workload", "--show-samples", "-h"),
+    "profile": ("--epoch", "--format", "--help", "--metric", "--output", "--workload", "-h"),
     "activity": ("--allow-partial", "--bins", "--format", "--help",
                  "--pool-windows", "-h"),
     "top": ("--allow-partial", "--bridge", "--capability",
@@ -78,9 +79,10 @@ FROZEN_FLAGS = {
 FROZEN_FORMAT_VALUES = {
     "report": ("text", "json", "markdown", "conversion-timing", "virtio-hook-mix", "source-quality"),
     "compare": ("text", "json"),
+    "profile": ("text", "json"),
     "activity": ("text", "json"),
 }
-FROZEN_NOVALUE_FLAGS = ("--help", "--allow-partial", "--compact", "--full",
+FROZEN_NOVALUE_FLAGS = ("--explain", "--help", "--allow-partial", "--compact", "--full",
                           "--json", "--load-check", "--strict",
                           "--journal-callers", "--show-samples",
                           "--no-wait", "--pool-windows", "-h")
@@ -98,6 +100,8 @@ _ZSH_DESC = {
     "--cp-object": "copy channel object",
     "--device": "device rows to show",
     "--duration": "capture seconds",
+    "--epoch": "caller-asserted epoch",
+    "--explain": "explain comparison and next checks",
     "--format": "output format",
     "--full": "full report per refresh",
     "--help": "show help",
@@ -135,6 +139,7 @@ _ZSH_DESC = {
     "--source-profile": "exact source profile id for source-quality",
     "--require-channels": "required source-quality channels",
     "--strict": "exit 4 unless complete",
+    "--workload": "caller-asserted workload name",
 }
 
 

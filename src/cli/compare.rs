@@ -46,7 +46,8 @@
 //! and exits.
 
 use crate::analysis::exposure_compare::{
-    Comparison, ExtractedSide, compare_extracted, extract_side_with_readouts, is_metric_selector,
+    Comparison, ExtractedSide, compare_extracted, extract_side_from_open_files,
+    extract_side_with_readouts, is_metric_selector,
 };
 use crate::cli::report::{sanitize_diagnostic, write_stderr};
 use crate::model::exposure::{
@@ -551,11 +552,18 @@ fn write_sample_text(out: &mut String, side_name: &str, side: &ExtractedSide, id
     }
 }
 
-fn write_sample_json(out: &mut String, side: &ExtractedSide, id: &str) {
+fn write_sample_json(out: &mut String, side: &ExtractedSide, id: &str, exact: bool) {
     use std::fmt::Write;
     match side.retained_readout(id) {
         Ok((value, sample)) => {
-            let _ = write!(out, "{{\"value\": {value}");
+            let number = |value: u64| {
+                if exact {
+                    format!("\"{value}\"")
+                } else {
+                    value.to_string()
+                }
+            };
+            let _ = write!(out, "{{\"value\": {}", number(value));
             for (name, value) in [
                 ("unit", &sample.unit),
                 ("scope", &sample.scope),
@@ -569,12 +577,12 @@ fn write_sample_json(out: &mut String, side: &ExtractedSide, id: &str) {
             }
             let baseline_loss = sample
                 .baseline_loss
-                .map_or_else(|| "null".to_string(), |v| v.to_string());
+                .map_or_else(|| "null".to_string(), number);
             let _ = write!(
                 out,
                 ", \"window_start_offset_ns\": {}, \"window_end_offset_ns\": {}, \"baseline_loss\": {}, \"bounded\": {}, \"terminal_settled\": {}, \"synthetic\": {}}}",
-                sample.start_offset_ns,
-                sample.end_offset_ns,
+                number(sample.start_offset_ns),
+                number(sample.end_offset_ns),
                 baseline_loss,
                 sample.bounded,
                 sample.terminal_settled,
@@ -692,7 +700,7 @@ fn render_compare_text(
         if args.explain {
             let (interpretation, next) = explanation(row);
             out.push_str(&format!(
-                "  interpretation: {interpretation}; next: {next}\n"
+                "  interpretation: {interpretation}; next: {next}\n  normalized: unavailable (compatible completed-work denominator and scope not established)\n"
             ));
         }
         if args.show_samples {
@@ -720,9 +728,16 @@ fn render_compare_json(
         json_escape(INTERPRETATION_LIMITS, &mut out);
     }
     out.push_str("\", \"workload_provenance\": \"caller-asserted\", \"left_epoch\": ");
-    out.push_str(&args.left_epoch.to_string());
+    let number = |value: u64| {
+        if args.explain {
+            format!("\"{value}\"")
+        } else {
+            value.to_string()
+        }
+    };
+    out.push_str(&number(args.left_epoch));
     out.push_str(", \"right_epoch\": ");
-    out.push_str(&args.right_epoch.to_string());
+    out.push_str(&number(args.right_epoch));
     out.push_str(", \"left\": {\"role\": \"");
     json_escape(&args.left_role, &mut out);
     out.push_str("\", \"session\": \"");
@@ -755,6 +770,7 @@ fn render_compare_json(
         json_escape(&row.reason, &mut out);
         out.push_str("\", \"delta\": ");
         match row.delta {
+            Some(value) if args.explain => out.push_str(&format!("\"{value}\"")),
             Some(value) => out.push_str(&value.to_string()),
             None => out.push_str("null"),
         }
@@ -769,13 +785,13 @@ fn render_compare_json(
             json_escape(interpretation, &mut out);
             out.push_str("\", \"next_step\": \"");
             json_escape(next, &mut out);
-            out.push('"');
+            out.push_str("\", \"normalized\": null, \"normalization_reason\": \"A compatible completed-work denominator and measurement scope have not been established.\"");
         }
         if args.show_samples {
             out.push_str(", \"left_sample\": ");
-            write_sample_json(&mut out, left, &row.metric_id);
+            write_sample_json(&mut out, left, &row.metric_id, args.explain);
             out.push_str(", \"right_sample\": ");
-            write_sample_json(&mut out, right, &row.metric_id);
+            write_sample_json(&mut out, right, &row.metric_id, args.explain);
         }
         out.push('}');
     }
@@ -790,12 +806,16 @@ fn render_compare_json(
 /// to stderr. Invalid requests and captures exit 2 with no
 /// rows; refused rows exit 4; exact rows exit 0.
 pub fn run_compare(args: &[String]) -> i64 {
-    run_compare_bound(args, None)
+    run_compare_bound(args, None, None)
 }
 
 /// Compare while requiring the actual extracted left-side bytes to match
 /// the reference index. Digests bind consistency, not authenticity.
-pub(crate) fn run_compare_bound(args: &[String], expected: Option<(&str, &str, &str)>) -> i64 {
+pub(crate) fn run_compare_bound(
+    args: &[String],
+    expected: Option<(&str, &str, &str)>,
+    pinned: Option<(std::fs::File, std::fs::File)>,
+) -> i64 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         match write_stdout(&compare_usage()) {
             Ok(()) => return EXIT_OK,
@@ -809,12 +829,22 @@ pub(crate) fn run_compare_bound(args: &[String], expected: Option<(&str, &str, &
         Ok(parsed) => parsed,
         Err(detail) => return compare_failed(&detail),
     };
-    let left = match extract_side_with_readouts(
-        std::path::Path::new(&parsed.left),
-        &parsed.left_workload,
-        parsed.left_epoch,
-        parsed.show_samples,
-    ) {
+    let left_result = match pinned {
+        Some((session, events)) => extract_side_from_open_files(
+            session,
+            events,
+            &parsed.left_workload,
+            parsed.left_epoch,
+            parsed.show_samples,
+        ),
+        None => extract_side_with_readouts(
+            std::path::Path::new(&parsed.left),
+            &parsed.left_workload,
+            parsed.left_epoch,
+            parsed.show_samples,
+        ),
+    };
+    let left = match left_result {
         Ok(side) => side,
         Err(detail) => return compare_failed(&format!("left capture: {detail}")),
     };

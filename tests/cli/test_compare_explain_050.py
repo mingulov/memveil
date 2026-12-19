@@ -33,11 +33,13 @@ class CompareExplanation(unittest.TestCase):
         self.assertEqual(output["workload_provenance"], "caller-asserted")
         row, = output["rows"]
         self.assertEqual(row["interpretation"], "observed-change")
-        self.assertEqual(row["delta"], 4096)
+        self.assertEqual(row["delta"], "4096")
         self.assertTrue(row["left_sample"]["synthetic"])
-        self.assertEqual(row["left_sample"]["value"], 0)
-        self.assertEqual(row["right_sample"]["value"], 4096)
+        self.assertEqual(row["left_sample"]["value"], "0")
+        self.assertEqual(row["right_sample"]["value"], "4096")
         self.assertIn("repeat", row["next_step"].lower())
+        self.assertIsNone(row["normalized"])
+        self.assertIn("denominator", row["normalization_reason"].lower())
         self.assertIn("single", output["interpretation_limits"].lower())
 
     def test_missing_is_inconclusive_and_identifies_how_to_retry(self):

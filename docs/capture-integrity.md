@@ -74,6 +74,26 @@ evidence, not authenticity: none of this authenticates a
 capture against an actor who rewrites stream, session,
 and both digests together.
 
+### Workload-bound captures (opt-in)
+
+Session 0.3.4 requires metadata commitment v4. It preserves the v3
+commitment inputs and additionally binds the synthetic flag, capture mode
+and end reason, recorded environment mode/detection/attestation labels,
+product version, filter state, region and conversion capability descriptors,
+baseline completeness, baseline regions and their quality, aggregate and
+correlation quality, and the typed workload boundary. V2 and v3 byte sequences
+do not change. Checkpoint recovery does not claim a committed workload boundary.
+
+The boundary records the guest active monotonic clock, pre-publication
+readiness, at most one controller-declared completion interval, the native
+receipt time, the requested follow-up, and the active-loop horizon before
+terminal drain or publication. The horizon is only a temporal ceiling.
+Missing, rejected, or incomplete marker evidence does not establish a cleanup
+deadline result. Scope, baseline, continuity, terminal quality and state
+evidence still have to qualify independently. The unkeyed commitment does
+not authenticate the controller, prove success, attest the guest, or bound
+elapsed host time. A mutable wrapper receipt does not become capture evidence.
+
 ## Reader and report behavior
 
 Replay inputs are regular files: this applies to session metadata and event
