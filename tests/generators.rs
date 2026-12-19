@@ -105,6 +105,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 9] = [
         "profile",
         &[
             "--completed-bytes",
+            "--context",
             "--deadline",
             "--epoch",
             "--expect",
