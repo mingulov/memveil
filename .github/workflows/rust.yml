@@ -16,6 +16,7 @@ name: rust
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 # Hermetic rustup: nested cargo resolves rustc next to its own shim,
