@@ -314,3 +314,68 @@ fn older_v4_copy_metadata_cannot_qualify_the_descriptive_rows() {
         Some(CopyRefusal::CapabilityUnbound)
     );
 }
+
+#[test]
+fn first_run_retains_repeated_copy_work_without_attributing_pool_state_or_enabling_pass() {
+    use crate::analysis::first_run::project_copy;
+    use crate::model::report::Report;
+
+    let mut s = capture();
+    s.q_detail.status = "partial".into();
+    s.q_detail.loss_count = 64;
+    let rep = Report {
+        session_id: s.session_id.clone(),
+        synthetic: true,
+        integrity_status: "verified".into(),
+        commitment_status: "verified".into(),
+        window_start_ns: 1,
+        window_end_ns: 101,
+        ..Report::default()
+    };
+    // Two distinct executed event rows, same operation lineage. Both are
+    // work. Neither is equivalent to another conversion or unique data.
+    let mut first = copy(12, "original_to_bounce", 40 * 1024);
+    first.copy.operation_id = "same-operation".into();
+    first.seq = 1;
+    let mut second = first.clone();
+    second.seq = 2;
+    second.ts_ns = 13;
+    let measured = replay(&s, OK, &[first.clone(), second]);
+    let rows = project_copy(&rep, &s, Some(&measured));
+    assert_eq!(
+        rows[0].observations,
+        vec![("retained-records", 2), ("retained-copy-bytes", 80 * 1024)]
+    );
+    assert_eq!(rows[0].outcome, "retained-lower-bound");
+    assert_eq!(rows[0].scope, "guest-wide.retained-copy-records");
+    assert_eq!(rows[1].outcome, "unknown");
+    assert!(rows[1].observations.is_empty());
+    assert_eq!(
+        measured.capture.refusal,
+        Some(CopyRefusal::CoverageIncomplete)
+    );
+    assert!(!rep.has_policy_results);
+
+    let one = replay(&s, OK, std::slice::from_ref(&first));
+    assert_eq!(
+        project_copy(&rep, &s, Some(&one))[0].observations[1].1,
+        40 * 1024
+    );
+    // Missing binding keeps raw notes descriptive even if the bytes are
+    // locally verified. A complete recorder plus no events is not exercise.
+    let mut unbound = s.clone();
+    unbound.copy_capability_binding = false;
+    let retained = replay(&unbound, OK, &[first]);
+    assert_eq!(
+        project_copy(&rep, &unbound, Some(&retained))[0].outcome,
+        "observed"
+    );
+    let s = capture();
+    let quiet = replay(&s, OK, &[]);
+    assert_eq!(quiet.capture.refusal, None);
+    assert!(
+        project_copy(&rep, &s, Some(&quiet))
+            .iter()
+            .all(|r| r.outcome == "unknown")
+    );
+}

@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Compare an owned workload
 
+No reference yet? [Assess one capture first](first-run.md); a comparison is optional.
+
 Use the installed executable (or `./bin/memveil` from an extracted portable
 bundle). Run all examples locally. Choose a **new** reference path each time.
 The workload ID and epoch are your declarations, not process attribution.
@@ -51,6 +53,11 @@ Run every shipped cleanup case without a compiler or privileges:
 
 ```sh
 python3 examples/cleanup-050/run.py --memveil ./bin/memveil
+```
+
+To inspect only the Slow case:
+
+```sh
 ./bin/memveil profile cleanup examples/cleanup-050/slow \
   --expect temporary-private --deadline 10ms --format json --strict
 ```

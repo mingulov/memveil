@@ -20,6 +20,8 @@ use crate::analysis::engine::Analyzer;
 use crate::analysis::exposure_policy::{EvalInput, Evaluation, evaluate, strict_exit};
 use crate::analysis::journal_conversions::{JournalAnalyzer, apply_journal_checkpoint};
 use crate::analysis::lifetime_timing::LifetimeTiming;
+use crate::analysis::profile_copy::CopyReplay;
+use crate::analysis::region_cleanup_replay::Verification;
 use crate::analysis::tdx_phase_timing::TdxTiming;
 use crate::capture::exposure_records::snapshot_json;
 use crate::capture::reader::{
@@ -109,6 +111,8 @@ pub struct ReportOptions {
     pub allow_partial: bool,
     /// Exit 4 unless the report verdict is complete.
     pub strict: bool,
+    /// Explain evidence and remaining questions for a single capture.
+    pub assessment: bool,
     /// True when --long-lived-after was passed.
     pub has_long_lived_after: bool,
     /// Informational long-lived finding threshold in nanoseconds.
@@ -133,6 +137,7 @@ impl Default for ReportOptions {
             format: "text".to_string(),
             allow_partial: false,
             strict: false,
+            assessment: false,
             has_long_lived_after: false,
             long_lived_after_ns: 0,
             dir: String::new(),
@@ -171,7 +176,7 @@ pub fn final_capture_summary(text: &str, path: &str, capture_exit: i64) -> i64 {
 pub fn report_usage() -> String {
     concat!(
         "usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix|source-quality] [--allow-partial]\n",
-        "       [--strict] [--policy FILE] [--long-lived-after DURATION]\n",
+        "       [--strict] [--assessment] [--policy FILE] [--long-lived-after DURATION]\n",
         "       [--max-line-bytes N] [--max-session-bytes N]\n",
         "       [--max-events-bytes N]\n",
         "       [--source ID] [--source-profile PROFILE] [--require-channels CHANNELS] DIR\n",
@@ -197,6 +202,8 @@ pub fn report_usage() -> String {
         "  --strict          exit 4 unless the report verdict is\n",
         "                    complete. Object-lifetime and TDX timing also need\n",
         "                    a finalized capture with verified session commitment.\n",
+        "  --assessment      summarize guest-visible observations, gaps and next checks\n",
+        "                    (text/json; optional authored --policy, unchanged exits).\n",
         "  --policy FILE     evaluate one authored policy file\n",
         "                    against the capture and show the\n",
         "                    per-rule results.\n",
@@ -644,7 +651,16 @@ fn report_format_supported(format: &str) -> bool {
     )
 }
 
-fn validate_source_quality(opts: &ReportOptions) -> Result<(), CliError> {
+fn validate_report_view(opts: &ReportOptions) -> Result<(), CliError> {
+    if opts.assessment
+        && (!matches!(opts.format.as_str(), "text" | "json") || opts.has_long_lived_after)
+    {
+        return Err(CliError {
+            message:
+                "--assessment requires text or json and cannot be combined with --long-lived-after"
+                    .into(),
+        });
+    }
     let message = if opts.format == source_quality::FORMAT {
         if opts.source_quality.is_none() {
             Some("source-quality requires --source and --require-channels")
@@ -696,6 +712,9 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
             i += 2;
         } else if tok == "--allow-partial" {
             opts.allow_partial = true;
+            i += 1;
+        } else if tok == "--assessment" {
+            opts.assessment = true;
             i += 1;
         } else if tok == "--strict" {
             opts.strict = true;
@@ -778,7 +797,7 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
     opts.source_quality = source_quality
         .finish(&opts.format)
         .map_err(|message| CliError { message })?;
-    validate_source_quality(&opts)?;
+    validate_report_view(&opts)?;
     Ok(opts)
 }
 
@@ -852,6 +871,9 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
             i += 2;
         } else if tok == b"--allow-partial" {
             opts.allow_partial = true;
+            i += 1;
+        } else if tok == b"--assessment" {
+            opts.assessment = true;
             i += 1;
         } else if tok == b"--strict" {
             opts.strict = true;
@@ -967,7 +989,7 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
     opts.source_quality = source_quality
         .finish(&opts.format)
         .map_err(|message| OsParseFail::Message(CliError { message }))?;
-    validate_source_quality(&opts).map_err(OsParseFail::Message)?;
+    validate_report_view(&opts).map_err(OsParseFail::Message)?;
     Ok(ReportArgsOs { opts, dir_os })
 }
 
@@ -1159,6 +1181,31 @@ fn report_journal_analyzer(reader: &CaptureReader, opts: &ReportOptions) -> Jour
     }
 }
 
+fn render_assessment(
+    rep: &Report,
+    reader: &CaptureReader,
+    opts: &ReportOptions,
+    copy: Option<CopyReplay>,
+) -> String {
+    let mut rows = crate::analysis::first_run::project(rep, &reader.session);
+    let copy = copy.map(|replay| {
+        replay.finish(
+            &reader.session,
+            Verification {
+                events: reader.integrity_verified,
+                metadata: reader.commitment_verified,
+                recovered: reader.checkpoint_prefix || reader.partial,
+            },
+        )
+    });
+    rows.extend(crate::analysis::first_run::project_copy(
+        rep,
+        &reader.session,
+        copy.as_ref(),
+    ));
+    crate::render::assessment::render(rep, &reader.session, &rows, opts.format == "json")
+}
+
 /// Run the journal report pipeline; return the exit code.
 ///
 /// Mirrors the ordinary pipeline with the journal reducer: duplicate
@@ -1220,6 +1267,7 @@ fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
         );
     }
     let text = match opts.format.as_str() {
+        _ if opts.assessment => render_assessment(&reduced.report, reader, opts, None),
         CONVERSION_TIMING_FORMAT => {
             let Some((text, _)) = render_conversion_timing(
                 &reduced.report,
@@ -1281,6 +1329,7 @@ fn run_combined_report(
         opts.has_long_lived_after
             .then_some(opts.long_lived_after_ns),
     );
+    let mut assessment_copy = opts.assessment.then(|| CopyReplay::new(&reader.session));
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
@@ -1297,6 +1346,9 @@ fn run_combined_report(
                 return report_read_failed(&e.message);
             }
         };
+        if let Some(copy) = &mut assessment_copy {
+            copy.observe(&ev);
+        }
         let routed = if ev.has_journal && ev.journal_version {
             journal.consume(&ev).map_err(|e| e.message.clone())
         } else {
@@ -1380,6 +1432,7 @@ fn run_combined_report(
     }
     let mut conversion_incomplete = false;
     let text = match opts.format.as_str() {
+        _ if opts.assessment => render_assessment(&rep, reader, opts, assessment_copy),
         CONVERSION_TIMING_FORMAT => {
             let Some((text, incomplete)) = render_conversion_timing(
                 &reduced.report,
@@ -1519,6 +1572,7 @@ fn evaluate_policy(
     dir: &std::path::Path,
     policy_path: &str,
     limits: ReaderLimits,
+    same_session: bool,
 ) -> Result<Evaluation, String> {
     let policy = read_policy_file(std::path::Path::new(policy_path)).map_err(|err| {
         if err.code == "io-error" {
@@ -1544,6 +1598,17 @@ fn evaluate_policy(
         limits.max_session_bytes,
         None,
     )?;
+    // The assessment combines facts from two established readers. Reject
+    // a replaced capture instead of pairing a policy result with different
+    // source/time metadata. Both readers independently check the event seal.
+    if same_session
+        && crate::model::session::parse_session(&session_bytes)
+            .ok()
+            .as_ref()
+            != Some(&reader.session)
+    {
+        return Err("capture session changed during assessment".into());
+    }
     let prefix = reader
         .checkpoint_prefix
         .then_some(reader.session.integrity.events_bytes);
@@ -1568,7 +1633,7 @@ fn evaluate_policy(
 /// `dir_os` carries the raw capture directory when the words did
 /// not decode; otherwise the report opens `opts.dir`.
 fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
-    if let Err(err) = validate_source_quality(opts) {
+    if let Err(err) = validate_report_view(opts) {
         return report_failed("memveil report: ", &err.message);
     }
     if opts.format == CONVERSION_TIMING_FORMAT
@@ -1676,7 +1741,7 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
     };
     let policy_outcome: Option<Evaluation> = match opts.policy.as_deref() {
         None => None,
-        Some(path) => match evaluate_policy(&reader, dir_path, path, limits) {
+        Some(path) => match evaluate_policy(&reader, dir_path, path, limits, opts.assessment) {
             Ok(outcome) => Some(outcome),
             Err(detail) => return report_failed("memveil report: ", &detail),
         },
@@ -1696,6 +1761,7 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         opts.has_long_lived_after
             .then_some(opts.long_lived_after_ns),
     );
+    let mut assessment_copy = opts.assessment.then(|| CopyReplay::new(&reader.session));
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
@@ -1712,6 +1778,9 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
                 return report_read_failed(&e.message);
             }
         };
+        if let Some(copy) = &mut assessment_copy {
+            copy.observe(&ev);
+        }
         if let Err(e) = analyzer.consume(&ev) {
             return report_failed("memveil report: cannot reduce capture: ", &e.message);
         }
@@ -1760,7 +1829,9 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         rep.policy_overall = outcome.overall.clone();
     }
     let mut conversion_incomplete = false;
-    let text = if let Some(timing) = exposure_timing.as_ref() {
+    let text = if opts.assessment {
+        render_assessment(&rep, &reader, opts, assessment_copy)
+    } else if let Some(timing) = exposure_timing.as_ref() {
         let Some((text, incomplete)) = render_conversion_timing(
             &rep,
             None,
@@ -2672,6 +2743,40 @@ mod tests {
         assert!(text.contains("a proved strict violation exits 5"));
         assert!(text.contains("Example:"));
         assert!(text.ends_with("fingerprints. See docs/support.md.\n"));
+    }
+
+    #[test]
+    fn assessment_accepts_policy_and_rejects_competing_views() {
+        let words = args(&[
+            "--assessment",
+            "--format",
+            "json",
+            "--strict",
+            "--policy",
+            "rules.json",
+            "capture",
+        ]);
+        let parsed = parse_report_args(&words).unwrap();
+        assert!(parsed.assessment);
+        assert_eq!(parsed.format, "json");
+        assert!(parsed.strict);
+        assert_eq!(parsed.policy.as_deref(), Some("rules.json"));
+        let mut raw = words
+            .iter()
+            .map(std::ffi::OsString::from)
+            .collect::<Vec<_>>();
+        use std::os::unix::ffi::OsStringExt;
+        *raw.last_mut().unwrap() = std::ffi::OsString::from_vec(b"capture-\xff".to_vec());
+        assert!(super::parse_report_args_os(&raw).unwrap().opts.assessment);
+        for extra in [
+            vec!["--format", "markdown"],
+            vec!["--long-lived-after", "1s"],
+        ] {
+            let mut request = vec!["--assessment", "capture"];
+            request.extend(extra);
+            assert!(parse_report_args(&args(&request)).is_err());
+        }
+        assert!(!parse_report_args(&args(&["capture"])).unwrap().assessment);
     }
 
     #[test]

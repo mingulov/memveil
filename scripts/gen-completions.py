@@ -42,7 +42,7 @@ FROZEN_FLAGS = {
                "--journal-object", "--journal-profile", "--lc-object",
                "--max-events-bytes", "--object", "--observe-after-ms", "--output",
                "--profile", "--profiles-dir", "--strict", "-h"),
-    "report": ("--allow-partial", "--format", "--help",
+    "report": ("--allow-partial", "--assessment", "--format", "--help",
                "--long-lived-after", "--max-events-bytes",
                "--max-line-bytes", "--max-session-bytes",
                "--policy", "--require-channels", "--source", "--source-profile",
@@ -82,7 +82,7 @@ FROZEN_FORMAT_VALUES = {
     "profile": ("text", "json"),
     "activity": ("text", "json"),
 }
-FROZEN_NOVALUE_FLAGS = ("--explain", "--help", "--allow-partial", "--compact", "--full",
+FROZEN_NOVALUE_FLAGS = ("--assessment", "--explain", "--help", "--allow-partial", "--compact", "--full",
                           "--json", "--load-check", "--strict",
                           "--journal-callers", "--show-samples",
                           "--no-wait", "--pool-windows", "-h")
@@ -91,6 +91,7 @@ FROZEN_NOVALUE_FLAGS = ("--explain", "--help", "--allow-partial", "--compact", "
 # is what the drift guard pins.
 _ZSH_DESC = {
     "-h": "show help",
+    "--assessment": "summarize the guest evidence and remaining questions",
     "--allow-partial": "drop a truncated final record",
     "--bins": "number of equal time bins",
     "--bridge": "explicit bridge path",

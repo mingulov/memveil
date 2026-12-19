@@ -43,6 +43,9 @@ Inspect the machine without attaching probes:
 ./bin/memveil doctor
 ```
 
+On a 0.5.0 development bundle, follow [First run on an unfamiliar guest](first-run.md)
+for a useful local report without a reference, a provider connection or guest attestation.
+
 The [offline tour](observations-quick-tour.md) walks through real copy
 activity, a synthetic memory conversion failure and a policy check.
 To start with the smallest example, replay the attempt-only capture.

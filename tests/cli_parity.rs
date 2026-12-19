@@ -529,7 +529,7 @@ evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See docs/support.md.
 "#;
     const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix|source-quality] [--allow-partial]
-       [--strict] [--policy FILE] [--long-lived-after DURATION]
+       [--strict] [--assessment] [--policy FILE] [--long-lived-after DURATION]
        [--max-line-bytes N] [--max-session-bytes N]
        [--max-events-bytes N]
        [--source ID] [--source-profile PROFILE] [--require-channels CHANNELS] DIR
@@ -555,6 +555,8 @@ stderr. Counts always cover the whole capture window.
   --strict          exit 4 unless the report verdict is
                     complete. Object-lifetime and TDX timing also need
                     a finalized capture with verified session commitment.
+  --assessment      summarize guest-visible observations, gaps and next checks
+                    (text/json; optional authored --policy, unchanged exits).
   --policy FILE     evaluate one authored policy file
                     against the capture and show the
                     per-rule results.

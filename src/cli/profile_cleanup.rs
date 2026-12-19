@@ -9,6 +9,9 @@ use crate::platform::stdout::write_stdout;
 use std::ffi::OsStr;
 use std::fmt::Write;
 
+#[path = "profile_residence.rs"]
+mod residence;
+
 fn fail() -> i64 {
     if write_stderr("memveil profile cleanup: invalid request or capture\n").is_err() {
         1
@@ -64,7 +67,7 @@ fn summary_json(s: &Summary) -> String {
     out
 }
 
-pub(crate) fn run(args: &[String]) -> i64 {
+pub(crate) fn run(args: &[String], describe: bool) -> i64 {
     let mut path = None;
     let mut expectation = None;
     let mut deadline = None;
@@ -73,20 +76,31 @@ pub(crate) fn run(args: &[String]) -> i64 {
     let mut iter = args.iter();
     while let Some(word) = iter.next() {
         match word.as_str() {
-            "--strict" if !strict => strict = true,
-            "--expect" if expectation.is_none() => expectation = iter.next(),
-            "--deadline" if deadline.is_none() => deadline = iter.next(),
-            "--format" if format.is_none() => format = iter.next(),
+            "--strict" if !describe && !strict => strict = true,
+            "--expect" if !describe && expectation.is_none() => expectation = iter.next(),
+            "--deadline" if !describe && deadline.is_none() => deadline = iter.next(),
+            "--format" if format.is_none() => {
+                let Some(v) = iter.next() else {
+                    return fail();
+                };
+                format = Some(v);
+            }
             s if s.starts_with('-') => return fail(),
             _ if path.is_none() => path = Some(word),
             _ => return fail(),
         }
     }
-    if expectation.map(String::as_str) != Some("temporary-private") {
-        return fail();
-    }
-    let Some(duration) = deadline.and_then(|s| parse_duration_ns_with_millis(s).ok()) else {
-        return fail();
+    let duration = if describe {
+        // The deadline-independent view uses no policy classification fields.
+        0
+    } else {
+        if expectation.map(String::as_str) != Some("temporary-private") {
+            return fail();
+        }
+        let Some(ns) = deadline.and_then(|s| parse_duration_ns_with_millis(s).ok()) else {
+            return fail();
+        };
+        ns
     };
     let json = match format.map(String::as_str) {
         None | Some("text") => false,
@@ -171,6 +185,26 @@ pub(crate) fn run(args: &[String]) -> i64 {
         }
         _ => "Inspect the reason and restore the required evidence before retrying.",
     };
+    if describe {
+        let out = residence::render(
+            summary,
+            reason,
+            next_step,
+            residence::Provenance {
+                synthetic,
+                declared: synthetic_declared,
+                label: synthetic_provenance,
+                follow_up: capture
+                    .session
+                    .workload_boundary
+                    .as_ref()
+                    .filter(|_| synthetic_provenance == "committed-declaration")
+                    .map(|w| w.follow_up_complete()),
+            },
+            json,
+        );
+        return if write_stdout(&out).is_ok() { 0 } else { 1 };
+    }
     let text = if json {
         let detail = summary.map_or_else(|| "null".into(), summary_json);
         format!(

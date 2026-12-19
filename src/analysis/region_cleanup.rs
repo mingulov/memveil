@@ -93,9 +93,15 @@ pub enum Decision {
     Inconclusive,
 }
 
+#[path = "region_episodes.rs"]
+mod episodes;
+pub use episodes::EpisodeSummary;
+
 /// Results over the admitted region scope, not whole-guest occupancy.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Summary {
+    /// Deadline-independent history of exact, continuously admitted disjoint spans.
+    pub episodes: EpisodeSummary,
     /// State evidence horizon used by the reducer.
     pub evidence_through_ns: u64,
     /// Pre-existing baseline shared bytes.
@@ -447,13 +453,13 @@ fn locate<'map, 'id>(
     Ok(lineage)
 }
 
-fn affected_cells<'a>(
-    cells: &'a mut [Cell],
+fn affected_cells<'a, T>(
+    cells: &'a mut [T],
     endpoints: &[u64],
     start: u64,
     end: u64,
     remaining_visits: &mut usize,
-) -> Result<&'a mut [Cell], Refusal> {
+) -> Result<&'a mut [T], Refusal> {
     let a = endpoints
         .binary_search(&start)
         .map_err(|_| Refusal::InvalidObservation)?;
@@ -521,6 +527,7 @@ pub fn reduce<'id>(
         lineage.observations.push((span.offset, end, time, change));
     }
 
+    let mut life = episodes::Ledger::default();
     let mut remaining_atoms = MAX_ATOMS;
     let mut remaining_visits = MAX_CELL_VISITS;
     for Lineage {
@@ -541,6 +548,7 @@ pub fn reduce<'id>(
             }
         }
         observations.sort_unstable_by_key(|(_, _, t, _)| (t.earliest_ns, t.latest_ns));
+        life.observe_lineage(&cells, &endpoints, &observations, w)?;
         for (start, end, time, change) in observations {
             for cell in affected_cells(&mut cells, &endpoints, start, end, &mut remaining_visits)? {
                 cell.observe(time, change, w);
@@ -550,6 +558,7 @@ pub fn reduce<'id>(
             fold.accumulate(cell, pair[1] - pair[0], w, deadline_ns)?;
         }
     }
+    fold.result.episodes = life.finish(w);
     Ok(fold.finish(w))
 }
 

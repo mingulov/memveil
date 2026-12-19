@@ -98,6 +98,9 @@ pub struct CopyWindow {
 /// The independent descriptive and phase-qualified copy information.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CopyReadout {
+    /// Positive retained capture work has a bound exact source; this does
+    /// not require completeness and never establishes absence.
+    pub(crate) positive_capture_bound: bool,
     /// Guest-wide records in the recorded capture window.
     pub capture: CopyWindow,
     /// From readiness to the earliest completion bound.
@@ -414,6 +417,12 @@ impl CopyReplay {
             None
         };
         let mut readout = CopyReadout {
+            positive_capture_bound: self.captured.has_rows()
+                && bound
+                && qualifying.is_some()
+                && !mismatch
+                && !session.has_filter_device
+                && !session.filter_matched_key,
             capture: self
                 .captured
                 .window(Some((self.from, self.through)), base_refusal),

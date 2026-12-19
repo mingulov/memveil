@@ -187,11 +187,11 @@ VERSION_COPIES = (
     ("docs/recipes/ordinary-linux.md",
      r"which the (\d+\.\d+\.\d+)\s+bundle does not ship"),
     ("docs/release-notes.md",
-     r"^# MemVeil (\d+\.\d+\.\d+) — Linux x86-64 R&D preview"),
+     r"^## (\d+\.\d+\.\d+) candidate: workload behavior profiles"),
     ("docs/release-notes.md",
-     r"^(\d+\.\d+\.\d+) adds guest-side observation channels"),
+     r"^New in (\d+\.\d+\.\d+): save and compare local workload references"),
     ("docs/release-notes.md",
-     r"The (\d+\.\d+\.\d+) ordinary-Linux preview"),
+     r"The (\d+\.\d+\.\d+) workload-profile candidate"),
     ("docs/support.md",
      r"development bundle (\d+\.\d+\.\d+)\)"),
     ("docs/support.md",
@@ -420,7 +420,7 @@ def main():
     verbs = set(match.group(1).split("|"))
     check("verbs-known", verbs == {
         "record", "report", "compare", "activity", "top", "doctor", "qualify",
-        "bind-profile", "help", "version"},
+        "bind-profile", "profile", "help", "version"},
         " ".join(sorted(verbs)))
 
     copy_errors = version_copies()

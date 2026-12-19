@@ -25,7 +25,16 @@ with (state / "calls").open("a") as out:
     print(json.dumps(args), file=out)
 verb = args[0]
 if verb == "doctor":
-    sys.exit(3 if case == "refused" else 0)
+    denied = case == "local-denied"
+    if "--json" in args:
+        caps = args[args.index("--capability") + 1].split(",")
+        print(json.dumps({"schema_version":"0.1.1", "mode":"passive",
+                          "provenance":{"origin":"live"}, "requested":caps,
+                          "profile":{"profile_id":"example-id", "matched":True},
+                          "capabilities":[{"id":cap,
+                                           "status":"unknown" if denied else "available-load-unchecked",
+                                           "reason_code":"tracefs-denied" if denied else "available"} for cap in caps]}))
+    sys.exit(3 if denied or case == "refused" else 0)
 if verb == "record":
     directory = Path(args[args.index("--output") + 1])
     if case == "record-refused":
@@ -41,7 +50,7 @@ if verb == "record":
     ready_line = f"ready session=test-session start_ns={ready_start}\n"
     sys.stdout.write(ready_line * (2 if case == "two-ready" else 1))
     sys.stdout.flush()
-    limit = time.monotonic() + (0.25 if case == "two-ready" else 2)
+    limit = time.monotonic() + (0 if case.startswith("local-") else 0.25 if case == "two-ready" else 2)
     while not (state / "read-finished").exists() and time.monotonic() < limit:
         time.sleep(0.01)
     interrupted = False
@@ -73,7 +82,7 @@ if verb == "record":
         assert command == "complete" and identity == "test-session"
         session["schema_version"] = "0.3.4"
         session["capture"]["commitment"] = {"version": "4"}
-        end = int(upper) + (5_000_000 if case == "follow-up-short" else 10_000_000)
+        end = int(upper) + (5_000_000 if case in ("follow-up-short", "local-short") else 10_000_000)
         session["capture"]["window"]["end_ns"] = str(end + 1)
         session["workload_boundary"] = {
             "version": "1", "clock": "guest_monotonic_active", "supplier": "local-controller",
@@ -160,6 +169,77 @@ class OrdinaryStorageWindow(unittest.TestCase):
 
     def storage(self):
         return (self.root / "storage").read_text().splitlines()
+
+    def controls(self, case="local-complete", extra=()):
+        return self.invoke(case, extra=("--local-controls", "142", "--observe-after-ms", "10", *extra))
+
+    def series(self):
+        return json.loads((self.output / "local-controls.json").read_text())
+
+    def test_local_controls_balance_positions_keep_held_out_and_never_promote_path(self):
+        result = self.controls()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = self.series()
+        self.assertEqual(plan["schema"], "memveil-local-controls-v1")
+        self.assertEqual(plan["status"], "contained")
+        self.assertEqual(plan["path_witness"], "unavailable")
+        rows = plan["trials"]
+        self.assertEqual(len(rows), 8)
+        self.assertEqual([x["block"] for x in rows], ["initial"] * 4 + ["held-out"] * 4)
+        first = [x["phase"] for x in rows[:4]]
+        self.assertEqual(set(first), {"idle", "memory-1mib", "memory-8mib", "direct-read-64mib"})
+        self.assertEqual([x["phase"] for x in rows[4:]], first[::-1])
+        self.assertEqual(self.storage(), ["preflight", "read", "read"])
+        expected = {"memory-1mib": "1048576", "memory-8mib": "8388608", "direct-read-64mib": "67108864"}
+        for row in rows:
+            self.assertEqual(row["status"], "contained")
+            self.assertEqual(row["control"]["status"], "completed")
+            self.assertEqual(row["control"]["path_status"], "control-completed-path-unconfirmed")
+            self.assertIsNone(row["control"]["path_witness"])
+            self.assertEqual(row["passive_readiness"]["mode"], "passive")
+            self.assertIsNone(row["passive_readiness"]["path_exercised"])
+            self.assertEqual(row["post_workload_observed_ns"], "10000000")
+            self.assertEqual(row["recording"]["terminal_status"], "partial")
+            if row["phase"] == "idle":
+                self.assertGreaterEqual(int(row["control"]["completed_units"]), 200000000)
+            else:
+                self.assertEqual(row["control"]["completed_units"], expected[row["phase"]])
+            self.assertNotIn("workload_bytes", row)
+        self.assertEqual([x[0] for x in self.verbs()], ["doctor", "record", "report"] * 8)
+
+    def test_local_controls_passive_denial_is_not_a_zero_and_starts_no_record(self):
+        result = self.controls("local-denied")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        plan = self.series()
+        self.assertEqual(plan["status"], "unproven")
+        self.assertEqual(plan["stop_reason"], "doctor-refused")
+        self.assertEqual(self.storage(), ["preflight"])
+        self.assertEqual([x[0] for x in self.verbs()], ["doctor"])
+        first = plan["trials"][0]
+        self.assertIsNone(first["control"]["completed_units"])
+        self.assertIsNone(first["control"]["path_witness"])
+        self.assertEqual(first["passive_readiness"]["capabilities"][0]["reason_code"], "tracefs-denied")
+        self.assertTrue(all(x["status"] == "not-run" for x in plan["trials"][1:]))
+
+    def test_local_controls_follow_up_is_not_completion_or_source_coverage(self):
+        result = self.controls("local-short")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        for row in self.series()["trials"]:
+            self.assertEqual(row["status"], "unproven")
+            self.assertEqual(row["reason"], "incomplete-follow-up")
+            self.assertEqual(row["post_workload_observed_ns"], "5000000")
+            self.assertEqual(row["control"]["status"], "completed")
+            self.assertEqual(row["control"]["path_status"], "control-completed-path-unconfirmed")
+
+    def test_local_controls_require_explicit_native_horizon_and_private_parent(self):
+        result = self.invoke("local-complete", extra=("--local-controls", "4"))
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(self.output.exists())
+        self.root.chmod(0o777)
+        result = self.controls()
+        self.assertEqual(result.returncode, 3)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.verbs(), [])
 
     def test_runs_one_read_in_the_same_explicit_verified_window(self):
         result = self.invoke()

@@ -6,7 +6,7 @@ external schema family are independent. The current exact contracts are:
 
 | Family | Accepted runtime input | Current output | Other versions / retained contracts |
 | --- | --- | --- | --- |
-| Session | 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.1.5, 0.2.0 (journal), 0.3.0, 0.3.1 (combined) | 0.1.4 (0.1.5 with a nameless filter; 0.3.0 for exposure captures; 0.3.1 for combined captures) | 0.1.0 refused (not shipped) |
+| Session | 0.1.1–0.1.7; 0.2.0 (journal); 0.3.0–0.3.4 | 0.1.6 (ordinary), 0.1.7 (nameless filter), 0.2.0 (journal), 0.3.2 (exposure), 0.3.3 (combined), 0.3.4 (opt-in workload boundary) | 0.1.0 refused (not shipped); old v1/v2 envelopes remain readable |
 | Event | 0.1.1, 0.1.2, 0.2.0 (journal), 0.3.0 | 0.1.2 (0.3.0 for exposure-fact lines) | 0.1.0 refused (not shipped) |
 | Profile | 0.1.1, 0.1.2, 0.1.3 | Authored profile documents | 0.1.0 refused (not shipped) |
 | Report | None (output only) | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (exposure observations, optionally with policy) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 |
@@ -94,7 +94,7 @@ normative validation artifacts. `record` does not produce
 journal captures: no admitted journal profile ships, and
 provisional journal profiles refuse with exit 3.
 
-Product 0.4.0 is the hardened ordinary-Linux preview; the
+Product 0.5.0 is the workload-profile candidate built on the 0.4.0 ordinary-Linux preview; the
 journal and real-SNP qualification target stays a later,
 unnumbered release. Neither statement is a qualification
 receipt. Wider security families moved to the 0.4.0

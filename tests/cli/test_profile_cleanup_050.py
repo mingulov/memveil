@@ -43,6 +43,27 @@ class CleanupPolicy(unittest.TestCase):
         self.assertIsNone(doc["synthetic"])
         self.assertIsNone(doc["summary"])
 
+    def test_residence_is_descriptive_without_a_deadline(self):
+        for case, p95, acquired in (("fast", "10000000", "65536000000"),
+                                    ("slow", "58000000", "262144000000")):
+            proc = subprocess.run([BIN, "profile", "residence", str(EX/"cleanup-050"/case),
+                                   "--format", "json"], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertIsNone(data["policy_decision"])
+            self.assertTrue(data["synthetic"])
+            ep = data["episode_history"]
+            self.assertEqual(ep["completed_p50_ns"], "6000000")
+            self.assertEqual(ep["completed_p95_ns"], p95)
+            self.assertEqual(ep["acquired_byte_ns"], acquired)
+            self.assertEqual(ep["inherited_byte_ns"], "327680000000")
+        proc = subprocess.run([BIN, "profile", "residence", str(EX/"lifecycle-copy"),
+                               "--format", "json"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        data = json.loads(proc.stdout)
+        self.assertIsNone(data["episode_history"])
+        self.assertEqual(data["reason"], "no-qualified-live-region-source")
+
     def test_explicit_expectation_and_deadline_are_required(self):
         for flags in ([], ["--expect", "temporary-private"], ["--deadline", "10ms"]):
             result = subprocess.run([BIN, "profile", "cleanup", str(EX / "tdx-interfaces"),
