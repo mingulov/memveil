@@ -399,7 +399,7 @@ mod tests {
             varied_factor: None,
             context: {
                 let mut check = crate::cli::profile::context::ContextCheck::default();
-                check.evaluate(true, None);
+                check.evaluate(true, true, None);
                 check
             },
         };
