@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-const SHORT_DESC: &str = "swiotlb bounce-attempt capture and offline replay on x86-64 Linux";
+const SHORT_DESC: &str = "guest-side memory sharing and I/O tracing for x86-64 Linux";
 
 const MAN_FILES: [&str; 9] = [
     "usr/share/man/man1/memveil.1",

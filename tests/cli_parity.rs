@@ -366,49 +366,49 @@ fn help_bytes_pinned_rust() {
     // minting); any wording change re-pins here deliberately.
     const TOP_HELP: &str = r#"usage: memveil <record|report|compare|activity|top|doctor|qualify|bind-profile|help|version> [args]
 
-Explain shared-memory (swiotlb bounce) I/O on x86-64 Linux. Verbs:
-  doctor        can this machine be measured? (passive, no root)
-  record        capture bounce attempts (+ optional lifecycle/copy) to a directory (root)
-  report        explain one capture: text, JSON, or Markdown (no root)
-  compare       compare two captures metric by metric (no root)
-  activity      locate retained bounce and copy bursts in a capture (no root)
+Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
+  doctor        check which observations are available (passive by default)
+  record        capture selected guest activity (root for eBPF tracing)
+  report        inspect a capture or evaluate a policy offline
+  compare       compare compatible measurements across two captures
+  activity      find bounce and copy bursts, including between pool samples
   top           watch live, or replay a capture over time
 advanced:
-  qualify       prove this host once; store a local receipt for extra channels
+  qualify       run a local smoke test and save a receipt for extra channels
   bind-profile  create a host-bound profile for qualify
 Start: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
 
-RnD preview: ordinary-Linux SWIOTLB attempt/lifecycle/copy
-observer. Not qualified on SEV-SNP/TDX/Hyper-V confidential
-guests; no attestation; output is not a host-access or
-confidentiality verdict. Attempts are not copies; unmap is not
-erasure. Exit 0 includes partial evidence — read `verdict:` or
-use `--strict`. Metadata only; captures carry per-boot/kernel
-fingerprints. See docs/support.md.
+Research preview for ordinary Linux guests. Live collection is
+unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.
+MemVeil performs no attestation and cannot observe host reads.
+SWIOTLB attempts and executed copies are separate measurements.
+Unmapping does not imply erasure. Exit 0 can include partial
+evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
+kernel fingerprints. See docs/support.md.
 "#;
     const HELP_VERB: &str = r#"usage: memveil <record|report|compare|activity|top|doctor|qualify|bind-profile|help|version> [args]
 
-Explain shared-memory (swiotlb bounce) I/O on x86-64 Linux. Verbs:
-  doctor        can this machine be measured? (passive, no root)
-  record        capture bounce attempts (+ optional lifecycle/copy) to a directory (root)
-  report        explain one capture: text, JSON, or Markdown (no root)
-  compare       compare two captures metric by metric (no root)
-  activity      locate retained bounce and copy bursts in a capture (no root)
+Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
+  doctor        check which observations are available (passive by default)
+  record        capture selected guest activity (root for eBPF tracing)
+  report        inspect a capture or evaluate a policy offline
+  compare       compare compatible measurements across two captures
+  activity      find bounce and copy bursts, including between pool samples
   top           watch live, or replay a capture over time
 advanced:
-  qualify       prove this host once; store a local receipt for extra channels
+  qualify       run a local smoke test and save a receipt for extra channels
   bind-profile  create a host-bound profile for qualify
 Start: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
 
-RnD preview: ordinary-Linux SWIOTLB attempt/lifecycle/copy
-observer. Not qualified on SEV-SNP/TDX/Hyper-V confidential
-guests; no attestation; output is not a host-access or
-confidentiality verdict. Attempts are not copies; unmap is not
-erasure. Exit 0 includes partial evidence — read `verdict:` or
-use `--strict`. Metadata only; captures carry per-boot/kernel
-fingerprints. See docs/support.md.
+Research preview for ordinary Linux guests. Live collection is
+unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.
+MemVeil performs no attestation and cannot observe host reads.
+SWIOTLB attempts and executed copies are separate measurements.
+Unmapping does not imply erasure. Exit 0 can include partial
+evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
+kernel fingerprints. See docs/support.md.
 "#;
     const COMPARE_HELP: &str = r#"usage: memveil compare LEFT RIGHT --left-role ROLE --right-role ROLE \
   --left-workload ID --right-workload ID --left-epoch N --right-epoch N \
@@ -496,13 +496,13 @@ verdict), 4 under --strict unless the verdict is
 complete, 3 when the run cannot start, 2 on
 usage errors, 1 on error or unfinalizable output.
 
-RnD preview: ordinary-Linux SWIOTLB attempt/lifecycle/copy
-observer. Not qualified on SEV-SNP/TDX/Hyper-V confidential
-guests; no attestation; output is not a host-access or
-confidentiality verdict. Attempts are not copies; unmap is not
-erasure. Exit 0 includes partial evidence — read `verdict:` or
-use `--strict`. Metadata only; captures carry per-boot/kernel
-fingerprints. See docs/support.md.
+Research preview for ordinary Linux guests. Live collection is
+unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.
+MemVeil performs no attestation and cannot observe host reads.
+SWIOTLB attempts and executed copies are separate measurements.
+Unmapping does not imply erasure. Exit 0 can include partial
+evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
+kernel fingerprints. See docs/support.md.
 "#;
     const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix] [--allow-partial]
        [--strict] [--policy FILE] [--long-lived-after DURATION]
@@ -550,13 +550,13 @@ evidence exits 4, and a non-strict run shows the policy
 result with exit 0. Invalid input or
 usage exits 2; corrupt final captures are never recovered.
 
-RnD preview: ordinary-Linux SWIOTLB attempt/lifecycle/copy
-observer. Not qualified on SEV-SNP/TDX/Hyper-V confidential
-guests; no attestation; output is not a host-access or
-confidentiality verdict. Attempts are not copies; unmap is not
-erasure. Exit 0 includes partial evidence — read `verdict:` or
-use `--strict`. Metadata only; captures carry per-boot/kernel
-fingerprints. See docs/support.md.
+Research preview for ordinary Linux guests. Live collection is
+unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.
+MemVeil performs no attestation and cannot observe host reads.
+SWIOTLB attempts and executed copies are separate measurements.
+Unmapping does not imply erasure. Exit 0 can include partial
+evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
+kernel fingerprints. See docs/support.md.
 "#;
     const TOP_VERB_HELP: &str = r#"usage: memveil top [--interval DURATION] [--device NAME]
        [--refresh-range START:END] [--no-wait]
@@ -646,13 +646,13 @@ verdict field), 4 under --strict unless the verdict is
 complete, 2 for invalid input or usage. Live mode
 adds 3 for unavailable collection and 1 for errors.
 
-RnD preview: ordinary-Linux SWIOTLB attempt/lifecycle/copy
-observer. Not qualified on SEV-SNP/TDX/Hyper-V confidential
-guests; no attestation; output is not a host-access or
-confidentiality verdict. Attempts are not copies; unmap is not
-erasure. Exit 0 includes partial evidence — read `verdict:` or
-use `--strict`. Metadata only; captures carry per-boot/kernel
-fingerprints. See docs/support.md.
+Research preview for ordinary Linux guests. Live collection is
+unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.
+MemVeil performs no attestation and cannot observe host reads.
+SWIOTLB attempts and executed copies are separate measurements.
+Unmapping does not imply erasure. Exit 0 can include partial
+evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
+kernel fingerprints. See docs/support.md.
 "#;
     const DOCTOR_HELP: &str = r#"usage: memveil doctor [--json] [--profiles-dir DIR]
        [--capability LIST] [--object PATH]

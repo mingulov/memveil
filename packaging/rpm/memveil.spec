@@ -62,7 +62,7 @@ Version: 0.4.0
 # different distributions; byte-identical output is not
 # claimed.
 Release: 1%{?dist}
-Summary: swiotlb bounce-attempt capture and offline replay on x86-64 Linux
+Summary: guest-side memory sharing and I/O tracing for x86-64 Linux
 # The two code licenses; every redistributed third-party text
 # ships under /usr/share/doc/memveil (see the copyright file
 # for the full attribution set).
@@ -74,10 +74,14 @@ BuildRequires: python3
 Requires: glibc >= @MEMVEIL_GLIBC_FLOOR@
 
 %description
-Record swiotlb bounce activity, mapping lifetimes, and executed
-copies into a self-describing capture directory, then replay it
-offline as text, JSON, or Markdown. Counts are try-counts with
-requested bytes; actual copies come from the copy channel.
+MemVeil helps investigate which I/O paths a Linux guest uses to
+share memory, how long mappings last and how much data the CPU
+copies through SWIOTLB bounce buffers. Record metadata with eBPF,
+replay captures offline and check observations against a policy.
+
+This research preview supports ordinary Linux guests. Confidential
+VM collection remains experimental. MemVeil assumes a trusted guest
+kernel and cannot determine what the host read.
 
 Third-party binary package: built outside the archive from the
 MemVeil sources with the pinned Rust toolchain. Installed

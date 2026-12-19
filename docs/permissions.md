@@ -1,19 +1,21 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Permissions and privilege separation
 
-Summary table in `support.md`; this page gives the details.
-`doctor`, `report`, and replay `top` never need privilege. Only
-`record`, live `top`, and `qualify` load BPF, and only they need root.
+Offline analysis needs only read access to a capture. On ordinary
+Linux guests, `mapping-inventory` and `exposure-context` can also run
+without root. Missing permissions can limit the information available
+from individual sources. See [requirements](support.md#requirements).
 
 ## Per-verb requirements
 
 | Verb | Needs | Touches |
 |---|---|---|
-| `doctor` | none (passive) | reads sysfs/debugfs state, never attaches |
+| `doctor` | none by default | passive checks. The optional `--load-check` tries loading selected BPF objects without attaching. |
+| `activity`, `compare` | read access to input captures | offline analysis of saved records |
 | `report` | read access to the capture directory | reads `session.json` + `events.ndjson` |
 | `top DIR` (replay) | read access to the capture directory | same as `report`, repeatedly |
 | `top --output` (live) | root: same admission as `record` | retains a capture while printing prefix summaries |
-| `record` | root: BPF load, tracefs, BTF read | creates the capture directory, attaches probes |
+| `record` | root for BPF tracing. Selected snapshots can run without root | creates the capture directory and reads the selected sources |
 | `qualify` | root: live smoke collection | runs a smoke capture, writes the local receipt |
 
 `record` loads the embedded BPF objects with the

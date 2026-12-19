@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! MemVeil DMA-visibility observer (Rust userspace).
+//! Guest-side memory sharing and I/O tracing for confidential computing research on Linux.
 //!
 //! Wire types, the Aya loader, and the CLI surface live in this crate.
 //! The engine version string stays byte-identical with the

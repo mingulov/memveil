@@ -211,13 +211,13 @@ pub fn report_usage() -> String {
         "result with exit 0. Invalid input or\n",
         "usage exits 2; corrupt final captures are never recovered.\n",
         "\n",
-        "RnD preview: ordinary-Linux SWIOTLB attempt/lifecycle/copy\n",
-        "observer. Not qualified on SEV-SNP/TDX/Hyper-V confidential\n",
-        "guests; no attestation; output is not a host-access or\n",
-        "confidentiality verdict. Attempts are not copies; unmap is not\n",
-        "erasure. Exit 0 includes partial evidence \u{2014} read `verdict:` or\n",
-        "use `--strict`. Metadata only; captures carry per-boot/kernel\n",
-        "fingerprints. See docs/support.md.\n",
+        "Research preview for ordinary Linux guests. Live collection is\n",
+        "unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.\n",
+        "MemVeil performs no attestation and cannot observe host reads.\n",
+        "SWIOTLB attempts and executed copies are separate measurements.\n",
+        "Unmapping does not imply erasure. Exit 0 can include partial\n",
+        "evidence. Read `verdict:` or use `--strict`. Metadata includes boot and\n",
+        "kernel fingerprints. See docs/support.md.\n",
     )
     .to_string()
 }
