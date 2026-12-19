@@ -1,5 +1,22 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil 0.4.0 — Linux x86-64 R&D preview
+# MemVeil release notes
+
+## 0.5.0 candidate: workload behavior profiles (unpublished)
+
+Start with [Compare an owned workload](behavior-profile.md). You can save a
+reusable local reference, compare an update, and see an actionable reason
+instead of a misleading zero when the source or metric is missing. Specify
+which quality channels matter independently of whole-report strict mode.
+
+The optional native completion receipt records a guest-clock interval and the
+last recorder-loop observation, not a host-independent deadline. The bounded
+region policy distinguishes an observed restoration, a still-open obligation,
+a failed conversion, and uncertainty. All six positive/negative policy
+examples are **synthetic**. An ordinary Linux file read can demonstrate
+receipt handling and partial inventory without measuring private/shared state.
+The older immutable schemas and unmarked recording behavior stay unchanged.
+
+## 0.4.0 — Linux x86-64 R&D preview
 
 Start with the static musl tarball. It includes the executable, reference
 profiles, schemas, examples and license notices, and needs neither a host

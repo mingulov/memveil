@@ -50,7 +50,7 @@ FROZEN_FLAGS = {
     "compare": ("--explain", "--format", "--help", "--left-epoch", "--left-role",
                 "--left-workload", "--metric", "--right-epoch",
                 "--right-role", "--right-workload", "--show-samples", "-h"),
-    "profile": ("--deadline", "--epoch", "--expect", "--format", "--help", "--metric", "--output", "--strict", "--workload", "-h"),
+    "profile": ("--completed-bytes", "--deadline", "--epoch", "--expect", "--format", "--help", "--input-class", "--metric", "--output", "--strict", "--vary", "--workload", "-h"),
     "activity": ("--allow-partial", "--bins", "--format", "--help",
                  "--pool-windows", "-h"),
     "top": ("--allow-partial", "--bridge", "--capability",
@@ -96,6 +96,7 @@ _ZSH_DESC = {
     "--bridge": "explicit bridge path",
     "--capability": "extra channel ids",
     "--compact": "short verdict headlines",
+    "--completed-bytes": "caller-declared completed logical bytes",
     "--compare-at": "compare file order and event time at this replay cut",
     "--cp-object": "copy channel object",
     "--deadline": "temporary-region cleanup deadline",
@@ -109,6 +110,7 @@ _ZSH_DESC = {
     "--help": "show help",
     "--host-object": "host channel object",
     "--host-profile": "host leg profile",
+    "--input-class": "caller-declared input class",
     "--interval": "refresh interval",
     "--journal-callers": "journal caller labels",
     "--journal-object": "journal channel object",
@@ -142,6 +144,7 @@ _ZSH_DESC = {
     "--source-profile": "exact source profile id for source-quality",
     "--require-channels": "required source-quality channels",
     "--strict": "exit 4 unless complete",
+    "--vary": "caller-declared changed factor",
     "--workload": "caller-asserted workload name",
 }
 

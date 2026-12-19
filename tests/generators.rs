@@ -103,14 +103,17 @@ const FROZEN_FLAGS: [(&str, &[&str]); 9] = [
     (
         "profile",
         &[
+            "--completed-bytes",
             "--deadline",
             "--epoch",
             "--expect",
             "--format",
             "--help",
+            "--input-class",
             "--metric",
             "--output",
             "--strict",
+            "--vary",
             "--workload",
             "-h",
         ],

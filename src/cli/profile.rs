@@ -3,7 +3,7 @@
 //! The manifest is operator context, not authenticated measurement evidence.
 use crate::analysis::exposure_compare::{ExtractedSide, extract_side_from_open_files};
 use crate::capture::reader::{DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_SESSION_BYTES};
-use crate::cli::compare::{json_escape, run_compare_bound};
+use crate::cli::compare::{DeclaredWork, ReferenceBinding, json_escape, run_compare_bound};
 use crate::cli::report::{sanitize_diagnostic, write_stderr};
 use crate::model::exposure::is_opaque_id;
 use crate::platform::policy_reader::{Json, parse_decimal_u64, parse_json};
@@ -17,12 +17,14 @@ const MAX_REFERENCE_BYTES: usize = 16 * 1024 * 1024;
 pub fn profile_usage() -> String {
     concat!(
         "usage: memveil profile save CAPTURE --output REFERENCE --workload ID --epoch N\n",
+        "       [--completed-bytes BYTES] [--input-class ID]\n",
         "   or: memveil profile compare REFERENCE CANDIDATE --workload ID --epoch N\n",
+        "       [--completed-bytes BYTES] [--input-class ID] [--vary ID]\n",
         "       [--metric ID ...] [--format text|json]\n",
         "   or: memveil profile cleanup CAPTURE --expect temporary-private\n",
         "       --deadline DURATION [--format text|json] [--strict]\n\n",
         "Save a standalone copy of a sealed capture with a versioned reference.\n",
-        "Workload is an opaque name, never a path; it and epoch are caller assertions.\n",
+        "Workload is an opaque name, never a path; it, epoch and completed bytes are caller assertions.\n",
         "The reference includes the capture; no overwrite. Compare re-verifies it.\n",
         "A local integrity digest establishes consistency, not authenticity.\n",
         "Results are descriptive; a single pair is not a regression or safety verdict.\n",
@@ -52,6 +54,8 @@ pub(crate) fn reference_json(
     side: &ExtractedSide,
     workload: &str,
     epoch: u64,
+    completed_bytes: Option<u64>,
+    input_class: Option<&str>,
 ) -> Result<String, &'static str> {
     let mut out = String::from("{\"format\":\"memveil-reference-v1\",\"workload\":");
     quote(workload, &mut out);
@@ -76,6 +80,17 @@ pub(crate) fn reference_json(
     );
     out.push_str(",\"epoch\":");
     quote(&epoch.to_string(), &mut out);
+    out.push_str(",\"completed_bytes\":");
+    match completed_bytes {
+        Some(value) => quote(&value.to_string(), &mut out),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"completed_bytes_provenance\":\"caller-asserted\",\"input_class\":");
+    match input_class {
+        Some(value) => quote(value, &mut out),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"input_class_provenance\":\"caller-asserted\"");
     out.push_str(",\"capture_evidence\":\"session.json+events.ndjson\",\"session_sha256\":");
     quote(&side.session_digest, &mut out);
     out.push_str(",\"events_sha256\":");
@@ -196,7 +211,14 @@ fn copy_member(
     Ok(out)
 }
 
-fn save(capture: &str, output: &str, workload: &str, epoch: u64) -> Result<(), &'static str> {
+fn save(
+    capture: &str,
+    output: &str,
+    workload: &str,
+    epoch: u64,
+    completed_bytes: Option<u64>,
+    input_class: Option<&str>,
+) -> Result<(), &'static str> {
     if !label_ok(workload) {
         return Err("workload must be a bounded printable label");
     }
@@ -239,7 +261,7 @@ fn save(capture: &str, output: &str, workload: &str, epoch: u64) -> Result<(), &
     )?;
     let side = extract_side_from_open_files(copied_session, copied_events, workload, epoch, true)
         .map_err(|_| "copied capture could not be verified; incomplete reference remains")?;
-    let text = reference_json(&side, workload, epoch)?;
+    let text = reference_json(&side, workload, epoch, completed_bytes, input_class)?;
     if text.len() > MAX_REFERENCE_BYTES {
         return Err("reference index exceeds size limit");
     }
@@ -254,7 +276,17 @@ fn save(capture: &str, output: &str, workload: &str, epoch: u64) -> Result<(), &
     Ok(())
 }
 
-fn read_reference(dir: &str) -> Result<(String, String, String, String, String), &'static str> {
+struct ReferenceIndex {
+    workload: String,
+    epoch: String,
+    session_digest: String,
+    event_digest: String,
+    text: String,
+    completed_bytes: Option<u64>,
+    input_class: Option<String>,
+}
+
+fn read_reference(dir: &str) -> Result<ReferenceIndex, &'static str> {
     let input = open_member(Path::new(dir), "reference.json")?;
     let mut bytes = Vec::new();
     input
@@ -270,7 +302,7 @@ fn read_reference(dir: &str) -> Result<(String, String, String, String, String),
         return Err("invalid reference index");
     };
     let get = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-    if fields.len() != 11
+    if fields.len() != 15
         || !fields.iter().all(|(k, _)| {
             matches!(
                 k.as_str(),
@@ -281,6 +313,10 @@ fn read_reference(dir: &str) -> Result<(String, String, String, String, String),
                     | "synthetic_declared"
                     | "synthetic_provenance"
                     | "epoch"
+                    | "completed_bytes"
+                    | "completed_bytes_provenance"
+                    | "input_class"
+                    | "input_class_provenance"
                     | "capture_evidence"
                     | "session_sha256"
                     | "events_sha256"
@@ -297,6 +333,8 @@ fn read_reference(dir: &str) -> Result<(String, String, String, String, String),
     if s("format") != Some("memveil-reference-v1")
         || s("workload_provenance") != Some("caller-asserted")
         || s("capture_evidence") != Some("session.json+events.ndjson")
+        || s("completed_bytes_provenance") != Some("caller-asserted")
+        || s("input_class_provenance") != Some("caller-asserted")
         || !matches!(get("observations"), Some(Json::Arr(_)))
         || !matches!(get("synthetic"), Some(Json::Bool(_) | Json::Null))
         || !matches!(get("synthetic_declared"), Some(Json::Bool(_)))
@@ -313,6 +351,21 @@ fn read_reference(dir: &str) -> Result<(String, String, String, String, String),
     let epoch = s("epoch")
         .filter(|x| parse_decimal_u64(x).is_ok())
         .ok_or("invalid epoch")?;
+    let completed_bytes = match get("completed_bytes") {
+        Some(Json::Null) => None,
+        Some(Json::Str(value)) => Some(
+            parse_decimal_u64(value)
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or("invalid completed bytes")?,
+        ),
+        _ => return Err("invalid completed bytes"),
+    };
+    let input_class = match get("input_class") {
+        Some(Json::Null) => None,
+        Some(Json::Str(value)) if label_ok(value) => Some(value.clone()),
+        _ => return Err("invalid input class"),
+    };
     let digest = |key| {
         s(key).filter(|x| {
             x.len() == 64
@@ -322,13 +375,15 @@ fn read_reference(dir: &str) -> Result<(String, String, String, String, String),
     };
     let session_digest = digest("session_sha256").ok_or("invalid session digest")?;
     let event_digest = digest("events_sha256").ok_or("invalid event digest")?;
-    Ok((
-        workload.to_owned(),
-        epoch.to_owned(),
-        session_digest.to_owned(),
-        event_digest.to_owned(),
-        text.to_owned(),
-    ))
+    Ok(ReferenceIndex {
+        workload: workload.to_owned(),
+        epoch: epoch.to_owned(),
+        session_digest: session_digest.to_owned(),
+        event_digest: event_digest.to_owned(),
+        text: text.to_owned(),
+        completed_bytes,
+        input_class,
+    })
 }
 
 pub fn run_profile_os(raw: &[OsString]) -> i64 {
@@ -353,13 +408,23 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
     let mut output: Option<String> = None;
     let mut workload: Option<String> = None;
     let mut epoch: Option<String> = None;
+    let mut completed: Option<String> = None;
+    let mut input_class: Option<String> = None;
+    let mut vary: Option<String> = None;
     let mut rest = Vec::new();
     let mut i = 1;
     while i < args.len() {
         let w = &args[i];
         if matches!(
             w.as_str(),
-            "--output" | "--workload" | "--epoch" | "--metric" | "--format"
+            "--output"
+                | "--workload"
+                | "--epoch"
+                | "--completed-bytes"
+                | "--input-class"
+                | "--vary"
+                | "--metric"
+                | "--format"
         ) {
             i += 1;
             let Some(v) = args.get(i) else {
@@ -369,6 +434,9 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                 "--output" if output.is_none() => output = Some(v.clone()),
                 "--workload" if workload.is_none() => workload = Some(v.clone()),
                 "--epoch" if epoch.is_none() => epoch = Some(v.clone()),
+                "--completed-bytes" if completed.is_none() => completed = Some(v.clone()),
+                "--input-class" if input_class.is_none() => input_class = Some(v.clone()),
+                "--vary" if vary.is_none() && mode == "compare" => vary = Some(v.clone()),
                 "--metric" | "--format" if mode == "compare" => {
                     rest.push(w.clone());
                     rest.push(v.clone());
@@ -391,6 +459,18 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
     if !label_ok(&workload) || parse_decimal_u64(&epoch).is_err() {
         return fail("invalid workload or epoch");
     }
+    if input_class.as_deref().is_some_and(|x| !label_ok(x))
+        || vary.as_deref().is_some_and(|x| !label_ok(x))
+    {
+        return fail("input class and varied factor must be opaque labels");
+    }
+    let completed_bytes = match completed {
+        Some(value) => match parse_decimal_u64(&value).ok().filter(|n| *n > 0) {
+            Some(value) => Some(value),
+            None => return fail("completed bytes must be positive canonical decimal"),
+        },
+        None => None,
+    };
     match mode {
         "save" if pos.len() == 1 && output.is_some() && rest.is_empty() => {
             let epoch = parse_decimal_u64(&epoch).expect("validated");
@@ -399,6 +479,8 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                 output.as_deref().expect("checked"),
                 &workload,
                 epoch,
+                completed_bytes,
+                input_class.as_deref(),
             ) {
                 Ok(()) => {
                     if write_stdout("Reference saved; workload context is caller-asserted.\n")
@@ -423,11 +505,16 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                 Ok(file) => file,
                 Err(reason) => return fail(reason),
             };
-            let (left_workload, left_epoch, session_digest, event_digest, index_text) =
-                match read_reference(&pos[0]) {
-                    Ok(value) => value,
-                    Err(reason) => return fail(reason),
-                };
+            let reference = match read_reference(&pos[0]) {
+                Ok(value) => value,
+                Err(reason) => return fail(reason),
+            };
+            // The checked copy reader and sample extractor each bind to the
+            // exact session and event digests before any result is emitted.
+            let copy = match crate::cli::profile_copy::CopyPair::read(&pos[0], &pos[1]) {
+                Ok(pair) => pair,
+                Err(reason) => return fail(reason),
+            };
             let mut compare = vec![
                 pos[0].clone(),
                 pos[1].clone(),
@@ -436,11 +523,11 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                 "--right-role".into(),
                 "candidate".into(),
                 "--left-workload".into(),
-                left_workload,
+                reference.workload,
                 "--right-workload".into(),
                 workload,
                 "--left-epoch".into(),
-                left_epoch,
+                reference.epoch,
                 "--right-epoch".into(),
                 epoch,
                 "--explain".into(),
@@ -448,8 +535,22 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
             compare.extend(rest);
             run_compare_bound(
                 &compare,
-                Some((&session_digest, &event_digest, &index_text)),
+                Some(ReferenceBinding {
+                    session_digest: &reference.session_digest,
+                    event_digest: &reference.event_digest,
+                    index_text: &reference.text,
+                    completed_bytes: reference.completed_bytes,
+                    input_class: reference.input_class.as_deref(),
+                }),
                 Some((session, events)),
+                Some(DeclaredWork {
+                    reference_bytes: reference.completed_bytes,
+                    candidate_bytes: completed_bytes,
+                    reference_input_class: reference.input_class.clone(),
+                    candidate_input_class: input_class,
+                    varied_factor: vary,
+                }),
+                Some(copy),
             )
         }
         _ => fail("invalid profile request"),

@@ -6445,6 +6445,29 @@ pub fn read_capture_os(
     allow_partial: bool,
     limits: ReaderLimits,
 ) -> Result<CaptureReader, ReadError> {
+    read_capture_os_inner(dir, allow_partial, limits, None)
+}
+
+/// Open an unrecovered capture and return the SHA-256 of exactly the
+/// bounded session bytes parsed by the returned reader. This does not
+/// verify event integrity or metadata by itself: callers must consume
+/// the stream through successful checked EOF and inspect those outcomes.
+/// The default reader does not compute this additional digest.
+pub fn read_capture_with_digest_os(
+    dir: &OsStr,
+    limits: ReaderLimits,
+) -> Result<(CaptureReader, String), ReadError> {
+    let mut digest = String::new();
+    let reader = read_capture_os_inner(dir, false, limits, Some(&mut digest))?;
+    Ok((reader, digest))
+}
+
+fn read_capture_os_inner(
+    dir: &OsStr,
+    allow_partial: bool,
+    limits: ReaderLimits,
+    session_digest: Option<&mut String>,
+) -> Result<CaptureReader, ReadError> {
     let raw = dir.as_bytes();
     let final_path = to_cstr_bytes(&join_member(raw, b"session.json"))?;
     // SAFETY: NUL-terminated path on AT_FDCWD.
@@ -6562,6 +6585,11 @@ pub fn read_capture_os(
     }
     let mut out = CaptureReader::new();
     out.session = session;
+    if let Some(digest) = session_digest
+        && !recover
+    {
+        *digest = sha256_hex(&session_bytes);
+    }
     if recover {
         out.checkpoint_prefix = true;
         out.partial = true;
@@ -10338,6 +10366,37 @@ mod tests {
         }
         assert_eq!(a.integrity_verified, b.integrity_verified);
         assert!(a.integrity_verified);
+    }
+
+    #[test]
+    fn capture_session_digest_uses_the_bytes_already_parsed() {
+        let tmp = TestDir::create("memveil-session-digest").expect("temporary capture");
+        let session_path = tmp.path().join("session.json");
+        let original = fixture_bytes("reader/sealed-complete/session.json");
+        let events = fixture_bytes("reader/sealed-complete/events.ndjson");
+        std::fs::write(&session_path, &original).unwrap();
+        std::fs::write(tmp.path().join("events.ndjson"), events).unwrap();
+        let (mut reader, bound) =
+            super::read_capture_with_digest_os(tmp.path().as_os_str(), default_limits())
+                .expect("exact capture read");
+        assert_eq!(bound, sha256_hex(&original));
+
+        // Another ordinary producer publishes a textually different but
+        // semantically equivalent session after this reader opened it.
+        // Our returned digest and the reader must still track the same
+        // previously parsed buffer, not the current directory entry.
+        let mut replacement = original.clone();
+        replacement.extend_from_slice(b"\n  ");
+        let renamed = tmp.path().join("replacement-session");
+        std::fs::write(&renamed, &replacement).unwrap();
+        std::fs::rename(renamed, session_path).unwrap();
+        assert_eq!(drain(&mut reader).expect("reader checked EOF").len(), 3);
+        assert!(reader.integrity_verified);
+        let (_, new_digest) =
+            super::read_capture_with_digest_os(tmp.path().as_os_str(), default_limits())
+                .expect("ordinary replacement parses");
+        assert_eq!(new_digest, sha256_hex(&replacement));
+        assert_ne!(bound, new_digest);
     }
 
     #[test]

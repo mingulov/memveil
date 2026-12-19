@@ -18,6 +18,10 @@ or driver update, or check a capture against your own sharing policy.
 [Investigate a workload](docs/observations-quick-tour.md) ·
 [Supported configurations](docs/support.md#capabilities-by-mode)
 
+**0.5.0 candidate:** the new [workload behavior profile](docs/behavior-profile.md)
+is available in development builds and pull-request artifacts. It is not in
+the published 0.4.0 download.
+
 ## What can I verify today?
 
 **0.4.0 is a research preview.** Start on an ordinary x86-64 Linux guest

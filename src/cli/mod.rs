@@ -12,6 +12,7 @@ pub mod doctor;
 pub mod durations;
 pub mod profile;
 mod profile_cleanup;
+mod profile_copy;
 pub mod qualify;
 pub mod record;
 pub mod report;

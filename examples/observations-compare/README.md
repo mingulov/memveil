@@ -51,7 +51,14 @@ regression. The second reports an inconclusive, missing metric and exits 4;
 the next check is to restore the missing source and metric on both sides.
 `--format json` returns the versioned explanation with exact decimal strings
 for values and null for unavailable deltas. A completed-work denominator
-is not established in this example, so normalization is withheld.
+is not established in this example, so normalization is withheld. A caller
+can optionally provide `--completed-bytes BYTES` to both `profile save`
+and `profile compare`: these values are displayed as caller assertions.
+The option does not establish process attribution or turn an incompatible
+or missing source into a measurement. Optionally add `--input-class ID`
+on each side and `--vary ID` on comparison to describe the input class
+and deliberately varied factor. These are bounded caller labels, not
+identity or workload-completeness proof.
 
 The workload name and epoch are **caller assertions**, not a workload
 identity or completeness proof. A local digest detects inconsistent capture
@@ -60,3 +67,10 @@ Comparison verifies the reference again and refuses if the capture has
 been replaced or the index disagrees with its measured observations.
 These synthetic examples do not establish process attribution, page
 privatization, safety, payload content, or behavior on confidential hardware.
+
+For each side, `profile compare` currently performs two bounded,
+sequential offline scans: the native event reader and the exposure sample
+verifier. Both session and event digests must match before it prints a
+combined result. For a capture near the 1 GiB default event limit, plan
+for up to approximately 2 GiB of reads per side. The scans never modify
+the source capture.

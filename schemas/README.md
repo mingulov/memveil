@@ -224,7 +224,7 @@ work, and each is tested separately:
 
 1. These schema files state the contract in standard Draft 2020-12 for any
    compliant validator and for human review.
-2. `tools/validate-schemas` (Python standard library only) enforces the
+2. The legacy mode of `tools/validate-schemas` (Python standard library only) enforces the
    critical subset - canonical integers with range checks, required fields,
    size/depth bounds, session/sequence/window/identity cross-record rules -
    and independently recomputes the fixture's expected report. It validates
@@ -244,6 +244,24 @@ rejects duplicate object keys, requires the report's environment and
 device catalog to equal the session's, and requires synthetic flags to
 agree with the capture mode. These rules keep every reader's
 interpretation identical.
+
+### Workload session 0.3.4
+
+Validate [session 0.3.4](session-v0.3.4.schema.json) using a Draft 2020-12
+validator with the sibling schema files registered locally; its references
+do not need a network. In a source checkout, the optional development
+dependency `jsonschema` enables the combined contract check:
+
+```sh
+python3 tools/validate-schemas --check-workload CAPTURE_DIR --memveil /path/to/memveil
+```
+
+This checks the JSON Schema and runs native finalized replay over those
+same session bytes. A successful check confirms the event stream and
+metadata commitment verified, not that every source provided evidence or
+that the selected workload succeeded. The legacy producer arithmetic
+mode intentionally refuses workload sessions. Native `memveil report`
+remains usable without Python or any schema validator installed.
 
 ## Reconstruction notes
 

@@ -4,7 +4,10 @@
 
 Modes:
   tools/validate-schemas          run the built-in acceptance suite
-  tools/validate-schemas DIR      validate one capture directory
+  tools/validate-schemas DIR      validate one legacy capture directory
+  tools/validate-schemas --check-workload DIR --memveil BIN
+                                  check a finalized 0.3.4 session's JSON Schema and native seal
+                                  (optional jsonschema development package)
   tools/validate-schemas --check-profile FILE
                                   validate one semantic profile document
   tools/validate-schemas --check-doctor FILE
@@ -501,6 +504,9 @@ def check_commitment(value):
 
 
 def check_session(obj):
+    if isinstance(obj, dict) and obj.get("schema_version") == "0.3.4":
+        fail("bad-version", "legacy producer oracle does not cover 0.3.4; "
+             "use tools/validate-schemas --check-workload DIR --memveil BIN")
     check_keys(obj,
                ("schema_version", "session_id", "synthetic", "product",
                 "environment", "capture", "device_catalog", "baseline",
@@ -3128,9 +3134,97 @@ def run_selftest():
     return results
 
 
+def validate_workload_contract(path, binary):
+    """Check 0.3.4's published structure and native-consistency contract.
+
+    This is deliberately separate from the legacy producer arithmetic oracle.
+    It cannot establish source qualification, native measurement correctness,
+    workload authenticity, or the user's policy.
+    """
+    import stat
+    import subprocess
+    from pathlib import Path
+
+    try:
+        from jsonschema import Draft202012Validator
+        from referencing import Registry, Resource
+    except ImportError:
+        fail("validator-unavailable",
+             "install the optional jsonschema development package; native replay needs no Python package")
+
+    directory = Path(path).absolute()
+    fd = os.open(directory / "session.json", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            fail("bad-file", "session.json must be a regular file")
+        raw = stream.read(MAX_FILE + 1)
+    if len(raw) > MAX_FILE:
+        fail("file-too-large", "session.json exceeds the metadata limit")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        fail("bad-encoding", "session.json is not UTF-8")
+    check_depth(text, "session.json")
+    session = parse_json(text, "session.json")
+    schema_dir = Path(__file__).resolve().parents[1] / "schemas"
+    names = ("session-v0.3.3.schema.json", "session-v0.3.4.schema.json")
+    schemas = {name: read_json_file(schema_dir / name, name) for name in names}
+    schema = schemas[names[1]]
+    # Register only shipped local references. No schema URLs are retrieved.
+    registry = Registry().with_resources((name, Resource.from_contents(doc))
+                                         for name, doc in schemas.items())
+    Draft202012Validator.check_schema(schema)
+    issue = next(Draft202012Validator(schema, registry=registry).iter_errors(session), None)
+    if issue is not None:
+        where = ".".join(str(key) for key in issue.absolute_path) or "session"
+        fail("schema-disagreement", where + ": " + issue.validator)
+    sealed = session["capture"]["integrity"]
+    expected = check_u64(sealed["events_bytes"], "capture.integrity.events_bytes")
+    if expected > 4_294_967_296:
+        fail("file-too-large", "declared event stream exceeds the native capture ceiling")
+    # Replay the exact bytes that passed JSON Schema, without copying a
+    # potentially large event stream. Native opens its events member as
+    # a regular stream and compares literal bytes against this session.
+    with tempfile.TemporaryDirectory(prefix="memveil-workload-validation-") as scratch:
+        staged = Path(scratch)
+        (staged / "session.json").write_bytes(raw)
+        (staged / "events.ndjson").symlink_to(directory / "events.ndjson")
+        result = subprocess.run(
+            [binary, "report", "--format", "json", "--max-events-bytes",
+             str(max(expected, 131072)), str(staged)],
+            capture_output=True, timeout=120, check=False,
+        )
+        if result.returncode != 0:
+            fail("native-replay-refused", result.stderr[:1024].decode("utf-8", errors="replace").strip())
+    if len(result.stdout) > MAX_FILE:
+        fail("file-too-large", "native report exceeds document limit")
+    output = result.stdout.decode("utf-8")
+    check_depth(output, "native report")
+    report = parse_json(output, "native report")
+    if not isinstance(report, dict) or not isinstance(report.get("integrity"), dict):
+        fail("unverified-replay", "native report does not contain integrity results")
+    integrity = report["integrity"]
+    if not (report.get("session_id") == session["session_id"]
+            and report.get("synthetic") is session["synthetic"]
+            and integrity.get("status") == integrity.get("commitment") == "verified"
+            and integrity.get("verified_bytes") == sealed["events_bytes"]
+            and integrity.get("verified_events") == sealed["line_count"]):
+        fail("unverified-replay", "native report did not confirm exact finalized events and metadata")
+    return sealed["line_count"]
+
+
 def main(argv):
     if len(argv) == 2 and argv[1] in ("-h", "--help"):
         print(__doc__.strip())
+        return 0
+    if len(argv) == 5 and argv[1] == "--check-workload" and argv[3] == "--memveil":
+        import subprocess
+        try:
+            count = validate_workload_contract(argv[2], argv[4])
+        except (Error, OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
+            print("invalid: %s" % exc)
+            return 1
+        print("workload contract OK: 0.3.4 JSON Schema; native verified events (%s) and metadata" % count)
         return 0
     if len(argv) == 3 and argv[1] == "--check-profile":
         try:

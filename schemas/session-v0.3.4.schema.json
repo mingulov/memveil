@@ -77,6 +77,10 @@
         "finalized": {
           "const": true
         },
+        "copy_capability_binding": {
+          "const": "1",
+          "description": "When present, the v4 commitment includes the exact copy_bytes capability descriptor. This does not qualify coverage or prove any copy occurred."
+        },
         "end_reason": {
           "$ref": "session-v0.3.3.schema.json#/properties/capture/properties/end_reason"
         },
