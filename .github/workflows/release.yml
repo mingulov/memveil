@@ -17,13 +17,21 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+      attestations: write
+      id-token: write
     outputs:
       version: ${{ steps.rule.outputs.version }}
+      source_commit: ${{ steps.rule.outputs.source_commit }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -33,7 +41,10 @@ jobs:
         id: rule
         run: |
           set -eu
-          HEAD=$(git rev-parse HEAD)
+          HEAD=$(git rev-parse 'HEAD^{commit}')
+          test "$GITHUB_REF_TYPE" = tag
+          test "$HEAD" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+          test "$HEAD" = "$(git rev-parse "$GITHUB_REF^{commit}")"
           test -z "$(git status --porcelain)" \
             || { echo "refusing dirty tree at $HEAD"; exit 1; }
           VERSION=$(grep -m1 '^version = ' Cargo.toml \
@@ -44,6 +55,7 @@ jobs:
           echo "HEAD=$HEAD" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "source_commit=$HEAD" >> "$GITHUB_OUTPUT"
           echo "source_commit=$HEAD tree_clean=true tag=$GITHUB_REF_NAME"
       - name: Install system dependencies
         run: |
@@ -62,7 +74,8 @@ jobs:
           chmod +x /tmp/rustup-init
           /tmp/rustup-init -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.100.0 --profile minimal \
+            --target x86_64-unknown-linux-musl
           rustup toolchain install nightly-2026-05-20 --profile minimal \
             --component rust-src
       - name: Install bpf-linker 0.10.4
@@ -83,10 +96,35 @@ jobs:
             --out dist/rpm --bundle "dist/memveil-$VERSION"
           mkdir -p dist/artifacts
           cp "dist/memveil-$VERSION.tar.gz" dist/artifacts/
-          set -- dist/deb/*.deb; test $# -eq 1 && cp "$1" dist/artifacts/
-          set -- dist/rpm/*.rpm; test $# -eq 1 && cp "$1" dist/artifacts/
+          set -- dist/deb/*.deb
+          test "$#" -eq 1
+          cp "$1" dist/artifacts/
+          set -- dist/rpm/*.rpm
+          test "$#" -eq 1
+          cp "$1" dist/artifacts/
           ls dist/artifacts
-      - name: Emit the frozen SBOM
+      - name: Build and verify the portable files from the same tag
+        run: |
+          set -euo pipefail
+          asset="memveil-$VERSION-linux-x86_64-musl"
+          python3 scripts/package-portable.py
+          (cd dist/portable && sha256sum --strict -c SHA256SUMS)
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          tar -xzf "dist/portable/$asset.tar.gz" -C "$scratch" --strip-components=1
+          cmp "dist/portable/$asset" "$scratch/bin/memveil"
+          python3 - "$scratch/BUILD.json" "$HEAD" "$VERSION" <<'PY_CHECK'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as file:
+              build = json.load(file)
+          if (build["source_commit"], build["version"], build["userspace_target"]) != (
+              sys.argv[2], sys.argv[3], "x86_64-unknown-linux-musl"
+          ):
+              raise SystemExit("portable BUILD.json does not match the release tag")
+          PY_CHECK
+          python3 tests/package/verify_portable.py "$scratch"
+          cp "dist/portable/$asset" "dist/portable/$asset.tar.gz" dist/artifacts/
+      - name: Emit the GNU SBOM and release checksums
         run: |
           set -eu
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
@@ -102,12 +140,22 @@ jobs:
             --rpm "$RPM" \
             --lock Cargo.lock \
             --ebpf-lock crates/ebpf/Cargo.lock
-          (cd dist/artifacts && rm -f SHA256SUMS \
-            && sha256sum -- * | tee SHA256SUMS)
+          (
+            cd dist/artifacts
+            sha256sum -- * > SHA256SUMS
+            cat SHA256SUMS
+            set -- *
+            test "$#" -eq 7
+          )
+      - name: Attest the exact release files in the build job
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/artifacts/*
       - name: Upload the release payload
+        id: upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: release-${{ env.VERSION }}
+          name: release-${{ env.VERSION }}-${{ github.run_attempt }}
           path: dist/artifacts/*
           if-no-files-found: error
           retention-days: 90
@@ -117,8 +165,7 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: write
-      attestations: write
-      id-token: write
+      attestations: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -127,35 +174,91 @@ jobs:
       - name: Download the release payload
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
-          name: release-${{ needs.build.outputs.version }}
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
           path: dist/artifacts
-      - name: Attest the release subjects
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
-        with:
-          subject-path: dist/artifacts/*
-      - name: Create the GitHub Release
+      - name: Verify the downloaded draft before publishing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_COMMIT: ${{ needs.build.outputs.source_commit }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          set -eu
-          HEAD=$(git rev-parse 'HEAD^{commit}')
-          VERSION=${GITHUB_REF_NAME#v}
-          NOTES=$(mktemp)
-          {
-            echo "MemVeil $VERSION."
-            echo
-            echo "Source commit: $HEAD (tree clean, built fresh)."
-            echo "Trust: stock SLSA provenance; verify with"
-            echo "\`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
-            echo
-            cat docs/release-notes.md
-          } > "$NOTES"
-          PRE=""
-          case "$GITHUB_REF_NAME" in
-            v0.*|*-pre) PRE="--prerelease" ;;
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          portable="memveil-$VERSION-linux-x86_64-musl.tar.gz"
+          test "$GITHUB_REF_TYPE" = tag
+          test "$tag" = "v$VERSION"
+          test "$SOURCE_COMMIT" = "$(git rev-parse 'HEAD^{commit}')"
+          test "$SOURCE_COMMIT" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+          gh attestation verify --help >/dev/null
+          (cd dist/artifacts && sha256sum --strict -c SHA256SUMS)
+          test -f "dist/artifacts/$portable"
+          set -- dist/artifacts/*
+          test "$#" -eq 7
+
+          # Check the originating remote, including annotated tags, before
+          # creating the draft and again before making it public.
+          verify_remote_tag() {
+            local commit
+            commit=$(git ls-remote --exit-code origin "$GITHUB_REF" "${GITHUB_REF}^{}" |
+              awk -v ref="$GITHUB_REF" '
+                $2 == ref { tag = $1 }
+                $2 == ref "^{}" { peeled = $1 }
+                END { print (peeled != "" ? peeled : tag) }
+              ')
+            test "$commit" = "$SOURCE_COMMIT"
+          }
+          verify_remote_tag
+
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          pre=()
+          prerelease=false
+          case "$tag" in
+            v0.*|*-pre) pre=(--prerelease); prerelease=true ;;
           esac
-          # shellcheck disable=SC2086
-          gh release create "$GITHUB_REF_NAME" \
-            --title "MemVeil $VERSION" --notes-file "$NOTES" \
-            $PRE \
-            dist/artifacts/*
+          release_state() {
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
+              --json isDraft,isPrerelease,tagName \
+              --jq '[.isDraft,.isPrerelease,.tagName] | @tsv'
+          }
+          if state=$(release_state 2>"$scratch/view-error"); then
+            # Reuse only a matching draft; never overwrite existing assets
+            # or publish a release that belonged to a different payload.
+            if [ "$state" != "$(printf 'true\t%s\t%s' "$prerelease" "$tag")" ]; then
+              echo "refusing to alter an existing published or incompatible release" >&2
+              exit 1
+            fi
+          elif grep -Eq '^(gh: )?release not found$' "$scratch/view-error"; then
+            {
+              echo "Source commit: $SOURCE_COMMIT."
+              echo
+              echo "Verify a downloaded asset with \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
+              echo
+              cat docs/release-notes.md
+            } > "$scratch/notes"
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --draft "${pre[@]}" --title "MemVeil $VERSION" \
+              --notes-file "$scratch/notes" dist/artifacts/*
+          else
+            cat "$scratch/view-error" >&2
+            exit 1
+          fi
+
+          # A rerun may resume an exact draft, but no asset is replaced.
+          printf '%s\n' dist/artifacts/* | sed 's@^dist/artifacts/@@' | sort > "$scratch/expected"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' | sort > "$scratch/actual"
+          cmp "$scratch/expected" "$scratch/actual"
+          mkdir "$scratch/downloaded"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+            --pattern '*' --dir "$scratch/downloaded"
+          cmp dist/artifacts/SHA256SUMS "$scratch/downloaded/SHA256SUMS"
+          (cd "$scratch/downloaded" && sha256sum --strict -c SHA256SUMS)
+          cmp "dist/artifacts/$portable" "$scratch/downloaded/$portable"
+          gh attestation verify "$scratch/downloaded/$portable" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-ref "$GITHUB_REF" --source-digest "$SOURCE_COMMIT" --deny-self-hosted-runners
+          test "$(release_state)" = "$(printf 'true\t%s\t%s' "$prerelease" "$tag")"
+          verify_remote_tag
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft=false
+          test "$(release_state)" = "$(printf 'false\t%s\t%s' "$prerelease" "$tag")"
