@@ -20,6 +20,7 @@ reviewed). Exits nonzero on the first violation.
 import glob
 import json
 import contextlib
+from collections import Counter
 import copy
 import io
 import os
@@ -354,6 +355,148 @@ def audit_buffers_user_reads(code):
               site.strip()[:80])
 
 
+# Three host-facing producers, reviewed as guest-side metadata only. In
+# particular no GHCB page, VE argument, VMBus payload/GUID, raw IDs or address
+# is covered. This pins source inventory, not verifier or hardware approval.
+HOST_HELPERS = {
+    "bin/host_ghcb.rs": {"bpf_ktime_get_ns": 2, "bpf_get_smp_processor_id": 2,
+                         "bpf_get_current_task_btf": 1},
+    "bin/host_tdx.rs": {"bpf_ktime_get_ns": 3, "bpf_get_current_task_btf": 1,
+                        "bpf_probe_read_kernel": 1, "func_arg_cnt": 5},
+    "bin/host_vmbus.rs": {"bpf_ktime_get_ns": 1},
+}
+HOST_CONTEXT = {
+    "bin/host_ghcb.rs": {"ret()": 1},
+    "bin/host_tdx.rs": {"arg(0)": 4, "arg(1)": 4, "arg(2)": 4,
+                        "ret()": 3, "as_ptr()": 5},
+    "bin/host_vmbus.rs": {"read_at::<u32>(offasusize)": 1,
+                          "read_at::<i32>(offasusize)": 1},
+}
+VMBUS_U32_SLOTS = set("""
+    ONOFFER_RELID RESCIND_RELID OPEN_RELID OPEN_GPADL OPEN_RESULT_RELID
+    OPEN_RESULT_STATUS CLOSE_RELID RELEASE_RELID HEADER_RELID HEADER_GPADL
+    BODY_GPADL CREATED_RELID CREATED_GPADL CREATED_STATUS TEARDOWN_RELID
+    TEARDOWN_GPADL TORNDOWN_GPADL MODIFY_RELID MODIFY_RESP_RELID MODIFY_RESP_STATUS
+""".split())
+VMBUS_I32_SLOTS = set("""
+    OPEN_RET CLOSE_RET RELEASE_RET HEADER_RET BODY_RET TEARDOWN_RET
+    NEGOTIATE_RET REQUEST_RET MODIFY_RET TL_CONNECT_RET
+""".split())
+HOST_WIRE_FIELDS = tuple(tuple(field.split(":")) for field in """
+    u32:MAGIC u16:VERSION u16:KIND u16:FLAGS u16:SOURCE u64:SEQ u64:ENTRY_NS
+    u64:EXIT_NS u64:TOKEN u64:GENERATION u64:EPOCH i32:PAGES i32:RESULT u16:AUX
+""".split())
+HOST_WIRE_VALUES = {
+    "bin/host_ghcb.rs": ["""MV_HT_GHCB_USE MV_HT_FLAG_MATCHED|MV_HT_FLAG_HAS_RESULT
+        MV_HT_SOURCE_GHCB sequence entry_ns exit_ns op 0 epoch 0 result 0"""],
+    "bin/host_tdx.rs": ["""emit.kind MV_HT_FLAG_MATCHED|MV_HT_FLAG_HAS_RESULT
+        MV_HT_SOURCE_TDX_CONVERSIONS sequence emit.entry_ns emit.exit_ns emit.op
+        0 emit.epoch emit.pages emit.result emit.aux""",
+        """MV_HT_VE_OBSERVE MV_HT_FLAG_HAS_RESULT MV_HT_SOURCE_TDX_VE sequence
+        0 now op 0 epoch 0 result 0"""],
+    "bin/host_vmbus.rs": ["""emit.kind ifemit.has_result{MV_HT_FLAG_HAS_RESULT}else{0}
+        MV_HT_SOURCE_VMBUS ctl.seq ctl.now ctl.now emit.token emit.generation
+        ctl.epoch 0 ifemit.has_result{emit.result}else{0} emit.aux"""],
+}
+
+
+def compact_code(text):
+    return re.sub(r"\s+", "", text)
+
+
+def host_inventory(base, code):
+    helpers = Counter(re.findall(
+        r"\b(bpf_[a-z0-9_]+|func_arg_cnt)\s*(?:::<[^>]+>)?\s*\(", code))
+    accesses = Counter(compact_code(call) for call in re.findall(
+        r"\bctx\s*\.\s*(\w+(?:\s*::\s*<[^>]+>)?\s*\([^()]*\))", code))
+    if helpers != HOST_HELPERS[base] or accesses != HOST_CONTEXT[base]:
+        return False
+    if base != "bin/host_vmbus.rs":
+        # Both pairing paths consult only the BTF-resolved task birth word.
+        read = "read_volatile" if base == "bin/host_ghcb.rs" else "bpf_probe_read_kernel"
+        if f"{read}((taskas*constu8).add(offasusize)as*constu64)" not in compact_code(code):
+            return False
+    else:
+        slots = Counter(re.findall(r"\bmv_read_([ui]32)\(ctx, SLOT_([A-Z_]+)\)", code))
+        expected = Counter((width, name) for width, names in
+                           (("u32", VMBUS_U32_SLOTS), ("i32", VMBUS_I32_SLOTS))
+                           for name in names)
+        if slots != expected:
+            return False
+    writers = code.split("let mut payload = [0u8; MV_HT_LEN];")[1:]
+    nr = len(HOST_WIRE_VALUES[base])
+    if (len(writers) != nr or code.count(".reserve_bytes(") != nr
+            or code.count(".submit(") != nr
+            or len(re.findall(r"\bpayload\b", code)) != nr * (len(HOST_WIRE_FIELDS) + 2)):
+        return False
+    for writer, values in zip(writers, HOST_WIRE_VALUES[base]):
+        puts = re.findall(r"\bput_(u16|u32|u64|i32)\(\s*&mut payload,\s*"
+                          r"MV_HT_OFF_([A-Z_]+),\s*(.*?)\);", writer, re.S)
+        if tuple(row[:2] for row in puts) != HOST_WIRE_FIELDS:
+            return False
+        if ([compact_code(row[2]).rstrip(",") for row in puts]
+                != ["MV_HT_MAGIC", "MV_HT_VERSION", *values.split()]):
+            return False
+        if not re.search(r"MV_HOST\.reserve_bytes\(MV_HT_LEN, 0\).*?"
+                         r"wire\.copy_from_slice\(&payload\);\s*wire\.submit\(0\);",
+                         writer, re.S):
+            return False
+    return True
+
+
+def host_record_shape(common):
+    record = re.search(r"#\[repr\(C, packed\)\]\s*pub struct HostRecord\s*\{([^}]+)\}",
+                       strip_line_comments(common))
+    fields = (*HOST_WIRE_FIELDS, ("u16", "RESERVED"))
+    if (record is None or re.findall(r"pub (\w+): (\w+),", record[1])
+            != [(name.lower(), width) for width, name in fields]):
+        return False
+    offset = 0
+    for width, name in fields:
+        if f"pub const MV_HT_OFF_{name}: usize = {offset};" not in common:
+            return False
+        offset += int(width[1:]) // 8
+    return offset == 72 and "pub const MV_HT_LEN: usize = 72;" in common
+
+
+def host_fact_shape(node):
+    # Host facts share this closed event envelope with other exposure sources.
+    fields = set("""evidence_id source_id epoch operation_id parent_operation_id
+        parent_operation_id_reason kind direction object_token object_token_reason
+        generation offset length_bytes native_result native_result_reason caller_class
+        peer_class clock_domain observed_interval semantics quality""".split())
+    return (node.get("additionalProperties") is False
+            and set(node.get("properties", {})) == fields)
+
+
+def audit_host_wire_and_event():
+    with open(os.path.join(RUST, "crates", "ebpf-common", "src", "lib.rs")) as handle:
+        common = handle.read()
+    check("host-wire-record-frozen", host_record_shape(common))
+    check("host-wire-field-drift-rejected", not host_record_shape(common.replace(
+        "pub struct HostRecord {", "pub struct HostRecord {\n    pub unreviewed: u64,")))
+    check("host-wire-offset-drift-rejected", not host_record_shape(common.replace(
+        "pub const MV_HT_OFF_RESULT: usize = 64;", "pub const MV_HT_OFF_RESULT: usize = 60;")))
+    with open(os.path.join(REPO, "schemas", "event-v0.3.0.schema.json")) as handle:
+        event = json.load(handle)
+    nodes = [arm["then"]["properties"]["data"] for arm in event["allOf"]
+             if arm.get("if", {}).get("properties", {}).get("kind", {}).get("const")
+             == "exposure_fact"]
+    check("host-fact-envelope-frozen", len(nodes) == 1 and host_fact_shape(nodes[0]))
+    mutated = copy.deepcopy(nodes[0])
+    mutated["properties"]["unreviewed"] = {"type": "string"}
+    check("host-fact-field-drift-rejected", not host_fact_shape(mutated))
+
+
+def audit_host_inventory(base, code):
+    check("host-helper-read-wire-frozen", host_inventory(base, code), base)
+    for mutant in (code + "\nbpf_unreviewed_read();",
+                   code + "\nctx.read_at::<u64>(off as usize);",
+                   code.replace("MV_HT_OFF_TOKEN,", "MV_HT_OFF_RESERVED,"),
+                   re.sub(r"(MV_HT_OFF_TOKEN,\s*)[^,]+,", r"\1unreviewed_value,", code)):
+        check("host-inventory-drift-rejected", not host_inventory(base, mutant), base)
+
+
 def self_check_observer_audit():
     # Synthetic stand-ins declare their schema identity like
     # real files: the leak exemption covers registered event
@@ -546,7 +689,9 @@ def main():
     # attachment pointers and pairing keys stay in kernel
     # maps and only tokens, generations, ino identities,
     # tags, sizes, counts, timestamps, and boolean results
-    # cross the ring.
+    # cross the ring. GHCB and TDX each have one task-birth word
+    # (volatile and checked-width respectively), and VMBus uses only
+    # its two typed tracepoint slot readers (separately frozen above).
     read_sites = {
         "attempt.rs": (1, 0, 0),
         "copy.rs": (0, 4, 0),
@@ -560,12 +705,16 @@ def main():
         "bin/lifetimes.rs": (0, 1, 0),
         "bin/dma.rs": (0, 5, 0),
         "bin/shared_buffers.rs": (2, 11, 0),
+        "bin/host_ghcb.rs": (0, 0, 1),
+        "bin/host_tdx.rs": (0, 1, 0),
+        "bin/host_vmbus.rs": (0, 0, 0),
     }
     got_files = sorted(
         os.path.relpath(p, os.path.join(RUST, "crates", "ebpf", "src"))
         for p in progs)
     check("bpf-files-frozen", got_files == sorted(read_sites),
           got_files)
+    audit_host_wire_and_event()
     for path in progs:
         base = os.path.relpath(
             path, os.path.join(RUST, "crates", "ebpf", "src"))
@@ -581,6 +730,8 @@ def main():
             check("bpf-no-%s" % token.replace("bpf_", ""),
                   token not in text, base)
         code = strip_line_comments(text)
+        if base in HOST_HELPERS:
+            audit_host_inventory(base, code)
         buf = len(re.findall(r"bpf_probe_read_kernel_buf\s*\(", code))
         krnl = len(re.findall(r"bpf_probe_read_kernel\s*\(", code))
         volat = len(re.findall(r"read_volatile\s*\(", code))
