@@ -233,14 +233,112 @@ def canonical_commitment_v3(session):
                canon_str(session['schema_version'])))
 
 
+def canonical_commitment_v4(session):
+    """Independently project the v4 evidence model to its ordered JSON table.
+
+    The legacy table stays unchanged. Decimal strings are used in timestamps,
+    not Python floating-point values; this oracle checks marker shape before
+    serialization. It does not certify continuous source coverage.
+    """
+    capture = session['capture']
+    boundary = session['workload_boundary']
+    require(session['schema_version'] == '0.3.4' and capture['finalized'] is True
+            and 'integrity' in capture, 'workload finalized v4 capture')
+    require(type(session['synthetic']) is bool
+            and capture['mode'] in ('live', 'synthetic')
+            and session['synthetic'] == (capture['mode'] == 'synthetic'), 'workload provenance')
+
+    label_fields = {'version': '1', 'clock': 'guest_monotonic_active', 'supplier': 'local-controller'}
+    time_fields = ('readiness_ns', 'active_end_ns', 'requested_follow_up_ns')
+    require(set(boundary) == set(label_fields) | set(time_fields) | {'rejected', 'receipt'},
+            'workload field set')
+    require(all(boundary[key] == expected for key, expected in label_fields.items()),
+            'workload labels')
+    require(type(boundary['rejected']) is bool, 'workload rejection flag')
+
+    def unsigned(value):
+        require(isinstance(value, str) and re.fullmatch(r'0|[1-9][0-9]{0,19}', value)
+                and int(value) <= 2**64 - 1, 'workload canonical unsigned integer')
+        return int(value)
+
+    ready, active, requested = (unsigned(boundary[key]) for key in time_fields)
+    floor = unsigned(capture['window']['start_ns'])
+    end = unsigned(capture['window']['end_ns'])
+    require(0 < ready and floor <= ready <= active < end and 0 < requested <= 300_000_000_000,
+            'workload horizon')
+    receipt = boundary['receipt']
+    if receipt is not None:
+        receipt_keys = ('completion_earliest_ns', 'completion_latest_ns', 'received_ns')
+        require(not boundary['rejected'] and set(receipt) == set(receipt_keys), 'workload receipt shape')
+        earliest, latest, received = (unsigned(receipt[key]) for key in receipt_keys)
+        require(ready <= earliest <= latest <= received <= active, 'workload receipt interval')
+        receipt = {key: receipt[key] for key in receipt_keys}
+
+    normalized = copy.deepcopy(session)
+    for channel in normalized['quality'].values():
+        channel.setdefault('evidence_refs', [])
+        for relation in channel.get('relations', {}).values():
+            relation.setdefault('evidence_refs', [])
+    for sample in normalized.get('exposure', {}).get('baseline_samples', []):
+        sample['counts'] = dict(sorted(sample['counts'].items()))
+    table = json.loads(canonical_commitment_v3(normalized))
+    table['v'] = '4'
+    filters = capture['filters']
+    device = filters.get('device')
+    quality = normalized['quality']
+
+    def capability(name):
+        cap = session['capabilities'][name]
+        return {key: cap[key] for key in ('status', 'reason', 'hooks', 'profile_id', 'grade')
+                if cap.get(key) is not None}
+
+    def baseline_region(region):
+        out = {key: region[key] for key in
+               ('region_id', 'state', 'offset', 'length', 'address_space', 'provenance')}
+        out['generation'] = region.get('generation', 1)
+        return out
+
+    correlation = json.loads(canon_channel(quality['correlation']))
+    if 'relations' in quality['correlation']:
+        relations = quality['correlation']['relations']
+        correlation['relations'] = {name: json.loads(canon_channel(relations[name]))
+                                    for name in ('mapping_release', 'copy_attribution', 'sync_attribution')}
+    table.update(
+        mode=capture['mode'],
+        synthetic=session['synthetic'],
+        end_reason=capture.get('end_reason'),
+        environment=[session['environment'][key] for key in ('mode', 'detection', 'attestation')],
+        version=session['product']['version'],
+        filter=[device is not None or 'matched' in filters,
+                device is not None or filters.get('matched', False), device or ''],
+        region_state=capability('region_state'),
+        conversion_results=capability('conversion_results'),
+        baseline_complete=session['baseline']['complete'],
+        baseline_regions=[baseline_region(region)
+                          for region in session['baseline']['region_observations']],
+        baseline_quality=json.loads(canon_channel(quality['baseline'])),
+        aggregate_quality=json.loads(canon_channel(quality['aggregate'])),
+        correlation_quality=correlation,
+        workload_boundary={**label_fields, **{key: boundary[key] for key in time_fields},
+                           'rejected': boundary['rejected'], 'receipt': receipt},
+    )
+    return json.dumps(table, ensure_ascii=False, separators=(',', ':'))
+
+
 def commitment_status(session):
     """Independently verify the session commitment, if any."""
-    if 'commitment' not in session.get('capture', {}):
+    sealed = session.get('capture', {}).get('commitment')
+    marked = session.get('schema_version') == '0.3.4'
+    require(marked == ('workload_boundary' in session)
+            == (isinstance(sealed, dict) and sealed.get('version') == '4'),
+            'workload commitment version')
+    if sealed is None:
         return 'absent'
-    sealed = session['capture']['commitment']
-    require(sealed.get('version') in ('2', '3'), 'commitment version')
+    require(sealed.get('version') in ('2', '3', '4'), 'commitment version')
     require(sealed.get('algorithm') == 'sha256', 'commitment algorithm')
-    if sealed.get('version') == '3':
+    if marked:
+        canonical = canonical_commitment_v4(session)
+    elif sealed.get('version') == '3':
         canonical = canonical_commitment_v3(session)
     else:
         canonical = canonical_commitment_v2(session)

@@ -34,7 +34,8 @@ class CompareExplanation(unittest.TestCase):
         row, = output["rows"]
         self.assertEqual(row["interpretation"], "observed-change")
         self.assertEqual(row["delta"], "4096")
-        self.assertTrue(row["left_sample"]["synthetic"])
+        self.assertIsNone(row["left_sample"]["synthetic"])
+        self.assertTrue(row["left_sample"]["synthetic_declared"])
         self.assertEqual(row["left_sample"]["value"], "0")
         self.assertEqual(row["right_sample"]["value"], "4096")
         self.assertIn("repeat", row["next_step"].lower())

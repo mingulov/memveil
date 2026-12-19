@@ -151,7 +151,10 @@ not show activity or gaps between those times.
 ## Check one source independently of the whole report
 
 `source-quality` checks the recorded quality of explicitly named
-channels in one source row. It preserves the capture's recorded `synthetic` flag. `provenance` says whether the declaration is unverified, unbound by the verified legacy metadata, or committed. None authenticates a guest. It does not change `report --strict`, which
+channels in one source row. It preserves the capture's recorded
+`synthetic` flag. `provenance` says whether the declaration is unverified,
+unbound by the verified legacy metadata, or committed. None authenticates
+a guest. It does not change `report --strict`, which
 checks the whole report. For example, missing bounce attempts can leave
 the whole report partial even when the DMA-BUF aggregate settled.
 

@@ -44,7 +44,9 @@ class ReferenceWorkflow(unittest.TestCase):
         meta = json.loads((self.ref / "reference.json").read_text())
         self.assertEqual(meta["format"], "memveil-reference-v1")
         self.assertEqual(meta["workload_provenance"], "caller-asserted")
-        self.assertTrue(meta["synthetic"])
+        self.assertIsNone(meta["synthetic"])
+        self.assertTrue(meta["synthetic_declared"])
+        self.assertEqual(meta["synthetic_provenance"], "unbound-declaration")
         observation = meta["observations"][0]
         self.assertIn("source_status", observation)
         self.assertIn("baseline_quality", observation)

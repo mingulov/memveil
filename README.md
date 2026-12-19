@@ -32,6 +32,7 @@ A guest trace cannot establish what the host could read or did read.
 
 | Question | What to look at |
 | --- | --- |
+| What changed for a named workload? | [Behavior profiles](docs/behavior-profile.md) save a reference, explain missing or changed measurements, and exercise an explicitly synthetic cleanup policy. |
 | What was already present when tracing began? | [Census and inventory](docs/exposure-coverage.md) capture an initial view of selected mappings, pools and devices. |
 | How much data did Linux copy for a device workload? | [SWIOTLB tracing](examples/lifecycle-copy/README.md) separates per-device bounce attempts, mapping lifetimes and CPU copies in each direction. |
 | Did a request to restore private memory fail? | [Conversion records](docs/conversion-journal.md) preserve requests and return codes on selected experimental configurations. Try the [synthetic TDX example](examples/tdx-interfaces/README.md). |

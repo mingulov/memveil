@@ -3,6 +3,11 @@
 
 ## 0.5.0 (in development)
 
+Add [behavior profiles](docs/behavior-profile.md): portable local references,
+per-metric explanations, independent source-quality gates, an optional committed
+workload boundary, and six synthetic cleanup-policy controls. Existing
+unmarked recordings and the whole-report strict verdict remain unchanged.
+
 The 0.5.0 candidate is built from source or pull-request artifacts.
 The most recent published research preview is [v0.4.0](https://github.com/mingulov/memveil/releases/tag/v0.4.0).
 

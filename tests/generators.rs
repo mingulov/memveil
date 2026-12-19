@@ -57,6 +57,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 9] = [
             "--lc-object",
             "--max-events-bytes",
             "--object",
+            "--observe-after-ms",
             "--output",
             "--profile",
             "--profiles-dir",
@@ -102,11 +103,14 @@ const FROZEN_FLAGS: [(&str, &[&str]); 9] = [
     (
         "profile",
         &[
+            "--deadline",
             "--epoch",
+            "--expect",
             "--format",
             "--help",
             "--metric",
             "--output",
+            "--strict",
             "--workload",
             "-h",
         ],

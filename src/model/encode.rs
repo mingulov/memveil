@@ -2471,6 +2471,12 @@ mod tests {
         assert!(parsed.workload_boundary.unwrap().follow_up_complete());
         assert_eq!(session_schema_version(&s), "0.3.4");
         assert_eq!(digest(&parse_session(text.as_bytes()).unwrap()), sealed);
+        let spaced = text.replace(",\"clock\":", ",\n    \"clock\": ").replace(
+            ",\"completion_latest_ns\":",
+            ",\n        \"completion_latest_ns\": ",
+        );
+        let parsed = parse_session(spaced.as_bytes()).unwrap();
+        assert_eq!(digest(&parsed), sealed);
         for tamper in [
             ("synthetic", "live"),
             ("\"synthetic\":true", "\"synthetic\":false"),

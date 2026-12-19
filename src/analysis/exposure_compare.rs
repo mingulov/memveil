@@ -573,6 +573,8 @@ pub struct ExtractedSide {
     pub session_id: String,
     /// True if the capture declares synthetic provenance.
     pub(crate) synthetic: bool,
+    /// Whether this declaration was bound by the v4 metadata commitment.
+    pub(crate) synthetic_committed: bool,
     /// Exact bytes of the session used to derive this comparison.
     pub(crate) session_digest: String,
     /// Event digest verified against those same session bytes.
@@ -875,6 +877,8 @@ pub(crate) fn extract_side_from_open_files(
     Ok(ExtractedSide {
         session_id: session.session_id.clone(),
         synthetic: session.synthetic,
+        synthetic_committed: seal.commitment_verified()
+            && session.commitment.version == crate::model::integrity::WORKLOAD_COMMITMENT_VERSION,
         session_digest: crate::platform::hash::sha256_hex(session_text.as_bytes()),
         event_digest: session.integrity.events_sha256.clone(),
         usable,
