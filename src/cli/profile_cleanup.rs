@@ -172,7 +172,7 @@ pub(crate) fn run(args: &[String], describe: bool) -> i64 {
     };
     let next_step = match reason {
         "no-qualified-live-region-source" => {
-            "Live region state is not qualified; use an admitted synthetic control or restore a supported state source."
+            "Live region state is unavailable. A qualified source must establish physical identity and generation, baseline, transition continuity and terminal settlement. Conversion results and resource release alone cannot establish state."
         }
         "state-capture-not-verified" | "workload-boundary-not-proved" => {
             "Use a fully verified capture with a committed completion boundary and repeat the control."
@@ -205,14 +205,19 @@ pub(crate) fn run(args: &[String], describe: bool) -> i64 {
         );
         return if write_stdout(&out).is_ok() { 0 } else { 1 };
     }
+    let scope = if summary.is_some() {
+        "synthetic-temporary-regions"
+    } else {
+        "unavailable"
+    };
     let text = if json {
         let detail = summary.map_or_else(|| "null".into(), summary_json);
         format!(
-            "{{\"format\":\"cleanup-policy-v1\",\"expectation\":\"temporary-private\",                 \"scope\":\"synthetic-temporary-regions\",\"synthetic\":{synthetic},\"synthetic_declared\":{synthetic_declared},\"synthetic_provenance\":\"{synthetic_provenance}\",                 \"deadline_ns\":\"{duration}\",\"decision\":\"{decision}\",                 \"reason\":\"{reason}\",\"next_step\":\"{next_step}\",\"summary\":{detail},                 \"limitations\":\"Synthetic state model only; not a safety verdict or evidence of live guest state.\"}}\n"
+            "{{\"format\":\"cleanup-policy-v1\",\"expectation\":\"temporary-private\",                 \"scope\":\"{scope}\",\"synthetic\":{synthetic},\"synthetic_declared\":{synthetic_declared},\"synthetic_provenance\":\"{synthetic_provenance}\",                 \"deadline_ns\":\"{duration}\",\"decision\":\"{decision}\",                 \"reason\":\"{reason}\",\"next_step\":\"{next_step}\",\"summary\":{detail},                 \"limitations\":\"Synthetic state model only; not a safety verdict or evidence of live guest state.\"}}\n"
         )
     } else {
         let mut out = format!(
-            "cleanup: {decision} ({reason}); expectation temporary-private, deadline {duration} ns\n             scope: synthetic temporary regions only; not live guest state or a safety verdict\n"
+            "cleanup: {decision} ({reason}); expectation temporary-private, deadline {duration} ns\n             scope: {scope}; not live guest state or a safety verdict\n"
         );
         let _ = writeln!(out, "next: {next_step}");
         if let Some(s) = summary {

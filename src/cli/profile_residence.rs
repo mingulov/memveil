@@ -64,6 +64,11 @@ pub(super) fn render(
     let follow = provenance
         .follow_up
         .map_or("null", |v| if v { "true" } else { "false" });
+    let scope = if summary.is_some() {
+        "admitted-synthetic-state"
+    } else {
+        "unavailable"
+    };
     if json {
         let ep = summary.map_or_else(|| "null".to_owned(), episodes);
         let handoff=summary.map_or_else(||"null".into(),|s|format!(concat!(
@@ -74,10 +79,11 @@ pub(super) fn render(
             duration_pair(s.completed_delay_ns),nullable(s.pending_delay_lower_ns),s.shared_at_horizon_bytes));
         return format!(
             concat!(
-                "{{\"format\":\"region-residence-v1\",\"scope\":\"admitted-synthetic-state\",\"policy_decision\":null,",
+                "{{\"format\":\"region-residence-v1\",\"scope\":\"{}\",\"policy_decision\":null,",
                 "\"synthetic\":{},\"synthetic_declared\":{},\"synthetic_provenance\":\"{}\",\"reason\":\"{}\",\"next_step\":\"{}\",",
                 "\"controller_requested_follow_up_reached\":{},\"episode_history\":{},\"handoff\":{},\"limitations\":\"Byte-weighted durations of completed acquired episodes only; open intervals are censored. An inherited episode has an unknown start. No identity across runs, data content, host access, or live state qualification.\"}}\n"
             ),
+            scope,
             provenance.synthetic,
             provenance.declared,
             provenance.label,
@@ -88,7 +94,8 @@ pub(super) fn render(
             handoff
         );
     }
-    let mut out = format!("State residence: {reason}. No cleanup deadline or policy verdict.\n");
+    let mut out =
+        format!("State residence: {scope} ({reason}). No cleanup deadline or policy verdict.\n");
     let _ = writeln!(
         out,
         "Controller-requested follow-up reached: {}.",

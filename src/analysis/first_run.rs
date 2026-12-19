@@ -2,6 +2,7 @@
 //! First-run questions over the already checked native report. These rows
 //! neither run policy nor turn local consistency into producer authenticity.
 use super::profile_copy::{CopyReadout, CopyRefusal};
+use crate::capture::buffer_ledger::BF_SOURCE;
 use crate::model::{
     exposure::{AGGREGATE, BaselineSample, CoverageSource, SOURCE_REASONS},
     report::Report,
@@ -351,6 +352,55 @@ fn pool(rep: &Report, session: &Session) -> AssessmentRow {
     r
 }
 
+fn buffer_handoff(rep: &Report, session: &Session) -> AssessmentRow {
+    let mut row = AssessmentRow::new(
+        "dma-buf-handoff",
+        "guest-wide.retained-dma-buf-pairs",
+        "heap-dmabuf-objects/buffer-transition",
+        "Check final release against the completion interval. Resource lifetime alone cannot establish physical state or workload ownership.",
+    );
+    if !sealed(rep, session)
+        || session.commitment.version != crate::model::integrity::WORKLOAD_COMMITMENT_VERSION
+        || !session.has_exposure
+        || !rep.has_exposure
+        || rep.exposure != session.exposure
+    {
+        return row.unknown("capture-or-metadata-unverified");
+    }
+    let Some(window) = &session.workload_boundary else {
+        return row.unknown("workload-boundary-not-proved");
+    };
+    let src = match source(rep, BF_SOURCE) {
+        Ok(src) => src,
+        Err(why) => return row.unknown(why),
+    };
+    row.profile = Some(src.profile_id.clone());
+    // Native buffer detail has a loss flag but no numeric total. A degraded
+    // detail or close could hide a competing endpoint for this generation.
+    use crate::model::exposure::{DETAIL, TERMINAL};
+    if src.status != "available"
+        || src.quality[DETAIL].status != "complete_for_scope"
+        || src.quality[DETAIL].loss.is_some_and(|n| n != 0)
+        || src.quality[TERMINAL].status != "complete_for_scope"
+        || src.quality[TERMINAL].loss != Some(0)
+    {
+        return row.unknown("buffer-detail-or-settlement-incomplete");
+    }
+    let result = match super::buffer_residency::handoff(rep, window) {
+        Ok(result) => result,
+        Err(why) => return row.unknown(why),
+    };
+    row.time_ns = Some((
+        src.window_start_ns.max(window.readiness_ns),
+        src.window_end_ns.min(window.active_end_ns),
+    ));
+    row.add("pairs-spanning-completion", result.pairs);
+    row.add("longest-release-delay-lower-ns", result.longest_lower_ns);
+    row.add("longest-release-delay-upper-ns", result.longest_upper_ns);
+    row.observed("retained-export-and-final-release-span-completion");
+    row
+}
+
 /// Select scoped observations from the existing report; no prior run or
 /// attestation is required, and policy results are not read here.
 pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
@@ -361,7 +411,7 @@ pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
         "mapping-inventory-scan",
         "mapping-sweep-count",
     );
-    vec![
+    let mut rows = vec![
         swap_inventory(egress),
         swap_delta(egress),
         control(egress, "dump-control", "missing-dump-ticks", "dump-facts",
@@ -374,7 +424,17 @@ pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
         AssessmentRow::new("host-access", "outside-guest-visible-evidence", "none",
             "No guest-only follow-up can observe a host action that leaves no guest-visible evidence.")
             .unknown("not-observable-from-this-guest-history"),
-    ]
+    ];
+    if session.workload_boundary.is_some()
+        && session
+            .exposure
+            .sources
+            .iter()
+            .any(|s| s.source_id == BF_SOURCE)
+    {
+        rows.push(buffer_handoff(rep, session));
+    }
+    rows
 }
 
 /// Show positive directional work separately from sampled occupancy and

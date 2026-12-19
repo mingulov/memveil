@@ -10,6 +10,7 @@ use crate::capture::buffer_ledger::{
 use crate::capture::buffers::{BUFFERS_CAPABILITY, BUFFERS_PHASE, BUFFERS_SUBJECT_ID};
 use crate::model::exposure::{BASELINE, ChannelQuality, DETAIL, ExposureFact, IDENTITY};
 use crate::model::report::Report;
+use crate::model::workload::WorkloadBoundary;
 use crate::platform::profiles::BUFFERS_EVENTS_ONLY_PROFILE;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -403,6 +404,59 @@ fn peak_witness(mut points: Vec<SweepPoint>) -> Option<usize> {
 /// capture edge. Measurements do not claim a population, byte occupancy,
 /// user reference ownership, or a physical sharing interval.
 pub(crate) fn summarize(rep: &Report) -> Option<Residency> {
+    summarize_with(rep, |_, _| {})
+}
+
+/// Positive observations only. A missing final release is not a persistence
+/// witness. The two maxima may be supplied by different retained pairs.
+#[derive(Default)]
+pub(crate) struct Handoff {
+    pub pairs: u64,
+    pub longest_lower_ns: u64,
+    pub longest_upper_ns: u64,
+}
+
+/// The caller verifies the marked capture and its committed source window.
+pub(crate) fn handoff(rep: &Report, window: &WorkloadBoundary) -> Result<Handoff, &'static str> {
+    let completion = window
+        .receipt
+        .filter(|_| {
+            window
+                .validate(rep.window_start_ns, rep.window_end_ns)
+                .is_ok()
+        })
+        .ok_or("workload-boundary-not-proved")?;
+    let mut out = Handoff::default();
+    let history = summarize_with(rep, |export, release| {
+        if export.start >= window.readiness_ns
+            && export.end < completion.completion_earliest_ns
+            && release.start > completion.completion_latest_ns
+            && release.end < window.active_end_ns
+        {
+            out.pairs += 1;
+            out.longest_lower_ns = out
+                .longest_lower_ns
+                .max(release.start - completion.completion_latest_ns);
+            out.longest_upper_ns = out
+                .longest_upper_ns
+                .max(release.end - completion.completion_earliest_ns);
+        }
+    })
+    .ok_or("no-retained-buffer-endpoints")?;
+    if history.clipped.is_some() {
+        Err("buffer-endpoints-clipped")
+    } else if out.pairs > 0 {
+        Ok(out)
+    } else if !window.follow_up_complete() {
+        Err("insufficient-follow-up-without-qualified-pair")
+    } else {
+        Err("no-qualified-pair-spanning-completion")
+    }
+}
+
+// Call only after every retained claim and object has been checked for
+// competing endpoints. Never join a convenient prefix of the stream.
+fn summarize_with(rep: &Report, mut observe: impl FnMut(Endpoint, Endpoint)) -> Option<Residency> {
     let mut summary = Residency::default();
     if rep.exposure_facts_withheld != 0 {
         summary.clipped = match rep.turnover_candidates_withheld {
@@ -503,6 +557,7 @@ pub(crate) fn summarize(rep: &Report) -> Option<Residency> {
                     && export.source_row == release.source_row
                     && export.end <= release.start =>
             {
+                observe(export, release);
                 let low = release.start - export.end;
                 lows.push(low);
                 highs.push(release.end - export.start);
@@ -594,6 +649,126 @@ mod tests {
         ExposureFact {
             evidence_id: format!("fixture-{from}"),
             ..event(token, epoch, role, from, until)
+        }
+    }
+
+    #[test]
+    fn handoff_requires_an_ordered_final_release_after_the_whole_completion_interval() {
+        use crate::analysis::first_run::project;
+        use crate::model::{
+            session::Session,
+            workload::{WorkloadBoundary, WorkloadReceipt},
+        };
+        for case in [
+            "ordered",
+            "short-positive",
+            "missing-release",
+            "reuse",
+            "epoch",
+            "clipped",
+            "export-tie",
+            "release-tie",
+            "pre-ready",
+            "drain",
+            "unverified",
+            "ambiguous",
+            "lost-identity",
+            "legacy",
+            "multiple",
+        ] {
+            let mut rep = report(
+                vec![
+                    event("a", 1, "born", 120, 130),
+                    reference("a", 1, BF_REF_GET, 140, 140),
+                    reference("a", 1, BF_REF_GET, 150, 150),
+                    // The first holder drops its reference before completion.
+                    reference("a", 1, BF_REF_PUT, 170, 170),
+                    event("a", 1, "released", 310, 340),
+                ],
+                &["a"],
+            );
+            rep.window_start_ns = 100;
+            rep.window_end_ns = 500;
+            rep.has_exposure = true;
+            rep.synthetic = true;
+            rep.integrity_status = "verified".into();
+            rep.commitment_status = "verified".into();
+            let mut w = WorkloadBoundary {
+                readiness_ns: 110,
+                active_end_ns: 400,
+                requested_follow_up_ns: 100,
+                rejected: false,
+                receipt: Some(WorkloadReceipt {
+                    completion_earliest_ns: 200,
+                    completion_latest_ns: 220,
+                    received_ns: 220,
+                }),
+            };
+            match case {
+                "ordered" | "legacy" => {}
+                "short-positive" => w.requested_follow_up_ns = 300,
+                "missing-release" => {
+                    rep.exposure_facts.pop();
+                }
+                "reuse" => rep.exposure_facts[4].generation += 1,
+                "epoch" => rep.exposure_facts[4].epoch += 1,
+                "clipped" => {
+                    rep.exposure_facts_withheld = 1;
+                    rep.turnover_candidates_withheld = Some(1);
+                }
+                "export-tie" => rep.exposure_facts[0] = event("a", 1, "born", 120, 200),
+                "release-tie" => rep.exposure_facts[4] = event("a", 1, "released", 220, 340),
+                "pre-ready" => w.readiness_ns = 125,
+                "drain" => w.active_end_ns = 330,
+                "unverified" => rep.commitment_status = "absent".into(),
+                "ambiguous" => rep.exposure.sources.push(source(100, 500)),
+                "lost-identity" => rep.exposure.objects[0].uncertainty.loss_unknown = true,
+                "multiple" => {
+                    rep.exposure.objects.push(generation("b"));
+                    rep.exposure_facts.push(event("b", 1, "born", 150, 160));
+                    rep.exposure_facts.push(event("b", 1, "released", 300, 360));
+                    rep.native_buffer_transition_witnesses.extend([true, true]);
+                }
+                _ => unreachable!(),
+            }
+            let mut s = Session {
+                synthetic: true,
+                finalized: true,
+                has_integrity: true,
+                has_commitment: true,
+                has_exposure: true,
+                exposure: rep.exposure.clone(),
+                workload_boundary: Some(w),
+                window_start_ns: 100,
+                window_end_ns: 500,
+                ..Default::default()
+            };
+            s.commitment.version = if case == "legacy" { "3" } else { "4" }.into();
+            let rows = project(&rep, &s);
+            let row = rows
+                .iter()
+                .find(|r| r.question == "dma-buf-handoff")
+                .unwrap();
+            if matches!(case, "ordered" | "short-positive" | "multiple") {
+                assert_eq!(row.outcome, "observed", "{case}");
+                let (pairs, upper) = if case == "multiple" {
+                    (2, 160)
+                } else {
+                    (1, 140)
+                };
+                assert_eq!(
+                    row.observations,
+                    [
+                        ("pairs-spanning-completion", pairs),
+                        ("longest-release-delay-lower-ns", 90),
+                        ("longest-release-delay-upper-ns", upper)
+                    ],
+                    "{case}"
+                );
+            } else {
+                assert_eq!(row.outcome, "unknown", "{case}");
+                assert!(row.observations.is_empty(), "{case}");
+            }
         }
     }
 
@@ -933,6 +1108,7 @@ mod tests {
             "estimated",
             "unpaired",
             "hook",
+            "profile",
             "backend",
             "subject",
             "phase",
@@ -946,6 +1122,7 @@ mod tests {
                 "derived" | "estimated" => ev.source_measurement = change.into(),
                 "unpaired" => ev.source_correlation = change.into(),
                 "hook" => ev.source_hook = "buffers:inventory".into(),
+                "profile" => ev.source_profile_id = "other-profile".into(),
                 "backend" => ev.source_backend = "debugfs".into(),
                 "subject" => session.exposure.sources[0].subject_id = "guest-driver-dma".into(),
                 "phase" => session.exposure.sources[0].phase = "pre_attach".into(),
