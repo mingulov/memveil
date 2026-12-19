@@ -44,7 +44,10 @@ pub const HOOK_RELEASE: &str = "fentry:swiotlb_release_slots";
 pub const HOOK_SYNC_DEVICE: &str = "fentry:__swiotlb_sync_single_for_device";
 /// Sync-for-cpu probe hook identity.
 pub const HOOK_SYNC_CPU: &str = "fentry:__swiotlb_sync_single_for_cpu";
-/// Bounce-copy probe hook identity.
+/// Recovery hook for a missed bounce entry. MVCP v1 lacks a per-row
+/// discriminator, so both emissions retain the original family label.
+pub const HOOK_BOUNCE_EXIT: &str = "fexit:swiotlb_bounce";
+/// Bounce-copy probe family label.
 pub const HOOK_BOUNCE: &str = "fentry:swiotlb_bounce";
 
 /// Copy record kind.

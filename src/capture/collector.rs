@@ -7632,6 +7632,14 @@ impl Collector {
                     // the executed-copy source. This does not upgrade the
                     // status, attach, loss or terminal evidence.
                     assembled.copy_capability_binding = self.cfg.has_copy;
+                    if assembled.copy_capability_binding {
+                        // The wire represents both hook paths with the entry
+                        // label. Seal the complete family for marked sessions.
+                        assembled
+                            .cap_copy_bytes
+                            .hooks
+                            .push(crate::capture::lifecycle::HOOK_BOUNCE_EXIT.to_string());
+                    }
                     assembled.commitment.version =
                         crate::model::integrity::WORKLOAD_COMMITMENT_VERSION.to_string();
                 }
@@ -11379,6 +11387,7 @@ pub(crate) mod script {
 
     /// Options for [`run_live_case`].
     pub(crate) struct LiveOpts {
+        pub(crate) marked: bool,
         /// True when the lifecycle channel runs.
         pub(crate) has_lifecycle: bool,
         /// True when the copy channel runs.
@@ -11400,6 +11409,7 @@ pub(crate) mod script {
     impl Default for LiveOpts {
         fn default() -> Self {
             Self {
+                marked: false,
                 has_lifecycle: true,
                 has_copy: true,
                 duration_s: 60,
@@ -11572,6 +11582,14 @@ pub(crate) mod script {
         }
         let mut writer = ScriptWriter::new();
         let mut collector = super::Collector::new(cfg);
+        if opts.marked {
+            use std::os::fd::AsRawFd;
+            let (read, _write) = std::io::pipe().unwrap();
+            let path = format!("/proc/self/fd/{}", read.as_raw_fd());
+            collector.set_workload(Some(
+                crate::capture::workload::WorkloadTracker::open(&path, 10).unwrap(),
+            ));
+        }
         let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
         let events = read_text(&format!("{out_dir}/events.ndjson"));
         let session = read_text(&format!("{out_dir}/session.json"));
@@ -18852,6 +18870,54 @@ mod tests {
                 .contains("lifecycle loss counts are a lower bound")
         );
         assert!(c.session.contains("; liveness verified"));
+    }
+
+    #[test]
+    fn marked_native_copy_reaches_verified_reader_as_a_retained_observation() {
+        use super::script::{LiveOpts, live_attach, live_clock_values, run_live_case};
+        use crate::analysis::profile_copy::CopyReplay;
+        use crate::analysis::region_cleanup_replay::Verification;
+        use crate::capture::reader::{default_limits, read_capture};
+        let tmp = TestDir::create("memveil-marked-copy").unwrap();
+        let times = live_clock_values(1000000000, false, true);
+        let at = live_attach(&times, false, true) + 10;
+        let opts = LiveOpts {
+            has_lifecycle: false,
+            marked: true,
+            ..LiveOpts::default()
+        };
+        let c = run_live_case(
+            tmp.as_str(),
+            vec![cp_raw(2, 3, 1, 3000, at, 4096, 4096, 0)],
+            times,
+            zero_cut(),
+            zero_cut(),
+            0,
+            cut(1, 4096, 1, 4096),
+            1,
+            &opts,
+        );
+        assert_eq!(c.exit_code, 0, "{}", c.diagnostic);
+        let path = format!("{}/cap", tmp.as_str());
+        let mut reader = read_capture(&path, false, default_limits()).unwrap();
+        let mut replay = CopyReplay::new(&reader.session);
+        while reader.has_more().unwrap() {
+            replay.observe(&reader.next_event().unwrap());
+        }
+        let measured = replay.finish(
+            &reader.session,
+            Verification {
+                events: reader.integrity_verified,
+                metadata: reader.commitment_verified,
+                recovered: reader.partial || reader.checkpoint_prefix,
+            },
+        );
+        assert!(measured.positive_capture_bound, "{measured:?}");
+        assert!(measured.capture.refusal.is_some());
+        assert_eq!(
+            measured.capture.retained.unwrap().original_to_bounce_bytes,
+            4096
+        );
     }
 
     #[test]

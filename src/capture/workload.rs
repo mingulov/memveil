@@ -21,7 +21,7 @@ impl WorkloadTracker {
         Self::open("/proc/self/fd/0", requested_follow_up_ns)
     }
 
-    fn open(path: &str, requested_follow_up_ns: u64) -> io::Result<Self> {
+    pub(super) fn open(path: &str, requested_follow_up_ns: u64) -> io::Result<Self> {
         // Only a pipe is supported; never consume a terminal, file, or
         // device. Opening the proc fd link gives our side its own
         // nonblocking description without changing the caller's flags.
