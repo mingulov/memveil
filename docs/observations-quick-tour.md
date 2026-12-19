@@ -34,8 +34,8 @@ An old unverified input does not acquire verified scope just by replaying it.
 
 ## Evaluate a policy
 
-The [five worked policies](../examples/exposure/README.md) include a
-literal profile placeholder. The linked recipe binds *copies* to the
+The five worked policies in `examples/exposure/README.md` include a
+literal profile placeholder. The recipe binds *copies* to the
 declared synthetic demo profile and shows the five expected results.
 Non-strict exit 0 means the evaluation ran, not that the policy passed.
 Strict incomplete evidence returns 4; a proved violation returns 5.

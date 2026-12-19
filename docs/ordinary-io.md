@@ -8,9 +8,12 @@ Use the executable and the `profiles/` directory from the same bundle.
 If `doctor` reports unavailable, keep the reason and do not interpret a
 missing capture as zero activity.
 
-To see both report forms without a guest or kernel attachment, replay the
-bundled [synthetic DMA and virtio capture](../examples/ordinary-dma-synthetic/README.md)
-or [synthetic DMA-BUF capture](../examples/ordinary-buffers-synthetic/README.md).
+To see both report forms without a guest or kernel attachment, use the
+[observation tour](observations-quick-tour.md) to replay the synthetic DMA
+and virtio or DMA-BUF capture. The fixture notes are
+`ordinary-dma-synthetic/README.md` and `ordinary-buffers-synthetic/README.md`
+under `examples/` in an unpacked bundle or
+`/usr/share/memveil/docs/examples/` after a DEB or RPM install.
 These separately sealed examples are authored metadata, not device results.
 
 ## Try one narrower source on a test machine
@@ -81,8 +84,9 @@ If it refuses, do not interpret a missing capture as a negative result.
   --duration 20 --max-events-bytes 33554432 --output "$work/dma-idle"
 ```
 
-Run the [bounded direct-read helper](../examples/ordinary-storage-io/README.md)
-for the active window. It runs its own passive check first, waits for
+Run the bounded direct-read helper described in
+`ordinary-storage-io/README.md` in the examples directory for the active
+window. It runs its own passive check first, waits for
 the same recorder to become ready, then reads the prepared 64 MiB file
 exactly once. It does not raise privileges.
 
