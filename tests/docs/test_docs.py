@@ -130,8 +130,7 @@ def unsupported_section(text):
 
 EXPECTED_TOP_ROW = ("  top           watch live, or replay a capture"
                     " over time")
-EXPECTED_RECORD_ROW = ("  record        capture bounce attempts (+ optional"
-                       " lifecycle/copy) to a directory (root)")
+EXPECTED_RECORD_ROW = "  record        capture selected guest activity (root for eBPF tracing)"
 
 
 def verb_line(text, verb):
@@ -188,11 +187,11 @@ VERSION_COPIES = (
     ("docs/recipes/ordinary-linux.md",
      r"which the (\d+\.\d+\.\d+)\s+bundle does not ship"),
     ("docs/release-notes.md",
-     r"^# MemVeil (\d+\.\d+\.\d+) release notes"),
+     r"^# MemVeil (\d+\.\d+\.\d+) — Linux x86-64 R&D preview"),
     ("docs/release-notes.md",
      r"^(\d+\.\d+\.\d+) adds guest-side observation channels"),
     ("docs/release-notes.md",
-     r"The hardened (\d+\.\d+\.\d+) ordinary-Linux candidate"),
+     r"The (\d+\.\d+\.\d+) ordinary-Linux preview"),
     ("docs/support.md",
      r"development bundle (\d+\.\d+\.\d+)\)"),
     ("docs/support.md",
@@ -420,7 +419,7 @@ def main():
     check("verbs-from-source", bool(match))
     verbs = set(match.group(1).split("|"))
     check("verbs-known", verbs == {
-        "record", "report", "compare", "top", "doctor", "qualify",
+        "record", "report", "compare", "activity", "top", "doctor", "qualify",
         "bind-profile", "help", "version"},
         " ".join(sorted(verbs)))
 
@@ -492,10 +491,21 @@ def main():
             if "/" not in span and span in (
                     "README.md", "AGENTS.md"):
                 continue
-            for base in (os.path.dirname(path), ROOT):
-                if os.path.isfile(os.path.join(base, span)):
-                    break
+            # Package documentation and its examples have different
+            # roots in the source tree. Check the source files even
+            # on machines with an older installed copy of MemVeil.
+            prefix = "/usr/share/memveil/docs/"
+            if span.startswith(prefix):
+                suffix = span[len(prefix):]
+                source = suffix if suffix.startswith("examples/") else \
+                    os.path.join("docs", suffix)
+                targets = [os.path.join(ROOT, source)]
             else:
+                targets = [os.path.join(os.path.dirname(path), span),
+                           os.path.join(ROOT, span)]
+                if span.count("/") == 1 and span.endswith("/README.md"):
+                    targets.append(os.path.join(ROOT, "examples", span))
+            if not any(os.path.isfile(target) for target in targets):
                 bad_links.append("%s -> `%s`" % (rel, span))
         for span in CODE_RE.findall(text):
             for verb in VERB_RE.findall(span):
