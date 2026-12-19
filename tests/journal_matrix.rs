@@ -28,8 +28,7 @@ use memveil::capture::run::{RecordOptions, run_collector_with};
 use memveil::model::event::parse_event;
 use memveil::model::session::parse_session;
 use memveil::platform::hash::sha256_hex;
-use memveil::platform::journal_profile::JOURNAL_CANDIDATE_ID;
-use memveil::platform::narrow::{MAX_NARROW_BTF_BYTES, read_live_bytes, read_live_config};
+use memveil::platform::journal_profile::{JOURNAL_CANDIDATE_ID, JOURNAL_SNP_ID};
 use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
 
@@ -535,6 +534,7 @@ fn journal_only_config() -> CollectorConfig {
         journal_only: true,
         journal_callers: false,
         journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
+        journal_evidence_class: "source_reviewed_provisional".to_string(),
         duration_s: 1,
         ..Default::default()
     }
@@ -546,6 +546,7 @@ fn mixed_config() -> CollectorConfig {
         journal_only: false,
         journal_callers: false,
         journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
+        journal_evidence_class: "source_reviewed_provisional".to_string(),
         profile_id: "matrix-mixed-profile".to_string(),
         duration_s: 1,
         ..Default::default()
@@ -570,47 +571,138 @@ fn candidate_body() -> String {
         .expect("carried candidate reads")
 }
 
-/// Live host bindings rebound independently of the dispatch under
-/// test: release, architecture, page size, config hash, BTF hash.
-/// None (with a printed receipt) when the host exposes no
-/// measurable config or BTF.
-fn live_bindings() -> Option<(String, String, u64, String, String)> {
-    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease")
-        .ok()?
-        .trim()
-        .to_string();
-    if release.is_empty() {
-        return None;
+/// Fixed fixture config bytes: the profile binds their digest
+/// exactly, so dispatch tests never read the live host config.
+const FIXTURE_CONFIG: &[u8] = b"CONFIG_X86_64=y\nCONFIG_BPF=y\n";
+
+/// Fixed fixture BTF bytes: the profile binds their digest
+/// exactly, so dispatch tests never read the live host BTF.
+const FIXTURE_BTF_LEN: usize = 256;
+
+/// Controlled fixture evidence root: a guest directory with a
+/// fixed release, fixed config bytes, and fixed BTF bytes, plus
+/// an optional meta.txt guest-tech note. Only machine
+/// architecture and page size come from the live host (host
+/// properties dispatch never root-joins, always measurable).
+/// The fixture carries no cpuinfo and no guest nodes, so the
+/// verdict is unknown and a note applies cleanly; without a
+/// note the verdict stays unknown with no conflict. Fixture
+/// notes never escape into live runs (live readers never
+/// assert). Returns the guest path with the bound config and
+/// BTF digests. Nothing here self-skips.
+fn fixture_guest(
+    root: &std::path::Path,
+    release: &str,
+    asserted: &str,
+) -> (std::path::PathBuf, String, String) {
+    let guest = root.join("guest");
+    std::fs::create_dir_all(guest.join("proc/sys/kernel")).expect("proc fixture");
+    std::fs::create_dir_all(guest.join("sys/kernel/btf")).expect("btf fixture");
+    std::fs::create_dir_all(guest.join("boot")).expect("boot fixture");
+    let arch = std::env::consts::ARCH.to_string();
+    let mut meta = format!("arch={arch}\nrelease={release}\neuid=0\n");
+    if !asserted.is_empty() {
+        meta.push_str(&format!("asserted_guest_tech={asserted}\n"));
     }
+    std::fs::write(guest.join("meta.txt"), meta).expect("meta fixture");
+    // Corroborating evidence for the asserted verdict: SNP
+    // fixtures stage the attestation node with SNP cpu
+    // flags, while unasserted fixtures stage plain
+    // hypervisor flags. Either way the flags read, so the
+    // absent VMBus proves a Hyper-V-absent peer.
+    if asserted == "snp" {
+        std::fs::create_dir_all(guest.join("dev")).expect("dev fixture");
+        std::fs::write(guest.join("dev/sev-guest"), b"").expect("sev node");
+        std::fs::write(
+            guest.join("proc/cpuinfo"),
+            b"processor\t: 0\nflags\t\t: fpu sev sev_snp hypervisor\n",
+        )
+        .expect("cpuinfo");
+    } else {
+        std::fs::write(
+            guest.join("proc/cpuinfo"),
+            b"processor\t: 0\nflags\t\t: fpu hypervisor\n",
+        )
+        .expect("cpuinfo");
+    }
+    std::fs::write(
+        guest.join("proc/sys/kernel/osrelease"),
+        format!("{release}\n"),
+    )
+    .expect("release");
+    std::fs::write(guest.join(format!("boot/config-{release}")), FIXTURE_CONFIG).expect("config");
+    let btf_bytes = vec![0x42u8; FIXTURE_BTF_LEN];
+    std::fs::write(guest.join("sys/kernel/btf/vmlinux"), &btf_bytes).expect("btf");
+    let config = sha256_hex(FIXTURE_CONFIG);
+    let btf = sha256_hex(&btf_bytes);
+    (guest, config, btf)
+}
+
+/// Live host properties dispatch never root-joins: machine
+/// architecture and page size, always measurable.
+fn host_props() -> (String, u64) {
     let arch = std::env::consts::ARCH.to_string();
     // SAFETY: sysconf with a valid name; -1 means unknown.
     let pages = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    if pages <= 0 {
-        return None;
-    }
-    let config = read_live_config("", &release, "libz.so.1");
-    if config.src.is_empty() || config.value.state != "value" {
-        eprintln!("matrix mint: live config unmeasurable (src={})", config.src);
-        return None;
-    }
-    let btf = read_live_bytes("", "/sys/kernel/btf/vmlinux", "btf", MAX_NARROW_BTF_BYTES);
-    if btf.state != "value" {
-        eprintln!("matrix mint: live BTF unmeasurable");
-        return None;
-    }
-    Some((
-        release,
-        arch,
-        pages as u64,
-        config.value.value.clone(),
-        btf.value.clone(),
-    ))
+    assert!(pages > 0, "page size must be measurable");
+    (arch, pages as u64)
 }
 
-/// An admitted-shaped profile binding the given live values.
-/// String surgery on the carried candidate keeps the closed
-/// 19-field shape byte-identical outside the rebound fields.
-fn admitted_body(config: &str, btf: &str, object: &str, arch: &str, pages: u64) -> String {
+/// An admitted SNP production document binding the given
+/// values. String surgery on the carried candidate keeps the
+/// closed shape byte-identical outside the rebound fields,
+/// then appends the declared `snp` runtime technology.
+fn snp_body(config: &str, btf: &str, object: &str, arch: &str, pages: u64) -> String {
+    let bound = candidate_body()
+        .replacen(JOURNAL_CANDIDATE_ID, JOURNAL_SNP_ID, 1)
+        .replacen("\"status\": \"unadmitted\"", "\"status\": \"admitted\"", 1)
+        .replacen(
+            "\"evidence_class\": \"source_reviewed_provisional\"",
+            "\"evidence_class\": \"admitted\"",
+            1,
+        )
+        .replacen(
+            "\"architecture\": \"x86_64\"",
+            &format!("\"architecture\": \"{arch}\""),
+            1,
+        )
+        .replacen(
+            "\"page_size\": \"4096\"",
+            &format!("\"page_size\": \"{pages}\""),
+            1,
+        )
+        .replacen(
+            "\"config_sha256\": null",
+            &format!("\"config_sha256\": \"{config}\""),
+            1,
+        )
+        .replacen(
+            "\"btf_sha256\": null",
+            &format!("\"btf_sha256\": \"{btf}\""),
+            1,
+        )
+        .replacen(
+            "\"object_sha256\": null",
+            &format!("\"object_sha256\": \"{object}\""),
+            1,
+        );
+    let trimmed = bound.trim_end();
+    assert!(trimmed.ends_with('}'), "candidate shape keeps one document");
+    let inner = &trimmed[..trimmed.len() - 1];
+    format!("{inner},\n  \"runtime_technology\": \"snp\"\n}}\n")
+}
+
+/// A provisional-id document with the most favorable
+/// declarations possible: admitted status word and exactly
+/// rebound legs. Shipping dispatch still refuses the
+/// provisional id itself.
+fn rebound_provisional_body(
+    config: &str,
+    btf: &str,
+    object: &str,
+    arch: &str,
+    pages: u64,
+) -> String {
     candidate_body()
         .replacen("\"status\": \"unadmitted\"", "\"status\": \"admitted\"", 1)
         .replacen(
@@ -773,9 +865,11 @@ fn built_journal_object() -> Option<Vec<u8>> {
 #[test]
 fn dispatch_unadmitted_profile_refuses_before_resources() {
     // The carried candidate (unadmitted, null bindings) refuses
-    // with the bare frozen code before native or output
-    // creation, on the unwired and the wired tree alike.
+    // at the status gate with the bare frozen code before
+    // native or output creation, over a controlled fixture
+    // root (fixed release/config/BTF) — never the live host.
     let root = scratch("ref");
+    let (guest, _, _) = fixture_guest(&root, "7.2.13-test", "");
     write_profile(
         &root,
         "linux-7.0.14-x86-journal-provisional.json",
@@ -788,9 +882,19 @@ fn dispatch_unadmitted_profile_refuses_before_resources() {
         ..Default::default()
     };
     let mut writer = MemWriter::new();
-    let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        root.to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert_eq!(result.diagnostic, "journal_profile_not_admitted");
+    assert!(
+        result.fix.contains("not admitted"),
+        "status gate names admission: {}",
+        result.fix
+    );
     assert!(!out.exists());
     assert!(!writer.created);
     assert!(writer.lines.is_empty());
@@ -803,8 +907,11 @@ fn dispatch_refusal_form_is_bare_code_with_fix() {
     // One documented refusal form: the diagnostic carries the
     // bare frozen code alone, and the fix line names the failed
     // discovery gate. Absent, invalid, and unadmitted profiles
-    // share the code and differ only in guidance.
+    // share the code and differ only in guidance. Every leg
+    // runs over a controlled fixture root, never the live host.
     let root = scratch("form");
+    let (guest, _, _) = fixture_guest(&root, "7.2.13-test", "");
+    let guest = guest.to_str().expect("utf-8").to_string();
     let out = root.join("cap");
     let run = |profiles: &str| {
         let opts = RecordOptions {
@@ -813,7 +920,7 @@ fn dispatch_refusal_form_is_bare_code_with_fix() {
             ..Default::default()
         };
         let mut writer = MemWriter::new();
-        run_collector_with("", profiles, opts, &mut writer)
+        run_collector_with(&guest, profiles, opts, &mut writer)
     };
     let absent = run(root.to_str().expect("utf-8"));
     assert_eq!(absent.exit_code, 3);
@@ -833,12 +940,12 @@ fn dispatch_refusal_form_is_bare_code_with_fix() {
         ..Default::default()
     };
     let mut writer = MemWriter::new();
-    let invalid = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+    let invalid = run_collector_with(&guest, root.to_str().expect("utf-8"), opts, &mut writer);
     assert_eq!(invalid.exit_code, 3);
     assert_eq!(invalid.diagnostic, "journal_profile_not_admitted");
     assert!(
-        invalid.fix.contains("invalid") || invalid.fix.contains("unavailable"),
-        "invalid fix: {}",
+        invalid.fix.contains("invalid"),
+        "invalid-document fix names invalidity: {}",
         invalid.fix
     );
     write_profile(
@@ -858,28 +965,23 @@ fn dispatch_refusal_form_is_bare_code_with_fix() {
 }
 
 #[test]
-fn dispatch_admitted_profile_with_rebound_evidence_reaches_native() {
-    // Positive path: an admitted profile whose bindings match
-    // the freshly rebound runtime evidence passes admission, so
-    // the native prepare is attempted. The staged object is
-    // deliberately non-ELF, so prepare refuses on the magic
-    // before any privilege use; the native-attempt diagnostic
-    // (instead of the frozen code) is the observable. Output
-    // creation runs only after a successful prepare, so the
-    // refused native attempt correctly creates no output.
-    let Some((release, arch, pages, config, btf)) = live_bindings() else {
-        eprintln!("skip: live config/BTF unmeasurable on this host");
-        return;
-    };
-    let root = scratch("pos");
+fn dispatch_provisional_profile_refuses_despite_rebound_evidence() {
+    // The provisional id refuses in shipping dispatch even
+    // with an admitted status word and exactly rebound
+    // fixture legs: a profile edit alone (or a misplaced
+    // document) never reaches native startup. The fixture
+    // evidence is fully controlled (fixed release, config,
+    // and BTF bytes), so this exercises the contract on any
+    // host with no self-skip.
+    let root = scratch("provref");
+    let (arch, pages) = host_props();
+    let (guest, config, btf) = fixture_guest(&root, "7.2.13-test", "");
     let (obj_path, obj_sha) = garbage_object(&root);
     write_profile(
         &root,
         "linux-7.0.14-x86-journal-provisional.json",
-        &admitted_body(&config, &btf, &obj_sha, &arch, pages),
+        &rebound_provisional_body(&config, &btf, &obj_sha, &arch, pages),
     );
-    eprintln!("matrix rebound: release={release} arch={arch} pages={pages}");
-    eprintln!("matrix rebound: config={config} btf={btf} object={obj_sha}");
     let out = root.join("cap");
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
@@ -888,7 +990,67 @@ fn dispatch_admitted_profile_with_rebound_evidence_reaches_native() {
         ..Default::default()
     };
     let mut writer = MemWriter::new();
-    let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        root.to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
+    assert_eq!(
+        result.diagnostic, "journal_profile_not_admitted",
+        "provisional id reached past dispatch"
+    );
+    assert!(
+        result.fix.contains("not admitted"),
+        "provisional fix names the gate: {}",
+        result.fix
+    );
+    assert!(writer.lines.is_empty());
+    assert!(!writer.created);
+    assert!(!writer.finalized);
+    assert!(!out.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dispatch_snp_profile_with_asserted_verdict_reaches_native() {
+    // Positive path: an admitted production profile whose
+    // bindings match the rebound fixture evidence, with a
+    // fixture-asserted SNP guest verdict (meta.txt note,
+    // never live), passes admission, so the native prepare
+    // is attempted. The staged object is deliberately
+    // non-ELF, so prepare refuses on the magic before any
+    // privilege use; the native-attempt diagnostic (instead
+    // of the frozen code) is the observable. Output creation
+    // runs only after a successful prepare, so the refused
+    // native attempt correctly creates no output. Fully
+    // controlled fixture: no live config/BTF, no self-skip.
+    let root = scratch("pos");
+    let (arch, pages) = host_props();
+    let (guest, config, btf) = fixture_guest(&root, "7.2.13-test", "snp");
+    let (obj_path, obj_sha) = garbage_object(&root);
+    write_profile(
+        &root,
+        &format!("{JOURNAL_SNP_ID}.json"),
+        &snp_body(&config, &btf, &obj_sha, &arch, pages),
+    );
+    let out = root.join("cap");
+    let opts = RecordOptions {
+        output: out.to_str().expect("utf-8").to_string(),
+        capabilities: "conversion-journal".to_string(),
+        profile: JOURNAL_SNP_ID.to_string(),
+        has_profile: true,
+        journal_object: obj_path.to_str().expect("utf-8").to_string(),
+        ..Default::default()
+    };
+    let mut writer = MemWriter::new();
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        root.to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert_eq!(
         result.diagnostic, "journal open/load unavailable",
@@ -901,30 +1063,38 @@ fn dispatch_admitted_profile_with_rebound_evidence_reaches_native() {
 
 #[test]
 fn dispatch_mixed_admitted_journal_falls_through_to_ordinary() {
-    // Mixed request, admitted journal, broken ordinary side: the
-    // journal admits first and the ordinary refusal surfaces, so
-    // the diagnostic names the ordinary stage, never the frozen
-    // journal code.
-    let Some((_release, arch, pages, config, btf)) = live_bindings() else {
-        eprintln!("skip: live config/BTF unmeasurable on this host");
-        return;
-    };
+    // Mixed request, admitted production journal, broken
+    // ordinary side: the journal admits first (explicit SNP
+    // selection over controlled fixture evidence with a
+    // fixture-asserted verdict) and the ordinary refusal
+    // surfaces, so the diagnostic names the ordinary stage,
+    // never the frozen journal code. No live config/BTF, no
+    // self-skip.
     let root = scratch("mix");
+    let (arch, pages) = host_props();
+    let (guest, config, btf) = fixture_guest(&root, "7.2.13-test", "snp");
     let (obj_path, obj_sha) = garbage_object(&root);
     write_profile(
         &root,
-        "linux-7.0.14-x86-journal-provisional.json",
-        &admitted_body(&config, &btf, &obj_sha, &arch, pages),
+        &format!("{JOURNAL_SNP_ID}.json"),
+        &snp_body(&config, &btf, &obj_sha, &arch, pages),
     );
     let out = root.join("cap");
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
         capabilities: "attempt-trace,conversion-journal".to_string(),
+        profile: JOURNAL_SNP_ID.to_string(),
+        has_profile: true,
         journal_object: obj_path.to_str().expect("utf-8").to_string(),
         ..Default::default()
     };
     let mut writer = MemWriter::new();
-    let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        root.to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert!(
         !result
@@ -958,32 +1128,39 @@ fn copy_dir(src: &std::path::Path, dest: &std::path::Path) {
 #[test]
 fn dispatch_mixed_observe_refuses_channel_less() {
     // Journal-plus-observe mixed request with an admitted
-    // journal: the journal admits, the stripped observe-only
+    // production journal (explicit SNP selection over
+    // controlled fixture evidence with a fixture-asserted
+    // verdict): the journal admits, the stripped observe-only
     // ordinary stage refuses channel-less (observe has no
     // contract), never with the frozen journal code and never
-    // silently dropped.
-    let Some((_release, arch, pages, config, btf)) = live_bindings() else {
-        eprintln!("skip: live config/BTF unmeasurable on this host");
-        return;
-    };
+    // silently dropped. No live config/BTF, no self-skip.
     let root = scratch("obs");
     copy_dir(std::path::Path::new("tests/fixtures/scan/profiles"), &root);
+    let (arch, pages) = host_props();
+    let (guest, config, btf) = fixture_guest(&root, "7.2.13-test", "snp");
     let (obj_path, obj_sha) = garbage_object(&root);
     write_profile(
         &root,
-        "linux-7.0.14-x86-journal-provisional.json",
-        &admitted_body(&config, &btf, &obj_sha, &arch, pages),
+        &format!("{JOURNAL_SNP_ID}.json"),
+        &snp_body(&config, &btf, &obj_sha, &arch, pages),
     );
     let out = root.join("cap");
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
         capabilities: "conversion-journal,conversion-observe".to_string(),
+        profile: JOURNAL_SNP_ID.to_string(),
+        has_profile: true,
         object: "tests/fixtures/elf/ok.o".to_string(),
         journal_object: obj_path.to_str().expect("utf-8").to_string(),
         ..Default::default()
     };
     let mut writer = MemWriter::new();
-    let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        root.to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert!(
         !result
@@ -1002,9 +1179,11 @@ fn dispatch_mixed_observe_refuses_channel_less() {
 
 #[test]
 fn dispatch_mixed_unadmitted_journal_refuses_first() {
-    // Mixed request, unadmitted journal: the journal refusal
-    // wins before the ordinary stage runs.
+    // Mixed request, undiscoverable journal: the journal
+    // discovery refusal wins before the ordinary stage runs.
+    // Controlled fixture root, never the live host.
     let root = scratch("mixref");
+    let (guest, _, _) = fixture_guest(&root, "7.2.13-test", "");
     let out = root.join("cap");
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
@@ -1012,7 +1191,12 @@ fn dispatch_mixed_unadmitted_journal_refuses_first() {
         ..Default::default()
     };
     let mut writer = MemWriter::new();
-    let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        root.to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert!(
         result
@@ -1021,16 +1205,74 @@ fn dispatch_mixed_unadmitted_journal_refuses_first() {
         "{}",
         result.diagnostic
     );
+    assert!(
+        result.fix.contains("unavailable"),
+        "discovery gate names unavailability: {}",
+        result.fix
+    );
     assert!(!writer.created);
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
+fn dispatch_floor_precedes_status_on_subfloor_fixture() {
+    // Gate precedence is pinned, not host-dependent: over a
+    // controlled below-floor fixture root, the carried
+    // unadmitted profile refuses at the floor gate (never
+    // the status gate), even with an admitted status word
+    // and exactly rebound legs.
+    for name in ["carried", "rebound"] {
+        let root = scratch(name);
+        let (guest, config, btf) = fixture_guest(&root, "6.8-test", "");
+        let (arch, pages) = host_props();
+        let (obj_path, obj_sha) = garbage_object(&root);
+        let body = if name == "rebound" {
+            rebound_provisional_body(&config, &btf, &obj_sha, &arch, pages)
+        } else {
+            candidate_body()
+        };
+        write_profile(&root, "linux-7.0.14-x86-journal-provisional.json", &body);
+        let out = root.join("cap");
+        let mut opts = RecordOptions {
+            output: out.to_str().expect("utf-8").to_string(),
+            capabilities: "conversion-journal".to_string(),
+            ..Default::default()
+        };
+        // The rebound case binds every leg, including the
+        // hashed object it selects: the floor must win over
+        // an otherwise fully rebound admission.
+        if name == "rebound" {
+            opts.journal_object = obj_path.to_str().expect("utf-8").to_string();
+        }
+        let mut writer = MemWriter::new();
+        let result = run_collector_with(
+            guest.to_str().expect("utf-8"),
+            root.to_str().expect("utf-8"),
+            opts,
+            &mut writer,
+        );
+        assert_eq!(result.exit_code, 3, "{name}: {}", result.diagnostic);
+        assert_eq!(result.diagnostic, "journal_profile_not_admitted", "{name}");
+        assert!(
+            result.fix.contains("needs kernel") && result.fix.contains("(this kernel: "),
+            "{name}: floor gate wins: {}",
+            result.fix
+        );
+        assert!(!writer.created);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
 fn dispatch_profile_edit_alone_never_admits() {
     // Flipping the status word without bindings (or with forged
-    // bindings that match nothing live) still refuses: a profile
-    // edit alone is not admission.
+    // bindings that match nothing) still refuses at its own
+    // gate: a profile edit alone is not admission. Controlled
+    // fixture root (fixed release/config/BTF), never the live
+    // host — the intended gate, not the host's floor, decides.
     let root = scratch("edit");
+    let (guest, _, _) = fixture_guest(&root, "7.2.13-test", "");
+    let guest = guest.to_str().expect("utf-8").to_string();
     let flipped =
         candidate_body().replacen("\"status\": \"unadmitted\"", "\"status\": \"admitted\"", 1);
     write_profile(&root, "linux-7.0.14-x86-journal-provisional.json", &flipped);
@@ -1042,15 +1284,21 @@ fn dispatch_profile_edit_alone_never_admits() {
             ..Default::default()
         };
         let mut writer = MemWriter::new();
-        let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+        let result = run_collector_with(&guest, root.to_str().expect("utf-8"), opts, &mut writer);
         assert!(!writer.created);
         result
     };
+    // The provisional id refuses at the status gate whatever
+    // its status word declares.
     let edited = run();
     assert_eq!(edited.exit_code, 3);
     assert_eq!(edited.diagnostic, "journal_profile_not_admitted");
-    assert!(!edited.fix.is_empty());
-    let forged = admitted_body(
+    assert!(
+        edited.fix.contains("not admitted"),
+        "status gate names admission: {}",
+        edited.fix
+    );
+    let forged = rebound_provisional_body(
         &"00".repeat(32),
         &"11".repeat(32),
         &"22".repeat(32),
@@ -1061,50 +1309,60 @@ fn dispatch_profile_edit_alone_never_admits() {
     let forged_out = run();
     assert_eq!(forged_out.exit_code, 3);
     assert_eq!(forged_out.diagnostic, "journal_profile_not_admitted");
-    assert!(!forged_out.fix.is_empty());
+    assert!(
+        forged_out.fix.contains("not admitted"),
+        "status gate still names admission: {}",
+        forged_out.fix
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn dispatch_evidence_mismatch_matrix() {
-    // Admitted status with exactly one rebound leg wrong refuses
-    // on every leg: config, BTF, object, architecture, page size.
-    // Each refusal names its leg in the fix line.
-    let Some((_release, arch, pages, config, btf)) = live_bindings() else {
-        eprintln!("skip: live config/BTF unmeasurable on this host");
-        return;
-    };
+    // Admitted production status with exactly one rebound leg
+    // wrong refuses on every leg: config, BTF, object,
+    // architecture, page size. Each refusal names its leg in
+    // the fix line. Explicit SNP selection over controlled
+    // fixture evidence with no verdict note (unknown verdict,
+    // no conflict): binding legs refuse before runtime. No
+    // live config/BTF, no self-skip.
     let root = scratch("mm");
+    let (arch, pages) = host_props();
+    let (guest, config, btf) = fixture_guest(&root, "7.2.13-test", "");
+    let guest = guest.to_str().expect("utf-8").to_string();
+    let profiles = root.to_str().expect("utf-8").to_string();
     let (obj_path, obj_sha) = garbage_object(&root);
     let wrong = "ff".repeat(32);
     let cases: Vec<(&str, String, &str)> = vec![
         (
             "config",
-            admitted_body(&wrong, &btf, &obj_sha, &arch, pages),
+            snp_body(&wrong, &btf, &obj_sha, &arch, pages),
             "config",
         ),
         (
             "btf",
-            admitted_body(&config, &wrong, &obj_sha, &arch, pages),
+            snp_body(&config, &wrong, &obj_sha, &arch, pages),
             "btf",
         ),
         (
             "object",
-            admitted_body(&config, &btf, &wrong, &arch, pages),
+            snp_body(&config, &btf, &wrong, &arch, pages),
             "object",
         ),
     ];
     for (leg, body, fix_word) in cases {
-        write_profile(&root, "linux-7.0.14-x86-journal-provisional.json", &body);
+        write_profile(&root, &format!("{JOURNAL_SNP_ID}.json"), &body);
         let out = root.join(format!("cap-{leg}"));
         let opts = RecordOptions {
             output: out.to_str().expect("utf-8").to_string(),
             capabilities: "conversion-journal".to_string(),
+            profile: JOURNAL_SNP_ID.to_string(),
+            has_profile: true,
             journal_object: obj_path.to_str().expect("utf-8").to_string(),
             ..Default::default()
         };
         let mut writer = MemWriter::new();
-        let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+        let result = run_collector_with(&guest, &profiles, opts, &mut writer);
         assert_eq!(result.exit_code, 3, "{leg}: {}", result.diagnostic);
         assert_eq!(result.diagnostic, "journal_profile_not_admitted", "{leg}");
         assert!(
@@ -1115,46 +1373,42 @@ fn dispatch_evidence_mismatch_matrix() {
         assert!(!writer.created, "{leg} created output");
     }
     // Architecture and page size bind from the same carried
-    // profile fields the live host must match.
+    // profile fields the host properties must match.
     let wrong_arch = if arch == "aarch64" {
         "x86_64"
     } else {
         "aarch64"
     };
-    let arch_body = admitted_body(&config, &btf, &obj_sha, wrong_arch, pages);
-    write_profile(
-        &root,
-        "linux-7.0.14-x86-journal-provisional.json",
-        &arch_body,
-    );
+    let arch_body = snp_body(&config, &btf, &obj_sha, wrong_arch, pages);
+    write_profile(&root, &format!("{JOURNAL_SNP_ID}.json"), &arch_body);
     let out = root.join("cap-arch");
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
         capabilities: "conversion-journal".to_string(),
+        profile: JOURNAL_SNP_ID.to_string(),
+        has_profile: true,
         journal_object: obj_path.to_str().expect("utf-8").to_string(),
         ..Default::default()
     };
     let mut writer = MemWriter::new();
-    let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+    let result = run_collector_with(&guest, &profiles, opts, &mut writer);
     assert_eq!(result.exit_code, 3);
     assert_eq!(result.diagnostic, "journal_profile_not_admitted");
     assert!(result.fix.contains("architecture"), "fix: {}", result.fix);
     let wrong_pages = if pages == 8192 { 4096 } else { 8192 };
-    let page_body = admitted_body(&config, &btf, &obj_sha, &arch, wrong_pages);
-    write_profile(
-        &root,
-        "linux-7.0.14-x86-journal-provisional.json",
-        &page_body,
-    );
+    let page_body = snp_body(&config, &btf, &obj_sha, &arch, wrong_pages);
+    write_profile(&root, &format!("{JOURNAL_SNP_ID}.json"), &page_body);
     let out = root.join("cap-page");
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
         capabilities: "conversion-journal".to_string(),
+        profile: JOURNAL_SNP_ID.to_string(),
+        has_profile: true,
         journal_object: obj_path.to_str().expect("utf-8").to_string(),
         ..Default::default()
     };
     let mut writer = MemWriter::new();
-    let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+    let result = run_collector_with(&guest, &profiles, opts, &mut writer);
     assert_eq!(result.exit_code, 3);
     assert_eq!(result.diagnostic, "journal_profile_not_admitted");
     assert!(result.fix.contains("page"), "fix: {}", result.fix);
@@ -1172,9 +1426,25 @@ fn matrix_mixed_collection_uses_both_sources() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1227,9 +1497,25 @@ fn matrix_attach_failure_refuses_cleanly() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1259,9 +1545,25 @@ fn matrix_journal_only_refusal_carries_rollback_detail() {
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
     writer.residual = "scripted residual".to_string();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1285,9 +1587,25 @@ fn matrix_control_write_failure_refuses() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1309,9 +1627,25 @@ fn matrix_read_failure_goes_error_path() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1336,9 +1670,25 @@ fn matrix_write_failure_marks_unfinalizable() {
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
     writer.fail_append_at = 1;
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1359,9 +1709,25 @@ fn matrix_stop_signal_closes_journal_run() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::new(3);
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1391,9 +1757,25 @@ fn matrix_duration_timeout_closes_journal_run() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1423,9 +1805,25 @@ fn matrix_initial_and_open_checkpoints() {
     let mut clock = ScriptClock::new(1_000_000_000, 1_000_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1468,9 +1866,25 @@ fn matrix_writer_reader_roundtrip() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = LiveWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,

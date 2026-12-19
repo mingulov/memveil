@@ -57,7 +57,8 @@ from test_canonical import (check_clamp_extras,
 from test_copy_semantics import check_window as check_copy_window
 from test_faults import judge_faults_capture
 from test_lifecycle import check_step, expected_effective
-from test_record3 import (_events, check_record3_capture)
+from test_record3 import (_events, check_record3_capture,
+                          check_record3_witness)
 from test_saturation import judge_saturation_flood
 from test_stop_races import judge_stop_cycles
 
@@ -123,8 +124,9 @@ def check(name, cond, detail=""):
     return bool(cond)
 
 
-def consumer_run(args, timeout=120):
-    return subprocess.run([score.CONSUMER_RELEASE] + args,
+def consumer_run(args, timeout=120, binary=None):
+    exe = binary or score.CONSUMER_RELEASE
+    return subprocess.run([exe] + args,
                           capture_output=True, text=True,
                           timeout=timeout)
 
@@ -134,15 +136,23 @@ def consumer_run(args, timeout=120):
 SIZES = (512, 1024, 2048, 4096)
 
 
-def replay_consumer(tmp, tag, ring, wire, counts):
-    """Decode synthetic wire through the real consumer."""
+def replay_consumer(tmp, tag, ring, wire, counts,
+                    binary=None):
+    """Decode synthetic wire through the real consumer.
+
+    binary names the built executable under check; without
+    it the call falls back to the in-tree path (kept only
+    for out-of-band callers — the self-test always passes
+    the build it just stamped).
+    """
     wire_path = os.path.join(tmp, "%s.wire" % tag)
     with open(wire_path, "wb") as handle:
         handle.write(wire)
     out = os.path.join(tmp, "%s.txt" % tag)
     proc = consumer_run(["--replay", wire_path, ring, out,
                          "--counts", ",".join(
-                             str(v) for v in counts)])
+                             str(v) for v in counts)],
+                        binary=binary)
     if proc.returncode != 0:
         raise ValueError("replay %s failed: %s"
                          % (tag, proc.stdout.strip()[-200:]))
@@ -631,6 +641,8 @@ def judge_record3_capture(files):
     if eff != witnessed:
         bad.append("r3: copy bytes %d != witnessed %d"
                    % (eff, witnessed))
+    bad += check_record3_witness(ops_log, events, "r3",
+                                 per_op=frozen["n"]["per_op"])
     return sorted(bad)
 
 
@@ -908,11 +920,21 @@ def self_test_gate_constants():
 # -- Unarmed self-test: consumer build + layouts ----------------
 
 def self_test_consumer_build():
-    """Release consumer builds pinned; its self-check is green."""
+    """Release consumer builds pinned; its self-check is green.
+
+    Returns (ok, binary): every later offline check runs
+    the built executable, never the assumed in-tree path,
+    so an alternate target dir cannot silently validate
+    stale bytes. On a failed build the path falls back to
+    the in-tree default so the later checks still execute
+    (and fail loudly when it is absent).
+    """
     try:
         built = score.build_consumer()
     except ValueError as exc:
-        return check("build-consumer", False, str(exc)[:300])
+        return (check("build-consumer", False,
+                      str(exc)[:300]),
+                score.CONSUMER_RELEASE)
     ok = True
     ok = check("build-consumer",
                os.path.isfile(built["path"])) and ok
@@ -921,7 +943,8 @@ def self_test_consumer_build():
                and built["build"]["locked"].get("aya-obj")
                == "0.3.0",
                "%r" % (built["build"]["locked"],)) and ok
-    proc = consumer_run(["--self-check"])
+    proc = consumer_run(["--self-check"],
+                        binary=built["path"])
     ok = check("build-self-check",
                proc.returncode == 0 and "ok" in proc.stdout,
                (proc.stdout + proc.stderr).strip()[-200:]) \
@@ -930,14 +953,15 @@ def self_test_consumer_build():
         "--verify-layout",
         str(REPO / "tests/vm/fixtures/aya/"
                    "swiotlb_lifecycle.bpf.o"),
-        "mv_lifecycle"])
+        "mv_lifecycle"],
+        binary=built["path"])
     parsed = score.parse_verify_layout(digest_proc.stdout)
     ok = check("build-sha-agrees",
                parsed["sha256"] == sha_file(
                    str(REPO / "tests/vm/fixtures/aya/"
                              "swiotlb_lifecycle.bpf.o"))
                == core.FIXTURE_LC_SHA256) and ok
-    return ok
+    return ok, built["path"]
 
 
 LAYOUT_WANT = {
@@ -1026,14 +1050,15 @@ LAYOUT_WANT = {
 }
 
 
-def self_test_layouts(tmp, pairs):
+def self_test_layouts(tmp, pairs, binary=None):
     """Fixture and test layouts verified against pinned bytes, offline."""
     rings = {"lc": "mv_lifecycle", "cp": "mv_copies"}
     ok = True
     for (name, channel), want in sorted(LAYOUT_WANT.items()):
         proc = consumer_run(["--verify-layout",
                              pairs[name][channel]["path"],
-                             rings[channel]])
+                             rings[channel]],
+                            binary=binary)
         parsed = score.parse_verify_layout(proc.stdout)
         tag = "layout-%s-%s" % (name, channel)
         good = proc.returncode == 0 \
@@ -1061,14 +1086,16 @@ def self_test_layouts(tmp, pairs):
                    == pairs[name][channel]["sha256"]) and ok
     proc = consumer_run(["--verify-layout",
                          pairs["c9"]["cp"]["path"],
-                         "mv_lifecycle"])
+                         "mv_lifecycle"],
+                        binary=binary)
     ok = check("layout-cross-channel",
                proc.returncode == 1
                and "neither family" in proc.stdout,
                "exit=%d" % proc.returncode) and ok
     proc = consumer_run(["--verify-layout",
                          pairs["test"]["lc"]["path"],
-                         "mv_copies"])
+                         "mv_copies"],
+                        binary=binary)
     ok = check("layout-cross-channel-test",
                proc.returncode == 1
                and "neither family" in proc.stdout,
@@ -1076,7 +1103,7 @@ def self_test_layouts(tmp, pairs):
     return ok
 
 
-def self_test_wrong_pair(pairs):
+def self_test_wrong_pair(pairs, binary=None):
     """Wrong-pair refusals through the real consume entrypoint.
 
     The digest and family gates fire before any privilege or
@@ -1110,7 +1137,7 @@ def self_test_wrong_pair(pairs):
          "exactly the mv_lifecycle program set"),
     ]
     for name, argv, want in cases:
-        proc = consumer_run(argv)
+        proc = consumer_run(argv, binary=binary)
         ok = check("refuse-%s" % name,
                    proc.returncode == 1
                    and want in proc.stdout,
@@ -1180,6 +1207,172 @@ def self_test_test_objects(tmp):
     return ok
 
 
+def self_test_staging_inputs(tmp):
+    """Release staging: binary plus OUT_DIR objects bound to the manifest."""
+    ok = True
+    expected = {
+        "attempt": "a" * 64, "lifecycle": "b" * 64, "copy": "c" * 64,
+        "journal": "d" * 64, "direct-map": "e" * 64, "lifetimes": "f" * 64,
+        "dma": "1" * 64, "buffers": "2" * 64, "host-ghcb": "3" * 64,
+        "host-tdx": "4" * 64, "host-vmbus": "5" * 64,
+    }
+    manifest_text = "".join(f"{channel} {digest}\n"
+                            for channel, digest in expected.items())
+    manifest = core.parse_embedded_manifest(manifest_text)
+    ok = check("stage-parse-ok", manifest == expected) and ok
+    for bad in (
+        "bogus line\n",
+        manifest_text.replace(f"host-tdx {expected['host-tdx']}\n", ""),
+        manifest_text + f"host-tdx {expected['host-tdx']}\n",
+    ):
+        try:
+            core.parse_embedded_manifest(bad)
+            ok = check("stage-parse-bad", False, "accepted") and ok
+        except ValueError as exc:
+            ok = check("stage-parse-bad", "manifest" in str(exc),
+                       str(exc)[:160]) and ok
+
+    bodies = _FAKE_BODIES
+    fake = os.path.join(tmp, "fake-release")
+    blobs = _fake_release_repo(fake, bodies)
+    try:
+        staged_binary = core.resolve_release_binary(fake)
+    except ValueError as exc:
+        return check("stage-resolve", False, str(exc)[:160]) and ok
+    ok = check("stage-resolve",
+               staged_binary == os.path.join(
+                   fake, "target", "release", "memveil")) and ok
+    try:
+        out_dir = core.resolve_bpf_out_dir(
+            os.path.join(fake, "target", "release"))
+    except ValueError as exc:
+        return check("stage-out-dir", False, str(exc)[:160]) and ok
+    ok = check("stage-out-dir", out_dir.endswith(
+        os.path.join("memveil", "unit0", "out"))) and ok
+    saved, score.launch_build = score.launch_build, \
+        lambda repo: {"source_commit": "a" * 40,
+                      "tree_clean": True}
+    try:
+        inputs = core.materialize(
+            fake, os.path.join(tmp, "fake-inputs"))
+    except (ValueError, OSError) as exc:
+        return check("stage-materialize", False,
+                     str(exc)[:200]) and ok
+    finally:
+        score.launch_build = saved
+    ok = check("stage-materialize",
+               inputs["binary"]["sha256"]
+               == sha_file(inputs["binary"]["path"])
+               and inputs["lc"]["sha256"] == blobs["lifecycle"]
+               and inputs["cp"]["sha256"] == blobs["copy"]
+               and inputs["attempt"]["sha256"] == blobs["attempt"]
+               and inputs["profile"]["sha256"]
+               == core.PROFILE_SHA256) and ok
+    drifted = os.path.join(tmp, "fake-drift")
+    _fake_release_repo(drifted, bodies)
+    with open(os.path.join(
+            drifted, "target", "release", "build", "memveil",
+            "unit0", "out", "memveil-ebpf-copy"), "wb") as handle:
+        handle.write(b"tampered-copy-elf")
+    saved, score.launch_build = score.launch_build, \
+        lambda repo: {"source_commit": "a" * 40,
+                      "tree_clean": True}
+    try:
+        core.materialize(drifted,
+                         os.path.join(tmp, "fake-drift-out"))
+        ok = check("stage-manifest-drift", False, "accepted") and ok
+    except ValueError as exc:
+        ok = check("stage-manifest-drift",
+                   "manifest" in str(exc),
+                   str(exc)[:200]) and ok
+    finally:
+        score.launch_build = saved
+    empty = os.path.join(tmp, "fake-empty")
+    os.makedirs(empty, exist_ok=True)
+    try:
+        core.resolve_release_binary(empty)
+        ok = check("stage-missing-binary", False, "accepted") and ok
+    except ValueError as exc:
+        ok = check("stage-missing-binary",
+                   "cargo build --release" in str(exc),
+                   str(exc)[:200]) and ok
+    no_bpf = os.path.join(tmp, "fake-no-bpf")
+    os.makedirs(os.path.join(no_bpf, "target", "release"),
+                exist_ok=True)
+    with open(os.path.join(no_bpf, "target", "release",
+                            "memveil"), "wb") as handle:
+        handle.write(b"fake")
+    try:
+        core.resolve_bpf_out_dir(
+            os.path.join(no_bpf, "target", "release"))
+        ok = check("stage-no-bpf", False, "accepted") and ok
+    except ValueError as exc:
+        ok = check("stage-no-bpf",
+                   "cargo build --release" in str(exc),
+                   str(exc)[:200]) and ok
+    twin = os.path.join(tmp, "fake-twin")
+    first = os.path.join(twin, "target", "release", "build",
+                         "memveil", "aaa", "out")
+    second = os.path.join(twin, "target", "release", "build",
+                          "memveil", "bbb", "out")
+    for path in (first, second):
+        os.makedirs(path, exist_ok=True)
+        for channel in core.RELEASE_CHANNELS:
+            with open(os.path.join(
+                    path, "memveil-ebpf-" + channel), "wb") as handle:
+                handle.write(b"bodies agree")
+    old, new = 1700000000.0, 1700000100.0
+    for channel in core.RELEASE_CHANNELS:
+        os.utime(os.path.join(first, "memveil-ebpf-" + channel),
+                 (old, old))
+        os.utime(os.path.join(second, "memveil-ebpf-" + channel),
+                 (new, new))
+    try:
+        picked = core.resolve_bpf_out_dir(
+            os.path.join(twin, "target", "release"))
+    except ValueError as exc:
+        return check("stage-newest-wins", False,
+                     str(exc)[:160]) and ok
+    ok = check("stage-newest-wins", picked == second, picked) and ok
+    with open(os.path.join(second, "memveil-ebpf-copy"),
+              "wb") as handle:
+        handle.write(b"bodies diverge")
+    os.utime(os.path.join(second, "memveil-ebpf-copy"), (new, new))
+    try:
+        core.resolve_bpf_out_dir(
+            os.path.join(twin, "target", "release"))
+        ok = check("stage-divergent", False, "accepted") and ok
+    except ValueError as exc:
+        ok = check("stage-divergent", "divergent" in str(exc),
+                   str(exc)[:200]) and ok
+    gate = argparse.Namespace(
+        binary="/w/memveil", profile="/w/prof.json",
+        profiles_dir="/w/profiles", attempt_obj="/w/at.o",
+        lc_obj="/w/lc.o", cp_obj="/w/cp.o")
+    embedded = battery_guest.record_argv(
+        gate, 30, ("copy-actual",), "/w/cap")
+    ok = check("stage-embedded-argv",
+               "--object" not in embedded
+               and "--lc-object" not in embedded
+               and "--cp-object" not in embedded
+               and "--bridge" not in embedded
+               and embedded[1] == "record",
+               " ".join(embedded)) and ok
+    explicit = battery_guest.record_argv(
+        gate, 10, ("copy-actual",), "/w/cap",
+        objects={"attempt": "/w/bad-at.o", "lc": "/w/bad-lc.o",
+                 "cp": "/w/bad-cp.o"})
+    ok = check("stage-explicit-argv",
+               explicit[explicit.index("--object") + 1]
+               == "/w/bad-at.o"
+               and explicit[explicit.index("--lc-object") + 1]
+               == "/w/bad-lc.o"
+               and explicit[explicit.index("--cp-object") + 1]
+               == "/w/bad-cp.o",
+               " ".join(explicit)) and ok
+    return ok
+
+
 def self_test_prefix_rule():
     """Prefix expectations match the scripted rule exactly."""
     ok = True
@@ -1233,14 +1426,15 @@ def synth_identity(record=False):
 
 
 def synth_window_files(tmp, tag, lc_wire, lc_counts, cp_wire,
-                       cp_counts, oracle_text):
+                       cp_counts, oracle_text, binary=None):
     """Replay one synthetic window; return {name: Path}."""
     out = {}
     lc_path = replay_consumer(tmp, "%s-lc" % tag,
                               "mv_lifecycle", lc_wire,
-                              lc_counts)
+                              lc_counts, binary=binary)
     cp_path = replay_consumer(tmp, "%s-cp" % tag, "mv_copies",
-                              cp_wire, cp_counts)
+                              cp_wire, cp_counts,
+                              binary=binary)
     oracle_path = os.path.join(tmp, "%s-oracle.log" % tag)
     with open(oracle_path, "w") as handle:
         handle.write(oracle_text)
@@ -1250,7 +1444,7 @@ def synth_window_files(tmp, tag, lc_wire, lc_counts, cp_wire,
     return out
 
 
-def synth_case_files(tmp, windows):
+def synth_case_files(tmp, windows, binary=None):
     """Full synthetic export set for one consumer case."""
     files = {}
     ident_path = os.path.join(tmp, "identity.json")
@@ -1262,11 +1456,11 @@ def synth_case_files(tmp, windows):
             oracle_text in windows:
         files.update(synth_window_files(
             tmp, tag, lc_wire, lc_counts, cp_wire,
-            cp_counts, oracle_text))
+            cp_counts, oracle_text, binary=binary))
     return files
 
 
-def self_test_matrix(tmp):
+def self_test_matrix(tmp, binary=None):
     """Matrix leg preserved: rates, multisets, bytes, pacing."""
     ok = True
     windows = []
@@ -1277,7 +1471,7 @@ def self_test_matrix(tmp):
         windows.append(("s%d" % delay_ms, lc_wire, lc_counts,
                         cp_wire, cp_counts,
                         oracle_script_log()))
-    files = synth_case_files(tmp, windows)
+    files = synth_case_files(tmp, windows, binary=binary)
     bad, _ = judge_case(files, "matrix", synth_manifest())
     ok = check("judge-matrix", bad == [],
                "; ".join(bad[:3])) and ok
@@ -1295,7 +1489,7 @@ def self_test_matrix(tmp):
     return ok
 
 
-def self_test_copy(tmp):
+def self_test_copy(tmp, binary=None):
     """Copy leg preserved: nested order, failed-outer survival."""
     ok = True
     lc_a, lc_ac, cp_a, cp_ac = scripted_wire()
@@ -1305,7 +1499,7 @@ def self_test_copy(tmp):
          oracle_script_log()),
         ("b", lc_b, lc_bc, cp_b, cp_bc,
          oracle_script_log(fail_op=2)),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "copy", synth_manifest())
     ok = check("judge-copy", bad == [],
                "; ".join(bad[:3])) and ok
@@ -1330,7 +1524,7 @@ def self_test_copy(tmp):
         "lifetime_ns=999\n"
     files = synth_case_files(tmp, [
         ("b", lc_b, lc_bc, cp_b, cp_bc, text),
-    ])
+    ], binary=binary)
     try:
         check_copy_window(files, "b", 2)
         ok = check("judge-copy-failouter-rel", False,
@@ -1340,7 +1534,7 @@ def self_test_copy(tmp):
     return ok
 
 
-def self_test_canonical(tmp):
+def self_test_canonical(tmp, binary=None):
     """Canonical legs preserved: clamp + early, selectable."""
     ok = True
     frozen = json.loads(SPEC.read_text())
@@ -1349,7 +1543,7 @@ def self_test_canonical(tmp):
     files = synth_case_files(tmp, [
         ("c", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_canonical_log(frozen["c"])),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "canonical-c",
                         synth_manifest())
     ok = check("judge-canonical-c", bad == [],
@@ -1359,7 +1553,7 @@ def self_test_canonical(tmp):
     files = synth_case_files(tmp, [
         ("e", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_canonical_log(frozen["e"])),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "canonical-e",
                         synth_manifest())
     ok = check("judge-canonical-e", bad == [],
@@ -1367,7 +1561,7 @@ def self_test_canonical(tmp):
     return ok
 
 
-def self_test_stop(tmp):
+def self_test_stop(tmp, binary=None):
     """Stop leg preserved: 5 cycles, victim, quiet, short."""
     ok = True
     lc_full, lc_full_c, cp_full, cp_full_c = scripted_wire()
@@ -1389,11 +1583,12 @@ def self_test_stop(tmp):
         ("c4", short_lc, short_lc_c, short_cp, short_cp_c,
          oracle),
     ]
-    files = synth_case_files(tmp, windows)
+    files = synth_case_files(tmp, windows, binary=binary)
     # Victim cycle: survivor lc plus oracle only; the cp
     # file never landed.
     solo = synth_window_files(tmp, "c1x", lc_full, lc_full_c,
-                              cp_full, cp_full_c, oracle)
+                              cp_full, cp_full_c, oracle,
+                              binary=binary)
     files["c1-lc.txt"] = solo["c1x-lc.txt"]
     files["c1-oracle.log"] = solo["c1x-oracle.log"]
     ledger = [
@@ -1433,7 +1628,7 @@ def self_test_stop(tmp):
     return ok
 
 
-def self_test_saturation(tmp):
+def self_test_saturation(tmp, binary=None):
     """Saturation judge preserved on a synthetic loss flood."""
     ok = True
     lc_wire, lc_counts, cp_wire, cp_counts = scripted_wire(
@@ -1441,7 +1636,7 @@ def self_test_saturation(tmp):
     files = synth_case_files(tmp, [
         ("flood", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_script_log()),
-    ])
+    ], binary=binary)
     reasons = judge_saturation_flood(files, ops=4)
     ok = check("judge-saturation", reasons == [],
                "; ".join(reasons[:3])) and ok
@@ -1450,7 +1645,7 @@ def self_test_saturation(tmp):
     files = synth_case_files(tmp, [
         ("flood", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_script_log()),
-    ])
+    ], binary=binary)
     reasons = judge_saturation_flood(files, ops=4)
     ok = check("judge-saturation-noloss",
                any("no loss induced" in reason
@@ -1459,14 +1654,14 @@ def self_test_saturation(tmp):
     return ok
 
 
-def self_test_skipsync(tmp):
+def self_test_skipsync(tmp, binary=None):
     """Skip-sync judge: pass plus the three refusal shapes."""
     ok = True
     lc_wire, lc_counts, cp_wire, cp_counts = scripted_wire()
     files = synth_case_files(tmp, [
         ("w", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_script_log(witness=True)),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "skipsync", synth_manifest())
     ok = check("judge-skipsync", bad == [],
                "; ".join(bad[:3])) and ok
@@ -1474,7 +1669,7 @@ def self_test_skipsync(tmp):
     files = synth_case_files(tmp, [
         ("w", b"", [0, 0, 0, 0, 0, 0],
          b"", [0, 0, 0, 0, 0, 0], ""),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "skipsync", synth_manifest())
     ok = check("judge-skipsync-empty",
                any("empty window" in reason
@@ -1486,7 +1681,7 @@ def self_test_skipsync(tmp):
     files = synth_case_files(tmp, [
         ("w", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_script_log(witness=True)),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "skipsync", synth_manifest())
     ok = check("judge-skipsync-flip",
                any("skip" in reason for reason in bad),
@@ -1499,7 +1694,7 @@ def self_test_skipsync(tmp):
     files = synth_case_files(tmp, [
         ("w", lc_wire, lc_counts, cp_wire, cp_counts,
          "\n".join(kept)),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "skipsync", synth_manifest())
     ok = check("judge-skipsync-norel",
                any("release" in reason for reason in bad),
@@ -1511,7 +1706,7 @@ def self_test_skipsync(tmp):
     lc_wire, lc_counts, cp_wire, cp_counts = scripted_wire()
     files = synth_case_files(tmp, [
         ("w", lc_wire, lc_counts, cp_wire, cp_counts, text),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "skipsync", synth_manifest())
     ok = check("judge-skipsync-torel",
                any("skip path" in reason for reason in bad),
@@ -1889,18 +2084,25 @@ def self_test_record3(tmp):
                           start + 200, 12)
     session = synth_session(session_id=session_id,
                             start_ns=1000000,
-                            span_ns=30000000000)
+                            span_ns=30000000000,
+                            detail_status="partial",
+                            detail_reason="detail loss 0; lifecycle "
+                            "loss counts are a lower bound")
     record = {"exit": 0, "ready": "ready session=r3"}
     oracle = ("[0.0] mv-oracle: op=0 attempt requested=4096 "
               "forced=0\n"
               "[0.0] mv-oracle: op=0 outcome=success "
               "mapping=0 mapped=4096\n"
+              "[0.0] mv-oracle: op=0 mapping=0 witness copy=map "
+              "copied=4096 verified=4096\n"
               "[0.0] mv-oracle: mapping=0 release "
               "lifetime_ns=10\n"
               "[0.0] mv-oracle: op=1 attempt requested=1024 "
               "forced=0\n"
               "[0.0] mv-oracle: op=1 outcome=success "
               "mapping=1 mapped=1024\n"
+              "[0.0] mv-oracle: op=1 mapping=1 witness copy=map "
+              "copied=1024 verified=1024\n"
               "[0.0] mv-oracle: mapping=1 release "
               "lifetime_ns=11\n"
               "[0.0] mv-oracle: script complete ops=2\n")
@@ -1944,6 +2146,22 @@ def self_test_record3(tmp):
     bad, _ = judge_case(files, "record3", synth_manifest())
     ok = check("judge-record3-decision",
                any("profile decision" in reason
+                   for reason in bad),
+               "; ".join(bad[:2])) and ok
+    # A partial without the lower-bound label still fails:
+    # only the honest lifecycle shape passes strict loss.
+    bare = dict(session)
+    bare["quality"] = dict(session["quality"])
+    bare["quality"]["detail"] = {
+        "status": "partial", "loss_count": "0",
+        "reason": "Detail loss 0"}
+    bare_path = os.path.join(tmp, "r3-bare-session.json")
+    with open(bare_path, "w") as handle:
+        handle.write(json.dumps(bare, sort_keys=True))
+    files["cap-session.json"] = Path(bare_path)
+    bad, _ = judge_case(files, "record3", synth_manifest())
+    ok = check("judge-record3-unlabeled-partial",
+               any("detail quality" in reason
                    for reason in bad),
                "; ".join(bad[:2])) and ok
     return ok
@@ -2790,12 +3008,11 @@ def self_test_f4_judge(tmp):
 
 def self_test_manifest(tmp):
     """Input manifest round-trip plus tamper refusals."""
-    dev = [REPO / "build" / "memveil",
-           REPO / "build" / "bpf" / "swiotlb_attempt.bpf.o",
-           REPO / "build" / "bpf" / "swiotlb_lifecycle.bpf.o",
-           REPO / "build" / "bpf" / "swiotlb_copy.bpf.o"]
-    if not all(p.is_file() for p in dev):
-        print("ok manifest SKIP (no dev build in tree)")
+    try:
+        binary = core.resolve_release_binary(str(REPO))
+        core.resolve_bpf_out_dir(os.path.dirname(binary))
+    except ValueError:
+        print("ok manifest SKIP (no release build in tree)")
         return True
     ok = True
     # Synthetic build record: the clean-tree gate owns its
@@ -3407,7 +3624,7 @@ def self_test_inputs_binding(tmp):
     return ok
 
 
-def self_test_receipt_drift(tmp):
+def self_test_receipt_drift(tmp, binary=None):
     """Receipt-time manifest must still equal the judged snapshot."""
     from types import SimpleNamespace
     import contextlib
@@ -3618,7 +3835,7 @@ def self_test_receipt_drift(tmp):
             tag = "w"
         files = synth_window_files(
             wire, tag, lc_wire, lc_counts, cp_wire,
-            cp_counts, oracle_text)
+            cp_counts, oracle_text, binary=binary)
         blob = {name: path.read_bytes()
                 for name, path in files.items()}
         digests = {"ko": guest_oracle.KO_SHA256}
@@ -4137,7 +4354,8 @@ def run_self_test(work=None):
     try:
         ok = self_test_pins() and ok
         ok = self_test_gate_constants() and ok
-        ok = self_test_consumer_build() and ok
+        build_ok, consumer = self_test_consumer_build()
+        ok = build_ok and ok
         pairs = {"c9": {
             "lc": {"path": str(
                 REPO / "tests/vm/fixtures/aya/"
@@ -4156,16 +4374,18 @@ def run_self_test(work=None):
                     REPO / "tests/vm/fixtures/aya-test/"
                            "swiotlb_copy-test.bpf.o"),
                     "sha256": core.TEST_CP_SHA256}}}
-        ok = self_test_layouts(tmp, pairs) and ok
-        ok = self_test_wrong_pair(pairs) and ok
+        ok = self_test_layouts(tmp, pairs,
+                                  binary=consumer) and ok
+        ok = self_test_wrong_pair(pairs, binary=consumer) and ok
         ok = self_test_test_objects(tmp) and ok
+        ok = self_test_staging_inputs(tmp) and ok
         ok = self_test_prefix_rule() and ok
-        ok = self_test_matrix(tmp) and ok
-        ok = self_test_copy(tmp) and ok
-        ok = self_test_canonical(tmp) and ok
-        ok = self_test_stop(tmp) and ok
-        ok = self_test_saturation(tmp) and ok
-        ok = self_test_skipsync(tmp) and ok
+        ok = self_test_matrix(tmp, binary=consumer) and ok
+        ok = self_test_copy(tmp, binary=consumer) and ok
+        ok = self_test_canonical(tmp, binary=consumer) and ok
+        ok = self_test_stop(tmp, binary=consumer) and ok
+        ok = self_test_saturation(tmp, binary=consumer) and ok
+        ok = self_test_skipsync(tmp, binary=consumer) and ok
         ok = self_test_loss_grammar() and ok
         ok = self_test_record3(tmp) and ok
         ok = self_test_faults(tmp) and ok
@@ -4177,7 +4397,7 @@ def run_self_test(work=None):
         ok = self_test_cmdline_budget(tmp) and ok
         ok = self_test_guest_inputs(tmp) and ok
         ok = self_test_inputs_binding(tmp) and ok
-        ok = self_test_receipt_drift(tmp) and ok
+        ok = self_test_receipt_drift(tmp, binary=consumer) and ok
         ok = self_test_inputs_manifest(tmp) and ok
         ok = self_test_export_spelling_guard() and ok
         ok = self_test_console_capture(tmp) and ok
@@ -4546,6 +4766,60 @@ def armed_boot_case(case, args, manifest_path, manifest,
     return 0
 
 
+def prepare_armed_inputs(repo, work, cases, argv,
+                         expect_release, runner_commit=None):
+    """Build, stage, and manifest one armed battery run.
+
+    The exact preparation armed_run boots from, factored
+    so the offline chain test drives it with only the
+    boot stubbed: release build plus materialize, consumer
+    build plus verified staging under the guest-visible
+    work dir (never the host build path), per-case inputs
+    docs, the run manifest, and the pre-boot verification.
+    Takes no lock and boots nothing. Returns
+    {"manifest_path", "manifest", "staged", "inputs",
+    "consumer", "release", "commit"}. Raises ValueError or
+    OSError like the steps it runs.
+    """
+    release = core.build_release(repo)
+    inputs = core.materialize(
+        repo, os.path.join(work, "inputs"), built=release)
+    inputs["build"]["release_build"] = release
+    built = score.build_consumer()
+    consumer = core.stage_consumer(work, built)
+    commit = runner_commit or core.git_head(repo)
+    manifest_path = os.path.join(work, "inputs.json")
+    if "saturation" in cases:
+        test_pair = core.materialize_test_objects(
+            repo, os.path.join(work, "test-objects"))
+        guest_pair = {"bound": True, "lc": test_pair["lc"],
+                      "cp": test_pair["cp"]}
+        manifest_pair = {
+            "lc": {"path": test_pair["lc"]["path"]},
+            "cp": {"path": test_pair["cp"]["path"]}}
+    else:
+        guest_pair = None
+        manifest_pair = None
+    staged = write_guest_inputs_docs(
+        work, cases, manifest_path, consumer, inputs,
+        guest_pair, expect_release)
+    manifest = core.write_input_manifest(
+        manifest_path, inputs,
+        {"sha256": consumer["sha256"],
+         "build": consumer["build"]},
+        cases, argv, commit, test_objects=manifest_pair,
+        guest_inputs=staged)
+    reasons = core.verify_input_manifest(
+        manifest, consumer["path"])
+    if reasons:
+        raise ValueError("armed inputs refused: %s"
+                         % "; ".join(reasons))
+    return {"manifest_path": manifest_path,
+            "manifest": manifest, "staged": staged,
+            "inputs": inputs, "consumer": consumer,
+            "release": release, "commit": commit}
+
+
 def armed_run(args):
     """Armed battery: one pinned boot per selected case."""
     if os.environ.get(ARM_ENV) != "1":
@@ -4584,53 +4858,16 @@ def armed_run(args):
     work = Path(tempfile.mkdtemp(prefix="battery-",
                                  dir=str(lock_dir)))
     try:
-        inputs = core.materialize(
-            str(REPO), str(work / "inputs"))
-        built = score.build_consumer()
-        commit = core.git_head(str(REPO))
+        prep = prepare_armed_inputs(
+            str(REPO), str(work), cases, sys.argv,
+            args.expect_release)
     except (ValueError, OSError) as exc:
         print("FAIL vm-battery: %s" % exc)
         shutil.rmtree(work, ignore_errors=True)
         return 1
-    manifest_path = work / "inputs.json"
-    # The saturation case runs on the staged 4 KiB test
-    # pair; every other case leaves it unbound, and the
-    # writers refuse a saturation run without it.
-    if "saturation" in cases:
-        try:
-            test_pair = core.materialize_test_objects(
-                str(REPO), str(work / "test-objects"))
-        except (ValueError, OSError) as exc:
-            print("FAIL vm-battery: %s" % exc)
-            shutil.rmtree(work, ignore_errors=True)
-            return 1
-        guest_pair = {"bound": True, "lc": test_pair["lc"],
-                      "cp": test_pair["cp"]}
-        manifest_pair = {
-            "lc": {"path": test_pair["lc"]["path"]},
-            "cp": {"path": test_pair["cp"]["path"]}}
-    else:
-        guest_pair = None
-        manifest_pair = None
-    try:
-        staged = write_guest_inputs_docs(
-            str(work), cases, manifest_path, built, inputs,
-            guest_pair, args.expect_release)
-    except (ValueError, OSError) as exc:
-        print("FAIL vm-battery: %s" % exc)
-        shutil.rmtree(work, ignore_errors=True)
-        return 1
-    manifest = core.write_input_manifest(
-        str(manifest_path), inputs,
-        {"sha256": built["sha256"], "build": built["build"]},
-        cases, sys.argv, commit, test_objects=manifest_pair,
-        guest_inputs=staged)
-    reasons = core.verify_input_manifest(manifest,
-                                         built["path"])
-    if reasons:
-        print("FAIL vm-battery: %s" % "; ".join(reasons))
-        shutil.rmtree(work, ignore_errors=True)
-        return 1
+    manifest_path = Path(prep["manifest_path"])
+    manifest = prep["manifest"]
+    staged = prep["staged"]
     lease = (lock_dir / "suite.lock").open("a+")
     try:
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -4675,6 +4912,611 @@ def test_self_test_unarmed(tmp_path):
     assert run_self_test(work=str(tmp_path / "self"))
 
 
+def _stub_toolchain(tmp_path):
+    """Fake cargo/rustc recording argv, cwd, and toolchain env."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "calls.log"
+    (bindir / "cargo").write_text(
+        "#!/bin/sh\n"
+        "echo \"cargo pwd=$(pwd) argv=$* "
+        "rustup=${RUSTUP_TOOLCHAIN-unset}\" >> \"%s\"\n"
+        "if [ \"$1\" = \"metadata\" ]; then\n"
+        # Faithful miniature of cargo target-dir
+        # resolution: the build env overrides win in
+        # cargo's precedence order, else the manifest
+        # dir's in-tree target dir.
+        "  dir=\"\"\n"
+        "  prev=\"\"\n"
+        "  for arg in \"$@\"; do\n"
+        "    if [ \"$prev\" = \"--manifest-path\" ]; then\n"
+        "      dir=$(dirname \"$arg\")\n"
+        "    fi\n"
+        "    prev=\"$arg\"\n"
+        "  done\n"
+        "  if [ -n \"${CARGO_BUILD_TARGET_DIR:-}\" ]; then\n"
+        "    target=\"$CARGO_BUILD_TARGET_DIR\"\n"
+        "  elif [ -n \"${CARGO_TARGET_DIR:-}\" ]; then\n"
+        "    target=\"$CARGO_TARGET_DIR\"\n"
+        "  else\n"
+        "    target=\"$dir/target\"\n"
+        "  fi\n"
+        "  printf '{\"target_directory\":\"%%s\"}\\n' \"$target\"\n"
+        "  exit 0\n"
+        "fi\n"
+        "if [ \"$1\" = \"build\" ]; then\n"
+        # Faithful miniature of cargo's executable report:
+        # the build env overrides win in cargo's precedence
+        # order, and a target triple qualifies the bindir
+        # below the reported base. Both owned binaries are
+        # reported; the caller selects its own.
+        "  if [ -n \"${CARGO_BUILD_TARGET_DIR:-}\" ]; then\n"
+        "    base=\"$CARGO_BUILD_TARGET_DIR\"\n"
+        "  elif [ -n \"${CARGO_TARGET_DIR:-}\" ]; then\n"
+        "    base=\"$CARGO_TARGET_DIR\"\n"
+        "  else\n"
+        "    base=\"$(pwd)/target\"\n"
+        "  fi\n"
+        "  if [ -n \"${CARGO_BUILD_TARGET:-}\" ]; then\n"
+        "    bindir=\"$base/$CARGO_BUILD_TARGET/release\"\n"
+        "  else\n"
+        "    bindir=\"$base/release\"\n"
+        "  fi\n"
+        "  printf '{\"reason\":\"compiler-artifact\","
+        "\"package_id\":\"path+file:///stub/memveil#memveil@0.3.0\","
+        "\"manifest_path\":\"%%s/Cargo.toml\","
+        "\"target\":{\"kind\":[\"bin\"],\"name\":\"memveil\"},"
+        "\"executable\":\"%%s/memveil\",\"fresh\":true}\\n' "
+        "\"$(pwd)\" \"$bindir\"\n"
+        "  printf '{\"reason\":\"compiler-artifact\","
+        "\"package_id\":\"path+file:///stub/consumer"
+        "#memveil-stress-consumer@0.0.0\","
+        "\"manifest_path\":\"%%s/Cargo.toml\","
+        "\"target\":{\"kind\":[\"bin\"],\"name\":\"stress-consume\"},"
+        "\"executable\":\"%%s/stress-consume\",\"fresh\":true}\\n' "
+        "\"$(pwd)\" \"$bindir\"\n"
+        "fi\n"
+        "echo \"cargo-stub 0.0.0\"\n"
+        "exit ${STUB_CARGO_EXIT:-0}\n" % log)
+    (bindir / "rustc").write_text(
+        "#!/bin/sh\n"
+        "echo \"rustc argv=$* "
+        "rustup=${RUSTUP_TOOLCHAIN-unset}\" >> \"%s\"\n"
+        "echo \"rustc-stub 0.0.0\"\n"
+        "exit 0\n" % log)
+    os.chmod(bindir / "cargo", 0o755)
+    os.chmod(bindir / "rustc", 0o755)
+    return bindir, log
+
+
+def _stub_repo(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "target" / "release").mkdir(parents=True)
+    (repo / "target" / "release" / "memveil").write_text("elf")
+    return repo
+
+
+def _fake_release_repo(root, artifacts, target="target"):
+    """Stub release layout: manifest-pinned binary plus OUT_DIR objects."""
+    out_dir = os.path.join(
+        root, target, "release", "build", "memveil",
+        "unit0", "out")
+    os.makedirs(out_dir, exist_ok=True)
+    blobs = {}
+    for channel, body in artifacts.items():
+        path = os.path.join(out_dir, "memveil-ebpf-" + channel)
+        with open(path, "wb") as handle:
+            handle.write(body)
+        blobs[channel] = hashlib.sha256(body).hexdigest()
+    script = os.path.join(root, target, "release", "memveil")
+    with open(script, "w") as handle:
+        handle.write("#!/bin/sh\n"
+                     "if [ \"$1\" = \"--embedded-manifest\" ]; then\n"
+                     "printf '%s'\n"
+                     "exit 0\nfi\nexit 2\n"
+                     % "".join("%s %s\\n" % (channel, blobs[channel])
+                               for channel in core.RELEASE_CHANNELS))
+    os.chmod(script, 0o755)
+    profile = Path(root) / core.PROFILE_REL
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(REPO / core.PROFILE_REL, profile)
+    lock_dir = os.path.join(root, "tests", "vm")
+    os.makedirs(lock_dir, exist_ok=True)
+    shutil.copyfile(str(REPO / "tests" / "vm" / "kernels.lock.json"),
+                    os.path.join(lock_dir, "kernels.lock.json"))
+    return blobs
+
+
+_FAKE_BODIES = {
+    channel: f"fake-{channel}-elf".encode("ascii")
+    for channel in core.RELEASE_CHANNELS
+}
+
+
+def test_build_release_honors_cargo_target_dir(tmp_path, monkeypatch):
+    bindir, log = _stub_toolchain(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = tmp_path / "elsewhere"
+    (target / "release").mkdir(parents=True)
+    binary = target / "release" / "memveil"
+    binary.write_text("elsewhere-elf")
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    monkeypatch.delenv("CARGO_BUILD_TARGET_DIR", raising=False)
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    stamp = core.build_release(str(repo))
+    assert stamp["binary"] == str(binary), stamp
+    assert stamp["binary_sha256"] == hashlib.sha256(
+        b"elsewhere-elf").hexdigest(), stamp
+
+
+def test_cargo_target_dir_honors_build_env_override(
+        tmp_path, monkeypatch):
+    alt = tmp_path / "build-env-target"
+    alt.mkdir()
+    monkeypatch.setenv("CARGO_BUILD_TARGET_DIR", str(alt))
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    assert score.cargo_target_dir(str(REPO)) == str(alt)
+
+
+def test_cargo_target_dir_honors_config_target_dir(
+        tmp_path, monkeypatch):
+    proj = tmp_path / "cfgproj"
+    (proj / "src").mkdir(parents=True)
+    (proj / ".cargo").mkdir(parents=True)
+    (proj / "Cargo.toml").write_text(
+        "[package]\nname = \"cfgproj\"\nversion = \"0.0.0\"\n"
+        "edition = \"2021\"\n")
+    (proj / "src" / "main.rs").write_text("fn main() {}\n")
+    alt = tmp_path / "cfg-target"
+    (proj / ".cargo" / "config.toml").write_text(
+        "[build]\ntarget-dir = \"%s\"\n" % alt)
+    monkeypatch.delenv("CARGO_BUILD_TARGET_DIR", raising=False)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    assert score.cargo_target_dir(str(proj)) == str(alt)
+
+
+def test_build_release_binds_reported_target_dir(
+        tmp_path, monkeypatch):
+    bindir, _log = _stub_toolchain(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = tmp_path / "reported"
+    (target / "release").mkdir(parents=True)
+    binary = target / "release" / "memveil"
+    binary.write_text("reported-elf")
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("CARGO_BUILD_TARGET_DIR", str(target))
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    stamp = core.build_release(str(repo))
+    assert stamp["binary"] == str(binary), stamp
+    assert stamp["binary_sha256"] == hashlib.sha256(
+        b"reported-elf").hexdigest(), stamp
+
+
+def test_build_release_binds_reported_executable_under_target_triple(
+        tmp_path, monkeypatch):
+    bindir, _log = _stub_toolchain(tmp_path)
+    repo = tmp_path / "repo"
+    triple = "x86_64-unknown-linux-test"
+    qualified = repo / "target" / triple / "release"
+    qualified.mkdir(parents=True)
+    (qualified / "memveil").write_text("qualified-elf")
+    stale = repo / "target" / "release" / "memveil"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("stale-elf")
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("CARGO_BUILD_TARGET", triple)
+    monkeypatch.delenv("CARGO_BUILD_TARGET_DIR", raising=False)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    stamp = core.build_release(str(repo))
+    assert stamp["binary"] == str(qualified / "memveil"), stamp
+    assert stamp["binary_sha256"] == hashlib.sha256(
+        b"qualified-elf").hexdigest(), stamp
+
+
+def test_build_consumer_binds_reported_executable_under_target_triple(
+        tmp_path, monkeypatch):
+    bindir, _log = _stub_toolchain(tmp_path)
+    consumer_home = tmp_path / "consumer"
+    triple = "x86_64-unknown-linux-test"
+    qualified = consumer_home / "target" / triple / "release"
+    qualified.mkdir(parents=True)
+    (qualified / "stress-consume").write_text(
+        "qualified-consumer-elf")
+    stale = consumer_home / "target" / "release" \
+        / "stress-consume"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("stale-elf")
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("CARGO_BUILD_TARGET", triple)
+    monkeypatch.delenv("CARGO_BUILD_TARGET_DIR", raising=False)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setattr(score, "CONSUMER_DIR",
+                        str(consumer_home))
+    monkeypatch.setattr(score, "CONSUMER_RELEASE", str(stale))
+    built = score.build_consumer()
+    assert built["path"] == str(
+        qualified / "stress-consume"), built
+    assert built["sha256"] == hashlib.sha256(
+        b"qualified-consumer-elf").hexdigest(), built
+
+
+def test_consumer_run_uses_explicit_binary(tmp_path):
+    exe = tmp_path / "fake-consume"
+    exe.write_text("#!/bin/sh\necho explicit-consumer-ok\n")
+    os.chmod(exe, 0o755)
+    proc = consumer_run(["--self-check"], binary=str(exe))
+    assert proc.returncode == 0 \
+        and "explicit-consumer-ok" in proc.stdout, \
+        (proc.returncode, proc.stdout[-200:])
+
+
+def test_offline_layout_checks_use_explicit_binary(tmp_path):
+    pairs = {}
+    for name in ("c9", "test"):
+        pairs[name] = {}
+        for channel in ("lc", "cp"):
+            pairs[name][channel] = {"path": "/w/never.o",
+                                    "sha256": "0" * 64}
+    assert self_test_layouts(
+        str(tmp_path), pairs, binary="/bin/false") is False
+
+
+def test_self_test_consumer_build_validates_built_binary(
+        tmp_path, monkeypatch):
+    fixture = REPO / "tests/vm/fixtures/aya/" \
+        "swiotlb_lifecycle.bpf.o"
+    want = sha_file(str(fixture))
+    exe = tmp_path / "built-consume"
+    exe.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"--self-check\" ]; then\n"
+        "  echo ok\n"
+        "  exit 0\n"
+        "fi\n"
+        "echo \"sha256: %s\"\n"
+        "exit 0\n" % want)
+    os.chmod(exe, 0o755)
+    monkeypatch.setattr(
+        score, "build_consumer", lambda: {
+            "path": str(exe), "sha256": sha_file(str(exe)),
+            "build": {"locked": {"aya": "0.14.0",
+                                 "aya-obj": "0.3.0"}}})
+    monkeypatch.setattr(score, "CONSUMER_RELEASE",
+                        str(tmp_path / "missing-consume"))
+    ok, path = self_test_consumer_build()
+    assert ok is True and path == str(exe), (ok, path)
+
+
+def test_build_consumer_binds_reported_target_dir(
+        tmp_path, monkeypatch):
+    bindir, _log = _stub_toolchain(tmp_path)
+    consumer_home = tmp_path / "consumer"
+    stale_dir = consumer_home / "target" / "release"
+    stale_dir.mkdir(parents=True)
+    stale = stale_dir / "stress-consume"
+    stale.write_text("stale-elf")
+    target = tmp_path / "consumer-target"
+    (target / "release").mkdir(parents=True)
+    binary = target / "release" / "stress-consume"
+    binary.write_text("reported-consumer-elf")
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("CARGO_BUILD_TARGET_DIR", str(target))
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setattr(score, "CONSUMER_DIR",
+                        str(consumer_home))
+    monkeypatch.setattr(score, "CONSUMER_RELEASE", str(stale))
+    built = score.build_consumer()
+    assert built["path"] == str(binary), built
+    assert built["sha256"] == hashlib.sha256(
+        b"reported-consumer-elf").hexdigest(), built
+
+
+def test_reported_executable_rejects_dotdot_escape(
+        tmp_path, monkeypatch):
+    import pytest
+    target = tmp_path / "target"
+    (target / "release").mkdir(parents=True)
+    monkeypatch.setattr(
+        score, "cargo_target_dir",
+        lambda manifest_dir, env=None: str(target))
+    evil = os.path.join(
+        str(target), "release", "..", "..",
+        "evil", "stress-consume")
+    with pytest.raises(ValueError):
+        score.reported_executable_under_target_dir(
+            evil, str(tmp_path), {})
+
+
+def test_reported_executable_rejects_symlink_escape(
+        tmp_path, monkeypatch):
+    import pytest
+    target = tmp_path / "target"
+    (target / "release").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (target / "release" / "link").symlink_to(
+        outside, target_is_directory=True)
+    monkeypatch.setattr(
+        score, "cargo_target_dir",
+        lambda manifest_dir, env=None: str(target))
+    evil = str(target / "release" / "link"
+               / "stress-consume")
+    with pytest.raises(ValueError):
+        score.reported_executable_under_target_dir(
+            evil, str(tmp_path), {})
+
+
+def test_reported_executable_accepts_nested_target_path(
+        tmp_path, monkeypatch):
+    target = tmp_path / "target"
+    (target / "release").mkdir(parents=True)
+    monkeypatch.setattr(
+        score, "cargo_target_dir",
+        lambda manifest_dir, env=None: str(target))
+    for binary in (
+            str(target / "release" / "stress-consume"),
+            str(target / "x86_64-unknown-linux-gnu"
+                 / "release" / "stress-consume")):
+        assert score.reported_executable_under_target_dir(
+            binary, str(tmp_path), {}) == binary, binary
+
+
+def test_armed_preparation_stages_consumer_under_work(
+        tmp_path, monkeypatch):
+    bindir, _log = _stub_toolchain(tmp_path)
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    fake = tmp_path / "fake-alt-prep"
+    # An alternate target outside the shared tree (the
+    # guest's /tmp is a private overlay): handing the
+    # guest the host build path would hide the bytes.
+    alt = tmp_path / "host-tmp" / "alt-target"
+    _fake_release_repo(str(fake), _FAKE_BODIES,
+                       target=str(alt))
+    consumer_home = fake / "consumer"
+    (alt / "release" / "stress-consume").write_text(
+        "alt-consumer-elf")
+    stale = consumer_home / "target" / "release" \
+        / "stress-consume"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("stale-elf")
+    monkeypatch.setenv("CARGO_BUILD_TARGET_DIR", str(alt))
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setattr(score, "CONSUMER_DIR",
+                        str(consumer_home))
+    monkeypatch.setattr(score, "CONSUMER_RELEASE", str(stale))
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    monkeypatch.setattr(score, "launch_build",
+                        lambda repo: {"source_commit": "e" * 40,
+                                      "tree_clean": True})
+    work = tmp_path / "work"
+    work.mkdir()
+    prep = prepare_armed_inputs(
+        str(fake), str(work), ["matrix"], ["test"], "",
+        runner_commit="e" * 40)
+    assert prep["release"]["binary"] == str(
+        alt / "release" / "memveil"), prep["release"]
+    assert prep["inputs"]["binary"]["sha256"] \
+        == prep["release"]["binary_sha256"]
+    consumer = prep["consumer"]
+    assert consumer["path"].startswith(
+        str(work) + os.sep), consumer
+    assert consumer["sha256"] == hashlib.sha256(
+        b"alt-consumer-elf").hexdigest(), consumer
+    with open(consumer["path"], "rb") as handle:
+        assert handle.read() == b"alt-consumer-elf"
+    doc = json.loads(open(
+        prep["staged"]["matrix"], "rb").read().decode("utf-8"))
+    for key in ("consumer", "binary", "lc", "cp",
+                "attempt", "profile"):
+        assert doc[key]["path"].startswith(
+            str(work) + os.sep), (key, doc[key])
+    assert doc["consumer"]["path"] == consumer["path"], doc
+    assert doc["consumer"]["sha256"] \
+        == consumer["sha256"], doc
+    assert core.verify_input_manifest(
+        prep["manifest"], consumer["path"]) == []
+
+
+def test_materialize_stages_built_binary(tmp_path):
+    fake = str(tmp_path / "fake-target-dir")
+    _fake_release_repo(fake, _FAKE_BODIES, target="elsewhere")
+    binary = os.path.join(fake, "elsewhere", "release", "memveil")
+    built = {"binary": binary,
+             "binary_sha256": sha_file(binary)}
+    saved, score.launch_build = score.launch_build, \
+        lambda repo: {"source_commit": "a" * 40,
+                      "tree_clean": True}
+    try:
+        inputs = core.materialize(
+            fake, str(tmp_path / "built-inputs"), built=built)
+    finally:
+        score.launch_build = saved
+    assert inputs["binary"]["sha256"] == built["binary_sha256"]
+    with open(inputs["binary"]["path"], "rb") as handle:
+        staged = handle.read()
+    with open(binary, "rb") as handle:
+        assert staged == handle.read()
+
+
+def test_materialize_refuses_swapped_staged_binary(tmp_path):
+    fake = str(tmp_path / "fake-swapped")
+    _fake_release_repo(fake, _FAKE_BODIES)
+    binary = os.path.join(fake, "target", "release", "memveil")
+    built = {"binary": binary,
+             "binary_sha256": "0" * 64}
+    saved, score.launch_build = score.launch_build, \
+        lambda repo: {"source_commit": "a" * 40,
+                      "tree_clean": True}
+    try:
+        try:
+            core.materialize(
+                fake, str(tmp_path / "swapped-inputs"), built=built)
+        except ValueError as exc:
+            assert "successful build" in str(exc), exc
+        else:
+            raise AssertionError("swapped staged bytes passed")
+    finally:
+        score.launch_build = saved
+
+
+def test_build_release_uses_pinned_locked_recipe(tmp_path, monkeypatch):
+    bindir, log = _stub_toolchain(tmp_path)
+    repo = _stub_repo(tmp_path)
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("RUSTUP_TOOLCHAIN", "session-override")
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    stamp = core.build_release(str(repo))
+    calls = log.read_text().splitlines()
+    assert calls[0] == "cargo pwd=%s argv=build --release --locked " \
+        "--message-format=json rustup=unset" % repo, calls
+    assert stamp["source_commit"] == "e" * 40, stamp
+    assert stamp["tree_clean"] is True, stamp
+
+
+def test_build_release_refuses_before_building(tmp_path, monkeypatch):
+    bindir, log = _stub_toolchain(tmp_path)
+    repo = _stub_repo(tmp_path)
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    def dirty(repo_arg):
+        raise ValueError("refusing dirty tree at " + "d" * 40)
+    monkeypatch.setattr(score, "assert_clean_tree", dirty)
+    try:
+        core.build_release(str(repo))
+    except ValueError as exc:
+        assert "dirty" in str(exc), exc
+    else:
+        raise AssertionError("dirty tree reached the build")
+    assert not log.exists(), "no cargo call on a dirty tree"
+
+
+def test_build_release_reports_build_failure(tmp_path, monkeypatch):
+    bindir, log = _stub_toolchain(tmp_path)
+    repo = _stub_repo(tmp_path)
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("STUB_CARGO_EXIT", "101")
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    try:
+        core.build_release(str(repo))
+    except ValueError as exc:
+        assert "release build failed" in str(exc), exc
+    else:
+        raise AssertionError("failed build passed")
+
+
+def _witness_ops_log(tmp_path, witness_lines):
+    """Parsed scenario-1 oracle traffic with chosen witness lines."""
+    lines = []
+    for op, size in ((0, 4096), (1, 1024)):
+        lines.append("op=%d attempt requested=%d forced=0"
+                     % (op, size))
+        lines.append("op=%d outcome=success mapping=%d mapped=%d"
+                     % (op, op, size))
+    lines.extend(witness_lines)
+    lines.append("mapping=0 release lifetime_ns=112398446")
+    lines.append("mapping=1 release lifetime_ns=2732290")
+    lines.append("script complete ops=2")
+    path = tmp_path / "r3-oracle.log"
+    path.write_text("".join("[0.0] mv-oracle: %s\n" % line
+                            for line in lines))
+    ops, _, _ = parse_oracle_log(str(path))
+    return ops
+
+
+def _witness_copy_events(*sizes):
+    return [{"kind": "copy", "data": {"bytes": str(size)}}
+            for size in sizes]
+
+
+def _frozen_record3_per_op():
+    return json.loads(SPEC.read_text())["n"]["per_op"]
+
+
+def test_record3_witness_accepts_verified_run(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=0 witness copy=map copied=4096 verified=4096",
+        "op=1 mapping=1 witness copy=map copied=1024 verified=1024",
+    ])
+    assert check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_record3_per_op()) == []
+
+
+def test_record3_witness_flags_missing_entries(tmp_path):
+    ops = _witness_ops_log(tmp_path, [])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_record3_per_op())
+    assert any("lacks executed-copy witness" in reason
+               for reason in bad), bad
+
+
+def test_record3_witness_flags_unverified_bytes(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=0 witness copy=map copied=4096 verified=4096",
+        "op=1 mapping=1 witness copy=map copied=1024 verified=512",
+    ])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_record3_per_op())
+    assert any("verified" in reason for reason in bad), bad
+
+
+def test_record3_witness_flags_sum_mismatch(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=0 witness copy=map copied=4096 verified=4096",
+        "op=1 mapping=1 witness copy=map copied=1024 verified=1024",
+    ])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 512), "r3",
+        per_op=_frozen_record3_per_op())
+    assert any("witnessed-executed" in reason
+               for reason in bad), bad
+
+
+def test_record3_witness_flags_swapped_sizes(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=0 witness copy=map copied=1024 verified=1024",
+        "op=1 mapping=1 witness copy=map copied=4096 verified=4096",
+    ])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_record3_per_op())
+    assert any("op 0" in reason and "witness" in reason
+               for reason in bad), bad
+
+
+def test_record3_witness_flags_wrong_mapping(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=1 witness copy=map copied=4096 verified=4096",
+        "op=1 mapping=0 witness copy=map copied=1024 verified=1024",
+    ])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_record3_per_op())
+    assert any("op 0" in reason and "witness" in reason
+               for reason in bad), bad
+
+
 def test_armed_battery():
     import pytest
     if os.environ.get(ARM_ENV) != "1":
@@ -4692,6 +5534,58 @@ def test_armed_battery():
     args.expect_release = os.environ.get(
         "MV_BATTERY_EXPECT_RELEASE", "")
     assert armed_run(args) == 0
+
+
+def _wrapper_battery_body():
+    """The suite_battery text the offline wrapper dispatches."""
+    text = (REPO / "tools" / "test").read_text()
+    start = text.index("suite_battery() {")
+    end = text.index("\n}\n", start)
+    return text[start:end]
+
+
+def test_offline_wrapper_excludes_armed_under_inherited_env(
+        tmp_path, monkeypatch):
+    body = _wrapper_battery_body()
+    assert "test_battery.py" in body, body
+    assert "test_armed_battery" in body and (
+        "deselect" in body
+        or "not test_armed_battery" in body), body
+    # Functionally: the wrapper's exclusion keeps the armed
+    # test uncollected even with the arming var inherited,
+    # so the offline suite can never boot a guest.
+    monkeypatch.setenv(ARM_ENV, "1")
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest",
+         str(REPO / "tests" / "vm" / "test_battery.py"),
+         "--collect-only", "-q",
+         "-k", "not test_armed_battery"],
+        capture_output=True, text=True, timeout=120,
+        cwd=str(REPO))
+    assert proc.returncode == 0, proc.stderr[-500:]
+    assert "test_armed_battery" not in proc.stdout, \
+        proc.stdout[-500:]
+
+
+def test_offline_wrapper_clears_arming_var(monkeypatch):
+    body = _wrapper_battery_body()
+    assert "env -u %s" % ARM_ENV in body, body
+    # Functionally: with the arming variable cleared the
+    # way the wrapper clears it, the armed entry point
+    # skips even under an explicit selection — so offline
+    # safety never depends on the test's name.
+    monkeypatch.setenv(ARM_ENV, "1")
+    env = dict(os.environ)
+    env.pop(ARM_ENV, None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest",
+         "%s::test_armed_battery"
+         % (REPO / "tests" / "vm" / "test_battery.py"),
+         "-q"],
+        capture_output=True, text=True, timeout=120,
+        cwd=str(REPO), env=env)
+    assert proc.returncode == 0, proc.stderr[-500:]
+    assert "1 skipped" in proc.stdout, proc.stdout[-500:]
 
 
 def main(argv):

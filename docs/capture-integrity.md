@@ -53,16 +53,26 @@ not observed memory contents. It detects accidental edits and truncation;
 an actor able to rewrite both stream and digest defeats it.
 It supplies no authenticity, attestation or host-access verdict.
 
-The digest covers the literal event lines and their kind
-census only: the session block itself (objects, terminal
-status, coverage rows, finalization bit) is read and
-consistency-checked, never digested. Exposure evaluation
-binds replayed records to the snapshot's own capture id,
-requires the exposure session version, and derives
-sealed, settled and usability bits from the same bytes —
-but none of this authenticates the session block against
-an actor who rewrites it alongside the stream. The seal
-is unkeyed consistency evidence, not authenticity.
+The v1 digest covers the literal event lines and their kind
+census only. Sessions 0.1.4, 0.1.5, 0.3.0, and 0.3.1 may
+additionally carry `capture.commitment`, the version-2
+metadata seal: SHA-256 over fixed-order canonical bytes
+covering finalization, terminal settlement
+(`stop.outcome`, admission closure, quiescence), every
+capability profile binding, the full coverage rows and
+baseline samples used for absence, the window bounds,
+and the v1 event digest itself (chaining event bytes to
+metadata). Any committed-metadata change with fixed
+event bytes fails verification. Journal-only 0.2.0 keeps
+v1-only bytes; legacy v1-only documents keep replaying,
+but window-wide absence over them stays inconclusive.
+Exposure evaluation binds replayed records to the
+snapshot's own capture id, requires the exposure session
+version, and derives sealed, settled and usability bits
+from the same bytes. The seal is unkeyed consistency
+evidence, not authenticity: none of this authenticates a
+capture against an actor who rewrites stream, session,
+and both digests together.
 
 ## Reader and report behavior
 
@@ -102,15 +112,19 @@ The following table applies to implemented report behavior.
 | No final session, valid checkpoint, no partial flag | 2 | 2 | Explain recovery command and verified prefix size |
 | No final session, valid checkpoint, `--allow-partial` | 4 | 4 | Only the verified checkpoint prefix contributes metrics |
 | Missing both, invalid checkpoint, or unknown version | 2 | 2 | Never guess a reconstruction |
+| Valid finalized exposure capture, `--policy` proving a violation | 0, violation shown | 5 | Findings show in both modes; strict violation exits 5 |
+| Valid finalized exposure capture, `--policy` with incomplete evidence | 0, inconclusive shown | 4 | Never conforms on incomplete evidence |
+| Recovered capture, `--policy` with a finding | 4, finding shown | 4 | Recovery precedes the strict violation exit |
 
 Current `record`, `report`, replay/live `top` already return 0 for valid
 finalized output even when evidence is partial; `--strict` returns 4 unless
 the verdict is complete. Current legacy tail recovery can return 0 normally
 and 4 under strict mode. Runtime/internal or output failures return 1,
 invalid usage/input/schema returns 2, and explicitly requested unavailable
-collection returns 3. Findings do not by themselves change the exit code.
-The checkpoint-recovery exit 4 is unconditional, including normal
-mode. Invalid finalized evidence remains exit 2 in both modes.
+collection returns 3. Findings do not by themselves change the exit code,
+except a proved policy violation under `--policy --strict`, which
+exits 5. The checkpoint-recovery exit 4 is unconditional, including
+normal mode. Invalid finalized evidence remains exit 2 in both modes.
 
 Interim live `top` blocks say `unverified live stream`; replay refreshes say
 `unverified replay prefix`. These text-only views withhold completeness and

@@ -8,12 +8,13 @@ proves, what it cannot prove, and how to run it. A passing oracle
 proves only its own boundary; read the scope limit before citing
 a result.
 
-## Capture validator (`tools/validate-schemas`)
+## Legacy capture validator (`tools/validate-schemas`)
 
-Validates a capture directory against the versioned external
-schemas in `schemas/`, then independently recomputes the attempts
-slice (counts, bytes, window membership, identity resolution)
-from the raw records. Python standard library only.
+Validates the legacy 0.1.x capture formats represented by its
+test suite, then independently recomputes attempts counts, bytes,
+window membership, and identity resolution. It is a checkout-only
+development oracle, not the validator for current exposure captures.
+It uses only the Python standard library.
 
 Scope limits:
 
@@ -23,10 +24,26 @@ Scope limits:
   inside the capture. Partial-capture recovery belongs to the
   product reader, not to this tool.
 
-Run the built-in acceptance suite (52 cases) with no arguments;
-validate one capture by passing its directory. The reports lane
-runs this tool over generated JSON reports to recompute counts
-independently of the renderer.
+Run the built-in acceptance suite with no arguments or pass a supported
+legacy capture directory. The legacy reports lane uses this oracle to
+recompute counts independently of the renderer.
+
+For current exposure captures use native replay. From the 0.4 portable
+bundle root, for example:
+
+```sh
+./bin/memveil report --format json examples/tdx-interfaces
+```
+
+The native reader checks the capture and reports its integrity status.
+For an independent shape check, use a JSON Schema 2020-12 validator and
+the schema named by each record's own version. This example uses
+[`session-v0.3.2.schema.json`](../schemas/session-v0.3.2.schema.json) for
+`session.json`, [`event-v0.3.0.schema.json`](../schemas/event-v0.3.0.schema.json)
+for each `events.ndjson` row, and
+[`report-v0.4.0.schema.json`](../schemas/report-v0.4.0.schema.json) for the
+JSON report. Shape validation is not independent recomputation or proof
+of how an observation was acquired.
 
 ## Owned-DMA ledger (`tests/vm/oracle_ledger.py`)
 
@@ -220,7 +237,7 @@ kernel-semantic oracle.
 
 | Claim | Oracle |
 |---|---|
-| A capture directory is well formed and its attempts add up | `tools/validate-schemas` |
+| A supported legacy capture is well formed and its attempts add up | `tools/validate-schemas` |
 | Matrix kernel counts and bytes match the oracle and block layer | kernel matrix oracle |
 | Scripted laboratory counts match independent module facts | owned-DMA ledger |
 | Controlled observed request tuples match independent native results | region oracle |

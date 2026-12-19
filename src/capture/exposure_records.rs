@@ -18,14 +18,17 @@
 //! canonical JSON type, arrays hold strings only, and anything
 //! without a canonical order is refused.
 
+use crate::model::encode::canonical_commitment;
 use crate::model::exposure::{
     CHANNELS, ChannelQuality, CoverageSource, DETAIL, ExpectedBoundary, ExposureFact,
-    ExposureObject, Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_correlation,
-    is_exposure_version, is_measurement, is_opaque_id,
+    ExposureObject, Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_combined_version,
+    is_correlation, is_exposure_version, is_measurement, is_opaque_id,
 };
 use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
-use crate::model::session::is_legacy_seal_version;
-use crate::platform::hash::Sha256;
+use crate::model::session::{
+    SESSION_SCHEMA_VERSION_EXPOSURE_V3, is_legacy_seal_version, parse_session,
+};
+use crate::platform::hash::{Sha256, sha256_hex};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::hash_map::Entry;
@@ -40,7 +43,9 @@ pub const EXPOSURE_FACT_KIND: &str = "exposure_fact";
 enum SealContract {
     /// 0.1.x sessions: ten legacy kinds under legacy rules.
     Legacy,
-    /// 0.3.0 sessions: legacy kinds plus exposure facts, new checks.
+    /// 0.3.0/0.3.2 sessions and combined 0.3.1/0.3.3
+    /// sessions: legacy kinds plus exposure facts, new
+    /// checks.
     Exposure,
 }
 
@@ -59,14 +64,22 @@ const SOURCE_BOUNDS: [(&str, usize); 3] = [("hook", 256), ("backend", 64), ("pro
 
 /// The event-line contract a session selects, or `None` when unknown.
 ///
-/// A 0.3.0 session selects the exposure contract; a 0.1.x session
-/// selects the legacy contract. The seal validates every line under
-/// the session's contract, so legacy captures verify under legacy
-/// rules while 0.3.0 lines keep the new checks, and neither side
-/// admits the other's version.
+/// A 0.3.0/0.3.2 session or a combined 0.3.1/0.3.3 session
+/// selects the exposure contract; a 0.1.x session selects
+/// the legacy contract. The seal validates every line under
+/// the session's contract, so legacy captures verify under
+/// legacy rules while 0.3.0 lines keep the new checks, and
+/// neither side admits the other's version. A combined
+/// session's exposure leg binds facts exactly like an
+/// exposure-only capture; any journal or legacy line fails
+/// the seal, so policy never evaluates over evidence it
+/// cannot bind.
 fn session_contract(session: &[(String, JsonValue)]) -> Option<SealContract> {
     let version = sealed_str(session, "schema_version")?;
-    if version == EXPOSURE_LINE_VERSION {
+    if version == EXPOSURE_LINE_VERSION
+        || version == SESSION_SCHEMA_VERSION_EXPOSURE_V3
+        || is_combined_version(version)
+    {
         Some(SealContract::Exposure)
     } else if is_legacy_seal_version(version) {
         Some(SealContract::Legacy)
@@ -2292,7 +2305,7 @@ fn non_fact_shape_valid(
 
 /// Seal verification outcome over a snapshot's literal bytes.
 ///
-/// Reports arise only from [`verify_sealed_snapshot`]: fields are
+/// Reports arise only from shared seal verification: fields are
 /// private with read-only getters, so no caller can forge a
 /// verified report.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2300,6 +2313,12 @@ pub struct SealReport {
     /// True only when the committed seal matches the literal bytes
     /// and the sealed evidence holds containment.
     verified: bool,
+    /// True only when a version-3 metadata commitment recomputes
+    /// over the parsed session. Event-sealed-only snapshots
+    /// (legacy, journal-only, integrity-less, or version 2)
+    /// replay for reading and presence but never prove
+    /// window-wide absence.
+    commitment_verified: bool,
     /// Committed stream bytes; zero when unsealed.
     bytes: u64,
     /// Committed line count; zero when unsealed.
@@ -2310,6 +2329,12 @@ impl SealReport {
     /// True only when the committed seal matches the literal bytes.
     pub fn verified(&self) -> bool {
         self.verified
+    }
+
+    /// True only when a version-3 metadata commitment recomputes
+    /// over the parsed session.
+    pub fn commitment_verified(&self) -> bool {
+        self.commitment_verified
     }
 
     /// Committed stream bytes; zero when unsealed.
@@ -2581,6 +2606,43 @@ fn duplicate_coverage(session: &[(String, JsonValue)]) -> bool {
     false
 }
 
+/// Splice a capture's shipping files into snapshot bytes.
+///
+/// The session text embeds verbatim; each event line embeds as
+/// a JSON string carrying its literal line bytes, terminator
+/// included, with no line-ending normalization, so the joined
+/// strings reproduce the literal stream the seal digests. A
+/// trailing fragment without a terminator rides as-is for the
+/// seal to refuse as malformed framing. The seal judges every
+/// shape; this constructor judges none.
+pub fn snapshot_json(session_text: &str, events_text: &str) -> String {
+    fn escape(line: &str, out: &mut String) {
+        for ch in line.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                c if (c as u32) < 0x20 => {
+                    out.push_str(&format!("\\u{:04x}", c as u32));
+                }
+                c => out.push(c),
+            }
+        }
+    }
+    let mut lines = String::new();
+    let mut first = true;
+    for chunk in events_text.split_inclusive('\n') {
+        if !first {
+            lines.push(',');
+        }
+        first = false;
+        lines.push('"');
+        escape(chunk, &mut lines);
+        lines.push('"');
+    }
+    format!("{{\"session\": {session_text}, \"event_lines\": [{lines}]}}")
+}
+
 /// Verify one sealed snapshot: a session object plus its literal lines.
 ///
 /// The snapshot carries `session` with `capture.integrity` and
@@ -2613,28 +2675,89 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     let JsonValue::Object(top) = &value else {
         return Err(SealError::new("snapshot", "expected object"));
     };
-    let unsealed = SealReport {
-        verified: false,
-        bytes: 0,
-        lines: 0,
-    };
     let Some(JsonValue::Object(session)) = find_field(top, "session") else {
         return Err(SealError::new("session", "expected object"));
     };
-    let expected_session = match find_field(session, "session_id") {
-        Some(JsonValue::Str(id)) => id.as_str(),
-        _ => return Err(SealError::new("session_id", "expected string")),
-    };
-    let contract = session_contract(session);
+    let expected_session = snapshot_session_id(session)?;
     let Some(JsonValue::Array(lines)) = find_field(top, "event_lines") else {
         return Err(SealError::new("event_lines", "expected array"));
     };
+    let lines = lines.iter().map(|line| match line {
+        JsonValue::Str(text) => Ok(text.as_str()),
+        _ => Err(SealError::new("event_lines", "expected string lines")),
+    });
+    verify_session_lines(
+        session,
+        expected_session,
+        SnapshotLines(lines, std::marker::PhantomData),
+    )
+}
+
+/// A literal event source can lend the current line until the next call.
+/// This lets both JSON snapshot strings and an offline file's reusable
+/// line buffer use the same seal without allocating one String per row.
+pub(crate) trait SealedLines {
+    fn next_literal(&mut self) -> Result<Option<&str>, SealError>;
+}
+
+struct SnapshotLines<'a, I>(I, std::marker::PhantomData<&'a str>);
+
+impl<'a, I: Iterator<Item = Result<&'a str, SealError>>> SealedLines for SnapshotLines<'a, I> {
+    fn next_literal(&mut self) -> Result<Option<&str>, SealError> {
+        self.0.next().transpose()
+    }
+}
+
+/// Verify a capture directly from its session and literal event lines. Compare
+/// needs neither a JSON transport wrapper nor the whole events file in memory.
+/// Preserve the wrapper's session nesting budget and pass the event bytes,
+/// including their original terminators, through the same proof checks.
+pub(crate) fn verify_capture_lines(
+    session_text: &str,
+    lines: impl SealedLines,
+) -> Result<SealReport, SealError> {
+    let mut parser = Parser::new(session_text);
+    let value = parser
+        .parse_value(1)
+        .map_err(|err| SealError::new(err.what, err.message))?;
+    parser.skip_ws();
+    if parser.peek().is_some() {
+        return Err(SealError::new("record", "trailing bytes"));
+    }
+    let JsonValue::Object(session) = &value else {
+        return Err(SealError::new("session", "expected object"));
+    };
+    let expected_session = snapshot_session_id(session)?;
+    verify_session_lines(session, expected_session, lines)
+}
+
+fn snapshot_session_id(session: &[(String, JsonValue)]) -> Result<&str, SealError> {
+    match find_field(session, "session_id") {
+        Some(JsonValue::Str(id)) => Ok(id.as_str()),
+        _ => Err(SealError::new("session_id", "expected string")),
+    }
+}
+
+fn verify_session_lines(
+    session: &[(String, JsonValue)],
+    expected_session: &str,
+    mut lines: impl SealedLines,
+) -> Result<SealReport, SealError> {
+    let unsealed = SealReport {
+        verified: false,
+        commitment_verified: false,
+        bytes: 0,
+        lines: 0,
+    };
+    let contract = session_contract(session);
     // The seal digests the literal stream without a second copy:
     // the shared streaming hasher folds each line once, and a byte
     // counter stands in for the buffer length at the length check.
     let mut seal_hash = Sha256::new();
     let mut literal_len: u64 = 0;
-    let mut kinds: Vec<String> = Vec::new();
+    let mut kinds = [0_u64; INTEGRITY_KINDS.len()];
+    let mut counted_kinds = 0_u64;
+    let mut line_count = 0_u64;
     let mut fact_keys: Vec<SealedEvidenceKey> = Vec::new();
     let window = session_window(session);
     // Coverage and device bindings index once per snapshot,
@@ -2643,10 +2766,9 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     let devices = session_devices(session);
     let mut lines_ok = contract.is_some() && window.is_some() && !duplicate_coverage(session);
     let mut contained_ok = true;
-    for (position, line) in lines.iter().enumerate() {
-        let JsonValue::Str(text) = line else {
-            return Err(SealError::new("event_lines", "expected string lines"));
-        };
+    while let Some(text) = lines.next_literal()? {
+        let position = line_count;
+        line_count += 1;
         if !text.ends_with('\n') {
             return Err(SealError::new("event_lines", "missing trailing newline"));
         }
@@ -2669,7 +2791,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
         };
         let identity = fields.and_then(line_identity);
         match identity {
-            Some((kind, Some(seq))) if seq == position as u64 => {
+            Some((kind, Some(seq))) if seq == position => {
                 let fields = fields.expect("identity parsed");
                 // Every line belongs to the snapshot's own session,
                 // mirroring the capture reader's per-event check; a
@@ -2785,7 +2907,12 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                         lines_ok = false;
                     }
                 }
-                kinds.push(kind);
+                if let Some(index) = integrity_kind_index(&kind) {
+                    kinds[index] += 1;
+                    counted_kinds += 1;
+                } else {
+                    lines_ok = false;
+                }
             }
             Some(_) => {
                 return Err(SealError::new("event_lines", "sequence mismatch"));
@@ -2812,6 +2939,32 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     let seal_text =
         String::from_utf8(rendered).map_err(|_| SealError::new("integrity", "invalid text"))?;
     let seal = parse_integrity_seal(&seal_text)?;
+    // The metadata commitment seam: a present commitment
+    // recomputes through the one canonical function over the
+    // typed-parsed session. A present commitment that does
+    // not recompute, or whose version or algorithm is
+    // unsupported, is invalid input, never a fallback to v1
+    // trust; only a recomputed version-3 commitment verifies.
+    // Snapshots without a commitment skip the seam and keep
+    // their event-sealed-only replay.
+    let commitment_verified = match find_field(capture, "commitment") {
+        None => false,
+        Some(_) => {
+            let mut rendered = Vec::new();
+            render_json_object(session, &mut rendered);
+            let typed =
+                parse_session(&rendered).map_err(|err| SealError::new(err.what, err.message))?;
+            if !typed.has_commitment {
+                return Err(SealError::new("commitment", "commitment unparsed"));
+            }
+            let canonical = canonical_commitment(&typed)
+                .map_err(|err| SealError::new(err.what, err.message))?;
+            if sha256_hex(canonical.as_bytes()) != typed.commitment.sealed_sha256 {
+                return Err(SealError::new("commitment", "commitment mismatch"));
+            }
+            typed.commitment.version == "3"
+        }
+    };
     // The model integrity parser admits the ten legacy kinds
     // plus the optional exposure-fact extension key; a
     // non-exposure seal census naming exposure_fact matches
@@ -2824,6 +2977,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     if !lines_ok || stray_fact_key {
         return Ok(SealReport {
             verified: false,
+            commitment_verified: false,
             bytes: seal.bytes,
             lines: seal.lines,
         });
@@ -2839,23 +2993,25 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     if !contained_ok || check_evidence_keys(&borrowed).is_err() {
         return Ok(SealReport {
             verified: false,
+            commitment_verified: false,
             bytes: seal.bytes,
             lines: seal.lines,
         });
     }
-    let mut census_ok = kinds.len() as u64 == seal.lines;
+    let mut census_ok = counted_kinds == seal.lines;
     for (name, count) in &seal.kinds {
-        let seen = kinds.iter().filter(|kind| *kind == name).count() as u64;
-        if seen != *count {
+        let seen = integrity_kind_index(name).map(|index| kinds[index]);
+        if seen != Some(*count) {
             census_ok = false;
         }
     }
     let verified = census_ok
         && seal.bytes == literal_len
-        && seal.lines == lines.len() as u64
+        && seal.lines == line_count
         && seal_hash.copy_finish() == seal.digest;
     Ok(SealReport {
         verified,
+        commitment_verified: verified && commitment_verified,
         bytes: seal.bytes,
         lines: seal.lines,
     })
@@ -3323,6 +3479,10 @@ fn fold_source_evidence(
     }
 }
 
+/// Catalog source with no coverage row: its capture-side
+/// binding source is the journal block profile.
+pub const JOURNAL_BOUND_SOURCE: &str = "conversion-requests";
+
 /// Scope inputs read from a snapshot in one parse: the session
 /// id and version, the terminal status, capture finalization,
 /// per-source evidence folded worst-first exactly like
@@ -3343,6 +3503,11 @@ pub struct ScopeInputs {
     pub finalized: bool,
     /// Per-source evidence in first-encounter order.
     pub sources: Vec<(String, RequiredSourceEvidence)>,
+    /// Per-source profile bindings in source-id order: the
+    /// unanimous row profile, or `None` when rows disagree.
+    /// The journal-bound source binds from the journal block
+    /// and its conversion capability profile instead of rows.
+    pub source_profiles: Vec<(String, Option<String>)>,
     /// Distinct row platform cells in encounter order.
     pub platforms: Vec<String>,
     /// Distinct row profiles in encounter order.
@@ -3459,6 +3624,7 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
     let mut platform_seen: HashSet<&str> = HashSet::new();
     let mut profiles: Vec<String> = Vec::new();
     let mut profile_seen: HashSet<&str> = HashSet::new();
+    let mut bound: HashMap<&str, Option<String>> = HashMap::new();
     for entry in entries {
         let JsonValue::Object(fields) = entry else {
             continue;
@@ -3466,6 +3632,12 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
         let Some(JsonValue::Str(id)) = find_field(fields, "source_id") else {
             continue;
         };
+        // The journal-bound source has no coverage row: its
+        // binding comes from the journal block below, so rows
+        // naming it are ignored rather than folded.
+        if id.as_str() == JOURNAL_BOUND_SOURCE {
+            continue;
+        }
         if !folds.contains_key(id.as_str()) {
             order.push(id.clone());
             folds.insert(id.as_str(), SourceFold::default());
@@ -3476,10 +3648,20 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
         {
             platforms.push(cell.clone());
         }
-        if let Some(JsonValue::Str(profile)) = find_field(fields, "profile_id")
-            && profile_seen.insert(profile.as_str())
-        {
-            profiles.push(profile.clone());
+        if let Some(JsonValue::Str(profile)) = find_field(fields, "profile_id") {
+            if profile_seen.insert(profile.as_str()) {
+                profiles.push(profile.clone());
+            }
+            match bound.get_mut(id.as_str()) {
+                None => {
+                    bound.insert(id.as_str(), Some(profile.clone()));
+                }
+                Some(slot) => {
+                    if slot.as_deref() != Some(profile.as_str()) {
+                        *slot = None;
+                    }
+                }
+            }
         }
     }
     // Per-source evidence settles through the shared core, so
@@ -3501,6 +3683,52 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
             },
         ));
     }
+    // Per-source bindings in source-id order: rows bind
+    // unanimously per source, conflicts bind nothing.
+    let mut source_profiles: Vec<(String, Option<String>)> = bound
+        .into_iter()
+        .map(|(id, pin)| (id.to_string(), pin))
+        .collect();
+    // The journal-bound source binds from the journal block
+    // profile, which the conversion capability profile must
+    // agree with; a missing or unequal capability profile
+    // makes the binding ambiguous. Its evidence is present
+    // but never detail-complete: no journal closure proof
+    // exists.
+    if let Some(JsonValue::Object(journal)) = find_field(session, "journal") {
+        let block = match find_field(journal, "profile_id") {
+            Some(JsonValue::Str(profile)) => Some(profile.as_str()),
+            _ => None,
+        };
+        let capability = find_field(session, "capabilities")
+            .and_then(|caps| match caps {
+                JsonValue::Object(block) => find_field(block, "conversion_results"),
+                _ => None,
+            })
+            .and_then(|results| match results {
+                JsonValue::Object(block) => find_field(block, "profile_id"),
+                _ => None,
+            })
+            .and_then(|pin| match pin {
+                JsonValue::Str(pin) => Some(pin.as_str()),
+                _ => None,
+            });
+        let pin = match (block, capability) {
+            (Some(pinned), Some(agreed)) if pinned == agreed => Some(pinned.to_string()),
+            _ => None,
+        };
+        source_profiles.push((JOURNAL_BOUND_SOURCE.to_string(), pin));
+        sources.push((
+            JOURNAL_BOUND_SOURCE.to_string(),
+            RequiredSourceEvidence {
+                present: true,
+                status: "available".to_string(),
+                quality_usable: true,
+                detail_complete: false,
+            },
+        ));
+    }
+    source_profiles.sort();
     Ok(UngatedScope {
         inputs: ScopeInputs {
             session_id,
@@ -3509,6 +3737,7 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
             terminal_loss,
             finalized,
             sources,
+            source_profiles,
             platforms,
             profiles,
         },
@@ -3624,8 +3853,11 @@ pub fn snapshot_bundle_data(text: &str) -> Result<BundleData, SealError> {
     // The version gate sits between session/scope shapes and
     // record content: a legacy bundle refuses here whatever
     // its facts and objects carry, matching the oracle order
-    // (seal, shapes, version, content).
-    if !is_exposure_version(&shaped.inputs.session_version) {
+    // (seal, shapes, version, content). Combined sessions pass:
+    // their journal block binds the journal-bound source.
+    let admitted = is_exposure_version(&shaped.inputs.session_version)
+        || is_combined_version(&shaped.inputs.session_version);
+    if !admitted {
         return Err(SealError::new(
             "version",
             format!(
@@ -3872,6 +4104,49 @@ fn render_ordered_for_seal(
     }
     out.push(b'}');
     Ok(())
+}
+
+/// Render one generic JSON value over its full shape.
+///
+/// Sibling of [`render_seal_value`] for the commitment seam:
+/// the snapshot session subvalue renders here (document key
+/// order preserved) and parses through typed `parse_session`,
+/// so the commitment recomputes through the one canonical
+/// function. Rebuilding canonical bytes from generic JSON in
+/// this module is forbidden, because a second encoder drifts.
+fn render_json_value(value: &JsonValue, out: &mut Vec<u8>) {
+    match value {
+        JsonValue::Str(text) => quote_into(&mut *out, text),
+        JsonValue::Null => out.extend_from_slice(b"null"),
+        JsonValue::Num(text) => out.extend_from_slice(text.as_bytes()),
+        JsonValue::Bool(true) => out.extend_from_slice(b"true"),
+        JsonValue::Bool(false) => out.extend_from_slice(b"false"),
+        JsonValue::Array(items) => {
+            out.push(b'[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(b',');
+                }
+                render_json_value(item, out);
+            }
+            out.push(b']');
+        }
+        JsonValue::Object(fields) => render_json_object(fields, out),
+    }
+}
+
+/// Render one generic JSON object: fields in document order.
+fn render_json_object(fields: &[(String, JsonValue)], out: &mut Vec<u8>) {
+    out.push(b'{');
+    for (index, (key, item)) in fields.iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
+        }
+        quote_into(&mut *out, key);
+        out.push(b':');
+        render_json_value(item, out);
+    }
+    out.push(b'}');
 }
 
 fn render_seal_value(value: &JsonValue, out: &mut Vec<u8>) -> Result<(), SealError> {
@@ -5012,6 +5287,60 @@ mod tests {
 
     fn break_evidence_id(data: &mut FactData) {
         set_field(data, "evidence_id", FieldValue::Text(""));
+    }
+
+    #[test]
+    fn direct_capture_seal_preserves_snapshot_results_and_errors() {
+        let session = include_str!("../../examples/ordinary-dma-synthetic/session.json");
+        let events = include_str!("../../examples/ordinary-dma-synthetic/events.ndjson");
+        let reference = |lines: &str| verify_sealed_snapshot(&snapshot_json(session, lines));
+        assert!(reference(events).unwrap().commitment_verified());
+        let mut reordered: Vec<&str> = events.split_inclusive('\n').collect();
+        reordered.swap(0, 1);
+        for input in [
+            events.to_string(),
+            events.trim_end_matches('\n').to_string(),
+            events.replacen('\n', "\r\n", 1),
+            reordered.concat(),
+            String::new(),
+        ] {
+            assert_eq!(
+                verify_capture_lines(
+                    session,
+                    SnapshotLines(
+                        input.split_inclusive('\n').map(Ok),
+                        std::marker::PhantomData
+                    )
+                ),
+                reference(&input)
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_splice_preserves_literal_line_bytes() {
+        // The splice carries literal line bytes into event_lines:
+        // a missing final newline or CRLF endings change the
+        // spliced snapshot, so the seal binds them instead of
+        // re-normalizing them away. Every snapshot consumer
+        // (compare both sides, the report --policy path) inherits
+        // the binding through this constructor.
+        //
+        // RED: str::lines() rebuilds endings.
+        let session = "{\"session_id\":\"probe\"}";
+        let intact = snapshot_json(session, "{\"a\":1}\n{\"b\":2}\n");
+        assert!(
+            intact.contains("\"event_lines\": [\"{\\\"a\\\":1}\\n\",\"{\\\"b\\\":2}\\n\"]"),
+            "intact splice: {intact}"
+        );
+        let stripped = snapshot_json(session, "{\"a\":1}\n{\"b\":2}");
+        assert_ne!(stripped, intact, "missing final newline changes the splice");
+        assert!(
+            stripped.contains("\"{\\\"b\\\":2}\"]"),
+            "unterminated tail rides as-is: {stripped}"
+        );
+        let crlf = snapshot_json(session, "{\"a\":1}\r\n{\"b\":2}\r\n");
+        assert_ne!(crlf, intact, "CRLF changes the splice");
     }
 
     #[test]
@@ -6845,5 +7174,273 @@ mod tests {
         .unwrap();
         let err = snapshot_source_evidence(&bare, "sharing-census").unwrap_err();
         assert_eq!(err.what, "exposure");
+    }
+
+    /// Render one builder row through the product session
+    /// encoder and parse it back to row fields: the exact
+    /// bytes the seal reader folds.
+    fn builder_row_fields(row: &CoverageSource) -> Vec<(String, JsonValue)> {
+        use crate::model::encode::encode_session;
+        use crate::model::session::{Session, SessionExposure};
+        let session = Session {
+            has_exposure: true,
+            exposure: SessionExposure {
+                sources: vec![row.clone()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let text = encode_session(&session).expect("row encodes");
+        let value = parse_value(&text).expect("session parses");
+        let JsonValue::Object(top) = &value else {
+            panic!("session object");
+        };
+        let Some(JsonValue::Object(exposure)) = find_field(top, "exposure") else {
+            panic!("exposure object");
+        };
+        let Some(JsonValue::Array(sources)) = find_field(exposure, "sources") else {
+            panic!("sources array");
+        };
+        assert_eq!(sources.len(), 1, "one row round-trips");
+        let JsonValue::Object(fields) = &sources[0] else {
+            panic!("row object");
+        };
+        fields.clone()
+    }
+
+    /// Fold one builder row over a session window: the
+    /// finished detail bit.
+    fn fold_detail(fields: &[(String, JsonValue)], window: Option<(u64, u64)>) -> bool {
+        let mut fold = SourceFold::default();
+        fold_row(&mut fold, fields).expect("row folds");
+        let (_, _, detail) = finish_fold(&fold, window).expect("fold finishes");
+        detail
+    }
+
+    /// row-23: a clean-close DMA row never completes detail.
+    ///
+    /// The row decodes to no span (detail loss stays unknown
+    /// even on a clean close), so the finish fold denies
+    /// detail for every session window. PIN: Step 1 must not
+    /// regress into claiming DMA detail.
+    #[test]
+    fn dma_row_never_detail_complete() {
+        use crate::capture::dma::{DmaCapture, DmaCloseHealth, build_dma_coverage};
+        let row = build_dma_coverage(
+            "synthetic-dma-1",
+            "ordinary-linux",
+            100,
+            200,
+            &DmaCapture::new(),
+            &DmaCloseHealth::clean(),
+        );
+        assert_eq!(row.status, "available");
+        row.validate().expect("clean row validates");
+        let fields = builder_row_fields(&row);
+        let (usable, span) = decode_coverage_row(&fields);
+        assert!(usable, "clean row stays usable");
+        assert_eq!(span, None, "no detail span");
+        for window in [
+            Some((100, 200)),
+            Some((0, 300)),
+            Some((120, 180)),
+            Some((0, 0)),
+            None,
+        ] {
+            assert!(!fold_detail(&fields, window), "detail false for {window:?}");
+        }
+    }
+
+    /// row-24: a clean-close lifetimes row never completes
+    /// detail.
+    ///
+    /// Same shape as row-23, separate test so each family kills
+    /// its own overclaim mutant. PIN.
+    #[test]
+    fn lifetimes_row_never_detail_complete() {
+        use crate::capture::lifetimes::{
+            LifetimesCapture, LifetimesCloseHealth, build_lifetimes_coverage,
+        };
+        let row = build_lifetimes_coverage(
+            "synthetic-lt-1",
+            "sev-snp",
+            100,
+            200,
+            &LifetimesCapture::new(),
+            &LifetimesCloseHealth::clean(),
+        );
+        assert_eq!(row.status, "available");
+        row.validate().expect("clean row validates");
+        let fields = builder_row_fields(&row);
+        let (usable, span) = decode_coverage_row(&fields);
+        assert!(usable, "clean row stays usable");
+        assert_eq!(span, None, "no detail span");
+        for window in [
+            Some((100, 200)),
+            Some((0, 300)),
+            Some((120, 180)),
+            Some((0, 0)),
+            None,
+        ] {
+            assert!(!fold_detail(&fields, window), "detail false for {window:?}");
+        }
+    }
+
+    /// Buffers rows enter with the default verdict: no proven
+    /// zero, no absence.
+    ///
+    /// Same shape as row-23/row-24, separate test so the
+    /// heap-dmabuf family kills its own overclaim mutant: a
+    /// clean-close row decodes to no span (detail loss stays
+    /// unknown), so the finish fold denies detail for every
+    /// session window, and the family never inherits settlement
+    /// by omission. PIN.
+    #[test]
+    fn buffers_row_never_detail_complete() {
+        use crate::capture::buffers::{BuffersCapture, BuffersCloseHealth, build_buffers_coverage};
+        let row = build_buffers_coverage(
+            "synthetic-bf-1",
+            "ordinary-linux",
+            100,
+            200,
+            &BuffersCapture::new(),
+            &BuffersCloseHealth::clean(),
+        );
+        assert_eq!(row.status, "available");
+        row.validate().expect("clean row validates");
+        let fields = builder_row_fields(&row);
+        let (usable, span) = decode_coverage_row(&fields);
+        assert!(usable, "clean row stays usable");
+        assert_eq!(span, None, "no detail span");
+        for window in [
+            Some((100, 200)),
+            Some((0, 300)),
+            Some((120, 180)),
+            Some((0, 0)),
+            None,
+        ] {
+            assert!(!fold_detail(&fields, window), "detail false for {window:?}");
+        }
+    }
+
+    /// S25: scan and traversal rows never cover the session.
+    ///
+    /// Available mapping and context rows yield spans over
+    /// their own read window, but no span covers a strictly
+    /// wider session window; direct-map traversal rows yield
+    /// no span at all. PIN.
+    #[test]
+    fn scan_and_traversal_rows_never_cover_session() {
+        use crate::analysis::exposure_context::Context;
+        use crate::analysis::exposure_mappings::{DaxStatus, Inventory};
+        use crate::capture::direct_map::{ClassCounts, TraversalOutcome, build_traversal_coverage};
+        use crate::capture::exposure_context_scan::build_coverage as context_coverage;
+        use crate::capture::mapping_scan::{
+            CoverageCtx, MappingScan, build_coverage as mapping_coverage,
+        };
+        let ctx = CoverageCtx {
+            profile_id: "prof-1".to_string(),
+            cell: "ordinary-linux".to_string(),
+            start_ns: 100,
+            end_ns: 200,
+            terminal_status: "partial".to_string(),
+            terminal_loss: None,
+        };
+        // Available mapping row: span over the read window.
+        let shot = MappingScan {
+            visited: 2,
+            returned: 2,
+            refused: 0,
+            bounded: false,
+            status: "available",
+            residual: "none",
+            counts: (1, 0, 1, 0),
+            iomem_read: true,
+            pci_read: true,
+            dax_known: true,
+            inventory: Inventory {
+                capture_id: "cap-1".to_string(),
+                source_id: "mapping-inventory-scan".to_string(),
+                facts: Vec::new(),
+                dax: DaxStatus {
+                    presence: "absent".to_string(),
+                    support: "unsupported".to_string(),
+                    access_claim: None,
+                },
+                refused_entries: 0,
+            },
+            sizes: Vec::new(),
+        };
+        let (mapping_row, _) = mapping_coverage(&shot, &ctx);
+        mapping_row.validate().expect("mapping row validates");
+        assert_eq!(mapping_row.status, "available");
+        let mapping_fields = builder_row_fields(&mapping_row);
+        assert_eq!(
+            decode_coverage_row(&mapping_fields).1,
+            Some((100, 200)),
+            "mapping span covers the read window"
+        );
+        // Available context row: span over the read window.
+        let scan = crate::capture::exposure_context_scan::ContextScan {
+            visited: 2,
+            returned: 2,
+            refused: 0,
+            bounded: false,
+            status: "available",
+            residual: "none",
+            counts: (1, 1, 0, 0),
+            swap_empty_ticks: 0,
+            swap_activity: Default::default(),
+            missing_counts: [0; 4],
+            usable: 2,
+            gap_intervals: 0,
+            gap_ticks: 0,
+            gaps: Vec::new(),
+            context: Context {
+                capture_id: "cap-1".to_string(),
+                facts: Vec::new(),
+                gaps: Vec::new(),
+                refused_samples: 0,
+            },
+            tick_ts: Vec::new(),
+        };
+        let (context_row, _) = context_coverage(&scan, &ctx);
+        context_row.validate().expect("context row validates");
+        assert_eq!(context_row.status, "available");
+        let context_fields = builder_row_fields(&context_row);
+        assert_eq!(
+            decode_coverage_row(&context_fields).1,
+            Some((100, 200)),
+            "context span covers the read window"
+        );
+        // Neither span covers a strictly wider session.
+        for window in [Some((0, 300)), Some((100, 201)), Some((99, 200))] {
+            assert!(
+                !fold_detail(&mapping_fields, window),
+                "mapping detail false for {window:?}"
+            );
+            assert!(
+                !fold_detail(&context_fields, window),
+                "context detail false for {window:?}"
+            );
+        }
+        // Gapless direct-map traversal: no span at all.
+        let outcome = TraversalOutcome {
+            counts: ClassCounts::default(),
+            visited_slots: 8,
+            range_slots: 8,
+            gaps: Vec::new(),
+            wall_ms: 1,
+            complete: true,
+            start_ns: 100,
+            end_ns: 200,
+        };
+        let traversal_row = build_traversal_coverage(&outcome, "prof-1", "ordinary-linux", "ev-1");
+        traversal_row.validate().expect("traversal row validates");
+        assert_eq!(traversal_row.status, "available");
+        let traversal_fields = builder_row_fields(&traversal_row);
+        let (usable, span) = decode_coverage_row(&traversal_fields);
+        assert!(usable, "traversal row stays usable");
+        assert_eq!(span, None, "traversal yields no span");
     }
 }

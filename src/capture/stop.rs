@@ -17,6 +17,15 @@
 //! partial. A submit landing after the drain recorded its
 //! boundary claim likewise stays partial: the drain cannot have
 //! covered that record. A later drain re-proves the boundary.
+//!
+//! Live, `quiescence_observed` means the collector's
+//! quiescence-equivalence proof held (eligibility, a clean
+//! boundary drain, stable end cuts, exact detail accounting,
+//! nothing latched, fresh terminal revalidation, and explicit
+//! post-cut activity zeros), checked at the one call site
+//! between the drain record and the counter sample. The writer
+//! counters below stay test-only scripting for that proof's
+//! shape; a quiet ring alone still proves nothing.
 //! A new boundary claim also invalidates any earlier counter
 //! sample, which must follow the last drain. Finalization is
 //! terminal: a second finalize raises instead of replacing
@@ -224,6 +233,10 @@ impl StopController {
     }
 
     /// Require quiescence; raise while writers are in flight.
+    ///
+    /// Live, the collector calls this exactly once per run and
+    /// only after its quiescence-equivalence proof holds; a
+    /// protocol error there follows the misuse path.
     pub fn observe_quiescence(&mut self) -> Result<(), StopError> {
         if !self.try_quiescence() {
             return Err(StopError::new("writers still in flight"));

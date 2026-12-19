@@ -103,6 +103,279 @@ pub fn copy_specs() -> Vec<AttachSpec> {
     ]
 }
 
+/// Lifetimes-channel specs: exits before entries, so no entry can
+/// strand an operation its exit never sees.
+pub fn lifetimes_specs() -> Vec<AttachSpec> {
+    vec![
+        AttachSpec::new(
+            "mv_lt_dec_exit",
+            AttachKind::FExit,
+            "set_memory_decrypted",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_lt_enc_exit",
+            AttachKind::FExit,
+            "set_memory_encrypted",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_lt_dec_enter",
+            AttachKind::FEntry,
+            "set_memory_decrypted",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_lt_enc_enter",
+            AttachKind::FEntry,
+            "set_memory_encrypted",
+            "",
+        ),
+    ]
+}
+
+/// GHCB-bin specs: the exit before the entry, so no
+/// entry can strand an operation its exit never sees.
+pub fn host_ghcb_specs() -> Vec<AttachSpec> {
+    vec![
+        AttachSpec::new(
+            "mv_ht_ghcb_exit",
+            AttachKind::FExit,
+            "sev_es_ghcb_hv_call",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_ht_ghcb_enter",
+            AttachKind::FEntry,
+            "sev_es_ghcb_hv_call",
+            "",
+        ),
+    ]
+}
+
+/// TDX-bin specs: both conversion exits, both
+/// conversion entries, then the single #VE exit.
+pub fn host_tdx_specs() -> Vec<AttachSpec> {
+    vec![
+        AttachSpec::new(
+            "mv_ht_tdx_prepare_exit",
+            AttachKind::FExit,
+            "tdx_enc_status_change_prepare",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_ht_tdx_finish_exit",
+            AttachKind::FExit,
+            "tdx_enc_status_change_finish",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_ht_tdx_prepare_enter",
+            AttachKind::FEntry,
+            "tdx_enc_status_change_prepare",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_ht_tdx_finish_enter",
+            AttachKind::FEntry,
+            "tdx_enc_status_change_finish",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_ht_ve_exit",
+            AttachKind::FExit,
+            "tdx_handle_virt_exception",
+            "",
+        ),
+    ]
+}
+
+/// VMBus-bin specs: one tracepoint program per hooked
+/// event, `mv_ht_<event>` in aux order.
+pub fn host_vmbus_specs() -> Vec<AttachSpec> {
+    [
+        "vmbus_onoffer",
+        "vmbus_onoffer_rescind",
+        "vmbus_open",
+        "vmbus_onopen_result",
+        "vmbus_close_internal",
+        "vmbus_release_relid",
+        "vmbus_establish_gpadl_header",
+        "vmbus_establish_gpadl_body",
+        "vmbus_ongpadl_created",
+        "vmbus_teardown_gpadl",
+        "vmbus_ongpadl_torndown",
+        "vmbus_negotiate_version",
+        "vmbus_onversion_response",
+        "vmbus_request_offers",
+        "vmbus_send_modifychannel",
+        "vmbus_onmodifychannel_response",
+        "vmbus_send_tl_connect_request",
+    ]
+    .iter()
+    .map(|event| {
+        AttachSpec::new(
+            &format!("mv_ht_{event}"),
+            AttachKind::Tracepoint,
+            "hyperv",
+            event,
+        )
+    })
+    .collect()
+}
+
+/// DMA-channel specs: exits before entries globally, so no entry
+/// can strand an operation its exit never sees. The fexit-only
+/// queue-completion program rides with the exits.
+pub fn dma_specs() -> Vec<AttachSpec> {
+    vec![
+        AttachSpec::new(
+            "mv_dm_create_exit",
+            AttachKind::FExit,
+            "vring_create_virtqueue",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_map_page_exit",
+            AttachKind::FExit,
+            "dma_map_page_attrs",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_map_sg_exit",
+            AttachKind::FExit,
+            "dma_map_sg_attrs",
+            "",
+        ),
+        AttachSpec::new("mv_dm_alloc_exit", AttachKind::FExit, "dma_alloc_attrs", ""),
+        AttachSpec::new("mv_dm_get_buf", AttachKind::FExit, "virtqueue_get_buf", ""),
+        AttachSpec::new(
+            "mv_dm_create_enter",
+            AttachKind::FEntry,
+            "vring_create_virtqueue",
+            "",
+        ),
+        AttachSpec::new("mv_dm_del", AttachKind::FEntry, "vring_del_virtqueue", ""),
+        AttachSpec::new("mv_dm_add", AttachKind::FEntry, "virtqueue_add_sgs", ""),
+        AttachSpec::new("mv_dm_kick", AttachKind::FEntry, "virtqueue_kick", ""),
+        AttachSpec::new("mv_dm_notify", AttachKind::FEntry, "virtqueue_notify", ""),
+        AttachSpec::new(
+            "mv_dm_map_page_enter",
+            AttachKind::FEntry,
+            "dma_map_page_attrs",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_unmap_page",
+            AttachKind::FEntry,
+            "dma_unmap_page_attrs",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_map_sg_enter",
+            AttachKind::FEntry,
+            "dma_map_sg_attrs",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_unmap_sg",
+            AttachKind::FEntry,
+            "dma_unmap_sg_attrs",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_alloc_enter",
+            AttachKind::FEntry,
+            "dma_alloc_attrs",
+            "",
+        ),
+        AttachSpec::new("mv_dm_free", AttachKind::FEntry, "dma_free_attrs", ""),
+    ]
+}
+
+/// Buffers-channel specs: exits before entries globally, so no entry
+/// can strand an operation its exit never sees; tracepoints after
+/// fentry/fexit. The snapshot iterator (`mv_bf_iter` on `dmabuf`)
+/// attaches last through the dedicated iterator loader, not through
+/// these specs.
+pub fn buffers_specs() -> Vec<AttachSpec> {
+    vec![
+        AttachSpec::new("mv_bf_ioctl_exit", AttachKind::FExit, "dma_heap_ioctl", ""),
+        AttachSpec::new(
+            "mv_bf_mmap_exit",
+            AttachKind::FExit,
+            "dma_buf_mmap_internal",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_bf_release_exit",
+            AttachKind::FExit,
+            "dma_buf_release",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_bf_map_exit",
+            AttachKind::FExit,
+            "dma_buf_map_attachment",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_bf_unmap_exit",
+            AttachKind::FExit,
+            "dma_buf_unmap_attachment",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_bf_attach_exit",
+            AttachKind::FExit,
+            "dma_buf_dynamic_attach",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_bf_ioctl_enter",
+            AttachKind::FEntry,
+            "dma_heap_ioctl",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_bf_detach_enter",
+            AttachKind::FEntry,
+            "dma_buf_detach",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_tp_export",
+            AttachKind::Tracepoint,
+            "dma_buf",
+            "dma_buf_export",
+        ),
+        AttachSpec::new("mv_tp_fd", AttachKind::Tracepoint, "dma_buf", "dma_buf_fd"),
+        AttachSpec::new(
+            "mv_tp_get",
+            AttachKind::Tracepoint,
+            "dma_buf",
+            "dma_buf_get",
+        ),
+        AttachSpec::new(
+            "mv_tp_put",
+            AttachKind::Tracepoint,
+            "dma_buf",
+            "dma_buf_put",
+        ),
+        AttachSpec::new(
+            "mv_tp_dyn_attach",
+            AttachKind::Tracepoint,
+            "dma_buf",
+            "dma_buf_dynamic_attach",
+        ),
+    ]
+}
+
+/// Buffers iterator program name in the object.
+pub const BUFFERS_ITER_PROGRAM: &str = "mv_bf_iter";
+/// Buffers iterator attach target (`bpf_iter_<target>`).
+pub const BUFFERS_ITER_TARGET: &str = "dmabuf";
+
 /// Multi-channel attach order, inner channels first: copies execute inside
 /// map, sync, and unmap, so the copy hooks are live before any outer hook
 /// can fire.

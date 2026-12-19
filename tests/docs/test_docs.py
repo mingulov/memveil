@@ -188,11 +188,11 @@ VERSION_COPIES = (
     ("docs/recipes/ordinary-linux.md",
      r"which the (\d+\.\d+\.\d+)\s+bundle does not ship"),
     ("docs/release-notes.md",
-     r"# MemVeil (\d+\.\d+\.\d+) release notes"),
+     r"^# MemVeil (\d+\.\d+\.\d+) release notes"),
     ("docs/release-notes.md",
-     r"^(\d+\.\d+\.\d+) adds census and mapping-inventory"),
+     r"^(\d+\.\d+\.\d+) adds guest-side observation channels"),
     ("docs/release-notes.md",
-     r"The hardened (\d+\.\d+\.\d+) ordinary-Linux"),
+     r"The hardened (\d+\.\d+\.\d+) ordinary-Linux candidate"),
     ("docs/support.md",
      r"development bundle (\d+\.\d+\.\d+)\)"),
     ("docs/support.md",
@@ -224,6 +224,8 @@ VERSION_COPIES = (
      r"engine memveil-(\d+\.\d+\.\d+)\)"),
     ("tests/golden/report-copy-before-failure.txt",
      r"engine memveil-(\d+\.\d+\.\d+)\)"),
+    ("tests/golden/report-directmap-reconcile.txt",
+     r"engine memveil-(\d+\.\d+\.\d+)\)"),
     ("tests/golden/report-escape.txt",
      r"engine memveil-(\d+\.\d+\.\d+)\)"),
     ("tests/golden/report-exposure.txt",
@@ -239,6 +241,8 @@ VERSION_COPIES = (
     ("tests/golden/report-region-union.txt",
      r"engine memveil-(\d+\.\d+\.\d+)\)"),
     ("tests/golden/report-attempts.md",
+     r"- engine: memveil-(\d+\.\d+\.\d+)"),
+    ("tests/golden/report-directmap-reconcile.md",
      r"- engine: memveil-(\d+\.\d+\.\d+)"),
     ("tests/golden/report-escape.md",
      r"- engine: memveil-(\d+\.\d+\.\d+)"),
@@ -416,8 +420,8 @@ def main():
     check("verbs-from-source", bool(match))
     verbs = set(match.group(1).split("|"))
     check("verbs-known", verbs == {
-        "record", "report", "top", "doctor", "qualify", "bind-profile",
-        "help", "version"},
+        "record", "report", "compare", "top", "doctor", "qualify",
+        "bind-profile", "help", "version"},
         " ".join(sorted(verbs)))
 
     copy_errors = version_copies()

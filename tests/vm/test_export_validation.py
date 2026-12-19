@@ -1549,7 +1549,8 @@ def test_copy_gate_cleanup_failure_records_failed_receipt(
     owned = owned_dir(tmp_path, monkeypatch)
     monkeypatch.delenv('MEMVEIL_VM_KEEP_EXPORTS', raising=False)
     monkeypatch.setattr(
-        gate, 'require_lifecycle_env', lambda *args: None)
+        gate, 'require_lifecycle_env',
+        lambda *args, **kwargs: None)
     monkeypatch.setattr(
         gate, 'ensure_oracle_module', lambda: None)
     monkeypatch.setattr(

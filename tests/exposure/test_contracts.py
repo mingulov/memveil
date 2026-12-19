@@ -419,7 +419,11 @@ SOURCE_FIELDS = ("hook", "backend", "profile_id", "measurement",
 EXPOSURE_CONTRACT = "exposure"
 LEGACY_CONTRACT = "legacy"
 EXPOSURE_SESSION_VERSION = "0.3.0"
-LEGACY_SESSION_VERSIONS = ("0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5")
+EXPOSURE_SESSION_VERSION_V3 = "0.3.2"
+COMBINED_SESSION_VERSION = "0.3.1"
+COMBINED_SESSION_VERSION_V3 = "0.3.3"
+LEGACY_SESSION_VERSIONS = ("0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5",
+                           "0.1.6", "0.1.7")
 LEGACY_LINE_VERSIONS = ("0.1.1", "0.1.2")
 SOURCE_BOUNDS = (("hook", 256), ("backend", 64), ("profile_id", 128))
 
@@ -427,14 +431,20 @@ SOURCE_BOUNDS = (("hook", 256), ("backend", 64), ("profile_id", 128))
 def snapshot_contract(session):
     """The event-line contract a session selects, or None when unknown.
 
-    A 0.3.0 session selects the exposure contract; a 0.1.x session
-    selects the legacy contract. The seal validates every line
-    under the session's contract, so legacy captures verify under
-    legacy rules while 0.3.0 lines keep the new checks, and neither
-    side admits the other's version.
+    A 0.3.0/0.3.2 session or a combined 0.3.1/0.3.3 session
+    selects the exposure contract; a 0.1.x session selects
+    the legacy contract. The seal validates
+    every line under the session's contract, so legacy captures
+    verify under legacy rules while 0.3.0 lines keep the new
+    checks, and neither side admits the other's version. A
+    combined session's exposure leg binds facts exactly like
+    an exposure-only capture; any journal or legacy line
+    fails the seal, so policy never evaluates over evidence
+    it cannot bind.
     """
     version = session.get("schema_version")
-    if version == "0.3.0":
+    if version in (EXPOSURE_SESSION_VERSION, EXPOSURE_SESSION_VERSION_V3,
+                   COMBINED_SESSION_VERSION, COMBINED_SESSION_VERSION_V3):
         return EXPOSURE_CONTRACT
     if version in LEGACY_SESSION_VERSIONS:
         return LEGACY_CONTRACT
@@ -1750,7 +1760,10 @@ def require_exposure_version(session):
     A legacy session carrying an exposure section is not an
     exposure capture, however its own seal verifies.
     """
-    if session.get("schema_version") != EXPOSURE_SESSION_VERSION:
+    if session.get("schema_version") not in (EXPOSURE_SESSION_VERSION,
+                                             EXPOSURE_SESSION_VERSION_V3,
+                                             COMBINED_SESSION_VERSION,
+                                             COMBINED_SESSION_VERSION_V3):
         raise ValueError("snapshot is not the exposure session version")
 
 
@@ -2869,7 +2882,7 @@ def test_incomplete_seal_census_cannot_verify():
         seal_verified(persisted)
     with pytest.raises(ValueError):
         snapshot_verdict(persisted, ["sharing-census"])
-    schema = load_schema("session-v0.3.0.schema.json")
+    schema = session_schema_for(persisted["session"])
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(persisted["session"], schema)
 
@@ -3080,6 +3093,13 @@ def test_filtered_session_keeps_legacy_contract():
     assert snapshot_contract(filtered["session"]) == "legacy"
     assert seal_verified(filtered), \
         "0.1.5 keeps the legacy contract"
+
+
+def test_combined_session_selects_exposure_contract_and_binds():
+    mixed = load("sealed_mixed_journal.json")
+    assert snapshot_contract(mixed["session"]) == "exposure"
+    require_exposure_version(mixed["session"])
+    assert seal_verified(mixed), "combined bundle verifies"
 
 
 def test_unknown_session_contract_refuses():
@@ -3356,7 +3376,7 @@ def test_incomplete_required_evidence_yields_incomplete():
         "incomplete evidence never satisfies"
     assert snapshot_verdict(persisted, ["sharing-census"]) == "incomplete"
     jsonschema.validate(persisted["session"],
-                        load_schema("session-v0.3.0.schema.json"))
+                        session_schema_for(persisted["session"]))
     event_schema = load_schema("event-v0.3.0.schema.json")
     for line in persisted["event_lines"]:
         jsonschema.validate(json.loads(line), event_schema)
@@ -3816,7 +3836,8 @@ def test_legacy_fixtures_immutable():
 
 
 def test_schema_files_wellformed():
-    names = ("session-v0.3.0.schema.json", "event-v0.3.0.schema.json",
+    names = ("session-v0.3.0.schema.json", "session-v0.3.2.schema.json",
+             "event-v0.3.0.schema.json",
              "report-v0.3.0.schema.json", "policy-v0.1.0.schema.json")
     for name in names:
         with open(os.path.join(REPO, "schemas", name),
@@ -3826,7 +3847,7 @@ def test_schema_files_wellformed():
             "https://json-schema.org/draft/2020-12/schema", name
         assert doc["$id"] == name, name
     session = load("sealed_snapshot.json")["session"]
-    assert session["schema_version"] == "0.3.0"
+    assert session["schema_version"] == "0.3.2"
 
 
 def test_fixture_records_match_frozen_shapes():
@@ -3904,8 +3925,15 @@ def load_schema(name):
         return json.load(handle)
 
 
+def session_schema_for(session):
+    """The session schema document for one session's own line."""
+    version = session.get("schema_version")
+    assert version in ("0.3.0", "0.3.2"), version
+    return load_schema("session-v%s.schema.json" % version)
+
+
 def test_all_fixtures_validate_against_schemas():
-    session_schema = load_schema("session-v0.3.0.schema.json")
+    session_schema_030 = load_schema("session-v0.3.0.schema.json")
     event_schema = load_schema("event-v0.3.0.schema.json")
     report_schema = load_schema("report-v0.3.0.schema.json")
     policy_schema = load_schema("policy-v0.1.0.schema.json")
@@ -3915,13 +3943,14 @@ def test_all_fixtures_validate_against_schemas():
                     "source_scope.json")
     for name in sealed_names:
         snapshot = load(name)
-        jsonschema.validate(snapshot["session"], session_schema)
+        jsonschema.validate(snapshot["session"],
+                            session_schema_for(snapshot["session"]))
         assert snapshot["event_lines"], "%s carries lines" % name
         for line in snapshot["event_lines"]:
             jsonschema.validate(json.loads(line), event_schema)
     unsealed = load("unsealed_snapshot.json")
     with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(unsealed["session"], session_schema)
+        jsonschema.validate(unsealed["session"], session_schema_030)
     for line in unsealed["event_lines"]:
         jsonschema.validate(json.loads(line), event_schema)
     jsonschema.validate(load("report_valid.json"), report_schema)
@@ -3929,11 +3958,48 @@ def test_all_fixtures_validate_against_schemas():
     with open(os.path.join(REPO, "tests", "fixtures", "reader",
                            "exposure-030", "session.json"),
               encoding="utf-8") as handle:
-        jsonschema.validate(json.load(handle), session_schema)
+        jsonschema.validate(json.load(handle), session_schema_030)
     with open(os.path.join(REPO, "tests", "fixtures", "reader",
                            "mapping-030", "session.json"),
               encoding="utf-8") as handle:
-        jsonschema.validate(json.load(handle), session_schema)
+        jsonschema.validate(json.load(handle), session_schema_030)
+
+
+def test_policy_json_golden_validates_against_report_schema():
+    # The pinned policy JSON bytes stay valid report 0.3.0:
+    # the Rust golden pins the bytes, this pins the contract.
+    # Policy documents ride the exposure report line, which
+    # drops the commitment echo the 0.1.4 shape carries.
+    with open(os.path.join(REPO, "tests", "golden",
+                           "report-policy.json"),
+              encoding="utf-8") as handle:
+        doc = json.load(handle)
+    assert doc["schema_version"] == "0.3.0", doc["schema_version"]
+    assert "policy_results" in doc, sorted(doc.keys())
+    assert "commitment" not in doc.get("integrity", {}), \
+        doc.get("integrity")
+    jsonschema.validate(doc, load_schema("report-v0.3.0.schema.json"))
+
+
+def test_observation_report_schema_preserves_unknown_and_policy_scope():
+    with open(os.path.join(REPO, "tests", "golden",
+                           "report-observations-policy.json"),
+              encoding="utf-8") as handle:
+        doc = json.load(handle)
+    schema = load_schema("report-v0.4.0.schema.json")
+    jsonschema.validate(doc, schema)
+    assert doc["observations"]["scope"] == "capture-wide"
+    assert doc["observations"]["samples"][0]["counts"] == {"pool-used-bytes": "0"}
+    assert doc["integrity"]["commitment"] == "absent"
+    assert any(x["result"] == "violates" for x in doc["policy_results"])
+    bad = json.loads(json.dumps(doc))
+    bad["observations"]["samples"][0]["counts"]["unreviewed-counter"] = "0"
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(bad, schema)
+    bad = json.loads(json.dumps(doc))
+    bad["observations"]["sources"][0]["quality"]["detail"]["loss_count"] = 0
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(bad, schema)
 
 
 def test_schema_valid_oversized_policy_exists_for_reader_cap():
@@ -4314,7 +4380,7 @@ def test_available_source_requires_valid_quality():
         persisted["session"]["exposure"]["sources"][0]) == "absent"
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(persisted["session"],
-                            load_schema("session-v0.3.0.schema.json"))
+                            session_schema_for(persisted["session"]))
     tainted = json.loads(json.dumps(load("sealed_snapshot.json")))
     quality = tainted["session"]["exposure"]["sources"][0]["quality"]
     quality["made-up"] = {"status": "complete_for_scope",
@@ -4345,7 +4411,7 @@ def test_partial_source_with_only_bogus_quality_is_incomplete():
         persisted["session"]["exposure"]["sources"][0]) == "incomplete"
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(persisted["session"],
-                            load_schema("session-v0.3.0.schema.json"))
+                            session_schema_for(persisted["session"]))
     tainted = json.loads(json.dumps(load("sealed_snapshot.json")))
     denied = denied_source_entry(
         tainted["session"]["exposure"]["sources"][0])
@@ -4384,7 +4450,7 @@ def test_duplicate_coverage_sources_refused():
     required = ["sharing-census"]
     persisted = load("duplicate_sources.json")
     jsonschema.validate(persisted["session"],
-                        load_schema("session-v0.3.0.schema.json"))
+                        session_schema_for(persisted["session"]))
     assert not seal_verified(persisted), \
         "denied-first duplicate sources must fail the seal"
     assert snapshot_verdict(persisted, required) == "inconclusive"
@@ -4406,7 +4472,7 @@ def test_duplicate_coverage_sources_refused():
     other["window"] = {"start_ns": "4000000000", "end_ns": "5000000000"}
     sources.append(other)
     jsonschema.validate(split_window["session"],
-                        load_schema("session-v0.3.0.schema.json"))
+                        session_schema_for(split_window["session"]))
     assert seal_verified(split_window), \
         "same source over disjoint windows is not a duplicate"
     split_subject = json.loads(json.dumps(load("sealed_snapshot.json")))
@@ -4415,7 +4481,7 @@ def test_duplicate_coverage_sources_refused():
     other["subject_id"] = "guest-kernel-memory-management"
     sources.append(other)
     jsonschema.validate(split_subject["session"],
-                        load_schema("session-v0.3.0.schema.json"))
+                        session_schema_for(split_subject["session"]))
     assert seal_verified(split_subject), \
         "same source over disjoint subjects is not a duplicate"
 
@@ -4472,20 +4538,20 @@ def test_multi_row_sources_combine_worst_first():
                 else [available, denied]
             jsonschema.validate(
                 snapshot["session"],
-                load_schema("session-v0.3.0.schema.json"))
+                session_schema_for(snapshot["session"]))
             assert seal_verified(snapshot), \
                 "%s %s distinct rows must verify" % (axis, label)
             assert snapshot_verdict(snapshot, required) == "incomplete", \
                 "%s %s: the denied row dominates" % (axis, label)
     usable = load("multi_usable_sources.json")
     jsonschema.validate(usable["session"],
-                        load_schema("session-v0.3.0.schema.json"))
+                        session_schema_for(usable["session"]))
     assert seal_verified(usable), "disjoint usable rows verify"
     assert snapshot_verdict(usable, required) == "satisfied", \
         "every row usable still satisfies"
     mixed = load("mixed_sources.json")
     jsonschema.validate(mixed["session"],
-                        load_schema("session-v0.3.0.schema.json"))
+                        session_schema_for(mixed["session"]))
     assert seal_verified(mixed), "disjoint mixed rows verify"
     assert snapshot_verdict(mixed, required) == "incomplete"
     absent_mix = json.loads(json.dumps(load("sealed_snapshot.json")))
@@ -4548,7 +4614,7 @@ def test_unknown_coverage_fields_cannot_satisfy():
             source["window"]["unexpected"] = "synthetic"
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(tainted["session"],
-                                load_schema("session-v0.3.0.schema.json"))
+                                session_schema_for(tainted["session"]))
         assert not source_row_valid(source), \
             "%s row must refuse the unknown key" % case
         assert seal_verified(tainted), \
@@ -4572,7 +4638,7 @@ def test_unknown_coverage_fields_cannot_satisfy():
             persisted["session"]["exposure"]["sources"][0]) == "absent"
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(persisted["session"],
-                                load_schema("session-v0.3.0.schema.json"))
+                                session_schema_for(persisted["session"]))
 
 
 if __name__ == "__main__":

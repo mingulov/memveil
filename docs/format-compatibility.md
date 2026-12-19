@@ -6,10 +6,10 @@ external schema family are independent. The current exact contracts are:
 
 | Family | Accepted runtime input | Current output | Other versions / retained contracts |
 | --- | --- | --- | --- |
-| Session | 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.1.5, 0.2.0 (journal), 0.3.0 | 0.1.4 (0.1.5 with a nameless filter; 0.3.0 for exposure captures) | 0.1.0 refused (not shipped) |
+| Session | 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.1.5, 0.2.0 (journal), 0.3.0, 0.3.1 (combined) | 0.1.4 (0.1.5 with a nameless filter; 0.3.0 for exposure captures; 0.3.1 for combined captures) | 0.1.0 refused (not shipped) |
 | Event | 0.1.1, 0.1.2, 0.2.0 (journal), 0.3.0 | 0.1.2 (0.3.0 for exposure-fact lines) | 0.1.0 refused (not shipped) |
 | Profile | 0.1.1, 0.1.2, 0.1.3 | Authored profile documents | 0.1.0 refused (not shipped) |
-| Report | None (output only) | 0.1.4 (0.2.0 for journal captures; exposure captures render 0.1.4 without the exposure block) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 |
+| Report | None (output only) | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (exposure observations, optionally with policy) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 |
 | Doctor | None (output only) | 0.1.1 | 0.1.0 |
 | Receipt | 0.1.0 | 0.1.0 | None |
 
@@ -22,8 +22,9 @@ Events 0.1.2 adds true-only copy markers `pool_private` and
 `offset_past_allocation`. Events 0.3.0 adds the `exposure_fact` kind;
 legacy-kind shapes are byte-identical to 0.1.2, and fact lines require
 an exposure session (refused otherwise). Profile 0.1.2 adds CO-RE-derived layouts checked by
-kind and size instead of exact offsets. Profile 0.1.3 adds the `census`
-and `mapping-inventory` capability ids for hookless exposure admission.
+kind and size instead of exact offsets. Profile 0.1.3 adds the `census`,
+`mapping-inventory`, and `exposure-context` capability ids for hookless
+exposure admission.
 Session 0.1.1 requires terminal
 `stop` evidence; 0.1.2 adds optional correlation relations; 0.1.3 adds the
 optional record verdict and `drain_completed`/`submit_after_drain` stop keys.
@@ -32,7 +33,13 @@ recorded without a literal; integrity stays optional there. Session 0.3.0
 adds the exposure block (coverage sources, objects, baseline samples),
 present only in, and required by, 0.3.0; writers emit 0.3.0 only when
 exposure content is present, and readers accept it alongside every older
-session.
+session. Session 0.3.1 is the combined envelope: journal and exposure
+blocks, both required; writers emit it only when both are present, and
+per-record event versions (0.2.0 journal lines beside 0.3.0 fact lines)
+coexist in one stream. Sessions 0.1.4, 0.1.5, 0.3.0, and 0.3.1 may carry
+the optional `capture.commitment` version-2 metadata seal; journal-only
+0.2.0 keeps v1-only bytes, and legacy v1-only documents keep replaying
+with window-wide absence inconclusive over them.
 Fields introduced in a later version are refused in older documents. Session
 0.1.1/0.1.2/0.1.3 can carry optional `boot_id`. Report 0.1.2 adds the required
 verdict, and 0.1.3 adds `LONG_LIVED_NOT_EVALUATED`. Reports are output only;
@@ -47,17 +54,17 @@ and historical report labels remain unchanged; do not relabel 0.1.3 data as
 0.1.2 to satisfy that incorrect constant.
 
 MemVeil does not read report documents. Legacy compatibility means replaying
-accepted session/event captures into current report 0.1.4, whose schema uses
+accepted session/event captures into an applicable current report. The ordinary 0.1.4 schema uses
 the correct constant. The development validator independently checks the
 retained 0.1.3 fixture's structure and arithmetic; those checks are not
 validation against the inconsistent JSON Schema artifact. No alternate
 legacy schema or new format version is introduced for this erratum.
 
-Exposure captures replay into report 0.1.4 as well: the exposure block
-and any fact lines render in the text, Markdown, and compact views, while
-JSON omits them and carries a limitation pointing at `session.json` and
-`events.ndjson` until report 0.3.0 ships. The omission is explicit in
-every JSON report over an exposure capture, never a silent drop.
+Exposure captures replay into report 0.4.0: the JSON observations block
+contains capture-wide source windows, named samples and retained counts.
+Unobserved counters are absent; unknown loss is null. The raw records
+remain in `session.json` and `events.ndjson`. A combined capture keeps
+its two distinct JSON objects: `journal` on 0.2.0, `ordinary` on 0.4.0.
 
 ## Integrity implementation boundary
 
@@ -83,7 +90,7 @@ normative validation artifacts. `record` does not produce
 journal captures: no admitted journal profile ships, and
 provisional journal profiles refuse with exit 3.
 
-Product 0.3.0 is the hardened ordinary-Linux preview; the
+Product 0.4.0 is the hardened ordinary-Linux preview; the
 journal and real-SNP qualification target stays a later,
 unnumbered release. Neither statement is a qualification
 receipt. Wider security families moved to the 0.4.0
@@ -92,15 +99,21 @@ from these formats.
 
 ## Reserved versions (planned, unavailable)
 
-- Report 0.3.0 is reserved for the exposure records in
-  [exposure coverage](exposure-coverage.md); standalone policy 0.1.0 is
-  reserved for the authored policy files in
-  [exposure policy](exposure-policy.md). The reserved exposure versions are
-  not accepted or produced; their schema files ship for contract review
-  and offline validation only. Session and event 0.3.0 are current
+- Report 0.3.0 is produced when a policy evaluated, carrying the
+  report body plus policy_results verdicts, and only then (see
+  [exposure policy](exposure-policy.md)); without a policy, reports
+  stay on 0.1.4 (0.2.0 for journal captures). What stays reserved
+  is the full exposure-records rendering in
+  [exposure coverage](exposure-coverage.md): no report version carries
+  exposure records yet — readers find them in session.json exposure
+  and events.ndjson exposure_fact lines, as the report limitation
+  note says. Session and event 0.3.0 are current
   instead of reserved: readers accept them and exposure captures
   produce them (fact lines only for events; legacy records keep
-  their versions per record). No schema
+  their versions per record). Standalone policy 0.2.0 is likewise
+  current for the authored policy files in
+  [exposure policy](exposure-policy.md), with 0.1.0 retained as an
+  accepted input. No schema
   number may be reused. Old schema files remain immutable.
 
 The [integrity and recovery contract](capture-integrity.md) specifies the

@@ -1,6 +1,6 @@
 {
   "session": {
-    "schema_version": "0.3.0",
+    "schema_version": "0.3.2",
     "session_id": "exposure-sealed-1",
     "synthetic": true,
     "product": {
@@ -15,7 +15,7 @@
       "attestation": "not_performed",
       "evidence": []
     },
-    "capture": {
+    "capture": {"commitment": {"version": "3", "algorithm": "sha256", "sealed_sha256": "dd37419669fed335bfa2e3a75ae92b119faf00cfa745f92b6efc35532f2e8c12"}, 
       "mode": "synthetic",
       "window": {
         "start_ns": "1000000000",

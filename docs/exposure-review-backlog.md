@@ -46,12 +46,14 @@ a merge; the items here do not.
 
 ## Known limits
 
-- The session block carries an unkeyed digest: a
-  hand-edited capture re-verifies, so record capture
-  hashes outside the file when each capture is taken.
-- No command-line verb calls the evaluator yet; wiring
-  it up must keep the sealed-and-settled absence gate
-  or the CLI will over-claim.
+- The session block uses an unkeyed digest. Verification detects
+  accidental changes; it does not authenticate the producer. Keep an
+  independently obtained capture hash when citing evidence.
+- `memveil report --policy POLICY CAPTURE` evaluates scoped evidence.
+  A retained positive finding can survive incomplete coverage; a
+  claim of absence still requires sealed, settled, complete evidence.
+  See the [worked queue-policy example](../examples/policies/README.md)
+  for both outcomes from the same synthetic capture.
 - Rules with no source dimension claim every source:
   adding catalog sources moves existing policies from
   conforms toward inconclusive or unavailable, which

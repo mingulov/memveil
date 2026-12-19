@@ -7,36 +7,48 @@
 //! rebound evidence set decide attachment readiness or a typed
 //! refusal. It performs no I/O, consults no registry, and honors
 //! no override: readiness needs an eligible kernel (the 6.11
-//! floor from the shared capability table) AND an `admitted`
-//! status word AND an exact per-leg evidence match, so a
-//! profile edit alone never admits. A zero-style result means
-//! attachment readiness only, never actual attachment or
-//! platform qualification.
+//! floor from the shared capability table) AND a production
+//! profile id AND an `admitted` status word AND an exact
+//! per-leg evidence match AND, for production profiles (which
+//! always declare a runtime technology), matching guest
+//! evidence, so a profile edit alone never admits. The
+//! provisional id never admits, whatever its status word
+//! declares. A zero-style result means attachment readiness
+//! only, never actual attachment or platform qualification.
 //!
 //! The refusal keeps one documented form: the bare frozen
-//! `journal_profile_not_admitted` diagnostic (or the frozen
-//! attempts/callers code for those gates) plus a fix line naming
-//! the failed gate. No hashes, paths, or lengths leak into
-//! either line.
+//! diagnostic (the binding code, the runtime-technology
+//! code, the peer-topology code, or the frozen
+//! attempts/callers code for those gates) plus a fix line
+//! naming the failed gate. No hashes, paths, or lengths leak
+//! into either line.
 //!
 //! [`gather_journal_evidence`] rebinds the evidence half at
 //! dispatch time from the live host: kernel release, machine,
-//! page size, config hash, BTF hash, and the staged object
-//! hash. Unobservable legs read empty and refuse; nothing
-//! defaults, and source metadata alone admits nothing.
+//! page size, config hash, BTF hash, the staged object hash,
+//! and both environment verdicts. Unobservable legs read
+//! empty and refuse; nothing defaults, and source metadata
+//! alone admits nothing.
 
 use super::collector::EXIT_REFUSAL;
+use super::journal_kernel::journal_attach_specs;
 use super::run::ZLIB as GUNZIP_LIB;
+use crate::bpf::attach::AttachKind;
 use crate::model::exposure::CAP_CONVERSION_JOURNAL;
 use crate::model::journal::{
-    JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_PROFILE_NOT_ADMITTED,
-    JOURNAL_STATUS_ADMITTED, JournalSelection, journal_admission,
+    JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_PEER_TOPOLOGY_NOT_BOUND,
+    JOURNAL_PROFILE_NOT_ADMITTED, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND, JOURNAL_STATUS_ADMITTED,
+    JournalSelection, journal_admission,
 };
 use crate::platform::artifact_files::join_root;
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
+use crate::platform::evidence::{HypervInfo, detect_environment, topology_matches};
 use crate::platform::hash::sha256_hex;
-use crate::platform::journal_profile::{JournalDiscoveryFailure, JournalProfileBinding};
+use crate::platform::journal_profile::{
+    JOURNAL_CANDIDATE_ID, JournalDiscoveryFailure, JournalProfileBinding,
+};
 use crate::platform::narrow::{MAX_NARROW_BTF_BYTES, read_live_bytes, read_live_config};
+use crate::platform::reader::open_evidence_reader;
 
 /// Runtime evidence rebound at dispatch time.
 ///
@@ -44,7 +56,10 @@ use crate::platform::narrow::{MAX_NARROW_BTF_BYTES, read_live_bytes, read_live_c
 /// zero page size mean unobservable, and any unobservable leg
 /// refuses. The release gates kernel eligibility (the 6.11
 /// floor) and is recorded for the oracle; the profile binds
-/// no release string, so it never profile-matches.
+/// no release string, so it never profile-matches. The guest
+/// verdict binds the declared runtime technology; a conflict
+/// or an empty verdict refuses whenever the profile declares
+/// one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JournalRuntimeEvidence {
     /// Live kernel release (floor-gated, never profile-matched).
@@ -59,6 +74,12 @@ pub struct JournalRuntimeEvidence {
     pub btf_sha256: String,
     /// Staged object hash, or "" when no bytes staged.
     pub object_sha256: String,
+    /// Observed guest technology, or "" when undetectable.
+    pub guest_tech: String,
+    /// Guest verdict contradiction, or "" when none.
+    pub guest_conflict: String,
+    /// Observed Hyper-V topology verdict.
+    pub hyperv: HypervInfo,
 }
 
 /// Attachment readiness: which profile admitted, on what evidence.
@@ -66,6 +87,8 @@ pub struct JournalRuntimeEvidence {
 pub struct JournalReadiness {
     /// Admitted profile id.
     pub profile_id: String,
+    /// Evidence class the admitted profile declares.
+    pub evidence_class: String,
     /// The rebound evidence the decision matched.
     pub evidence: JournalRuntimeEvidence,
 }
@@ -82,6 +105,9 @@ pub struct JournalRefusal {
 }
 
 /// Admission decision: readiness or typed refusal.
+// The ready arm carries the rebound evidence by value: dispatch
+// is cold-path, so the size gap is not worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JournalDispatch {
     /// Attachment may proceed behind this readiness.
@@ -108,16 +134,39 @@ pub fn fix_for_discovery(failure: JournalDiscoveryFailure) -> String {
     }
 }
 
+/// Compare with the actual native catalogue, not just the object digest.
+/// Declaration order has no bearing on the loader's separate attach order.
+fn journal_inventory_matches(hooks: &[String]) -> bool {
+    let native = journal_attach_specs();
+    !native.is_empty()
+        && hooks.len() == native.len()
+        && native.iter().all(|spec| {
+            let kind = match spec.kind {
+                AttachKind::FEntry => "fentry",
+                AttachKind::FExit => "fexit",
+                AttachKind::Tracepoint => return false,
+            };
+            hooks
+                .iter()
+                .any(|hook| hook.split_once('/') == Some((kind, spec.target_a.as_str())))
+        })
+}
+
 /// Pure admission: selection plus bindings plus rebound evidence.
 ///
 /// Gate order is fixed: kernel eligibility first (the 6.11
 /// floor from the shared capability table, with its
 /// unknown-rule for unparseable releases), then the journal
-/// channel decides fully (status, then source, config, BTF,
-/// object bindings) before the frozen model check decides
-/// the declared attempts/callers gates. Every binding must
-/// be present on both sides and equal; null bindings and
-/// unobservable evidence refuse.
+/// channel decides fully (provisional id and status, then
+/// source, config, BTF, object bindings, then the declared
+/// runtime technology and peer topology, then the native hook inventory)
+/// before the frozen model check decides the declared
+/// attempts/callers gates. Every binding must be present on
+/// both sides and equal; null bindings and unobservable
+/// evidence refuse. The provisional id always refuses here,
+/// whatever its status word declares; production bindings
+/// must declare a runtime technology, and an undeclared one
+/// refuses at the runtime leg instead of skipping it.
 pub fn admit_journal(
     selection: JournalSelection,
     attempts_admitted: bool,
@@ -134,7 +183,13 @@ pub fn admit_journal(
         let fix = cap_floor_refusal(CAP_CONVERSION_JOURNAL, &evidence.release);
         return refused(JOURNAL_PROFILE_NOT_ADMITTED, &fix);
     }
-    if binding.status != JOURNAL_STATUS_ADMITTED {
+    // The provisional id never admits in shipping
+    // dispatch, even when the document declares an admitted
+    // status word: a profile edit alone (or a misplaced
+    // document) cannot reach native startup. The code and
+    // fix stay the status gate's own: the provisional
+    // profile is not admitted for this host.
+    if binding.profile_id == JOURNAL_CANDIDATE_ID || binding.status != JOURNAL_STATUS_ADMITTED {
         return refused(
             JOURNAL_PROFILE_NOT_ADMITTED,
             "profile is not admitted for this host",
@@ -183,6 +238,43 @@ pub fn admit_journal(
             "object binding mismatch: the profile does not bind this object",
         );
     }
+    // Production bindings must declare a runtime
+    // technology: an undeclared one refuses here instead of
+    // skipping the leg, since runtime evidence cannot bind
+    // without a declared technology.
+    if binding.required_technology.is_empty() {
+        return refused(
+            JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND,
+            "no runtime technology is declared by the profile",
+        );
+    }
+    if evidence.guest_tech != binding.required_technology || !evidence.guest_conflict.is_empty() {
+        // The declared technology names the fix: the same
+        // image booted without its runtime evidence refuses
+        // here even when every binding leg matches.
+        let fix = format!(
+            "{} runtime evidence is not bound by the profile",
+            binding.required_technology
+        );
+        return refused(JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND, &fix);
+    }
+    // The topology leg runs after runtime on every binding,
+    // before the declared check: a standalone ("") binding
+    // refuses Hyper-V-present and Hyper-V-unknown peers,
+    // while a Hyper-V binding refuses anything but its exact
+    // declared peer. Unknown peers refuse before allocation.
+    if !topology_matches(&binding.required_topology, &evidence.hyperv) {
+        return refused(
+            JOURNAL_PEER_TOPOLOGY_NOT_BOUND,
+            "peer topology is not bound by the profile",
+        );
+    }
+    if !journal_inventory_matches(&binding.hooks) {
+        return refused(
+            JOURNAL_PROFILE_NOT_ADMITTED,
+            "declared journal hook inventory does not match the native producer",
+        );
+    }
     // Declared gates come from the frozen model check, not a
     // second copy: the runtime legs above already proved the
     // journal side, so the model decides attempts/callers with
@@ -208,16 +300,18 @@ pub fn admit_journal(
     }
     JournalDispatch::Ready(JournalReadiness {
         profile_id: binding.profile_id.clone(),
+        evidence_class: binding.evidence_class.clone(),
         evidence: evidence.clone(),
     })
 }
 
 /// Rebind the evidence half at dispatch time.
 ///
-/// Release, config, and BTF read under `root` ("" for the live
-/// host); machine and page size are host properties. The staged
-/// object bytes hash here; `None` leaves the object leg empty.
-/// Every read failure degrades to empty, which refuses.
+/// Release, config, BTF, and the guest verdict read under
+/// `root` ("" for the live host); machine and page size are
+/// host properties. The staged object bytes hash here;
+/// `None` leaves the object leg empty. Every read failure
+/// degrades to empty, which refuses.
 pub fn gather_journal_evidence(root: &str, object_bytes: Option<&[u8]>) -> JournalRuntimeEvidence {
     let release = std::fs::read_to_string(join_root(root, "/proc/sys/kernel/osrelease"))
         .map(|text| text.trim().to_string())
@@ -243,6 +337,13 @@ pub fn gather_journal_evidence(root: &str, object_bytes: Option<&[u8]>) -> Journ
         String::new()
     };
     let object_sha256 = object_bytes.map(sha256_hex).unwrap_or_default();
+    let (guest_tech, guest_conflict, hyperv) = match open_evidence_reader(root) {
+        Ok(reader) => {
+            let env = detect_environment(&reader);
+            (env.guest.tech, env.guest.conflict, env.hyperv)
+        }
+        Err(_) => (String::new(), String::new(), HypervInfo::default()),
+    };
     JournalRuntimeEvidence {
         release,
         architecture,
@@ -250,6 +351,9 @@ pub fn gather_journal_evidence(root: &str, object_bytes: Option<&[u8]>) -> Journ
         config_sha256,
         btf_sha256,
         object_sha256,
+        guest_tech,
+        guest_conflict,
+        hyperv,
     }
 }
 
@@ -258,13 +362,39 @@ mod tests {
     use super::*;
     use crate::model::journal::journal_admission as declared_admission;
 
+    fn absent_hyperv() -> HypervInfo {
+        HypervInfo {
+            present: "absent".to_string(),
+            isolation: "unknown".to_string(),
+            paravisor: "unknown".to_string(),
+            asserted: false,
+            conflict: String::new(),
+        }
+    }
+
     fn bound_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
+        // Admitted production bindings: the SNP id with the
+        // admitted class, the declared `snp` technology, and
+        // matching SNP runtime evidence. The provisional id
+        // never admits (see below), so every Ready path pins
+        // through this production shape.
         let binding = JournalProfileBinding {
-            profile_id: "linux-7.0.14-x86-journal-provisional".to_string(),
+            profile_id: "linux-7.0.14-x86-journal-snp".to_string(),
             status: "admitted".to_string(),
+            evidence_class: "admitted".to_string(),
+            required_technology: "snp".to_string(),
+            required_topology: String::new(),
             architecture: "x86_64".to_string(),
             page_size: 4096,
             callers_admitted: true,
+            hooks: [
+                "fentry/set_memory_decrypted",
+                "fexit/set_memory_decrypted",
+                "fentry/set_memory_encrypted",
+                "fexit/set_memory_encrypted",
+            ]
+            .map(str::to_string)
+            .to_vec(),
             config_sha256: "aa".to_string(),
             btf_sha256: "bb".to_string(),
             object_sha256: "cc".to_string(),
@@ -276,6 +406,46 @@ mod tests {
             config_sha256: "aa".to_string(),
             btf_sha256: "bb".to_string(),
             object_sha256: "cc".to_string(),
+            guest_tech: "snp".to_string(),
+            guest_conflict: String::new(),
+            hyperv: absent_hyperv(),
+        };
+        (binding, evidence)
+    }
+
+    fn snp_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
+        bound_pair()
+    }
+
+    fn provisional_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
+        // A provisional-id binding with the most favorable
+        // declarations possible: admitted status word and
+        // exactly rebound legs. Shipping dispatch still
+        // refuses the provisional id itself.
+        let binding = JournalProfileBinding {
+            profile_id: "linux-7.0.14-x86-journal-provisional".to_string(),
+            status: "admitted".to_string(),
+            evidence_class: "source_reviewed_provisional".to_string(),
+            required_technology: String::new(),
+            required_topology: String::new(),
+            architecture: "x86_64".to_string(),
+            page_size: 4096,
+            callers_admitted: true,
+            hooks: Vec::new(),
+            config_sha256: "aa".to_string(),
+            btf_sha256: "bb".to_string(),
+            object_sha256: "cc".to_string(),
+        };
+        let evidence = JournalRuntimeEvidence {
+            release: "9.9.9-test".to_string(),
+            architecture: "x86_64".to_string(),
+            page_size: 4096,
+            config_sha256: "aa".to_string(),
+            btf_sha256: "bb".to_string(),
+            object_sha256: "cc".to_string(),
+            guest_tech: "ordinary".to_string(),
+            guest_conflict: String::new(),
+            hyperv: absent_hyperv(),
         };
         (binding, evidence)
     }
@@ -295,9 +465,205 @@ mod tests {
         match dispatch {
             JournalDispatch::Ready(ready) => {
                 assert_eq!(ready.profile_id, binding.profile_id);
+                assert_eq!(ready.evidence_class, binding.evidence_class);
                 assert_eq!(ready.evidence, evidence);
             }
             JournalDispatch::Refused(refusal) => panic!("refused: {:?}", refusal),
+        }
+    }
+
+    #[test]
+    fn runtime_leg_binds_declared_technology() {
+        // SNP pair with SNP evidence admits and carries the
+        // admitted class into readiness.
+        let (binding, evidence) = snp_pair();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Ready(ready) => {
+                assert_eq!(ready.evidence_class, "admitted");
+            }
+            JournalDispatch::Refused(refusal) => panic!("refused: {:?}", refusal),
+        }
+        // The same bindings without SNP evidence refuse with
+        // the frozen runtime code: ordinary, unknown, empty,
+        // and conflicted verdicts alike.
+        for (tech, conflict) in [
+            ("ordinary", ""),
+            ("tdx", ""),
+            ("unknown", ""),
+            ("", ""),
+            ("snp", "sev-node:present vs tdx-node:present"),
+        ] {
+            let (binding, mut evidence) = snp_pair();
+            evidence.guest_tech = tech.to_string();
+            evidence.guest_conflict = conflict.to_string();
+            match admit_journal(journal_only(), false, &binding, &evidence) {
+                JournalDispatch::Refused(refusal) => {
+                    assert_eq!(refusal.exit_code, EXIT_REFUSAL, "{tech}/{conflict}");
+                    assert_eq!(
+                        refusal.reason, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND,
+                        "{tech}/{conflict}"
+                    );
+                    assert!(
+                        refusal.fix.contains("runtime"),
+                        "{tech}/{conflict}: {}",
+                        refusal.fix
+                    );
+                }
+                JournalDispatch::Ready(_) => {
+                    panic!("{tech}/{conflict} admitted without SNP evidence")
+                }
+            }
+        }
+        // No declared technology on a production binding
+        // refuses: production profiles must declare and bind
+        // runtime evidence, never skip the leg.
+        let (mut binding, evidence) = snp_pair();
+        binding.required_technology.clear();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.exit_code, EXIT_REFUSAL);
+                assert_eq!(
+                    refusal.reason, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND,
+                    "undeclared production technology must refuse at the runtime leg"
+                );
+                assert!(!refusal.fix.is_empty());
+            }
+            JournalDispatch::Ready(_) => panic!("undeclared production technology admitted"),
+        }
+    }
+
+    #[test]
+    fn provisional_profile_refuses_despite_admitted_status() {
+        // The provisional id never admits in shipping
+        // dispatch, even with an admitted status word and
+        // exactly rebound legs: a profile edit alone (or a
+        // misplaced document) cannot reach native startup.
+        let (binding, evidence) = provisional_pair();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.exit_code, EXIT_REFUSAL);
+                assert_eq!(refusal.reason, JOURNAL_PROFILE_NOT_ADMITTED);
+                assert!(refusal.fix.contains("not admitted"), "{}", refusal.fix);
+            }
+            JournalDispatch::Ready(_) => panic!("provisional id admitted"),
+        }
+    }
+
+    #[test]
+    fn status_and_class_decide_independently() {
+        // Binding status and evidence class are separate
+        // axes on production bindings, independent of the
+        // provisional gate: admitted status with the
+        // provisional class still reaches readiness (the
+        // class never gates), while the admitted class with
+        // an unadmitted status still refuses (the class
+        // never admits).
+        let (mut binding, evidence) = snp_pair();
+        binding.evidence_class = "source_reviewed_provisional".to_string();
+        assert!(
+            matches!(
+                admit_journal(journal_only(), false, &binding, &evidence),
+                JournalDispatch::Ready(_)
+            ),
+            "admitted production status with the provisional class must reach readiness"
+        );
+        let (mut binding, evidence) = snp_pair();
+        binding.status = "unadmitted".to_string();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PROFILE_NOT_ADMITTED);
+            }
+            JournalDispatch::Ready(_) => panic!("admitted class admitted an unadmitted status"),
+        }
+    }
+
+    #[test]
+    fn runtime_leg_runs_after_binding_legs() {
+        // A binding mismatch still reports the binding code
+        // (not the runtime code) even when the runtime leg
+        // would also refuse: floor/status/bindings precede
+        // runtime in gate order.
+        let (mut binding, evidence) = snp_pair();
+        binding.object_sha256 = "zz".to_string();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PROFILE_NOT_ADMITTED);
+                assert!(refusal.fix.contains("object"), "{}", refusal.fix);
+            }
+            JournalDispatch::Ready(_) => panic!("object mismatch admitted"),
+        }
+        // Status precedes runtime the same way.
+        let (mut binding, _) = snp_pair();
+        binding.status = "unadmitted".to_string();
+        let (_, mut evidence) = snp_pair();
+        evidence.guest_tech = "ordinary".to_string();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PROFILE_NOT_ADMITTED);
+                assert!(refusal.fix.contains("not admitted"), "{}", refusal.fix);
+            }
+            JournalDispatch::Ready(_) => panic!("unadmitted status admitted"),
+        }
+    }
+
+    #[test]
+    fn topology_leg_refuses_unbound_peer() {
+        // The topology leg runs after runtime on every
+        // binding: a standalone ("") binding refuses
+        // Hyper-V-present and Hyper-V-unknown evidence with
+        // the topology code, and a Hyper-V binding refuses
+        // mismatched or unknown peers the same way. A
+        // matching Hyper-V binding admits.
+        use crate::model::journal::JOURNAL_PEER_TOPOLOGY_NOT_BOUND;
+        assert_eq!(
+            JOURNAL_PEER_TOPOLOGY_NOT_BOUND,
+            "journal_peer_topology_not_bound"
+        );
+        fn hyperv(present: &str, paravisor: &str) -> HypervInfo {
+            HypervInfo {
+                present: present.to_string(),
+                isolation: "snp".to_string(),
+                paravisor: paravisor.to_string(),
+                asserted: true,
+                conflict: String::new(),
+            }
+        }
+        let (mut binding, mut evidence) = bound_pair();
+        evidence.hyperv = hyperv("present", "present");
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PEER_TOPOLOGY_NOT_BOUND);
+                assert_eq!(refusal.fix, "peer topology is not bound by the profile");
+            }
+            JournalDispatch::Ready(_) => {
+                panic!("standalone binding admitted Hyper-V-present evidence")
+            }
+        }
+        evidence.hyperv = HypervInfo::default();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PEER_TOPOLOGY_NOT_BOUND);
+            }
+            JournalDispatch::Ready(_) => {
+                panic!("standalone binding admitted Hyper-V-unknown evidence")
+            }
+        }
+        binding.required_topology = "hyperv-paravisor".to_string();
+        evidence.hyperv = hyperv("present", "absent");
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PEER_TOPOLOGY_NOT_BOUND);
+            }
+            JournalDispatch::Ready(_) => panic!("paravisor binding admitted host topology"),
+        }
+        evidence.hyperv = hyperv("present", "present");
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Ready(ready) => {
+                assert_eq!(ready.profile_id, binding.profile_id);
+            }
+            JournalDispatch::Refused(refusal) => {
+                panic!("matching paravisor binding refused: {}", refusal.reason)
+            }
         }
     }
 
@@ -312,6 +678,9 @@ mod tests {
                 config_sha256: "aa".to_string(),
                 btf_sha256: "bb".to_string(),
                 object_sha256: "cc".to_string(),
+                guest_tech: "snp".to_string(),
+                guest_conflict: String::new(),
+                hyperv: absent_hyperv(),
             };
             match admit_journal(journal_only(), false, &binding, &evidence) {
                 JournalDispatch::Refused(refusal) => {
@@ -338,6 +707,9 @@ mod tests {
                 config_sha256: "aa".to_string(),
                 btf_sha256: "bb".to_string(),
                 object_sha256: "cc".to_string(),
+                guest_tech: "snp".to_string(),
+                guest_conflict: String::new(),
+                hyperv: absent_hyperv(),
             };
             assert!(
                 matches!(
@@ -414,6 +786,58 @@ mod tests {
                 "{leg} empty evidence admitted"
             );
         }
+    }
+
+    #[test]
+    fn journal_declared_hooks_must_match_native_inventory() {
+        use crate::platform::journal_profile::parse_journal_binding;
+
+        let snp =
+            include_str!("../../profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json");
+        let tdx =
+            include_str!("../../profiles/journal-candidates/linux-7.0.14-x86-journal-tdx.json");
+        let check = |document: &str, guest: &str| {
+            let binding = parse_journal_binding(document.as_bytes()).expect("profile discovery");
+            // In-memory comparison only, not a live profile or a real environment.
+            let (_, mut evidence) = bound_pair();
+            evidence.config_sha256 = binding.config_sha256.clone();
+            evidence.btf_sha256 = binding.btf_sha256.clone();
+            evidence.object_sha256 = binding.object_sha256.clone();
+            evidence.guest_tech = guest.to_string();
+            admit_journal(journal_only(), false, &binding, &evidence)
+        };
+        let refused_hooks = |dispatch| match dispatch {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.exit_code, EXIT_REFUSAL);
+                assert_eq!(refusal.reason, JOURNAL_PROFILE_NOT_ADMITTED);
+                assert!(refusal.fix.contains("hook inventory"), "{}", refusal.fix);
+            }
+            JournalDispatch::Ready(_) => panic!("incompatible hook inventory admitted"),
+        };
+        assert!(matches!(check(snp, "snp"), JournalDispatch::Ready(_)));
+        let reordered = snp
+            .replace("fentry/set_memory_decrypted", "temporary")
+            .replace("fexit/set_memory_decrypted", "fentry/set_memory_decrypted")
+            .replace("temporary", "fexit/set_memory_decrypted");
+        assert!(matches!(
+            check(&reordered, "snp"),
+            JournalDispatch::Ready(_)
+        ));
+        refused_hooks(check(
+            &snp.replace("fentry/set_memory_decrypted", "fexit/set_memory_decrypted"),
+            "snp",
+        ));
+        refused_hooks(check(
+            &snp.replace("    \"fentry/set_memory_decrypted\",\n", ""),
+            "snp",
+        ));
+        // Both candidate files are still parseable; incompatible enrollment cannot
+        // be treated as compatible merely because hypothetical bindings match.
+        let bound_tdx = tdx
+            .replace("\"config_sha256\": null", "\"config_sha256\": \"aa\"")
+            .replace("\"btf_sha256\": null", "\"btf_sha256\": \"bb\"")
+            .replace("\"object_sha256\": null", "\"object_sha256\": \"cc\"");
+        refused_hooks(check(&bound_tdx, "tdx"));
     }
 
     #[test]

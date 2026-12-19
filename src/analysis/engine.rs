@@ -204,7 +204,13 @@ pub struct Analyzer {
 impl Analyzer {
     /// Empty reducer over one session's claims.
     pub fn new(session: Session) -> Self {
-        let mut mappings: MappingTracker = MappingTracker::new();
+        Self::with_lifetime_threshold(session, None)
+    }
+
+    /// Replay with a preselected threshold over observed mapping births.
+    pub(crate) fn with_lifetime_threshold(session: Session, threshold_ns: Option<u64>) -> Self {
+        let threshold = threshold_ns.and_then(std::num::NonZeroU64::new);
+        let mut mappings: MappingTracker = MappingTracker::with_lifetime_threshold(threshold);
         mappings.set_relation_split(session.has_corr_relations);
         let status = session.cap_region_state.status.as_str();
         let admitted = status == "verified" || status == "partial";
@@ -232,7 +238,14 @@ impl Analyzer {
 
     /// Reduce the stream so far; the horizon may narrow.
     pub fn snapshot(&mut self, end_ns: u64, partial: bool) -> Result<Report, EngineError> {
-        self.merge(end_ns, partial, false)
+        // Producer correlation claims may still lack an explanation at
+        // this horizon. Withhold an unproved value in this view, but do
+        // not let the view mark later mapping evidence as lost. Losses
+        // recorded by consume() are already included in the checkpoint.
+        let coverage = self.mappings.coverage_checkpoint();
+        let report = self.merge(end_ns, partial, false);
+        self.mappings.restore_coverage(coverage);
+        report
     }
 
     /// Reduce the whole capture; the horizon must match.
@@ -360,6 +373,9 @@ impl Analyzer {
             rep.metrics.extend(mrows);
             rep.limitations.extend(self.mappings.limitations());
         }
+        self.mappings
+            .append_lifetime_threshold_rows(&mut rep.metrics, &window, partial)
+            .map_err(|e| EngineError::new(e.message))?;
         if self.pools.sees_pools() {
             rep.metrics.extend(self.pools.metrics(&window, partial));
             rep.limitations.extend(self.pools.limitations());
@@ -748,6 +764,28 @@ mod tests {
         );
         assert_eq!(rep.q_corr_mapping.status, "partial");
         assert!(rep.limitations.iter().any(|n| n.contains("pre-window")));
+    }
+
+    #[test]
+    fn looking_at_an_early_mapping_prefix_does_not_poison_later_evidence() {
+        let mut a = Analyzer::new(split_mapping_session());
+        a.consume(&attempt("op1", 1)).unwrap();
+        a.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
+        let early = a.snapshot(1350000000, false).unwrap();
+        assert!(!find(&early.metrics, "live_observed_allocation_bytes").has_value);
+
+        a.consume(&unmap("ghost", 1400000000, 3)).unwrap();
+        let after = a.snapshot(1450000000, false).unwrap();
+        let live = find(&after.metrics, "live_observed_allocation_bytes");
+        assert!(live.has_value);
+        assert_eq!(live.value, 4096);
+        assert_eq!(live.coverage, "partial");
+        assert!(!find(&after.metrics, "peak_live_observed_allocation_bytes").has_value);
+        let final_report = a.finish(2300000000, false).unwrap();
+        let settled = find(&final_report.metrics, "live_observed_allocation_bytes");
+        assert!(settled.has_value);
+        assert_eq!(settled.value, live.value);
+        assert_eq!(settled.coverage, live.coverage);
     }
 
     #[test]

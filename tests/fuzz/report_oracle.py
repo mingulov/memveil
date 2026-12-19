@@ -18,6 +18,237 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+CAP_ORDER = ('bounce_attempts', 'mapping_lifecycle', 'copy_bytes',
+             'sync_requests', 'conversion_results', 'region_state',
+             'pool_stats', 'task_context')
+
+
+def canon_str(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def canon_u64(value):
+    return '"%d"' % int(value)
+
+
+QUALITY_ORDER = ('detail', 'aggregate', 'identity', 'baseline', 'terminal')
+
+
+def canon_quality(quality):
+    parts = []
+    for channel in QUALITY_ORDER:
+        entry = quality[channel]
+        loss = entry.get('loss_count')
+        loss = 'null' if loss is None else canon_u64(loss)
+        parts.append('{"status":%s,"loss":%s}'
+                     % (canon_str(entry['status']), loss))
+    return '[%s]' % ','.join(parts)
+
+
+def canon_source(source):
+    return ('{"source_id":%s,"capability":%s,"profile_id":%s,'
+            '"subject_id":%s,"platform_cell":%s,'
+            '"address_namespace":%s,"phase":%s,"status":%s,'
+            '"reason":%s,"window_start_ns":%s,"window_end_ns":%s,'
+            '"quality":%s}'
+            % (canon_str(source['source_id']),
+               canon_str(source['capability']),
+               canon_str(source['profile_id']),
+               canon_str(source['subject_id']),
+               canon_str(source['platform_cell']),
+               canon_str(source['address_namespace']),
+               canon_str(source['phase']),
+               canon_str(source['status']),
+               canon_str(source['reason']),
+               canon_u64(source['window']['start_ns']),
+               canon_u64(source['window']['end_ns']),
+               canon_quality(source['quality'])))
+
+
+def canon_sample(sample):
+    counts = ','.join('[%s,%s]' % (canon_str(name), canon_u64(value))
+                      for name, value in sample['counts'].items())
+    return ('{"sample_id":%s,"source_id":%s,"start_time":%s,'
+            '"end_time":%s,"scope":%s,"counts":[%s],"units":%s,'
+            '"visited":%s,"returned":%s,"bounded":%s,'
+            '"atomicity":%s,"quality":%s}'
+            % (canon_str(sample['sample_id']),
+               canon_str(sample['source_id']),
+               canon_u64(sample['start_time']),
+               canon_u64(sample['end_time']),
+               canon_str(sample['scope']),
+               counts,
+               canon_str(sample['units']),
+               canon_u64(sample['visited']),
+               canon_u64(sample['returned']),
+               'true' if sample['bounded'] else 'false',
+               canon_str(sample['atomicity']),
+               canon_quality(sample['quality'])))
+
+
+JOURNAL_COUNTER_ORDER = ('entries', 'exits', 'matched_results',
+                         'unmatched_exits', 'censored',
+                         'operation_exhaustion', 'nesting_exhaustion',
+                         'token_exhaustion', 'ring_drops',
+                         'invalid_records', 'missed_callbacks')
+
+
+def canon_opt_u64(value):
+    return 'null' if value is None else canon_u64(value)
+
+
+def canon_opt_str(value):
+    return 'null' if value is None else canon_str(value)
+
+
+def canon_object(object):
+    boundary = object.get('expected_boundary')
+    if boundary is None:
+        sealed_boundary = 'null'
+    else:
+        sealed_boundary = ('{"boundary_type":%s,"reference":%s}'
+                           % (canon_str(boundary['boundary_type']),
+                              canon_str(boundary['reference'])))
+    evidence = ','.join(canon_str(handle)
+                        for handle in object['state_evidence'])
+    uncertainty = object['uncertainty']
+    return ('{"object_token":%s,"generation":%s,"object_class":%s,'
+            '"namespace":%s,"origin_source":%s,"lifecycle_status":%s,'
+            '"state":%s,"state_evidence":[%s],"expected_boundary":%s,'
+            '"uncertainty":{"alias_unknown":%s,"reuse_unknown":%s,'
+            '"loss_unknown":%s,"events_missed":%s}}'
+            % (canon_str(object['object_token']),
+               canon_u64(object['generation']),
+               canon_str(object['object_class']),
+               canon_str(object['namespace']),
+               canon_str(object['origin_source']),
+               canon_str(object['lifecycle_status']),
+               canon_str(object['state']),
+               evidence,
+               sealed_boundary,
+               'true' if uncertainty['alias_unknown'] else 'false',
+               'true' if uncertainty['reuse_unknown'] else 'false',
+               'true' if uncertainty['loss_unknown'] else 'false',
+               'true' if uncertainty['events_missed'] else 'false'))
+
+
+def canon_channel(channel):
+    refs = ','.join(canon_str(ref) for ref in channel['evidence_refs'])
+    return ('{"status":%s,"loss_count":%s,"scope":%s,"reason":%s,'
+            '"evidence_refs":[%s]}'
+            % (canon_str(channel['status']),
+               canon_opt_u64(channel.get('loss_count')),
+               canon_str(channel['scope']),
+               canon_str(channel['reason']),
+               refs))
+
+
+def canon_journal(journal):
+    counters = ','.join('"%s":%s' % (name, canon_opt_u64(journal['counters'][name]))
+                        for name in JOURNAL_COUNTER_ORDER)
+    reasons = ','.join('"%s":%s' % (name, canon_opt_str(journal['counter_reasons'][name]))
+                       for name in JOURNAL_COUNTER_ORDER)
+    return ('{"profile_id":%s,"evidence_class":%s,"epoch":%s,'
+            '"admission_start_ns":%s,"admission_end_ns":%s,'
+            '"admission_start_reason":%s,"admission_end_reason":%s,'
+            '"observation_end_ns":%s,"callers":%s,"closure":%s,'
+            '"closure_evidence":%s,"counters":{%s},"counter_reasons":{%s}}'
+            % (canon_str(journal['profile_id']),
+               canon_str(journal['evidence_class']),
+               canon_u64(journal['epoch']),
+               canon_opt_u64(journal.get('admission_start_ns')),
+               canon_opt_u64(journal.get('admission_end_ns')),
+               canon_opt_str(journal.get('admission_start_reason')),
+               canon_opt_str(journal.get('admission_end_reason')),
+               canon_u64(journal['observation_end_ns']),
+               'true' if journal['callers'] else 'false',
+               canon_str(journal['closure']),
+               canon_opt_str(journal.get('closure_evidence')),
+               counters, reasons))
+
+
+def canonical_commitment_v2(session):
+    """Recompute the version-2 commitment bytes independently.
+
+    Fixed key order, no whitespace, integers as quoted
+    canonical decimals: finalization, terminal settlement,
+    the session terminal channel, the eight capability
+    profile bindings, full coverage rows, samples, and
+    objects (explicit empty arrays when absent), the mixed
+    journal block (explicit null when absent), window
+    bounds, and the v1 event digest. Frozen byte-for-byte.
+    """
+    capture = session['capture']
+    caps = ','.join(canon_str(session['capabilities'][name].get('profile_id'))
+                    if session['capabilities'][name].get('profile_id') is not None
+                    else 'null'
+                    for name in CAP_ORDER)
+    exposure = session.get('exposure') or {}
+    sources = ','.join(canon_source(source)
+                       for source in exposure.get('sources', []))
+    samples = ','.join(canon_sample(sample)
+                       for sample in exposure.get('baseline_samples', []))
+    objects = ','.join(canon_object(object)
+                       for object in exposure.get('objects', []))
+    journal = session.get('journal')
+    sealed_journal = 'null' if journal is None else canon_journal(journal)
+    events = capture['integrity']['events_sha256'] if 'integrity' in capture else ''
+    stop = session['stop']
+    terminal = canon_channel(session['quality']['terminal'])
+    return ('{"v":"2","finalized":%s,'
+            '"stop":{"outcome":%s,"admission_closed":%s,'
+            '"quiescence_observed":%s},"terminal":%s,'
+            '"caps":[%s],"sources":[%s],"samples":[%s],'
+            '"objects":[%s],"journal":%s,'
+            '"window":[%s,%s],"events":%s}'
+            % ('true' if capture['finalized'] else 'false',
+               canon_str(stop['outcome']),
+               'true' if stop['admission_closed'] else 'false',
+               'true' if stop['quiescence_observed'] else 'false',
+               terminal,
+               caps, sources, samples,
+               objects, sealed_journal,
+               canon_u64(capture['window']['start_ns']),
+               canon_u64(capture['window']['end_ns']),
+               canon_str(events)))
+
+
+def canonical_commitment_v3(session):
+    """Recompute the version-3 commitment bytes independently.
+
+    The version-2 fields through "events" unchanged, then in
+    fixed order the session detail channel body, the baseline
+    cut (explicit null when absent), the session id, and the
+    schema version the encoder wrote.
+    """
+    v2 = canonical_commitment_v2(session)
+    require(v2.startswith('{"v":"2",') and v2.endswith('}'),
+            'commitment v2 shape')
+    v3 = '{"v":"3",' + v2[len('{"v":"2",'):-1]
+    capture = session['capture']
+    return (v3 + ',"detail":%s,"baseline":%s,"session_id":%s,"schema_version":%s}'
+            % (canon_channel(session['quality']['detail']),
+               canon_opt_u64(capture['window'].get('baseline_start_ns')),
+               canon_str(session['session_id']),
+               canon_str(session['schema_version'])))
+
+
+def commitment_status(session):
+    """Independently verify the session commitment, if any."""
+    if 'commitment' not in session.get('capture', {}):
+        return 'absent'
+    sealed = session['capture']['commitment']
+    require(sealed.get('version') in ('2', '3'), 'commitment version')
+    require(sealed.get('algorithm') == 'sha256', 'commitment algorithm')
+    if sealed.get('version') == '3':
+        canonical = canonical_commitment_v3(session)
+    else:
+        canonical = canonical_commitment_v2(session)
+    digest = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+    require(digest == sealed.get('sealed_sha256'), 'commitment digest')
+    return 'verified'
+
+
 def schema_check(value, rule, root=SCHEMA, where='report'):
     """Evaluate the closed vocabulary used by the shipped report schema."""
     supported = {'$schema', '$id', '$defs', '$ref', 'title', 'description', 'type',
@@ -132,6 +363,9 @@ def accepted_report(path, out, code, *, strict=False, allow_partial=False):
         session, summary = V['validate_capture'](path)
         V['compare_report_obj'](doc, session, summary)
         source_quality(session, path / 'events.ndjson', doc)
+        raw = json.loads((path / 'session.json').read_text())
+        require(doc['integrity'].get('commitment') == commitment_status(raw),
+                'report commitment differs from session commitment')
     else:
         require(allow_partial and code == 4, 'checkpoint recovery needs partial flag and exit 4')
         metadata = V['read_json_file'](str(path / 'checkpoint.json'), 'checkpoint')
@@ -147,14 +381,16 @@ def accepted_report(path, out, code, *, strict=False, allow_partial=False):
             prefix = source.read(extent)
         require(hashlib.sha256(prefix).hexdigest() == sealed['events_sha256'], 'checkpoint digest')
         require(doc['integrity'] == dict(status='checkpoint_prefix', verified_bytes=str(extent),
-                verified_events=sealed['line_count'], unverified_bytes=str(size - extent)), 'checkpoint report integrity')
+                verified_events=sealed['line_count'], unverified_bytes=str(size - extent),
+                commitment=commitment_status(metadata)), 'checkpoint report integrity')
         with tempfile.NamedTemporaryFile() as stream:
             stream.write(prefix)
             stream.flush()
             summary = V['validate_stream'](session, stream.name)
             source_quality(session, stream.name, doc, checkpoint=True)
         projected = copy.deepcopy(doc)
-        projected['integrity'] = dict(status='verified', verified_bytes=str(extent), verified_events=sealed['line_count'])
+        projected['integrity'] = dict(status='verified', verified_bytes=str(extent), verified_events=sealed['line_count'],
+                                      commitment=commitment_status(metadata))
         V['compare_report_obj'](projected, session, summary)
     expected = 4 if checkpoint or strict and doc['verdict']['name'] != 'complete' else 0
     require(code == expected, 'accepted report exit disagrees with finalization/verdict')

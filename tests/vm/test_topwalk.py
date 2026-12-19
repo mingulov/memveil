@@ -76,7 +76,10 @@ def _blocks(text):
 
 def test_topwalk_live_top_walkthrough():
     require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE,
-                          ATTEMPT_PROBE, BRIDGE)
+                          ATTEMPT_PROBE, BRIDGE,
+                          retired_to="the top suite and the battery "
+                          "record3 case; live-top-in-guest is dropped "
+                          "(no admitted row claims it)")
     ensure_oracle_module()
     tmp = None
     try:

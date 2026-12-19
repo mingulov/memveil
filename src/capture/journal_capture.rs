@@ -202,14 +202,28 @@ pub struct JournalCapture {
     pub sequences: HashMap<u32, u64>,
     /// Latest accepted exit timestamp.
     pub last_result: u64,
+    /// Latest accepted wire result, for downstream corroboration.
+    pub last_wire: Option<JournalResult>,
 }
 
 impl JournalCapture {
     /// Start a capture for `epoch` at `start` under `profile`.
-    pub fn new(epoch: u64, start: u64, profile: String, callers: bool) -> Self {
+    ///
+    /// The evidence class comes from the admitted profile
+    /// binding (never a default): it grades the capture the
+    /// profile produces, separately from the binding status
+    /// that admitted it.
+    pub fn new(
+        epoch: u64,
+        start: u64,
+        profile: String,
+        evidence_class: &str,
+        callers: bool,
+    ) -> Self {
         let session = JournalSession {
             epoch,
             profile_id: profile,
+            evidence_class: evidence_class.to_string(),
             callers,
             ..JournalSession::default()
         };
@@ -220,6 +234,7 @@ impl JournalCapture {
             sequence_gaps: 0,
             sequences: HashMap::new(),
             last_result: start,
+            last_wire: None,
         }
     }
 
@@ -313,6 +328,7 @@ impl JournalCapture {
         self.sequence_gaps += gap;
         // The exhaustion check above keeps `sequence + 1` in range.
         self.sequences.insert(result.cpu, result.sequence + 1);
+        self.last_wire = Some(result);
         Ok(result)
     }
 

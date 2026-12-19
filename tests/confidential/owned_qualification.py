@@ -115,8 +115,10 @@ def verify_transport(root, admission):
         if digest(child) != item.get('receipt_sha256'):
             raise ValueError('ordinary case digest mismatch')
         case = read_json(child)
-        if set(case) != {'epoch', 'pages', 'rows', 'cleanup', 'retained_seconds', 'status'} or case['pages'] != receipt['pages']:
+        if set(case) != {'epoch', 'pages', 'rows', 'cleanup', 'retained_seconds', 'status', 'start_ns', 'end_ns'} or case['pages'] != receipt['pages']:
             raise ValueError('invalid ordinary case fields/pages')
+        if number(case['start_ns']) > number(case['end_ns']):
+            raise ValueError('invalid ordinary case interval')
         if not isinstance(case['rows'], list) or any(not isinstance(row, list) or len(row) != 3 or type(row[2]) is not int for row in case['rows']):
             raise ValueError('invalid ordinary native result')
         epoch = number(case['epoch'])

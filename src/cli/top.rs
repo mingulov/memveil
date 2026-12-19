@@ -17,10 +17,9 @@
 //!
 //! Refresh membership follows consumption order, not timestamp order: a
 //! refresh at horizon H covers the events consumed so far, and a
-//! disordered event with a timestamp below an already-printed horizon is
-//! folded into the final summary only. Printed refreshes are never
-//! revised, so under disordered input a horizon may exclude an event its
-//! timestamp names.
+//! disordered event with a timestamp below an already-printed horizon may
+//! still appear in a later refresh. Printed refreshes are never revised, so
+//! a horizon may exclude an event whose timestamp precedes it.
 //!
 //! The device option is a display filter over per-device rows (exact
 //! device id or catalog name); analysis always covers the whole capture.
@@ -47,7 +46,7 @@ use crate::capture::run::{
 };
 use crate::capture::tee::{LiveAnalyzer, RefreshSink, TeeWriter};
 use crate::cli::doctor::resolve_profiles_dir;
-use crate::cli::durations::parse_duration_ns;
+use crate::cli::durations::parse_duration_ns_with_millis;
 use crate::cli::record::parse_record_args;
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, MAX_RENDERED_BYTES,
@@ -56,7 +55,7 @@ use crate::cli::report::{
     write_capture_location, write_stderr, write_stderr_trusted,
 };
 use crate::model::event::Event;
-use crate::model::report::{Report, apply_checkpoint, apply_integrity};
+use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::model::session::Session;
 use crate::model::validate::format_u64;
 use crate::platform::clock::MonoClock;
@@ -68,14 +67,26 @@ use crate::render::text::{render_compact, render_journal_compact, render_journal
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 
+mod compare_at;
+
 /// Wall sleep between refreshes, default 1s.
 pub const DEFAULT_INTERVAL_NS: u64 = 1_000_000_000;
+
+/// Capture-relative half-open window for displayed replay refreshes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RefreshRange {
+    start_ns: u64,
+    end_ns: u64,
+}
 
 /// Parsed top arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopOptions {
     /// Wall sleep between refreshes in nanoseconds.
     pub interval_ns: u64,
+    refresh_range: Option<RefreshRange>,
+    compare_at_ns: Vec<u64>,
+    no_wait: bool,
     /// True when --device was passed.
     pub has_device: bool,
     /// Display filter over per-device rows.
@@ -111,6 +122,9 @@ impl Default for TopOptions {
     fn default() -> Self {
         Self {
             interval_ns: DEFAULT_INTERVAL_NS,
+            refresh_range: None,
+            compare_at_ns: Vec::new(),
+            no_wait: false,
             has_device: false,
             device: String::new(),
             allow_partial: false,
@@ -129,23 +143,93 @@ impl Default for TopOptions {
     }
 }
 
+impl TopOptions {
+    fn validate_replay_controls(
+        &self,
+        replay_milliseconds: bool,
+        interval_given: bool,
+    ) -> Result<(), CliError> {
+        if !self.compare_at_ns.is_empty() {
+            if self.has_output {
+                return Err(CliError {
+                    message: "--compare-at requires offline replay DIR, not --output".into(),
+                });
+            }
+            if interval_given
+                || self.refresh_range.is_some()
+                || self.has_device
+                || self.has_long_lived_after
+                || self.full
+                || self.compact
+                || self.strict
+            {
+                return Err(CliError {
+                    message: "--compare-at is a single capture-wide comparison; omit replay cadence, display and verdict options".into(),
+                });
+            }
+        }
+        if self.has_output && (replay_milliseconds || self.refresh_range.is_some() || self.no_wait)
+        {
+            return Err(CliError {
+                message: "--no-wait, --refresh-range and millisecond durations require replay DIR"
+                    .to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn add_compare_at(&mut self, ns: u64) -> Result<(), CliError> {
+        match self.compare_at_ns.binary_search(&ns) {
+            Ok(_) => Err(CliError {
+                message: "duplicate --compare-at cut".into(),
+            }),
+            Err(_) if self.compare_at_ns.len() == compare_at::MAX_CUTS => Err(CliError {
+                message: format!(
+                    "--compare-at accepts at most {} distinct cuts",
+                    compare_at::MAX_CUTS
+                ),
+            }),
+            Err(index) => {
+                self.compare_at_ns.insert(index, ns);
+                Ok(())
+            }
+        }
+    }
+
+    fn replay_wait_ms(&self) -> i64 {
+        if self.no_wait {
+            0
+        } else {
+            (self.interval_ns / 1_000_000) as i64
+        }
+    }
+
+    fn millisecond_refreshes(&self) -> bool {
+        !self.interval_ns.is_multiple_of(1_000_000_000)
+    }
+}
+
 /// Usage text for the top verb.
 pub fn top_usage() -> String {
     concat!(
         "usage: memveil top [--interval DURATION] [--device NAME]\n",
+        "       [--refresh-range START:END] [--no-wait]\n",
         "       [--strict] [--compact] [--full] [--long-lived-after DURATION]\n",
         "       [--allow-partial] [--max-line-bytes N]\n",
         "       [--max-session-bytes N] [--max-events-bytes N] DIR\n",
+        "   or: memveil top DIR --compare-at DURATION [--allow-partial]\n",
         "   or: memveil top --output DIR [--object PATH]\n",
         "       [--duration SEC] [--max-events-bytes N]\n",
         "       [--bridge PATH] [--profile ID|PATH]\n",
         "       [--profiles-dir DIR] [--capability IDS]\n",
         "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--journal-object PATH] [--journal-callers]\n",
+        "       [--journal-profile ID|PATH]\n",
+        "       [--host-object PATH] [--host-profile ID|PATH]\n",
         "       [--interval DURATION] [--device NAME]\n",
         "       [--strict] [--compact] [--full] [--long-lived-after DURATION]\n",
         "\n",
-        "Ordinary live channels implicitly include attempt-trace.\n",
+        "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
         "Journal-only uses no attempts and rejects --device.\n",
         "Journal callers are off by default; provisional profiles refuse.\n",
         "\n",
@@ -156,13 +240,27 @@ pub fn top_usage() -> String {
         "prints the full report.\n",
         "With --output, observe the live system instead, retaining\n",
         "the capture in DIR while printing the same summaries.\n",
-        "Refreshes cover events in consumption order; a disordered event\n",
-        "below a printed horizon reaches the final summary only, never a\n",
-        "revised refresh.\n",
+        "Replay refreshes show the file prefix seen so far, not every\n",
+        "record before the displayed timestamp. Later rows can have earlier\n",
+        "timestamps; they never revise an already printed refresh.\n",
         "Diagnostics go to stderr.\n",
         "\n",
         "  --interval DURATION\n",
-        "                    wall sleep between refreshes, default 1s.\n",
+        "                    refresh cadence and wall wait, default 1s;\n",
+        "                    replay also accepts millisecond units (ms).\n",
+        "  --refresh-range START:END\n",
+        "                    replay only: display interim refreshes in\n",
+        "                    the half-open capture-relative range;\n",
+        "                    offsets accept s, m, h, ms, and start may\n",
+        "                    be zero. Every event still contributes to\n",
+        "                    prefix state and the full final report.\n",
+        "  --no-wait         replay only: skip the wall wait between refreshes.\n",
+        "  --compare-at DURATION\n",
+        "                    offline only: compare file-prefix and timestamp\n",
+        "                    totals strictly before each capture-relative cut.\n",
+        "                    The cut may be zero; accepts s, m, h, or ms.\n",
+        "                    Repeat for up to 16 distinct cuts (ascending order).\n",
+        "                    No animation or device filtering.\n",
         "  --device NAME     show only this device's per-device rows\n",
         "                    (exact device id or catalog name);\n",
         "                    analysis still covers the whole capture.\n",
@@ -170,7 +268,9 @@ pub fn top_usage() -> String {
         "                    matching no device warns once.\n",
         "  --long-lived-after DURATION\n",
         "                    enable the informational long-lived\n",
-        "                    finding past this open age.\n",
+        "                    finding past this open age. Replay also\n",
+        "                    shows mapping lifetime count bounds and\n",
+        "                    accepts milliseconds (ms).\n",
         "  --strict          exit 4 unless the final verdict is\n",
         "                    complete (live mode also runs the\n",
         "                    collection strictly).\n",
@@ -189,6 +289,7 @@ pub fn top_usage() -> String {
         "\n",
         "Example:\n",
         "  memveil top --interval 1s /tmp/cap1\n",
+        "  memveil top --no-wait --interval 100ms --refresh-range 2s:3s /tmp/cap1\n",
         "  sudo memveil top --output /tmp/cap2 --duration 10\n",
         "\n",
         "DURATION is a decimal count with optional unit s, m, or h\n",
@@ -222,6 +323,7 @@ pub struct BoundaryCursor {
     end: u64,
     interval: u64,
     done: bool,
+    visible: Option<(u64, u64)>,
 }
 
 impl BoundaryCursor {
@@ -232,6 +334,7 @@ impl BoundaryCursor {
             end: end_ns,
             interval: interval_ns,
             done: true,
+            visible: None,
         };
         if interval_ns == 0 || end_ns <= start_ns {
             return cur;
@@ -246,6 +349,45 @@ impl BoundaryCursor {
         cur.next = b;
         cur.done = false;
         cur
+    }
+
+    /// Keep the capture cadence; select which replay refreshes print.
+    fn for_replay(start_ns: u64, end_ns: u64, opts: &TopOptions) -> Self {
+        let mut cur = Self::new(start_ns, end_ns, opts.interval_ns);
+        cur.visible = opts.refresh_range.map(|range| {
+            (
+                start_ns.saturating_add(range.start_ns),
+                start_ns.saturating_add(range.end_ns),
+            )
+        });
+        cur
+    }
+
+    /// First due horizon and whether it is visible. Coalesce successive
+    /// hidden boundaries crossed by this same (not yet consumed) event:
+    /// the first preserves idempotent analyzer latches on this prefix;
+    /// further hidden boundaries with the same prefix need no work.
+    fn take_replay(&mut self, ts: u64) -> Option<(u64, bool)> {
+        if !self.has_due(ts) {
+            return None;
+        }
+        let horizon = self.next;
+        if let Some((from, until)) = self.visible {
+            let hidden_through = if horizon < from {
+                Some(ts.min(from - 1))
+            } else if horizon >= until {
+                Some(ts)
+            } else {
+                None
+            };
+            if let Some(through) = hidden_through {
+                let last = through.min(self.end - 1);
+                self.next += ((last - horizon) / self.interval) * self.interval;
+                self.pop();
+                return Some((horizon, false));
+            }
+        }
+        Some((self.pop(), true))
     }
 
     /// True when the next horizon is due at ts.
@@ -287,6 +429,9 @@ fn is_live_flag(tok: &str) -> bool {
             | "--lc-object"
             | "--cp-object"
             | "--journal-object"
+            | "--journal-profile"
+            | "--host-object"
+            | "--host-profile"
             | "--duration"
             | "--max-events-bytes"
     )
@@ -299,6 +444,8 @@ fn is_live_flag(tok: &str) -> bool {
 /// (including the capability ID list).
 const TOP_VALUE_FLAGS: &[&str] = &[
     "--interval",
+    "--refresh-range",
+    "--compare-at",
     "--device",
     "--long-lived-after",
     "--max-line-bytes",
@@ -313,12 +460,17 @@ const TOP_VALUE_FLAGS: &[&str] = &[
     "--lc-object",
     "--cp-object",
     "--journal-object",
+    "--journal-profile",
+    "--host-object",
+    "--host-profile",
     "--duration",
 ];
 
 /// Byte-wise [`TOP_VALUE_FLAGS`] for the raw parser.
 const TOP_VALUE_FLAGS_OS: &[&[u8]] = &[
     b"--interval",
+    b"--refresh-range",
+    b"--compare-at",
     b"--device",
     b"--long-lived-after",
     b"--max-line-bytes",
@@ -333,16 +485,40 @@ const TOP_VALUE_FLAGS_OS: &[&[u8]] = &[
     b"--lc-object",
     b"--cp-object",
     b"--journal-object",
+    b"--journal-profile",
+    b"--host-object",
+    b"--host-profile",
     b"--duration",
 ];
 
 fn parse_duration_opt(text: &str, what: &str) -> Result<u64, CliError> {
-    match parse_duration_ns(text) {
+    match parse_duration_ns_with_millis(text) {
         Ok(ns) => Ok(ns),
         Err(e) => Err(CliError {
             message: format!("{what} {e}"),
         }),
     }
+}
+
+fn parse_replay_duration_opt(text: &str, what: &str, allow_zero: bool) -> Result<u64, CliError> {
+    if allow_zero && matches!(text, "0" | "0s" | "0m" | "0h" | "0ms") {
+        return Ok(0);
+    }
+    parse_duration_opt(text, what)
+}
+
+fn parse_refresh_range(text: &str) -> Result<RefreshRange, CliError> {
+    let (from, until) = text.split_once(':').ok_or_else(|| CliError {
+        message: "--refresh-range needs START:END".to_string(),
+    })?;
+    let start_ns = parse_replay_duration_opt(from, "--refresh-range start", true)?;
+    let end_ns = parse_replay_duration_opt(until, "--refresh-range end", true)?;
+    if start_ns >= end_ns {
+        return Err(CliError {
+            message: "--refresh-range end must be after start".to_string(),
+        });
+    }
+    Ok(RefreshRange { start_ns, end_ns })
 }
 
 /// Parse top arguments without the leading verb.
@@ -353,6 +529,8 @@ pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
     let mut live_args: Vec<String> = Vec::new();
     let mut stashed_max_events = String::new();
     let mut has_stash = false;
+    let mut replay_milliseconds = false;
+    let mut interval_given = false;
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_str();
@@ -362,8 +540,26 @@ pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
                     message: "--interval needs a value".to_string(),
                 });
             }
-            opts.interval_ns = parse_duration_opt(&args[i + 1], "--interval")?;
+            let text = &args[i + 1];
+            opts.interval_ns = parse_replay_duration_opt(text, "--interval", false)?;
+            replay_milliseconds |= text.ends_with("ms");
+            interval_given = true;
             i += 2;
+        } else if tok == "--refresh-range" {
+            let text = args.get(i + 1).ok_or_else(|| CliError {
+                message: "--refresh-range needs START:END".to_string(),
+            })?;
+            opts.refresh_range = Some(parse_refresh_range(text)?);
+            i += 2;
+        } else if tok == "--compare-at" {
+            let text = args.get(i + 1).ok_or_else(|| CliError {
+                message: "--compare-at needs a duration".into(),
+            })?;
+            opts.add_compare_at(parse_replay_duration_opt(text, "--compare-at", true)?)?;
+            i += 2;
+        } else if tok == "--no-wait" {
+            opts.no_wait = true;
+            i += 1;
         } else if tok == "--device" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
                 return Err(CliError {
@@ -381,6 +577,7 @@ pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
             }
             opts.has_long_lived_after = true;
             opts.long_lived_after_ns = parse_duration_opt(&args[i + 1], "--long-lived-after")?;
+            replay_milliseconds |= args[i + 1].ends_with("ms");
             i += 2;
         } else if tok == "--max-line-bytes" {
             if i + 1 >= args.len() {
@@ -467,6 +664,7 @@ pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
             message: "live options need --output DIR".to_string(),
         });
     }
+    opts.validate_replay_controls(replay_milliseconds, interval_given)?;
     if opts.has_output {
         if has_stash {
             live_args.push("--max-events-bytes".to_string());
@@ -484,6 +682,7 @@ pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
             opts.live.journal_callers,
             opts.has_device,
             !opts.live.journal_object.is_empty(),
+            opts.live.has_host_profile || !opts.live.host_object.is_empty(),
         ) {
             return Err(CliError {
                 message: e.to_string(),
@@ -539,6 +738,9 @@ fn is_live_flag_os(tok: &[u8]) -> bool {
             | b"--lc-object"
             | b"--cp-object"
             | b"--journal-object"
+            | b"--journal-profile"
+            | b"--host-object"
+            | b"--host-profile"
             | b"--duration"
             | b"--max-events-bytes"
     )
@@ -564,6 +766,8 @@ fn parse_top_args_os(args: &[OsString]) -> Result<TopOsArgs, TopOsFail> {
     let mut has_live_args = false;
     let mut stashed_max_events = OsString::new();
     let mut has_stash = false;
+    let mut replay_milliseconds = false;
+    let mut interval_given = false;
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_bytes();
@@ -577,11 +781,36 @@ fn parse_top_args_os(args: &[OsString]) -> Result<TopOsArgs, TopOsFail> {
                 // The duration refusal echoes its input.
                 return Err(TopOsFail::Silent);
             };
-            match parse_duration_opt(text, "--interval") {
-                Ok(ns) => opts.interval_ns = ns,
-                Err(e) => return Err(TopOsFail::Message(e)),
-            }
+            opts.interval_ns =
+                parse_replay_duration_opt(text, "--interval", false).map_err(TopOsFail::Message)?;
+            replay_milliseconds |= text.ends_with("ms");
+            interval_given = true;
             i += 2;
+        } else if tok == b"--refresh-range" {
+            let value = args.get(i + 1).ok_or_else(|| {
+                TopOsFail::Message(CliError {
+                    message: "--refresh-range needs START:END".to_string(),
+                })
+            })?;
+            let text = value.to_str().ok_or(TopOsFail::Silent)?;
+            opts.refresh_range = Some(parse_refresh_range(text).map_err(TopOsFail::Message)?);
+            i += 2;
+        } else if tok == b"--compare-at" {
+            let raw = args.get(i + 1).ok_or_else(|| {
+                TopOsFail::Message(CliError {
+                    message: "--compare-at needs a duration".into(),
+                })
+            })?;
+            let text = raw.to_str().ok_or(TopOsFail::Silent)?;
+            opts.add_compare_at(
+                parse_replay_duration_opt(text, "--compare-at", true)
+                    .map_err(TopOsFail::Message)?,
+            )
+            .map_err(TopOsFail::Message)?;
+            i += 2;
+        } else if tok == b"--no-wait" {
+            opts.no_wait = true;
+            i += 1;
         } else if tok == b"--device" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
                 return Err(TopOsFail::Message(CliError {
@@ -608,6 +837,7 @@ fn parse_top_args_os(args: &[OsString]) -> Result<TopOsArgs, TopOsFail> {
                 Ok(ns) => opts.long_lived_after_ns = ns,
                 Err(e) => return Err(TopOsFail::Message(e)),
             }
+            replay_milliseconds |= text.ends_with("ms");
             opts.has_long_lived_after = true;
             i += 2;
         } else if tok == b"--max-line-bytes" {
@@ -711,6 +941,8 @@ fn parse_top_args_os(args: &[OsString]) -> Result<TopOsArgs, TopOsFail> {
             message: "live options need --output DIR".to_string(),
         }));
     }
+    opts.validate_replay_controls(replay_milliseconds, interval_given)
+        .map_err(TopOsFail::Message)?;
     if opts.has_output {
         return Ok(TopOsArgs::Live);
     }
@@ -903,11 +1135,27 @@ pub fn elapsed_label(horizon_ns: u64, start_ns: u64) -> String {
 /// the run instead of printing success. The header names the
 /// horizon, the capture-time elapsed past the window start, and
 /// the active device filter, if any.
-fn print_block(text: &str, seq: i64, horizon_ns: u64, start_ns: u64, filt: &str) -> Result<(), ()> {
-    let mut head = format!(
-        "--- refresh {seq} @ {} ns ({}) ---",
-        format_u64(horizon_ns),
+fn print_block(
+    text: &str,
+    seq: i64,
+    horizon_ns: u64,
+    start_ns: u64,
+    filt: &str,
+    milliseconds: bool,
+) -> Result<(), ()> {
+    let elapsed = if milliseconds {
+        let elapsed_ns = horizon_ns.saturating_sub(start_ns);
+        format!(
+            "+{}.{:03}s",
+            elapsed_ns / 1_000_000_000,
+            (elapsed_ns % 1_000_000_000) / 1_000_000
+        )
+    } else {
         elapsed_label(horizon_ns, start_ns)
+    };
+    let mut head = format!(
+        "--- refresh {seq} @ {} ns ({elapsed}) ---",
+        format_u64(horizon_ns)
     );
     head += &filter_header_suffix(filt);
     head.push('\n');
@@ -955,13 +1203,14 @@ fn emit_report(
     horizon_ns: u64,
     start_ns: u64,
     compact: bool,
+    milliseconds: bool,
 ) -> Result<i64, ()> {
     diagnose_block(rep, has_long_lived_after, long_lived_after_ns);
     let text = render_block(rep, compact, filt)?;
     if check_rendered_size(&text, MAX_RENDERED_BYTES).is_err() {
         return Ok(top_failed("memveil top: ", "report exceeds size limit"));
     }
-    print_block(&text, seq, horizon_ns, start_ns, filt)?;
+    print_block(&text, seq, horizon_ns, start_ns, filt, milliseconds)?;
     Ok(0)
 }
 
@@ -983,7 +1232,7 @@ fn snapshot_block<A: TopReducer>(
         Err(_) => return EXIT_INTERNAL,
     };
     apply_integrity(&mut rep, false, 0, 0);
-    rep.integrity_context = "replay prefix".to_string();
+    rep.integrity_context = "replay prefix (file order)".to_string();
     let line = watch.warn_for(&rep);
     if !line.is_empty() {
         let _ = write_stderr(&line);
@@ -1002,6 +1251,7 @@ fn snapshot_block<A: TopReducer>(
         horizon_ns,
         start_ns,
         !opts.full,
+        opts.millisecond_refreshes(),
     ) {
         Ok(rc) => rc,
         Err(_) => EXIT_INTERNAL,
@@ -1056,6 +1306,7 @@ impl RefreshSink for StdoutSink {
             horizon_ns,
             start_ns,
             self.compact,
+            false,
         ) {
             Ok(rc) => rc == 0,
             Err(_) => false,
@@ -1331,12 +1582,13 @@ fn emit_journal_report(
     horizon_ns: u64,
     start_ns: u64,
     compact: bool,
+    milliseconds: bool,
 ) -> Result<i64, ()> {
     let text = render_journal_block(reduced, compact, filt);
     if check_rendered_size(&text, MAX_RENDERED_BYTES).is_err() {
         return Ok(top_failed("memveil top: ", "report exceeds size limit"));
     }
-    print_block(&text, seq, horizon_ns, start_ns, filt)?;
+    print_block(&text, seq, horizon_ns, start_ns, filt, milliseconds)?;
     Ok(0)
 }
 
@@ -1357,7 +1609,7 @@ fn journal_snapshot_block(
         Err(_) => return EXIT_INTERNAL,
     };
     apply_integrity(&mut reduced.report, false, 0, 0);
-    reduced.report.integrity_context = "replay prefix".to_string();
+    reduced.report.integrity_context = "replay prefix (file order)".to_string();
     let line = watch.warn_for(&reduced.report);
     if !line.is_empty() {
         let _ = write_stderr(&line);
@@ -1372,6 +1624,7 @@ fn journal_snapshot_block(
         horizon_ns,
         start_ns,
         !opts.full,
+        opts.millisecond_refreshes(),
     ) {
         Ok(rc) => rc,
         Err(_) => EXIT_INTERNAL,
@@ -1419,12 +1672,22 @@ fn journal_finish_after_signal(
             reader.session.integrity.line_count,
             reader.unverified_bytes,
         );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
+        );
     } else {
         apply_integrity(
             &mut reduced.report,
             reader.integrity_verified,
             reader.session.integrity.events_bytes,
             reader.session.integrity.line_count,
+        );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
         );
     }
     let line = watch.warn_for(&reduced.report);
@@ -1444,6 +1707,7 @@ fn journal_finish_after_signal(
         reader.session.window_end_ns,
         reader.session.window_start_ns,
         &watch.filt,
+        opts.millisecond_refreshes(),
     )
     .is_err()
     {
@@ -1480,10 +1744,10 @@ fn run_journal_replay(
     }
     let mut analyzer = JournalAnalyzer::new(reader.session.clone());
     let mut clock = MonoClock::new();
-    let mut cursor = BoundaryCursor::new(
+    let mut cursor = BoundaryCursor::for_replay(
         reader.session.window_start_ns,
         reader.session.window_end_ns,
-        opts.interval_ns,
+        opts,
     );
     let mut seq = 0;
     let mut watch = FilterWatch::new(opts);
@@ -1510,9 +1774,16 @@ fn run_journal_replay(
         };
         let ts = ev.ts_ns;
         let mut stopped = false;
-        let wait_ms = (opts.interval_ns / 1_000_000) as i64;
-        while cursor.has_due(ts) && !stopped {
-            let horizon = cursor.pop();
+        let wait_ms = opts.replay_wait_ms();
+        while !stopped {
+            let Some((horizon, visible)) = cursor.take_replay(ts) else {
+                break;
+            };
+            if !visible {
+                // Journal reports are an immutable projection, unlike
+                // the ordinary analyzer's cadence-dependent latches.
+                continue;
+            }
             seq += 1;
             let rc = journal_snapshot_block(
                 &mut analyzer,
@@ -1570,12 +1841,22 @@ fn run_journal_replay(
             reader.session.integrity.line_count,
             reader.unverified_bytes,
         );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
+        );
     } else {
         apply_integrity(
             &mut reduced.report,
             reader.integrity_verified,
             reader.session.integrity.events_bytes,
             reader.session.integrity.line_count,
+        );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
         );
     }
     let line = watch.warn_for(&reduced.report);
@@ -1597,6 +1878,7 @@ fn run_journal_replay(
         reader.session.window_end_ns,
         reader.session.window_start_ns,
         &watch.filt,
+        opts.millisecond_refreshes(),
     )
     .is_err()
     {
@@ -1616,6 +1898,9 @@ fn run_journal_replay(
 /// the open: the first block warns with a blanked echo and fails,
 /// exactly like the Mojo block render raise.
 fn run_replay(reader: &mut CaptureReader, opts: &TopOptions, device_unrenderable: bool) -> i64 {
+    if !opts.compare_at_ns.is_empty() {
+        return compare_at::run(reader, &opts.compare_at_ns);
+    }
     if reader.session.has_journal {
         return run_journal_replay(reader, opts, device_unrenderable);
     }
@@ -1628,12 +1913,16 @@ fn run_replay(reader: &mut CaptureReader, opts: &TopOptions, device_unrenderable
         ));
         return EXIT_INTERNAL;
     }
-    let mut analyzer = Analyzer::new(reader.session.clone());
+    let mut analyzer = Analyzer::with_lifetime_threshold(
+        reader.session.clone(),
+        opts.has_long_lived_after
+            .then_some(opts.long_lived_after_ns),
+    );
     let mut clock = MonoClock::new();
-    let mut cursor = BoundaryCursor::new(
+    let mut cursor = BoundaryCursor::for_replay(
         reader.session.window_start_ns,
         reader.session.window_end_ns,
-        opts.interval_ns,
+        opts,
     );
     let seq = 0;
     let mut watch = FilterWatch::new(opts);
@@ -1808,9 +2097,20 @@ fn drain<A: TopReducer>(
         // crossing event still folds first so the final summary
         // covers every pulled event.
         let mut stopped = false;
-        let wait_ms = (opts.interval_ns / 1_000_000) as i64;
-        while cursor.has_due(ts) && !stopped {
-            let horizon = cursor.pop();
+        let wait_ms = opts.replay_wait_ms();
+        while !stopped {
+            let Some((horizon, visible)) = cursor.take_replay(ts) else {
+                break;
+            };
+            if !visible {
+                // Preserve the first hidden tick's quality latches. They
+                // are independent of horizon for this unchanging consumed
+                // prefix; no text is constructed or waited on here.
+                if analyzer.snapshot(horizon, false).is_err() {
+                    return EXIT_INTERNAL;
+                }
+                continue;
+            }
             seq += 1;
             let rc = snapshot_block(
                 analyzer,
@@ -1850,12 +2150,22 @@ fn drain<A: TopReducer>(
         reader.session.integrity.events_bytes,
         reader.session.integrity.line_count,
     );
+    apply_commitment(
+        &mut rep,
+        reader.session.has_commitment,
+        reader.commitment_verified,
+    );
     if reader.checkpoint_prefix {
         apply_checkpoint(
             &mut rep,
             reader.session.integrity.events_bytes,
             reader.session.integrity.line_count,
             reader.unverified_bytes,
+        );
+        apply_commitment(
+            &mut rep,
+            reader.session.has_commitment,
+            reader.commitment_verified,
         );
     }
     let line = watch.warn_for(&rep);
@@ -1890,6 +2200,7 @@ fn drain<A: TopReducer>(
         reader.session.window_end_ns,
         reader.session.window_start_ns,
         &watch.filt,
+        opts.millisecond_refreshes(),
     )
     .is_err()
     {
@@ -1958,12 +2269,22 @@ fn finish_after_signal<A: TopReducer>(
         reader.session.integrity.events_bytes,
         reader.session.integrity.line_count,
     );
+    apply_commitment(
+        &mut rep,
+        reader.session.has_commitment,
+        reader.commitment_verified,
+    );
     if reader.checkpoint_prefix {
         apply_checkpoint(
             &mut rep,
             reader.session.integrity.events_bytes,
             reader.session.integrity.line_count,
             reader.unverified_bytes,
+        );
+        apply_commitment(
+            &mut rep,
+            reader.session.has_commitment,
+            reader.commitment_verified,
         );
     }
     let line = watch.warn_for(&rep);
@@ -1995,6 +2316,7 @@ fn finish_after_signal<A: TopReducer>(
         reader.session.window_end_ns,
         reader.session.window_start_ns,
         &watch.filt,
+        opts.millisecond_refreshes(),
     )
     .is_err()
     {
@@ -2040,6 +2362,115 @@ mod tests {
 
     fn repo(path: &str) -> String {
         repo_root().join(path).to_str().expect("utf-8").to_string()
+    }
+
+    #[test]
+    fn replay_range_jumps_to_capture_grid_without_walking_early_horizons() {
+        let opts = parse_top_args(&args(&[
+            "--interval=1ms",
+            "--refresh-range=2h:7200002ms",
+            "--no-wait",
+            "capture",
+        ]))
+        .expect("replay controls parse");
+        let start = 10;
+        let mut cursor = BoundaryCursor::for_replay(start, 8_000_000_000_000, &opts);
+        let first = start + 7_200_000_000_000;
+        assert_eq!(
+            cursor.take_replay(u64::MAX),
+            Some((start + 1_000_000, false))
+        );
+        assert_eq!(cursor.take_replay(u64::MAX), Some((first, true)));
+        assert_eq!(
+            cursor.take_replay(u64::MAX),
+            Some((first + 1_000_000, true))
+        );
+        assert_eq!(
+            cursor.take_replay(u64::MAX),
+            Some((first + 2_000_000, false))
+        );
+        assert_eq!(cursor.take_replay(u64::MAX), None);
+        assert_eq!(opts.replay_wait_ms(), 0);
+    }
+
+    #[test]
+    fn replay_range_near_timestamp_limit_never_wraps() {
+        let opts = parse_top_args(&args(&[
+            "--interval=10ms",
+            "--refresh-range=10ms:100ms",
+            "capture",
+        ]))
+        .expect("replay controls parse");
+        let start = u64::MAX - 15_000_000;
+        let mut cursor = BoundaryCursor::for_replay(start, u64::MAX, &opts);
+        assert_eq!(
+            cursor.take_replay(u64::MAX),
+            Some((start + 10_000_000, true))
+        );
+        assert!(!cursor.has_due(u64::MAX));
+        let cursor = BoundaryCursor::for_replay(u64::MAX - 1, u64::MAX, &opts);
+        assert!(!cursor.has_due(u64::MAX));
+    }
+
+    #[test]
+    fn navigation_controls_use_the_same_text_and_raw_parsers() {
+        let words = args(&[
+            "--interval=25ms",
+            "--refresh-range=0ms:1s",
+            "--no-wait",
+            "capture",
+        ]);
+        let got = parse_top_args(&words).expect("text controls parse");
+        let raw: Vec<_> = words.into_iter().map(std::ffi::OsString::from).collect();
+        let TopOsArgs::Replay(parsed) = parse_top_args_os(&raw).expect("raw controls parse") else {
+            panic!("expected a raw replay");
+        };
+        assert_eq!(parsed.opts.interval_ns, 25_000_000);
+        assert_eq!(parsed.opts.refresh_range, got.refresh_range);
+        assert!(parsed.opts.no_wait);
+        for control in ["--no-wait", "--refresh-range=0:1", "--interval=25ms"] {
+            let words = args(&["--output", "capture", control]);
+            let got = parse_top_args(&words).expect_err("replay controls must not alter live mode");
+            assert!(got.message.contains("require replay DIR"));
+            let raw: Vec<_> = words.into_iter().map(std::ffi::OsString::from).collect();
+            let Err(TopOsFail::Message(raw_error)) = parse_top_args_os(&raw) else {
+                panic!("raw live parser did not refuse replay controls");
+            };
+            assert_eq!(raw_error.message, got.message);
+        }
+    }
+
+    #[test]
+    fn one_shot_parser_does_not_enter_live_mode_or_ignore_other_replay_controls() {
+        let words = args(&["--compare-at=23000ms", "capture"]);
+        let parsed = parse_top_args(&words).expect("one-shot replay");
+        assert_eq!(parsed.compare_at_ns, [23_000_000_000]);
+        let raw: Vec<_> = words.into_iter().map(std::ffi::OsString::from).collect();
+        let TopOsArgs::Replay(parsed) = parse_top_args_os(&raw).expect("raw replay") else {
+            panic!("expected replay");
+        };
+        assert_eq!(parsed.opts.compare_at_ns, [23_000_000_000]);
+
+        for words in [
+            args(&["--compare-at", "23s", "--output", "capture"]),
+            args(&["--compare-at", "23s", "capture", "--strict"]),
+            args(&["--compare-at", "23s", "capture", "--interval", "1s"]),
+            args(&["--compare-at", "23s", "capture", "--device", "d123"]),
+            args(&[
+                "--compare-at",
+                "23s",
+                "capture",
+                "--refresh-range",
+                "0s:40s",
+            ]),
+        ] {
+            let error = parse_top_args(&words).expect_err("no live or conflicting options");
+            let raw: Vec<_> = words.into_iter().map(std::ffi::OsString::from).collect();
+            let Err(TopOsFail::Message(raw_error)) = parse_top_args_os(&raw) else {
+                panic!("raw parser accepted incompatible options");
+            };
+            assert_eq!(raw_error.message, error.message);
+        }
     }
 
     #[test]
@@ -2858,7 +3289,10 @@ mod tests {
             assert!(!live_text.contains(": complete_for_scope loss="));
             assert!(!live_text.contains(", complete_for_scope,"));
             assert_eq!(
-                live_text.replace("unverified live stream", "unverified replay prefix"),
+                live_text.replace(
+                    "unverified live stream",
+                    "unverified replay prefix (file order)"
+                ),
                 replay_text
             );
             return;

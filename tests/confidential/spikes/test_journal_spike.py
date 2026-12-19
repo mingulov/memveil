@@ -494,7 +494,8 @@ time.sleep(30)
         payload = '''import json, pathlib, shlex, sys
 args = shlex.split(sys.argv[sys.argv.index('-c')+1])
 native = {'status':'PASS', 'cleanup':'unloaded', 'epoch':args[args.index('--epoch')+1],
-          'pages':'3', 'rows':[['shared','3',0],['private','3',0]], 'retained_seconds':'1'}
+          'pages':'3', 'rows':[['shared','3',0],['private','3',0]], 'retained_seconds':'1',
+          'start_ns':'1000', 'end_ns':'2000'}
 pathlib.Path(args[args.index('--output')+1]).write_text(json.dumps(native))
 sys.stdout.write(''' + repr(text) + ')\n'
         with tempfile.TemporaryDirectory() as name:

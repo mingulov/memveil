@@ -8,9 +8,12 @@
 //! with canonical decimal strings for every number.
 
 pub mod context;
+mod context_timeline;
 pub mod filter;
+pub(crate) mod journal_timing;
 pub mod json;
 pub mod markdown;
+mod observations;
 // The dispatch module keeps its Mojo source basename (`render.mojo`),
 // which collides with this directory module by design.
 #[allow(clippy::module_inception)]
@@ -30,7 +33,7 @@ pub(crate) fn analyze_fixture(rel: &str) -> crate::model::report::Report {
     use crate::analysis::diagnostics::diagnose_report;
     use crate::analysis::engine::Analyzer;
     use crate::capture::reader::{default_limits, read_capture};
-    use crate::model::report::{apply_checkpoint, apply_integrity};
+    use crate::model::report::{apply_checkpoint, apply_commitment, apply_integrity};
 
     let dir = format!("{}/{rel}", env!("CARGO_MANIFEST_DIR"));
     let mut reader = read_capture(&dir, false, default_limits()).expect("read capture");
@@ -56,6 +59,11 @@ pub(crate) fn analyze_fixture(rel: &str) -> crate::model::report::Report {
             reader.unverified_bytes,
         );
     }
+    apply_commitment(
+        &mut rep,
+        reader.session.has_commitment,
+        reader.commitment_verified,
+    );
     diagnose_report(&mut rep, false, 0);
     rep
 }
@@ -64,4 +72,40 @@ pub(crate) fn analyze_fixture(rel: &str) -> crate::model::report::Report {
 pub(crate) fn golden(rel: &str) -> String {
     let path = format!("{}/{rel}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("read golden file {rel}"))
+}
+
+/// Attach canned policy outcomes (one per headline result)
+/// to a fixture report for the policy goldens.
+#[cfg(test)]
+pub(crate) fn attach_policy_results(rep: &mut crate::model::report::Report) {
+    use crate::model::exposure::PolicyResult;
+    rep.has_policy_results = true;
+    rep.policy_overall = "violates".to_string();
+    rep.policy_results = vec![
+        PolicyResult {
+            rule_id: "census-quiet".to_string(),
+            scope_id: "offline-report-scope".to_string(),
+            reason: "rule 'census-quiet': no unexpected records over complete detail".to_string(),
+            ..PolicyResult::example()
+        },
+        PolicyResult {
+            rule_id: "no-unexpected-scan".to_string(),
+            scope_id: "offline-report-scope".to_string(),
+            result: "violates".to_string(),
+            evidence_ids: vec!["iomem-0001".to_string(), "iomem-0002".to_string()],
+            reason: "rule 'no-unexpected-scan': 2 unexpected records exceed max 0 (evidence [iomem-0001, iomem-0002]); next: compare the listed evidence against the authored allowlist"
+                .to_string(),
+            ..PolicyResult::example()
+        },
+        PolicyResult {
+            rule_id: "no-unexpected-dma".to_string(),
+            scope_id: "offline-report-scope".to_string(),
+            result: "inconclusive".to_string(),
+            evidence_ids: Vec::new(),
+            missing_sources: vec!["dma-virtio-paths".to_string()],
+            reason: "rule 'no-unexpected-dma': required sources unavailable: [dma-virtio-paths]; next: re-run with the required collection admitted"
+                .to_string(),
+            ..PolicyResult::example()
+        },
+    ];
 }

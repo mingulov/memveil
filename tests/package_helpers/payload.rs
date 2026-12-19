@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Payload-manifest collect/check port (15 entries, no bridge).
+//! Payload-manifest collect/check port (24 entries, no bridge).
 //!
 //! Collect/check over the Rust release packages (ported from the
-//! retired `tools/payload-gate`): the engine binary plus the four
+//! retired `tools/payload-gate`): the engine binary plus the seven
 //! BPF inspection objects in
 //! each of the .deb, the .rpm, and the owner bundle. The two
 //! bridge entries per package are gone with the C bridge.
@@ -39,7 +39,7 @@ pub fn spec() -> Vec<(String, String, String)> {
     entries
 }
 
-/// Expected logical paths (15: engine + 4 BPF, x3 packages).
+/// Expected logical paths (24: engine + 7 BPF, x3 packages).
 pub fn expected() -> Vec<String> {
     spec().into_iter().map(|(logical, _, _)| logical).collect()
 }

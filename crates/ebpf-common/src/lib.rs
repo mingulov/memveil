@@ -825,6 +825,1296 @@ pub fn bound_ctx_off(off: u32, cap: u32) -> Option<usize> {
     Some(off64 as usize)
 }
 
+/* Direct-map traversal wire: config block, counters, gaps. */
+/// Traversal config magic (`"MDM1"`).
+pub const MV_DM_MAGIC: u32 = 0x314D_444D;
+/// Traversal config version.
+pub const MV_DM_VERSION: u16 = 1;
+/// Traversal page-table levels (4-level paging only).
+pub const MV_DM_LEVELS: u16 = 4;
+/// Traversal config length in bytes.
+pub const MV_DM_CONFIG_LEN: usize = 72;
+/// Present bit number (`_PAGE_BIT_PRESENT`).
+pub const MV_DM_PRESENT_BIT: u32 = 0;
+/// Page-size bit number (`_PAGE_BIT_PSE`).
+pub const MV_DM_PS_BIT: u32 = 7;
+/// Frame-number field mask (bits 12..=51).
+pub const MV_DM_FRAME_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+/// PGD/P4D level shift (P4D folded).
+pub const MV_DM_PGD_SHIFT: u32 = 39;
+/// PUD level shift.
+pub const MV_DM_PUD_SHIFT: u32 = 30;
+/// PMD level shift.
+pub const MV_DM_PMD_SHIFT: u32 = 21;
+/// PTE level shift.
+pub const MV_DM_PTE_SHIFT: u32 = 12;
+/// Slots per page table.
+pub const MV_DM_SLOTS_PER_TABLE: u64 = 512;
+/// Slots per PUD span (1G-leaf sighting stride).
+pub const MV_DM_PUD_SPAN_SLOTS: u64 = 262_144;
+/// Slots per traversal call (chunk cap).
+pub const MV_DM_CHUNK_SLOTS: u64 = 4096;
+/// Counter map indices (`mv_dm_counts`, array of 6 u64).
+pub const MV_DM_CNT_4K: usize = 0;
+/// Counter index: 2M leaves.
+pub const MV_DM_CNT_2M: usize = 1;
+/// Counter index: 1G leaves.
+pub const MV_DM_CNT_1G: usize = 2;
+/// Counter index: unmapped slots.
+pub const MV_DM_CNT_UNMAPPED: usize = 3;
+/// Counter index: encryption-marked slots.
+pub const MV_DM_CNT_ENC: usize = 4;
+/// Base-page slots one encrypted 4K sighting contributes.
+pub const DM_ENC_SLOTS_4K: u64 = 1;
+/// Base-page slots one encrypted 2M-leaf sighting contributes:
+/// the leaf's whole span, so a later split into 512 4K
+/// sightings moves the encrypted count by nothing.
+pub const DM_ENC_SLOTS_2M: u64 = MV_DM_SLOTS_PER_TABLE;
+/// Base-page slots one encrypted 1G-leaf sighting contributes:
+/// the leaf's whole span, so a later split into 2M or 4K
+/// sightings moves the encrypted count by nothing.
+pub const DM_ENC_SLOTS_1G: u64 = MV_DM_PUD_SPAN_SLOTS;
+/// Counter index: completed calls.
+pub const MV_DM_CNT_CALLS: usize = 5;
+/// Counter map length.
+pub const MV_DM_CNT_LEN: usize = 6;
+
+/// Traversal config block: exactly 72 bytes, little-endian.
+/// Userspace installs symbol addresses plus start/end before the
+/// first call; the probe dereferences the base/mask variables
+/// at sweep start (userspace cannot read kernel memory),
+/// advances `cursor`, reports `status`, and names `fail_slot`
+/// on faults. All fields are naturally aligned.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DmConfig {
+    /// Magic, must equal [`MV_DM_MAGIC`].
+    pub magic: u32,
+    /// Version, must equal [`MV_DM_VERSION`].
+    pub version: u16,
+    /// Page-table levels, must equal [`MV_DM_LEVELS`].
+    pub levels: u16,
+    /// Page-table root: `init_top_pgt` table address, used
+    /// directly (a table symbol, not a pointer).
+    pub root: u64,
+    /// `page_offset_base` variable address; the probe reads
+    /// the direct-map base value through it.
+    pub base_addr: u64,
+    /// `sme_me_mask` variable address; the probe reads the
+    /// encryption mask value through it.
+    pub mask_addr: u64,
+    /// First slot to sweep, inclusive.
+    pub start: u64,
+    /// Sweep end slot, exclusive.
+    pub end: u64,
+    /// Next slot to sweep (probe-advanced).
+    pub cursor: u64,
+    /// Failing slot on faults, `u64::MAX` when none.
+    pub fail_slot: u64,
+    /// Probe status: 0 idle, 1 faulted, 2 refused.
+    pub status: u32,
+    /// Reserved, must be zero.
+    pub reserved: u32,
+}
+
+impl DmConfig {
+    /// Wire length in bytes.
+    pub const LEN: usize = MV_DM_CONFIG_LEN;
+}
+
+/// True when a page-table entry is present.
+#[inline(always)]
+pub fn dm_present(entry: u64) -> bool {
+    entry & (1 << MV_DM_PRESENT_BIT) != 0
+}
+
+/// True when a page-table entry carries the page-size bit.
+#[inline(always)]
+pub fn dm_ps(entry: u64) -> bool {
+    entry & (1 << MV_DM_PS_BIT) != 0
+}
+
+/// True when an entry carries the encryption marking.
+#[inline(always)]
+pub fn dm_enc_marked(entry: u64, mask: u64) -> bool {
+    entry & mask != 0
+}
+
+/// Next-table address through the live direct-map base: the
+/// frame field re-enters through `base`, with the encryption
+/// bit cleared (a raw frame is never a valid address).
+#[inline(always)]
+pub fn dm_table_addr(base: u64, entry: u64, mask: u64) -> u64 {
+    base.wrapping_add(entry & MV_DM_FRAME_MASK & !mask)
+}
+
+/// Direct-map virtual address of one slot: the live base plus
+/// the slot scaled by page size. Indices derive from this
+/// address, never from the slot alone: the KASLR-slid base
+/// moves the PUD/PGD indices, and no base alignment is
+/// assumed.
+#[inline(always)]
+pub fn dm_vaddr(base: u64, slot: u64) -> u64 {
+    base.wrapping_add(slot.wrapping_mul(4096))
+}
+
+/// Table index of one virtual address at one level shift.
+#[inline(always)]
+pub fn dm_index(vaddr: u64, shift: u32) -> u64 {
+    (vaddr >> shift) & (MV_DM_SLOTS_PER_TABLE - 1)
+}
+
+/// Encode one config block to wire bytes.
+pub fn encode_dm_config(cfg: &DmConfig) -> [u8; MV_DM_CONFIG_LEN] {
+    let mut out = [0u8; MV_DM_CONFIG_LEN];
+    out[0..4].copy_from_slice(&cfg.magic.to_le_bytes());
+    out[4..6].copy_from_slice(&cfg.version.to_le_bytes());
+    out[6..8].copy_from_slice(&cfg.levels.to_le_bytes());
+    out[8..16].copy_from_slice(&cfg.root.to_le_bytes());
+    out[16..24].copy_from_slice(&cfg.base_addr.to_le_bytes());
+    out[24..32].copy_from_slice(&cfg.mask_addr.to_le_bytes());
+    out[32..40].copy_from_slice(&cfg.start.to_le_bytes());
+    out[40..48].copy_from_slice(&cfg.end.to_le_bytes());
+    out[48..56].copy_from_slice(&cfg.cursor.to_le_bytes());
+    out[56..64].copy_from_slice(&cfg.fail_slot.to_le_bytes());
+    out[64..68].copy_from_slice(&cfg.status.to_le_bytes());
+    out[68..72].copy_from_slice(&cfg.reserved.to_le_bytes());
+    out
+}
+
+/// Decode one config block; `None` on short input or a
+/// magic/version/levels mismatch.
+pub fn decode_dm_config(raw: &[u8]) -> Option<DmConfig> {
+    if raw.len() < MV_DM_CONFIG_LEN {
+        return None;
+    }
+    let word = |at: usize| {
+        let mut buf = [0u8; 8];
+        buf.copy_from_slice(&raw[at..at + 8]);
+        u64::from_le_bytes(buf)
+    };
+    let half = |at: usize| {
+        let mut buf = [0u8; 2];
+        buf.copy_from_slice(&raw[at..at + 2]);
+        u16::from_le_bytes(buf)
+    };
+    let quad = |at: usize| {
+        let mut buf = [0u8; 4];
+        buf.copy_from_slice(&raw[at..at + 4]);
+        u32::from_le_bytes(buf)
+    };
+    let cfg = DmConfig {
+        magic: quad(0),
+        version: half(4),
+        levels: half(6),
+        root: word(8),
+        base_addr: word(16),
+        mask_addr: word(24),
+        start: word(32),
+        end: word(40),
+        cursor: word(48),
+        fail_slot: word(56),
+        status: quad(64),
+        reserved: quad(68),
+    };
+    if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || cfg.levels != MV_DM_LEVELS {
+        return None;
+    }
+    Some(cfg)
+}
+
+/// Decode the six traversal counters; `None` on short input.
+pub fn decode_dm_counts(raw: &[u8]) -> Option<[u64; MV_DM_CNT_LEN]> {
+    if raw.len() < MV_DM_CNT_LEN * 8 {
+        return None;
+    }
+    let mut out = [0u64; MV_DM_CNT_LEN];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let mut buf = [0u8; 8];
+        buf.copy_from_slice(&raw[i * 8..i * 8 + 8]);
+        *slot = u64::from_le_bytes(buf);
+    }
+    Some(out)
+}
+
+/* Lifetimes v1 wire format: 72 bytes, little-endian, packed. */
+/// Lifetime record length in bytes.
+pub const MV_LT_LEN: usize = 72;
+/// Lifetime magic (`"MVLT"`).
+pub const MV_LT_MAGIC: u32 = 0x544C_564D;
+/// Lifetime version.
+pub const MV_LT_VERSION: u16 = 1;
+/// Lifetime transitions.
+pub const MV_LT_CREATED: u16 = 1;
+pub const MV_LT_LIVE: u16 = 2;
+pub const MV_LT_RELEASED: u16 = 3;
+pub const MV_LT_QUARANTINED: u16 = 4;
+/// Lifetime directions: share (decrypt) and restore (encrypt).
+pub const MV_LT_DIR_SHARE: u16 = 1;
+pub const MV_LT_DIR_RESTORE: u16 = 2;
+/// Largest assignable token and generation (0 marks unattributable).
+pub const MV_LT_ID_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFE;
+/// Lifetime field offsets.
+pub const MV_LT_OFF_MAGIC: usize = 0;
+pub const MV_LT_OFF_VERSION: usize = 4;
+pub const MV_LT_OFF_TRANSITION: usize = 6;
+pub const MV_LT_OFF_FLAGS: usize = 8;
+pub const MV_LT_OFF_DIR: usize = 10;
+pub const MV_LT_OFF_SEQ: usize = 12;
+pub const MV_LT_OFF_ENTRY_NS: usize = 20;
+pub const MV_LT_OFF_EXIT_NS: usize = 28;
+pub const MV_LT_OFF_TOKEN: usize = 36;
+pub const MV_LT_OFF_GENERATION: usize = 44;
+pub const MV_LT_OFF_EPOCH: usize = 52;
+pub const MV_LT_OFF_PAGES: usize = 60;
+pub const MV_LT_OFF_RESULT: usize = 64;
+pub const MV_LT_OFF_RESERVED0: usize = 68;
+pub const MV_LT_OFF_RESERVED1: usize = 70;
+/// Ceiling for a usable birth-timestamp byte offset: the
+/// probe reads the task birth through an 8-byte load, so
+/// the offset must sit below this bound.
+pub const MV_LT_BIRTH_OFF_MAX: u64 = 65536;
+
+/// True when a birth-timestamp byte offset is usable: the
+/// one shared definition admission preflight and the
+/// probe both enforce, so no accepted offset is one the
+/// probe rejects.
+#[inline(always)]
+pub const fn mv_lt_birth_offset_usable(off: u64) -> bool {
+    off != 0 && off & 7 == 0 && off < MV_LT_BIRTH_OFF_MAX
+}
+
+/// Wire lifetime record: exactly 72 bytes, packed. Fields are
+/// unaligned; read them with `addr_of!` plus `read_unaligned`.
+#[repr(C, packed)]
+pub struct LifetimeRecord {
+    /// Magic, must equal [`MV_LT_MAGIC`].
+    pub magic: u32,
+    /// Version, must equal [`MV_LT_VERSION`].
+    pub version: u16,
+    /// Transition, one of `MV_LT_*`.
+    pub transition: u16,
+    /// Flags, reserved, must be zero.
+    pub flags: u16,
+    /// Direction, [`MV_LT_DIR_SHARE`] or [`MV_LT_DIR_RESTORE`].
+    pub dir: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp.
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Opaque object token (0 marks unattributable).
+    pub token: u64,
+    /// Reuse generation (0 exactly when the token is 0).
+    pub generation: u64,
+    /// Capture admission epoch.
+    pub epoch: u64,
+    /// Signed native requested pages.
+    pub pages: i32,
+    /// Signed native wrapper result.
+    pub result: i32,
+    /// Reserved, must be zero.
+    pub reserved0: u16,
+    /// Reserved, must be zero.
+    pub reserved1: u16,
+}
+
+impl LifetimeRecord {
+    /// Wire length in bytes.
+    pub const LEN: usize = MV_LT_LEN;
+}
+
+/// Decoded lifetime fields (host struct, not wire layout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lifetime {
+    /// Transition, one of `MV_LT_*`.
+    pub transition: u16,
+    /// Direction, [`MV_LT_DIR_SHARE`] or [`MV_LT_DIR_RESTORE`].
+    pub dir: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp.
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Opaque object token (0 marks unattributable).
+    pub token: u64,
+    /// Reuse generation (0 exactly when the token is 0).
+    pub generation: u64,
+    /// Capture admission epoch.
+    pub epoch: u64,
+    /// Signed native requested pages.
+    pub pages: i32,
+    /// Signed native wrapper result.
+    pub result: i32,
+}
+
+/// Encode one lifetime record to wire bytes.
+pub fn encode_lifetime(lt: &Lifetime) -> [u8; MV_LT_LEN] {
+    let mut out = [0u8; MV_LT_LEN];
+    out[MV_LT_OFF_MAGIC..MV_LT_OFF_MAGIC + 4].copy_from_slice(&MV_LT_MAGIC.to_le_bytes());
+    out[MV_LT_OFF_VERSION..MV_LT_OFF_VERSION + 2].copy_from_slice(&MV_LT_VERSION.to_le_bytes());
+    out[MV_LT_OFF_TRANSITION..MV_LT_OFF_TRANSITION + 2]
+        .copy_from_slice(&lt.transition.to_le_bytes());
+    out[MV_LT_OFF_FLAGS..MV_LT_OFF_FLAGS + 2].copy_from_slice(&0u16.to_le_bytes());
+    out[MV_LT_OFF_DIR..MV_LT_OFF_DIR + 2].copy_from_slice(&lt.dir.to_le_bytes());
+    out[MV_LT_OFF_SEQ..MV_LT_OFF_SEQ + 8].copy_from_slice(&lt.seq.to_le_bytes());
+    out[MV_LT_OFF_ENTRY_NS..MV_LT_OFF_ENTRY_NS + 8].copy_from_slice(&lt.entry_ns.to_le_bytes());
+    out[MV_LT_OFF_EXIT_NS..MV_LT_OFF_EXIT_NS + 8].copy_from_slice(&lt.exit_ns.to_le_bytes());
+    out[MV_LT_OFF_TOKEN..MV_LT_OFF_TOKEN + 8].copy_from_slice(&lt.token.to_le_bytes());
+    out[MV_LT_OFF_GENERATION..MV_LT_OFF_GENERATION + 8]
+        .copy_from_slice(&lt.generation.to_le_bytes());
+    out[MV_LT_OFF_EPOCH..MV_LT_OFF_EPOCH + 8].copy_from_slice(&lt.epoch.to_le_bytes());
+    out[MV_LT_OFF_PAGES..MV_LT_OFF_PAGES + 4].copy_from_slice(&lt.pages.to_le_bytes());
+    out[MV_LT_OFF_RESULT..MV_LT_OFF_RESULT + 4].copy_from_slice(&lt.result.to_le_bytes());
+    out
+}
+
+fn read_le_i32(buf: &[u8], off: usize) -> i32 {
+    i32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+}
+
+/// Decode and strictly validate one 72-byte lifetime record.
+pub fn decode_lifetime(buf: &[u8]) -> Result<Lifetime, DecodeError> {
+    if buf.len() < MV_LT_OFF_VERSION + 2 {
+        return Err(DecodeError::Short);
+    }
+    if read_le32(buf, MV_LT_OFF_MAGIC) != MV_LT_MAGIC {
+        return Err(DecodeError::Magic);
+    }
+    if read_le16(buf, MV_LT_OFF_VERSION) != MV_LT_VERSION {
+        return Err(DecodeError::Version);
+    }
+    if buf.len() < MV_LT_LEN {
+        return Err(DecodeError::Short);
+    }
+    if buf.len() > MV_LT_LEN {
+        return Err(DecodeError::Long);
+    }
+    let transition = read_le16(buf, MV_LT_OFF_TRANSITION);
+    if transition != MV_LT_CREATED
+        && transition != MV_LT_LIVE
+        && transition != MV_LT_RELEASED
+        && transition != MV_LT_QUARANTINED
+    {
+        return Err(DecodeError::Kind);
+    }
+    if read_le16(buf, MV_LT_OFF_FLAGS) != 0 {
+        return Err(DecodeError::Flags);
+    }
+    let dir = read_le16(buf, MV_LT_OFF_DIR);
+    if dir != MV_LT_DIR_SHARE && dir != MV_LT_DIR_RESTORE {
+        return Err(DecodeError::Dir);
+    }
+    if read_le16(buf, MV_LT_OFF_RESERVED0) != 0 || read_le16(buf, MV_LT_OFF_RESERVED1) != 0 {
+        return Err(DecodeError::Pad);
+    }
+    let token = read_le64(buf, MV_LT_OFF_TOKEN);
+    let generation = read_le64(buf, MV_LT_OFF_GENERATION);
+    if token == 0 {
+        // The unattributable marker: zero token, zero
+        // generation, quarantined transition, nothing else.
+        if generation != 0 || transition != MV_LT_QUARANTINED {
+            return Err(DecodeError::Flags);
+        }
+    } else {
+        if token > MV_LT_ID_MAX || generation == 0 || generation > MV_LT_ID_MAX {
+            return Err(DecodeError::Range);
+        }
+    }
+    Ok(Lifetime {
+        transition,
+        dir,
+        seq: read_le64(buf, MV_LT_OFF_SEQ),
+        entry_ns: read_le64(buf, MV_LT_OFF_ENTRY_NS),
+        exit_ns: read_le64(buf, MV_LT_OFF_EXIT_NS),
+        token,
+        generation,
+        epoch: read_le64(buf, MV_LT_OFF_EPOCH),
+        pages: read_le_i32(buf, MV_LT_OFF_PAGES),
+        result: read_le_i32(buf, MV_LT_OFF_RESULT),
+    })
+}
+
+/* DMA v1 wire format: 72 bytes, little-endian, packed. */
+/// DMA record length in bytes.
+pub const MV_DMA_LEN: usize = 72;
+/// DMA magic (`"MVDM"`).
+pub const MV_DMA_MAGIC: u32 = 0x4D44_564D;
+/// DMA version.
+pub const MV_DMA_VERSION: u16 = 1;
+/// DMA kinds: queue-create, queue-use, queue-retire,
+/// op-map, op-unmap, op-alloc, op-free.
+pub const MV_DMA_QUEUE_CREATE: u16 = 1;
+pub const MV_DMA_QUEUE_USE: u16 = 2;
+pub const MV_DMA_QUEUE_RETIRE: u16 = 3;
+pub const MV_DMA_OP_MAP: u16 = 4;
+pub const MV_DMA_OP_UNMAP: u16 = 5;
+pub const MV_DMA_OP_ALLOC: u16 = 6;
+pub const MV_DMA_OP_FREE: u16 = 7;
+/// Queue-use site codes carried in `num_or_nents` on
+/// kind-2 records: add, get_buf completion, kick,
+/// notify. Create/retire records carry the queue num
+/// in the same field; the per-site aggregation the
+/// ledger owes is otherwise unobservable on the wire.
+pub const MV_DMA_USE_ADD: u16 = 1;
+pub const MV_DMA_USE_COMPLETE: u16 = 2;
+pub const MV_DMA_USE_KICK: u16 = 3;
+pub const MV_DMA_USE_NOTIFY: u16 = 4;
+/// DMA directions: raw `dma_data_direction` 0..3 on op
+/// kinds, 0 on queue kinds.
+pub const MV_DMA_DIR_BIDIRECTIONAL: u16 = 0;
+pub const MV_DMA_DIR_TO_DEVICE: u16 = 1;
+pub const MV_DMA_DIR_FROM_DEVICE: u16 = 2;
+pub const MV_DMA_DIR_NONE: u16 = 3;
+/// DMA flags bit: queue num saturated at 0xFFFF. The
+/// only flag bit the wire admits; every other bit
+/// rejects.
+pub const MV_DMA_FLAG_NUM_SATURATED: u16 = 1 << 1;
+/// Saturated queue num spelling.
+pub const MV_DMA_NUM_SATURATED: u16 = 0xFFFF;
+/// In-probe queue row states: active, idle, retired,
+/// pre-existing.
+pub const MV_DMA_STATE_ACTIVE: u16 = 1;
+pub const MV_DMA_STATE_IDLE: u16 = 2;
+pub const MV_DMA_STATE_RETIRED: u16 = 3;
+pub const MV_DMA_STATE_PRE_EXISTING: u16 = 4;
+/// Largest assignable token and generation.
+pub const MV_DMA_ID_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFE;
+/// DMA field offsets.
+pub const MV_DMA_OFF_MAGIC: usize = 0;
+pub const MV_DMA_OFF_VERSION: usize = 4;
+pub const MV_DMA_OFF_KIND: usize = 6;
+pub const MV_DMA_OFF_FLAGS: usize = 8;
+pub const MV_DMA_OFF_DIR: usize = 10;
+pub const MV_DMA_OFF_SEQ: usize = 12;
+pub const MV_DMA_OFF_ENTRY_NS: usize = 20;
+pub const MV_DMA_OFF_EXIT_NS: usize = 28;
+pub const MV_DMA_OFF_TOKEN: usize = 36;
+pub const MV_DMA_OFF_IDEM: usize = 44;
+pub const MV_DMA_OFF_VDEV: usize = 52;
+pub const MV_DMA_OFF_QUEUE: usize = 56;
+pub const MV_DMA_OFF_NUM: usize = 58;
+pub const MV_DMA_OFF_RESULT: usize = 60;
+pub const MV_DMA_OFF_RESERVED0: usize = 64;
+pub const MV_DMA_OFF_RESERVED1: usize = 68;
+pub const MV_DMA_OFF_RESERVED2: usize = 70;
+/// Ceiling for a usable member byte offset: the probe
+/// reads queue identity through 4-byte loads, so the
+/// offset must sit below this bound.
+pub const MV_DMA_OFF_MAX: u64 = 4096;
+
+/// True when a member byte offset is usable: the one
+/// shared definition admission preflight and the probe
+/// both enforce, so no accepted offset is one the probe
+/// rejects. Byte 0 is usable here (`virtio_device.index`
+/// sits at byte 0 by BTF citation), so the rule is
+/// below-ceiling plus 4-aligned, with no nonzero leg.
+#[inline(always)]
+pub const fn mv_dm_offset_usable(off: u64) -> bool {
+    off < MV_DMA_OFF_MAX && off & 3 == 0
+}
+
+/// Wire DMA record: exactly 72 bytes, packed. Fields are
+/// unaligned; read them with `addr_of!` plus `read_unaligned`.
+#[repr(C, packed)]
+pub struct DmaRecord {
+    /// Magic, must equal [`MV_DMA_MAGIC`].
+    pub magic: u32,
+    /// Version, must equal [`MV_DMA_VERSION`].
+    pub version: u16,
+    /// Kind, one of `MV_DM_*`.
+    pub kind: u16,
+    /// Flags, 0 except [`MV_DMA_FLAG_NUM_SATURATED`].
+    pub flags: u16,
+    /// Direction, raw 0..3 on op kinds, 0 on queue kinds.
+    pub dir: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp.
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Queue/op token (0 on op-unmap/op-free: paired userside).
+    pub token: u64,
+    /// Generation, 1-based, on queue kinds; size bytes on op kinds.
+    pub idem: u64,
+    /// Queue vdev index (0 on op kinds).
+    pub vdev_index: u32,
+    /// Queue index (0 on op kinds).
+    pub queue_index: u16,
+    /// Queue num on create/retire, use-site code on queue-use,
+    /// mapped nents on op-map.
+    pub num_or_nents: u16,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+    /// Reserved, must be zero.
+    pub reserved0: u32,
+    /// Reserved, must be zero.
+    pub reserved1: u16,
+    /// Reserved, must be zero.
+    pub reserved2: u16,
+}
+
+impl DmaRecord {
+    /// Wire length in bytes.
+    pub const LEN: usize = MV_DMA_LEN;
+}
+
+/// Decoded DMA fields (host struct, not wire layout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dma {
+    /// Kind, one of `MV_DM_*`.
+    pub kind: u16,
+    /// Flags, 0 except [`MV_DMA_FLAG_NUM_SATURATED`].
+    pub flags: u16,
+    /// Direction, raw 0..3 on op kinds, 0 on queue kinds.
+    pub dir: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp.
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Queue/op token (0 on op-unmap/op-free: paired userside).
+    pub token: u64,
+    /// Generation, 1-based, on queue kinds; size bytes on op kinds.
+    pub idem: u64,
+    /// Queue vdev index (0 on op kinds).
+    pub vdev_index: u32,
+    /// Queue index (0 on op kinds).
+    pub queue_index: u16,
+    /// Queue num on create/retire, use-site code on queue-use,
+    /// mapped nents on op-map.
+    pub num_or_nents: u16,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+}
+
+/// Encode one DMA record to wire bytes.
+pub fn encode_dma(dm: &Dma) -> [u8; MV_DMA_LEN] {
+    let mut out = [0u8; MV_DMA_LEN];
+    out[MV_DMA_OFF_MAGIC..MV_DMA_OFF_MAGIC + 4].copy_from_slice(&MV_DMA_MAGIC.to_le_bytes());
+    out[MV_DMA_OFF_VERSION..MV_DMA_OFF_VERSION + 2].copy_from_slice(&MV_DMA_VERSION.to_le_bytes());
+    out[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2].copy_from_slice(&dm.kind.to_le_bytes());
+    out[MV_DMA_OFF_FLAGS..MV_DMA_OFF_FLAGS + 2].copy_from_slice(&dm.flags.to_le_bytes());
+    out[MV_DMA_OFF_DIR..MV_DMA_OFF_DIR + 2].copy_from_slice(&dm.dir.to_le_bytes());
+    out[MV_DMA_OFF_SEQ..MV_DMA_OFF_SEQ + 8].copy_from_slice(&dm.seq.to_le_bytes());
+    out[MV_DMA_OFF_ENTRY_NS..MV_DMA_OFF_ENTRY_NS + 8].copy_from_slice(&dm.entry_ns.to_le_bytes());
+    out[MV_DMA_OFF_EXIT_NS..MV_DMA_OFF_EXIT_NS + 8].copy_from_slice(&dm.exit_ns.to_le_bytes());
+    out[MV_DMA_OFF_TOKEN..MV_DMA_OFF_TOKEN + 8].copy_from_slice(&dm.token.to_le_bytes());
+    out[MV_DMA_OFF_IDEM..MV_DMA_OFF_IDEM + 8].copy_from_slice(&dm.idem.to_le_bytes());
+    out[MV_DMA_OFF_VDEV..MV_DMA_OFF_VDEV + 4].copy_from_slice(&dm.vdev_index.to_le_bytes());
+    out[MV_DMA_OFF_QUEUE..MV_DMA_OFF_QUEUE + 2].copy_from_slice(&dm.queue_index.to_le_bytes());
+    out[MV_DMA_OFF_NUM..MV_DMA_OFF_NUM + 2].copy_from_slice(&dm.num_or_nents.to_le_bytes());
+    out[MV_DMA_OFF_RESULT..MV_DMA_OFF_RESULT + 4].copy_from_slice(&dm.result.to_le_bytes());
+    out
+}
+
+/// True for a queue-kind record.
+fn dma_is_queue(kind: u16) -> bool {
+    kind == MV_DMA_QUEUE_CREATE || kind == MV_DMA_QUEUE_USE || kind == MV_DMA_QUEUE_RETIRE
+}
+
+/// Decode and strictly validate one 72-byte DMA record.
+pub fn decode_dma(buf: &[u8]) -> Result<Dma, DecodeError> {
+    if buf.len() < MV_DMA_OFF_VERSION + 2 {
+        return Err(DecodeError::Short);
+    }
+    if read_le32(buf, MV_DMA_OFF_MAGIC) != MV_DMA_MAGIC {
+        return Err(DecodeError::Magic);
+    }
+    if read_le16(buf, MV_DMA_OFF_VERSION) != MV_DMA_VERSION {
+        return Err(DecodeError::Version);
+    }
+    if buf.len() < MV_DMA_LEN {
+        return Err(DecodeError::Short);
+    }
+    if buf.len() > MV_DMA_LEN {
+        return Err(DecodeError::Long);
+    }
+    let kind = read_le16(buf, MV_DMA_OFF_KIND);
+    if !(MV_DMA_QUEUE_CREATE..=MV_DMA_OP_FREE).contains(&kind) {
+        return Err(DecodeError::Kind);
+    }
+    let flags = read_le16(buf, MV_DMA_OFF_FLAGS);
+    if flags & !MV_DMA_FLAG_NUM_SATURATED != 0 {
+        return Err(DecodeError::Flags);
+    }
+    if flags != 0 && !dma_is_queue(kind) {
+        return Err(DecodeError::Flags);
+    }
+    let dir = read_le16(buf, MV_DMA_OFF_DIR);
+    if dma_is_queue(kind) {
+        if dir != 0 {
+            return Err(DecodeError::Dir);
+        }
+    } else if dir > MV_DMA_DIR_NONE {
+        return Err(DecodeError::Dir);
+    }
+    if read_le32(buf, MV_DMA_OFF_RESERVED0) != 0
+        || read_le16(buf, MV_DMA_OFF_RESERVED1) != 0
+        || read_le16(buf, MV_DMA_OFF_RESERVED2) != 0
+    {
+        return Err(DecodeError::Pad);
+    }
+    let token = read_le64(buf, MV_DMA_OFF_TOKEN);
+    let idem = read_le64(buf, MV_DMA_OFF_IDEM);
+    if dma_is_queue(kind) {
+        if token == 0 || token > MV_DMA_ID_MAX {
+            return Err(DecodeError::Range);
+        }
+        if idem == 0 || idem > MV_DMA_ID_MAX {
+            return Err(DecodeError::Range);
+        }
+    } else if kind == MV_DMA_OP_UNMAP || kind == MV_DMA_OP_FREE {
+        // Releases carry token 0: userspace pairs them to
+        // a live mapping; any token here is misattribution.
+        if token != 0 {
+            return Err(DecodeError::Range);
+        }
+    } else if token == 0 || token > MV_DMA_ID_MAX {
+        return Err(DecodeError::Range);
+    }
+    let result = read_le_i32(buf, MV_DMA_OFF_RESULT);
+    if result != 0 && result != -1 {
+        return Err(DecodeError::Range);
+    }
+    Ok(Dma {
+        kind,
+        flags,
+        dir,
+        seq: read_le64(buf, MV_DMA_OFF_SEQ),
+        entry_ns: read_le64(buf, MV_DMA_OFF_ENTRY_NS),
+        exit_ns: read_le64(buf, MV_DMA_OFF_EXIT_NS),
+        token,
+        idem,
+        vdev_index: read_le32(buf, MV_DMA_OFF_VDEV),
+        queue_index: read_le16(buf, MV_DMA_OFF_QUEUE),
+        num_or_nents: read_le16(buf, MV_DMA_OFF_NUM),
+        result,
+    })
+}
+
+/* Buffers v1 wire format: 72 bytes, little-endian, packed. */
+/// Buffers record length in bytes.
+pub const MV_BF_LEN: usize = 72;
+/// Buffers magic (`"MVBF"` as little-endian bytes).
+pub const MV_BF_MAGIC: u32 = 0x4642_564D;
+/// Buffers version.
+pub const MV_BF_VERSION: u16 = 1;
+/// Buffers kinds: ioctl-alloc, export, fd-install, mmap,
+/// release, get, put, attach, detach, map, unmap.
+pub const MV_BF_IOCTL_ALLOC: u16 = 1;
+pub const MV_BF_EXPORT: u16 = 2;
+pub const MV_BF_FD_INSTALL: u16 = 3;
+pub const MV_BF_MMAP: u16 = 4;
+pub const MV_BF_RELEASE: u16 = 5;
+pub const MV_BF_GET: u16 = 6;
+pub const MV_BF_PUT: u16 = 7;
+pub const MV_BF_ATTACH: u16 = 8;
+pub const MV_BF_DETACH: u16 = 9;
+pub const MV_BF_MAP: u16 = 10;
+pub const MV_BF_UNMAP: u16 = 11;
+/// Heap tags: 0 unknown/other, 1 system. Values 2+ are
+/// reserved and never emitted.
+pub const MV_BF_TAG_UNKNOWN: u16 = 0;
+pub const MV_BF_TAG_SYSTEM: u16 = 1;
+/// Buffers flags bit: pre-existing line (use before export).
+pub const MV_BF_FLAG_PRE_EXISTING: u16 = 1 << 0;
+/// Buffers flags bit: dynamic attachment (kind 8 only,
+/// pending-consumed in-probe).
+pub const MV_BF_FLAG_ATTACH_DYNAMIC: u16 = 1 << 1;
+/// Largest assignable token, generation, and edge token.
+/// Zero marks unminted (paired userside); `u64::MAX` is
+/// exhaustion and never a valid identity.
+pub const MV_BF_ID_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFE;
+/// Buffers field offsets.
+pub const MV_BF_OFF_MAGIC: usize = 0;
+pub const MV_BF_OFF_VERSION: usize = 4;
+pub const MV_BF_OFF_KIND: usize = 6;
+pub const MV_BF_OFF_HEAP_TAG: usize = 8;
+pub const MV_BF_OFF_FLAGS: usize = 10;
+pub const MV_BF_OFF_SEQ: usize = 12;
+pub const MV_BF_OFF_ENTRY_NS: usize = 20;
+pub const MV_BF_OFF_EXIT_NS: usize = 28;
+pub const MV_BF_OFF_TOKEN: usize = 36;
+pub const MV_BF_OFF_INO: usize = 44;
+pub const MV_BF_OFF_GENERATION: usize = 52;
+pub const MV_BF_OFF_AUX: usize = 60;
+pub const MV_BF_OFF_RESULT: usize = 64;
+pub const MV_BF_OFF_RESERVED0: usize = 68;
+/// Ceiling for a usable buffers member byte offset
+/// (slots 1-4): below 4096 and 8-aligned. Slot 0 (birth)
+/// uses the shared [`mv_lt_birth_offset_usable`] instead.
+pub const MV_BF_OFF_MAX: u64 = 4096;
+
+/// True when a buffers member byte offset (slots 1-4) is
+/// usable: the one shared definition admission preflight
+/// and the probe both enforce, so no accepted offset is
+/// one the probe rejects.
+#[inline(always)]
+pub const fn mv_bf_member_offset_usable(off: u64) -> bool {
+    off < MV_BF_OFF_MAX && off & 7 == 0
+}
+
+/// Retained ioctl operation: exactly 40 bytes, `repr(C)`,
+/// align 8. The frozen `mv_bf_ops` value layout; the BPF
+/// bin uses this type directly so the two cannot drift.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct BfOp {
+    /// Wire kind of the retained site (always 1, ioctl-alloc).
+    pub kind: u32,
+    /// Ioctl command number bound at entry.
+    pub cmd: u32,
+    /// Requested allocation length bound at entry.
+    pub len: u64,
+    /// Entry monotonic nanoseconds.
+    pub entry_ns: u64,
+    /// Heap tag bound at entry (always 0: the heap fd
+    /// yields no exporter name through the frozen slots).
+    pub heap_tag: u64,
+    /// Reserved, always zero.
+    pub reserved: u64,
+}
+
+impl BfOp {
+    /// Value length in bytes.
+    pub const LEN: usize = 40;
+}
+
+/// Frozen `BfOp` field offsets.
+pub const MV_BF_OP_OFF_KIND: usize = 0;
+pub const MV_BF_OP_OFF_CMD: usize = 4;
+pub const MV_BF_OP_OFF_LEN: usize = 8;
+pub const MV_BF_OP_OFF_ENTRY_NS: usize = 16;
+pub const MV_BF_OP_OFF_HEAP_TAG: usize = 24;
+pub const MV_BF_OP_OFF_RESERVED: usize = 32;
+
+const _: () = assert!(core::mem::size_of::<BfOp>() == BfOp::LEN);
+const _: () = assert!(core::mem::offset_of!(BfOp, kind) == MV_BF_OP_OFF_KIND);
+const _: () = assert!(core::mem::offset_of!(BfOp, cmd) == MV_BF_OP_OFF_CMD);
+const _: () = assert!(core::mem::offset_of!(BfOp, len) == MV_BF_OP_OFF_LEN);
+const _: () = assert!(core::mem::offset_of!(BfOp, entry_ns) == MV_BF_OP_OFF_ENTRY_NS);
+const _: () = assert!(core::mem::offset_of!(BfOp, heap_tag) == MV_BF_OP_OFF_HEAP_TAG);
+const _: () = assert!(core::mem::offset_of!(BfOp, reserved) == MV_BF_OP_OFF_RESERVED);
+const _: () = assert!(core::mem::align_of::<BfOp>() == 8);
+
+/// Wire buffers record: exactly 72 bytes, packed. Fields are
+/// unaligned; read them with `addr_of!` plus `read_unaligned`.
+#[repr(C, packed)]
+pub struct BfRecord {
+    /// Magic, must equal [`MV_BF_MAGIC`].
+    pub magic: u32,
+    /// Version, must equal [`MV_BF_VERSION`].
+    pub version: u16,
+    /// Kind, one of `MV_BF_*`.
+    pub kind: u16,
+    /// Heap tag, [`MV_BF_TAG_UNKNOWN`] or [`MV_BF_TAG_SYSTEM`].
+    pub heap_tag: u16,
+    /// Flags, only the `MV_BF_FLAG_*` bits are defined.
+    pub flags: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp (== exit on single-shot kinds).
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Object token (nonzero) or edge token on kind 8;
+    /// 0 marks unminted (paired userside).
+    pub token: u64,
+    /// Dmabuf file identity (0 on kind 1 only).
+    pub ino: u64,
+    /// Reuse generation, 1-based (0 exactly when token is 0).
+    pub generation: u64,
+    /// Fd on kinds 1 and 3, else 0.
+    pub aux: u32,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+    /// Reserved, must be zero.
+    pub reserved0: u32,
+}
+
+impl BfRecord {
+    /// Wire length in bytes.
+    pub const LEN: usize = MV_BF_LEN;
+}
+
+/// Decoded buffers fields (host struct, not wire layout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bf {
+    /// Kind, one of `MV_BF_*`.
+    pub kind: u16,
+    /// Heap tag, [`MV_BF_TAG_UNKNOWN`] or [`MV_BF_TAG_SYSTEM`].
+    pub heap_tag: u16,
+    /// Flags, only the `MV_BF_FLAG_*` bits are defined.
+    pub flags: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp.
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Object token on kinds 1-7, edge token on kinds 8-11 (0 unminted).
+    pub token: u64,
+    /// Dmabuf file identity (0 on kind 1 only).
+    pub ino: u64,
+    /// Reuse generation (0 exactly when token is 0).
+    pub generation: u64,
+    /// Fd on kinds 1 and 3, else 0.
+    pub aux: u32,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+}
+
+/// Encode one buffers record to wire bytes.
+pub fn encode_bf(bf: &Bf) -> [u8; MV_BF_LEN] {
+    let mut out = [0u8; MV_BF_LEN];
+    out[MV_BF_OFF_MAGIC..MV_BF_OFF_MAGIC + 4].copy_from_slice(&MV_BF_MAGIC.to_le_bytes());
+    out[MV_BF_OFF_VERSION..MV_BF_OFF_VERSION + 2].copy_from_slice(&MV_BF_VERSION.to_le_bytes());
+    out[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2].copy_from_slice(&bf.kind.to_le_bytes());
+    out[MV_BF_OFF_HEAP_TAG..MV_BF_OFF_HEAP_TAG + 2].copy_from_slice(&bf.heap_tag.to_le_bytes());
+    out[MV_BF_OFF_FLAGS..MV_BF_OFF_FLAGS + 2].copy_from_slice(&bf.flags.to_le_bytes());
+    out[MV_BF_OFF_SEQ..MV_BF_OFF_SEQ + 8].copy_from_slice(&bf.seq.to_le_bytes());
+    out[MV_BF_OFF_ENTRY_NS..MV_BF_OFF_ENTRY_NS + 8].copy_from_slice(&bf.entry_ns.to_le_bytes());
+    out[MV_BF_OFF_EXIT_NS..MV_BF_OFF_EXIT_NS + 8].copy_from_slice(&bf.exit_ns.to_le_bytes());
+    out[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&bf.token.to_le_bytes());
+    out[MV_BF_OFF_INO..MV_BF_OFF_INO + 8].copy_from_slice(&bf.ino.to_le_bytes());
+    out[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8]
+        .copy_from_slice(&bf.generation.to_le_bytes());
+    out[MV_BF_OFF_AUX..MV_BF_OFF_AUX + 4].copy_from_slice(&bf.aux.to_le_bytes());
+    out[MV_BF_OFF_RESULT..MV_BF_OFF_RESULT + 4].copy_from_slice(&bf.result.to_le_bytes());
+    out
+}
+
+/// Decode and strictly validate one 72-byte buffers record.
+pub fn decode_bf(buf: &[u8]) -> Result<Bf, DecodeError> {
+    if buf.len() < MV_BF_OFF_VERSION + 2 {
+        return Err(DecodeError::Short);
+    }
+    if read_le32(buf, MV_BF_OFF_MAGIC) != MV_BF_MAGIC {
+        return Err(DecodeError::Magic);
+    }
+    if read_le16(buf, MV_BF_OFF_VERSION) != MV_BF_VERSION {
+        return Err(DecodeError::Version);
+    }
+    if buf.len() < MV_BF_LEN {
+        return Err(DecodeError::Short);
+    }
+    if buf.len() > MV_BF_LEN {
+        return Err(DecodeError::Long);
+    }
+    let kind = read_le16(buf, MV_BF_OFF_KIND);
+    if !(MV_BF_IOCTL_ALLOC..=MV_BF_UNMAP).contains(&kind) {
+        return Err(DecodeError::Kind);
+    }
+    let heap_tag = read_le16(buf, MV_BF_OFF_HEAP_TAG);
+    if heap_tag != MV_BF_TAG_UNKNOWN && heap_tag != MV_BF_TAG_SYSTEM {
+        return Err(DecodeError::Range);
+    }
+    if kind == MV_BF_IOCTL_ALLOC && heap_tag != MV_BF_TAG_UNKNOWN {
+        return Err(DecodeError::Flags);
+    }
+    let flags = read_le16(buf, MV_BF_OFF_FLAGS);
+    if flags & !(MV_BF_FLAG_PRE_EXISTING | MV_BF_FLAG_ATTACH_DYNAMIC) != 0 {
+        return Err(DecodeError::Flags);
+    }
+    if flags & MV_BF_FLAG_ATTACH_DYNAMIC != 0 && kind != MV_BF_ATTACH {
+        return Err(DecodeError::Flags);
+    }
+    if read_le32(buf, MV_BF_OFF_RESERVED0) != 0 {
+        return Err(DecodeError::Pad);
+    }
+    let token = read_le64(buf, MV_BF_OFF_TOKEN);
+    let generation = read_le64(buf, MV_BF_OFF_GENERATION);
+    if token > MV_BF_ID_MAX || generation > MV_BF_ID_MAX {
+        return Err(DecodeError::Range);
+    }
+    if (token == 0) != (generation == 0) {
+        return Err(DecodeError::Flags);
+    }
+    let ino = read_le64(buf, MV_BF_OFF_INO);
+    if kind == MV_BF_IOCTL_ALLOC {
+        if ino != 0 {
+            return Err(DecodeError::Range);
+        }
+        // Kind 1 rows are unminted by construction: the
+        // authoritative identity joins userside.
+        if token != 0 {
+            return Err(DecodeError::Range);
+        }
+    } else if ino == 0 {
+        return Err(DecodeError::Range);
+    }
+    let aux = read_le32(buf, MV_BF_OFF_AUX);
+    if kind != MV_BF_IOCTL_ALLOC && kind != MV_BF_FD_INSTALL && aux != 0 {
+        return Err(DecodeError::Flags);
+    }
+    let result = read_le_i32(buf, MV_BF_OFF_RESULT);
+    if result != 0 && result != -1 {
+        return Err(DecodeError::Range);
+    }
+    Ok(Bf {
+        kind,
+        heap_tag,
+        flags,
+        seq: read_le64(buf, MV_BF_OFF_SEQ),
+        entry_ns: read_le64(buf, MV_BF_OFF_ENTRY_NS),
+        exit_ns: read_le64(buf, MV_BF_OFF_EXIT_NS),
+        token,
+        ino,
+        generation,
+        aux,
+        result,
+    })
+}
+
+/* Host-interface v1 wire format: 72 bytes, little-endian, packed. */
+/// Host record length in bytes.
+pub const MV_HT_LEN: usize = 72;
+/// Host magic (`"MVHT"`).
+pub const MV_HT_MAGIC: u32 = 0x5448_564D;
+/// Host version.
+pub const MV_HT_VERSION: u16 = 1;
+/// Host kinds: GHCB use, TDX request, TDX result, #VE observe.
+pub const MV_HT_GHCB_USE: u16 = 1;
+pub const MV_HT_TDX_REQUEST: u16 = 2;
+pub const MV_HT_TDX_RESULT: u16 = 3;
+pub const MV_HT_VE_OBSERVE: u16 = 4;
+/// Host VMBus kinds: offer, rescind, open, open-result, close,
+/// release, gpadl-header, gpadl-body, gpadl-created,
+/// gpadl-teardown, gpadl-torndown, observe.
+pub const MV_HT_VMBUS_OFFER: u16 = 16;
+pub const MV_HT_VMBUS_RESCIND: u16 = 17;
+pub const MV_HT_VMBUS_OPEN: u16 = 18;
+pub const MV_HT_VMBUS_OPEN_RESULT: u16 = 19;
+pub const MV_HT_VMBUS_CLOSE: u16 = 20;
+pub const MV_HT_VMBUS_RELEASE: u16 = 21;
+pub const MV_HT_VMBUS_GPADL_HEADER: u16 = 22;
+pub const MV_HT_VMBUS_GPADL_BODY: u16 = 23;
+pub const MV_HT_VMBUS_GPADL_CREATED: u16 = 24;
+pub const MV_HT_VMBUS_GPADL_TEARDOWN: u16 = 25;
+pub const MV_HT_VMBUS_GPADL_TORNDOWN: u16 = 26;
+pub const MV_HT_VMBUS_OBSERVE: u16 = 27;
+/// Host flags: pairing matched, result carried.
+pub const MV_HT_FLAG_MATCHED: u16 = 0x1;
+pub const MV_HT_FLAG_HAS_RESULT: u16 = 0x2;
+/// Host sources: ghcb-exceptions, tdx-conversions,
+/// tdx-ve-metadata, vmbus-channels.
+pub const MV_HT_SOURCE_GHCB: u16 = 1;
+pub const MV_HT_SOURCE_TDX_CONVERSIONS: u16 = 2;
+pub const MV_HT_SOURCE_TDX_VE: u16 = 3;
+pub const MV_HT_SOURCE_VMBUS: u16 = 4;
+/// Largest assignable token, generation, and operation token.
+pub const MV_HT_ID_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFE;
+/// Host field offsets.
+pub const MV_HT_OFF_MAGIC: usize = 0;
+pub const MV_HT_OFF_VERSION: usize = 4;
+pub const MV_HT_OFF_KIND: usize = 6;
+pub const MV_HT_OFF_FLAGS: usize = 8;
+pub const MV_HT_OFF_SOURCE: usize = 10;
+pub const MV_HT_OFF_SEQ: usize = 12;
+pub const MV_HT_OFF_ENTRY_NS: usize = 20;
+pub const MV_HT_OFF_EXIT_NS: usize = 28;
+pub const MV_HT_OFF_TOKEN: usize = 36;
+pub const MV_HT_OFF_GENERATION: usize = 44;
+pub const MV_HT_OFF_EPOCH: usize = 52;
+pub const MV_HT_OFF_PAGES: usize = 60;
+pub const MV_HT_OFF_RESULT: usize = 64;
+pub const MV_HT_OFF_AUX: usize = 68;
+pub const MV_HT_OFF_RESERVED: usize = 70;
+/// Host control block length in bytes.
+pub const HOST_CONTROL_LEN: usize = 48;
+
+/// Wire host record: exactly 72 bytes, packed. Fields are
+/// unaligned; read them with `addr_of!` plus `read_unaligned`.
+#[repr(C, packed)]
+pub struct HostRecord {
+    /// Magic, must equal [`MV_HT_MAGIC`].
+    pub magic: u32,
+    /// Version, must equal [`MV_HT_VERSION`].
+    pub version: u16,
+    /// Kind, one of `MV_HT_*`.
+    pub kind: u16,
+    /// Flags, [`MV_HT_FLAG_MATCHED`] and [`MV_HT_FLAG_HAS_RESULT`] only.
+    pub flags: u16,
+    /// Source, one of `MV_HT_SOURCE_*`.
+    pub source: u16,
+    /// Per-CPU transport sequence number.
+    pub seq: u64,
+    /// Guest-monotonic entry ns; 0 on exit-only kinds.
+    pub entry_ns: u64,
+    /// Guest-monotonic exit/observation ns; never 0.
+    pub exit_ns: u64,
+    /// Session object token, or the operation token on tokenless kinds.
+    pub token: u64,
+    /// Object generation; 0 on tokenless and marker records.
+    pub generation: u64,
+    /// Capture admission epoch; never 0.
+    pub epoch: u64,
+    /// Signed native page count (conversion kinds only).
+    pub pages: i32,
+    /// Signed native result (only with `HAS_RESULT`).
+    pub result: i32,
+    /// Direction or event code (conversion/VMBus kinds only).
+    pub aux: u16,
+    /// Reserved, must be zero.
+    pub reserved: u16,
+}
+
+impl HostRecord {
+    /// Wire length in bytes.
+    pub const LEN: usize = MV_HT_LEN;
+}
+
+/// Decoded host fields (host struct, not wire layout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Host {
+    /// Kind, one of `MV_HT_*`.
+    pub kind: u16,
+    /// Flags, matched/result bits only.
+    pub flags: u16,
+    /// Source, one of `MV_HT_SOURCE_*`.
+    pub source: u16,
+    /// Per-CPU transport sequence number.
+    pub seq: u64,
+    /// Guest-monotonic entry ns; 0 on exit-only kinds.
+    pub entry_ns: u64,
+    /// Guest-monotonic exit/observation ns; never 0.
+    pub exit_ns: u64,
+    /// Session object token, or the operation token on tokenless kinds.
+    pub token: u64,
+    /// Object generation; 0 on tokenless and marker records.
+    pub generation: u64,
+    /// Capture admission epoch; never 0.
+    pub epoch: u64,
+    /// Signed native page count (conversion kinds only).
+    pub pages: i32,
+    /// Signed native result (only with `HAS_RESULT`).
+    pub result: i32,
+    /// Direction or event code (conversion/VMBus kinds only).
+    pub aux: u16,
+}
+
+/// Encode one host record to wire bytes.
+pub fn encode_host(ht: &Host) -> [u8; MV_HT_LEN] {
+    let mut out = [0u8; MV_HT_LEN];
+    out[MV_HT_OFF_MAGIC..MV_HT_OFF_MAGIC + 4].copy_from_slice(&MV_HT_MAGIC.to_le_bytes());
+    out[MV_HT_OFF_VERSION..MV_HT_OFF_VERSION + 2].copy_from_slice(&MV_HT_VERSION.to_le_bytes());
+    out[MV_HT_OFF_KIND..MV_HT_OFF_KIND + 2].copy_from_slice(&ht.kind.to_le_bytes());
+    out[MV_HT_OFF_FLAGS..MV_HT_OFF_FLAGS + 2].copy_from_slice(&ht.flags.to_le_bytes());
+    out[MV_HT_OFF_SOURCE..MV_HT_OFF_SOURCE + 2].copy_from_slice(&ht.source.to_le_bytes());
+    out[MV_HT_OFF_SEQ..MV_HT_OFF_SEQ + 8].copy_from_slice(&ht.seq.to_le_bytes());
+    out[MV_HT_OFF_ENTRY_NS..MV_HT_OFF_ENTRY_NS + 8].copy_from_slice(&ht.entry_ns.to_le_bytes());
+    out[MV_HT_OFF_EXIT_NS..MV_HT_OFF_EXIT_NS + 8].copy_from_slice(&ht.exit_ns.to_le_bytes());
+    out[MV_HT_OFF_TOKEN..MV_HT_OFF_TOKEN + 8].copy_from_slice(&ht.token.to_le_bytes());
+    out[MV_HT_OFF_GENERATION..MV_HT_OFF_GENERATION + 8]
+        .copy_from_slice(&ht.generation.to_le_bytes());
+    out[MV_HT_OFF_EPOCH..MV_HT_OFF_EPOCH + 8].copy_from_slice(&ht.epoch.to_le_bytes());
+    out[MV_HT_OFF_PAGES..MV_HT_OFF_PAGES + 4].copy_from_slice(&ht.pages.to_le_bytes());
+    out[MV_HT_OFF_RESULT..MV_HT_OFF_RESULT + 4].copy_from_slice(&ht.result.to_le_bytes());
+    out[MV_HT_OFF_AUX..MV_HT_OFF_AUX + 2].copy_from_slice(&ht.aux.to_le_bytes());
+    out
+}
+
+/// Encode one 48-byte host admission control block.
+pub fn encode_host_control(
+    epoch: u64,
+    start_ns: u64,
+    end_ns: u64,
+    open: bool,
+    observe: bool,
+) -> [u8; HOST_CONTROL_LEN] {
+    let mut out = [0u8; HOST_CONTROL_LEN];
+    out[0..8].copy_from_slice(&epoch.to_le_bytes());
+    out[8..16].copy_from_slice(&start_ns.to_le_bytes());
+    out[16..24].copy_from_slice(&end_ns.to_le_bytes());
+    out[24..32].copy_from_slice(&(open as u64).to_le_bytes());
+    out[32..40].copy_from_slice(&(observe as u64).to_le_bytes());
+    out
+}
+
+/// Decode one 72-byte host record.
+///
+/// Every reject class refuses: magic, version, length,
+/// kind, source, kind/source pairing, flags (pairing and
+/// observe kinds carry exact bits, VMBus kinds carry the
+/// result bit except the two no-result events), reserved,
+/// and each range (past-max ids, stray generation, token
+/// zero outside the marker kinds, a zero generation with a
+/// live object token, exit-before-entry on pairing kinds,
+/// nonzero entry on the VE kind, split entry/exit on VMBus
+/// point observations, zero exit, zero epoch, pages
+/// outside the conversion kinds, aux outside its kind's
+/// closed set, a nonzero result without the result bit,
+/// and any VE result outside {0, -1}).
+pub fn decode_host(buf: &[u8]) -> Result<Host, DecodeError> {
+    if buf.len() < MV_HT_OFF_VERSION + 2 {
+        return Err(DecodeError::Short);
+    }
+    if read_le32(buf, MV_HT_OFF_MAGIC) != MV_HT_MAGIC {
+        return Err(DecodeError::Magic);
+    }
+    if read_le16(buf, MV_HT_OFF_VERSION) != MV_HT_VERSION {
+        return Err(DecodeError::Version);
+    }
+    if buf.len() < MV_HT_LEN {
+        return Err(DecodeError::Short);
+    }
+    if buf.len() > MV_HT_LEN {
+        return Err(DecodeError::Long);
+    }
+    let kind = read_le16(buf, MV_HT_OFF_KIND);
+    let flags = read_le16(buf, MV_HT_OFF_FLAGS);
+    let source = read_le16(buf, MV_HT_OFF_SOURCE);
+    let entry_ns = read_le64(buf, MV_HT_OFF_ENTRY_NS);
+    let exit_ns = read_le64(buf, MV_HT_OFF_EXIT_NS);
+    let token = read_le64(buf, MV_HT_OFF_TOKEN);
+    let generation = read_le64(buf, MV_HT_OFF_GENERATION);
+    let epoch = read_le64(buf, MV_HT_OFF_EPOCH);
+    let pages = read_le_i32(buf, MV_HT_OFF_PAGES);
+    let result = read_le_i32(buf, MV_HT_OFF_RESULT);
+    let aux = read_le16(buf, MV_HT_OFF_AUX);
+    if !matches!(
+        kind,
+        MV_HT_GHCB_USE
+            | MV_HT_TDX_REQUEST
+            | MV_HT_TDX_RESULT
+            | MV_HT_VE_OBSERVE
+            | MV_HT_VMBUS_OFFER
+            | MV_HT_VMBUS_RESCIND
+            | MV_HT_VMBUS_OPEN
+            | MV_HT_VMBUS_OPEN_RESULT
+            | MV_HT_VMBUS_CLOSE
+            | MV_HT_VMBUS_RELEASE
+            | MV_HT_VMBUS_GPADL_HEADER
+            | MV_HT_VMBUS_GPADL_BODY
+            | MV_HT_VMBUS_GPADL_CREATED
+            | MV_HT_VMBUS_GPADL_TEARDOWN
+            | MV_HT_VMBUS_GPADL_TORNDOWN
+            | MV_HT_VMBUS_OBSERVE
+    ) {
+        return Err(DecodeError::Kind);
+    }
+    if !matches!(
+        source,
+        MV_HT_SOURCE_GHCB | MV_HT_SOURCE_TDX_CONVERSIONS | MV_HT_SOURCE_TDX_VE | MV_HT_SOURCE_VMBUS
+    ) {
+        return Err(DecodeError::Kind);
+    }
+    let paired = matches!(
+        (kind, source),
+        (MV_HT_GHCB_USE, MV_HT_SOURCE_GHCB)
+            | (MV_HT_TDX_REQUEST, MV_HT_SOURCE_TDX_CONVERSIONS)
+            | (MV_HT_TDX_RESULT, MV_HT_SOURCE_TDX_CONVERSIONS)
+            | (MV_HT_VE_OBSERVE, MV_HT_SOURCE_TDX_VE)
+    ) || (MV_HT_VMBUS_OFFER..=MV_HT_VMBUS_OBSERVE).contains(&kind)
+        && source == MV_HT_SOURCE_VMBUS;
+    if !paired {
+        return Err(DecodeError::Kind);
+    }
+    if flags & !(MV_HT_FLAG_MATCHED | MV_HT_FLAG_HAS_RESULT) != 0 {
+        return Err(DecodeError::Flags);
+    }
+    let pairing = matches!(kind, MV_HT_GHCB_USE | MV_HT_TDX_REQUEST | MV_HT_TDX_RESULT);
+    let vmbus = (MV_HT_VMBUS_OFFER..=MV_HT_VMBUS_OBSERVE).contains(&kind);
+    if pairing && flags != MV_HT_FLAG_MATCHED | MV_HT_FLAG_HAS_RESULT {
+        return Err(DecodeError::Flags);
+    }
+    if kind == MV_HT_VE_OBSERVE && flags != MV_HT_FLAG_HAS_RESULT {
+        return Err(DecodeError::Flags);
+    }
+    if vmbus && flags & MV_HT_FLAG_MATCHED != 0 {
+        return Err(DecodeError::Flags);
+    }
+    // VMBus kinds carry the result bit except the two
+    // no-result events (aux 11 and 13), which carry no
+    // flags at all.
+    let no_result_event = vmbus && (aux == 11 || aux == 13);
+    if vmbus && !no_result_event && flags != MV_HT_FLAG_HAS_RESULT {
+        return Err(DecodeError::Flags);
+    }
+    if no_result_event && flags != 0 {
+        return Err(DecodeError::Flags);
+    }
+    if result != 0 && flags & MV_HT_FLAG_HAS_RESULT == 0 {
+        return Err(DecodeError::Flags);
+    }
+    if kind == MV_HT_VE_OBSERVE && result != 0 && result != -1 {
+        return Err(DecodeError::Range);
+    }
+    if read_le16(buf, MV_HT_OFF_RESERVED) != 0 {
+        return Err(DecodeError::Pad);
+    }
+    if token > MV_HT_ID_MAX || generation > MV_HT_ID_MAX {
+        return Err(DecodeError::Range);
+    }
+    // Token zero is the unattributable marker on
+    // object-bearing VMBus kinds only: the eleven
+    // dedicated channel/gpadl kinds plus the two
+    // channel-keyed observe events.
+    let marker_kind = (MV_HT_VMBUS_OFFER..=MV_HT_VMBUS_GPADL_TORNDOWN).contains(&kind)
+        || kind == MV_HT_VMBUS_OBSERVE && (aux == 15 || aux == 16);
+    if token == 0 && !marker_kind {
+        return Err(DecodeError::Range);
+    }
+    // Generation is zero exactly on tokenless and marker
+    // records: the VE kind, the four tokenless observe
+    // events, and any marker. Object-bearing records with
+    // a live token carry their map generation.
+    let tokenless_observe = kind == MV_HT_VMBUS_OBSERVE && matches!(aux, 12 | 13 | 14 | 17);
+    if kind == MV_HT_VE_OBSERVE || tokenless_observe || token == 0 {
+        if generation != 0 {
+            return Err(DecodeError::Range);
+        }
+    } else if marker_kind && generation == 0 {
+        return Err(DecodeError::Range);
+    }
+    if epoch == 0 || exit_ns == 0 {
+        return Err(DecodeError::Range);
+    }
+    if pairing && exit_ns < entry_ns {
+        return Err(DecodeError::Range);
+    }
+    if kind == MV_HT_VE_OBSERVE && entry_ns != 0 {
+        return Err(DecodeError::Range);
+    }
+    if vmbus && entry_ns != exit_ns {
+        return Err(DecodeError::Range);
+    }
+    if pages != 0 && !matches!(kind, MV_HT_TDX_REQUEST | MV_HT_TDX_RESULT) {
+        return Err(DecodeError::Range);
+    }
+    // Aux carries the frozen event code on VMBus kinds:
+    // each dedicated kind pins its own code, while the
+    // observe kind separates the six optional events.
+    let aux_ok = match kind {
+        MV_HT_GHCB_USE | MV_HT_VE_OBSERVE => aux == 0,
+        MV_HT_TDX_REQUEST | MV_HT_TDX_RESULT => aux == 1 || aux == 2,
+        MV_HT_VMBUS_OBSERVE => (12..=17).contains(&aux),
+        _ => aux == kind - MV_HT_VMBUS_OFFER + 1,
+    };
+    if !aux_ok {
+        return Err(DecodeError::Range);
+    }
+    Ok(Host {
+        kind,
+        flags,
+        source,
+        seq: read_le64(buf, MV_HT_OFF_SEQ),
+        entry_ns,
+        exit_ns,
+        token,
+        generation,
+        epoch,
+        pages,
+        result,
+        aux,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -866,6 +2156,147 @@ mod tests {
         assert_eq!(core::mem::offset_of!(CopyRecord, requested), 28);
         assert_eq!(core::mem::offset_of!(CopyRecord, effective), 36);
         assert_eq!(core::mem::offset_of!(CopyRecord, reason), 44);
+    }
+
+    #[test]
+    fn dma_size_and_offsets() {
+        assert_eq!(core::mem::size_of::<DmaRecord>(), 72);
+        assert_eq!(core::mem::offset_of!(DmaRecord, magic), 0);
+        assert_eq!(core::mem::offset_of!(DmaRecord, version), 4);
+        assert_eq!(core::mem::offset_of!(DmaRecord, kind), 6);
+        assert_eq!(core::mem::offset_of!(DmaRecord, flags), 8);
+        assert_eq!(core::mem::offset_of!(DmaRecord, dir), 10);
+        assert_eq!(core::mem::offset_of!(DmaRecord, seq), 12);
+        assert_eq!(core::mem::offset_of!(DmaRecord, entry_ns), 20);
+        assert_eq!(core::mem::offset_of!(DmaRecord, exit_ns), 28);
+        assert_eq!(core::mem::offset_of!(DmaRecord, token), 36);
+        assert_eq!(core::mem::offset_of!(DmaRecord, idem), 44);
+        assert_eq!(core::mem::offset_of!(DmaRecord, vdev_index), 52);
+        assert_eq!(core::mem::offset_of!(DmaRecord, queue_index), 56);
+        assert_eq!(core::mem::offset_of!(DmaRecord, num_or_nents), 58);
+        assert_eq!(core::mem::offset_of!(DmaRecord, result), 60);
+        assert_eq!(core::mem::offset_of!(DmaRecord, reserved0), 64);
+        assert_eq!(core::mem::offset_of!(DmaRecord, reserved1), 68);
+        assert_eq!(core::mem::offset_of!(DmaRecord, reserved2), 70);
+        assert_eq!(DmaRecord::LEN, MV_DMA_LEN);
+        assert_eq!(MV_DMA_MAGIC, 0x4D44_564D);
+        assert_eq!(&MV_DMA_MAGIC.to_le_bytes(), b"MVDM");
+    }
+
+    #[test]
+    fn dma_offset_usability_pins_values() {
+        // Usable iff below 4096 and 4-aligned; byte 0 is
+        // usable (virtio_device.index sits at byte 0).
+        assert_eq!(MV_DMA_OFF_MAX, 4096);
+        for off in [1, 2, 3, 5, 7, 4096, 4100, u64::MAX] {
+            assert!(!mv_dm_offset_usable(off), "{off} unusable");
+        }
+        for off in [0, 4, 32, 40, 4092] {
+            assert!(mv_dm_offset_usable(off), "{off} usable");
+        }
+    }
+
+    fn dma_queue_bytes() -> [u8; MV_DMA_LEN] {
+        let dm = Dma {
+            kind: MV_DMA_QUEUE_CREATE,
+            flags: 0,
+            dir: 0,
+            seq: 3,
+            entry_ns: 100,
+            exit_ns: 150,
+            token: 7,
+            idem: 2,
+            vdev_index: 0,
+            queue_index: 1,
+            num_or_nents: 256,
+            result: 0,
+        };
+        encode_dma(&dm)
+    }
+
+    fn dma_op_bytes() -> [u8; MV_DMA_LEN] {
+        let dm = Dma {
+            kind: MV_DMA_OP_MAP,
+            flags: 0,
+            dir: MV_DMA_DIR_TO_DEVICE,
+            seq: 4,
+            entry_ns: 200,
+            exit_ns: 260,
+            token: 9,
+            idem: 4096,
+            vdev_index: 0,
+            queue_index: 0,
+            num_or_nents: 0,
+            result: 0,
+        };
+        encode_dma(&dm)
+    }
+
+    #[test]
+    fn dma_roundtrip_decodes() {
+        let queue = decode_dma(&dma_queue_bytes()).expect("valid queue record");
+        assert_eq!(queue.kind, MV_DMA_QUEUE_CREATE);
+        assert_eq!((queue.token, queue.idem), (7, 2));
+        assert_eq!((queue.vdev_index, queue.queue_index), (0, 1));
+        assert_eq!(queue.num_or_nents, 256);
+        let op = decode_dma(&dma_op_bytes()).expect("valid op record");
+        assert_eq!(op.kind, MV_DMA_OP_MAP);
+        assert_eq!(op.dir, MV_DMA_DIR_TO_DEVICE);
+        assert_eq!((op.token, op.idem), (9, 4096));
+        // Releases carry token 0; saturation flags a
+        // queue record only.
+        let mut release = dma_op_bytes();
+        release[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2]
+            .copy_from_slice(&MV_DMA_OP_UNMAP.to_le_bytes());
+        release[MV_DMA_OFF_TOKEN..MV_DMA_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
+        decode_dma(&release).expect("token-0 release decodes");
+        let mut saturated = dma_queue_bytes();
+        saturated[MV_DMA_OFF_FLAGS..MV_DMA_OFF_FLAGS + 2]
+            .copy_from_slice(&MV_DMA_FLAG_NUM_SATURATED.to_le_bytes());
+        saturated[MV_DMA_OFF_NUM..MV_DMA_OFF_NUM + 2]
+            .copy_from_slice(&MV_DMA_NUM_SATURATED.to_le_bytes());
+        let record = decode_dma(&saturated).expect("saturated queue decodes");
+        assert_eq!(record.flags, MV_DMA_FLAG_NUM_SATURATED);
+        assert_eq!(record.num_or_nents, MV_DMA_NUM_SATURATED);
+    }
+
+    #[test]
+    fn dma_decode_rejects_misuse() {
+        let mut bad = dma_queue_bytes();
+        bad[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2].copy_from_slice(&8u16.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Kind));
+        let mut bad = dma_queue_bytes();
+        bad[MV_DMA_OFF_FLAGS..MV_DMA_OFF_FLAGS + 2].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Flags));
+        let mut bad = dma_op_bytes();
+        bad[MV_DMA_OFF_FLAGS..MV_DMA_OFF_FLAGS + 2]
+            .copy_from_slice(&MV_DMA_FLAG_NUM_SATURATED.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Flags));
+        let mut bad = dma_queue_bytes();
+        bad[MV_DMA_OFF_DIR..MV_DMA_OFF_DIR + 2].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Dir));
+        let mut bad = dma_op_bytes();
+        bad[MV_DMA_OFF_DIR..MV_DMA_OFF_DIR + 2].copy_from_slice(&4u16.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Dir));
+        let mut bad = dma_queue_bytes();
+        bad[MV_DMA_OFF_TOKEN..MV_DMA_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Range));
+        let mut bad = dma_op_bytes();
+        bad[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2].copy_from_slice(&MV_DMA_OP_FREE.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Range));
+        let mut bad = dma_op_bytes();
+        bad[MV_DMA_OFF_RESULT..MV_DMA_OFF_RESULT + 4].copy_from_slice(&1i32.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Range));
+        let mut bad = dma_queue_bytes();
+        bad[MV_DMA_OFF_RESERVED1] = 1;
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Pad));
+        assert_eq!(
+            decode_dma(&dma_queue_bytes()[..71]),
+            Err(DecodeError::Short)
+        );
+        let mut long = [0u8; MV_DMA_LEN + 1];
+        long[..MV_DMA_LEN].copy_from_slice(&dma_queue_bytes());
+        assert_eq!(decode_dma(&long), Err(DecodeError::Long));
     }
 
     #[test]
@@ -1257,5 +2688,435 @@ mod tests {
             }
         }
         assert!(effective_skipped > 0, "expected effective vectors");
+    }
+
+    #[test]
+    fn dm_config_size_and_offsets() {
+        assert_eq!(core::mem::size_of::<DmConfig>(), 72);
+        assert_eq!(core::mem::offset_of!(DmConfig, magic), 0);
+        assert_eq!(core::mem::offset_of!(DmConfig, version), 4);
+        assert_eq!(core::mem::offset_of!(DmConfig, levels), 6);
+        assert_eq!(core::mem::offset_of!(DmConfig, root), 8);
+        assert_eq!(core::mem::offset_of!(DmConfig, base_addr), 16);
+        assert_eq!(core::mem::offset_of!(DmConfig, mask_addr), 24);
+        assert_eq!(core::mem::offset_of!(DmConfig, start), 32);
+        assert_eq!(core::mem::offset_of!(DmConfig, end), 40);
+        assert_eq!(core::mem::offset_of!(DmConfig, cursor), 48);
+        assert_eq!(core::mem::offset_of!(DmConfig, fail_slot), 56);
+        assert_eq!(core::mem::offset_of!(DmConfig, status), 64);
+        assert_eq!(core::mem::offset_of!(DmConfig, reserved), 68);
+    }
+
+    #[test]
+    fn dm_config_round_trip() {
+        let cfg = DmConfig {
+            magic: MV_DM_MAGIC,
+            version: MV_DM_VERSION,
+            levels: MV_DM_LEVELS,
+            root: 0x1000,
+            base_addr: 0xffff888000000000,
+            mask_addr: 0x800000000000,
+            start: 0,
+            end: 4096,
+            cursor: 0,
+            fail_slot: u64::MAX,
+            status: 0,
+            reserved: 0,
+        };
+        let raw = encode_dm_config(&cfg);
+        assert_eq!(raw.len(), MV_DM_CONFIG_LEN);
+        let back = decode_dm_config(&raw).expect("round trip");
+        assert_eq!(back.magic, MV_DM_MAGIC);
+        assert_eq!(back.root, 0x1000);
+        assert_eq!(back.mask_addr, 0x800000000000);
+        assert_eq!(back.fail_slot, u64::MAX);
+        assert!(decode_dm_config(&raw[..71]).is_none());
+        let mut bad = raw;
+        bad[0] ^= 0xff;
+        assert!(decode_dm_config(&bad).is_none());
+    }
+
+    #[test]
+    fn dm_classifier_table() {
+        // Truth table for the entry-bit predicates the probe
+        // walks on: present bit 0, page-size bit 7, and the
+        // runtime encryption mask (no baked bit position).
+        assert!(dm_present(0x1));
+        assert!(!dm_present(0x0));
+        assert!(dm_present(0x800000010063));
+        assert!(dm_ps(0x80));
+        assert!(dm_ps(0xe3));
+        assert!(!dm_ps(0x63));
+        assert!(!dm_ps(0x0));
+        assert!(dm_enc_marked(0x800000010063, 0x800000000000));
+        assert!(!dm_enc_marked(0x63, 0x800000000000));
+        assert!(!dm_enc_marked(0xffffffffffffffff, 0));
+        // A zero mask (ordinary guest, encryption off) marks
+        // nothing, whatever the entry holds.
+        assert!(!dm_enc_marked(0x800000010063, 0));
+    }
+
+    #[test]
+    fn dm_table_addr_clears_enc_bit() {
+        // Next-table frames re-enter through the live base
+        // with the encryption bit cleared: a raw frame is
+        // never a valid address.
+        let base = 0xffff888000000000u64;
+        assert_eq!(dm_table_addr(base, 0x63, 0), base.wrapping_add(0x0));
+        assert_eq!(
+            dm_table_addr(base, 0x800000010063, 0x800000000000),
+            base.wrapping_add(0x10000)
+        );
+        // Without the mask the enc bit would poison the frame.
+        assert_eq!(
+            dm_table_addr(base, 0x800000010063, 0),
+            base.wrapping_add(0x800000010000)
+        );
+    }
+
+    #[test]
+    fn dm_index_strides() {
+        // Indices derive from the slot's virtual address
+        // (live base plus slot): the KASLR-slid base moves
+        // the upper indices, so slot-only math is wrong.
+        // Vectors below use the canonical direct-map base.
+        let base = 0xffff888000000000u64;
+        let at = |slot: u64, shift: u32| dm_index(dm_vaddr(base, slot), shift);
+        assert_eq!(dm_vaddr(base, 0), base);
+        assert_eq!(dm_vaddr(base, 1), base.wrapping_add(4096));
+        assert_eq!(at(0, MV_DM_PGD_SHIFT), 273);
+        assert_eq!(at(0, MV_DM_PUD_SHIFT), 0);
+        assert_eq!(at(0, MV_DM_PMD_SHIFT), 0);
+        assert_eq!(at(0, MV_DM_PTE_SHIFT), 0);
+        assert_eq!(at(511, MV_DM_PTE_SHIFT), 511);
+        assert_eq!(at(512, MV_DM_PTE_SHIFT), 0);
+        assert_eq!(at(512, MV_DM_PMD_SHIFT), 1);
+        assert_eq!(at(262_143, MV_DM_PUD_SHIFT), 0);
+        assert_eq!(at(262_144, MV_DM_PUD_SHIFT), 1);
+        assert_eq!(at(262_144, MV_DM_PMD_SHIFT), 0);
+        assert_eq!(at(1_310_719, MV_DM_PGD_SHIFT), 273);
+        assert_eq!(at(1_310_719, MV_DM_PUD_SHIFT), 4);
+        // A slid base moves the upper indices but keeps the
+        // table strides: one PUD span per 262144 slots.
+        let slid = base.wrapping_add(2 * 1024 * 1024 * 1024);
+        assert_eq!(dm_index(dm_vaddr(slid, 0), MV_DM_PGD_SHIFT), 273);
+        assert_eq!(dm_index(dm_vaddr(slid, 0), MV_DM_PUD_SHIFT), 2);
+        assert_eq!(dm_index(dm_vaddr(slid, 262_144), MV_DM_PUD_SHIFT), 3);
+        assert_eq!(MV_DM_PUD_SPAN_SLOTS, 512 * 512);
+        assert_eq!(MV_DM_CHUNK_SLOTS % 512, 0);
+        assert_eq!(MV_DM_PUD_SPAN_SLOTS % MV_DM_CHUNK_SLOTS, 0);
+    }
+
+    #[test]
+    fn dm_counts_decode() {
+        let mut raw = [0u8; 48];
+        for (i, chunk) in raw.chunks_exact_mut(8).enumerate() {
+            chunk.copy_from_slice(&((i as u64 + 1) * 10).to_le_bytes());
+        }
+        let counts = decode_dm_counts(&raw).expect("counts decode");
+        assert_eq!(counts[MV_DM_CNT_4K], 10);
+        assert_eq!(counts[MV_DM_CNT_ENC], 50);
+        assert_eq!(counts[MV_DM_CNT_CALLS], 60);
+        assert!(decode_dm_counts(&raw[..47]).is_none());
+    }
+
+    #[test]
+    fn lifetime_size_and_offsets() {
+        assert_eq!(core::mem::size_of::<LifetimeRecord>(), 72);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, magic), 0);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, version), 4);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, transition), 6);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, flags), 8);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, dir), 10);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, seq), 12);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, entry_ns), 20);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, exit_ns), 28);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, token), 36);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, generation), 44);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, epoch), 52);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, pages), 60);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, result), 64);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, reserved0), 68);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, reserved1), 70);
+        assert_eq!(LifetimeRecord::LEN, MV_LT_LEN);
+    }
+
+    fn lifetime_sample() -> Lifetime {
+        Lifetime {
+            transition: MV_LT_LIVE,
+            dir: MV_LT_DIR_SHARE,
+            seq: 11,
+            entry_ns: 100,
+            exit_ns: 150,
+            token: 7,
+            generation: 2,
+            epoch: 9,
+            pages: 4,
+            result: 0,
+        }
+    }
+
+    #[test]
+    fn lifetime_roundtrip() {
+        let sample = lifetime_sample();
+        let bytes = encode_lifetime(&sample);
+        assert_eq!(bytes.len(), MV_LT_LEN);
+        assert_eq!(decode_lifetime(&bytes).expect("decodes"), sample);
+        // The unattributable marker round-trips exactly.
+        let marker = Lifetime {
+            transition: MV_LT_QUARANTINED,
+            dir: MV_LT_DIR_RESTORE,
+            seq: 12,
+            entry_ns: 200,
+            exit_ns: 260,
+            token: 0,
+            generation: 0,
+            epoch: 9,
+            pages: 8,
+            result: -5,
+        };
+        let bytes = encode_lifetime(&marker);
+        assert_eq!(decode_lifetime(&bytes).expect("marker decodes"), marker);
+    }
+
+    #[test]
+    fn lifetime_rejects_faults() {
+        let good = encode_lifetime(&lifetime_sample());
+        let mut bad = good;
+        bad[MV_LT_OFF_MAGIC] ^= 0xff;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Magic));
+        let mut bad = good;
+        bad[MV_LT_OFF_VERSION] ^= 0xff;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Version));
+        assert_eq!(
+            decode_lifetime(&good[..MV_LT_LEN - 1]),
+            Err(DecodeError::Short)
+        );
+        let mut long = Vec::from(good);
+        long.push(0);
+        assert_eq!(decode_lifetime(&long), Err(DecodeError::Long));
+        let mut bad = good;
+        bad[MV_LT_OFF_TRANSITION] = 9;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Kind));
+        let mut bad = good;
+        bad[MV_LT_OFF_FLAGS] = 1;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Flags));
+        let mut bad = good;
+        bad[MV_LT_OFF_DIR] = 3;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Dir));
+        let mut bad = good;
+        bad[MV_LT_OFF_RESERVED1] = 1;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Pad));
+        // Zero token with a nonzero generation is incoherent.
+        let mut bad = good;
+        bad[MV_LT_OFF_TOKEN..MV_LT_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Flags));
+        // Zero token with a non-quarantine transition likewise.
+        let bad = encode_lifetime(&Lifetime {
+            transition: MV_LT_LIVE,
+            token: 0,
+            generation: 0,
+            ..lifetime_sample()
+        });
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Flags));
+        // Generations past the max refuse.
+        let mut bad = good;
+        bad[MV_LT_OFF_GENERATION..MV_LT_OFF_GENERATION + 8]
+            .copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Range));
+        // Zero generation with a live token refuses.
+        let mut bad = good;
+        bad[MV_LT_OFF_GENERATION..MV_LT_OFF_GENERATION + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Range));
+    }
+
+    #[test]
+    fn bf_size_and_offsets() {
+        assert_eq!(core::mem::size_of::<BfRecord>(), 72);
+        assert_eq!(core::mem::offset_of!(BfRecord, magic), 0);
+        assert_eq!(core::mem::offset_of!(BfRecord, version), 4);
+        assert_eq!(core::mem::offset_of!(BfRecord, kind), 6);
+        assert_eq!(core::mem::offset_of!(BfRecord, heap_tag), 8);
+        assert_eq!(core::mem::offset_of!(BfRecord, flags), 10);
+        assert_eq!(core::mem::offset_of!(BfRecord, seq), 12);
+        assert_eq!(core::mem::offset_of!(BfRecord, entry_ns), 20);
+        assert_eq!(core::mem::offset_of!(BfRecord, exit_ns), 28);
+        assert_eq!(core::mem::offset_of!(BfRecord, token), 36);
+        assert_eq!(core::mem::offset_of!(BfRecord, ino), 44);
+        assert_eq!(core::mem::offset_of!(BfRecord, generation), 52);
+        assert_eq!(core::mem::offset_of!(BfRecord, aux), 60);
+        assert_eq!(core::mem::offset_of!(BfRecord, result), 64);
+        assert_eq!(core::mem::offset_of!(BfRecord, reserved0), 68);
+        assert_eq!(BfRecord::LEN, MV_BF_LEN);
+        assert_eq!(MV_BF_MAGIC, 0x4642_564D);
+        assert_eq!(&MV_BF_MAGIC.to_le_bytes(), b"MVBF");
+        assert_eq!(MV_BF_OFF_RESERVED0 + 4, MV_BF_LEN);
+    }
+
+    #[test]
+    fn bf_op_size_and_offsets() {
+        assert_eq!(core::mem::size_of::<BfOp>(), 40);
+        assert_eq!(BfOp::LEN, 40);
+        assert_eq!(core::mem::offset_of!(BfOp, kind), 0);
+        assert_eq!(core::mem::offset_of!(BfOp, cmd), 4);
+        assert_eq!(core::mem::offset_of!(BfOp, len), 8);
+        assert_eq!(core::mem::offset_of!(BfOp, entry_ns), 16);
+        assert_eq!(core::mem::offset_of!(BfOp, heap_tag), 24);
+        assert_eq!(core::mem::offset_of!(BfOp, reserved), 32);
+        assert_eq!(core::mem::align_of::<BfOp>(), 8);
+    }
+
+    #[test]
+    fn bf_member_offset_usability_pins_values() {
+        // Usable iff below 4096 and 8-aligned. The frozen
+        // 7.2.13 slot values [8, 64, 32, 64] all pass.
+        assert_eq!(MV_BF_OFF_MAX, 4096);
+        for off in [1, 2, 4, 12, 20, 4096, 4104, u64::MAX] {
+            assert!(!mv_bf_member_offset_usable(off), "{off} unusable");
+        }
+        for off in [0, 8, 32, 64, 4088] {
+            assert!(mv_bf_member_offset_usable(off), "{off} usable");
+        }
+    }
+
+    fn bf_export_bytes() -> [u8; MV_BF_LEN] {
+        let bf = Bf {
+            kind: MV_BF_EXPORT,
+            heap_tag: MV_BF_TAG_SYSTEM,
+            flags: 0,
+            seq: 3,
+            entry_ns: 100,
+            exit_ns: 100,
+            token: 7,
+            ino: 12345,
+            generation: 1,
+            aux: 0,
+            result: 0,
+        };
+        encode_bf(&bf)
+    }
+
+    fn bf_ioctl_bytes() -> [u8; MV_BF_LEN] {
+        let bf = Bf {
+            kind: MV_BF_IOCTL_ALLOC,
+            heap_tag: MV_BF_TAG_UNKNOWN,
+            flags: 0,
+            seq: 4,
+            entry_ns: 200,
+            exit_ns: 260,
+            token: 0,
+            ino: 0,
+            generation: 0,
+            aux: 9,
+            result: 0,
+        };
+        encode_bf(&bf)
+    }
+
+    #[test]
+    fn bf_roundtrip_decodes() {
+        let export = decode_bf(&bf_export_bytes()).expect("valid export record");
+        assert_eq!(export.kind, MV_BF_EXPORT);
+        assert_eq!(export.heap_tag, MV_BF_TAG_SYSTEM);
+        assert_eq!((export.token, export.generation), (7, 1));
+        assert_eq!(export.ino, 12345);
+        let ioctl = decode_bf(&bf_ioctl_bytes()).expect("valid ioctl record");
+        assert_eq!(ioctl.kind, MV_BF_IOCTL_ALLOC);
+        assert_eq!((ioctl.token, ioctl.ino, ioctl.generation), (0, 0, 0));
+        assert_eq!(ioctl.aux, 9);
+        // Pre-existing + dynamic flags round-trip on kind 8.
+        let mut attach = bf_export_bytes();
+        attach[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2].copy_from_slice(&MV_BF_ATTACH.to_le_bytes());
+        attach[MV_BF_OFF_FLAGS..MV_BF_OFF_FLAGS + 2]
+            .copy_from_slice(&(MV_BF_FLAG_PRE_EXISTING | MV_BF_FLAG_ATTACH_DYNAMIC).to_le_bytes());
+        let record = decode_bf(&attach).expect("flagged attach decodes");
+        assert_eq!(
+            record.flags,
+            MV_BF_FLAG_PRE_EXISTING | MV_BF_FLAG_ATTACH_DYNAMIC
+        );
+        // Unminted edge rows (token 0) decode on kinds 9-11.
+        let mut unmap = bf_export_bytes();
+        unmap[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2].copy_from_slice(&MV_BF_UNMAP.to_le_bytes());
+        unmap[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
+        unmap[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8].copy_from_slice(&0u64.to_le_bytes());
+        decode_bf(&unmap).expect("unminted unmap decodes");
+    }
+
+    #[test]
+    fn bf_decode_rejects_misuse() {
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2].copy_from_slice(&12u16.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Kind));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2].copy_from_slice(&0u16.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Kind));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_HEAP_TAG..MV_BF_OFF_HEAP_TAG + 2].copy_from_slice(&2u16.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        let mut bad = bf_ioctl_bytes();
+        bad[MV_BF_OFF_HEAP_TAG..MV_BF_OFF_HEAP_TAG + 2]
+            .copy_from_slice(&MV_BF_TAG_SYSTEM.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_FLAGS..MV_BF_OFF_FLAGS + 2].copy_from_slice(&4u16.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        // Dynamic bit outside kind 8 refuses.
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_FLAGS..MV_BF_OFF_FLAGS + 2]
+            .copy_from_slice(&MV_BF_FLAG_ATTACH_DYNAMIC.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        // Token/generation coupling: one zero requires both zero.
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        // Exhaustion identities refuse.
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        // Kind 1 requires ino 0 and token 0; other kinds nonzero ino.
+        let mut bad = bf_ioctl_bytes();
+        bad[MV_BF_OFF_INO..MV_BF_OFF_INO + 8].copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        let mut bad = bf_ioctl_bytes();
+        bad[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&1u64.to_le_bytes());
+        bad[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8].copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_INO..MV_BF_OFF_INO + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        // Aux outside kinds 1 and 3 refuses.
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_AUX..MV_BF_OFF_AUX + 4].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        // Result is boolean.
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_RESULT..MV_BF_OFF_RESULT + 4].copy_from_slice(&1i32.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_RESERVED0] = 1;
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Pad));
+        assert_eq!(decode_bf(&bf_export_bytes()[..71]), Err(DecodeError::Short));
+        let mut long = [0u8; MV_BF_LEN + 1];
+        long[..MV_BF_LEN].copy_from_slice(&bf_export_bytes());
+        assert_eq!(decode_bf(&long), Err(DecodeError::Long));
+    }
+
+    #[test]
+    fn dm_enc_sighting_slots_survive_huge_page_splits() {
+        // Encryption marks count in base-page slots at every leaf
+        // level: one encrypted 2M leaf contributes exactly what its
+        // 512 post-split 4K sightings contribute, and likewise one
+        // 1G leaf against its 262144. A split that moves no pages
+        // moves the encrypted count by nothing. Fails while no
+        // per-level slot rule exists.
+        assert_eq!(DM_ENC_SLOTS_4K, 1);
+        assert_eq!(DM_ENC_SLOTS_2M, 512 * DM_ENC_SLOTS_4K);
+        assert_eq!(DM_ENC_SLOTS_1G, 512 * DM_ENC_SLOTS_2M);
+        assert_eq!(DM_ENC_SLOTS_1G, 262_144 * DM_ENC_SLOTS_4K);
+        assert_eq!(DM_ENC_SLOTS_2M, MV_DM_SLOTS_PER_TABLE);
+        assert_eq!(DM_ENC_SLOTS_1G, MV_DM_PUD_SPAN_SLOTS);
     }
 }

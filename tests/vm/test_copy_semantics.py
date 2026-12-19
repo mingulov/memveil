@@ -82,7 +82,9 @@ def check_window(got, tag, fail_op):
 
 
 def test_copy_semantics():
-    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER)
+    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER,
+                          retired_to="the battery copy case "
+                          "(lab judges stay in this file)")
     ensure_oracle_module()
     tmp = None
     try:

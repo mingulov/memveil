@@ -25,7 +25,6 @@ import hashlib
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -288,29 +287,39 @@ def collect(args):
     if any(flag in flags for flag in ("sev", "sev_snp", "tdx_guest")):
         raise ValueError("ordinary guest runner refuses confidential "
                          "CPU capabilities")
-    tracer = shutil.which("bpftrace")
-    if not tracer:
-        raise ValueError("bpftrace missing")
+    owned_region = load_owned_region()
+    # The tracer arrives as a controller-resolved absolute
+    # path (never a bare command name): the same canonical
+    # executable feeds the version probe, the transport
+    # cycles, and the per-CPU pass, and the runner binds
+    # its digest before and after collection.
+    tracer = str(owned_region.resolve_tracer(args.tracer))
     version = subprocess.run([tracer, "--version"], capture_output=True,
                              text=True, encoding="utf-8", check=True,
                              timeout=60).stdout.strip()
     lock = json.loads(shipped_lock_path().read_text(encoding="utf-8"))
     if version != lock["tools"]["bpftrace"]:
         raise ValueError("tracer version differs from the shipped lock")
-    owned_region = load_owned_region()
+    # The controller-resolved tracer identity binds before
+    # collection: the transport re-verifies it after its own
+    # cycles, and the per-CPU pass re-verifies it again after
+    # itself (it runs after the transport's check), so the
+    # export never carries a stale digest over swapped bytes.
+    bound = owned_region.digest(tracer)
     output = Path(args.output)
     if output.exists():
         raise ValueError("output directory already exists")
     transport_args = argparse.Namespace(
         module=module, output=output, pages=args.pages,
-        cycles=args.cycles, retain_seconds=args.retain_seconds)
+        cycles=args.cycles, retain_seconds=args.retain_seconds,
+        tracer=tracer)
     enter_owned_guest()
     if owned_region.transport(transport_args) != 0:
         raise ValueError("owned transport cycles did not pass")
     transport = json.loads(
         (output / "transport.json").read_text(encoding="utf-8"))
     second = run_per_cpu_pass(owned_region, module, output, args.pages,
-                              tracer)
+                              tracer, bound)
     export = {
         "schema": "memveil-journal-gate-export/1",
         "test_only": True,
@@ -327,8 +336,15 @@ def collect(args):
     return 0
 
 
-def run_per_cpu_pass(owned_region, module, output, pages, tracer):
-    """One fresh worker cycle under the per-CPU second-count program."""
+def run_per_cpu_pass(owned_region, module, output, pages, tracer,
+                     bound):
+    """One fresh worker cycle under the per-CPU second-count program.
+
+    bound is the pre-collection tracer digest: the pass runs
+    after the transport's own digest check, so it re-verifies
+    the tracer identity before interpreting any output and
+    records the re-measured digest for the controller.
+    """
     import secrets
 
     epoch = secrets.randbelow(2**64 - 1) + 1
@@ -345,6 +361,7 @@ def run_per_cpu_pass(owned_region, module, output, pages, tracer):
         raise ValueError("per-CPU tracer or worker failed")
     if len(proc.stdout) > 65536:
         raise ValueError("per-CPU tracer output exceeded bound")
+    after = owned_region.verify_tracer_stable(tracer, bound)
     counts = parse_per_cpu(proc.stdout)
     receipt = json.loads(target.read_text(encoding="utf-8"))
     if receipt["status"] != "PASS" or receipt["cleanup"] != "unloaded":
@@ -362,6 +379,7 @@ def run_per_cpu_pass(owned_region, module, output, pages, tracer):
                        for name, buckets in counts.items()},
             "sums": {name: str(value) for name, value in sums.items()},
             "tracer_stdout": proc.stdout,
+            "tracer_sha256": after,
             "receipt_sha256": digest(target),
             "receipt": target.name,
             "cleanup": receipt["cleanup"],
@@ -438,6 +456,8 @@ def main(argv=None):
     parser.add_argument("--pages", type=int, default=4)
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--retain-seconds", type=int, default=1)
+    parser.add_argument("--tracer", default=None,
+                        help="absolute path to the tracer executable")
     args = parser.parse_args(argv)
     try:
         if args.self_check and not args.collect:

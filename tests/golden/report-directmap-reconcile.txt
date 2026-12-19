@@ -1,0 +1,102 @@
+summary: attempts withheld, requested bytes withheld in 0.01 s
+summary devices: none recorded
+summary pool: used unavailable of unavailable capacity
+summary scope: proves nothing (attempts uncounted); does not prove bouncing occurred, bytes moved, or DMA ran
+verdict: partial_unknown_loss (loss >=0.00%, 0 delivered)
+integrity: verified (verified bytes=0, events=0); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
+memveil report synthetic-census-directmap-pair (synthetic, engine memveil-0.4.0)
+window: [10000000,20000000)
+duration: 0.010000000 s (10000000 ns)
+environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0
+recorded kernel.release: unavailable (no captured provenance)
+recorded profile.decision: unavailable (no captured provenance)
+recorded measurement_scope: unavailable (no captured provenance)
+devices (0):
+capabilities:
+  bounce_attempts: unavailable - Synthetic control did not select this source.
+  mapping_lifecycle: unavailable - Synthetic control did not select this source.
+  copy_bytes: unavailable - Synthetic control did not select this source.
+  sync_requests: unavailable - Synthetic control did not select this source.
+  conversion_results: unavailable - Synthetic control did not select this source.
+  region_state: unavailable - Synthetic control did not select this source.
+  pool_stats: unavailable - Synthetic control did not select this source.
+  task_context: unavailable - Synthetic control did not select this source.
+quality:
+  detail: unavailable loss=unknown
+    scope: attempt source did not run
+    reason: Producer detail status unavailable (loss unknown); attempt source did not run.
+  aggregate: unavailable loss=unknown
+    scope: counter snapshots
+    reason: No counter snapshots in this fixture.
+  correlation: not_applicable loss=unknown
+    scope: event relations
+    reason: No related event channels.
+  baseline: not_applicable loss=unknown
+    scope: attempt baseline
+    reason: No attempt baseline asserted.
+  terminal: partial loss=unknown
+    scope: capture finalization
+    reason: Synthetic control does not assert live settlement.
+exposure coverage (2):
+  direct-map-census/census: available [none] profile=synthetic-census-directmap cell=ordinary-linux window=[11000000,12000000) detail=complete_for_scope/unknown
+  direct-map-census/census: available [none] profile=synthetic-census-directmap cell=ordinary-linux window=[18000000,19000000) detail=complete_for_scope/unknown
+exposure objects (0):
+exposure samples (2):
+  direct-map-baseline [direct-map-census] count interval: direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 (visited 262678, returned 262678) detail=complete_for_scope/unknown
+  direct-map-close [direct-map-census] count interval: direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 (visited 262678, returned 262678) detail=complete_for_scope/unknown
+exposure direct-map reconcile (5):
+  direct-4k-slots: delta +0 [compatible]
+  direct-2m-leaves: delta +0 [compatible]
+  direct-1g-leaves: delta +0 [compatible]
+  direct-unmapped-slots: delta +0 [compatible]
+  direct-enc-marked-slots: delta +0 [compatible]
+metrics (12):
+  bounce_attempts = unavailable count [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No attempt source in this fixture.
+  requested_bounce_bytes = unavailable bytes [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No attempt source in this fixture.
+  successful_allocations = unavailable count [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No map_result source in this fixture; attempts are not successes.
+  copy_original_to_bounce_bytes = unavailable bytes [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No copy source in this fixture.
+  copy_bounce_to_original_bytes = unavailable bytes [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No copy source in this fixture.
+  live_observed_allocation_bytes = unavailable bytes [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No lifecycle source in this fixture.
+  observed_mapping_lifetime_ns = unavailable nanoseconds [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No lifecycle source in this fixture.
+  conversion_request_bytes = unavailable bytes [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No conversion source in this fixture.
+  known_shared_region_bytes = unavailable bytes [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No region source in this fixture.
+  pool_used_bytes = unavailable bytes [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No pool source in this fixture.
+  pool_capacity_bytes = unavailable bytes [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No pool source in this fixture.
+  pool_hiwater_bytes = unavailable bytes [unavailable, unavailable, high]
+    scope: window [10000000,20000000), all devices
+    notes: No pool source in this fixture.
+findings (2):
+  [warning] CAPTURE_INCOMPLETE: Capture incomplete: Detail evidence incomplete: Producer detail status unavailable (loss unknown); attempt source did not run.; Terminal evidence incomplete: Synthetic control does not assert live settlement..
+    scope: window [10000000,20000000)
+    limitations: Counts exclude missing evidence. Terminal completeness requires a proven settlement protocol; repeating a capture does not by itself establish settlement.
+    refs: channel:detail, channel:terminal
+  [warning] PROBE_UNAVAILABLE: Detail probe unavailable: Producer detail status unavailable (loss unknown); attempt source did not run.
+    scope: window [10000000,20000000)
+    limitations: The detail channel carries no measurements; rerun with the probe attached.
+    refs: 
+limitations (3):
+  - Synthetic fixture: every value is authored test data; no guest was booted and no hook attached.
+  - This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, region, pool, and task-context metrics are unavailable.
+  - No counter snapshots: attempt totals rest on the detail channel alone.

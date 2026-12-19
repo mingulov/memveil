@@ -161,12 +161,12 @@ def topwalk_replay_binary(repo):
 # before use, so only the exact bound guest reaches
 # the first scenario.
 FAULTS_RELEASE = "7.0.14-070014-generic"
-FAULTS_KO_SHA256 = "923c708278a8dc0ad96a897bb2d3ed75ef35a521" \
-    "428a87fdb07d58d30cd58cfc"
+FAULTS_KO_SHA256 = "b46f8b886f1e9f8dee0a4be84de32368844256b568f2ceee69ba0cd62" \
+    "8fb619a"
 FAULTS_BTF_SHA256 = "ec3aa895be1da974a3116c24cd31adccc5e49fef" \
     "1b4b089dc588aa9e32419a05"
-FAULTS_PROFILE_MEMBER = \
-    "profiles/linux-x86_64-7.0-reference.json"
+FAULTS_PROFILE_MEMBER = os.path.join(
+    "tests", "vm", "fixtures", "v0.3.0", "linux-x86_64-7.0-reference.json")
 FAULTS_KO_FIXTURE = ("tests", "vm", "fixtures", "ko",
                      "memveil_dma_oracle-7.0.14-070014-generic.ko")
 

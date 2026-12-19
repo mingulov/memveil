@@ -71,7 +71,8 @@ class QualificationTests(unittest.TestCase):
                 name = f'cycle-{i//2}-{i%2}.json'
                 case = {'epoch': str(i+1), 'pages': '3', 'retained_seconds': str(i%2),
                         'rows': [['shared', '3', 0], ['private', '3', 0]],
-                        'cleanup': 'unloaded', 'status': 'PASS'}
+                        'cleanup': 'unloaded', 'status': 'PASS',
+                        'start_ns': '1000', 'end_ns': '2000'}
                 (root/name).write_text(json.dumps(case))
                 cycles.append({'epoch': str(i+1), 'retained_seconds': str(i%2), 'receipt': name,
                                'receipt_sha256': digest(root/name),
@@ -113,7 +114,8 @@ class QualificationTests(unittest.TestCase):
             name = f'cycle-{i//2}-{i%2}.json'
             case = {'epoch': str(i+1), 'pages': '3', 'retained_seconds': str(i%2),
                     'rows': [['shared', '3', 0], ['private', '3', 0]],
-                    'cleanup': 'unloaded', 'status': 'PASS'}
+                    'cleanup': 'unloaded', 'status': 'PASS',
+                    'start_ns': '1000', 'end_ns': '2000'}
             (root/name).write_text(json.dumps(case))
             cycles.append({'epoch': str(i+1), 'retained_seconds': str(i%2), 'receipt': name,
                            'receipt_sha256': digest(root/name),

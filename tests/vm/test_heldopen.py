@@ -105,8 +105,9 @@ def check(name, cond, detail=""):
     return bool(cond)
 
 
-def consumer_run(args, timeout=120):
-    return subprocess.run([score.CONSUMER_RELEASE] + args,
+def consumer_run(args, timeout=120, binary=None):
+    exe = binary or score.CONSUMER_RELEASE
+    return subprocess.run([exe] + args,
                           capture_output=True, text=True,
                           timeout=timeout)
 
@@ -230,11 +231,21 @@ def self_test_derived_pins():
 
 
 def self_test_consumer_build():
-    """Release consumer builds pinned; its self-check is green."""
+    """Release consumer builds pinned; its self-check is green.
+
+    Returns (ok, binary): every later offline check runs
+    the built executable, never the assumed in-tree path,
+    so an alternate target dir cannot silently validate
+    stale bytes. On a failed build the path falls back to
+    the in-tree default so the later checks still execute
+    (and fail loudly when it is absent).
+    """
     try:
         built = score.build_consumer()
     except ValueError as exc:
-        return check("build-consumer", False, str(exc)[:300])
+        return (check("build-consumer", False,
+                      str(exc)[:300]),
+                score.CONSUMER_RELEASE)
     ok = True
     ok = check("build-consumer",
                os.path.isfile(built["path"])) and ok
@@ -243,7 +254,8 @@ def self_test_consumer_build():
                and built["build"]["locked"].get("aya-obj")
                == "0.3.0",
                "%r" % (built["build"]["locked"],)) and ok
-    proc = consumer_run(["--self-check"])
+    proc = consumer_run(["--self-check"],
+                        binary=built["path"])
     ok = check("build-self-check",
                proc.returncode == 0 and "ok" in proc.stdout,
                (proc.stdout + proc.stderr).strip()[-200:]) \
@@ -251,16 +263,17 @@ def self_test_consumer_build():
     fixture = str(REPO / "tests" / "vm" / "fixtures" / "aya" /
                   "swiotlb_lifecycle.bpf.o")
     proc = consumer_run(["--verify-layout", fixture,
-                         "mv_lifecycle"])
+                         "mv_lifecycle"],
+                        binary=built["path"])
     parsed = score.parse_verify_layout(proc.stdout)
     ok = check("build-sha-agrees",
                parsed["sha256"] == sha_file(fixture)
                == core.FIXTURE_LC_SHA256,
                "%r" % (parsed.get("sha256"),)) and ok
-    return ok
+    return ok, built["path"]
 
 
-def self_test_layouts():
+def self_test_layouts(binary=None):
     """Fixture-pair layouts verified against pinned bytes, offline."""
     rings = {"lc": "mv_lifecycle", "cp": "mv_copies"}
     paths = {
@@ -274,7 +287,8 @@ def self_test_layouts():
                           ("cp", LAYOUT_WANT[("c9", "cp")])):
         proc = consumer_run(["--verify-layout",
                              paths[channel],
-                             rings[channel]])
+                             rings[channel]],
+                            binary=binary)
         parsed = score.parse_verify_layout(proc.stdout)
         tag = "layout-%s" % channel
         good = proc.returncode == 0 \
@@ -303,7 +317,8 @@ def self_test_layouts():
                    == {"lc": core.FIXTURE_LC_SHA256,
                        "cp": core.FIXTURE_CP_SHA256}[channel]) and ok
     proc = consumer_run(["--verify-layout", paths["cp"],
-                         "mv_lifecycle"])
+                         "mv_lifecycle"],
+                        binary=binary)
     ok = check("layout-cross-channel",
                proc.returncode == 1
                and "neither family" in proc.stdout,
@@ -311,7 +326,7 @@ def self_test_layouts():
     return ok
 
 
-def self_test_red_bridge():
+def self_test_red_bridge(binary=None):
     """RED: the retired --bridge shape exits 2 on the consumer."""
     ok = True
     retired = (REPO / "tests" / "vm" / "guest_lifecycle.py"
@@ -333,7 +348,8 @@ def self_test_red_bridge():
                          "mv_lifecycle", core.LC_SITES,
                          "1", os.path.join(
                              tempfile.gettempdir(),
-                             "heldopen-never-written")])
+                             "heldopen-never-written")],
+                        binary=binary)
     ok = check("red-bridge-exit2",
                proc.returncode == 2,
                "exit=%d %s" % (proc.returncode,
@@ -347,7 +363,7 @@ def self_test_red_bridge():
     return ok
 
 
-def self_test_green_cli():
+def self_test_green_cli(binary=None):
     """GREEN: the ported argv uses the real CLI, gates fire first."""
     ok = True
     text = (REPO / "tests" / "vm" / "heldopen_guest.py"
@@ -382,7 +398,7 @@ def self_test_green_cli():
          "exactly the mv_lifecycle program set"),
     ]
     for name, argv, want in cases:
-        proc = consumer_run(argv)
+        proc = consumer_run(argv, binary=binary)
         ok = check("green-gate-%s" % name,
                    proc.returncode == 1
                    and want in proc.stdout,
@@ -452,6 +468,31 @@ def self_test_red_localko():
     return ok
 
 
+# Recognize string/character literals ahead of comments: e.g. "//"
+# inside an oracle diagnostic is code, not a removable comment.
+_ORACLE_TEXT_TOKEN = re.compile(
+    rb"""(?P<literal>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|"""
+    rb"""(?P<comment>/\*.*?\*/|//[^\r\n]*)""", re.DOTALL)
+
+
+def oracle_without_comments(data):
+    """Preserve all code, spaces and newlines outside comment bodies."""
+    return _ORACLE_TEXT_TOKEN.sub(
+        lambda m: (re.sub(rb"[^\r\n]+", b"", m[0])
+                   if m["comment"] is not None else m[0]),
+        data)
+
+
+def test_oracle_source_comment_comparison_keeps_literal_and_code():
+    old = b'char *s = "/*literal*/"; /* old */\nint x = 1; // previously\n'
+    docs = b'char *s = "/*literal*/"; /* updated */\nint x = 1; // revised\n'
+    assert oracle_without_comments(old) == oracle_without_comments(docs)
+    assert oracle_without_comments(old) != oracle_without_comments(
+        docs.replace(b"/*literal*/", b"/*changed*/"))
+    assert oracle_without_comments(old) != oracle_without_comments(
+        docs.replace(b"x = 1", b"x = 2"))
+
+
 def self_test_green_fixture():
     """GREEN: the fixture verifies and feeds the port."""
     ok = True
@@ -478,12 +519,21 @@ def self_test_green_fixture():
                    b"mv_oracle_arm", b"mv_oracle_delay_ms"):
         ok = check("green-fixture-%s" % needle.decode(),
                    needle in blob, "missing") and ok
-    source_sha = sha_file(str(
-        REPO / "tests" / "kernel" / "memveil_dma_oracle.c"))
+    maintained = REPO / "tests" / "kernel" / "memveil_dma_oracle.c"
+    historical = (Path(guest_oracle.FIXTURE_KO).parent / "sources"
+                  / "memveil_dma_oracle.c")
+    try:
+        archived = historical.read_bytes()
+        current = maintained.read_bytes()
+    except OSError as exc:
+        return check("green-fixture-source", False, str(exc)[:160])
     ok = check("green-fixture-source",
                receipt.get("oracle_source_sha256")
-               == source_sha,
-               "fixture predates the source") and ok
+               == hashlib.sha256(archived).hexdigest(),
+               "retained source does not match the fixture receipt") and ok
+    ok = check("green-fixture-source-code",
+               oracle_without_comments(archived) == oracle_without_comments(current),
+               "maintained oracle changed outside comments") and ok
     doc = build_guest_inputs(
         "/w/inputs.json",
         {"path": "/w/stress-consume", "sha256": "c" * 64},
@@ -1169,14 +1219,15 @@ def self_test_identity():
 
 
 def synth_window_files(tmp, tag, lc_wire, lc_counts, cp_wire,
-                       cp_counts, oracle_text):
+                       cp_counts, oracle_text, binary=None):
     """Replay one synthetic window; return {name: Path}."""
     out = {}
     lc_path = replay_consumer(tmp, "%s-lc" % tag,
                               "mv_lifecycle", lc_wire,
-                              lc_counts)
+                              lc_counts, binary=binary)
     cp_path = replay_consumer(tmp, "%s-cp" % tag, "mv_copies",
-                              cp_wire, cp_counts)
+                              cp_wire, cp_counts,
+                              binary=binary)
     oracle_path = os.path.join(tmp, "%s-oracle.log" % tag)
     with open(oracle_path, "w") as handle:
         handle.write(oracle_text)
@@ -1200,13 +1251,14 @@ def window_reasons(files):
     return sorted(bad)
 
 
-def self_test_judge_window(tmp):
+def self_test_judge_window(tmp, binary=None):
     """Window half of the preserved judge, plus negatives."""
     ok = True
     lc_wire, lc_counts, cp_wire, cp_counts = scripted_wire()
     files = synth_window_files(tmp, "cmp", lc_wire,
                                lc_counts, cp_wire, cp_counts,
-                               heldopen_oracle_log())
+                               heldopen_oracle_log(),
+                               binary=binary)
     bad = window_reasons(files)
     ok = check("judge-window", bad == [],
                "; ".join(bad[:3])) and ok
@@ -1223,7 +1275,8 @@ def self_test_judge_window(tmp):
     lc_d, lc_dc, cp_d, cp_dc = scripted_wire(drop_lc=(0,))
     files = synth_window_files(tmp, "cmp", lc_d, lc_dc,
                                cp_d, cp_dc,
-                               heldopen_oracle_log())
+                               heldopen_oracle_log(),
+                               binary=binary)
     ok = check("judge-window-drop",
                window_reasons(files) != [],
                "loss passed") and ok
@@ -1231,7 +1284,8 @@ def self_test_judge_window(tmp):
     lc_f, lc_fc, cp_f, cp_fc = scripted_wire(skip_flip=(1,))
     files = synth_window_files(tmp, "cmp", lc_f, lc_fc,
                                cp_f, cp_fc,
-                               heldopen_oracle_log())
+                               heldopen_oracle_log(),
+                               binary=binary)
     ok = check("judge-window-skip",
                window_reasons(files) != [],
                "flag flip passed") and ok
@@ -1241,7 +1295,7 @@ def self_test_judge_window(tmp):
         "lifetime_ns=1003\n", "")
     files = synth_window_files(tmp, "cmp", lc_wire,
                                lc_counts, cp_wire, cp_counts,
-                               text)
+                               text, binary=binary)
     ok = check("judge-window-release",
                window_reasons(files) != [],
                "missing release passed") and ok
@@ -1327,17 +1381,19 @@ def self_test_judge_preserved():
     return ok
 
 
-def self_test_judge_report(tmp):
+def self_test_judge_report(tmp, consumer=None):
     """Full judge with a real binary when one is staged.
 
     The report-vs-ledger leg needs an executable: the
     probe-inputs mode runs it with the staged dev binary,
     while the self-test runs it with the built binary when
-    CI has one and skips loudly otherwise.
+    CI has one and skips loudly otherwise. consumer names
+    the built consumer executable for the replays (the
+    record binary below keeps its own local name).
     """
-    binary = str(REPO / "build" / "memveil")
-    if not (os.path.isfile(binary)
-            and os.access(binary, os.X_OK)):
+    record = str(REPO / "build" / "memveil")
+    if not (os.path.isfile(record)
+            and os.access(record, os.X_OK)):
         print("ok judge-report SKIP (no build/memveil in tree)")
         return True
     lc_wire, lc_counts, cp_wire, cp_counts = scripted_wire()
@@ -1349,10 +1405,10 @@ def self_test_judge_report(tmp):
             % (i, 10 ** 12 + i))
     files = synth_window_files(tmp, "cmp", lc_wire,
                                lc_counts, cp_wire, cp_counts,
-                               text)
+                               text, binary=consumer)
     try:
         bad = judge_oracle_comparison(
-            files, os.path.join(tmp, "judge-work"), binary,
+            files, os.path.join(tmp, "judge-work"), record,
             "linux-x86_64-7.0-reference")
     except (ValueError, OSError) as exc:
         return check("judge-report", False, str(exc)[:300])
@@ -1442,10 +1498,11 @@ def run_self_test(work=None):
     ok = True
     try:
         ok = self_test_derived_pins() and ok
-        ok = self_test_consumer_build() and ok
-        ok = self_test_layouts() and ok
-        ok = self_test_red_bridge() and ok
-        ok = self_test_green_cli() and ok
+        build_ok, consumer = self_test_consumer_build()
+        ok = build_ok and ok
+        ok = self_test_layouts(binary=consumer) and ok
+        ok = self_test_red_bridge(binary=consumer) and ok
+        ok = self_test_green_cli(binary=consumer) and ok
         ok = self_test_red_buildtree() and ok
         ok = self_test_red_localko() and ok
         ok = self_test_green_fixture() and ok
@@ -1457,9 +1514,11 @@ def run_self_test(work=None):
         ok = self_test_manifest(tmp) and ok
         ok = self_test_guest_identity_gate() and ok
         ok = self_test_identity() and ok
-        ok = self_test_judge_window(tmp) and ok
+        ok = self_test_judge_window(tmp,
+                                   binary=consumer) and ok
         ok = self_test_judge_preserved() and ok
-        ok = self_test_judge_report(tmp) and ok
+        ok = self_test_judge_report(tmp,
+                                    consumer=consumer) and ok
         ok = self_test_boot_budget(tmp) and ok
         ok = self_test_receipt_drift(tmp) and ok
     finally:
@@ -1946,7 +2005,7 @@ def probe_inputs(args):
                 % (i, 10 ** 12 + i))
         files = synth_window_files(
             str(work), "cmp", lc_wire, lc_counts, cp_wire,
-            cp_counts, text)
+            cp_counts, text, binary=built["path"])
         ident_path = work / "identity.json"
         ident_path.write_text(json.dumps(
             {"release": core.EXPECT_RELEASE,
@@ -1990,7 +2049,8 @@ def probe_inputs(args):
                               ("cp", "mv_copies")):
             proc = consumer_run(
                 ["--verify-layout",
-                 inputs[channel]["path"], ring])
+                 inputs[channel]["path"], ring],
+                binary=built["path"])
             parsed = score.parse_verify_layout(proc.stdout)
             if proc.returncode != 0 \
                     or parsed["verdict"] != "PASS" \
@@ -2003,7 +2063,8 @@ def probe_inputs(args):
         proc = consumer_run(["--bridge", "bridge",
                              inputs["lc"]["path"],
                              "mv_lifecycle", core.LC_SITES,
-                             "1", str(work / "never")])
+                             "1", str(work / "never")],
+                            binary=built["path"])
         if proc.returncode != 2:
             print("FAIL vm-heldopen probe: --bridge exited %d"
                   % proc.returncode)
@@ -2058,6 +2119,46 @@ def probe_inputs(args):
 
 
 # -- pytest entry points ------------------------------------------
+
+def test_consumer_run_uses_explicit_binary(tmp_path):
+    exe = tmp_path / "fake-consume"
+    exe.write_text("#!/bin/sh\necho explicit-consumer-ok\n")
+    os.chmod(exe, 0o755)
+    proc = consumer_run(["--self-check"], binary=str(exe))
+    assert proc.returncode == 0 \
+        and "explicit-consumer-ok" in proc.stdout, \
+        (proc.returncode, proc.stdout[-200:])
+
+
+def test_offline_layout_checks_use_explicit_binary():
+    assert self_test_layouts(binary="/bin/false") is False
+
+
+def test_self_test_consumer_build_validates_built_binary(
+        tmp_path, monkeypatch):
+    fixture = REPO / "tests/vm/fixtures/aya/" \
+        "swiotlb_lifecycle.bpf.o"
+    want = sha_file(str(fixture))
+    exe = tmp_path / "built-consume"
+    exe.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"--self-check\" ]; then\n"
+        "  echo ok\n"
+        "  exit 0\n"
+        "fi\n"
+        "echo \"sha256: %s\"\n"
+        "exit 0\n" % want)
+    os.chmod(exe, 0o755)
+    monkeypatch.setattr(
+        score, "build_consumer", lambda: {
+            "path": str(exe), "sha256": sha_file(str(exe)),
+            "build": {"locked": {"aya": "0.14.0",
+                                 "aya-obj": "0.3.0"}}})
+    monkeypatch.setattr(score, "CONSUMER_RELEASE",
+                        str(tmp_path / "missing-consume"))
+    ok, path = self_test_consumer_build()
+    assert ok is True and path == str(exe), (ok, path)
+
 
 def test_self_test_unarmed(tmp_path):
     assert run_self_test(work=str(tmp_path / "self"))

@@ -31,6 +31,7 @@
 //! EOF.
 
 use crate::model::common::parse_u64_field;
+use crate::model::encode::canonical_commitment;
 use crate::model::event::{
     EVENT_SCHEMA_VERSION, EVENT_SCHEMA_VERSION_PREV, Event, MAX_CPU, MAX_PID, parse_data_span,
     parse_event, parse_fact_channel, parse_fact_interval, parse_fact_quality, parse_observer,
@@ -54,7 +55,7 @@ use crate::model::validate::{
     ValidationError, check_opaque_id, checked_add, is_id_rest, is_id_start,
 };
 use crate::platform::capturefiles::{RecoveryFiles, file_stat};
-use crate::platform::hash::Sha256;
+use crate::platform::hash::{Sha256, sha256_hex};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -1615,7 +1616,7 @@ fn digit_range_admits(range: (u32, u32)) -> bool {
 /// character, so a full-width or overflow-on-extend prefix, or a lone
 /// `0`, already fails there, and split tails and digitless hex ranges
 /// fail outright. `positive` additionally forbids zero itself.
-fn u64_cut_ok(content: &[u8], positive: bool) -> bool {
+fn u64_cut_ok(content: &[u8]) -> bool {
     let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(content) {
         CutText::Decoded {
             text,
@@ -1656,7 +1657,10 @@ fn u64_cut_ok(content: &[u8], positive: bool) -> bool {
     {
         return false;
     }
-    !(digits == b"0" && (positive || pending))
+    // Exact "0" with pending input cannot extend (leading zeros are
+    // ungrammatical and anything else breaks the digits): positivity
+    // itself is enforced by the bound rules, not here.
+    !(digits == b"0" && pending)
 }
 
 /// True when cut string content can still fit `max` code points.
@@ -1745,9 +1749,7 @@ fn nested_cut_ok(ctx: &str, kind: &str, key: &str, cut: &[u8]) -> bool {
         {
             return false;
         }
-        if let Some(positive) = u64_row(ctx, kind, key)
-            && !u64_cut_ok(content, positive)
-        {
+        if u64_row(ctx, kind, key).is_some() && !u64_cut_ok(content) {
             return false;
         }
         if let Some(max) = bounded_row(ctx, kind, key)
@@ -3146,6 +3148,151 @@ fn bytes_cut_admits_multiple(cut: &[u8]) -> bool {
     false
 }
 
+/// Decoded digit text of a cut plus whether input must extend it.
+///
+/// Mirrors the u64 cut validation (canonical digits, no leading
+/// zeros, digit-valued escapes only): `None` punts to unknown.
+/// Malformed cuts belong to the classifier, which refuses them.
+fn cut_digit_text(content: &[u8]) -> Option<(String, bool)> {
+    let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(content) {
+        CutText::Decoded {
+            text,
+            pending,
+            pending_utf8,
+            pending_hex,
+        } => (text, pending, pending_utf8, pending_hex),
+        CutText::Malformed => return None,
+    };
+    if pending_utf8 {
+        return None;
+    }
+    if let Some(range) = pending_hex
+        && !digit_range_admits(range)
+    {
+        return None;
+    }
+    let digits = text.as_bytes();
+    if !digits.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if digits.len() > 1 && digits[0] == b'0' {
+        return None;
+    }
+    Some((text, pending || pending_hex.is_some()))
+}
+
+/// Canonical-value intervals extending a digit prefix.
+///
+/// Lengths run from the minimum completable length (pending input
+/// forces extension) through `max_len`, intersected with `cap`;
+/// `"0"` completes exactly (leading zeros forbid extension) and an
+/// empty prefix ranges all lengths. Empty means uncompletable.
+fn prefix_intervals(text: &str, min_len: usize, max_len: usize, cap: u64) -> Vec<(u64, u64)> {
+    const POW10: [u64; 15] = [
+        1,
+        10,
+        100,
+        1000,
+        10000,
+        100000,
+        1000000,
+        10000000,
+        100000000,
+        1000000000,
+        10000000000,
+        100000000000,
+        1000000000000,
+        10000000000000,
+        100000000000000,
+    ];
+    if text == "0" {
+        return if min_len <= 1 {
+            vec![(0, 0)]
+        } else {
+            Vec::new()
+        };
+    }
+    let digits = text.len();
+    if digits > max_len {
+        return Vec::new();
+    }
+    let prefix: u64 = if text.is_empty() {
+        0
+    } else {
+        match text.parse() {
+            Ok(value) => value,
+            Err(_) => return Vec::new(),
+        }
+    };
+    let mut out = Vec::new();
+    for len in digits.max(min_len).max(1)..=max_len {
+        let (lo, hi) = if text.is_empty() {
+            if len == 1 {
+                (0, 9)
+            } else {
+                (POW10[len - 1], POW10[len] - 1)
+            }
+        } else {
+            let scale = POW10[len - digits];
+            (prefix * scale, prefix * scale + scale - 1)
+        };
+        if lo > cap {
+            continue;
+        }
+        out.push((lo, hi.min(cap)));
+    }
+    out
+}
+
+/// True when a native cut and a bytes cut admit a common multiple.
+///
+/// The native side ranges its prefix (absent natives range the whole
+/// domain — negatives add nothing, since bytes 0 already meets
+/// native 0), the bytes side ranges its prefix, and some multiple of
+/// the page size must land in both within bounds. At most ten native
+/// lengths times fourteen byte lengths, each decided by one division:
+/// the joint search is bounded. Unshaped cuts punt to agreement.
+fn u64_cuts_admit_multiple(native_cut: Option<&[u8]>, bytes_cut: &[u8]) -> bool {
+    const NATIVE_MAX: u64 = i32::MAX as u64;
+    const BYTES_MAX: u64 = NATIVE_MAX * 4096;
+    const NATIVE_LEN: usize = 10;
+    const BYTES_LEN: usize = 14;
+    let (btext, bpending) = match cut_digit_text(bytes_cut) {
+        Some(pair) => pair,
+        None => return true,
+    };
+    let natives = match native_cut {
+        None => prefix_intervals("", 1, NATIVE_LEN, NATIVE_MAX),
+        Some(cut) => match cut_digit_text(cut) {
+            None => return true,
+            Some((text, pending)) => {
+                let min_len = text.len().max(1) + usize::from(pending);
+                prefix_intervals(&text, min_len, NATIVE_LEN, NATIVE_MAX)
+            }
+        },
+    };
+    let bytes = prefix_intervals(
+        &btext,
+        btext.len().max(1) + usize::from(bpending),
+        BYTES_LEN,
+        BYTES_MAX,
+    );
+    for (nlo, nhi) in natives {
+        let (mlo, mhi) = (nlo * 4096, nhi * 4096);
+        for (blo, bhi) in &bytes {
+            let lo = mlo.max(*blo);
+            let hi = mhi.min(*bhi);
+            if lo > hi {
+                continue;
+            }
+            if lo.div_ceil(4096) * 4096 <= hi {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Determined non-zeroness of a nested u64-string member.
 ///
 /// Complete values parse; cuts decide on their decoded digits (a leading
@@ -3201,7 +3348,30 @@ fn nested_contradiction(data: &[u8], sub: &[TailMember], version: &str, kind: &s
         || nested_cut_rejected(data, sub, kind)
         || nested_closed_rejected(data, sub, kind)
         || nested_cut_object_rejected(data, sub, kind)
+        || positive_min_violated(data, sub, kind)
         || data_comma_exhausted(data, sub, version, kind)
+}
+
+/// True when a positive-minimum u64 sits at zero bound.
+///
+/// Positive rows require values of at least one; a zero minimum —
+/// exact "0" complete or cleanly cut — disproves the kind whatever
+/// screening says. Malformed or absent members stay silent (grammar
+/// and presence own those).
+fn positive_min_violated(data: &[u8], sub: &[TailMember], kind: &str) -> bool {
+    for m in sub {
+        let key = match nested_key(data, m) {
+            Some(key) => key,
+            None => continue,
+        };
+        if u64_row("data", kind, &key) != Some(true) {
+            continue;
+        }
+        if nested_u64_min(data, sub, &key) == Some(0) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Copy pool flags: both must be true where admitted.
@@ -3657,8 +3827,9 @@ fn journal_pages_disagree(data: &[u8], sub: &[TailMember], native: Option<i64>) 
 /// True when determined byte counts already disagree with the native.
 ///
 /// Complete values compare against native times page size, with the
-/// same cut completion rules as pages. Cut native with cut bytes stays
-/// recoverable: that joint search is unbounded.
+/// same cut completion rules as pages. Cut native with cut bytes runs
+/// the bounded joint multiple search; absent natives defer to the
+/// pages-absent single-sided rule, which decides that shape first.
 fn journal_bytes_disagree(data: &[u8], sub: &[TailMember], native: Option<i64>) -> bool {
     if let Some(bytes) = nested_u64(data, sub, "requested_bytes") {
         if let Some(native) = native {
@@ -3682,7 +3853,13 @@ fn journal_bytes_disagree(data: &[u8], sub: &[TailMember], native: Option<i64>) 
         return false;
     };
     let Some(native) = native else {
-        return false;
+        return match nested_cut_digits(data, sub, "requested_native_pages") {
+            // Unreachable for wellformed tails (at most one member
+            // grows per level): defense in depth mirroring the pages
+            // agreement, pinned by direct unit tests.
+            Some(native_cut) => !u64_cuts_admit_multiple(Some(native_cut), bytes_cut),
+            None => false,
+        };
     };
     native >= 0 && !u64_cut_matches_value(bytes_cut, native as u64 * 4096)
 }
@@ -4499,7 +4676,10 @@ pub fn partial_record_definitive(
     let data_start = cut_data_start(data, &members);
     let mut ok = false;
     'done: for version in &versions {
-        if (*version == JOURNAL_SCHEMA_VERSION) != has_journal {
+        // Combined sessions mix journal and legacy lines per
+        // record; single-block sessions keep the strict mode.
+        let combined = has_journal && has_exposure;
+        if !combined && (*version == JOURNAL_SCHEMA_VERSION) != has_journal {
             continue;
         }
         if *version == EXPOSURE_EVENT_VERSION && !has_exposure {
@@ -4724,6 +4904,8 @@ pub struct CaptureReader {
     pub unverified_bytes: u64,
     /// True once an integrity-bearing stream binds at checked EOF.
     pub integrity_verified: bool,
+    /// True once a present metadata commitment verifies.
+    pub commitment_verified: bool,
     recovery: RecoveryFiles,
     integrity: Integrity,
     hash: Sha256,
@@ -4763,6 +4945,176 @@ enum ScopeDevice<'a> {
     Cut(&'a [u8]),
 }
 
+/// Speculative identity state for the single-byte admitter.
+///
+/// Every field `check_identities` mutates: the admitter
+/// snapshots before judging a candidate completion and
+/// restores after, so speculation never leaks.
+struct IdentitySnapshot {
+    ops: HashSet<String>,
+    req_total: u64,
+    req_dev: HashMap<String, u64>,
+    maps: HashSet<String>,
+    dead: HashSet<String>,
+    excused: HashSet<String>,
+    ref_copy_ids: Vec<String>,
+    ref_copy_lines: Vec<usize>,
+    seen_copy_refs: HashSet<String>,
+    ref_sync_ids: Vec<String>,
+    ref_sync_lines: Vec<usize>,
+    seen_sync_refs: HashSet<String>,
+}
+
+/// Missing bytes to finish a cut string's trailing escape, if any.
+///
+/// A lone trailing backslash needs its escaped character; `\u` with a
+/// short hex run needs the missing digits (low-surrogate continuations
+/// count the same way). Anything else needs nothing here: complete
+/// escapes cost zero, malformed ones belong to the classifier (minima
+/// stay vacuous for them), and astral-pair completions stay uncounted
+/// looseness, like before.
+fn escape_deficit(content: &[u8]) -> usize {
+    let mut bs = 0usize;
+    for b in content.iter().rev() {
+        if *b == b'\\' {
+            bs += 1;
+        } else {
+            break;
+        }
+    }
+    if bs % 2 == 1 {
+        return 1;
+    }
+    let mut hex = 0usize;
+    for b in content.iter().rev() {
+        if b.is_ascii_hexdigit() {
+            hex += 1;
+        } else {
+            break;
+        }
+    }
+    if hex >= 4 {
+        return 0;
+    }
+    let rest = &content[..content.len() - hex];
+    if rest.len() < 2 || rest[rest.len() - 1] != b'u' {
+        return 0;
+    }
+    let mut ubs = 0usize;
+    for b in rest[..rest.len() - 1].iter().rev() {
+        if *b == b'\\' {
+            ubs += 1;
+        } else {
+            break;
+        }
+    }
+    if ubs % 2 == 1 { 4 - hex } else { 0 }
+}
+
+/// Missing bytes to finish a cut literal or sign, if completable.
+///
+/// Uniquely completable prefixes (`tru`, `nul`, `-`) count their
+/// deficit; bare digits close as-is and uncompletable bytes count
+/// nothing (the classifier refuses those shapes separately).
+fn literal_deficit(cut: &[u8]) -> usize {
+    if cut.is_empty() {
+        return 0;
+    }
+    for word in ["true", "false", "null"] {
+        if word.as_bytes().starts_with(cut) {
+            return word.len() - cut.len();
+        }
+    }
+    if cut[0] == b'-' {
+        // A lone sign needs its digit; longer digit runs close.
+        // Anything else is uncompletable (the classifier owns it).
+        return usize::from(cut.len() == 1);
+    }
+    0
+}
+
+/// Minimum suffix bytes any completion of these tail bytes needs.
+///
+/// Free function so the exact-budget enumerator can price child
+/// prefixes for pruning; the method below delegates to it.
+fn min_suffix_bytes(pending: &[u8]) -> usize {
+    let mut min = 2;
+    let mut members = Vec::new();
+    let mut p = 0;
+    while p < pending.len() && tail_is_ws(pending[p]) {
+        p += 1;
+    }
+    let brace = p;
+    if tail_scan_members(pending, &mut p, 0, MAX_TAIL_DEPTH, &mut members) == TAIL_INVALID {
+        return min;
+    }
+    let mut current = members;
+    let mut depth = 0usize;
+    // Brace position per level for cut-key detection: the top
+    // brace sits where the member scan started.
+    let mut obj_start = brace;
+    loop {
+        // A trailing comma needs a member (`"a":0 minimum),
+        // a cut key its quote, colon, value byte, and escape
+        // completion: every valid completion pays these.
+        if comma_pending(pending, &current) {
+            min += 5;
+            break;
+        }
+        if let Some(key_content) = cut_key_content(pending, &current, obj_start) {
+            min += 3 + escape_deficit(key_content);
+            break;
+        }
+        let Some(last) = current.last() else {
+            break;
+        };
+        if last.val_start >= pending.len() {
+            // No value bytes yet: colon when the colon is
+            // still missing, plus at least one value byte.
+            min += 1;
+            let gap = &pending[last.key_end.min(pending.len())..];
+            if !gap.contains(&0x3A) {
+                min += 1;
+            }
+            break;
+        }
+        let v = pending[last.val_start];
+        if v != 0x7B && v != 0x5B {
+            if last.val_verdict == TAIL_COMPLETE {
+                break;
+            }
+            if v == 0x22 {
+                min += 1;
+                let cut = &pending[last.val_start..last.val_end.min(pending.len())];
+                if cut.len() > 1 {
+                    min += escape_deficit(&cut[1..]);
+                }
+            } else {
+                let cut = &pending[last.val_start..last.val_end.min(pending.len())];
+                min += literal_deficit(cut);
+            }
+            break;
+        }
+        if last.val_verdict == TAIL_COMPLETE {
+            break;
+        }
+        min += 1;
+        if depth >= MAX_TAIL_DEPTH {
+            break;
+        }
+        let mut sub = Vec::new();
+        let mut sp = last.val_start;
+        if tail_scan_members(pending, &mut sp, depth + 1, MAX_TAIL_DEPTH, &mut sub) == TAIL_INVALID
+        {
+            break;
+        }
+        depth += 1;
+        obj_start = last.val_start;
+        current = sub;
+    }
+    min
+}
+
 impl CaptureReader {
     /// An empty reader shell (streams start via read_capture).
     pub fn new() -> Self {
@@ -4772,6 +5124,7 @@ impl CaptureReader {
             checkpoint_prefix: false,
             unverified_bytes: 0,
             integrity_verified: false,
+            commitment_verified: false,
             recovery: RecoveryFiles::new(),
             integrity: Integrity::default(),
             hash: Sha256::new(),
@@ -4871,7 +5224,7 @@ impl CaptureReader {
         }
         self.prev_seq = ev.seq;
         self.has_prev = true;
-        self.pending = Vec::new();
+        self.pending.clear();
         Ok(ev)
     }
 
@@ -4885,7 +5238,7 @@ impl CaptureReader {
     /// and accounting checks already refuse. Cut or absent members
     /// stay silent, except a clean `0` cut, which can only close zero:
     /// they decide nothing else here.
-    fn tail_admission_failed(&self) -> bool {
+    fn tail_admission_failed(&mut self) -> bool {
         // Any completion appends the missing closers plus the
         // terminating newline; provably more than fits refuses.
         let min_suffix = self.tail_min_suffix();
@@ -4899,14 +5252,17 @@ impl CaptureReader {
         if self.has_prev && self.prev_seq == u64::MAX {
             return true;
         }
-        // At exactly two bytes under either budget with nothing
-        // more provably open, only single-byte completions fit: fire
-        // when none of them parses and admits.
-        if min_suffix == 2
-            && (self.pending.len().saturating_add(2) == self.limits.max_line_bytes
-                || self.total.saturating_add(2) == self.limits.max_events_bytes)
-            && !self.single_byte_completion_admits()
-        {
+        // Within three bytes under either budget, only short
+        // completions fit: fire when none of them parses and
+        // admits. Larger slacks stay with minima plus the
+        // classifier.
+        let line_slack = self
+            .limits
+            .max_line_bytes
+            .saturating_sub(self.pending.len());
+        let total_slack = self.limits.max_events_bytes.saturating_sub(self.total);
+        let slack = line_slack.min(total_slack);
+        if slack <= 3 && !self.exact_budget_admits(slack) {
             return true;
         }
         let mut members = Vec::new();
@@ -5024,83 +5380,147 @@ impl CaptureReader {
     /// cut literals need more but stay uncounted: this is a lower
     /// bound, so it can only miss fires, never over-fire.
     fn tail_min_suffix(&self) -> usize {
-        let mut min = 2;
-        let mut members = Vec::new();
-        let mut p = 0;
-        while p < self.pending.len() && tail_is_ws(self.pending[p]) {
-            p += 1;
-        }
-        if tail_scan_members(&self.pending, &mut p, 0, MAX_TAIL_DEPTH, &mut members) == TAIL_INVALID
-        {
-            return min;
-        }
-        let mut current = members;
-        let mut depth = 0usize;
-        while let Some(last) = current.last() {
-            if last.val_start >= self.pending.len() {
-                break;
-            }
-            let v = self.pending[last.val_start];
-            if v != 0x7B && v != 0x5B {
-                if v == 0x22 && last.val_verdict != TAIL_COMPLETE {
-                    min += 1;
-                }
-                break;
-            }
-            if last.val_verdict == TAIL_COMPLETE {
-                break;
-            }
-            min += 1;
-            if depth >= MAX_TAIL_DEPTH {
-                break;
-            }
-            let mut sub = Vec::new();
-            let mut sp = last.val_start;
-            if tail_scan_members(&self.pending, &mut sp, depth + 1, MAX_TAIL_DEPTH, &mut sub)
-                == TAIL_INVALID
-            {
-                break;
-            }
-            depth += 1;
-            current = sub;
-        }
-        min
+        min_suffix_bytes(&self.pending)
     }
 
-    /// True when some single-byte completion parses and passes the
-    /// pure admission prefix (session, order, window, schema mode).
+    /// True when some completion within `slack` bytes parses and
+    /// passes full admission: the pure prefix (session, order,
+    /// window, schema mode, exposure envelope) plus journal
+    /// binding, identities, and the identity budget, exactly as
+    /// a complete record. Callers pass slack 2 or 3 only; larger
+    /// slacks stay with minima plus the classifier.
     ///
-    /// Stateful remainder checks (profiles, identities, accounting)
-    /// are optimistically assumed: this only ever clears the way to
-    /// recovery, never refuses.
-    fn single_byte_completion_admits(&self) -> bool {
-        let mut candidate = Vec::with_capacity(self.pending.len() + 1);
+    /// Identity admission mutates, so each candidate runs against
+    /// a snapshot that is always restored: speculation never
+    /// leaks into the reader state. Two-byte completions prune
+    /// by minima: a first byte whose minimum already exceeds the
+    /// rest cannot fit any completion.
+    fn exact_budget_admits(&mut self, slack: usize) -> bool {
+        let mut candidate = Vec::with_capacity(self.pending.len() + 2);
         candidate.extend_from_slice(&self.pending);
         candidate.push(0);
         for byte in 0..=255u8 {
             candidate[self.pending.len()] = byte;
-            let Ok(ev) = parse_event(&candidate) else {
-                continue;
-            };
-            if ev.session_id != self.session.session_id {
-                continue;
+            if self.candidate_admits(&candidate) {
+                return true;
             }
-            if self.has_prev && ev.seq <= self.prev_seq {
-                continue;
-            }
-            let mut floor = self.session.window_start_ns;
-            if ev.kind == "counter_snapshot" && self.session.has_baseline_start_ns {
-                floor = self.session.baseline_start_ns;
-            }
-            if ev.ts_ns < floor || ev.ts_ns >= self.session.window_end_ns {
+        }
+        if slack < 3 {
+            return false;
+        }
+        for b1 in 0..=255u8 {
+            candidate[self.pending.len()] = b1;
+            if min_suffix_bytes(&candidate) > slack - 1 {
                 continue;
             }
-            if ev.journal_version != self.session.has_journal {
-                continue;
+            candidate.push(0);
+            for b2 in 0..=255u8 {
+                candidate[self.pending.len() + 1] = b2;
+                if self.candidate_admits(&candidate) {
+                    return true;
+                }
             }
-            return true;
+            candidate.pop();
         }
         false
+    }
+
+    /// True when one candidate completion parses and fully admits.
+    fn candidate_admits(&mut self, candidate: &[u8]) -> bool {
+        let Ok(ev) = parse_event(candidate) else {
+            return false;
+        };
+        if ev.session_id != self.session.session_id {
+            return false;
+        }
+        if self.has_prev && ev.seq <= self.prev_seq {
+            return false;
+        }
+        let mut floor = self.session.window_start_ns;
+        if ev.kind == "counter_snapshot" && self.session.has_baseline_start_ns {
+            floor = self.session.baseline_start_ns;
+        }
+        if ev.ts_ns < floor || ev.ts_ns >= self.session.window_end_ns {
+            return false;
+        }
+        // Combined sessions mix journal and legacy lines per
+        // record; single-block sessions keep the strict mode.
+        let combined = self.session.has_journal && self.session.has_exposure;
+        if !combined && ev.journal_version != self.session.has_journal {
+            return false;
+        }
+        if ev.exposure_version && !self.session.has_exposure {
+            return false;
+        }
+        if ev.has_journal && !Self::journal_line_admits(&self.session, &ev) {
+            return false;
+        }
+        let snap = self.identity_snapshot();
+        let admitted = self.check_identities(&ev, self.lineno).is_ok()
+            && self.tracked_identity_count() <= MAX_TRACKED_IDS;
+        self.identity_restore(snap);
+        admitted
+    }
+
+    /// True when a journal line binds its window and profile.
+    ///
+    /// Pure: the read path and the single-byte admitter share it.
+    fn journal_line_admits(session: &Session, ev: &Event) -> bool {
+        let checked = (|| -> Result<(), ValidationError> {
+            let window = session
+                .journal
+                .window(session.window_start_ns, session.finalized)?;
+            let result = ev.journal.to_result(ev.ts_ns, 0)?;
+            window.validate_result(&result)?;
+            if ev.source_profile_id != session.journal.profile_id {
+                return Err(ValidationError::new("journal", "profile mismatch"));
+            }
+            Ok(())
+        })();
+        checked.is_ok()
+    }
+
+    /// Counted identities drawing from the identity budget.
+    fn tracked_identity_count(&self) -> usize {
+        self.ops.len()
+            + self.maps.len()
+            + self.excused.len()
+            + self.ref_copy_ids.len()
+            + self.ref_sync_ids.len()
+    }
+
+    /// Snapshot of every identity state `check_identities` mutates.
+    fn identity_snapshot(&self) -> IdentitySnapshot {
+        IdentitySnapshot {
+            ops: self.ops.clone(),
+            req_total: self.req_total,
+            req_dev: self.req_dev.clone(),
+            maps: self.maps.clone(),
+            dead: self.dead.clone(),
+            excused: self.excused.clone(),
+            ref_copy_ids: self.ref_copy_ids.clone(),
+            ref_copy_lines: self.ref_copy_lines.clone(),
+            seen_copy_refs: self.seen_copy_refs.clone(),
+            ref_sync_ids: self.ref_sync_ids.clone(),
+            ref_sync_lines: self.ref_sync_lines.clone(),
+            seen_sync_refs: self.seen_sync_refs.clone(),
+        }
+    }
+
+    /// Restore identity state after speculative admission.
+    fn identity_restore(&mut self, snap: IdentitySnapshot) {
+        self.ops = snap.ops;
+        self.req_total = snap.req_total;
+        self.req_dev = snap.req_dev;
+        self.maps = snap.maps;
+        self.dead = snap.dead;
+        self.excused = snap.excused;
+        self.ref_copy_ids = snap.ref_copy_ids;
+        self.ref_copy_lines = snap.ref_copy_lines;
+        self.seen_copy_refs = snap.seen_copy_refs;
+        self.ref_sync_ids = snap.ref_sync_ids;
+        self.ref_sync_lines = snap.ref_sync_lines;
+        self.seen_sync_refs = snap.seen_sync_refs;
     }
 
     /// True when determined data members already fail identity,
@@ -5292,7 +5712,7 @@ impl CaptureReader {
     /// bytes remain. Byte bounds match the schema validator's line
     /// iterator exactly.
     fn fill_line(&mut self) -> Result<bool, ReadError> {
-        self.pending = Vec::new();
+        self.pending.clear();
         self.staged_final = false;
         loop {
             if self.pos >= self.end {
@@ -5307,34 +5727,55 @@ impl CaptureReader {
                 self.refill()?;
                 continue;
             }
-            let b = self.chunk[self.pos];
-            self.pos += 1;
-            self.total += 1;
-            if self.total > self.limits.max_events_bytes {
+
+            // Inspect at most the first byte past either bound. The
+            // terminator consumes budget too. If both bounds fail on
+            // the same byte, the total cap still takes precedence.
+            let stream_room = self.limits.max_events_bytes.saturating_sub(self.total);
+            let line_room = self
+                .limits
+                .max_line_bytes
+                .saturating_sub(self.pending.len());
+            let available = &self.chunk[self.pos..self.end];
+            let scan = &available[..available
+                .len()
+                .min(stream_room.min(line_room).saturating_add(1))];
+            let start = scan.as_ptr();
+            // SAFETY: scan is a live readable slice of exactly scan.len()
+            // bytes; memchr does not modify it and returns null or a
+            // pointer within that slice.
+            let lf = unsafe { libc::memchr(start.cast(), i32::from(b'\n'), scan.len()) };
+            let terminated = !lf.is_null();
+            let content = if terminated {
+                lf.addr() - start.addr()
+            } else {
+                scan.len()
+            };
+            let consumed = content + usize::from(terminated);
+            self.pos += consumed;
+            self.total += consumed;
+            // Do not save an over-budget stream byte. In the line-cap
+            // error case the old reader retained the offending content
+            // byte; keep that same framing state.
+            self.pending
+                .extend_from_slice(&scan[..content.min(stream_room)]);
+            if consumed > stream_room {
                 return Err(ReadError {
                     code: READ_TOO_BIG,
                     line_no: 0,
                     message: "events.ndjson too large".to_string(),
                 });
             }
-            if b == 0x0A {
-                if self.pending.len() + 1 > self.limits.max_line_bytes {
-                    return Err(ReadError {
-                        code: READ_TOO_BIG,
-                        line_no: self.lineno + 1,
-                        message: "line too large".to_string(),
-                    });
-                }
-                self.lineno += 1;
-                return Ok(true);
-            }
-            self.pending.push(b);
-            if self.pending.len() > self.limits.max_line_bytes {
+            if consumed > line_room {
                 return Err(ReadError {
                     code: READ_TOO_BIG,
                     line_no: self.lineno + 1,
                     message: "line too large".to_string(),
                 });
+            }
+            if terminated {
+                self.lineno += 1;
+                return Ok(true);
             }
         }
     }
@@ -5459,7 +5900,10 @@ impl CaptureReader {
                 message: format!("line {lineno}: ts after"),
             });
         }
-        if ev.journal_version != self.session.has_journal {
+        // Combined sessions mix journal and legacy lines per
+        // record; single-block sessions keep the strict mode.
+        let combined = self.session.has_journal && self.session.has_exposure;
+        if !combined && ev.journal_version != self.session.has_journal {
             return Err(ReadError {
                 code: READ_INVALID,
                 line_no: lineno,
@@ -5477,34 +5921,15 @@ impl CaptureReader {
                 message: format!("line {lineno}: exposure line without exposure session"),
             });
         }
-        if ev.has_journal {
-            let checked = (|| -> Result<(), ValidationError> {
-                let window = self
-                    .session
-                    .journal
-                    .window(self.session.window_start_ns, self.session.finalized)?;
-                let result = ev.journal.to_result(ev.ts_ns, 0)?;
-                window.validate_result(&result)?;
-                if ev.source_profile_id != self.session.journal.profile_id {
-                    return Err(ValidationError::new("journal", "profile mismatch"));
-                }
-                Ok(())
-            })();
-            if checked.is_err() {
-                return Err(ReadError {
-                    code: READ_INVALID,
-                    line_no: lineno,
-                    message: format!("line {lineno}: journal profile/window mismatch"),
-                });
-            }
+        if ev.has_journal && !Self::journal_line_admits(&self.session, ev) {
+            return Err(ReadError {
+                code: READ_INVALID,
+                line_no: lineno,
+                message: format!("line {lineno}: journal profile/window mismatch"),
+            });
         }
         self.check_identities(ev, lineno)?;
-        let tracked = self.ops.len()
-            + self.maps.len()
-            + self.excused.len()
-            + self.ref_copy_ids.len()
-            + self.ref_sync_ids.len();
-        if tracked > MAX_TRACKED_IDS {
+        if self.tracked_identity_count() > MAX_TRACKED_IDS {
             return Err(ReadError {
                 code: READ_TOO_BIG,
                 line_no: lineno,
@@ -5742,6 +6167,31 @@ impl CaptureReader {
                 });
             }
         }
+        if self.session.has_commitment {
+            // The writer and the verifier share the canonical
+            // bytes: any committed-metadata change with fixed
+            // event bytes fails here, for ordinary and mixed
+            // captures alike. Legacy v1-only documents skip
+            // this block and keep replaying.
+            let canonical = match canonical_commitment(&self.session) {
+                Ok(canonical) => canonical,
+                Err(e) => {
+                    return Err(ReadError {
+                        code: READ_INVALID,
+                        line_no: 0,
+                        message: format!("capture commitment: {e}"),
+                    });
+                }
+            };
+            if sha256_hex(canonical.as_bytes()) != self.session.commitment.sealed_sha256 {
+                return Err(ReadError {
+                    code: READ_INVALID,
+                    line_no: 0,
+                    message: "capture integrity: commitment mismatch".to_string(),
+                });
+            }
+            self.commitment_verified = true;
+        }
         let copy_ok = self.class_expected(&self.session.q_corr_copy.status.clone());
         for i in 0..self.ref_copy_ids.len() {
             if !self.maps.contains(&self.ref_copy_ids[i]) {
@@ -5828,6 +6278,7 @@ impl std::fmt::Debug for CaptureReader {
             .field("checkpoint_prefix", &self.checkpoint_prefix)
             .field("unverified_bytes", &self.unverified_bytes)
             .field("integrity_verified", &self.integrity_verified)
+            .field("commitment_verified", &self.commitment_verified)
             .finish_non_exhaustive()
     }
 }
@@ -5908,12 +6359,29 @@ fn open_regular_stream_bytes(raw: &[u8], what: &str) -> Result<i32, ReadError> {
     }
 }
 
+/// Open a finalized regular capture member for an offline consumer that
+/// needs the literal bytes rather than the typed event iterator. Reuse
+/// the reader's descriptor checks rather than reopening the path.
+pub(crate) fn open_regular_input(
+    path: &std::path::Path,
+    what: &str,
+) -> Result<std::fs::File, ReadError> {
+    use std::os::fd::FromRawFd;
+    let fd = open_regular_stream_bytes(path.as_os_str().as_bytes(), what)?;
+    // SAFETY: the successful call transfers its single owned descriptor.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
 /// Read a small file without ever over-allocating past limit.
 ///
 /// Chunks stream through a fixed 64 KiB buffer; the running total is
 /// checked before each chunk lands, so a huge file is rejected after one
 /// chunk over the bound instead of being read fully.
-fn read_bounded_bytes(raw: &[u8], what: &str, limit: usize) -> Result<Vec<u8>, ReadError> {
+pub(crate) fn read_bounded_bytes(
+    raw: &[u8],
+    what: &str,
+    limit: usize,
+) -> Result<Vec<u8>, ReadError> {
     let fd = open_regular_stream_bytes(raw, what)?;
     let mut chunk = [0u8; CHUNK_BYTES];
     let mut out = Vec::new();
@@ -6152,7 +6620,7 @@ mod tests {
         read_remedy, vocab_row,
     };
     use crate::model::encode::encode_session;
-    use crate::model::event::{Event, parse_event};
+    use crate::model::event::{Event, parse_data_span, parse_event};
     use crate::model::session::parse_session;
     use crate::platform::hash::sha256_hex;
     use crate::platform::test_support::{TestDir, repo_root};
@@ -6934,6 +7402,91 @@ mod tests {
     }
 
     #[test]
+    fn reader_reuses_line_buffer_between_records() {
+        let mut reader =
+            read_capture(&fixture("multi-chunk"), false, default_limits()).expect("open");
+        assert!(reader.has_more().expect("stage"));
+        let capacity = reader.pending.capacity();
+        let pointer = reader.pending.as_ptr();
+        assert!(capacity > 0);
+        let first = reader.next_event().expect("first event");
+        assert!(reader.pending.is_empty());
+        assert_eq!(reader.pending.capacity(), capacity);
+        assert_eq!(reader.pending.as_ptr(), pointer);
+        assert_eq!(reader.next_event().expect("next event").seq, first.seq + 1);
+    }
+
+    #[test]
+    fn reader_line_staging_agrees_with_a_byte_oracle() {
+        // Test the framing step, not the event parser: no JSON is needed.
+        // Match earliest offending byte, including total-limit priority
+        // when both limits fail on that same byte.
+        let cases: &[&[u8]] = &[
+            b"",
+            b"\n",
+            b"a\r\nb\nc",
+            b"aaaaaaa\n",
+            b"aaa",
+            b"\n\nabc\nzz\n",
+            b"\xff\x00\n\r",
+        ];
+        for &data in cases {
+            for max_line in 0..=data.len() + 1 {
+                for max_total in 0..=data.len() + 1 {
+                    let mut reader = CaptureReader::new();
+                    reader.chunk[..data.len()].copy_from_slice(data);
+                    reader.end = data.len();
+                    reader.stream_eof = true;
+                    reader.limits.max_line_bytes = max_line;
+                    reader.limits.max_events_bytes = max_total;
+                    let mut seen = 0;
+                    let mut line = 0;
+                    // Continue once past each refused byte. The framing
+                    // cursor position and prefix should agree even there.
+                    while seen <= data.len() {
+                        let mut pending = Vec::new();
+                        let mut tail = false;
+                        let expected = loop {
+                            let Some(&byte) = data.get(seen) else {
+                                tail = !pending.is_empty();
+                                line += usize::from(tail);
+                                break Ok(tail);
+                            };
+                            seen += 1;
+                            if seen > max_total {
+                                break Err((0, "events.ndjson too large"));
+                            }
+                            if byte == b'\n' {
+                                if pending.len() + 1 > max_line {
+                                    break Err((line + 1, "line too large"));
+                                }
+                                line += 1;
+                                break Ok(true);
+                            }
+                            pending.push(byte);
+                            if pending.len() > max_line {
+                                break Err((line + 1, "line too large"));
+                            }
+                        };
+                        let got = reader.fill_line();
+                        let result = got.as_ref().copied().map_err(|error| {
+                            assert_eq!(error.code, READ_TOO_BIG);
+                            (error.line_no, error.message.as_str())
+                        });
+                        assert_eq!(result, expected, "{data:?} / {max_line} / {max_total}");
+                        assert_eq!(reader.pending, pending);
+                        assert_eq!((reader.pos, reader.total), (seen, seen));
+                        assert_eq!((reader.lineno, reader.staged_final), (line, tail));
+                        if tail || result == Ok(false) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reader_multi_chunk() {
         let mut r = read_capture(&fixture("multi-chunk"), false, default_limits()).expect("open");
         let events = drain(&mut r).expect("drain");
@@ -7074,6 +7627,336 @@ mod tests {
         mine.sort_unstable();
         frozen.sort_unstable();
         assert_eq!(mine, frozen);
+    }
+
+    fn dup_op_tail() -> Vec<u8> {
+        // Complete map record minus its final byte: the one
+        // completing byte parses, with operation op-2 already
+        // claimed and a fresh mapping id.
+        let full = "{\"schema_version\": \"0.1.1\", \"session_id\": \"adv-bad-seq-int\", \"source\": {\"hook\": \"h\", \"backend\": \"b\", \"profile_id\": \"p\", \"measurement\": \"observed\", \"correlation\": \"direct\"}, \"seq\": \"2\", \"ts_ns\": \"1300000000\", \"kind\": \"map_result\", \"data\": {\"operation_id\": \"op-2\", \"success\": true, \"mapping_id\": \"m-2\", \"return_code\": 0, \"mapped_bytes\": \"4096\", \"wire_generation\": null, \"wire_identity\": null}}";
+        full.as_bytes()[..full.len() - 1].to_vec()
+    }
+
+    fn admitter_reader() -> super::CaptureReader {
+        let session = parse_session(&fixture_bytes("reader/adv-bad-seq-int/session.json"))
+            .expect("session parses");
+        let mut reader = super::CaptureReader::default();
+        reader.session = session;
+        reader.has_prev = true;
+        reader.prev_seq = 1;
+        reader.devices.insert("dev-1".to_string());
+        reader.ops.insert("map_result#4#op-2".to_string());
+        reader
+    }
+
+    fn min_suffix_of(tail: &[u8]) -> usize {
+        let mut reader = super::CaptureReader::default();
+        reader.pending = tail.to_vec();
+        reader.tail_min_suffix()
+    }
+
+    #[test]
+    fn minima_count_pending_comma() {
+        // A trailing comma needs a member (`"a":0 minimum), the
+        // closer, and the newline: 5 + 2.
+        assert_eq!(min_suffix_of(b"{\"seq\":\"1\","), 7);
+    }
+
+    #[test]
+    fn minima_count_cut_key() {
+        // A cut key needs its closing quote, colon, and at
+        // least one value byte, plus closer and newline.
+        assert_eq!(min_suffix_of(b"{\"seq\":\"1\",\"ke"), 5);
+    }
+
+    #[test]
+    fn minima_count_escape_deficit() {
+        // A cut `\u` escape needs its missing hex digits plus
+        // the closing quote, closer, and newline.
+        assert_eq!(min_suffix_of(b"{\"seq\":\"1\\u12"), 5);
+    }
+
+    #[test]
+    fn minima_count_cut_literal() {
+        // A cut literal needs its missing letters: `tru` plus
+        // closer and newline.
+        assert_eq!(min_suffix_of(b"{\"success\":tru"), 3);
+    }
+
+    #[test]
+    fn minima_count_missing_value() {
+        // A colon with no value yet needs at least one value
+        // byte plus closer and newline.
+        assert_eq!(min_suffix_of(b"{\"a\":"), 3);
+    }
+
+    #[test]
+    fn minima_keep_clean_cut_costs() {
+        // Regression pins: clean cuts keep their exact minima.
+        assert_eq!(min_suffix_of(b"{"), 2);
+        assert_eq!(min_suffix_of(b"{\"seq\":\"1"), 3);
+        assert_eq!(min_suffix_of(b"{\"seq\":\"1\",\"ts_ns\":\"2"), 3);
+    }
+
+    fn exact_budget_reader(tail: &[u8], slack: usize) -> super::CaptureReader {
+        let session = parse_session(&fixture_bytes("reader/adv-bad-seq-int/session.json"))
+            .expect("session parses");
+        let mut reader = super::CaptureReader::default();
+        reader.session = session;
+        reader.pending = tail.to_vec();
+        reader.limits = super::ReaderLimits {
+            max_session_bytes: 1 << 20,
+            max_line_bytes: tail.len() + slack,
+            max_events_bytes: 1 << 26,
+        };
+        reader
+    }
+
+    fn joint_max() -> u64 {
+        i32::MAX as u64 * 4096
+    }
+
+    fn joint_shape(pages: Option<&str>, bytes_cut: &str) -> Vec<u8> {
+        let head = "{\"schema_version\":\"0.2.0\",\"kind\":\"transition_result\",\"data\":{";
+        let tail = format!("\"requested_bytes\":\"{bytes_cut}");
+        match pages {
+            Some(pages) => format!("{head}\"requested_pages\":\"{pages}\",{tail}").into_bytes(),
+            None => format!("{head}{tail}").into_bytes(),
+        }
+    }
+
+    #[test]
+    fn pages_absent_bytes_cut_disjoint_multiple_refuses() {
+        // Guard: pages absent with a bytes cut no multiple extends
+        // refuses through the single-sided multiple rule.
+        let line = joint_shape(None, &(joint_max() - 1).to_string());
+        assert!(
+            partial_record_definitive(&line, "journal-success", true, false),
+            "disjoint cut multiple must refuse"
+        );
+    }
+
+    #[test]
+    fn pages_absent_bytes_cut_joint_multiple_recovers() {
+        // Control: pages absent with the joint maximum itself
+        // extends to native max with bytes=max, so the tail stays
+        // recoverable.
+        let line = joint_shape(None, &joint_max().to_string());
+        assert!(
+            !partial_record_definitive(&line, "journal-success", true, false),
+            "joint multiple must recover"
+        );
+    }
+
+    #[test]
+    fn pages_determined_bytes_cut_mismatch_refuses() {
+        // Guard: pages 5 pins bytes to 20480, which cannot extend
+        // a disjoint cut, so the one-sided rule refuses.
+        let line = joint_shape(Some("5"), &(joint_max() - 1).to_string());
+        assert!(
+            partial_record_definitive(&line, "journal-success", true, false),
+            "mismatched cut multiple must refuse"
+        );
+    }
+
+    #[test]
+    fn joint_multiple_disjoint_prefixes_disagree() {
+        // Native cut 1 with bytes cut 1: that native family's
+        // multiples start 4-8, so no common completion exists.
+        assert!(!super::u64_cuts_admit_multiple(Some(b"1"), b"1"));
+        // Native cut 6 with bytes cut 2048: 6-family multiples
+        // start 24, never 204.
+        assert!(!super::u64_cuts_admit_multiple(Some(b"6"), b"2048"));
+    }
+
+    #[test]
+    fn joint_multiple_joint_prefixes_agree() {
+        // Native 1 with bytes 4 meet at native=1, bytes=4096.
+        assert!(super::u64_cuts_admit_multiple(Some(b"1"), b"4"));
+        // Native 2 with bytes 8 meet at native=2, bytes=8192.
+        assert!(super::u64_cuts_admit_multiple(Some(b"2"), b"8"));
+        // Native 5 with bytes 2048 meet at native=5, bytes=20480.
+        assert!(super::u64_cuts_admit_multiple(Some(b"5"), b"2048"));
+    }
+
+    #[test]
+    fn joint_multiple_absent_native_ranges_full() {
+        // Absent native ranges the whole native domain: the joint
+        // maximum agrees (native max), one below it does not.
+        let max = i32::MAX as u64 * 4096;
+        assert!(super::u64_cuts_admit_multiple(
+            None,
+            max.to_string().as_bytes()
+        ));
+        assert!(!super::u64_cuts_admit_multiple(
+            None,
+            (max - 1).to_string().as_bytes()
+        ));
+    }
+
+    #[test]
+    fn joint_multiple_malformed_punts_to_unknown() {
+        // Malformed cuts punt to agreement (the classifier owns
+        // malformed shapes): never a false disagreement.
+        assert!(super::u64_cuts_admit_multiple(Some(b"1x"), b"4"));
+        assert!(super::u64_cuts_admit_multiple(Some(b"1"), b"4x"));
+        assert!(super::u64_cuts_admit_multiple(Some(b"-3"), b"0"));
+    }
+
+    #[test]
+    fn positive_epoch_cut_zero_refuses() {
+        // Transition epoch cut "0 cannot complete: zero violates
+        // the positive minimum under every version.
+        let line = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"0";
+        assert!(
+            partial_record_definitive(line, "journal-success", true, false),
+            "epoch zero cut must refuse"
+        );
+    }
+
+    #[test]
+    fn positive_epoch_complete_zero_refuses() {
+        // Stability pin: complete epoch "0" refuses through the
+        // exact-value and model checks, independent of cut rules.
+        let line = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"0\"},";
+        assert!(
+            partial_record_definitive(line, "journal-success", true, false),
+            "epoch zero complete must refuse"
+        );
+    }
+
+    #[test]
+    fn positive_unit_bytes_cut_zero_refuses() {
+        // Pool unit_bytes cut "0 cannot complete: zero violates
+        // the positive minimum.
+        let line = b"{\"kind\":\"pool_sample\",\"data\":{\"unit_bytes\":\"0";
+        assert!(
+            partial_record_definitive(line, "attempts-3-session", false, false),
+            "unit zero cut must refuse"
+        );
+    }
+
+    #[test]
+    fn positive_unit_bytes_complete_zero_refuses() {
+        // Stability pin: complete unit_bytes "0" refuses through
+        // the model shape check, independent of cut rules.
+        let line = b"{\"kind\":\"pool_sample\",\"data\":{\"unit_bytes\":\"0\"},";
+        assert!(
+            partial_record_definitive(line, "attempts-3-session", false, false),
+            "unit zero complete must refuse"
+        );
+    }
+
+    #[test]
+    fn positive_epoch_zero_multikind_refuses() {
+        // Open kind set pinned to transition_result by a complete
+        // operation token: the per-kind bound still refuses the
+        // zero epoch cut.
+        let line = b"{\"data\":{\"operation_token\":\"5\",\"epoch\":\"0";
+        assert!(
+            partial_record_definitive(line, "journal-success", true, false),
+            "multikind zero epoch must refuse"
+        );
+    }
+
+    #[test]
+    fn nonpositive_epoch_zero_recovers() {
+        // Control: counter_snapshot epoch admits zero, so the same
+        // cut stays recoverable there.
+        let line = b"{\"kind\":\"counter_snapshot\",\"data\":{\"epoch\":\"0";
+        assert!(
+            !partial_record_definitive(line, "attempts-3-session", false, false),
+            "non-positive zero must recover"
+        );
+    }
+
+    #[test]
+    fn positive_u64_rows_are_exactly_epoch_and_unit_bytes() {
+        // The bound rule covers data-sub members only: any new
+        // positive row outside these two must extend it.
+        let positives: Vec<(&str, &str, &str)> = super::U64_ROWS
+            .iter()
+            .filter(|(_, _, _, positive)| *positive)
+            .map(|(ctx, kind, key, _)| (*ctx, *kind, *key))
+            .collect();
+        assert_eq!(
+            positives,
+            vec![
+                ("data", "transition_result", "epoch"),
+                ("data", "pool_sample", "unit_bytes")
+            ]
+        );
+    }
+
+    #[test]
+    fn positive_epoch_nonzero_cut_recovers() {
+        // Control: a nonzero epoch cut is a valid prefix.
+        let line = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"5";
+        assert!(
+            !partial_record_definitive(line, "journal-success", true, false),
+            "nonzero epoch cut must recover"
+        );
+    }
+
+    #[test]
+    fn pages_determined_bytes_cut_match_recovers() {
+        // Control: pages 5 with bytes cut 2048 admits native=5
+        // with bytes=20480, so the tail stays recoverable.
+        let line = joint_shape(Some("5"), "2048");
+        assert!(
+            !partial_record_definitive(&line, "journal-success", true, false),
+            "matching cut multiple must recover"
+        );
+    }
+
+    #[test]
+    fn exact_three_under_budget_with_no_fit_refuses() {
+        // Three bytes of slack fit only `"}\n`, which parses to
+        // nothing admittable: no valid completion fits, so the
+        // tail is definitive. Longer exact fits must enumerate
+        // like the single-byte gate does.
+        let mut reader = exact_budget_reader(b"{\"seq\":\"1", 3);
+        assert!(
+            reader.tail_admission_failed(),
+            "exact-3-under with no fit must refuse"
+        );
+    }
+
+    #[test]
+    fn roomy_budget_cut_still_recovers() {
+        // Control: the same cut with room recovers (longer
+        // completions exist), so enumeration must not
+        // over-refuse.
+        let mut reader = exact_budget_reader(b"{\"seq\":\"1", 100);
+        assert!(
+            !reader.tail_admission_failed(),
+            "roomy-budget cut must recover"
+        );
+    }
+
+    #[test]
+    fn exact_budget_admitter_refuses_duplicate_operation() {
+        // The only completing byte yields a record failing full
+        // identity admission: the admitter must refuse it, not
+        // optimistically assume the stateful checks.
+        let mut reader = admitter_reader();
+        reader.pending = dup_op_tail();
+        assert!(
+            !reader.exact_budget_admits(2),
+            "duplicate operation must not admit"
+        );
+    }
+
+    #[test]
+    fn exact_budget_admitter_admits_clean_completion() {
+        // Same shape with a fresh operation still admits: the
+        // identity check must not over-refuse clean tails.
+        let mut reader = admitter_reader();
+        reader.pending = dup_op_tail();
+        let tail = String::from_utf8(reader.pending.clone()).expect("utf8");
+        let fresh = tail.replace("\"op-2\"", "\"op-9\"");
+        reader.pending = fresh.into_bytes();
+        assert!(reader.exact_budget_admits(2), "clean completion must admit");
     }
 
     #[test]
@@ -7614,6 +8497,72 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn whitespace_only_tails_refuse_via_framing() {
+        // A tail holding only whitespace refuses though a
+        // completion exists (a brace could still arrive):
+        // the framing gate owns that over-refusal pending
+        // the brief-vs-framing ruling.
+        let sid = "attempts-3-session";
+        for tail in [b"".as_slice(), b" ", b"  \n\t ", b"\n"] {
+            assert!(partial_record_definitive(tail, sid, false, false));
+        }
+        // Control: the brace that could arrive stays recoverable.
+        assert!(!partial_record_definitive(b"{", sid, false, false));
+    }
+
+    #[test]
+    fn snapshot_kind_with_text_payload_refuses_under_every_session_mode() {
+        // A snapshot-pinned kind with a text payload can never
+        // complete (every payload shape is an object), so the
+        // tail is definitive whatever the session carries.
+        let sid = "attempts-3-session";
+        let cut = b"{\"ts_ns\":\"50\",\"kind\":\"counter_snapshot\",\"data\":\"text";
+        let kind_cut = b"{\"ts_ns\":\"50\",\"data\":\"text\",\"kind\":\"counter_snaps";
+        let complete = b"{\"ts_ns\":\"50\",\"kind\":\"counter_snapshot\",\"data\":\"text\",";
+        for (journal, exposure) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(
+                partial_record_definitive(cut, sid, journal, exposure),
+                "cut text j={journal} x={exposure}"
+            );
+            assert!(
+                partial_record_definitive(kind_cut, sid, journal, exposure),
+                "kind-cut text j={journal} x={exposure}"
+            );
+            assert!(
+                partial_record_definitive(complete, sid, journal, exposure),
+                "complete text j={journal} x={exposure}"
+            );
+        }
+        // Controls: neighboring shapes that can still complete
+        // stay recoverable, so the pins above are not vacuous.
+        let empty = b"{\"ts_ns\":\"50\",\"kind\":\"counter_snapshot\",\"data\":";
+        let obj = b"{\"ts_ns\":\"50\",\"kind\":\"counter_snapshot\",\"data\":{";
+        assert!(!partial_record_definitive(empty, sid, false, false));
+        assert!(!partial_record_definitive(obj, sid, false, false));
+    }
+
+    #[test]
+    fn every_kind_rejects_scalar_data_spans() {
+        // The object-only data lead the classifier screens on is
+        // sound only while no kind parses a scalar span: pin it
+        // across every kind and version the joint search pairs.
+        for kind in super::TAIL_KINDS {
+            for version in super::TAIL_VERSIONS {
+                let mut dummy = Event::default();
+                assert!(
+                    parse_data_span(kind, b"\"text\"", version, &mut dummy).is_err(),
+                    "{kind}@{version} accepts text data"
+                );
+                let mut dummy = Event::default();
+                assert!(
+                    parse_data_span(kind, b"42", version, &mut dummy).is_err(),
+                    "{kind}@{version} accepts numeric data"
+                );
+            }
+        }
     }
 
     #[test]
@@ -9174,8 +10123,8 @@ mod tests {
             }
             let mut encoded = encode_session(&session).expect("encode");
             if mutation == "unknown-version" {
-                encoded = encoded.replacen("\"0.1.4\"", "\"0.1.6\"", 1);
-                assert!(encoded.contains("\"0.1.6\""));
+                encoded = encoded.replacen("\"0.1.6\"", "\"0.1.8\"", 1);
+                assert!(encoded.contains("\"0.1.8\""));
             }
             if mutation == "literal" {
                 raw = replace_first(&raw, b"4096", b"4097");

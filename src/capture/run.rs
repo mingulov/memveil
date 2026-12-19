@@ -21,20 +21,35 @@
 //! bridge file, so an empty bridge is the normal case,
 //! not a refusal).
 
+use super::buffers::NativeBuffers;
+use super::buffers::{BUFFERS_PROFILE_NOT_ADMITTED, BuffersScope, buffers_gate};
 use super::collector::{Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult};
+use super::dma::NativeDma;
+use super::dma::{DMA_PAGE_PROFILE, DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight};
+use super::host::{
+    HostDispatch, HostReadiness, HostRuntimeEvidence, NativeHost, admit_host,
+    fix_for_host_discovery, gather_host_evidence, host_loader_for_bin, host_preflight,
+};
 use super::journal_admission::{
     JournalDispatch, JournalReadiness, admit_journal, fix_for_discovery, gather_journal_evidence,
 };
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::kernel::AyaKernel;
+use super::lifetimes::NativeLifetimes;
+use super::lifetimes::{
+    LIFETIMES_PEER_TOPOLOGY_NOT_BOUND, LIFETIMES_PROFILE_NOT_ADMITTED,
+    LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_preflight,
+};
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES, is_adapter_shipped,
-    is_ordinary_capability, is_planned_capability, split_capability_items,
+    CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY,
+    CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, ORDINARY_CAPABILITIES,
+    is_adapter_shipped, is_ordinary_capability, is_planned_capability, split_capability_items,
 };
+use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::EvidenceItem;
 use crate::model::validate::check_opaque_id;
@@ -43,9 +58,11 @@ use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::capabilities::{attempt_loss_exact, cap_floor_ok, cap_floor_refusal};
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
-    GuestInfo, KernelInfo, detect_environment, platform_cell_for_guest,
+    GuestInfo, HypervInfo, KernelInfo, detect_environment, platform_cell_for_environment,
+    topology_matches,
 };
 use crate::platform::hash::sha256_hex;
+use crate::platform::host_profile::discover_host_binding;
 use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
 use crate::platform::narrow::{
@@ -55,9 +72,9 @@ use crate::platform::narrow::{
     read_live_config, verify_object, verify_object_program,
 };
 use crate::platform::profiles::{
-    Profile, ProfileHook, default_receipts_dir, hook_site_paths_agree, load_profiles,
-    parse_profile_bytes, select_attempt_hook, select_profile, tracing_gap, verify_live_interfaces,
-    verify_live_receipt, verify_qualification_receipt,
+    BUFFERS_EVENTS_ONLY_PROFILE, Profile, ProfileHook, default_receipts_dir, hook_site_paths_agree,
+    load_profiles, parse_profile_bytes, select_attempt_hook, select_profile, tracing_gap,
+    verify_live_interfaces, verify_live_receipt, verify_qualification_receipt,
 };
 use crate::platform::reader::{
     host_file_denied, open_evidence_reader, read_evidence, read_host_file, readlink_self,
@@ -118,8 +135,18 @@ pub struct RecordOptions {
     pub cp_object: String,
     /// Explicit journal object path.
     pub journal_object: String,
+    /// Explicit journal-leg profile id or path (mixed requests).
+    pub journal_profile: String,
+    /// True when --journal-profile was passed.
+    pub has_journal_profile: bool,
     /// True when bounded journal caller processing is requested.
     pub journal_callers: bool,
+    /// Explicit host object path.
+    pub host_object: String,
+    /// Explicit host-leg profile id or path.
+    pub host_profile: String,
+    /// True when --host-profile was passed.
+    pub has_host_profile: bool,
     /// Requested capabilities list.
     pub capabilities: String,
     /// Device selector.
@@ -146,7 +173,12 @@ impl Default for RecordOptions {
             lc_object: String::new(),
             cp_object: String::new(),
             journal_object: String::new(),
+            journal_profile: String::new(),
+            has_journal_profile: false,
             journal_callers: false,
+            host_object: String::new(),
+            host_profile: String::new(),
+            has_host_profile: false,
             capabilities: String::new(),
             device: String::new(),
             has_device: false,
@@ -435,18 +467,32 @@ pub fn unwired_caps(caps: &[String]) -> Vec<String> {
 /// (never the opt-in journal); everything else follows the frozen
 /// journal selection contract: duplicates, unknown ids, journal
 /// options without the journal, and a device filter on a
-/// journal-only request refuse.
+/// journal-only request refuse. Host options without
+/// host-interfaces refuse by the same shape.
 pub fn collection_selection(
     capabilities: &str,
     callers: bool,
     device: bool,
     journal_object: bool,
+    host_options: bool,
 ) -> Result<JournalSelection, crate::model::validate::ValidationError> {
     let mut selected = capabilities.to_string();
     if selected == "all" {
         selected = ORDINARY_CAPABILITIES.join(",");
     }
-    select_journal(&selected, callers, device, journal_object)
+    let selection = select_journal(&selected, callers, device, journal_object)?;
+    if host_options {
+        let host = split_capability_items(&selected)
+            .map(|items| items.iter().any(|item| item == CAP_HOST_INTERFACES))
+            .unwrap_or(false);
+        if !host {
+            return Err(crate::model::validate::ValidationError::new(
+                "host option",
+                "requires host-interfaces",
+            ));
+        }
+    }
+    Ok(selection)
 }
 
 /// Parse requested capabilities in order.
@@ -1026,10 +1072,10 @@ struct AdmittedHook {
 
 /// Copy an admitted attempt hook into the decision.
 ///
-/// Hookless requests (census-only, mapping-only, or
-/// both) admit no hook: the decision keeps its default
-/// empty hook, offsets, and tracepoint site instead of
-/// probing tracefs.
+/// Hookless requests (census-only, mapping-only,
+/// context-only, or combined) admit no hook: the
+/// decision keeps its default empty hook, offsets, and
+/// tracepoint site instead of probing tracefs.
 fn apply_hook(out: &mut ScanDecision, admitted: &Option<AdmittedHook>) {
     if let Some(a) = admitted {
         out.hook = a.hook.clone();
@@ -1105,6 +1151,323 @@ fn static_gap(doc: &Profile, caps: &[String]) -> String {
     tracing_gap(doc, caps)
 }
 
+/// True when the lifetimes capability is requested but unbound
+/// under `doc`: declaration or tracing bindings fail for it
+/// alone. Binding failures elsewhere keep their own codes.
+fn lifetimes_gap(doc: &Profile, caps: &[String]) -> bool {
+    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        return false;
+    }
+    let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
+    !selection_gap(doc, &single).is_empty() || !tracing_gap(doc, &single).is_empty()
+}
+
+/// True when the dma capability is requested but unbound
+/// under `doc`: declaration or tracing bindings fail for it
+/// alone. Binding failures elsewhere keep their own codes.
+fn dma_gap(doc: &Profile, caps: &[String]) -> bool {
+    if !caps.iter().any(|cap| cap == CAP_DMA_PATHS) {
+        return false;
+    }
+    let single = vec![CAP_DMA_PATHS.to_string()];
+    !selection_gap(doc, &single).is_empty() || !tracing_gap(doc, &single).is_empty()
+}
+
+/// True when the buffers capability is requested but unbound
+/// under `doc`: declaration or tracing bindings fail for it
+/// alone. Binding failures elsewhere keep their own codes.
+fn buffers_gap(doc: &Profile, caps: &[String]) -> bool {
+    if !caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS) {
+        return false;
+    }
+    let single = vec![CAP_SHARED_BUFFERS.to_string()];
+    !selection_gap(doc, &single).is_empty() || !tracing_gap(doc, &single).is_empty()
+}
+
+/// One binding refusal, recoded to the lifetimes leg when the
+/// lifetimes capability is requested but unbound under `doc`,
+/// else to the dma leg when the dma capability is requested
+/// but unbound, else to the buffers leg. Lifetimes keeps
+/// precedence in mixed sets, then dma, then buffers.
+fn refuse_binding(doc: &Profile, caps: &[String], gap: String) -> ScanDecision {
+    if lifetimes_gap(doc, caps) {
+        return refuse_scan_code(gap, LIFETIMES_PROFILE_NOT_ADMITTED);
+    }
+    if dma_gap(doc, caps) {
+        return refuse_scan_code(gap, DMA_PROFILE_NOT_ADMITTED);
+    }
+    if buffers_gap(doc, caps) {
+        return refuse_scan_code(gap, BUFFERS_PROFILE_NOT_ADMITTED);
+    }
+    refuse_scan(gap)
+}
+
+/// Scan-mode skip code: the lifetimes leg when the lifetimes
+/// capability is requested but unbound under `doc`, else the
+/// dma leg when the dma capability is requested but unbound,
+/// else the buffers leg, else the generic selection class.
+fn binding_skip_code(doc: &Profile, caps: &[String]) -> String {
+    if lifetimes_gap(doc, caps) {
+        return LIFETIMES_PROFILE_NOT_ADMITTED.to_string();
+    }
+    if dma_gap(doc, caps) {
+        return DMA_PROFILE_NOT_ADMITTED.to_string();
+    }
+    if buffers_gap(doc, caps) {
+        return BUFFERS_PROFILE_NOT_ADMITTED.to_string();
+    }
+    "profile".to_string()
+}
+
+/// Resolve one explicit `--profile` selection to its document:
+/// file bytes first (parsed), else a loaded-profile id match.
+/// Returns the diagnostic decide_record reports on failure.
+fn resolve_explicit_doc(
+    explicit: &str,
+    profiles: &[Profile],
+    kernel: &KernelInfo,
+) -> Result<Profile, String> {
+    let doc = {
+        let doc_bytes = read_host_file(explicit, "profile", MAX_PROFILE_DOC_BYTES);
+        if let Ok(doc_bytes) = doc_bytes {
+            match parse_profile_bytes(&doc_bytes) {
+                Ok(doc) => doc,
+                Err(e) => return Err(format!("cannot parse --profile: {e}")),
+            }
+        } else {
+            let mut found: Option<Profile> = None;
+            for p in profiles {
+                if p.profile_id == explicit {
+                    found = Some(p.clone());
+                    break;
+                }
+            }
+            match found {
+                Some(doc) => doc,
+                None => {
+                    return Err(format!("unknown --profile: {}", refusal_basename(explicit)));
+                }
+            }
+        }
+    };
+    if !covers(kernel, &doc) {
+        return Err("profile does not cover this kernel".to_string());
+    }
+    Ok(doc)
+}
+
+/// Lifetimes pre-decision: the binding (i) and runtime (ii)
+/// legs ahead of the privileged gates.
+///
+/// Gate order is fixed: kernel floor, then document binding
+/// (declaration plus tracing bindings under the selected
+/// doc), then the guest verdict against the required SNP
+/// technology. Every leg refuses privilege-independently
+/// (exit 3, no attach, no output); `None` proceeds to the
+/// full ordinary decision, whose live checks and bindings
+/// still gate recording.
+/// Lifetimes static pre-decision: kernel floor plus static
+/// profile declarations, refusing case (i). The live
+/// config/BTF/object legs run inside the full decision, and
+/// the runtime-technology leg runs after live binding
+/// clears ([`lifetimes_runtime_decision`]), so binding
+/// failures keep precedence over the runtime refusal.
+pub(crate) fn lifetimes_pre_decision(
+    caps: &[String],
+    kernel: &KernelInfo,
+    profiles: &[Profile],
+    explicit: &str,
+    has_explicit: bool,
+) -> Option<RunResult> {
+    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        return None;
+    }
+    let refused = |diagnostic: String, fix: String, code: &str| RunResult {
+        exit_code: EXIT_REFUSAL,
+        end_reason: String::new(),
+        outcome: String::new(),
+        diagnostic,
+        fix,
+        code: code.to_string(),
+        unknown: false,
+        trusted: true,
+    };
+    if !cap_floor_ok(CAP_OBJECT_LIFETIMES, &kernel.release) {
+        return Some(refused(
+            cap_floor_refusal(CAP_OBJECT_LIFETIMES, &kernel.release),
+            String::new(),
+            LIFETIMES_PROFILE_NOT_ADMITTED,
+        ));
+    }
+    if has_explicit {
+        let doc = match resolve_explicit_doc(explicit, profiles, kernel) {
+            Ok(doc) => doc,
+            Err(diagnostic) => {
+                return Some(refused(
+                    diagnostic,
+                    String::new(),
+                    LIFETIMES_PROFILE_NOT_ADMITTED,
+                ));
+            }
+        };
+        let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
+        let gap = selection_gap(&doc, &single);
+        let gap = if gap.is_empty() {
+            tracing_gap(&doc, &single)
+        } else {
+            gap
+        };
+        if !gap.is_empty() {
+            return Some(refused(gap, String::new(), LIFETIMES_PROFILE_NOT_ADMITTED));
+        }
+    } else {
+        // Default selection binds the lifetimes leg only
+        // through validated standing: candidate documents
+        // (including the packaged SNP document) bind by
+        // explicit selection only, so the default refusal
+        // keeps case (i) while the manifest lists them.
+        let bound = profiles
+            .iter()
+            .filter(|doc| covers(kernel, doc) && doc.status == "validated")
+            .any(|doc| !lifetimes_gap(doc, caps));
+        if !bound {
+            return Some(refused(
+                format!(
+                    "capability {} unsupported by validated profiles",
+                    CAP_OBJECT_LIFETIMES
+                ),
+                String::new(),
+                LIFETIMES_PROFILE_NOT_ADMITTED,
+            ));
+        }
+    }
+    None
+}
+
+/// Resolve the selected lifetimes document's required
+/// runtime binding: the (technology, topology, profile id)
+/// triple the runtime legs judge. `None` exactly when the
+/// lifetimes cap is unrequested or pre-decision already
+/// refused.
+///
+/// Selection mirrors pre-decision exactly: an explicit
+/// selector resolves its document (file bytes first, else a
+/// loaded id match, else nothing); default selection binds
+/// through the first covering `validated` document with no
+/// lifetimes gap in manifest order.
+pub(crate) fn lifetimes_selected_required(
+    caps: &[String],
+    kernel: &KernelInfo,
+    profiles: &[Profile],
+    explicit: &str,
+    has_explicit: bool,
+) -> Option<(String, String, String)> {
+    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        return None;
+    }
+    if !cap_floor_ok(CAP_OBJECT_LIFETIMES, &kernel.release) {
+        return None;
+    }
+    if has_explicit {
+        let doc = resolve_explicit_doc(explicit, profiles, kernel).ok()?;
+        let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
+        if !selection_gap(&doc, &single).is_empty() || !tracing_gap(&doc, &single).is_empty() {
+            return None;
+        }
+        let (technology, topology) = super::lifetimes::lifetimes_required_binding(&doc);
+        return Some((technology, topology, doc.profile_id.clone()));
+    }
+    for doc in profiles {
+        if covers(kernel, doc) && doc.status == "validated" && !lifetimes_gap(doc, caps) {
+            let (technology, topology) = super::lifetimes::lifetimes_required_binding(doc);
+            return Some((technology, topology, doc.profile_id.clone()));
+        }
+    }
+    None
+}
+
+/// Lifetimes runtime-technology decision, refusing case
+/// (ii). Runs after the full decision clears live binding,
+/// so a binding failure refuses case (i) before the runtime
+/// leg is ever judged. The runtime leg judges first, then
+/// the topology leg.
+pub(crate) fn lifetimes_runtime_decision(
+    guest: &GuestInfo,
+    hyperv: &HypervInfo,
+    required_technology: &str,
+    required_topology: &str,
+) -> Option<RunResult> {
+    if required_technology.is_empty() {
+        return Some(RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "no runtime technology is declared by the profile".to_string(),
+            fix: "select a lifetimes profile that declares its runtime technology".to_string(),
+            code: LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND.to_string(),
+            unknown: false,
+            trusted: true,
+        });
+    }
+    if !super::lifetimes::lifetimes_runtime_ok(&guest.tech, &guest.conflict, required_technology) {
+        // The SNP strings are exact history; TDX mirrors
+        // them. The parser closes the technology, so the
+        // fallback arm is unreachable defense.
+        let (diagnostic, fix) = match required_technology {
+            "snp" => (
+                "snp runtime evidence is not bound by the profile".to_string(),
+                "run inside an SNP guest with the SNP lifetimes profile".to_string(),
+            ),
+            "tdx" => (
+                "tdx runtime evidence is not bound by the profile".to_string(),
+                "run inside a TDX guest with the TDX lifetimes profile".to_string(),
+            ),
+            other => (
+                format!("{other} runtime evidence is not bound by the profile"),
+                format!("run inside a {other} guest with the {other} lifetimes profile"),
+            ),
+        };
+        return Some(RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic,
+            fix,
+            code: LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND.to_string(),
+            unknown: false,
+            trusted: true,
+        });
+    }
+    if !topology_matches(required_topology, hyperv) {
+        // The diagnostic is always the peer leg's; the fix
+        // follows the required topology. The declared
+        // topology is parser-closed on new documents and
+        // empty on retained ones, so the fallback arm is
+        // unreachable defense.
+        let fix = match required_topology {
+            "hyperv-paravisor" => {
+                "run inside a Hyper-V guest whose paravisor topology is bound by the profile"
+                    .to_string()
+            }
+            "hyperv-host" => {
+                "run inside a Hyper-V guest whose host topology is bound by the profile".to_string()
+            }
+            _ => "run outside Hyper-V or select a Hyper-V lifetimes profile".to_string(),
+        };
+        return Some(RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "peer topology is not bound by the profile".to_string(),
+            fix,
+            code: LIFETIMES_PEER_TOPOLOGY_NOT_BOUND.to_string(),
+            unknown: false,
+            trusted: true,
+        });
+    }
+    None
+}
+
 /// True when the doc carries a parseable narrow note.
 fn noted_doc(doc: &Profile) -> bool {
     if !doc.identity.source.has_note {
@@ -1166,6 +1529,24 @@ fn live_doc(doc: &Profile) -> bool {
     }
     !parse_narrow_note(&doc.identity.source.note).ok
 }
+/// The optional ordinary subprofiles require an explicit standalone
+/// selection and live verification. Neither can be a default fallback.
+fn explicit_ordinary_scope(profile_id: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match profile_id {
+        DMA_PAGE_PROFILE => Some((
+            CAP_DMA_PATHS,
+            "page/coherent DMA requires standalone dma-paths and live verification",
+            DMA_PROFILE_NOT_ADMITTED,
+        )),
+        BUFFERS_EVENTS_ONLY_PROFILE => Some((
+            CAP_SHARED_BUFFERS,
+            "events-only profile requires standalone shared-buffers and live verification",
+            BUFFERS_PROFILE_NOT_ADMITTED,
+        )),
+        _ => None,
+    }
+}
+
 /// Decide admission: scan, object statics, hook, binding.
 ///
 /// Explicit mode resolves one doc (file first, then id)
@@ -1228,10 +1609,10 @@ pub fn decide_record(
     }
     let mut want_lc = false;
     let mut want_cp = false;
-    // Hookless requests (census-only, mapping-only, or
-    // both) admit no attempt hook: nothing attaches, so
-    // tracefs format reads and offset probes must not
-    // gate them.
+    // Hookless requests (census-only, mapping-only,
+    // context-only, or combined) admit no attempt hook:
+    // nothing attaches, so tracefs format reads and
+    // offset probes must not gate them.
     let mut want_attempt_hook = false;
     for cap in &ask.caps {
         if cap == CAP_MAPPING_LIFECYCLE {
@@ -1251,13 +1632,44 @@ pub fn decide_record(
         if cap == CAP_CONVERSION_JOURNAL {
             return refuse_scan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
         }
+        // The ordinary decision never admits host: the
+        // host-only path owns host-interfaces end to end,
+        // so a direct call refuses closed with the binding
+        // code instead of judging half a row.
+        if cap == CAP_HOST_INTERFACES {
+            return refuse_scan(HOST_PROFILE_NOT_ADMITTED.to_string());
+        }
     }
     for cap in &ask.caps {
         if !cap_floor_ok(cap, &kernel.release) {
+            if cap == CAP_OBJECT_LIFETIMES {
+                return refuse_scan_code(
+                    cap_floor_refusal(cap, &kernel.release),
+                    LIFETIMES_PROFILE_NOT_ADMITTED,
+                );
+            }
+            if cap == CAP_DMA_PATHS {
+                return refuse_scan_code(
+                    cap_floor_refusal(cap, &kernel.release),
+                    DMA_PROFILE_NOT_ADMITTED,
+                );
+            }
+            if cap == CAP_SHARED_BUFFERS {
+                return refuse_scan_code(
+                    cap_floor_refusal(cap, &kernel.release),
+                    BUFFERS_PROFILE_NOT_ADMITTED,
+                );
+            }
             return refuse_scan(cap_floor_refusal(cap, &kernel.release));
         }
     }
-    let want_extra = want_lc || want_cp;
+    // Lifetimes selections refuse live-binding failures
+    // like the service channels: the legacy partial fallback
+    // never admits an unbound lifetimes leg.
+    let want_lifetimes = ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES);
+    let want_dma = ask.caps.iter().any(|cap| cap == CAP_DMA_PATHS);
+    let want_buffers = ask.caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS);
+    let want_extra = want_lc || want_cp || want_lifetimes || want_dma || want_buffers;
     let mut selected = ask.caps[0].clone();
     for cap in ask.caps.iter().skip(1) {
         selected = selected + "," + cap;
@@ -1265,33 +1677,24 @@ pub fn decide_record(
     let mut candidates: Vec<Profile> = Vec::new();
     let want_explicit = has_explicit;
     if want_explicit {
-        let doc_bytes = read_host_file(explicit, "profile", MAX_PROFILE_DOC_BYTES);
-        if let Ok(doc_bytes) = doc_bytes {
-            match parse_profile_bytes(&doc_bytes) {
-                Ok(doc) => candidates.push(doc),
-                Err(e) => {
-                    return refuse_scan(format!("cannot parse --profile: {e}"));
+        match resolve_explicit_doc(explicit, profiles, kernel) {
+            Ok(doc) => {
+                if let Some((capability, reason, code)) = explicit_ordinary_scope(&doc.profile_id)
+                    && (ask.caps.as_slice() != [capability]
+                        || doc.status != "reference-unvalidated"
+                        || !live_doc(&doc))
+                {
+                    return refuse_scan_code(reason.to_string(), code);
                 }
+                candidates.push(doc);
             }
-        } else {
-            let mut found = false;
-            for p in profiles {
-                if p.profile_id == explicit {
-                    candidates.push(p.clone());
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
-                return refuse_scan(format!("unknown --profile: {}", refusal_basename(explicit)));
-            }
-        }
-        if !covers(kernel, &candidates[0]) {
-            return refuse_scan("profile does not cover this kernel".to_string());
+            Err(diagnostic) => return refuse_scan(diagnostic),
         }
     } else {
         for p in profiles {
-            if covers(kernel, p) {
+            // Reduced scopes are never automatic fallbacks, even in an
+            // external manifest that deliberately lists them.
+            if explicit_ordinary_scope(&p.profile_id).is_none() && covers(kernel, p) {
                 candidates.push(p.clone());
             }
         }
@@ -1304,6 +1707,33 @@ pub fn decide_record(
     }
     if want_cp && cp_object.is_empty() && embedded_object("copy").is_none() {
         return refuse_scan("no object: pass --cp-object PATH".to_string());
+    }
+    // The lifetimes object gates admission like the channel
+    // objects: a missing embedded object refuses binding
+    // case (i), never fails at load.
+    if want_lifetimes && embedded_object("lifetimes").is_none() {
+        return refuse_scan_code(
+            "no object: no lifetimes object available".to_string(),
+            LIFETIMES_PROFILE_NOT_ADMITTED,
+        );
+    }
+    // The dma object gates admission like the lifetimes
+    // object: a missing embedded object refuses binding,
+    // never fails at load.
+    if want_dma && embedded_object("dma").is_none() {
+        return refuse_scan_code(
+            "no object: no dma object available".to_string(),
+            DMA_PROFILE_NOT_ADMITTED,
+        );
+    }
+    // The buffers object gates admission like the dma
+    // object: a missing embedded object refuses binding,
+    // never fails at load.
+    if want_buffers && embedded_object("buffers").is_none() {
+        return refuse_scan_code(
+            "no object: no buffers object available".to_string(),
+            BUFFERS_PROFILE_NOT_ADMITTED,
+        );
     }
     let elf: Vec<u8> = match resolve_channel_object(object_path, "attempt") {
         Ok(elf) => elf,
@@ -1352,10 +1782,35 @@ pub fn decide_record(
     // kernel gate. Receipt checks against fresh live
     // measurements, hook format reads, live checks, and
     // bindings all run after it.
+    if ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        // Explicit docs bind the leg on their declarations;
+        // default scans bind it only through validated
+        // standing (candidate documents select explicitly).
+        // Either way the refusal keeps the binding code,
+        // whatever the privilege.
+        let bound = if want_explicit {
+            candidates.iter().any(|doc| !lifetimes_gap(doc, &ask.caps))
+        } else {
+            candidates
+                .iter()
+                .any(|doc| doc.status == "validated" && !lifetimes_gap(doc, &ask.caps))
+        };
+        if !bound {
+            let reason = if want_explicit {
+                static_gap(&candidates[0], &ask.caps)
+            } else {
+                format!(
+                    "capability {} unsupported by validated profiles",
+                    CAP_OBJECT_LIFETIMES
+                )
+            };
+            return refuse_scan_code(reason, LIFETIMES_PROFILE_NOT_ADMITTED);
+        }
+    }
     if want_explicit {
         let egap = static_gap(&candidates[0], &ask.caps);
         if !egap.is_empty() {
-            return refuse_scan(egap);
+            return refuse_binding(&candidates[0], &ask.caps, egap);
         }
     } else if want_extra {
         let mut pool: Vec<usize> = Vec::new();
@@ -1378,7 +1833,16 @@ pub fn decide_record(
         }
         let bridge_open = bridge_drop && bridge_sha.is_empty();
         if !pool.is_empty() {
+            // Verdict precedence is last-wins: docs that
+            // declare the requested caps judge after docs
+            // that omit them, so a manifest-listed doc with
+            // a narrower declaration (the packaged SNP doc)
+            // never shadows the declaring docs' verdicts in
+            // default scans. Stable within each group, and a
+            // no-op when every pool doc declares the caps.
+            pool.sort_by_key(|r| selection_gap(&candidates[*r], &ask.caps).is_empty());
             let mut last_gap = String::new();
+            let mut last_doc = 0usize;
             let mut all_gapped = true;
             for r in pool {
                 let g = static_gap(&candidates[r], &ask.caps);
@@ -1387,6 +1851,7 @@ pub fn decide_record(
                     break;
                 }
                 last_gap = g;
+                last_doc = r;
             }
             if all_gapped {
                 if bridge_open {
@@ -1396,7 +1861,7 @@ pub fn decide_record(
                         true,
                     );
                 }
-                return refuse_scan(last_gap);
+                return refuse_binding(&candidates[last_doc], &ask.caps, last_gap);
             }
         } else if !denied_drop {
             if bridge_open {
@@ -1423,6 +1888,13 @@ pub fn decide_record(
         order_receipt.push(false);
         order_live.push(live_doc(&candidates[0]));
     } else {
+        // Default lifetimes binding needs validated
+        // standing: under default selection with the leg
+        // requested, receipt-backed and live-candidate
+        // documents never enter the binding order, so a
+        // validated failure cannot fall through to the
+        // explicit-only candidate.
+        let validated_only = want_lifetimes && !want_explicit;
         for (i, candidate) in candidates.iter().enumerate() {
             if candidate.status == "validated" {
                 order.push(i);
@@ -1430,43 +1902,59 @@ pub fn decide_record(
                 order_live.push(false);
             }
         }
-        for (i, candidate) in candidates.iter().enumerate() {
-            if candidate.status == "validated" {
-                continue;
+        // Validated order only under default lifetimes;
+        // the loops below stay skipped and the fallthrough
+        // refuses case (i).
+        if !validated_only {
+            for (i, candidate) in candidates.iter().enumerate() {
+                if candidate.status == "validated" {
+                    continue;
+                }
+                let (covers, mism) = receipt_covers(
+                    candidate,
+                    kernel,
+                    &ask.caps,
+                    profiles_dir,
+                    bridge_sha,
+                    root,
+                    &sha,
+                    &lc.sha,
+                    &cp.sha,
+                );
+                if covers {
+                    order.push(i);
+                    order_receipt.push(true);
+                    order_live.push(false);
+                } else if mism {
+                    saw_bridge_mismatch = true;
+                    if !live_doc(candidate) {
+                        saw_noted_bridge_mismatch = true;
+                    }
+                }
             }
-            let (covers, mism) = receipt_covers(
-                candidate,
-                kernel,
-                &ask.caps,
-                profiles_dir,
-                bridge_sha,
-                root,
-                &sha,
-                &lc.sha,
-                &cp.sha,
-            );
-            if covers {
-                order.push(i);
-                order_receipt.push(true);
-                order_live.push(false);
-            } else if mism {
-                saw_bridge_mismatch = true;
-                if !live_doc(candidate) {
-                    saw_noted_bridge_mismatch = true;
+            for (i, candidate) in candidates.iter().enumerate() {
+                if candidate.status == "validated" {
+                    continue;
+                }
+                if live_doc(candidate) {
+                    order.push(i);
+                    order_receipt.push(false);
+                    order_live.push(true);
                 }
             }
         }
-        for (i, candidate) in candidates.iter().enumerate() {
-            if candidate.status == "validated" {
-                continue;
-            }
-            if live_doc(candidate) {
-                order.push(i);
-                order_receipt.push(false);
-                order_live.push(true);
-            }
-        }
     }
+    // Skip verdicts are last-wins like the pool above:
+    // docs that declare the requested caps judge after
+    // docs that omit them, so the packaged SNP doc never
+    // shadows the declaring docs' verdicts. Stable within
+    // each group; success still binds the first doc that
+    // clears, and explicit selection is a single doc.
+    let mut slots: Vec<usize> = (0..order.len()).collect();
+    slots.sort_by_key(|oi| selection_gap(&candidates[order[*oi]], &ask.caps).is_empty());
+    let order: Vec<usize> = slots.iter().map(|oi| order[*oi]).collect();
+    let order_receipt: Vec<bool> = slots.iter().map(|oi| order_receipt[*oi]).collect();
+    let order_live: Vec<bool> = slots.iter().map(|oi| order_live[*oi]).collect();
     let mut skip_reason = String::new();
     let mut skip_code = "profile".to_string();
     let mut skip_unknown = false;
@@ -1475,20 +1963,20 @@ pub fn decide_record(
         let gap = selection_gap(&doc, &ask.caps);
         if !gap.is_empty() {
             if want_explicit {
-                return refuse_scan(gap);
+                return refuse_binding(&doc, &ask.caps, gap);
             }
             skip_reason = gap;
-            skip_code = "profile".to_string();
+            skip_code = binding_skip_code(&doc, &ask.caps);
             skip_unknown = false;
             continue;
         }
         let tgap = tracing_gap(&doc, &ask.caps);
         if !tgap.is_empty() {
             if want_explicit {
-                return refuse_scan(tgap);
+                return refuse_binding(&doc, &ask.caps, tgap);
             }
             skip_reason = tgap;
-            skip_code = "profile".to_string();
+            skip_code = binding_skip_code(&doc, &ask.caps);
             skip_unknown = false;
             continue;
         }
@@ -1509,36 +1997,92 @@ pub fn decide_record(
             None
         };
         if order_live[oi] {
-            let live = verify_live_interfaces(root, &doc, &ask.caps);
-            if !live.ok {
-                if want_explicit {
-                    if want_extra {
+            // The lifetimes leg verifies first and alone, so
+            // its live failures refuse case (i) under the
+            // lifetimes code even inside mixed selections;
+            // the dma leg verifies next and alone under the
+            // dma code; the remaining legs keep their
+            // existing codes.
+            let mut lt_caps: Vec<String> = Vec::new();
+            let mut dm_caps: Vec<String> = Vec::new();
+            let mut other_caps: Vec<String> = Vec::new();
+            for cap in &ask.caps {
+                if cap == CAP_OBJECT_LIFETIMES {
+                    lt_caps.push(cap.clone());
+                } else if cap == CAP_DMA_PATHS {
+                    dm_caps.push(cap.clone());
+                } else {
+                    other_caps.push(cap.clone());
+                }
+            }
+            let mut evidence: Vec<String> = Vec::new();
+            if !lt_caps.is_empty() {
+                let lt = verify_live_interfaces(root, &doc, &lt_caps);
+                if !lt.ok {
+                    if want_explicit {
                         return refuse_scan_live(
-                            format!("live check failed: {}", live.reason),
-                            &live.code,
-                            live.unknown,
+                            format!("live check failed: {}", lt.reason),
+                            LIFETIMES_PROFILE_NOT_ADMITTED,
+                            lt.unknown,
                         );
                     }
-                    out.ok = true;
-                    out.kind = "partial".to_string();
-                    out.reason = format!(
-                        "explicit {} (reference, live check failed: {})",
-                        doc.profile_id, live.reason
-                    );
-                    out.profile = doc;
-                    apply_hook(&mut out, &admitted);
-                    out.object_sha = sha.clone();
-                    out.ring_bytes = ring;
-                    out.elf = elf.clone();
-                    out.selected_caps = selected.clone();
-                    return out;
+                    skip_reason = format!("live check failed: {}", lt.reason);
+                    skip_code = LIFETIMES_PROFILE_NOT_ADMITTED.to_string();
+                    skip_unknown = lt.unknown;
+                    continue;
                 }
-                skip_reason = format!("live check failed: {}", live.reason);
-                skip_code = live_skip_code(&live.code);
-                skip_unknown = live.unknown;
-                continue;
+                evidence.extend(lt.evidence);
             }
-            out.layout_evidence = live.evidence;
+            if !dm_caps.is_empty() {
+                let dm = verify_live_interfaces(root, &doc, &dm_caps);
+                if !dm.ok {
+                    if want_explicit {
+                        return refuse_scan_live(
+                            format!("live check failed: {}", dm.reason),
+                            DMA_PROFILE_NOT_ADMITTED,
+                            dm.unknown,
+                        );
+                    }
+                    skip_reason = format!("live check failed: {}", dm.reason);
+                    skip_code = DMA_PROFILE_NOT_ADMITTED.to_string();
+                    skip_unknown = dm.unknown;
+                    continue;
+                }
+                evidence.extend(dm.evidence);
+            }
+            if !other_caps.is_empty() {
+                let live = verify_live_interfaces(root, &doc, &other_caps);
+                if !live.ok {
+                    if want_explicit {
+                        if want_extra {
+                            return refuse_scan_live(
+                                format!("live check failed: {}", live.reason),
+                                &live.code,
+                                live.unknown,
+                            );
+                        }
+                        out.ok = true;
+                        out.kind = "partial".to_string();
+                        out.reason = format!(
+                            "explicit {} (reference, live check failed: {})",
+                            doc.profile_id, live.reason
+                        );
+                        out.profile = doc;
+                        apply_hook(&mut out, &admitted);
+                        out.object_sha = sha.clone();
+                        out.ring_bytes = ring;
+                        out.elf = elf.clone();
+                        out.selected_caps = selected.clone();
+                        return out;
+                    }
+                    skip_reason = format!("live check failed: {}", live.reason);
+                    skip_code = live_skip_code(&live.code);
+                    skip_unknown = live.unknown;
+                    continue;
+                }
+                evidence.extend(live.evidence);
+            }
+            out.layout_evidence = evidence;
             let measured = measure_binding(
                 root,
                 &kernel.release,
@@ -1684,7 +2228,17 @@ pub fn decide_record(
         if skip_reason.is_empty() {
             return refuse_scan("no profile satisfies requested capabilities".to_string());
         }
-        return refuse_scan_live(skip_reason, &skip_code, skip_unknown);
+        // Default lifetimes binding needs validated
+        // standing: when nothing bound and the leg was
+        // requested by default, the lifetimes leg is
+        // determinative, so the refusal keeps case (i)
+        // with the underlying reason.
+        let code = if want_lifetimes && !want_explicit {
+            LIFETIMES_PROFILE_NOT_ADMITTED.to_string()
+        } else {
+            skip_code
+        };
+        return refuse_scan_live(skip_reason, &code, skip_unknown);
     }
     let first = candidates[0].clone();
     // The fallback admits the first doc without the
@@ -1696,7 +2250,7 @@ pub fn decide_record(
     // below), so its fallback is unchanged.
     let gap = static_gap(&first, &ask.caps);
     if !gap.is_empty() {
-        return refuse_scan(gap);
+        return refuse_binding(&first, &ask.caps, gap);
     }
     let admitted: Option<AdmittedHook> = if want_attempt_hook {
         match admit_hook(root, &first) {
@@ -1883,6 +2437,8 @@ pub fn render_provenance(source: &str, v: &LiveValue) -> EvidenceItem {
 struct JournalArmed {
     /// Admitted profile id.
     profile_id: String,
+    /// Evidence class the admitted profile declares.
+    evidence_class: String,
     /// Staged object bytes the native source loads.
     elf: Vec<u8>,
     /// Rebound evidence the decision matched.
@@ -1922,11 +2478,25 @@ fn check_record_budget(max_events_bytes: u64) -> Option<RunResult> {
 /// verbatim and is never root-joined, else the embedded
 /// channel artifact. Unreadable or absent resolves to None,
 /// which refuses at the object binding.
-fn resolve_journal_object(explicit: &str) -> Option<Vec<u8>> {
+pub(crate) fn resolve_journal_object(explicit: &str) -> Option<Vec<u8>> {
     if !explicit.is_empty() {
         return std::fs::read(explicit).ok();
     }
     embedded_object("journal").map(|bytes| bytes.to_vec())
+}
+
+/// Resolve the host object bytes for one bin: explicit
+/// path bytes verbatim, else the embedded object for
+/// the binding's bin. An empty provisional bin resolves
+/// no object (the status gate refuses first anyway).
+pub(crate) fn resolve_host_object(explicit: &str, bin: &str) -> Option<Vec<u8>> {
+    if !explicit.is_empty() {
+        return std::fs::read(explicit).ok();
+    }
+    if bin.is_empty() {
+        return None;
+    }
+    embedded_object(bin).map(|bytes| bytes.to_vec())
 }
 
 /// Strip the journal cap from a mixed capability list.
@@ -1967,10 +2537,40 @@ fn push_journal_evidence(
         "journal.object.sha256".to_string(),
         rebound.object_sha256.clone(),
     ));
+    // The rebound guest verdict behind the runtime leg; unknown
+    // when undetectable (profiles declaring no technology
+    // record whatever the host showed, unjudged).
+    let technology = if rebound.guest_tech.is_empty() {
+        "unknown".to_string()
+    } else if rebound.guest_conflict.is_empty() {
+        rebound.guest_tech.clone()
+    } else {
+        format!("{}+conflict", rebound.guest_tech)
+    };
+    evidence.push(value_item(
+        "journal.runtime.technology".to_string(),
+        technology,
+    ));
 }
 
 /// Run one admitted journal-only capture.
 ///
+/// Owned-module stability asserted by shipping record.
+///
+/// Always false: no owned module is asserted on the
+/// recording host, so owned-module caller labels stay
+/// unresolved (zeroed) on both the journal-only and the
+/// mixed path. The conversion oracle witness relies on this
+/// shape: driven tuples carry unresolved callers and are
+/// attributed by window-bound exact ordered tuple-sequence
+/// agreement plus the window-bound independent tracer
+/// counters, never by an owned label. Any future verified
+/// stability flips this one decision (with its proof) and
+/// re-pins the witness.
+pub(crate) fn journal_owned_module_stable() -> bool {
+    false
+}
+
 /// Budget and time-namespace gates mirror the ordinary path;
 /// ordinary profiles and receipts do not apply (the kernel
 /// floor already applied at admission; capability failures
@@ -2022,6 +2622,7 @@ fn run_journal_only<W: WriterSource>(
         journal_only: true,
         journal_callers: opts.journal_callers,
         journal_profile: ready.profile_id.clone(),
+        journal_evidence_class: ready.evidence_class.clone(),
         strict: opts.strict,
         has_attempt: false,
         ..Default::default()
@@ -2034,27 +2635,162 @@ fn run_journal_only<W: WriterSource>(
     let mut kernel =
         AyaKernel::with_channels(Vec::new(), "", "", Vec::new(), false, Vec::new(), false);
     let mut journal = NativeJournalKernel::new();
-    // No owned module is asserted on the recording host, so
-    // owned-module caller labels stay unresolved (zeroed).
-    journal.setup(elf, false);
+    journal.setup(elf, journal_owned_module_stable());
     let mut clock = MonoClock::new();
     let mut signal = LiveSignalSource::new();
     let mut collector = Collector::new(cfg);
-    collector.run_with_journal(&mut kernel, &mut journal, &mut clock, &mut signal, writer)
+    let mut lifetimes = NativeLifetimes::new();
+    let mut dma = NativeDma::new();
+    let mut buffers = NativeBuffers::new();
+    collector.run_with_journal(
+        &mut kernel,
+        &mut journal,
+        &mut lifetimes,
+        &mut dma,
+        &mut buffers,
+        &mut clock,
+        &mut signal,
+        writer,
+    )
+}
+
+/// Host-only execution: the admitted bin object loads
+/// behind the budget guard with the preflighted offsets
+/// and the absent-optional skip set, then the collector
+/// runs its host path. Mirrors the journal-only run one
+/// channel over.
+fn run_host_only<W: WriterSource>(
+    root: &str,
+    opts: &RecordOptions,
+    writer: &mut W,
+    ready: HostReadiness,
+    elf: Vec<u8>,
+) -> RunResult {
+    if let Some(refusal) = check_record_budget(opts.max_events_bytes) {
+        return refusal;
+    }
+    let timens = check_timens_live();
+    if !timens.ok {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "time namespace unverifiable".to_string(),
+            fix: String::new(),
+            code: String::new(),
+            unknown: false,
+            trusted: true,
+        };
+    }
+    if timens.offset {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "time namespace offset present".to_string(),
+            fix: String::new(),
+            code: String::new(),
+            unknown: false,
+            trusted: true,
+        };
+    }
+    let mut cfg = CollectorConfig {
+        duration_s: opts.duration_s,
+        max_events_bytes: opts.max_events_bytes,
+        output: opts.output.clone(),
+        profile_id: ready.profile_id.clone(),
+        pid: std::process::id() as i64,
+        strict: opts.strict,
+        has_attempt: false,
+        host_loader: host_loader_for_bin(&ready.bin),
+        host_cell: ready.cell.clone(),
+        host_profile: ready.profile_id.clone(),
+        ..Default::default()
+    };
+    if let Some(boot_id) = read_boot_id(root) {
+        cfg.has_boot_id = true;
+        cfg.boot_id = boot_id;
+    }
+    push_host_evidence(&mut cfg.evidence, &ready.profile_id, &ready.evidence);
+    let mut host = NativeHost::new();
+    host.setup(elf, host_loader_for_bin(&ready.bin));
+    host.set_preflighted_birth(ready.birth_offset);
+    host.set_preflighted_formats(ready.format_offsets.clone());
+    let skipped: Vec<String> = ready
+        .evidence
+        .hook_inventory
+        .iter()
+        .filter(|verdict| !verdict.ok)
+        .filter_map(|verdict| verdict.hook.strip_prefix("hyperv:").map(str::to_string))
+        .collect();
+    host.set_skip_events(skipped);
+    let mut clock = MonoClock::new();
+    let mut signal = LiveSignalSource::new();
+    let mut collector = Collector::new(cfg);
+    collector.run_with_host(&mut host, ready, &mut clock, &mut signal, writer)
+}
+
+/// Record the rebound host evidence on the run.
+fn push_host_evidence(
+    evidence: &mut Vec<EvidenceItem>,
+    profile_id: &str,
+    rebound: &HostRuntimeEvidence,
+) {
+    evidence.push(value_item(
+        "host.profile_id".to_string(),
+        profile_id.to_string(),
+    ));
+    evidence.push(value_item(
+        "host.source".to_string(),
+        format!(
+            "{}/{}/{}",
+            rebound.release, rebound.architecture, rebound.page_size
+        ),
+    ));
+    evidence.push(value_item(
+        "host.config.sha256".to_string(),
+        rebound.config_sha256.clone(),
+    ));
+    evidence.push(value_item(
+        "host.btf.sha256".to_string(),
+        rebound.btf_sha256.clone(),
+    ));
+    evidence.push(value_item(
+        "host.object.sha256".to_string(),
+        rebound.object_sha256.clone(),
+    ));
+    let technology = if rebound.guest_tech.is_empty() {
+        "unknown".to_string()
+    } else if rebound.guest_conflict.is_empty() {
+        rebound.guest_tech.clone()
+    } else {
+        format!("{}+conflict", rebound.guest_tech)
+    };
+    evidence.push(value_item(
+        "host.runtime.technology".to_string(),
+        technology,
+    ));
 }
 
 /// Map one requested exposure capability to its platform
-/// cell, or refuse when the guest verdict cannot map.
+/// cell, or refuse when the environment verdict cannot
+/// map. Proven Hyper-V isolation names the `hyper-v`
+/// cell; a proven-absent bus defers to the guest mapping.
 ///
 /// Empty string when the capability was not requested.
 /// Each exposure capability maps independently; a mixed
 /// request refuses as a whole on the first unmappable
 /// channel.
-fn exposure_cell(caps: &[String], cap: &str, guest: &GuestInfo) -> Result<String, String> {
+fn exposure_cell(
+    caps: &[String],
+    cap: &str,
+    guest: &GuestInfo,
+    hyperv: &HypervInfo,
+) -> Result<String, String> {
     if !caps.iter().any(|candidate| candidate == cap) {
         return Ok(String::new());
     }
-    match platform_cell_for_guest(guest) {
+    match platform_cell_for_environment(guest, hyperv) {
         Some(cell) => Ok(cell.to_string()),
         None => Err(format!(
             "platform cell unknown for {cap}: guest tech {}",
@@ -2064,14 +2800,12 @@ fn exposure_cell(caps: &[String], cap: &str, guest: &GuestInfo) -> Result<String
 }
 
 /// True when a journal-ready request takes the ordinary
-/// path (journal armed): attempts always do, and so does
-/// hookless exposure the journal-only path cannot
-/// record (no census or mapping rows there).
+/// path (journal armed): attempts always do, as does the
+/// combined journal-plus-lifetimes envelope. Other exposure
+/// mixes never reach here: the entry point refuses them
+/// before admission.
 fn journal_takes_ordinary_path(selection_attempts: bool, caps: &[String]) -> bool {
-    selection_attempts
-        || caps
-            .iter()
-            .any(|cap| cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY)
+    selection_attempts || caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES)
 }
 
 /// Run admission plus collection; return the raw outcome.
@@ -2095,6 +2829,7 @@ pub fn run_collector_with<W: WriterSource>(
         opts.journal_callers,
         opts.has_device,
         !opts.journal_object.is_empty(),
+        opts.has_host_profile || !opts.host_object.is_empty(),
     ) {
         Ok(selection) => selection,
         Err(_) => {
@@ -2131,6 +2866,54 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
+    // Host interfaces record alone: any other capability
+    // alongside refuses here, before admission, attach, or
+    // output, on every entry path.
+    if precheck.ok
+        && precheck.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES)
+        && precheck.caps.len() > 1
+    {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic:
+                "host interfaces cannot record with other selections: mixed envelope unsupported"
+                    .to_string(),
+            fix: String::new(),
+            code: "mixed-envelope-unsupported".to_string(),
+            unknown: false,
+            trusted: true,
+        };
+    }
+    // The session envelope carries exposure or a journal block,
+    // except for the combined envelope (session 0.3.1), which
+    // admits exactly journal-plus-lifetimes (plus legacy
+    // channels). Any other exposure id mixed with journal
+    // refuses here, before journal admission, attach, or
+    // output.
+    if selection.journal
+        && precheck.caps.iter().any(|cap| {
+            cap == CAP_CENSUS
+                || cap == CAP_MAPPING_INVENTORY
+                || cap == CAP_EXPOSURE_CONTEXT
+                || cap == CAP_DMA_PATHS
+                || cap == CAP_SHARED_BUFFERS
+        })
+    {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic:
+                "journal and exposure selections cannot record together: mixed envelope unsupported"
+                    .to_string(),
+            fix: String::new(),
+            code: "mixed-envelope-unsupported".to_string(),
+            unknown: false,
+            trusted: true,
+        };
+    }
     // Capabilities the ordinary stage decides: journal requests
     // strip the journal cap after the journal admits, so the
     // ordinary decision never sees it.
@@ -2146,22 +2929,30 @@ pub fn run_collector_with<W: WriterSource>(
         // gate; readiness arms the channel (journal-only runs
         // its own path, mixed requests fall through to ordinary
         // admission below).
-        let binding = match discover_journal_binding(profiles_dir, &opts.profile, opts.has_profile)
-        {
-            Ok(binding) => binding,
-            Err(failure) => {
-                return RunResult {
-                    exit_code: EXIT_REFUSAL,
-                    end_reason: String::new(),
-                    outcome: String::new(),
-                    diagnostic: JOURNAL_PROFILE_NOT_ADMITTED.to_string(),
-                    fix: fix_for_discovery(failure),
-                    code: String::new(),
-                    unknown: false,
-                    trusted: true,
-                };
-            }
+        // The journal leg binds distinctly: an explicit
+        // --journal-profile wins for mixed requests, else the
+        // shared --profile (journal-only behavior unchanged).
+        let (journal_selector, journal_has_selector) = if opts.has_journal_profile {
+            (opts.journal_profile.as_str(), true)
+        } else {
+            (opts.profile.as_str(), opts.has_profile)
         };
+        let binding =
+            match discover_journal_binding(profiles_dir, journal_selector, journal_has_selector) {
+                Ok(binding) => binding,
+                Err(failure) => {
+                    return RunResult {
+                        exit_code: EXIT_REFUSAL,
+                        end_reason: String::new(),
+                        outcome: String::new(),
+                        diagnostic: JOURNAL_PROFILE_NOT_ADMITTED.to_string(),
+                        fix: fix_for_discovery(failure),
+                        code: String::new(),
+                        unknown: false,
+                        trusted: true,
+                    };
+                }
+            };
         let elf = resolve_journal_object(&opts.journal_object);
         let evidence = gather_journal_evidence(root, elf.as_deref());
         let sub = JournalSelection {
@@ -2189,9 +2980,74 @@ pub fn run_collector_with<W: WriterSource>(
                 ordinary_caps = strip_journal_caps(&opts.capabilities);
                 journal_armed = Some(JournalArmed {
                     profile_id: ready.profile_id.clone(),
+                    evidence_class: ready.evidence_class.clone(),
                     elf: elf.unwrap_or_default(),
                     evidence: ready.evidence.clone(),
                 });
+            }
+        }
+    }
+    // Host admission precedes all native and output creation,
+    // after the journal block: discover the candidate (an
+    // explicit --host-profile wins, else the shared
+    // --profile, else the provisional default), stage the
+    // bin object, rebind runtime evidence at dispatch time,
+    // and admit only on an exact match. The mix arm above
+    // guarantees host-interfaces stands alone here.
+    if precheck.ok && precheck.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES) {
+        let (host_selector, host_has_selector) = if opts.has_host_profile {
+            (opts.host_profile.as_str(), true)
+        } else {
+            (opts.profile.as_str(), opts.has_profile)
+        };
+        let binding = match discover_host_binding(profiles_dir, host_selector, host_has_selector) {
+            Ok(binding) => binding,
+            Err(failure) => {
+                return RunResult {
+                    exit_code: EXIT_REFUSAL,
+                    end_reason: String::new(),
+                    outcome: String::new(),
+                    diagnostic: HOST_PROFILE_NOT_ADMITTED.to_string(),
+                    fix: fix_for_host_discovery(failure),
+                    code: String::new(),
+                    unknown: false,
+                    trusted: true,
+                };
+            }
+        };
+        let elf = resolve_host_object(&opts.host_object, &binding.host_bin);
+        let evidence = gather_host_evidence(root, elf.as_deref(), &binding);
+        match admit_host(HostSelection { host: true }, &binding, &evidence) {
+            HostDispatch::Refused(refusal) => {
+                return RunResult {
+                    exit_code: refusal.exit_code,
+                    end_reason: String::new(),
+                    outcome: String::new(),
+                    diagnostic: refusal.reason,
+                    fix: refusal.fix,
+                    code: String::new(),
+                    unknown: false,
+                    trusted: true,
+                };
+            }
+            HostDispatch::Ready(ready) => {
+                let preflight = host_preflight(root, &ready);
+                if !preflight.ok {
+                    return RunResult {
+                        exit_code: EXIT_REFUSAL,
+                        end_reason: String::new(),
+                        outcome: String::new(),
+                        diagnostic: HOST_PROFILE_NOT_ADMITTED.to_string(),
+                        fix: preflight.reason,
+                        code: String::new(),
+                        unknown: false,
+                        trusted: true,
+                    };
+                }
+                let mut armed = ready;
+                armed.birth_offset = preflight.birth_offset;
+                armed.format_offsets = preflight.format_offsets;
+                return run_host_only(root, &opts, writer, armed, elf.unwrap_or_default());
             }
         }
     }
@@ -2261,7 +3117,7 @@ pub fn run_collector_with<W: WriterSource>(
     // profiles, attach, or output. Other channels proceed;
     // a mixed request still refuses as a whole, never
     // records its wired half alone.
-    let census_cell = match exposure_cell(&precheck.caps, CAP_CENSUS, &env.guest) {
+    let census_cell = match exposure_cell(&precheck.caps, CAP_CENSUS, &env.guest, &env.hyperv) {
         Ok(cell) => cell,
         Err(diagnostic) => {
             return RunResult {
@@ -2276,7 +3132,12 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
-    let mapping_cell = match exposure_cell(&precheck.caps, CAP_MAPPING_INVENTORY, &env.guest) {
+    let mapping_cell = match exposure_cell(
+        &precheck.caps,
+        CAP_MAPPING_INVENTORY,
+        &env.guest,
+        &env.hyperv,
+    ) {
         Ok(cell) => cell,
         Err(diagnostic) => {
             return RunResult {
@@ -2291,6 +3152,67 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
+    let context_cell = match exposure_cell(
+        &precheck.caps,
+        CAP_EXPOSURE_CONTEXT,
+        &env.guest,
+        &env.hyperv,
+    ) {
+        Ok(cell) => cell,
+        Err(diagnostic) => {
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: String::new(),
+                outcome: String::new(),
+                diagnostic,
+                fix: String::new(),
+                code: "profile".to_string(),
+                unknown: false,
+                trusted: true,
+            };
+        }
+    };
+    let dma_cell = match exposure_cell(&precheck.caps, CAP_DMA_PATHS, &env.guest, &env.hyperv) {
+        Ok(cell) => cell,
+        Err(diagnostic) => {
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: String::new(),
+                outcome: String::new(),
+                diagnostic,
+                fix: String::new(),
+                code: "profile".to_string(),
+                unknown: false,
+                trusted: true,
+            };
+        }
+    };
+    let buffers_cell =
+        match exposure_cell(&precheck.caps, CAP_SHARED_BUFFERS, &env.guest, &env.hyperv) {
+            Ok(cell) => cell,
+            Err(diagnostic) => {
+                return RunResult {
+                    exit_code: EXIT_REFUSAL,
+                    end_reason: String::new(),
+                    outcome: String::new(),
+                    diagnostic,
+                    fix: String::new(),
+                    code: "profile".to_string(),
+                    unknown: false,
+                    trusted: true,
+                };
+            }
+        };
+    // The cell resolves without refusing: binding failures keep
+    // precedence (floor/status before runtime), so the runtime
+    // leg below refuses only after the decision clears (i).
+    let lifetimes_cell = exposure_cell(
+        &precheck.caps,
+        CAP_OBJECT_LIFETIMES,
+        &env.guest,
+        &env.hyperv,
+    )
+    .unwrap_or_default();
     let profiles = match load_profiles(profiles_dir) {
         Ok(profiles) => profiles,
         Err(e) => {
@@ -2306,6 +3228,20 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
+    // The lifetimes static legs run here, after the journal
+    // leg and before the privileged ordinary gates, refusing
+    // case (i); the live binding legs run inside the full
+    // decision, and the runtime leg runs after live binding
+    // clears — each atomic with no attach or output.
+    if let Some(refusal) = lifetimes_pre_decision(
+        &precheck.caps,
+        &env.kernel,
+        &profiles,
+        &opts.profile,
+        opts.has_profile,
+    ) {
+        return refusal;
+    }
     // Mixed journal requests arrive with the journal cap already
     // stripped: the ordinary decision sees ordinary caps only.
     let decision = decide_record(
@@ -2333,7 +3269,101 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
-    let timens = check_timens_live();
+    // The lifetimes layout/object preflight runs after live
+    // binding clears and before the runtime leg and any
+    // loader call: the passive checks move ahead of
+    // admission and startup, and the checked offset carries
+    // into the loader. Any failure refuses case (i).
+    let mut lifetimes_preflight_offset: Option<u64> = None;
+    if precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        let preflight = lifetimes_preflight(root);
+        if !preflight.ok {
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: String::new(),
+                outcome: String::new(),
+                diagnostic: preflight.reason.clone(),
+                fix: String::new(),
+                code: LIFETIMES_PROFILE_NOT_ADMITTED.to_string(),
+                unknown: preflight.unknown,
+                trusted: true,
+            };
+        }
+        lifetimes_preflight_offset = Some(preflight.birth_offset);
+    }
+    // The lifetimes runtime leg judges only after live
+    // binding clears: a binding failure above already
+    // refused case (i), so reaching here with evidence the
+    // selected document does not bind refuses case (ii)
+    // before any loader call. An unselected document fails
+    // closed through the undeclared arm.
+    if precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        let required = lifetimes_selected_required(
+            &precheck.caps,
+            &env.kernel,
+            &profiles,
+            &opts.profile,
+            opts.has_profile,
+        )
+        .unwrap_or((String::new(), String::new(), String::new()));
+        if let Some(refusal) =
+            lifetimes_runtime_decision(&env.guest, &env.hyperv, &required.0, &required.1)
+        {
+            return refusal;
+        }
+    }
+    // The dma geometry/offset preflight runs after live
+    // binding clears and before any loader call: the
+    // passive checks move ahead of admission and startup,
+    // and the checked offsets carry into the loader. Any
+    // failure refuses under the single dma code. Dma has
+    // no runtime-technology leg: the ordinary host profile
+    // binds the channel wherever live verification passes.
+    let dma_scope = DmaScope::for_profile(&decision.profile.profile_id);
+    let mut dma_preflight_offsets: Option<[u64; 3]> = None;
+    if precheck.caps.iter().any(|cap| cap == CAP_DMA_PATHS) {
+        let preflight = dma_preflight(root, dma_scope);
+        if !preflight.ok {
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: String::new(),
+                outcome: String::new(),
+                diagnostic: preflight.reason.clone(),
+                fix: String::new(),
+                code: DMA_PROFILE_NOT_ADMITTED.to_string(),
+                unknown: preflight.unknown,
+                trusted: true,
+            };
+        }
+        if dma_scope == DmaScope::Full {
+            dma_preflight_offsets = Some(preflight.offsets);
+        }
+    }
+    // The selected scope controls only whether a snapshot iterator is
+    // requested. Shared object, event BTF, heap and tracepoint checks
+    // remain identical and precede loader construction in both scopes.
+    let mut buffers_preflight_offsets = None;
+    if precheck.caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS) {
+        match buffers_gate(
+            root,
+            BuffersScope::for_profile(&decision.profile.profile_id),
+        ) {
+            Ok(offsets) => buffers_preflight_offsets = Some(offsets),
+            Err(failure) => {
+                return RunResult {
+                    exit_code: EXIT_REFUSAL,
+                    end_reason: String::new(),
+                    outcome: String::new(),
+                    diagnostic: failure.reason,
+                    fix: String::new(),
+                    code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
+                    unknown: failure.unknown,
+                    trusted: true,
+                };
+            }
+        }
+    }
+    let timens = crate::platform::clock::check_timens_for_record(&precheck.caps, root.is_empty());
     if !timens.ok {
         return RunResult {
             exit_code: EXIT_REFUSAL,
@@ -2380,6 +3410,17 @@ pub fn run_collector_with<W: WriterSource>(
     // Live captures sample the default SWIOTLB pool counters at
     // start, periodically, and close; unreadable counters stay
     // in the samples as unavailable halves, never as failed runs.
+    // The lifetimes channel carries the SELECTED lifetimes
+    // document id: the doc the runtime leg judged is the doc
+    // coverage names. Unrequested selections keep the
+    // ordinary decision's id, harmless with the channel off.
+    let lifetimes_selected = lifetimes_selected_required(
+        &precheck.caps,
+        &env.kernel,
+        &profiles,
+        &opts.profile,
+        opts.has_profile,
+    );
     let mut cfg = CollectorConfig {
         duration_s: opts.duration_s,
         max_events_bytes: opts.max_events_bytes,
@@ -2407,7 +3448,25 @@ pub fn run_collector_with<W: WriterSource>(
         // came from: a fixture root must never receive
         // live-host facts under its guest cell.
         mapping_root: root.to_string(),
+        context_cell,
+        // The resample follows the same root for the
+        // same reason.
+        context_root: root.to_string(),
+        // The traversal follows the same root for the
+        // same reason.
+        direct_map_root: root.to_string(),
         has_attempt: precheck.caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
+        has_lifetimes: precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES),
+        lifetimes_cell,
+        lifetimes_profile: lifetimes_selected
+            .map(|selected| selected.2)
+            .unwrap_or_else(|| decision.profile.profile_id.clone()),
+        has_dma: precheck.caps.iter().any(|cap| cap == CAP_DMA_PATHS),
+        dma_cell,
+        dma_profile: decision.profile.profile_id.clone(),
+        has_buffers: precheck.caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS),
+        buffers_cell,
+        buffers_profile: decision.profile.profile_id.clone(),
         ..Default::default()
     };
     if let Some(armed) = &journal_armed {
@@ -2415,6 +3474,7 @@ pub fn run_collector_with<W: WriterSource>(
         cfg.journal_only = false;
         cfg.journal_callers = opts.journal_callers;
         cfg.journal_profile = armed.profile_id.clone();
+        cfg.journal_evidence_class = armed.evidence_class.clone();
     }
     if let Some(boot_id) = read_boot_id(root) {
         cfg.has_boot_id = true;
@@ -2422,6 +3482,12 @@ pub fn run_collector_with<W: WriterSource>(
     }
     cfg.guest = env.guest.clone();
     cfg.evidence.push(decision_item(decision.reason.clone()));
+    if timens.ok && !timens.message.is_empty() {
+        cfg.evidence.push(value_item(
+            "clock.time_namespace".into(),
+            "compiled-out.builtin-proc-config".into(),
+        ));
+    }
     cfg.evidence.push(value_item(
         "object.sha256".to_string(),
         decision.object_sha.clone(),
@@ -2501,15 +3567,86 @@ pub fn run_collector_with<W: WriterSource>(
     );
     let mut clock = MonoClock::new();
     let mut signal = LiveSignalSource::new();
+    let want_lifetimes = cfg.has_lifetimes;
+    let want_dma = cfg.has_dma;
     let mut collector = Collector::new(cfg);
     let mut journal = NativeJournalKernel::new();
     if let Some(armed) = &journal_armed {
-        // No owned module is asserted on the recording host, so
-        // owned-module caller labels stay unresolved (zeroed).
-        journal.setup(armed.elf.clone(), false);
+        journal.setup(armed.elf.clone(), journal_owned_module_stable());
     }
-    let mut out = if journal_armed.is_some() {
-        collector.run_with_journal(&mut kernel, &mut journal, &mut clock, &mut signal, writer)
+    let mut lifetimes = NativeLifetimes::new();
+    // Admission already verified the embedded object, so a
+    // failed setup here fails closed before any loader call,
+    // under the same binding code. The preflighted offset
+    // carries into the loader, which writes it verbatim.
+    if want_lifetimes && !lifetimes.setup_embedded() {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "no object: no lifetimes object available".to_string(),
+            fix: String::new(),
+            code: LIFETIMES_PROFILE_NOT_ADMITTED.to_string(),
+            unknown: false,
+            trusted: true,
+        };
+    }
+    if want_lifetimes && let Some(offset) = lifetimes_preflight_offset {
+        lifetimes.set_preflighted_offset(offset);
+    }
+    let want_buffers = precheck.caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS);
+    let mut dma = NativeDma::new();
+    // Admission already verified the embedded object, so a
+    // failed setup here fails closed before any loader call,
+    // under the same binding code. The preflighted offsets
+    // carry into the loader, which writes them verbatim.
+    if want_dma && !dma.setup_embedded() {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "no object: no dma object available".to_string(),
+            fix: String::new(),
+            code: DMA_PROFILE_NOT_ADMITTED.to_string(),
+            unknown: false,
+            trusted: true,
+        };
+    }
+    dma.set_scope(dma_scope);
+    if want_dma && let Some(offsets) = dma_preflight_offsets {
+        dma.set_preflighted_offsets(offsets);
+    }
+    let mut buffers = NativeBuffers::new();
+    // Admission already verified the embedded object, so a
+    // failed setup here fails closed before any loader call,
+    // under the same binding code. The preflighted offsets
+    // carry into the loader, which writes them verbatim.
+    if want_buffers && !buffers.setup_embedded() {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "no object: no buffers object available".to_string(),
+            fix: String::new(),
+            code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
+            unknown: false,
+            trusted: true,
+        };
+    }
+    if want_buffers && let Some(offsets) = buffers_preflight_offsets {
+        buffers.set_preflighted_offsets(offsets);
+    }
+    let mut out = if journal_armed.is_some() || want_lifetimes || want_dma || want_buffers {
+        collector.run_with_journal(
+            &mut kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut dma,
+            &mut buffers,
+            &mut clock,
+            &mut signal,
+            writer,
+        )
     } else {
         collector.run(&mut kernel, &mut clock, &mut signal, writer)
     };
@@ -2624,10 +3761,12 @@ pub fn repair_warning_for<W: WriterSource>(output: &str, writer: &W) -> String {
 mod tests {
     use super::{
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
-        is_load_errno_failure, journal_takes_ordinary_path, load_fail_channel,
-        loadcheck_bridge_sha, ownership_warning, parse_requested_caps, refusal_fix,
-        render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
-        resolve_object, run_collector_with, split_site, stamp_load_refusal_code,
+        is_load_errno_failure, journal_owned_module_stable, journal_takes_ordinary_path,
+        lifetimes_pre_decision, lifetimes_runtime_decision, lifetimes_selected_required,
+        load_fail_channel, loadcheck_bridge_sha, ownership_warning, parse_requested_caps,
+        refusal_fix, render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
+        resolve_explicit_doc, resolve_object, run_collector_with, split_site,
+        stamp_load_refusal_code,
     };
     use crate::bpf::session::{Channel, SessionError, format_failed_link, spec_for_program};
     use crate::capture::collector::EXIT_REFUSAL;
@@ -2636,6 +3775,9 @@ mod tests {
     };
     use crate::capture::collector::{Collector, CollectorConfig, EXIT_OK, RunResult};
     use crate::capture::kernel::session_message;
+    use crate::capture::lifetimes::{
+        LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
+    };
     use crate::capture::live::WriterSource;
     use crate::capture::loadcheck::parse_load_refusal;
     use crate::cli::report::refusal_stderr_lines;
@@ -2659,6 +3801,18 @@ mod tests {
             value: value.to_string(),
             detail: detail.to_string(),
         }
+    }
+
+    #[test]
+    fn shipping_record_asserts_no_owned_module() {
+        // Both shipping journal paths (journal-only and
+        // mixed) resolve owned-module stability through the
+        // one decision: no owned module is asserted, so the
+        // owned caller labels stay zeroed and the oracle
+        // witness attributes driven tuples by exact
+        // ordered tuple-sequence agreement plus the
+        // independent tracer counters.
+        assert!(!journal_owned_module_stable());
     }
 
     #[test]
@@ -2702,26 +3856,40 @@ mod tests {
     }
 
     #[test]
-    fn caps_planned_parse_as_unwired() {
-        // Unwired planned ids parse like journal ids and land
-        // in `unwired` for the exit-3 treatment; wired-only
-        // requests carry an empty unwired list.
-        let solo = parse_requested_caps("dma-paths");
+    fn caps_planned_parse_shipped() {
+        // Every planned id ships its adapter, so every
+        // planned request parses with an empty unwired
+        // list; the exit-3 unwired treatment below waits
+        // for the next planned id. Attempt injection still
+        // fires beside planned ids.
+        let solo = parse_requested_caps("host-interfaces");
         assert!(solo.ok, "{}", solo.err);
-        assert_eq!(solo.caps, vec!["dma-paths".to_string()]);
-        assert_eq!(solo.unwired, vec!["dma-paths".to_string()]);
-        let mixed = parse_requested_caps("attempt-trace,dma-paths");
+        assert_eq!(solo.caps, vec!["host-interfaces".to_string()]);
+        assert!(solo.unwired.is_empty());
+        let mixed = parse_requested_caps("attempt-trace,host-interfaces");
         assert!(mixed.ok, "{}", mixed.err);
-        assert_eq!(mixed.caps, vec!["attempt-trace", "dma-paths"]);
-        assert_eq!(mixed.unwired, vec!["dma-paths".to_string()]);
-        // Attempt injection still fires beside unwired ids.
-        let injected = parse_requested_caps("mapping-lifecycle,dma-paths");
+        assert_eq!(mixed.caps, vec!["attempt-trace", "host-interfaces"]);
+        assert!(mixed.unwired.is_empty());
+        let injected = parse_requested_caps("mapping-lifecycle,host-interfaces");
         assert!(injected.ok, "{}", injected.err);
         assert_eq!(
             injected.caps,
-            vec!["attempt-trace", "mapping-lifecycle", "dma-paths"]
+            vec!["attempt-trace", "mapping-lifecycle", "host-interfaces"]
         );
-        assert_eq!(injected.unwired, vec!["dma-paths".to_string()]);
+        assert!(injected.unwired.is_empty());
+        for planned in [
+            "census",
+            "object-lifetimes",
+            "dma-paths",
+            "shared-buffers",
+            "host-interfaces",
+            "mapping-inventory",
+            "exposure-context",
+        ] {
+            let parsed = parse_requested_caps(planned);
+            assert!(parsed.ok, "{planned}: {}", parsed.err);
+            assert!(parsed.unwired.is_empty(), "{planned} ships");
+        }
         let wired = parse_requested_caps("attempt-trace,mapping-lifecycle");
         assert!(wired.ok, "{}", wired.err);
         assert!(wired.unwired.is_empty());
@@ -2737,12 +3905,67 @@ mod tests {
         assert!(mapping.ok, "{}", mapping.err);
         assert_eq!(mapping.caps, vec!["mapping-inventory".to_string()]);
         assert!(mapping.unwired.is_empty());
+        let context = parse_requested_caps("exposure-context");
+        assert!(context.ok, "{}", context.err);
+        assert_eq!(context.caps, vec!["exposure-context".to_string()]);
+        assert!(context.unwired.is_empty());
         let both = parse_requested_caps("census,mapping-inventory");
         assert!(both.ok, "{}", both.err);
         assert!(both.unwired.is_empty());
         let census_mixed = parse_requested_caps("attempt-trace,census");
         assert!(census_mixed.ok, "{}", census_mixed.err);
         assert!(census_mixed.unwired.is_empty());
+        let dma = parse_requested_caps("dma-paths");
+        assert!(dma.ok, "{}", dma.err);
+        assert_eq!(dma.caps, vec!["dma-paths".to_string()]);
+        assert!(dma.unwired.is_empty());
+        let dma_mixed = parse_requested_caps("attempt-trace,dma-paths");
+        assert!(dma_mixed.ok, "{}", dma_mixed.err);
+        let buffers = parse_requested_caps("shared-buffers");
+        assert!(buffers.ok, "{}", buffers.err);
+        assert_eq!(buffers.caps, vec!["shared-buffers".to_string()]);
+        assert!(buffers.unwired.is_empty());
+        let buffers_mixed = parse_requested_caps("attempt-trace,shared-buffers");
+        assert!(buffers_mixed.ok, "{}", buffers_mixed.err);
+        assert!(dma_mixed.unwired.is_empty());
+    }
+
+    #[test]
+    fn buffers_events_only_requires_an_explicit_standalone_live_profile() {
+        use crate::capture::buffers::BUFFERS_PROFILE_NOT_ADMITTED;
+        use crate::model::exposure::CAP_SHARED_BUFFERS;
+        use crate::platform::profiles::{
+            BUFFERS_EVENTS_ONLY_PROFILE, Profile, parse_profile_bytes,
+        };
+        let doc = parse_profile_bytes(include_bytes!(
+            "../../profiles/explicit/linux-7.0.14-x86-buffers-events-only.json"
+        ))
+        .expect("experimental profile parses");
+        let decide = |doc: Profile, explicit: bool, capability: &str| {
+            decide_record(
+                "/nonexistent-buffers-readiness-root",
+                &scan_kernel(),
+                &[doc],
+                BUFFERS_EVENTS_ONLY_PROFILE,
+                explicit,
+                "",
+                "",
+                "",
+                capability,
+                "",
+                "",
+            )
+        };
+        let automatic = decide(doc.clone(), false, CAP_SHARED_BUFFERS);
+        assert_eq!(automatic.refusal, "no profile covers this kernel");
+        let mixed = decide(doc.clone(), true, "attempt-trace,shared-buffers");
+        assert_eq!(mixed.refusal_code, BUFFERS_PROFILE_NOT_ADMITTED);
+        assert!(mixed.refusal.contains("standalone"));
+        let mut validated = doc;
+        validated.status = "validated".to_string();
+        let forbidden = decide(validated, true, CAP_SHARED_BUFFERS);
+        assert_eq!(forbidden.refusal_code, BUFFERS_PROFILE_NOT_ADMITTED);
+        assert!(forbidden.refusal.contains("live verification"));
     }
 
     fn scan_kernel() -> KernelInfo {
@@ -2756,6 +3979,371 @@ mod tests {
 
     fn scan_profiles() -> Vec<crate::platform::profiles::Profile> {
         load_profiles(&fixture("tests/fixtures/scan/profiles")).expect("load profiles")
+    }
+
+    #[test]
+    fn lifetimes_live_binding_failure_refuses_own_code() {
+        // Explicit lifetimes-only admission with a
+        // failing live binding (the fixture BTF carries no
+        // set_memory_* functions) refuses case (i) — never
+        // the legacy partial admission.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/ok"),
+            &scan_kernel(),
+            &profiles,
+            &fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json"),
+            true,
+            &fixture("tests/fixtures/elf/ok.o"),
+            &fixture("tests/fixtures/elf/lc-ok.o"),
+            &fixture("tests/fixtures/elf/cp-ok.o"),
+            "object-lifetimes",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok, "live failure must refuse");
+        assert_ne!(decision.kind, "partial", "live failure never partial");
+        assert_eq!(decision.refusal_code, LIFETIMES_PROFILE_NOT_ADMITTED);
+        assert!(
+            decision.refusal.contains("live check failed"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    fn packaged_snp_doc() -> crate::platform::profiles::Profile {
+        let bytes = std::fs::read(fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json"))
+            .expect("packaged doc reads");
+        crate::platform::profiles::parse_profile_bytes(&bytes).expect("packaged doc parses")
+    }
+
+    #[test]
+    fn packaged_snp_doc_routes_both_envelope_variants() {
+        // One packaged document statically routes
+        // the journal-plus-lifetimes envelope with and
+        // without legacy channels — the static pre-decision
+        // clears for both selections under explicit choice.
+        use crate::model::exposure::{CAP_ATTEMPT_TRACE, CAP_OBJECT_LIFETIMES};
+        let doc = packaged_snp_doc();
+        let path = fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json");
+        for caps in [
+            vec![CAP_OBJECT_LIFETIMES.to_string()],
+            vec![
+                CAP_ATTEMPT_TRACE.to_string(),
+                CAP_OBJECT_LIFETIMES.to_string(),
+            ],
+        ] {
+            let decision = lifetimes_pre_decision(
+                &caps,
+                &scan_kernel(),
+                std::slice::from_ref(&doc),
+                &path,
+                true,
+            );
+            assert!(decision.is_none(), "variant routes: {caps:?}");
+        }
+    }
+
+    #[test]
+    fn default_lifetimes_refuses_despite_manifest_listing() {
+        // The manifest lists the packaged SNP
+        // document, but default selection still refuses case
+        // (i) — lifetimes default-binding needs validated
+        // standing, and no shipped document carries it.
+        use crate::model::exposure::CAP_OBJECT_LIFETIMES;
+        let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
+        assert!(
+            profiles
+                .iter()
+                .any(|doc| doc.profile_id == "linux-7.0.14-x86-lifetimes-snp"),
+            "manifest lists the packaged document"
+        );
+        let caps = vec![CAP_OBJECT_LIFETIMES.to_string()];
+        let refusal =
+            lifetimes_pre_decision(&caps, &scan_kernel(), &profiles, "", false).expect("refuses");
+        assert_eq!(refusal.code, LIFETIMES_PROFILE_NOT_ADMITTED);
+        assert_eq!(refusal.exit_code, EXIT_REFUSAL);
+    }
+
+    #[test]
+    fn packaged_snp_doc_routes_lifecycle_and_copy_selections() {
+        // The packaged document binds
+        // the legacy mapping-lifecycle and copy-actual
+        // selections from the frozen mixed envelope —
+        // capabilities declared, hooks bound.
+        use super::selection_gap;
+        use crate::model::exposure::{
+            CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+        };
+        use crate::platform::profiles::tracing_gap;
+        let doc = packaged_snp_doc();
+        for caps in [
+            vec![CAP_MAPPING_LIFECYCLE.to_string()],
+            vec![CAP_COPY_ACTUAL.to_string()],
+            vec![
+                CAP_OBJECT_LIFETIMES.to_string(),
+                CAP_MAPPING_LIFECYCLE.to_string(),
+                CAP_COPY_ACTUAL.to_string(),
+            ],
+        ] {
+            assert!(
+                selection_gap(&doc, &caps).is_empty(),
+                "lc/cp declares: {caps:?}"
+            );
+            assert!(tracing_gap(&doc, &caps).is_empty(), "lc/cp binds: {caps:?}");
+        }
+    }
+
+    #[test]
+    fn default_lc_refusal_unchanged_by_packaged_declarations() {
+        // Characterization (green both
+        // sides by design, not a RED pin): ordinary
+        // selections prepend the attempt leg, so hook
+        // admission gates before live verification and all
+        // three manifest documents fail closed identically
+        // on this fixture. The widened packaged
+        // declarations change no default-lifecycle outcome:
+        // the refusal stays the shared admission failure
+        // with the generic code, never a selection gap.
+        // (Reworks the narrower-doc pin, whose omit
+        // premise the new declarations retire; omitter
+        // precedence stays pinned below with a synthetic
+        // doc, and the new declarations stay RED-pinned by
+        // the routing pins.)
+        let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
+        assert!(
+            profiles
+                .iter()
+                .any(|doc| doc.profile_id == "linux-7.0.14-x86-lifetimes-snp"),
+            "manifest lists the packaged document"
+        );
+        let decision = decide_record(
+            &fixture("tests/fixtures/capabilities/ordinary-7.0"),
+            &scan_kernel(),
+            &profiles,
+            "",
+            false,
+            &fixture("tests/fixtures/elf/ok.o"),
+            &fixture("tests/fixtures/elf/lc-ok.o"),
+            &fixture("tests/fixtures/elf/cp-ok.o"),
+            "mapping-lifecycle",
+            &fixture("profiles"),
+            "",
+        );
+        assert!(!decision.ok, "admission failures refuse");
+        assert!(
+            !decision.refusal.contains("unsupported by"),
+            "{}",
+            decision.refusal
+        );
+        assert_eq!(decision.refusal, "layout: missing field common_type");
+        assert_eq!(decision.refusal_code, "profile");
+    }
+
+    #[test]
+    fn pool_verdict_prefers_declaring_doc_over_narrower_doc() {
+        // Pool verdicts are
+        // last-wins; docs that declare the requested caps
+        // judge after docs that omit them. The packaged SNP
+        // doc now declares the legacy channels, so the
+        // omitter role moves to a synthetic doc (the
+        // partial minus its lifecycle capability) while the
+        // precedence property stays identical.
+        let bytes = std::fs::read(fixture("tests/fixtures/scan/profiles/lc-missing.json"))
+            .expect("partial doc reads");
+        let partial =
+            crate::platform::profiles::parse_profile_bytes(&bytes).expect("partial doc parses");
+        let mut omitter = partial.clone();
+        omitter.profile_id = "pool-omitter".to_string();
+        omitter.caps.retain(|cap| cap.id != "mapping-lifecycle");
+        let profiles = vec![partial, omitter];
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/ok"),
+            &scan_kernel(),
+            &profiles,
+            "",
+            false,
+            &fixture("tests/fixtures/elf/ok.o"),
+            &fixture("tests/fixtures/elf/lc-ok.o"),
+            &fixture("tests/fixtures/elf/cp-ok.o"),
+            "mapping-lifecycle",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok, "all pool docs gap");
+        assert!(
+            !decision.refusal.contains("pool-omitter"),
+            "{}",
+            decision.refusal
+        );
+        assert!(
+            decision.refusal.contains("missing frozen hook"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn manifest_id_selection_binds_snp_doc() {
+        // Explicit ID selection resolves the
+        // packaged document through the manifest-backed
+        // lookup, declaring both envelope variants.
+        let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
+        let doc = resolve_explicit_doc("linux-7.0.14-x86-lifetimes-snp", &profiles, &scan_kernel())
+            .expect("ID resolves");
+        let caps: Vec<String> = doc.caps.iter().map(|cap| cap.id.clone()).collect();
+        assert!(caps.iter().any(|cap| cap == "object-lifetimes"));
+        assert!(caps.iter().any(|cap| cap == "attempt-trace"));
+        // The packaged ID also binds
+        // the legacy envelope selections.
+        assert!(caps.iter().any(|cap| cap == "mapping-lifecycle"));
+        assert!(caps.iter().any(|cap| cap == "copy-actual"));
+    }
+
+    #[test]
+    fn lifetimes_runtime_leg_judges_guest_evidence() {
+        // The runtime leg judges after live
+        // binding clears — direct pin of its guest table.
+        use crate::platform::evidence::{GuestInfo, HypervInfo};
+        let absent = HypervInfo {
+            present: "absent".to_string(),
+            isolation: "unknown".to_string(),
+            paravisor: "unknown".to_string(),
+            asserted: false,
+            conflict: String::new(),
+        };
+        let snp = GuestInfo {
+            tech: "snp".to_string(),
+            signals: Vec::new(),
+            asserted: false,
+            conflict: String::new(),
+        };
+        assert!(lifetimes_runtime_decision(&snp, &absent, "snp", "").is_none());
+        for (tech, conflict) in [
+            ("ordinary", ""),
+            ("unknown", ""),
+            ("snp", "sev-guest and tdx-guest nodes both present"),
+        ] {
+            let guest = GuestInfo {
+                tech: tech.to_string(),
+                signals: Vec::new(),
+                asserted: false,
+                conflict: conflict.to_string(),
+            };
+            let refusal = lifetimes_runtime_decision(&guest, &absent, "snp", "").expect("refuses");
+            assert_eq!(refusal.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
+            assert_eq!(refusal.exit_code, EXIT_REFUSAL);
+            assert_eq!(
+                refusal.diagnostic,
+                "snp runtime evidence is not bound by the profile"
+            );
+            assert_eq!(
+                refusal.fix,
+                "run inside an SNP guest with the SNP lifetimes profile"
+            );
+        }
+    }
+
+    #[test]
+    fn lifetimes_runtime_leg_generalizes_technology_and_topology() {
+        // TDX-required legs admit TDX evidence with the TDX
+        // strings; undeclared legs refuse with the undeclared
+        // strings; Hyper-V documents refuse unknown and
+        // mismatched peers with per-required fixes; standalone
+        // documents refuse Hyper-V-present guests.
+        use crate::capture::lifetimes::LIFETIMES_PEER_TOPOLOGY_NOT_BOUND;
+        use crate::platform::evidence::{GuestInfo, HypervInfo};
+        let guest = |tech: &str| GuestInfo {
+            tech: tech.to_string(),
+            signals: Vec::new(),
+            asserted: false,
+            conflict: String::new(),
+        };
+        let hyperv = |present: &str, paravisor: &str| HypervInfo {
+            present: present.to_string(),
+            isolation: "tdx".to_string(),
+            paravisor: paravisor.to_string(),
+            asserted: true,
+            conflict: String::new(),
+        };
+        let absent = HypervInfo {
+            present: "absent".to_string(),
+            isolation: "unknown".to_string(),
+            paravisor: "unknown".to_string(),
+            asserted: false,
+            conflict: String::new(),
+        };
+        assert!(lifetimes_runtime_decision(&guest("tdx"), &absent, "tdx", "").is_none());
+        let refusal =
+            lifetimes_runtime_decision(&guest("snp"), &absent, "tdx", "").expect("refuses");
+        assert_eq!(refusal.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
+        assert_eq!(
+            refusal.diagnostic,
+            "tdx runtime evidence is not bound by the profile"
+        );
+        assert_eq!(
+            refusal.fix,
+            "run inside a TDX guest with the TDX lifetimes profile"
+        );
+        let refusal = lifetimes_runtime_decision(&guest("tdx"), &absent, "", "").expect("refuses");
+        assert_eq!(
+            refusal.diagnostic,
+            "no runtime technology is declared by the profile"
+        );
+        assert_eq!(
+            refusal.fix,
+            "select a lifetimes profile that declares its runtime technology"
+        );
+        let host = hyperv("present", "absent");
+        assert!(
+            lifetimes_runtime_decision(&guest("tdx"), &host, "tdx", "hyperv-host").is_none(),
+            "matching Hyper-V binding admits"
+        );
+        let unknown = HypervInfo::default();
+        let refusal = lifetimes_runtime_decision(&guest("tdx"), &unknown, "tdx", "hyperv-host")
+            .expect("refuses");
+        assert_eq!(refusal.code, LIFETIMES_PEER_TOPOLOGY_NOT_BOUND);
+        assert_eq!(
+            refusal.diagnostic,
+            "peer topology is not bound by the profile"
+        );
+        assert_eq!(
+            refusal.fix,
+            "run inside a Hyper-V guest whose host topology is bound by the profile"
+        );
+        let refusal = lifetimes_runtime_decision(&guest("tdx"), &host, "tdx", "").expect("refuses");
+        assert_eq!(refusal.code, LIFETIMES_PEER_TOPOLOGY_NOT_BOUND);
+        assert_eq!(
+            refusal.fix,
+            "run outside Hyper-V or select a Hyper-V lifetimes profile"
+        );
+    }
+
+    #[test]
+    fn lifetimes_selected_required_resolves_selected_doc() {
+        // The selector names the required pair plus the doc
+        // id: explicit selections resolve their document,
+        // the packaged SNP document resolves the retained
+        // pair, and unrequested caps resolve nothing.
+        use crate::model::exposure::CAP_OBJECT_LIFETIMES;
+        let doc = packaged_snp_doc();
+        let caps = vec![CAP_OBJECT_LIFETIMES.to_string()];
+        let kernel = scan_kernel();
+        let found = lifetimes_selected_required(
+            &caps,
+            &kernel,
+            std::slice::from_ref(&doc),
+            &fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json"),
+            true,
+        )
+        .expect("explicit SNP resolves");
+        assert_eq!(found.0, "snp");
+        assert!(found.1.is_empty());
+        assert_eq!(found.2, "linux-7.0.14-x86-lifetimes-snp");
+        assert!(
+            lifetimes_selected_required(&[], &kernel, std::slice::from_ref(&doc), "", false)
+                .is_none()
+        );
     }
 
     #[test]
@@ -2808,13 +4396,15 @@ mod tests {
     }
 
     #[test]
-    fn service_unwired_channel_refuses_pre_decision() {
-        // Standalone and mixed unwired requests refuse with
-        // the channel-less code before profiles, hooks, or
-        // objects are considered: the mixed half never
-        // records alone.
+    fn service_host_channel_refuses_pre_decision() {
+        // The ordinary scan decision never admits host:
+        // standalone and mixed requests refuse closed with
+        // the binding code before profiles, hooks, or
+        // objects are considered. The host-only path owns
+        // host-interfaces end to end; a direct call lands
+        // here.
         let profiles = scan_profiles();
-        for want in ["dma-paths", "attempt-trace,dma-paths"] {
+        for want in ["host-interfaces", "attempt-trace,host-interfaces"] {
             let decision = decide_record(
                 &fixture("tests/fixtures/scan/ok"),
                 &scan_kernel(),
@@ -2829,13 +4419,8 @@ mod tests {
                 "",
             );
             assert!(!decision.ok, "want {want}");
-            assert_eq!(decision.refusal_code, "no-record-channel", "want {want}");
-            assert!(
-                decision.refusal.contains("dma-paths")
-                    && decision.refusal.contains("has no record channel"),
-                "want {want}: {}",
-                decision.refusal
-            );
+            assert_eq!(decision.refusal_code, "profile", "want {want}");
+            assert_eq!(decision.refusal, "host_profile_not_admitted", "want {want}");
         }
     }
 
@@ -3167,13 +4752,20 @@ mod tests {
     }
 
     #[test]
-    fn service_run_unwired_channel_refuses_pre_attach() {
-        // The run path refuses unwired channels before
-        // evidence, profiles, journal, or output: the
-        // nonexistent root and profiles dir below would
-        // refuse first if the check ran any later. Both
-        // standalone and mixed requests refuse alike.
-        for want in ["dma-paths", "attempt-trace,dma-paths"] {
+    fn service_run_host_refuses_pre_attach() {
+        // The run path refuses host selections before
+        // evidence, native, or output: standalone through
+        // host discovery (the nonexistent profiles dir
+        // below refuses closed), mixed through the
+        // host-mix refusal ahead of admission.
+        for (want, code, diagnostic) in [
+            ("host-interfaces", "", "host_profile_not_admitted"),
+            (
+                "attempt-trace,host-interfaces",
+                "mixed-envelope-unsupported",
+                "host interfaces cannot record with other selections: mixed envelope unsupported",
+            ),
+        ] {
             let mut opts = run_opts();
             opts.capabilities = want.to_string();
             let mut writer = NullWriter;
@@ -3184,12 +4776,43 @@ mod tests {
                 &mut writer,
             );
             assert_eq!(out.exit_code, EXIT_REFUSAL, "want {want}");
-            assert_eq!(out.code, "no-record-channel", "want {want}");
+            assert_eq!(out.code, code, "want {want}");
+            assert_eq!(out.diagnostic, diagnostic, "want {want}");
+            assert!(out.trusted, "want {want}");
+        }
+    }
+
+    #[test]
+    fn service_run_journal_plus_exposure_refuses_pre_attach() {
+        // The session envelope carries exposure or a
+        // journal block, never both, so a mixed request
+        // refuses before journal admission, attach, or
+        // output: the nonexistent root and profiles dir
+        // below would refuse first if the check ran any
+        // later. Every exposure mix refuses alike until
+        // the mixed envelope is supported.
+        for want in [
+            "conversion-journal,exposure-context",
+            "conversion-journal,census",
+            "conversion-journal,mapping-inventory",
+            "conversion-journal,dma-paths",
+            "conversion-journal,shared-buffers",
+            "attempt-trace,conversion-journal,exposure-context",
+        ] {
+            let mut opts = run_opts();
+            opts.capabilities = want.to_string();
+            let mut writer = NullWriter;
+            let out = run_collector_with(
+                "/nonexistent-evidence-root-xyz",
+                "/nonexistent-profiles-dir-xyz",
+                opts,
+                &mut writer,
+            );
+            assert_eq!(out.exit_code, EXIT_REFUSAL, "want {want}");
+            assert_eq!(out.code, "mixed-envelope-unsupported", "want {want}");
             assert!(
-                out.diagnostic.contains("dma-paths")
-                    && out.diagnostic.contains("has no record channel"),
-                "want {want}: {}",
-                out.diagnostic
+                out.end_reason.is_empty() && out.outcome.is_empty(),
+                "want {want}: no capture ran"
             );
             assert!(out.trusted, "want {want}");
         }
@@ -3234,17 +4857,27 @@ mod tests {
             true,
             &caps(&["conversion-journal"])
         ));
-        // Hookless exposure takes the ordinary path: the
-        // journal-only path records no census or mapping
-        // rows.
-        assert!(journal_takes_ordinary_path(false, &caps(&["census"])));
-        assert!(journal_takes_ordinary_path(
+        // Hookless exposure never takes the ordinary
+        // path with a journal: the entry point refuses
+        // the mix before admission (the envelope carries
+        // one block or the other, never both).
+        assert!(!journal_takes_ordinary_path(false, &caps(&["census"])));
+        assert!(!journal_takes_ordinary_path(
             false,
             &caps(&["mapping-inventory"])
         ));
-        assert!(journal_takes_ordinary_path(
+        assert!(!journal_takes_ordinary_path(
             false,
-            &caps(&["conversion-journal", "census", "mapping-inventory"])
+            &caps(&["exposure-context"])
+        ));
+        assert!(!journal_takes_ordinary_path(
+            false,
+            &caps(&[
+                "conversion-journal",
+                "census",
+                "mapping-inventory",
+                "exposure-context",
+            ])
         ));
         // Journal alone stays journal-only.
         assert!(!journal_takes_ordinary_path(
@@ -3282,10 +4915,37 @@ mod tests {
     }
 
     #[test]
+    fn service_context_only_skips_tracing_admission() {
+        // Hookless exposure-context admits on a host
+        // with no tracefs, no BTF, and no config: the
+        // resample reads control files, so the tracing
+        // stack must not gate it.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            &fixture("tests/fixtures/scan/profiles/context-ref.json"),
+            true,
+            "",
+            "",
+            "",
+            "exposure-context",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(decision.ok, "{}", decision.refusal);
+        assert_eq!(decision.kind, "candidate");
+        assert_eq!(decision.off_loc, -1);
+        assert!(decision.tp_system.is_empty());
+        assert_eq!(decision.measured_format.state, "unmeasured");
+    }
+
+    #[test]
     fn service_attempt_still_needs_tracepoint_format() {
-        // The hookless skip is census-only: attempt-trace
-        // on the same bare root refuses naming the
-        // unreadable tracepoint format.
+        // The hookless skip is hookless-only:
+        // attempt-trace on the same bare root refuses
+        // naming the unreadable tracepoint format.
         let profiles = scan_profiles();
         let decision = decide_record(
             &fixture("tests/fixtures/scan/notracing"),
@@ -3308,6 +4968,59 @@ mod tests {
             "{}",
             decision.refusal
         );
+    }
+
+    #[test]
+    fn page_coherent_dma_requires_explicit_standalone_live_admission() {
+        let doc = crate::platform::profiles::parse_profile_bytes(include_bytes!(
+            "../../profiles/explicit/linux-x86-64-dma-page-coherent.json"
+        ))
+        .expect("narrow profile");
+        assert_eq!(doc.profile_id, super::DMA_PAGE_PROFILE);
+        let kernel = scan_kernel();
+        let root = fixture("tests/fixtures/scan/notracing");
+        let profiles_dir = fixture("tests/fixtures/scan/profiles");
+        let decide = |docs: &[crate::platform::profiles::Profile], selector: &str, caps: &str| {
+            decide_record(
+                &root,
+                &kernel,
+                docs,
+                selector,
+                !selector.is_empty(),
+                "",
+                "",
+                "",
+                caps,
+                &profiles_dir,
+                "",
+            )
+        };
+        let default = decide(std::slice::from_ref(&doc), "", "dma-paths");
+        assert!(!default.ok);
+        assert!(
+            default.refusal.contains("no profile covers"),
+            "{}",
+            default.refusal
+        );
+        let mixed = decide(
+            std::slice::from_ref(&doc),
+            &doc.profile_id,
+            "dma-paths,attempt-trace",
+        );
+        assert!(!mixed.ok);
+        assert!(
+            mixed.refusal.contains("requires standalone dma-paths"),
+            "{}",
+            mixed.refusal
+        );
+        let mut wrong_status = doc.clone();
+        wrong_status.status = "validated".into();
+        let exact_without_live = decide(
+            std::slice::from_ref(&wrong_status),
+            &wrong_status.profile_id,
+            "dma-paths",
+        );
+        assert!(!exact_without_live.ok);
     }
 
     #[test]
@@ -3428,6 +5141,65 @@ mod tests {
     }
 
     #[test]
+    fn service_fallback_refuses_undeclared_context() {
+        // Scan mode without an explicit profile: the only
+        // manifest profile never declared
+        // exposure-context, so the partial fallback must
+        // refuse instead of recording under it.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            "",
+            false,
+            "",
+            "",
+            "",
+            "exposure-context",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("unsupported by"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn service_fallback_refuses_hooked_context_doc() {
+        // A doc declaring exposure-context with hooks
+        // binds nothing frozen: the in-loop tracing
+        // check skips it, and the fallback must not
+        // admit it leniently.
+        let raw = std::fs::read(fixture("tests/fixtures/scan/profiles/context-hooked.json"))
+            .expect("read doc");
+        let doc = crate::platform::profiles::parse_profile_bytes(&raw).expect("parse doc");
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &[doc],
+            "",
+            false,
+            "",
+            "",
+            "",
+            "exposure-context",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("binds no frozen")
+                || decision.refusal.contains("not a tracing hook"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
     fn service_run_census_cell_unknown_refuses() {
         // Census on a contradicted guest verdict refuses
         // naming the gap before profiles, attach, or output:
@@ -3474,6 +5246,74 @@ mod tests {
             out.diagnostic
         );
         assert!(out.trusted);
+    }
+
+    #[test]
+    fn service_run_context_cell_unknown_refuses() {
+        // Context on a contradicted guest verdict refuses
+        // naming the gap before profiles, attach, or
+        // output: coverage names an exact cell or nothing.
+        let mut opts = run_opts();
+        opts.capabilities = "exposure-context".to_string();
+        let mut writer = NullWriter;
+        let out = run_collector_with(
+            &fixture("tests/fixtures/capabilities/conflicting-evidence"),
+            "/nonexistent-profiles-dir-xyz",
+            opts,
+            &mut writer,
+        );
+        assert_eq!(out.exit_code, EXIT_REFUSAL);
+        assert_eq!(out.code, "profile");
+        assert!(
+            out.diagnostic
+                .contains("platform cell unknown for exposure-context"),
+            "{}",
+            out.diagnostic
+        );
+        assert!(out.trusted);
+    }
+
+    #[test]
+    fn exposure_cell_names_hyperv_cell_on_proven_isolation() {
+        // Proven Hyper-V isolation names the hyper-v cell
+        // on every exposure lane (§5.4 census row shape);
+        // a proven-absent bus defers to the guest mapping,
+        // and an unrequested capability maps empty.
+        use crate::model::exposure::CAP_CENSUS;
+        use crate::platform::evidence::{GuestInfo, HypervInfo};
+        let guest = GuestInfo {
+            tech: "snp".to_string(),
+            signals: Vec::new(),
+            asserted: true,
+            conflict: String::new(),
+        };
+        let proven = HypervInfo {
+            present: "present".to_string(),
+            isolation: "snp".to_string(),
+            paravisor: "present".to_string(),
+            asserted: true,
+            conflict: String::new(),
+        };
+        let absent = HypervInfo {
+            present: "absent".to_string(),
+            isolation: "unknown".to_string(),
+            paravisor: "unknown".to_string(),
+            asserted: false,
+            conflict: String::new(),
+        };
+        let caps = vec![CAP_CENSUS.to_string()];
+        assert_eq!(
+            super::exposure_cell(&caps, CAP_CENSUS, &guest, &proven),
+            Ok("hyper-v".to_string())
+        );
+        assert_eq!(
+            super::exposure_cell(&caps, CAP_CENSUS, &guest, &absent),
+            Ok("sev-snp".to_string())
+        );
+        assert_eq!(
+            super::exposure_cell(&[], CAP_CENSUS, &guest, &proven),
+            Ok(String::new())
+        );
     }
 
     #[test]

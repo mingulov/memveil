@@ -21,7 +21,10 @@ SCHEMA = "memveil-candidate/2"
 ORIGIN = "local-build"
 ROLES = frozenset({"bundle", "deb", "rpm", "source", "sbom", "provenance"})
 BPF_OBJECTS = ("swiotlb_attempt.bpf.o", "swiotlb_lifecycle.bpf.o",
-               "swiotlb_copy.bpf.o", "conversion_journal.bpf.o")
+               "swiotlb_copy.bpf.o", "conversion_journal.bpf.o",
+               "direct_map.bpf.o", "lifetimes.bpf.o", "dma.bpf.o",
+               "shared_buffers.bpf.o", "host_ghcb.bpf.o",
+               "host_tdx.bpf.o", "host_vmbus.bpf.o")
 DOCUMENT_LIMIT = 16 * 1024 * 1024
 
 

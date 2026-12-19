@@ -6,6 +6,13 @@ A capture directory holds exactly two files: `session.json`
 record per line). Both are allowlisted metadata; there is no
 free-form payload channel.
 
+**Metadata is not anonymous.** A DMA-BUF capture can retain inode numbers in
+source-specific fields and evidence IDs. PCI device scopes, queue indices,
+profile names and the capture's boot identity can also distinguish a machine
+or workload. The JSON `observations` summary groups facts rather than exporting
+raw handles, but the complete report (including policy evidence IDs) and the raw
+capture are not anonymized. Check both before sharing them.
+
 ## Persisted per bounce attempt
 
 - Monotonic timestamp (`ts_ns`), sequence number.

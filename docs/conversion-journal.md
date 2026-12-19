@@ -1,13 +1,13 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Conversion journal contract
 
-This is a source-reviewed **provisional** development contract. No journal
-profile is admitted for normal collection. Contract fixtures prove parsing,
-normalization and accounting boundaries, never confidential-memory behavior.
-The runtime producer, replay integration and CLI integration must use this
-contract; their existence and admission are separate checks. Normal requests
-for an unadmitted journal return collection-unavailable exit 3. There is no
-public unsafe override. Existing ordinary capture behavior remains available.
+The conversion journal is an experimental, opt-in capture of wrapper
+requests and results. The provisional default always refuses live collection.
+An explicit profile must bind the live configuration, BTF, object and guest
+runtime; no version string or profile status alone is enough. An unavailable
+binding returns exit 3 before attaching or creating a capture. There is no
+unsafe override. Offline fixtures exercise parsing, normalization, accounting
+and replay without claiming a confidential-memory transition.
 
 ## Source meaning and admission
 
@@ -29,39 +29,144 @@ rollback. AMD prepare/finish operations provide no persistent physical identity.
 Early/boot conversion, pre-attach requests, MMIO, kexec/accept paths and other
 unobserved interfaces remain excluded.
 
-The provisional profile deliberately has null config, BTF and object hashes.
-Null is an unmet assumption, never a wildcard match. Admission requires exact
-source/config/BTF/object bindings, BTF signature agreement, all four real hooks,
-enabled SNP evidence, independent owned native tuples, window/loss checks and
-caller measurements when requested. Kernel eligibility starts at 6.11; version
-alone admits nothing. The upstream snapshot does not admit a distribution image.
-Any kprobe alternative needs its own profile and equivalent evidence; no fallback
-is implicit. The existing statically linked loader interface remains sufficient
-for the selected fentry/fexit route; no dependency revision is implied here.
+Null bindings are unmet assumptions, never wildcards. The retained
+standalone SNP journal profile declares exact config, BTF and object hashes.
+That declaration applies only to the matching image and object, not all SNP
+guests and not a new binary rebuilt from the same source. The standalone TDX
+and four Hyper-V journal candidates select their declared runtime and peer
+topology, but ship without these exact bindings and refuse live collection.
+The necessary kernel floor is 6.11; an otherwise eligible release or a
+different distribution image does not admit a source. Admission, actual
+attachment and complete observation remain separate. A profile status word
+does not qualify an artifact. Caller measurements require separate evidence.
+
+The standalone TDX and two Hyper-V TDX **journal** templates describe
+prepare/finish hooks. The shipped journal producer and native attachment
+catalogue observe the generic wrappers described above. Those declarations
+are not interchangeable: matching hashes alone would not demonstrate that
+the attached hook set and ABI implement a TDX journal template. The separate
+TDX `host-interfaces` object and its synthetic replay do not qualify the
+`conversion-journal` source or establish live hardware behavior.
+
+## Conversion witness
+
+Shipping `record` asserts no owned module, so driven tuples carry unresolved
+callers (the owned labels stay zeroed on both the journal-only and the mixed
+path); no capture from the shipping path can bear an owned caller label. The
+conversion witness attributes the driven tuples without one, as a
+retained shipping-capture exact ordered comparison over one independently
+recorded worker interval (executable form: `check_conversion_witness` in the
+owned-region oracle):
+
+- One worker interval: the judge takes the retained worker-receipt
+  bytes (the oracle epoch the worker drove, the driven pages, the
+  successful rows/cleanup, and the worker-measured start/end
+  monotonic nanoseconds on the capture clock), the retained shipping
+  session bytes, the retained shipping event bytes, the native ledger
+  text, and the retained tracer artifact (the runner-measured tracer
+  interval plus the raw tracer output). The driven window is the
+  worker epoch, never a caller label. The session epoch must equal
+  it; the ledger epochs must equal it; a different retained capture
+  refuses even when its tuples would otherwise match, so separately
+  supplied tuples can never be assembled across workers.
+- Spanning execution: the session window must span the worker
+  interval and end at observation end, and every matched event must
+  name the session and epoch, exit inside the session window and the
+  worker interval, and enter inside the half-open admission window —
+  so the capture provably observed this execution. The tracer
+  interval must span the worker interval on the same clock, binding
+  its counts to this execution.
+- Ordered tuple sequences with cardinality: the capture's matched
+  `(direction, pages, result)` sequence, derived here from the
+  retained shipping events in seq order, must equal the
+  region-oracle ledger sequence, parsed here from the ledger text in
+  ledger order, element for element. Order and duplicates are
+  significant: a swap, a missing or stray tuple, or a collapsed
+  duplicate breaks the witness. Directions map across vocabularies
+  (ledger `shared`/`private` versus event `decrypt`/`encrypt` with
+  the matching requested state); pages and result compare exactly.
+  Foreign event kinds and owned caller labels refuse.
+- Independent attribution: the four tracer counters (`shared_entry`,
+  `private_entry`, `shared_exit`, `private_exit`), parsed here from
+  the retained tracer artifact rather than the journal transport,
+  must each read exactly 1. Exact sequence agreement plus the
+  independent counts is the attribution; a stray conversion breaks
+  the sequence or the counts.
+- Measured quality from the capture: the quality derives here from
+  the retained shipping session, and there is no separate quality
+  input. The capture must be finalized with exactly two entries,
+  exits, and matched results, zero unmatched/exhaustion/drop/invalid
+  counters, all measured, and zero measured detail loss.
+- Retained unknowns: terminal loss stays uncounted (no loss total is
+  claimed, not even zero), quiescence stays unobserved, missed
+  callbacks stay unobservable (null with the unobservable reason),
+  and closure stays unproved. Unknown is not zero: a capture claiming
+  any of these values never verifies.
+
+Any future verified owned-module stability re-pins this witness with its
+proof; until then the witness above is the only attribution the shipping
+path offers.
 
 ## Selection
 
 `record --capability conversion-journal` and the equivalent live `top` request
-select only the journal. They must work independently of attempt-hook admission.
-Omitting capabilities keeps the ordinary attempt-only default. A list of ordinary
-capabilities keeps implicit attempts; a mixed journal/ordinary list also requires
-attempts. All explicitly requested channels must admit or the request returns 3;
-there is no substitution. Duplicate or unknown capability IDs are usage errors.
+select only the journal. Ordinary capabilities still select attempt-trace, and
+a journal plus ordinary-channel selection records both. A device filter applies
+only to ordinary DMA and cannot be used with a journal-only request. The
+combined journal-and-lifetimes selection produces a combined session; other
+journal/exposure combinations refuse before output. Duplicate or unknown
+capability IDs are usage errors.
 
-`--journal-object PATH` selects the packaged journal object explicitly; absent
-means normal object discovery. It requires the journal. `--journal-callers`
-requires the journal and enables bounded caller processing; it is off by default.
-`--device` is invalid with journal-only (exit 2). In mixed captures it filters
-ordinary DMA metrics only; journal observations remain global. Help, doctor,
-qualify, record and live top must expose the same selection/admission semantics.
-The pure `select_journal` model (`src/model/journal.rs`) freezes these rules
-for CLI integration. `journal_admission` returns an exit code and fixed
-reason after checking the requested channels against declared profile
-admission. A zero result means
-`ready_for_attachment`, never actual attachment or platform qualification.
-Provisional, unadmitted and unknown requested journal profiles return 3; an
-unrequested channel cannot cause refusal. Other ordinary capabilities retain
-their existing independent admission checks.
+Use `--journal-profile ID|PATH` to select the journal binding independently
+when the lifetimes leg also needs `--profile ID|PATH`. Without it the journal
+uses `--profile`, then falls back to the always-refusing provisional default.
+`--journal-object PATH` overrides the embedded conversion object; the object
+must still match the selected binding. `--journal-callers` enables bounded
+caller processing and is off by default. `doctor --capability conversion-journal
+--profile ID|PATH` checks the journal alone without loading anything. `qualify`
+mints local receipts for ordinary channels only and refuses journal requests.
+
+## Related guest observations
+
+These are separate capture selections, not interchangeable evidence.
+
+| Selection | What the implementation can retain | Where it is bounded |
+| --- | --- | --- |
+| `conversion-journal` | Matched wrapper requests/results, native outcomes, requested size and completeness; supports offline replay and verified-prefix recovery | No actual converted size, shared physical identity or proof of a privacy state |
+| `object-lifetimes` | Observed created/live/released/quarantined/unknown generations, with evidence links; can correlate a unique journal match | The six shipped SNP/TDX/Hyper-V references need verified hooks, exact runtime technology and peer topology. Journal-only results never create a lifetime; ambiguous matches remain unlinked |
+| `host-interfaces` | Standalone SNP GHCB interface-use outcomes, standalone TDX conversion requests/results (including requested share or restore) and separate VE observations, or Hyper-V VMBus channel/GPADL lifecycle facts, depending on the selected object | Select alone. All shipped host candidates lack exact runtime bindings and refuse; the adapter and offline fixtures do not establish live hardware support. Hyper-V host and paravisor are distinct bindings, not interchangeable. No host access, encryption-state or re-privatization verdict |
+
+Passive checks require no privileged workload. With an extracted bundle on
+`PATH`, the following commands name the distinct binding choices:
+
+```sh
+memveil doctor --capability conversion-journal --profile linux-7.0.14-x86-journal-snp
+memveil doctor --capability object-lifetimes --profile linux-7.0.14-x86-lifetimes-tdx
+memveil doctor --capability host-interfaces --host-profile linux-7.0.14-x86-host-tdx
+```
+
+On an ordinary Linux guest these are expected to refuse live collection (exit
+3), not to emit a clean measurement. On a matching authorized test guest,
+passive readiness still means only that a collection attempt can proceed.
+Run complementary host and journal/lifetimes captures as distinct observation
+windows; do not describe them as concurrent unless their evidence establishes
+that.
+
+To exercise the journal without hardware, run from a source checkout with
+the built or extracted CLI on `PATH`:
+
+```sh
+memveil report --format json tests/fixtures/journal/success
+memveil report --allow-partial tests/fixtures/journal/open-checkpoint
+memveil report --format text tests/fixtures/reader/lifetimes-combined-040-a
+```
+
+The first is a synthetic request/result report. The second recovers a verified
+prefix and exits 4. The third is a synthetic combined-envelope replay, not
+evidence of a real region transition. For actual retained exposure facts,
+use the text or Markdown report, or read the validated `session.json` and
+`events.ndjson`. A JSON report carries the coverage limitation instead of
+embedding exposure facts.
 
 ## Fixed wire
 
@@ -259,6 +364,9 @@ refuse rather than reinterpret data. Ordinary event kinds remain in mixed `0.2.0
 captures. The integrity `kinds` set is exactly the same ten event kind names,
 including zero counts. No extra event kind is needed for censored operations:
 those are explicit journal session counters, not fabricated native results.
+Journal-plus-lifetimes requests produce combined session 0.3.3 with a
+version-3 commitment; the reader still accepts earlier 0.3.1 combined
+sessions. Any other journal/exposure mix still refuses.
 
 `transition_result.data` contains direction/target, signed native requested pages,
 nullable requested pages/bytes, page size, signed native result, epoch, nullable

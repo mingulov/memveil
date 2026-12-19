@@ -48,13 +48,13 @@ fn flip_first(digest: &str) -> String {
 }
 
 #[test]
-fn collect_covers_fifteen_payload_files() {
+fn collect_covers_thirty_six_payload_files() {
     let (deb, rpm, bundle) = packages();
     let entries = h::payload::collect(&deb, &rpm, &bundle).expect("collect");
     let mut keys: Vec<String> = entries.keys().cloned().collect();
     keys.sort();
     assert_eq!(keys, h::payload::expected());
-    assert_eq!(keys.len(), 15);
+    assert_eq!(keys.len(), 36);
     for (logical, digest) in &entries {
         assert!(is_hex64(digest), "{logical}");
         assert_ne!(digest, &"0".repeat(64), "{logical}");
@@ -253,7 +253,7 @@ fn packaged_runtime_bytes_name_no_build_machine() {
     // remap keep the old bytes.
     let (deb, rpm, bundle) = packages();
     let members = h::payload::member_bytes(&deb, &rpm, &bundle).expect("member bytes");
-    assert_eq!(members.len(), 15);
+    assert_eq!(members.len(), 36);
     let needles = forbidden_path_needles();
     for (logical, bytes) in &members {
         for needle in &needles {
@@ -312,7 +312,7 @@ fn payload_hashes_match_collect() {
     let out = tmp.join("memveil.spdx.json");
     h::sbom::emit_spdx(&bundle, &deb, &rpm, &lock, &ebpf_lock, &out).expect("emit");
     let entries = h::payload::collect(&deb, &rpm, &bundle).expect("collect");
-    assert_eq!(entries.len(), 15);
+    assert_eq!(entries.len(), 36);
     for (logical, digest) in &entries {
         let probe =
             format!("[f['checksums'] for f in d['files'] if f['fileName'] == 'payload/{logical}']");
@@ -593,4 +593,27 @@ fn frozen_sbom_binds_full_payload_once() {
     )
     .expect_err("overwrite must fail");
     assert!(err.contains("refusing to overwrite"), "{err}");
+}
+
+#[test]
+fn budget_harness_excluded_from_packages() {
+    // The test-only harness binary (charge override plus
+    // admission bypass) must never ship: no member of any
+    // format carries it.
+    let (deb, rpm, bundle) = packages();
+    for member in h::tar_members(&bundle) {
+        assert!(
+            !member.name.contains("budget-harness"),
+            "tarball ships {}",
+            member.name
+        );
+    }
+    let (files, _dirs) = h::deb_listing(&deb);
+    for name in files.keys() {
+        assert!(!name.contains("budget-harness"), "deb ships {name}");
+    }
+    let db = h::scratch("rpm-harness-excluded").join("rpmdb");
+    for name in h::rpm_listing(&rpm, &db) {
+        assert!(!name.contains("budget-harness"), "rpm ships {name}");
+    }
 }

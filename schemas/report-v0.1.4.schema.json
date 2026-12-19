@@ -416,6 +416,9 @@
         },
         "unverified_bytes": {
           "$ref": "#/$defs/u64"
+        },
+        "commitment": {
+          "enum": ["verified", "absent"]
         }
       },
       "allOf": [

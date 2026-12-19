@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! CLI capability selection and compare-verb exits.
+//! CLI capability selection and the compare verb.
 //!
 //! This module resolves a requested capability list to a
 //! selection with its attempt-hook dependency, maps a run
-//! outcome to the frozen exit table, and sketches the
-//! compare verb as exit precedence over per-metric verdict
-//! rows the comparator lane emits. Capability ids, the
-//! composition rules, and the exits follow the frozen
-//! exposure catalog (`profiles/exposure/catalog.json`);
-//! unknown names and empty items refuse; unwired planned
-//! and journal channels parse but refuse as channel-less
-//! until their collection adapter ships.
+//! outcome to the frozen exit table, and runs the compare
+//! verb: two captures plus per-side role, workload, and epoch
+//! bindings compare metric by metric over paired samples,
+//! with exit precedence over the per-metric verdict rows the
+//! comparator lane emits. Capability ids, the composition
+//! rules, and the exits follow the frozen exposure catalog
+//! (`profiles/exposure/catalog.json`); unknown names and
+//! empty items refuse; unwired planned and journal channels
+//! parse but refuse as channel-less until their collection
+//! adapter ships.
 //! The frozen journal admission codes (`journal_profile_not_admitted`
 //! and its siblings) answer at the admission points (record, qualify,
 //! bind, doctor); this pure selection stage keeps its own frozen
@@ -43,10 +45,18 @@
 //! classifiers. This stage owns only the selection rules
 //! and exits.
 
-use crate::model::exposure::{
-    COMPATIBILITIES, DEFAULT_CAPABILITY, ORDINARY_CAPABILITIES, is_adapter_shipped,
-    is_journal_capability, is_ordinary_capability, is_planned_capability, split_capability_items,
+use crate::analysis::exposure_compare::{
+    Comparison, ExtractedSide, compare_extracted, extract_side_with_readouts, is_metric_selector,
 };
+use crate::cli::report::{sanitize_diagnostic, write_stderr};
+use crate::model::exposure::{
+    COMPATIBILITIES, DEFAULT_CAPABILITY, ORDINARY_CAPABILITIES, POLICY_MAX_ID_LEN,
+    is_adapter_shipped, is_id, is_journal_capability, is_ordinary_capability,
+    is_planned_capability, split_capability_items,
+};
+use crate::platform::policy_reader::parse_decimal_u64;
+use crate::platform::stdout::write_stdout;
+use std::os::unix::ffi::OsStrExt;
 
 /// Clean exit: the stage accepted its input.
 pub const EXIT_OK: i64 = 0;
@@ -58,6 +68,8 @@ pub const EXIT_REFUSAL: i64 = 3;
 pub const EXIT_PARTIAL: i64 = 4;
 /// Finalized strict proved policy violation.
 pub const EXIT_POLICY_VIOLATION: i64 = 5;
+/// Internal failure: rendering or output broke on accepted input.
+pub const EXIT_INTERNAL: i64 = 1;
 
 /// Longest accepted device filter, in characters.
 pub const MAX_DEVICE_CHARS: usize = 256;
@@ -322,6 +334,480 @@ pub fn resolve_compare(request: &CompareRequest) -> CompareOutcome {
     CompareOutcome {
         exit: exit_for_outcome(&outcome),
         reason: None,
+    }
+}
+
+/// Compare verb usage.
+pub fn compare_usage() -> String {
+    concat!(
+        "usage: memveil compare LEFT RIGHT --left-role ROLE --right-role ROLE \\\n",
+        "  --left-workload ID --right-workload ID --left-epoch N --right-epoch N \\\n",
+        "  [--metric ID ...] [--format text|json] [--show-samples]\n",
+        "\n",
+        "Compare two captures metric by metric over paired baseline samples.\n",
+        "Use --metric NAME across samples or --metric SOURCE/SAMPLE/NAME for one printed row.\n",
+        "Each side binds a logical role, a caller-asserted workload id, and an\n",
+        "explicit epoch; no side defaults. Compatible metrics carry exact\n",
+        "deltas; the rest refuse per metric with a typed reason and no delta.\n",
+        "--show-samples adds retained values and their scope on each side. It\n",
+        "does not change deltas, refusals, or exits.\n",
+        "Each side must be sealed: sealed means its local integrity digest\n",
+        "verifies. Roles are logical names, never capture ids. Exits: 0 exact rows,\n",
+        "2 invalid request or capture with no rows, 4 refused rows.\n",
+    )
+    .to_string()
+}
+
+/// Parsed compare request.
+struct CompareArgs {
+    left: String,
+    right: String,
+    left_role: String,
+    right_role: String,
+    left_workload: String,
+    right_workload: String,
+    left_epoch: u64,
+    right_epoch: u64,
+    metrics: Vec<String>,
+    format_json: bool,
+    show_samples: bool,
+}
+
+/// True for a bounded ASCII label without controls: the workload shape.
+fn is_workload_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= POLICY_MAX_ID_LEN
+        && value.is_ascii()
+        && !value.bytes().any(|byte| byte.is_ascii_control())
+}
+
+fn parse_compare_args(args: &[String]) -> Result<CompareArgs, String> {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut left_role: Option<String> = None;
+    let mut right_role: Option<String> = None;
+    let mut left_workload: Option<String> = None;
+    let mut right_workload: Option<String> = None;
+    let mut left_epoch: Option<String> = None;
+    let mut right_epoch: Option<String> = None;
+    let mut metrics: Vec<String> = Vec::new();
+    let mut format: Option<String> = None;
+    let mut show_samples = false;
+    let mut index = 0;
+    while index < args.len() {
+        let word = &args[index];
+        if word == "--show-samples" {
+            show_samples = true;
+        } else if word == "--left-role"
+            || word == "--right-role"
+            || word == "--left-workload"
+            || word == "--right-workload"
+            || word == "--left-epoch"
+            || word == "--right-epoch"
+            || word == "--metric"
+            || word == "--format"
+        {
+            index += 1;
+            let Some(value) = args.get(index) else {
+                return Err(format!("{word} needs a value"));
+            };
+            match word.as_str() {
+                "--left-role" => left_role = Some(value.clone()),
+                "--right-role" => right_role = Some(value.clone()),
+                "--left-workload" => left_workload = Some(value.clone()),
+                "--right-workload" => right_workload = Some(value.clone()),
+                "--left-epoch" => left_epoch = Some(value.clone()),
+                "--right-epoch" => right_epoch = Some(value.clone()),
+                "--metric" => metrics.push(value.clone()),
+                _ => format = Some(value.clone()),
+            }
+        } else if word.starts_with("--") {
+            return Err(format!("unknown flag {word:?}"));
+        } else {
+            positionals.push(word.clone());
+        }
+        index += 1;
+    }
+    if positionals.len() != 2 {
+        return Err("compare needs exactly two capture paths".to_string());
+    }
+    let mut missing: Vec<&str> = Vec::new();
+    for (name, value) in [
+        ("--left-role", &left_role),
+        ("--right-role", &right_role),
+        ("--left-workload", &left_workload),
+        ("--right-workload", &right_workload),
+        ("--left-epoch", &left_epoch),
+        ("--right-epoch", &right_epoch),
+    ] {
+        if value.is_none() {
+            missing.push(name);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!("missing {}", missing.join(", ")));
+    }
+    let left_role = left_role.expect("checked");
+    let right_role = right_role.expect("checked");
+    if !is_id(&left_role) || !is_id(&right_role) {
+        return Err("roles must be bounded printable identifiers".to_string());
+    }
+    let left_workload = left_workload.expect("checked");
+    let right_workload = right_workload.expect("checked");
+    if left_workload.trim().is_empty() || right_workload.trim().is_empty() {
+        return Err("workloads must not be blank".to_string());
+    }
+    if !is_workload_label(&left_workload) || !is_workload_label(&right_workload) {
+        return Err("workloads must be bounded ASCII labels without controls".to_string());
+    }
+    let parse_epoch = |text: &str, flag: &str| {
+        parse_decimal_u64(text).map_err(|_| format!("{flag} must be a canonical decimal u64"))
+    };
+    let left_epoch = parse_epoch(left_epoch.expect("checked").as_str(), "--left-epoch")?;
+    let right_epoch = parse_epoch(right_epoch.expect("checked").as_str(), "--right-epoch")?;
+    for id in &metrics {
+        if !is_metric_selector(id) {
+            return Err("metric must be NAME or SOURCE/SAMPLE/NAME, with one opaque identifier per component".to_string());
+        }
+    }
+    let format_json = match format.as_deref() {
+        None | Some("text") => false,
+        Some("json") => true,
+        Some(other) => return Err(format!("format {other:?} must be text or json")),
+    };
+    Ok(CompareArgs {
+        left: positionals[0].clone(),
+        right: positionals[1].clone(),
+        left_role,
+        right_role,
+        left_workload,
+        right_workload,
+        left_epoch,
+        right_epoch,
+        metrics,
+        format_json,
+        show_samples,
+    })
+}
+
+fn compare_failed(detail: &str) -> i64 {
+    let line = format!("memveil compare: {}\n", sanitize_diagnostic(detail));
+    match write_stderr(&line) {
+        Ok(()) => EXIT_INVALID,
+        Err(_) => EXIT_INTERNAL,
+    }
+}
+
+fn json_escape(text: &str, out: &mut String) {
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+}
+
+fn write_sample_text(out: &mut String, side_name: &str, side: &ExtractedSide, id: &str) {
+    use std::fmt::Write;
+    let _ = write!(out, "  {side_name} retained sample: ");
+    match side.retained_readout(id) {
+        Ok((value, sample)) => {
+            let loss = sample
+                .baseline_loss
+                .map_or_else(|| "unknown".to_string(), |v| v.to_string());
+            let _ = writeln!(
+                out,
+                "{value} {} [{}; +{}..+{} ns; source {} ({}); baseline {} (loss {}); bounded {}; terminal {}; declared synthetic {}]",
+                sample.unit,
+                sample.scope,
+                sample.start_offset_ns,
+                sample.end_offset_ns,
+                sample.source_status,
+                sample.source_reason,
+                sample.baseline_quality,
+                loss,
+                sample.bounded,
+                if sample.terminal_settled {
+                    "settled"
+                } else {
+                    "unsettled"
+                },
+                sample.synthetic
+            );
+        }
+        Err(reason) => {
+            let _ = writeln!(out, "unavailable ({reason})");
+        }
+    }
+}
+
+fn write_sample_json(out: &mut String, side: &ExtractedSide, id: &str) {
+    use std::fmt::Write;
+    match side.retained_readout(id) {
+        Ok((value, sample)) => {
+            let _ = write!(out, "{{\"value\": {value}");
+            for (name, value) in [
+                ("unit", &sample.unit),
+                ("scope", &sample.scope),
+                ("source_status", &sample.source_status),
+                ("source_reason", &sample.source_reason),
+                ("baseline_quality", &sample.baseline_quality),
+            ] {
+                let _ = write!(out, ", \"{name}\": \"");
+                json_escape(value, out);
+                out.push('"');
+            }
+            let baseline_loss = sample
+                .baseline_loss
+                .map_or_else(|| "null".to_string(), |v| v.to_string());
+            let _ = write!(
+                out,
+                ", \"window_start_offset_ns\": {}, \"window_end_offset_ns\": {}, \"baseline_loss\": {}, \"bounded\": {}, \"terminal_settled\": {}, \"synthetic\": {}}}",
+                sample.start_offset_ns,
+                sample.end_offset_ns,
+                baseline_loss,
+                sample.bounded,
+                sample.terminal_settled,
+                sample.synthetic
+            );
+        }
+        Err(reason) => {
+            out.push_str("{\"value\": null, \"reason\": \"");
+            json_escape(reason, out);
+            out.push_str("\"}");
+        }
+    }
+}
+
+fn render_compare_text(
+    args: &CompareArgs,
+    left: &ExtractedSide,
+    right: &ExtractedSide,
+    rows: &[Comparison],
+) -> String {
+    let workload_note = if args.left_workload == args.right_workload {
+        format!("workload {} (caller-asserted)", args.left_workload)
+    } else {
+        format!(
+            "workloads {} != {} (caller-asserted)",
+            args.left_workload, args.right_workload
+        )
+    };
+    let mut out = format!(
+        "{} epochs {}/{} left {} ({}) right {} ({})\n",
+        workload_note,
+        args.left_epoch,
+        args.right_epoch,
+        args.left_role,
+        left.session_id,
+        args.right_role,
+        right.session_id,
+    );
+    for row in rows {
+        let delta = row.delta.map(|value| value.to_string());
+        out.push_str(&format!(
+            "{} {} {} {} {} {} {}\n",
+            row.metric_id,
+            row.compatibility,
+            row.reason,
+            delta.as_deref().unwrap_or("-"),
+            if row.unit.is_empty() { "-" } else { &row.unit },
+            if row.scope.is_empty() {
+                "-"
+            } else {
+                &row.scope
+            },
+            workload_note,
+        ));
+        if args.show_samples {
+            write_sample_text(&mut out, "left", left, &row.metric_id);
+            write_sample_text(&mut out, "right", right, &row.metric_id);
+        }
+    }
+    out
+}
+
+fn render_compare_json(
+    args: &CompareArgs,
+    left: &ExtractedSide,
+    right: &ExtractedSide,
+    rows: &[Comparison],
+) -> String {
+    let mut out = String::from("{\"workload\": \"");
+    json_escape(&args.left_workload, &mut out);
+    if args.left_workload != args.right_workload {
+        out.push_str("\", \"right_workload\": \"");
+        json_escape(&args.right_workload, &mut out);
+    }
+    out.push_str("\", \"workload_provenance\": \"caller-asserted\", \"left_epoch\": ");
+    out.push_str(&args.left_epoch.to_string());
+    out.push_str(", \"right_epoch\": ");
+    out.push_str(&args.right_epoch.to_string());
+    out.push_str(", \"left\": {\"role\": \"");
+    json_escape(&args.left_role, &mut out);
+    out.push_str("\", \"session\": \"");
+    json_escape(&left.session_id, &mut out);
+    out.push_str("\"}, \"right\": {\"role\": \"");
+    json_escape(&args.right_role, &mut out);
+    out.push_str("\", \"session\": \"");
+    json_escape(&right.session_id, &mut out);
+    out.push_str("\"}, \"rows\": [");
+    for (index, row) in rows.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        // Rows qualify as source/sample/metric; the nowhere
+        // row carries its bare id.
+        let mut parts = row.metric_id.splitn(3, '/');
+        let (source, sample, metric) = match (parts.next(), parts.next(), parts.next()) {
+            (Some(source), Some(sample), Some(metric)) => (source, sample, metric),
+            _ => ("", "", row.metric_id.as_str()),
+        };
+        out.push_str("{\"source\": \"");
+        json_escape(source, &mut out);
+        out.push_str("\", \"sample\": \"");
+        json_escape(sample, &mut out);
+        out.push_str("\", \"metric\": \"");
+        json_escape(metric, &mut out);
+        out.push_str("\", \"compatibility\": \"");
+        json_escape(&row.compatibility, &mut out);
+        out.push_str("\", \"reason\": \"");
+        json_escape(&row.reason, &mut out);
+        out.push_str("\", \"delta\": ");
+        match row.delta {
+            Some(value) => out.push_str(&value.to_string()),
+            None => out.push_str("null"),
+        }
+        out.push_str(", \"unit\": \"");
+        json_escape(&row.unit, &mut out);
+        out.push_str("\", \"scope\": \"");
+        json_escape(&row.scope, &mut out);
+        out.push('"');
+        if args.show_samples {
+            out.push_str(", \"left_sample\": ");
+            write_sample_json(&mut out, left, &row.metric_id);
+            out.push_str(", \"right_sample\": ");
+            write_sample_json(&mut out, right, &row.metric_id);
+        }
+        out.push('}');
+    }
+    out.push_str("]}\n");
+    out
+}
+
+/// Run the compare verb; return the process exit code.
+///
+/// `args` excludes the program name and the compare word. Rows
+/// go to stdout and nothing else does; every diagnostic goes
+/// to stderr. Invalid requests and captures exit 2 with no
+/// rows; refused rows exit 4; exact rows exit 0.
+pub fn run_compare(args: &[String]) -> i64 {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        match write_stdout(&compare_usage()) {
+            Ok(()) => return EXIT_OK,
+            Err(_) => {
+                let _ = write_stderr("memveil compare: cannot write stdout\n");
+                return EXIT_INTERNAL;
+            }
+        }
+    }
+    let parsed = match parse_compare_args(args) {
+        Ok(parsed) => parsed,
+        Err(detail) => return compare_failed(&detail),
+    };
+    let left = match extract_side_with_readouts(
+        std::path::Path::new(&parsed.left),
+        &parsed.left_workload,
+        parsed.left_epoch,
+        parsed.show_samples,
+    ) {
+        Ok(side) => side,
+        Err(detail) => return compare_failed(&format!("left capture: {detail}")),
+    };
+    let right = match extract_side_with_readouts(
+        std::path::Path::new(&parsed.right),
+        &parsed.right_workload,
+        parsed.right_epoch,
+        parsed.show_samples,
+    ) {
+        Ok(side) => side,
+        Err(detail) => return compare_failed(&format!("right capture: {detail}")),
+    };
+    // Roles are logical names, never capture ids: a role equal
+    // to either capture id refuses the request.
+    for role in [&parsed.left_role, &parsed.right_role] {
+        if role == &left.session_id || role == &right.session_id {
+            return compare_failed("roles must not equal capture ids");
+        }
+    }
+    let requested = if parsed.metrics.is_empty() {
+        None
+    } else {
+        Some(parsed.metrics.as_slice())
+    };
+    let rows = compare_extracted(&left, &right, requested);
+    let verdicts: Vec<MetricVerdict> = rows
+        .iter()
+        .map(|row| MetricVerdict {
+            metric_id: row.metric_id.clone(),
+            compatibility: row.compatibility.clone(),
+        })
+        .collect();
+    let outcome = resolve_compare(&CompareRequest {
+        left_valid: true,
+        right_valid: true,
+        rows: verdicts,
+        collection_missing: false,
+        recovered: false,
+        strict: false,
+        policy_violation_proved: false,
+        evidence_complete: true,
+    });
+    if outcome.exit == EXIT_INVALID {
+        let detail = outcome.reason.as_deref().unwrap_or("compare failed");
+        return compare_failed(detail);
+    }
+    let text = if parsed.format_json {
+        render_compare_json(&parsed, &left, &right, &rows)
+    } else {
+        render_compare_text(&parsed, &left, &right, &rows)
+    };
+    match write_stdout(&text) {
+        Ok(()) => outcome.exit,
+        Err(_) => {
+            let _ = write_stderr("memveil compare: cannot write stdout\n");
+            EXIT_INTERNAL
+        }
+    }
+}
+
+/// Run the compare verb over raw words; return the exit code.
+///
+/// Any undecodable word refuses: flags and workload labels
+/// never decode lossily, and capture paths open only as
+/// decoded text.
+pub fn run_compare_os(args: &[std::ffi::OsString]) -> i64 {
+    if args
+        .iter()
+        .any(|a| a.as_bytes() == b"--help" || a.as_bytes() == b"-h")
+    {
+        match write_stdout(&compare_usage()) {
+            Ok(()) => return EXIT_OK,
+            Err(_) => {
+                let _ = write_stderr("memveil compare: cannot write stdout\n");
+                return EXIT_INTERNAL;
+            }
+        }
+    }
+    let words: Option<Vec<String>> = args
+        .iter()
+        .map(|a| a.to_str().map(str::to_string))
+        .collect();
+    match words {
+        Some(words) => run_compare(&words),
+        None => compare_failed("arguments must decode as UTF-8"),
     }
 }
 

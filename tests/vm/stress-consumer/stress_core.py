@@ -441,17 +441,135 @@ def cargo_env():
     return env
 
 
+def cargo_target_dir(manifest_dir, env=None):
+    """Cargo's reported target directory for a manifest.
+
+    Queries `cargo metadata` with the build env, so config
+    `build.target-dir`, `CARGO_BUILD_TARGET_DIR`, and
+    `CARGO_TARGET_DIR` all resolve exactly as the build
+    did. Guessing from one variable alone can hash stale
+    in-tree bytes while the build wrote elsewhere.
+    """
+    if env is None:
+        env = cargo_env()
+    proc = run(["cargo", "metadata", "--format-version=1",
+                "--no-deps", "--manifest-path",
+                os.path.join(manifest_dir, "Cargo.toml")],
+               cwd=manifest_dir, timeout=120, env=env)
+    if proc.returncode != 0:
+        raise ValueError("cargo metadata failed: %s"
+                         % (proc.stderr.strip()[-500:]))
+    try:
+        doc = json.loads(proc.stdout)
+    except ValueError:
+        raise ValueError("cargo metadata emitted no JSON")
+    target = doc.get("target_directory")
+    if not target or not isinstance(target, str):
+        raise ValueError(
+            "cargo metadata reports no target directory")
+    return target
+
+
+def built_executable(build_stdout, manifest_path, binary):
+    """Executable path the successful build reported for one binary.
+
+    Parses the `cargo build --message-format=json`
+    compiler-artifact lines and returns the executable for
+    the named binary of the built manifest. A target
+    triple (`build.target`, `CARGO_BUILD_TARGET`) moves
+    the output into a qualified subdirectory that no
+    target-directory join can guess, so the stamp binds
+    the build's own report, never an assumed layout: a
+    stale executable at the unqualified path can no longer
+    ride under a newer build. Non-JSON lines are ignored
+    (tool shims may add chatter), but the artifact match
+    is strict on manifest path, binary name, and bin
+    kind, and zero or several reports refuse.
+    """
+    want = os.path.abspath(manifest_path)
+    found = []
+    for line in build_stdout.splitlines():
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("reason") != "compiler-artifact":
+            continue
+        target = msg.get("target") or {}
+        kinds = target.get("kind") or []
+        if target.get("name") != binary or "bin" not in kinds:
+            continue
+        got = msg.get("manifest_path") or ""
+        if os.path.abspath(got) != want:
+            continue
+        exe = msg.get("executable")
+        if not exe or not isinstance(exe, str):
+            continue
+        if exe not in found:
+            found.append(exe)
+    if not found:
+        raise ValueError(
+            "build reported no executable for %s from %s"
+            % (binary, manifest_path))
+    if len(found) > 1:
+        raise ValueError(
+            "build reported several executables for %s from %s"
+            % (binary, manifest_path))
+    return found[0]
+
+
+def reported_executable_under_target_dir(binary, manifest_dir,
+                                         env):
+    """Refuse a reported executable outside the build target dir.
+
+    The artifact must live under the target directory the
+    same build env reports: a confused or mismatched report
+    refuses instead of stamping an unrelated path. The
+    comparison resolves both sides and is component-aware:
+    a raw prefix check would admit a `..` segment or a
+    symlink that starts inside the target dir and resolves
+    outside it.
+    """
+    target = cargo_target_dir(manifest_dir, env=env)
+    root = os.path.realpath(target)
+    exe = os.path.realpath(binary)
+    if exe != root and not exe.startswith(root + os.sep):
+        raise ValueError(
+            "reported executable escapes the build target "
+            "dir: %s" % binary)
+    return binary
+
+
 def build_consumer():
-    """Build the release consumer, returning path plus stamp dict."""
-    proc = run(["cargo", "build", "--locked", "--offline", "--release"],
-               cwd=CONSUMER_DIR, timeout=900, env=cargo_env())
+    """Build the release consumer, returning path plus stamp dict.
+
+    The stamped path is the executable the successful
+    build reported (same env throughout), never an
+    assumed target-dir join: a target-dir override or a
+    target triple moves the report with the output, so
+    staging can never hash a stale binary as the new
+    build.
+    """
+    env = cargo_env()
+    proc = run(["cargo", "build", "--locked", "--offline", "--release",
+                "--message-format=json"],
+               cwd=CONSUMER_DIR, timeout=900, env=env)
     if proc.returncode != 0:
         raise ValueError("consumer build failed: %s"
                          % (proc.stderr.strip()[-2000:]))
-    if not os.path.isfile(CONSUMER_RELEASE):
-        raise ValueError("consumer binary missing after build")
-    rustc = run(["rustc", "--version"], timeout=30, env=cargo_env())
-    cargo = run(["cargo", "--version"], timeout=30, env=cargo_env())
+    binary = reported_executable_under_target_dir(
+        built_executable(proc.stdout,
+                         os.path.join(CONSUMER_DIR,
+                                      "Cargo.toml"),
+                         "stress-consume"),
+        CONSUMER_DIR, env)
+    if not os.path.isfile(binary):
+        raise ValueError("consumer binary missing after build: %s"
+                         % binary)
+    rustc = run(["rustc", "--version"], timeout=30, env=env)
+    cargo = run(["cargo", "--version"], timeout=30, env=env)
     lock = {}
     lock_path = os.path.join(CONSUMER_DIR, "Cargo.lock")
     if os.path.isfile(lock_path):
@@ -464,8 +582,8 @@ def build_consumer():
                 version = field.split('"', 1)[0]
                 lock[name] = version
     return {
-        "path": CONSUMER_RELEASE,
-        "sha256": sha_file(CONSUMER_RELEASE),
+        "path": binary,
+        "sha256": sha_file(binary),
         "build": {
             "rustc": rustc.stdout.strip(),
             "cargo": cargo.stdout.strip(),

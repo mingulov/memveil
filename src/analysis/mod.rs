@@ -6,6 +6,7 @@
 //! live readers; diagnosis reads finished reports only.
 
 pub mod attempts;
+pub(crate) mod buffer_residency;
 pub mod diagnostics;
 pub mod engine;
 pub mod exposure_compare;
@@ -14,10 +15,17 @@ pub mod exposure_lineage;
 pub mod exposure_mappings;
 pub mod exposure_policy;
 pub mod exposure_quality;
+pub(crate) mod exposure_timeline;
 pub mod journal_conversions;
 pub mod journal_findings;
 pub mod journal_regions;
+pub(crate) mod journal_timing;
+pub(crate) mod lifetime_timing;
 pub mod mappings;
 pub mod metrics;
+pub(crate) mod pool_windows;
 pub mod pools;
 pub mod regions;
+pub(crate) mod tdx_phase_timing;
+
+pub mod activity;

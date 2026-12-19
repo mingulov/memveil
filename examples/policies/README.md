@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Authored policy examples
 
-Three small `policy-v0.1.0` documents showing the shape
+The three original small `policy-v0.1.0` documents show the shape
 defined in the authored sharing policy manual
 (`docs/exposure-policy.md`):
 a closed scope with one bounded exception, a queue
@@ -51,3 +51,22 @@ constraints.
   record is a violation; the constraints never widen from
   observation.
 - golden case: `case-config-deviation`.
+
+## dma-queue-demo.json: apply a real rule to a synthetic native capture
+
+This 0.2.0 policy pins the source profile already present in the shipped
+`ordinary-dma-synthetic` capture. Neither input needs editing:
+
+```sh
+./bin/memveil report --policy examples/policies/dma-queue-demo.json \
+  --format json examples/ordinary-dma-synthetic
+```
+
+The two rules deliberately ask different questions of the same captured
+queue use. `no-queue-use` **violates**: a retained use fact proves at least
+one use in the scoped window. `device-peer-permitted` admits that fact
+under its named exception but remains **inconclusive**: the source's
+detail loss is unknown, so there is no proof that every unseen use would
+also have been permitted. Non-strict exit is 0; add `--strict` for exit
+5 because a violation was proved. These are findings about authored
+synthetic evidence, not an actual device, security incident or host.

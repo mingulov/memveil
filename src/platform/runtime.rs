@@ -78,16 +78,24 @@ pub fn exe_root(exe_path: &str) -> String {
 
 /// Embedded Aya ELF bytes for one channel, or None.
 ///
-/// The four channel objects compile into the binary
+/// The eleven channel objects compile into the binary
 /// through the `DEP_MEMVEIL_EBPF_<CH>_PATH` build contract;
-/// `kind` is `attempt`, `lifecycle`, `copy`, or `journal`.
-/// Anything else has no artifact.
+/// `kind` is `attempt`, `lifecycle`, `copy`, `journal`,
+/// `direct-map`, `lifetimes`, `dma`, `buffers`, `host-ghcb`,
+/// `host-tdx`, or `host-vmbus`. Anything else has no artifact.
 pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
     match kind {
         "attempt" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH"))),
         "lifecycle" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_LIFECYCLE_PATH"))),
         "copy" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_COPY_PATH"))),
         "journal" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_JOURNAL_PATH"))),
+        "direct-map" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_PATH"))),
+        "lifetimes" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_LIFETIMES_PATH"))),
+        "dma" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_DMA_PATH"))),
+        "buffers" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_BUFFERS_PATH"))),
+        "host-ghcb" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_HOST_GHCB_PATH"))),
+        "host-tdx" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_HOST_TDX_PATH"))),
+        "host-vmbus" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_HOST_VMBUS_PATH"))),
         _ => None,
     }
 }
@@ -98,25 +106,40 @@ pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
 /// [`embedded_object`] embeds, so this digest names exactly
 /// the bytes the runtime serves — the identity the packager
 /// binds inspection copies to. `kind` is `attempt`,
-/// `lifecycle`, `copy`, or `journal`; anything else has no
-/// artifact.
+/// `lifecycle`, `copy`, `journal`, `direct-map`,
+/// `lifetimes`, `dma`, `buffers`, `host-ghcb`, `host-tdx`,
+/// or `host-vmbus`; anything else has no artifact.
 pub fn embedded_digest(kind: &str) -> Option<&'static str> {
     match kind {
         "attempt" => Some(env!("DEP_MEMVEIL_EBPF_ATTEMPT_DIGEST")),
         "lifecycle" => Some(env!("DEP_MEMVEIL_EBPF_LIFECYCLE_DIGEST")),
         "copy" => Some(env!("DEP_MEMVEIL_EBPF_COPY_DIGEST")),
         "journal" => Some(env!("DEP_MEMVEIL_EBPF_JOURNAL_DIGEST")),
+        "direct-map" => Some(env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_DIGEST")),
+        "lifetimes" => Some(env!("DEP_MEMVEIL_EBPF_LIFETIMES_DIGEST")),
+        "dma" => Some(env!("DEP_MEMVEIL_EBPF_DMA_DIGEST")),
+        "buffers" => Some(env!("DEP_MEMVEIL_EBPF_BUFFERS_DIGEST")),
+        "host-ghcb" => Some(env!("DEP_MEMVEIL_EBPF_HOST_GHCB_DIGEST")),
+        "host-tdx" => Some(env!("DEP_MEMVEIL_EBPF_HOST_TDX_DIGEST")),
+        "host-vmbus" => Some(env!("DEP_MEMVEIL_EBPF_HOST_VMBUS_DIGEST")),
         _ => None,
     }
 }
 
 /// (channel, digest) rows in channel order for `--embedded-manifest`.
-pub fn embedded_manifest() -> [(&'static str, &'static str); 4] {
+pub fn embedded_manifest() -> [(&'static str, &'static str); 11] {
     [
         ("attempt", env!("DEP_MEMVEIL_EBPF_ATTEMPT_DIGEST")),
         ("lifecycle", env!("DEP_MEMVEIL_EBPF_LIFECYCLE_DIGEST")),
         ("copy", env!("DEP_MEMVEIL_EBPF_COPY_DIGEST")),
         ("journal", env!("DEP_MEMVEIL_EBPF_JOURNAL_DIGEST")),
+        ("direct-map", env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_DIGEST")),
+        ("lifetimes", env!("DEP_MEMVEIL_EBPF_LIFETIMES_DIGEST")),
+        ("dma", env!("DEP_MEMVEIL_EBPF_DMA_DIGEST")),
+        ("buffers", env!("DEP_MEMVEIL_EBPF_BUFFERS_DIGEST")),
+        ("host-ghcb", env!("DEP_MEMVEIL_EBPF_HOST_GHCB_DIGEST")),
+        ("host-tdx", env!("DEP_MEMVEIL_EBPF_HOST_TDX_DIGEST")),
+        ("host-vmbus", env!("DEP_MEMVEIL_EBPF_HOST_VMBUS_DIGEST")),
     ]
 }
 
@@ -225,7 +248,19 @@ mod tests {
         // Retarget: without an explicit override there is no
         // file to find; "" names the embedded artifact, which
         // exists for every known channel.
-        for kind in ["attempt", "lifecycle", "copy", "journal"] {
+        for kind in [
+            "attempt",
+            "lifecycle",
+            "copy",
+            "journal",
+            "direct-map",
+            "lifetimes",
+            "dma",
+            "buffers",
+            "host-ghcb",
+            "host-tdx",
+            "host-vmbus",
+        ] {
             assert_eq!(discover_object(kind, "", false, EXE), "");
             assert!(embedded_object(kind).is_some(), "kind {kind}");
         }
@@ -240,9 +275,21 @@ mod tests {
 
     #[test]
     fn embedded_artifacts_are_bpf_objects() {
-        // Re-verifies the build artifact contract: four
+        // Re-verifies the build artifact contract: eleven
         // embedded ELFs, EM_BPF machine.
-        for kind in ["attempt", "lifecycle", "copy", "journal"] {
+        for kind in [
+            "attempt",
+            "lifecycle",
+            "copy",
+            "journal",
+            "direct-map",
+            "lifetimes",
+            "dma",
+            "buffers",
+            "host-ghcb",
+            "host-tdx",
+            "host-vmbus",
+        ] {
             let bytes = embedded_object(kind).expect("channel embedded");
             assert!(!bytes.is_empty(), "kind {kind}");
             assert_eq!(&bytes[..4], b"\x7fELF", "kind {kind}");
@@ -256,11 +303,23 @@ mod tests {
         // The binding is exact: each baked digest must equal
         // the SHA-256 of the bytes `embedded_object` serves
         // for that channel, and the manifest must carry the
-        // same four rows in channel order.
+        // same eleven rows in channel order.
         let manifest = embedded_manifest();
         assert_eq!(
             manifest.map(|row| row.0),
-            ["attempt", "lifecycle", "copy", "journal"]
+            [
+                "attempt",
+                "lifecycle",
+                "copy",
+                "journal",
+                "direct-map",
+                "lifetimes",
+                "dma",
+                "buffers",
+                "host-ghcb",
+                "host-tdx",
+                "host-vmbus"
+            ]
         );
         for (channel, digest) in manifest {
             assert_eq!(Some(digest), embedded_digest(channel));

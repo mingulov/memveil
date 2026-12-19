@@ -31,7 +31,7 @@
 //! Its JSON parser is intentionally small and duplicated per
 //! reader rather than shared, so no wiring change is needed.
 
-use crate::model::exposure::CLOCK_DOMAINS;
+use crate::model::exposure::{CLOCK_DOMAINS, ChannelQuality, ExposureFact, WINDOW_CLOCK_DOMAIN};
 use std::fmt;
 
 /// Snapshot format marker this reader accepts.
@@ -61,6 +61,7 @@ pub const DETAIL_KEYS: &[&str] = &[
     "channel",
     "name",
     "writeback",
+    "inventory",
 ];
 
 /// Encryption states this reader reports; anything else refuses the sample.
@@ -132,6 +133,8 @@ pub struct ContextFact {
     pub name: Option<String>,
     /// Writeback label, when stated.
     pub writeback: Option<String>,
+    /// A successful, empty swap table read. Not a claim that swap is disabled.
+    pub swap_inventory_empty: bool,
 }
 
 /// One explicit resample gap: ticks the snapshot never covers.
@@ -768,8 +771,20 @@ fn read_sample_usable(
         _ => return None,
     };
     let status = status_name(native)?;
+    let swap_inventory_empty = if let Some(inventory) = detail_string(detail, "inventory") {
+        if control != "swap"
+            || native != NATIVE_OBSERVED
+            || inventory != "empty"
+            || detail.len() != 1
+        {
+            return None;
+        }
+        true
+    } else {
+        false
+    };
     let denied = native == NATIVE_DENIED;
-    let encryption = if denied {
+    let encryption = if denied || swap_inventory_empty {
         None
     } else {
         Some(detail_string(detail, "encryption").unwrap_or_else(|| "unknown".to_string()))
@@ -793,5 +808,113 @@ fn read_sample_usable(
         channel: pick("channel"),
         name: pick("name"),
         writeback: pick("writeback"),
+        swap_inventory_empty,
     })
+}
+
+/// One kind slot: the carried label, or `unknown`
+/// wherever the reader left the slot empty.
+fn kind_slot(value: &Option<String>) -> &str {
+    value.as_deref().unwrap_or("unknown")
+}
+
+/// Project one reader fact to a persistable exposure fact.
+///
+/// The kind slot carries the control plus its observed
+/// detail in fixed per-control order, with `unknown`
+/// wherever the reader left a slot empty (denied samples
+/// drop every detail, so denied kinds read unknown
+/// throughout beside the denied native result):
+/// swap carries backing, encryption, path state, and
+/// name; dump, hibernation, and module carry mode;
+/// channel carries its label; nic and device carry mode
+/// and name. Encryption appears only from the explicit
+/// reader field (absent fields already defaulted to
+/// `unknown` there); the projection invents nothing.
+/// Swap writeback has no kind slot and drops here
+/// (documented loss: the reader still enforces its
+/// vocabulary, and persisted facts identify by evidence
+/// id). Records are point observations by convention
+/// (both interval ends stamp the sample read time):
+/// state at an instant, never a claim over a span.
+/// The operation handle names the resample tick, so
+/// multi-sample captures disambiguate their acts.
+pub fn project_fact(entry: &ContextFact, ts_ns: u64) -> ExposureFact {
+    // The reader closes the status set; anything beyond
+    // observed/denied maps to unsupported (never
+    // established), the fail-closed direction.
+    let native = match entry.status.as_str() {
+        "observed" => NATIVE_OBSERVED,
+        "denied" => NATIVE_DENIED,
+        _ => NATIVE_UNSUPPORTED,
+    };
+    let kind = match entry.control.as_str() {
+        "swap" if entry.swap_inventory_empty => "swap-inventory-empty".to_string(),
+        "swap" => format!(
+            "swap-{}-{}-{}-{}",
+            kind_slot(&entry.backing),
+            kind_slot(&entry.encryption),
+            kind_slot(&entry.path_state),
+            kind_slot(&entry.name),
+        ),
+        "dump" | "hibernation" | "module" => {
+            format!("{}-{}", entry.control, kind_slot(&entry.mode))
+        }
+        "channel" => format!("channel-{}", kind_slot(&entry.channel)),
+        "nic" | "device" => format!(
+            "{}-{}-{}",
+            entry.control,
+            kind_slot(&entry.mode),
+            kind_slot(&entry.name),
+        ),
+        control => format!("{control}-unknown"),
+    };
+    // Reader evidence reads `{capture}:{sample}`; the
+    // persisted handle keeps the sample part (capture
+    // binding comes from the envelope, and cross-capture
+    // handle collisions are legitimate). Neither half
+    // can contain a colon on reader output (token
+    // grammar both sides); a colon-free handle persists
+    // verbatim instead of failing the projection.
+    let evidence_id = entry
+        .evidence_id
+        .split_once(':')
+        .map(|(_, tail)| tail)
+        .unwrap_or(entry.evidence_id.as_str());
+    let channel = ChannelQuality {
+        status: "complete_for_scope".to_string(),
+        loss: Some(0),
+    };
+    ExposureFact {
+        evidence_id: evidence_id.to_string(),
+        source_id: SOURCE_ID.to_string(),
+        epoch: 0,
+        operation_id: format!("egress-sample-{}", entry.tick),
+        kind,
+        direction: "none".to_string(),
+        generation: 0,
+        offset: 0,
+        length_bytes: 0,
+        native_result: Some(native),
+        caller_class: "egress-scanner".to_string(),
+        peer_class: "none-observed".to_string(),
+        clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
+        observed_start: ts_ns,
+        observed_end: ts_ns,
+        observed_uncertainty: 0,
+        semantics: if entry.swap_inventory_empty {
+            "inventory"
+        } else {
+            "state"
+        }
+        .to_string(),
+        quality: [
+            channel.clone(),
+            channel.clone(),
+            channel.clone(),
+            channel.clone(),
+            channel,
+        ],
+        ..Default::default()
+    }
 }

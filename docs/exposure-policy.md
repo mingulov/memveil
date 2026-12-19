@@ -5,21 +5,29 @@ This document freezes the planned policy file format,
 its evaluation rules and the comparison contract. Policy
 files are local, authored and immutable for a run. There
 is no learning and no automatic broadening of an
-allowlist. Nothing here ships yet: the planned report
-policy option and the offline compare verb do not exist,
-and requesting policy evaluation refuses until they
-land with test evidence.
+allowlist. The report policy option and the offline
+compare verb evaluate it: `memveil report --policy FILE`
+shows per-rule results beside the report, and
+`memveil compare` explains metric differences between
+two captures.
 
 ## Status
 
-The evaluator is an experimental offline library API in
-the 0.x series. No command-line verb calls it yet;
-experiments reach it only through the test and example
-harnesses. Refusal codes and reason text are unstable
+The evaluator is an experimental offline API in
+the 0.x series. The `report --policy` option and the
+`compare` verb call it from the command line; deeper
+experiments reach it through the test and example
+harnesses. Run `memveil report --policy FILE DIR` to
+show per-rule results beside the report, adding
+`--strict` for the enforcing exits; JSON policy
+documents ride the exposure report line. Refusal codes
+and reason text are unstable
 and may change between 0.x releases; only the verdict
 ladder (violates, inconclusive, deviates_known,
 conforms, unavailable) and the fail-closed direction are
-promised. The session block is protected only by an
+promised. A proved violation under `--policy --strict`
+exits 5; incomplete strict evidence exits 4; recovery
+exits 4 in both modes. The session block is protected only by an
 unkeyed digest, which detects accidents but proves no
 authenticity: record capture hashes outside the capture
 file before citing a result. Deferred hardening and the
@@ -93,7 +101,8 @@ production builds the whole bundle from sealed bytes, which
 verifies the seal, replays the fact lines and session objects
 bound to the snapshot's own capture, and derives seal,
 settlement, usability, platform, and profile by fixed rules,
-refusing incoherent or mixed-run snapshots. Settlement needs
+refusing incoherent or mixed-run snapshots. Sealed means the
+capture's local integrity digest verifies. Settlement needs
 a complete terminal with known-zero loss plus finalization,
 and the session must carry the exposure session version: a
 legacy session with a borrowed exposure section evaluates
@@ -153,13 +162,34 @@ exit table.
 
 ## Comparison
 
-The planned offline compare verb emits compatible
+The offline compare verb emits compatible
 per-metric deltas with typed refusals. Every requested
 metric checks identity, profile, workload, window and
 unit compatibility first; incomparable fields refuse
 individually with a reason and carry no numeric delta.
 Cross-capture selectors use the explicit logical-role
 binding of each snapshot, never equal opaque ids.
+
+Run it as `memveil compare LEFT RIGHT --left-role ROLE
+--right-role ROLE --left-workload ID --right-workload ID
+--left-epoch N --right-epoch N [--metric ID ...]
+[--format text|json] [--show-samples]`: each side binds a logical role, a
+caller-asserted workload id, and an explicit epoch, and
+each requested metric compares over the paired baseline
+sample. Compatible metrics carry exact deltas; the rest
+refuse per metric with a typed reason and no delta. Each
+side must be sealed: sealed means its local integrity
+digest verifies. Exit
+0 carries exact rows, 2 refuses an invalid request or
+capture with no rows, and 4 carries refused rows.
+
+Use `--show-samples` to see each side's literal retained count even when
+an unsettled capture bars a delta. It requires a verified session commitment
+and exactly one available or partial source row covering the sample. Each
+value carries its own unit, capture-relative bounds and quality. The
+synthetic marker is the capture’s declaration, not a provenance guarantee.
+A retained zero is not a missing value. This option changes neither delta nor exit;
+it does not estimate a rate or infer a change between runs.
 
 ## Bounds
 

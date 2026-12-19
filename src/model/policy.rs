@@ -24,6 +24,9 @@ pub const POLICY_SCHEMA: &str = "policy";
 /// Policy file schema version this lane reads: the exposure
 /// policy contract version, not a second copy of it.
 pub const POLICY_SCHEMA_VERSION: &str = super::exposure::EXPOSURE_POLICY_VERSION;
+/// Versioned per-source policy form: bindings live per source
+/// instead of one unanimous profile pin.
+pub const POLICY_SCHEMA_VERSION_V2: &str = "0.2.0";
 
 /// Selector fields a fact (non-obligation) rule may constrain.
 ///
@@ -124,17 +127,24 @@ pub struct Prerequisites {
     pub workload: String,
 }
 
-/// One parsed policy-v0.1.0 document.
+/// One parsed policy document, either authored form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
     /// Policy id.
     pub policy_id: String,
+    /// Authored form marker: the legacy single-profile form or
+    /// the versioned per-source form. Code-built policies carry
+    /// the legacy marker.
+    pub form: String,
     /// Scope every rule evaluates against.
     pub subject_scope: String,
     /// Target platform cell (validated shape, not evaluated).
     pub platform: String,
-    /// Target profile pin (validated shape, not evaluated).
+    /// Target profile pin (legacy form only; empty otherwise).
     pub profile: String,
+    /// Per-source profile bindings (versioned form only),
+    /// sorted by source id; empty otherwise.
+    pub source_profiles: Vec<(String, String)>,
     /// Sources the evaluation requires.
     pub required_sources: Vec<String>,
     /// Clock contract of the evaluation.
@@ -250,16 +260,20 @@ fn check_paired_id(value: &str, what: &str) -> Result<(), PolicyError> {
 /// Check a parsed or code-built policy's structure.
 ///
 /// Scopes stay nonempty opaque identifiers within the id bound;
-/// platform and profile stay on the frozen cells and opaque
-/// pins; required sources are nonempty, bounded, identifier
-/// shaped, catalogued, and unique; the clock stays on the
-/// frozen domains; role bindings stay within their count
-/// bound; rules number within the file bound with shaped
-/// unique ids and nonempty selectors without repeated
-/// fields; selectors carry only their kind's fields (fact
-/// rules take [`FACT_SELECTOR_FIELDS`], obligation rules take
-/// [`OBJECT_SELECTOR_FIELDS`]) with bounded control-free
-/// labels; grants and windows stay on
+/// the form marker stays on the two authored forms; platform
+/// stays on the frozen cells; the legacy form pins one opaque
+/// profile and carries no bindings while the versioned form
+/// binds per-source profiles (catalogued unique sources,
+/// opaque pins, bounded count, every required source bound)
+/// and pins no single profile; required sources are nonempty,
+/// bounded, identifier shaped, catalogued, and unique; the
+/// clock stays on the frozen domains; role bindings stay
+/// within their count bound; rules number within the file
+/// bound with shaped unique ids and nonempty selectors
+/// without repeated fields; selectors carry only their kind's
+/// fields (fact rules take [`FACT_SELECTOR_FIELDS`],
+/// obligation rules take [`OBJECT_SELECTOR_FIELDS`]) with
+/// bounded control-free labels; grants and windows stay on
 /// their single frozen values; exceptions carry shaped ids
 /// and shaped rule references, discriminate only on
 /// [`EXCEPTION_FIELDS`] with unique ids, per-rule counts in
@@ -282,13 +296,20 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
     use super::exposure::{EXPOSURE_SOURCES, POLICY_MAX_RULES, POLICY_MAX_SOURCES};
     use std::collections::{HashMap, HashSet};
 
-    // Document order: scope, platform/profile, sources,
+    // Document order: form, scope, platform/profile, sources,
     // clock, bindings, rules, exceptions. The gate owns every
     // check over data the evaluator reads (join keys, echoed
     // identities, matched labels, structural bounds); only
     // file-only metadata stays reader-only (policy id,
     // binding keys/targets, notes, findings: never
     // evaluated).
+    if policy.form != POLICY_SCHEMA_VERSION && policy.form != POLICY_SCHEMA_VERSION_V2 {
+        return Err(PolicyError::new(
+            "bad-version",
+            format!("form {:?} is outside the authored forms", policy.form),
+        ));
+    }
+    let versioned = policy.form == POLICY_SCHEMA_VERSION_V2;
     if policy.subject_scope.is_empty() {
         return Err(PolicyError::new(
             "empty-scope",
@@ -303,11 +324,59 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
             format!("platform {:?} is outside the frozen cells", policy.platform),
         ));
     }
-    if !super::exposure::is_opaque_id(&policy.profile) {
-        return Err(PolicyError::new(
-            "bad-id-shape",
-            "profile must be an opaque identifier (matched against coverage pins)".to_string(),
-        ));
+    if versioned {
+        if !policy.profile.is_empty() {
+            return Err(PolicyError::new(
+                "misplaced-profile",
+                "versioned form binds per-source profiles, not one profile pin".to_string(),
+            ));
+        }
+        if policy.source_profiles.len() > POLICY_MAX_SOURCES {
+            return Err(PolicyError::new(
+                "too-many-sources",
+                format!(
+                    "{} source bindings exceed {POLICY_MAX_SOURCES}",
+                    policy.source_profiles.len()
+                ),
+            ));
+        }
+        let mut seen_bindings: HashSet<&str> = HashSet::with_capacity(policy.source_profiles.len());
+        for (source, profile) in &policy.source_profiles {
+            check_printable_id(source, "binding source")?;
+            if !EXPOSURE_SOURCES.contains(&source.as_str()) {
+                return Err(PolicyError::new(
+                    "unknown-source",
+                    format!("binding source {source:?} is outside the catalog"),
+                ));
+            }
+            if !super::exposure::is_opaque_id(profile) {
+                return Err(PolicyError::new(
+                    "bad-id-shape",
+                    format!(
+                        "binding for {source:?} must be an opaque identifier (matched against coverage pins)"
+                    ),
+                ));
+            }
+            if !seen_bindings.insert(source.as_str()) {
+                return Err(PolicyError::new(
+                    "duplicate-source",
+                    format!("binding source {source:?} repeats"),
+                ));
+            }
+        }
+    } else {
+        if !super::exposure::is_opaque_id(&policy.profile) {
+            return Err(PolicyError::new(
+                "bad-id-shape",
+                "profile must be an opaque identifier (matched against coverage pins)".to_string(),
+            ));
+        }
+        if !policy.source_profiles.is_empty() {
+            return Err(PolicyError::new(
+                "misplaced-bindings",
+                "legacy form pins one profile, not per-source bindings".to_string(),
+            ));
+        }
     }
     if policy.required_sources.is_empty() {
         return Err(PolicyError::new(
@@ -340,6 +409,20 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
                 "duplicate-source",
                 format!("required source {source:?} repeats"),
             ));
+        }
+    }
+    if versioned {
+        for source in &policy.required_sources {
+            if !policy
+                .source_profiles
+                .iter()
+                .any(|(bound, _)| bound == source)
+            {
+                return Err(PolicyError::new(
+                    "missing-binding",
+                    format!("required source {source:?} has no authored binding"),
+                ));
+            }
         }
     }
     if !super::exposure::CLOCK_DOMAINS.contains(&policy.clock.as_str()) {

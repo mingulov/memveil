@@ -20,15 +20,17 @@ use super::exposure::{
     AGGREGATE, BASELINE, BaselineSample, CoverageSource, DETAIL, EXPOSURE_EVENT_VERSION,
     ExposureFact, ExposureObject, IDENTITY, Quality, TERMINAL,
 };
-use super::integrity::{Integrity, integrity_kind};
+use super::integrity::{Commitment, Integrity, integrity_kind};
 use super::journal::JOURNAL_SCHEMA_VERSION;
 use super::journal_event::encode_journal_event;
-use super::journal_session::encode_journal_session;
+use super::journal_session::{JournalSession, encode_journal_session, journal_counter_name};
 use super::regions::RegionObservation;
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, SESSION_SCHEMA_VERSION,
-    SESSION_SCHEMA_VERSION_EXPOSURE, SESSION_SCHEMA_VERSION_FILTERED,
-    SESSION_SCHEMA_VERSION_INTEGRITY, Session, StopState,
+    SESSION_SCHEMA_VERSION_COMBINED, SESSION_SCHEMA_VERSION_COMBINED_V3,
+    SESSION_SCHEMA_VERSION_EXPOSURE, SESSION_SCHEMA_VERSION_EXPOSURE_V3,
+    SESSION_SCHEMA_VERSION_FILTERED, SESSION_SCHEMA_VERSION_FILTERED_V3,
+    SESSION_SCHEMA_VERSION_INTEGRITY, SESSION_SCHEMA_VERSION_INTEGRITY_V3, Session, StopState,
 };
 use std::fmt;
 
@@ -221,92 +223,206 @@ fn put_opt_i64(buf: &mut Vec<u8>, has: bool, v: i64) {
     }
 }
 
-fn put_fact_channel(buf: &mut Vec<u8>, quality: &Quality, index: usize) -> Result<(), EncodeError> {
-    buf.extend_from_slice(b"{\"status\":");
-    put_str(buf, &quality[index].status)?;
-    buf.extend_from_slice(b",\"loss_count\":");
-    match quality[index].loss {
-        Some(loss) => put_qu64(buf, loss),
-        None => buf.extend_from_slice(b"null"),
+// The fact field traversal is shared: conservative preflight must not
+// silently omit a field which the actual writer would serialize.
+trait FactOutput {
+    fn literal(&mut self, value: &[u8]);
+    fn text(&mut self, value: &str) -> Result<(), EncodeError>;
+    fn qu64(&mut self, value: u64);
+    fn i64(&mut self, value: i64);
+}
+impl FactOutput for Vec<u8> {
+    fn literal(&mut self, value: &[u8]) {
+        self.extend_from_slice(value);
     }
-    buf.push(b'}');
+    fn text(&mut self, value: &str) -> Result<(), EncodeError> {
+        put_str(self, value)
+    }
+    fn qu64(&mut self, value: u64) {
+        put_qu64(self, value);
+    }
+    fn i64(&mut self, value: i64) {
+        put_i64(self, value);
+    }
+}
+struct FactUpperBound(usize);
+impl FactOutput for FactUpperBound {
+    fn literal(&mut self, value: &[u8]) {
+        self.0 = self.0.saturating_add(value.len());
+    }
+    fn text(&mut self, value: &str) -> Result<(), EncodeError> {
+        // Canonical quoting emits at most six bytes per input byte (\u00XX).
+        self.0 = self
+            .0
+            .saturating_add(2)
+            .saturating_add(value.len().saturating_mul(6));
+        Ok(())
+    }
+    fn qu64(&mut self, _: u64) {
+        self.0 = self.0.saturating_add(22);
+    }
+    fn i64(&mut self, _: i64) {
+        self.0 = self.0.saturating_add(20);
+    }
+}
+/// Sufficient only: false means run the real encoder, not refuse the line.
+/// The caller's base bounds all non-fact line bytes, including newline.
+pub(crate) fn fact_definitely_fits(base: usize, fact: &ExposureFact) -> bool {
+    let mut bound = FactUpperBound(base);
+    put_fact(&mut bound, fact).is_ok() && bound.0 <= MAX_LINE_BYTES
+}
+
+#[cfg(test)]
+mod fact_sizing_tests {
+    use super::*;
+    #[test]
+    fn guaranteed_fit_implies_the_canonical_line_fits_and_fallback_stays_exact() {
+        let make = || Event {
+            kind: "exposure_fact".into(),
+            has_fact: true,
+            ts_ns: u64::MAX,
+            seq: u64::MAX,
+            session_id: "s".repeat(90),
+            source_profile_id: "p".repeat(64),
+            ..Default::default()
+        };
+        let base = encode_event_line(&make()).unwrap().len();
+        let mut yes = 0;
+        let mut fallback_ok = 0;
+        let mut fallback_err = 0;
+        for value in ["a", "\x01", "é", "\""] {
+            for n in [0, 1, 80, 500, 1300, 2000, 11000, 64000, 65533, 70000] {
+                let mut e = make();
+                let mut f = ExposureFact::example("id", "object-lifetimes", u64::MAX);
+                f.operation_id = value.repeat(n);
+                f.offset = u64::MAX;
+                f.generation = u64::MAX;
+                f.native_result = Some(i64::MIN);
+                f.observed_start = u64::MAX;
+                f.parent_operation_id.present = true;
+                f.parent_operation_id.value = Some("test".into());
+                f.object_token.reason = "bounded-test".into();
+                let proven = fact_definitely_fits(base, &f);
+                e.fact = f;
+                let real = encode_event_line(&e);
+                if proven {
+                    assert!(real.is_ok());
+                    yes += 1
+                } else if real.is_ok() {
+                    fallback_ok += 1
+                } else {
+                    fallback_err += 1
+                }
+            }
+        }
+        // The slow path is necessary even for *legal* long lines. Pin
+        // the inclusive 64 KiB boundary against canonical emitted bytes.
+        let mut e = make();
+        let initial = encode_event_line(&e).unwrap().len();
+        for n in [MAX_LINE_BYTES - 1, MAX_LINE_BYTES, MAX_LINE_BYTES + 1] {
+            e.fact.operation_id = "a".repeat(n - initial);
+            assert!(!fact_definitely_fits(base, &e.fact));
+            let exact = encode_event_line(&e);
+            if n <= MAX_LINE_BYTES {
+                assert_eq!(exact.unwrap().len(), n);
+            } else {
+                assert!(exact.is_err());
+            }
+        }
+        assert!(yes > 0 && fallback_ok > 0 && fallback_err > 0);
+    }
+}
+
+fn put_fact_channel(
+    buf: &mut impl FactOutput,
+    quality: &Quality,
+    index: usize,
+) -> Result<(), EncodeError> {
+    buf.literal(b"{\"status\":");
+    buf.text(&quality[index].status)?;
+    buf.literal(b",\"loss_count\":");
+    match quality[index].loss {
+        Some(loss) => buf.qu64(loss),
+        None => buf.literal(b"null"),
+    }
+    buf.literal(b"}");
     Ok(())
 }
 
-fn put_fact(buf: &mut Vec<u8>, fact: &ExposureFact) -> Result<(), EncodeError> {
-    buf.extend_from_slice(b"{\"evidence_id\":");
-    put_str(buf, &fact.evidence_id)?;
-    buf.extend_from_slice(b",\"source_id\":");
-    put_str(buf, &fact.source_id)?;
-    buf.extend_from_slice(b",\"epoch\":");
-    put_qu64(buf, fact.epoch);
-    buf.extend_from_slice(b",\"operation_id\":");
-    put_str(buf, &fact.operation_id)?;
-    buf.extend_from_slice(b",\"kind\":");
-    put_str(buf, &fact.kind)?;
-    buf.extend_from_slice(b",\"direction\":");
-    put_str(buf, &fact.direction)?;
-    buf.extend_from_slice(b",\"generation\":");
-    put_qu64(buf, fact.generation);
-    buf.extend_from_slice(b",\"offset\":");
-    put_qu64(buf, fact.offset);
-    buf.extend_from_slice(b",\"length_bytes\":");
-    put_qu64(buf, fact.length_bytes);
-    buf.extend_from_slice(b",\"native_result\":");
+fn put_fact(buf: &mut impl FactOutput, fact: &ExposureFact) -> Result<(), EncodeError> {
+    buf.literal(b"{\"evidence_id\":");
+    buf.text(&fact.evidence_id)?;
+    buf.literal(b",\"source_id\":");
+    buf.text(&fact.source_id)?;
+    buf.literal(b",\"epoch\":");
+    buf.qu64(fact.epoch);
+    buf.literal(b",\"operation_id\":");
+    buf.text(&fact.operation_id)?;
+    buf.literal(b",\"kind\":");
+    buf.text(&fact.kind)?;
+    buf.literal(b",\"direction\":");
+    buf.text(&fact.direction)?;
+    buf.literal(b",\"generation\":");
+    buf.qu64(fact.generation);
+    buf.literal(b",\"offset\":");
+    buf.qu64(fact.offset);
+    buf.literal(b",\"length_bytes\":");
+    buf.qu64(fact.length_bytes);
+    buf.literal(b",\"native_result\":");
     match fact.native_result {
-        Some(result) => put_i64(buf, result),
-        None => buf.extend_from_slice(b"null"),
+        Some(result) => buf.i64(result),
+        None => buf.literal(b"null"),
     }
-    buf.extend_from_slice(b",\"caller_class\":");
-    put_str(buf, &fact.caller_class)?;
-    buf.extend_from_slice(b",\"peer_class\":");
-    put_str(buf, &fact.peer_class)?;
-    buf.extend_from_slice(b",\"clock_domain\":");
-    put_str(buf, &fact.clock_domain)?;
-    buf.extend_from_slice(b",\"observed_interval\":{\"start\":");
-    put_qu64(buf, fact.observed_start);
-    buf.extend_from_slice(b",\"end\":");
-    put_qu64(buf, fact.observed_end);
-    buf.extend_from_slice(b",\"uncertainty\":");
-    put_qu64(buf, fact.observed_uncertainty);
-    buf.extend_from_slice(b"},\"semantics\":");
-    put_str(buf, &fact.semantics)?;
-    buf.extend_from_slice(b",\"quality\":{\"detail\":");
+    buf.literal(b",\"caller_class\":");
+    buf.text(&fact.caller_class)?;
+    buf.literal(b",\"peer_class\":");
+    buf.text(&fact.peer_class)?;
+    buf.literal(b",\"clock_domain\":");
+    buf.text(&fact.clock_domain)?;
+    buf.literal(b",\"observed_interval\":{\"start\":");
+    buf.qu64(fact.observed_start);
+    buf.literal(b",\"end\":");
+    buf.qu64(fact.observed_end);
+    buf.literal(b",\"uncertainty\":");
+    buf.qu64(fact.observed_uncertainty);
+    buf.literal(b"},\"semantics\":");
+    buf.text(&fact.semantics)?;
+    buf.literal(b",\"quality\":{\"detail\":");
     put_fact_channel(buf, &fact.quality, DETAIL)?;
-    buf.extend_from_slice(b",\"aggregate\":");
+    buf.literal(b",\"aggregate\":");
     put_fact_channel(buf, &fact.quality, AGGREGATE)?;
-    buf.extend_from_slice(b",\"identity\":");
+    buf.literal(b",\"identity\":");
     put_fact_channel(buf, &fact.quality, IDENTITY)?;
-    buf.extend_from_slice(b",\"baseline\":");
+    buf.literal(b",\"baseline\":");
     put_fact_channel(buf, &fact.quality, BASELINE)?;
-    buf.extend_from_slice(b",\"terminal\":");
+    buf.literal(b",\"terminal\":");
     put_fact_channel(buf, &fact.quality, TERMINAL)?;
-    buf.push(b'}');
+    buf.literal(b"}");
     if fact.object_token.present {
-        buf.extend_from_slice(b",\"object_token\":");
+        buf.literal(b",\"object_token\":");
         match fact.object_token.value.as_ref() {
-            Some(token) => put_str(buf, token)?,
-            None => buf.extend_from_slice(b"null"),
+            Some(token) => buf.text(token)?,
+            None => buf.literal(b"null"),
         }
     }
     if !fact.object_token.reason.is_empty() {
-        buf.extend_from_slice(b",\"object_token_reason\":");
-        put_str(buf, &fact.object_token.reason)?;
+        buf.literal(b",\"object_token_reason\":");
+        buf.text(&fact.object_token.reason)?;
     }
     if fact.parent_operation_id.present {
-        buf.extend_from_slice(b",\"parent_operation_id\":");
+        buf.literal(b",\"parent_operation_id\":");
         match fact.parent_operation_id.value.as_ref() {
-            Some(parent) => put_str(buf, parent)?,
-            None => buf.extend_from_slice(b"null"),
+            Some(parent) => buf.text(parent)?,
+            None => buf.literal(b"null"),
         }
     }
     if !fact.parent_operation_id.reason.is_empty() {
-        buf.extend_from_slice(b",\"parent_operation_id_reason\":");
-        put_str(buf, &fact.parent_operation_id.reason)?;
+        buf.literal(b",\"parent_operation_id_reason\":");
+        buf.text(&fact.parent_operation_id.reason)?;
     }
     if !fact.native_result_reason.is_empty() {
-        buf.extend_from_slice(b",\"native_result_reason\":");
-        put_str(buf, &fact.native_result_reason)?;
+        buf.literal(b",\"native_result_reason\":");
+        buf.text(&fact.native_result_reason)?;
     }
     Ok(())
 }
@@ -737,6 +853,439 @@ pub fn encode_integrity(value: &Integrity) -> Result<String, EncodeError> {
     Ok(String::from_utf8(buf).expect("canonical integrity bytes are valid UTF-8"))
 }
 
+fn put_commitment(buf: &mut Vec<u8>, value: &Commitment) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    put_key(buf, "version")?;
+    put_str(buf, &value.version)?;
+    buf.push(b',');
+    put_key(buf, "algorithm")?;
+    put_str(buf, &value.algorithm)?;
+    buf.push(b',');
+    put_key(buf, "sealed_sha256")?;
+    put_str(buf, &value.sealed_sha256)?;
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_canonical_quality(buf: &mut Vec<u8>, quality: &Quality) -> Result<(), EncodeError> {
+    buf.push(b'[');
+    for (i, channel) in quality.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        buf.extend_from_slice(b"{\"status\":");
+        put_str(buf, &channel.status)?;
+        buf.extend_from_slice(b",\"loss\":");
+        match channel.loss {
+            Some(loss) => put_qu64(buf, loss),
+            None => buf.extend_from_slice(b"null"),
+        }
+        buf.push(b'}');
+    }
+    buf.push(b']');
+    Ok(())
+}
+
+fn put_canonical_source(buf: &mut Vec<u8>, source: &CoverageSource) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    put_key(buf, "source_id")?;
+    put_str(buf, &source.source_id)?;
+    buf.push(b',');
+    put_key(buf, "capability")?;
+    put_str(buf, &source.capability)?;
+    buf.push(b',');
+    put_key(buf, "profile_id")?;
+    put_str(buf, &source.profile_id)?;
+    buf.push(b',');
+    put_key(buf, "subject_id")?;
+    put_str(buf, &source.subject_id)?;
+    buf.push(b',');
+    put_key(buf, "platform_cell")?;
+    put_str(buf, &source.platform_cell)?;
+    buf.push(b',');
+    put_key(buf, "address_namespace")?;
+    put_str(buf, &source.address_namespace)?;
+    buf.push(b',');
+    put_key(buf, "phase")?;
+    put_str(buf, &source.phase)?;
+    buf.push(b',');
+    put_key(buf, "status")?;
+    put_str(buf, &source.status)?;
+    buf.push(b',');
+    put_key(buf, "reason")?;
+    put_str(buf, &source.reason)?;
+    buf.push(b',');
+    put_key(buf, "window_start_ns")?;
+    put_qu64(buf, source.window_start_ns);
+    buf.push(b',');
+    put_key(buf, "window_end_ns")?;
+    put_qu64(buf, source.window_end_ns);
+    buf.push(b',');
+    put_key(buf, "quality")?;
+    put_canonical_quality(buf, &source.quality)?;
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_canonical_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    put_key(buf, "sample_id")?;
+    put_str(buf, &sample.sample_id)?;
+    buf.push(b',');
+    put_key(buf, "source_id")?;
+    put_str(buf, &sample.source_id)?;
+    buf.push(b',');
+    put_key(buf, "start_time")?;
+    put_qu64(buf, sample.start_time);
+    buf.push(b',');
+    put_key(buf, "end_time")?;
+    put_qu64(buf, sample.end_time);
+    buf.push(b',');
+    put_key(buf, "scope")?;
+    put_str(buf, &sample.scope)?;
+    buf.push(b',');
+    put_key(buf, "counts")?;
+    buf.push(b'[');
+    // Canonical order sorts by counter name, mirroring the
+    // document encoder: the verifier recomputes over parsed
+    // (sorted) order, so the seal must sort too.
+    let mut counts = sample.counts.clone();
+    counts.sort_by(|left, right| left.0.cmp(&right.0));
+    for (i, (name, value)) in counts.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        buf.push(b'[');
+        put_str(buf, name)?;
+        buf.push(b',');
+        put_qu64(buf, *value);
+        buf.push(b']');
+    }
+    buf.push(b']');
+    buf.push(b',');
+    put_key(buf, "units")?;
+    put_str(buf, &sample.units)?;
+    buf.push(b',');
+    put_key(buf, "visited")?;
+    put_qu64(buf, sample.visited);
+    buf.push(b',');
+    put_key(buf, "returned")?;
+    put_qu64(buf, sample.returned);
+    buf.push(b',');
+    put_key(buf, "bounded")?;
+    put_bool(buf, sample.bounded);
+    buf.push(b',');
+    put_key(buf, "atomicity")?;
+    put_str(buf, &sample.atomicity)?;
+    buf.push(b',');
+    put_key(buf, "quality")?;
+    put_canonical_quality(buf, &sample.quality)?;
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_canonical_cap_profile(buf: &mut Vec<u8>, cap: &Capability) -> Result<(), EncodeError> {
+    put_opt_str(buf, cap.has_profile_id, &cap.profile_id)
+}
+
+/// Canonical commitment bytes for one session (version 2).
+///
+/// Fixed key order, no whitespace, u64 as quoted canonical
+/// decimals: finalization, terminal settlement, the eight
+/// capability profile bindings, the full coverage rows and
+/// baseline samples (explicit empty arrays when the exposure
+/// block is absent, never a skip), window bounds, and the v1
+/// event digest chaining event bytes to metadata. The writer
+/// and the verifier share this one function, so any
+/// committed-metadata change with fixed event bytes fails
+/// verification on both sides.
+fn put_canonical_object(buf: &mut Vec<u8>, object: &ExposureObject) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    put_key(buf, "object_token")?;
+    put_str(buf, &object.object_token)?;
+    buf.push(b',');
+    put_key(buf, "generation")?;
+    put_qu64(buf, object.generation);
+    buf.push(b',');
+    put_key(buf, "object_class")?;
+    put_str(buf, &object.object_class)?;
+    buf.push(b',');
+    put_key(buf, "namespace")?;
+    put_str(buf, &object.namespace)?;
+    buf.push(b',');
+    put_key(buf, "origin_source")?;
+    put_str(buf, &object.origin_source)?;
+    buf.push(b',');
+    put_key(buf, "lifecycle_status")?;
+    put_str(buf, &object.lifecycle_status)?;
+    buf.push(b',');
+    put_key(buf, "state")?;
+    put_str(buf, &object.state)?;
+    buf.push(b',');
+    put_key(buf, "state_evidence")?;
+    buf.push(b'[');
+    for (i, id) in object.state_evidence.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_str(buf, id)?;
+    }
+    buf.extend_from_slice(b"],");
+    // The document omits an absent boundary; the canonical
+    // form commits its absence explicitly, so present and
+    // absent never collide.
+    put_key(buf, "expected_boundary")?;
+    match &object.expected_boundary {
+        Some(boundary) => {
+            buf.push(b'{');
+            put_key(buf, "boundary_type")?;
+            put_str(buf, &boundary.boundary_type)?;
+            buf.push(b',');
+            put_key(buf, "reference")?;
+            put_str(buf, &boundary.reference)?;
+            buf.push(b'}');
+        }
+        None => buf.extend_from_slice(b"null"),
+    }
+    buf.push(b',');
+    put_key(buf, "uncertainty")?;
+    buf.push(b'{');
+    put_key(buf, "alias_unknown")?;
+    put_bool(buf, object.uncertainty.alias_unknown);
+    buf.push(b',');
+    put_key(buf, "reuse_unknown")?;
+    put_bool(buf, object.uncertainty.reuse_unknown);
+    buf.push(b',');
+    put_key(buf, "loss_unknown")?;
+    put_bool(buf, object.uncertainty.loss_unknown);
+    buf.push(b',');
+    put_key(buf, "events_missed")?;
+    put_bool(buf, object.uncertainty.events_missed);
+    buf.extend_from_slice(b"}}");
+    Ok(())
+}
+
+fn put_canonical_terminal(buf: &mut Vec<u8>, ch: &Channel) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    put_channel_body(buf, ch)?;
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_canonical_journal(buf: &mut Vec<u8>, journal: &JournalSession) -> Result<(), EncodeError> {
+    // The document encoder validates the same contract:
+    // a malformed block fails closed here too, so the
+    // counter loops below never run past eleven.
+    journal
+        .validate()
+        .map_err(|_| EncodeError::new("journal", "invalid window/counters"))?;
+    buf.push(b'{');
+    put_key(buf, "profile_id")?;
+    put_str(buf, &journal.profile_id)?;
+    buf.push(b',');
+    put_key(buf, "evidence_class")?;
+    put_str(buf, &journal.evidence_class)?;
+    buf.push(b',');
+    put_key(buf, "epoch")?;
+    put_qu64(buf, journal.epoch);
+    buf.push(b',');
+    put_key(buf, "admission_start_ns")?;
+    put_opt_u64(
+        buf,
+        journal.admission_start_ns.has,
+        journal.admission_start_ns.value,
+    );
+    buf.push(b',');
+    put_key(buf, "admission_end_ns")?;
+    put_opt_u64(
+        buf,
+        journal.admission_end_ns.has,
+        journal.admission_end_ns.value,
+    );
+    buf.push(b',');
+    put_key(buf, "admission_start_reason")?;
+    put_opt_str(
+        buf,
+        !journal.admission_start_reason.is_empty(),
+        &journal.admission_start_reason,
+    )?;
+    buf.push(b',');
+    put_key(buf, "admission_end_reason")?;
+    put_opt_str(
+        buf,
+        !journal.admission_end_reason.is_empty(),
+        &journal.admission_end_reason,
+    )?;
+    buf.push(b',');
+    put_key(buf, "observation_end_ns")?;
+    put_qu64(buf, journal.observation_end_ns);
+    buf.push(b',');
+    put_key(buf, "callers")?;
+    put_bool(buf, journal.callers);
+    buf.push(b',');
+    put_key(buf, "closure")?;
+    put_str(buf, &journal.closure)?;
+    buf.push(b',');
+    put_key(buf, "closure_evidence")?;
+    put_opt_str(
+        buf,
+        !journal.closure_evidence.is_empty(),
+        &journal.closure_evidence,
+    )?;
+    buf.push(b',');
+    put_key(buf, "counters")?;
+    buf.push(b'{');
+    for (i, counter) in journal.counters.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_key(buf, journal_counter_name(i))?;
+        put_opt_u64(buf, counter.has, counter.value);
+    }
+    buf.extend_from_slice(b"},");
+    put_key(buf, "counter_reasons")?;
+    buf.push(b'{');
+    for (i, reason) in journal.counter_reasons.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_key(buf, journal_counter_name(i))?;
+        put_opt_str(buf, !reason.is_empty(), reason)?;
+    }
+    buf.extend_from_slice(b"}}");
+    Ok(())
+}
+
+/// Canonical commitment bytes for one session, dispatched
+/// on the carried commitment version: `"2"` recomputes the
+/// frozen version-2 bytes, `"3"` the version-3 table, and
+/// anything else is an [`EncodeError`]. The writer and every
+/// verifier share this one function.
+pub fn canonical_commitment(session: &Session) -> Result<String, EncodeError> {
+    match session.commitment.version.as_str() {
+        "2" => canonical_commitment_v2(session),
+        "3" => canonical_commitment_v3(session),
+        _ => Err(EncodeError::new("commitment", "unsupported version")),
+    }
+}
+
+/// Canonical commitment bytes for one session (version 2).
+///
+/// Fixed key order, no whitespace, u64 as quoted canonical
+/// decimals: finalization, terminal settlement, the eight
+/// capability profile bindings, the full coverage rows and
+/// baseline samples (explicit empty arrays when the exposure
+/// block is absent, never a skip), window bounds, and the v1
+/// event digest chaining event bytes to metadata. Frozen
+/// byte-for-byte: version-2 documents verify by recomputing
+/// exactly these bytes.
+pub fn canonical_commitment_v2(session: &Session) -> Result<String, EncodeError> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"{\"v\":\"2\",");
+    put_commitment_fields(&mut buf, session)?;
+    buf.push(b'}');
+    Ok(String::from_utf8(buf).expect("canonical commitment bytes are valid UTF-8"))
+}
+
+/// Canonical commitment bytes for one session (version 3).
+///
+/// The version-2 fields through `"events"` unchanged, then in
+/// fixed order the session detail channel body, the baseline
+/// cut (explicit null when absent), the session id, and the
+/// schema version the encoder wrote. The bound schema version
+/// comes from [`session_schema_version`], the same selection
+/// the document encoder uses, so the two can never drift.
+pub fn canonical_commitment_v3(session: &Session) -> Result<String, EncodeError> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"{\"v\":\"3\",");
+    put_commitment_fields(&mut buf, session)?;
+    buf.extend_from_slice(b",\"detail\":");
+    put_canonical_terminal(&mut buf, &session.q_detail)?;
+    buf.extend_from_slice(b",\"baseline\":");
+    put_opt_u64(
+        &mut buf,
+        session.has_baseline_start_ns,
+        session.baseline_start_ns,
+    );
+    buf.extend_from_slice(b",\"session_id\":");
+    put_str(&mut buf, &session.session_id)?;
+    buf.extend_from_slice(b",\"schema_version\":");
+    put_str(&mut buf, session_schema_version(session))?;
+    buf.push(b'}');
+    Ok(String::from_utf8(buf).expect("canonical commitment bytes are valid UTF-8"))
+}
+
+/// The version-2 commitment field sequence, shared by both
+/// canonical versions: everything after the version tag
+/// through the `"events"` value.
+fn put_commitment_fields(buf: &mut Vec<u8>, session: &Session) -> Result<(), EncodeError> {
+    buf.extend_from_slice(b"\"finalized\":");
+    put_bool(buf, session.finalized);
+    buf.extend_from_slice(b",\"stop\":{\"outcome\":");
+    put_str(buf, &session.stop.outcome)?;
+    buf.extend_from_slice(b",\"admission_closed\":");
+    put_bool(buf, session.stop.admission_closed);
+    buf.extend_from_slice(b",\"quiescence_observed\":");
+    put_bool(buf, session.stop.quiescence_observed);
+    buf.extend_from_slice(b"},\"terminal\":");
+    put_canonical_terminal(buf, &session.q_terminal)?;
+    buf.extend_from_slice(b",\"caps\":[");
+    let caps = [
+        &session.cap_bounce_attempts,
+        &session.cap_mapping_lifecycle,
+        &session.cap_copy_bytes,
+        &session.cap_sync_requests,
+        &session.cap_conversion_results,
+        &session.cap_region_state,
+        &session.cap_pool_stats,
+        &session.cap_task_context,
+    ];
+    for (i, cap) in caps.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_canonical_cap_profile(buf, cap)?;
+    }
+    buf.extend_from_slice(b"],\"sources\":[");
+    for (i, source) in session.exposure.sources.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_canonical_source(buf, source)?;
+    }
+    buf.extend_from_slice(b"],\"samples\":[");
+    for (i, sample) in session.exposure.samples.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_canonical_sample(buf, sample)?;
+    }
+    buf.extend_from_slice(b"],\"objects\":[");
+    for (i, object) in session.exposure.objects.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_canonical_object(buf, object)?;
+    }
+    buf.extend_from_slice(b"],\"journal\":");
+    if session.has_journal {
+        put_canonical_journal(buf, &session.journal)?;
+    } else {
+        buf.extend_from_slice(b"null");
+    }
+    buf.extend_from_slice(b",\"window\":[");
+    put_qu64(buf, session.window_start_ns);
+    buf.push(b',');
+    put_qu64(buf, session.window_end_ns);
+    buf.extend_from_slice(b"],\"events\":");
+    if session.has_integrity {
+        put_str(buf, &session.integrity.events_sha256)?;
+    } else {
+        put_str(buf, "")?;
+    }
+    Ok(())
+}
+
 fn put_stop(buf: &mut Vec<u8>, st: &StopState) -> Result<(), EncodeError> {
     buf.push(b'{');
     let mut first = true;
@@ -1003,51 +1552,83 @@ fn put_baseline_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<(),
 }
 
 /// Encode one session in canonical form (no trailing newline).
+/// The schema version label one session encodes under.
+///
+/// Shared selection behind the document encoder and the
+/// version-3 commitment: a session carrying a version-3
+/// commitment labels its v3 line, every other session its
+/// current line, so the bound version is always the version
+/// the encoder wrote. Journal-only sessions keep 0.2.0: they
+/// carry no commitment.
+pub fn session_schema_version(s: &Session) -> &'static str {
+    let v3 = s.commitment.version == "3";
+    if s.has_exposure && s.has_journal {
+        if v3 {
+            SESSION_SCHEMA_VERSION_COMBINED_V3
+        } else {
+            SESSION_SCHEMA_VERSION_COMBINED
+        }
+    } else if s.has_exposure {
+        if v3 {
+            SESSION_SCHEMA_VERSION_EXPOSURE_V3
+        } else {
+            SESSION_SCHEMA_VERSION_EXPOSURE
+        }
+    } else if s.has_journal {
+        JOURNAL_SCHEMA_VERSION
+    } else if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
+        // Same nameless-emission condition as the filters
+        // body: any state encoding a matched key labels the
+        // filtered line, so output always reparses.
+        if v3 {
+            SESSION_SCHEMA_VERSION_FILTERED_V3
+        } else {
+            SESSION_SCHEMA_VERSION_FILTERED
+        }
+    } else if s.has_integrity {
+        if v3 {
+            SESSION_SCHEMA_VERSION_INTEGRITY_V3
+        } else {
+            SESSION_SCHEMA_VERSION_INTEGRITY
+        }
+    } else {
+        SESSION_SCHEMA_VERSION
+    }
+}
+
 pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     let mut buf = Vec::new();
     buf.push(b'{');
     put_key(&mut buf, "schema_version")?;
-    if s.has_exposure {
-        // Exposure 0.3.0 carries neither a journal block
-        // nor a matched filter key (frozen contract):
-        // refuse instead of emitting output the reader
-        // must reject.
-        if s.has_journal {
-            return Err(EncodeError::new(
-                "exposure",
-                "exposure admits no journal block",
-            ));
-        }
-        if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
-            return Err(EncodeError::new(
-                "filters",
-                "exposure admits no nameless filter",
-            ));
-        }
-        put_str(&mut buf, SESSION_SCHEMA_VERSION_EXPOSURE)?;
-    } else if s.has_journal {
-        if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
-            // Journal 0.2.0 has no matched key (frozen
-            // contract): a nameless filter cannot encode
-            // there. Refuse instead of emitting output the
-            // reader must reject; journal admission will
-            // version this properly.
-            return Err(EncodeError::new(
-                "filters",
-                "journal admits no nameless filter",
-            ));
-        }
-        put_str(&mut buf, JOURNAL_SCHEMA_VERSION)?;
-    } else if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
-        // Same nameless-emission condition as the filters
-        // body below: any state encoding a matched key
-        // labels 0.1.5, so output always reparses.
-        put_str(&mut buf, SESSION_SCHEMA_VERSION_FILTERED)?;
-    } else if s.has_integrity {
-        put_str(&mut buf, SESSION_SCHEMA_VERSION_INTEGRITY)?;
-    } else {
-        put_str(&mut buf, SESSION_SCHEMA_VERSION)?;
+    // The combined envelope carries both blocks; like
+    // either single-block line it admits no nameless filter
+    // key.
+    let nameless = s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty());
+    if s.has_exposure && s.has_journal && nameless {
+        return Err(EncodeError::new(
+            "filters",
+            "combined capture admits no nameless filter",
+        ));
+    } else if s.has_exposure && nameless {
+        // Exposure carries no matched filter key (frozen
+        // contract): refuse instead of emitting output the
+        // reader must reject.
+        return Err(EncodeError::new(
+            "filters",
+            "exposure admits no nameless filter",
+        ));
+    } else if s.has_journal && nameless {
+        // Journal 0.2.0 has no matched key (frozen
+        // contract): a nameless filter cannot encode
+        // there. Refuse instead of emitting output the
+        // reader must reject; journal admission will
+        // version this properly.
+        return Err(EncodeError::new(
+            "filters",
+            "journal admits no nameless filter",
+        ));
     }
+    put_str(&mut buf, session_schema_version(s))?;
     buf.push(b',');
     put_key(&mut buf, "session_id")?;
     put_str(&mut buf, &s.session_id)?;
@@ -1151,6 +1732,14 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
             .validate()
             .map_err(|e| EncodeError::new("capture.integrity", e.to_string()))?;
         put_integrity(&mut buf, &s.integrity)?;
+    }
+    if s.has_commitment {
+        buf.push(b',');
+        put_key(&mut buf, "commitment")?;
+        s.commitment
+            .validate()
+            .map_err(|e| EncodeError::new("capture.commitment", e.to_string()))?;
+        put_commitment(&mut buf, &s.commitment)?;
     }
     buf.extend_from_slice(b"}");
     buf.push(b',');
@@ -1749,7 +2338,11 @@ mod tests {
             samples: vec![BaselineSample::example()],
         };
         let text = encode_session(&s).unwrap();
-        assert!(text.contains("\"schema_version\":\"0.3.0\""));
+        assert!(text.contains("\"schema_version\":\"0.3.2\""));
+        // A version-2 commitment keeps the current line.
+        s.commitment.version = "2".to_string();
+        let legacy = encode_session(&s).unwrap();
+        assert!(legacy.contains("\"schema_version\":\"0.3.0\""));
         let back = parse_session(text.as_bytes()).unwrap();
         assert!(back.has_exposure);
         assert_eq!(back.exposure.sources.len(), 1);
@@ -1789,13 +2382,53 @@ mod tests {
     }
 
     #[test]
-    fn session_exposure_refuses_journal_mix() {
+    fn commitment_seals_sorted_counts() {
+        // The document encoder sorts sample counts by name, so
+        // the commitment seal must sort too: the verifier
+        // recomputes over parsed (sorted) order, and a seal over
+        // assembly (unsorted) order would fail every live census
+        // capture while round-trip fixtures stay green.
+        use super::super::exposure::BaselineSample;
+        use super::super::session::SessionExposure;
+        use crate::platform::hash::sha256_hex;
         let mut s = base_session();
         s.has_integrity = true;
         s.has_exposure = true;
-        s.has_journal = true;
-        let err = encode_session(&s).unwrap_err();
-        assert!(err.to_string().contains("journal"), "{err}");
+        let mut sample = BaselineSample::example();
+        sample.counts = vec![("z-last".to_string(), 1), ("a-first".to_string(), 2)];
+        sample.visited = 2;
+        sample.returned = 2;
+        s.exposure = SessionExposure {
+            sources: vec![],
+            objects: vec![],
+            samples: vec![sample],
+        };
+        let canonical = canonical_commitment(&s).unwrap();
+        s.has_commitment = true;
+        s.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+        let text = encode_session(&s).unwrap();
+        let back = parse_session(text.as_bytes()).unwrap();
+        assert!(back.has_commitment);
+        let recomputed = canonical_commitment(&back).unwrap();
+        assert_eq!(
+            sha256_hex(recomputed.as_bytes()),
+            back.commitment.sealed_sha256
+        );
+    }
+
+    #[test]
+    fn session_combined_mix_emits_033() {
+        // The pre-combined exclusivity refusal is retired:
+        // journal-plus-exposure encodes as session 0.3.3 and
+        // reparses with both blocks.
+        let template = include_str!("../../tests/fixtures/journal/success/session.json");
+        let mut s = parse_session(template.as_bytes()).expect("journal parses");
+        s.has_exposure = true;
+        let text = encode_session(&s).unwrap();
+        assert!(text.contains("\"schema_version\":\"0.3.3\""), "{text}");
+        let back = parse_session(text.as_bytes()).unwrap();
+        assert!(back.has_exposure && back.has_journal);
+        assert_eq!(encode_session(&back).unwrap(), text);
     }
 
     #[test]
@@ -1953,7 +2586,7 @@ mod tests {
         s.has_filter_device = true;
         s.filter_matched = false;
         let text = encode_session(&s).unwrap();
-        assert!(text.contains("\"schema_version\":\"0.1.5\""), "{text}");
+        assert!(text.contains("\"schema_version\":\"0.1.7\""), "{text}");
         assert!(text.contains("\"filters\":{\"matched\":false}"), "{text}");
         assert!(!text.contains("\"device\":"), "{text}");
         let back = parse_session(text.as_bytes()).unwrap();
@@ -1996,7 +2629,7 @@ mod tests {
         s.has_filter_device = true;
         s.filter_matched = true;
         let text = encode_session(&s).unwrap();
-        assert!(text.contains("\"schema_version\":\"0.1.5\""), "{text}");
+        assert!(text.contains("\"schema_version\":\"0.1.7\""), "{text}");
         assert!(text.contains("\"filters\":{\"matched\":true}"), "{text}");
         assert!(!text.contains("\"device\":"), "{text}");
         let back = parse_session(text.as_bytes()).unwrap();
@@ -2039,7 +2672,7 @@ mod tests {
         let mut s = base_session();
         s.has_integrity = true;
         let empty = encode_session(&s).unwrap();
-        assert!(empty.contains("\"schema_version\":\"0.1.4\""));
+        assert!(empty.contains("\"schema_version\":\"0.1.6\""));
         let back = parse_session(empty.as_bytes()).unwrap();
         assert!(back.has_integrity);
         assert!(!back.integrity.has_seq);
@@ -2078,7 +2711,7 @@ mod tests {
             text.replace("\"marker\":\"0\"", "\"marker\":\"1\""),
             text.replace("\"marker\":\"0\"", "\"marker\":\"0\",\"marker\":\"0\""),
             text.replace(
-                "\"schema_version\":\"0.1.4\"",
+                "\"schema_version\":\"0.1.6\"",
                 "\"schema_version\":\"0.1.3\"",
             ),
         ];

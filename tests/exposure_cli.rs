@@ -194,25 +194,26 @@ fn invented_names_refuse_as_unknown() {
     expect_parse_refusal(&outcome, "unknown-capability");
 }
 
-// case: planned-dma-paths
+// case: dma-selected
 #[test]
-fn planned_dma_paths_refuses_until_its_adapter_ships() {
+fn shipped_dma_selects_cleanly() {
     let outcome = resolve_cli_selection(&request(Some("dma-paths"), None, false));
-    expect_channel_refusal(&outcome, &["dma-paths"], false);
+    expect_selected(&outcome, &["dma-paths"], false, None);
 }
 
-// case: planned-shared-buffers
+// case: shared-buffers-selected
 #[test]
-fn planned_heap_channel_refuses_until_its_adapter_ships() {
+fn shipped_shared_buffers_selects_cleanly() {
     let outcome = resolve_cli_selection(&request(Some("shared-buffers"), None, false));
-    expect_channel_refusal(&outcome, &["shared-buffers"], false);
+    expect_selected(&outcome, &["shared-buffers"], false, None);
 }
 
-// case: mixed-ordinary-planned
+// case: mixed-ordinary-host
 #[test]
-fn mixed_ordinary_planned_keeps_hook_then_refuses_channel() {
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace,dma-paths"), None, false));
-    expect_channel_refusal(&outcome, &["attempt-trace", "dma-paths"], true);
+fn mixed_ordinary_host_selects_with_hook() {
+    let outcome =
+        resolve_cli_selection(&request(Some("attempt-trace,host-interfaces"), None, false));
+    expect_selected(&outcome, &["attempt-trace", "host-interfaces"], true, None);
 }
 
 // case: census-selected
@@ -227,6 +228,21 @@ fn shipped_census_selects_cleanly() {
 fn mixed_ordinary_census_selects_with_hook() {
     let outcome = resolve_cli_selection(&request(Some("attempt-trace,census"), None, false));
     expect_selected(&outcome, &["attempt-trace", "census"], true, None);
+}
+
+// case: mixed-ordinary-dma
+#[test]
+fn mixed_ordinary_dma_selects_with_hook() {
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,dma-paths"), None, false));
+    expect_selected(&outcome, &["attempt-trace", "dma-paths"], true, None);
+}
+
+// case: mixed-ordinary-shared-buffers
+#[test]
+fn mixed_ordinary_shared_buffers_selects_with_hook() {
+    let outcome =
+        resolve_cli_selection(&request(Some("attempt-trace,shared-buffers"), None, false));
+    expect_selected(&outcome, &["attempt-trace", "shared-buffers"], true, None);
 }
 
 // case: mapping-selected
@@ -252,23 +268,43 @@ fn mixed_ordinary_mapping_selects_with_hook() {
     );
 }
 
+// case: context-selected
 #[test]
-fn every_unwired_channel_refuses_channel_less() {
+fn shipped_context_selects_cleanly() {
+    let outcome = resolve_cli_selection(&request(Some("exposure-context"), None, false));
+    expect_selected(&outcome, &["exposure-context"], false, None);
+}
+
+// case: mixed-ordinary-context
+#[test]
+fn mixed_ordinary_context_selects_with_hook() {
+    let outcome = resolve_cli_selection(&request(
+        Some("attempt-trace,exposure-context"),
+        None,
+        false,
+    ));
+    expect_selected(&outcome, &["attempt-trace", "exposure-context"], true, None);
+}
+
+// case: host-selected
+#[test]
+fn shipped_host_selects_cleanly() {
+    // host-interfaces shipped its adapter: every planned
+    // id selects cleanly now, and the unwired loop it once
+    // pinned retires with no unwired id left.
+    let outcome = resolve_cli_selection(&request(Some("host-interfaces"), None, false));
+    expect_selected(&outcome, &["host-interfaces"], false, None);
     for id in [
+        "census",
         "object-lifetimes",
         "dma-paths",
         "shared-buffers",
         "host-interfaces",
+        "mapping-inventory",
         "exposure-context",
     ] {
         let outcome = resolve_cli_selection(&request(Some(id), None, false));
-        assert_eq!(outcome.exit, memveil::cli::compare::EXIT_REFUSAL, "id {id}");
-        assert_eq!(
-            outcome.reason.as_deref(),
-            Some("no-record-channel"),
-            "id {id}"
-        );
-        assert_eq!(outcome.selected, vec![id.to_string()], "id {id}");
+        expect_selected(&outcome, &[id], false, None);
     }
 }
 
@@ -688,4 +724,1849 @@ fn legacy_pair_reports_partial_through_its_rows() {
     let outcome = resolve_compare(&request);
     assert_eq!(outcome.exit, memveil::cli::compare::EXIT_PARTIAL);
     assert_eq!(outcome.reason, None);
+}
+
+// Compare-verb wiring tests (W6-W10, W16): each case runs the
+// real binary once against minted capture directories.
+
+use memveil::model::common::MaybeU64;
+use memveil::model::encode::{canonical_commitment, encode_session};
+use memveil::model::exposure::{BaselineSample, CoverageSource, example_quality};
+use memveil::model::session::{Session, parse_session};
+use memveil::platform::hash::sha256_hex;
+use std::path::PathBuf;
+use std::process::Command;
+
+const LIVE_A_SESSION: &str = include_str!("fixtures/reader/exposure-030-live-a/session.json");
+const LIVE_A_EVENTS: &str = include_str!("fixtures/reader/exposure-030-live-a/events.ndjson");
+
+fn bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_memveil"))
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Mint one capture directory from a recorded live session:
+/// distinct session id, caller edits, settled terminal and
+/// version-3 seal on request, re-stamped event lines with a
+/// recomputed digest. Every event line carries the base
+/// session id exactly once; `legacy_stamps` counts the lines
+/// still on the legacy envelope version.
+#[allow(clippy::too_many_arguments)]
+fn mint_capture_from(
+    base_session: &str,
+    base_events: &str,
+    legacy_stamps: usize,
+    dir_prefix: &str,
+    tag: &str,
+    settle: bool,
+    seal_v3: bool,
+    edit: impl FnOnce(&mut Session),
+) -> PathBuf {
+    let mut session = parse_session(base_session.as_bytes()).expect("base parses");
+    let base_id = std::mem::replace(&mut session.session_id, format!("w-{tag}"));
+    edit(&mut session);
+    if settle {
+        session.q_terminal.status = "complete_for_scope".to_string();
+        session.q_terminal.has_loss_count = true;
+        session.q_terminal.loss_count = 0;
+    }
+    assert_eq!(
+        base_events.matches("\"schema_version\":\"0.1.1\"").count(),
+        legacy_stamps
+    );
+    let mut events = base_events.replace(
+        "\"schema_version\":\"0.1.1\"",
+        "\"schema_version\":\"0.3.0\"",
+    );
+    assert_eq!(
+        events.matches(base_id.as_str()).count(),
+        events.lines().count()
+    );
+    events = events.replace(base_id.as_str(), &session.session_id);
+    session.integrity.events_bytes = events.len() as u64;
+    session.integrity.events_sha256 = sha256_hex(events.as_bytes());
+    if seal_v3 {
+        session.commitment.version = "3".to_string();
+        let bytes = canonical_commitment(&session).expect("v3 bytes");
+        session.commitment.sealed_sha256 = sha256_hex(bytes.as_bytes());
+        session.has_commitment = true;
+    } else {
+        session.has_commitment = false;
+    }
+    let text = encode_session(&session).expect("session encodes");
+    let dir =
+        std::env::temp_dir().join(format!("memveil-{dir_prefix}-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("tmpdir");
+    std::fs::write(dir.join("session.json"), text).expect("write session");
+    std::fs::write(dir.join("events.ndjson"), events).expect("write events");
+    dir
+}
+
+/// Mint one compare capture directory from the recorded live
+/// census session.
+fn mint_compare_capture(
+    tag: &str,
+    settle: bool,
+    seal_v3: bool,
+    edit: impl FnOnce(&mut Session),
+) -> PathBuf {
+    mint_capture_from(
+        LIVE_A_SESSION,
+        LIVE_A_EVENTS,
+        6,
+        "compare",
+        tag,
+        settle,
+        seal_v3,
+        edit,
+    )
+}
+
+/// Point-sample state for one side: a mapping row plus its
+/// count sample under the capture's own census profile.
+fn add_mapping_state(session: &mut Session, entries: u64) {
+    let profile = session
+        .exposure
+        .sources
+        .iter()
+        .find(|source| source.source_id == "sharing-census")
+        .expect("census row")
+        .profile_id
+        .clone();
+    let start = session.window_start_ns + 100;
+    let end = session.window_start_ns + 200;
+    session.exposure.sources.push(CoverageSource {
+        source_id: "mapping-inventory-scan".to_string(),
+        capability: "mapping-inventory".to_string(),
+        profile_id: profile,
+        subject_id: "guest-kernel-memory-management".to_string(),
+        platform_cell: "ordinary-linux".to_string(),
+        address_namespace: "guest_physical".to_string(),
+        phase: "observed".to_string(),
+        status: "available".to_string(),
+        reason: "none".to_string(),
+        window_start_ns: start,
+        window_end_ns: end,
+        quality: example_quality(),
+    });
+    session.exposure.samples.push(BaselineSample {
+        sample_id: "mapping-sweep-count".to_string(),
+        source_id: "mapping-inventory-scan".to_string(),
+        start_time: start,
+        end_time: end,
+        scope: "guest-view".to_string(),
+        counts: vec![("mmio-entries".to_string(), entries)],
+        units: "count".to_string(),
+        visited: 8,
+        returned: 1,
+        bounded: false,
+        atomicity: "interval".to_string(),
+        quality: example_quality(),
+    });
+}
+
+fn set_used_bytes(session: &mut Session, value: u64) {
+    let sample = session
+        .exposure
+        .samples
+        .iter_mut()
+        .find(|sample| sample.sample_id == "census-sweep-bytes")
+        .expect("bytes sample");
+    let count = sample
+        .counts
+        .iter_mut()
+        .find(|(name, _)| name == "pool-used-bytes")
+        .expect("used count");
+    count.1 = value;
+}
+
+fn run_compare(args: &[String]) -> std::process::Output {
+    Command::new(bin())
+        .arg("compare")
+        .args(args)
+        .current_dir(repo_root())
+        .output()
+        .expect("run binary")
+}
+
+fn compare_args(left: &std::path::Path, right: &std::path::Path, extra: &[&str]) -> Vec<String> {
+    let mut args = vec![
+        left.to_string_lossy().into_owned(),
+        right.to_string_lossy().into_owned(),
+        "--left-role".to_string(),
+        "baseline".to_string(),
+        "--right-role".to_string(),
+        "candidate".to_string(),
+        "--left-workload".to_string(),
+        "io-batch-7".to_string(),
+        "--right-workload".to_string(),
+        "io-batch-7".to_string(),
+        "--left-epoch".to_string(),
+        "9".to_string(),
+        "--right-epoch".to_string(),
+        "9".to_string(),
+    ];
+    args.extend(extra.iter().map(|item| item.to_string()));
+    args
+}
+
+// Synthetic interval fixtures only: source rows and samples model
+// separate observed windows, not a live or confidential-guest claim.
+fn add_two_census_intervals(session: &mut Session) {
+    session.synthetic = true;
+    session.capture_mode = "synthetic".to_string();
+    let profile = session
+        .exposure
+        .sources
+        .iter()
+        .find(|row| row.source_id == "sharing-census")
+        .expect("base source")
+        .profile_id
+        .clone();
+    let origin = session.window_start_ns;
+    for (sample_id, offset, value) in [
+        ("direct-map-baseline", 100u64, 10u64),
+        ("direct-map-close", 300u64, 20u64),
+    ] {
+        let start = origin + offset;
+        let end = start + 100;
+        session.exposure.sources.push(CoverageSource {
+            source_id: "direct-map-census".to_string(),
+            capability: "census".to_string(),
+            profile_id: profile.clone(),
+            subject_id: "guest-direct-map".to_string(),
+            platform_cell: "ordinary-linux".to_string(),
+            address_namespace: "guest_physical".to_string(),
+            phase: "observed".to_string(),
+            status: "available".to_string(),
+            reason: "none".to_string(),
+            window_start_ns: start,
+            window_end_ns: end,
+            quality: example_quality(),
+        });
+        session.exposure.samples.push(BaselineSample {
+            sample_id: sample_id.to_string(),
+            source_id: "direct-map-census".to_string(),
+            start_time: start,
+            end_time: end,
+            scope: "guest-view".to_string(),
+            counts: vec![("direct-4k-slots".to_string(), value)],
+            units: "count".to_string(),
+            visited: value,
+            returned: value,
+            bounded: false,
+            atomicity: "interval".to_string(),
+            quality: example_quality(),
+        });
+    }
+}
+
+#[test]
+fn compare_two_census_intervals_bind_individually() {
+    let capture =
+        mint_compare_capture("two-source-intervals", true, true, add_two_census_intervals);
+    let side = memveil::analysis::exposure_compare::extract_side(&capture, "same-workload", 0)
+        .expect("synthetic sealed side extracts");
+    for id in ["direct-map-baseline", "direct-map-close"] {
+        assert!(
+            side.samples
+                .iter()
+                .find(|row| row.sample_id == id)
+                .expect("sample")
+                .capture
+                .is_some(),
+            "{id} binds uniquely"
+        );
+    }
+    let out = run_compare(&compare_args(
+        &capture,
+        &capture,
+        &["--format", "json", "--metric", "direct-4k-slots"],
+    ));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("direct-map-baseline") && text.contains("direct-map-close"),
+        "{text}"
+    );
+    assert_eq!(text.matches("\"delta\": 0").count(), 2, "{text}");
+}
+
+#[test]
+fn compare_can_select_the_exact_scope_printed_for_a_metric() {
+    // Two disjoint synthetic snapshots carry the same counter. Only close
+    // changes between captures; a printed qualified id can select just it.
+    let left = mint_compare_capture("qualified-before", true, true, add_two_census_intervals);
+    let right = mint_compare_capture("qualified-after", true, true, |session| {
+        add_two_census_intervals(session);
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|row| row.sample_id == "direct-map-close")
+            .unwrap();
+        sample.counts[0].1 += 3;
+    });
+    let count = "direct-4k-slots";
+    let close = "direct-map-census/direct-map-close/direct-4k-slots";
+    let baseline = "direct-map-census/direct-map-baseline/direct-4k-slots";
+    for (selector, expected, other) in [
+        (close, "compatible compatible 3 count", baseline),
+        (baseline, "compatible compatible 0 count", close),
+    ] {
+        let out = run_compare(&compare_args(&left, &right, &["--metric", selector]));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains(selector) && text.contains(expected) && !text.contains(other),
+            "{text}"
+        );
+    }
+    let out = run_compare(&compare_args(&left, &right, &["--metric", count]));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text.contains(close) && text.contains(baseline));
+    let missing = "direct-map-census/not-observed/direct-4k-slots";
+    let out = run_compare(&compare_args(&left, &right, &["--metric", missing]));
+    assert_eq!(out.status.code(), Some(4));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains(missing)
+            && text.contains("unavailable metric-missing")
+            && !text.contains(close)
+    );
+    let duplicate = run_compare(&compare_args(
+        &left,
+        &right,
+        &["--metric", count, "--metric", close],
+    ));
+    assert_eq!(duplicate.status.code(), Some(2));
+    assert!(duplicate.stdout.is_empty());
+    let invalid = run_compare(&compare_args(
+        &left,
+        &right,
+        &["--metric", "direct-map-census//direct-4k-slots"],
+    ));
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+    for path in [left, right] {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn compare_census_sample_outside_source_window_is_unavailable() {
+    let capture = mint_compare_capture("outside-source-interval", true, true, |session| {
+        add_two_census_intervals(session);
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|row| row.sample_id == "direct-map-baseline")
+            .expect("sample");
+        sample.start_time = session.window_start_ns + 50;
+        sample.end_time = session.window_start_ns + 75;
+    });
+    let side = memveil::analysis::exposure_compare::extract_side(&capture, "same-workload", 0)
+        .expect("synthetic sealed side extracts");
+    assert!(
+        side.samples
+            .iter()
+            .find(|row| row.sample_id == "direct-map-baseline")
+            .expect("sample")
+            .capture
+            .is_none(),
+        "source window does not cover sample"
+    );
+    let out = run_compare(&compare_args(
+        &capture,
+        &capture,
+        &["--metric", "direct-4k-slots"],
+    ));
+    assert_eq!(out.status.code(), Some(4), "unbound interval must refuse");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("source-window-unbound"));
+}
+
+#[test]
+fn compare_synthetic_census_fixture_uses_two_matching_intervals() {
+    // Synthetic session, inspected structurally: each traversal sample
+    // has one precise coverage interval, not a joined capture-wide row.
+    let session = parse_session(include_bytes!(
+        "fixtures/reader/census-directmap-synthetic/session.json"
+    ))
+    .expect("synthetic session parses");
+    assert!(session.synthetic);
+    let rows: Vec<_> = session
+        .exposure
+        .sources
+        .iter()
+        .filter(|row| row.source_id == "direct-map-census")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for id in ["direct-map-baseline", "direct-map-close"] {
+        let sample = session
+            .exposure
+            .samples
+            .iter()
+            .find(|sample| sample.sample_id == id)
+            .expect("sample");
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.window_start_ns == sample.start_time
+                    && row.window_end_ns == sample.end_time)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn compare_overlapping_census_rows_refuse_ambiguous_sample() {
+    let capture = mint_compare_capture("ambiguous-source-interval", true, true, |session| {
+        add_two_census_intervals(session);
+        let mut overlap = session
+            .exposure
+            .sources
+            .iter()
+            .find(|row| row.source_id == "direct-map-census")
+            .expect("source")
+            .clone();
+        overlap.window_start_ns = session.window_start_ns + 150;
+        overlap.window_end_ns = session.window_start_ns + 450;
+        session.exposure.sources.push(overlap);
+    });
+    let side = memveil::analysis::exposure_compare::extract_side(&capture, "same-workload", 0)
+        .expect("synthetic sealed side extracts");
+    let row = |id| {
+        side.samples
+            .iter()
+            .find(|row| row.sample_id == id)
+            .expect("sample")
+    };
+    assert!(row("direct-map-baseline").capture.is_some());
+    assert!(
+        row("direct-map-close").capture.is_none(),
+        "overlapping coverage must not be guessed"
+    );
+    let out = run_compare(&compare_args(
+        &capture,
+        &capture,
+        &["--metric", "direct-4k-slots"],
+    ));
+    assert_eq!(out.status.code(), Some(4), "ambiguous interval must refuse");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("source-window-unbound"));
+}
+
+fn readout_object(
+    object: &memveil::platform::policy_reader::Json,
+    key: &str,
+) -> memveil::platform::policy_reader::Json {
+    use memveil::platform::policy_reader::Json;
+    let Json::Obj(fields) = object else {
+        panic!("expected object for {key}")
+    };
+    fields
+        .iter()
+        .find(|(name, _)| name == key)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .1
+        .clone()
+}
+
+fn one_readout_row(output: &std::process::Output) -> memveil::platform::policy_reader::Json {
+    use memveil::platform::policy_reader::{Json, parse_json};
+    let doc = parse_json(std::str::from_utf8(&output.stdout).expect("UTF-8")).expect("JSON");
+    let Json::Arr(rows) = readout_object(&doc, "rows") else {
+        panic!("rows")
+    };
+    let [row] = rows.try_into().expect("one row");
+    row
+}
+
+#[test]
+fn compare_readouts_keep_literal_observations_without_promoting_refused_delta() {
+    use memveil::platform::policy_reader::Json;
+    let left = mint_compare_capture("readout-left", false, true, |session| {
+        add_mapping_state(session, 0);
+        let source = session.exposure.sources.last_mut().expect("source");
+        source.status = "partial".to_string();
+        source.reason = "no-safe-source".to_string();
+    });
+    let right = mint_compare_capture("readout-right", false, true, |session| {
+        add_mapping_state(session, 24);
+        session.exposure.samples.last_mut().expect("sample").bounded = true;
+    });
+    let normal = ["--metric", "mmio-entries", "--format", "json"];
+    let old = run_compare(&compare_args(&left, &right, &normal));
+    let mut extra = normal.to_vec();
+    extra.push("--show-samples");
+    let out = run_compare(&compare_args(&left, &right, &extra));
+    assert_eq!(out.status.code(), Some(4), "{:?}", out.stderr);
+    assert_eq!(out.status.code(), old.status.code());
+    let row = one_readout_row(&out);
+    let Json::Obj(fields) = &row else {
+        panic!("row")
+    };
+    let base = Json::Obj(
+        fields
+            .iter()
+            .filter(|(k, _)| k != "left_sample" && k != "right_sample")
+            .cloned()
+            .collect(),
+    );
+    assert_eq!(base, one_readout_row(&old));
+    assert_eq!(readout_object(&row, "delta"), Json::Null);
+    assert_eq!(
+        readout_object(&row, "reason"),
+        Json::Str("terminal-unsettled".into())
+    );
+    let l = readout_object(&row, "left_sample");
+    let r = readout_object(&row, "right_sample");
+    assert_eq!(readout_object(&l, "value"), Json::Num("0".into()));
+    assert_eq!(readout_object(&r, "value"), Json::Num("24".into()));
+    assert_eq!(
+        readout_object(&l, "source_status"),
+        Json::Str("partial".into())
+    );
+    assert_eq!(
+        readout_object(&l, "window_start_offset_ns"),
+        Json::Num("100".into())
+    );
+    assert_eq!(readout_object(&r, "bounded"), Json::Bool(true));
+    assert_eq!(readout_object(&l, "terminal_settled"), Json::Bool(false));
+    let text = run_compare(&compare_args(
+        &left,
+        &right,
+        &["--metric", "mmio-entries", "--show-samples"],
+    ));
+    assert_eq!(text.status.code(), Some(4));
+    assert!(
+        std::str::from_utf8(&text.stdout)
+            .unwrap()
+            .contains("left retained sample: 0 count")
+    );
+    for path in [left, right] {
+        std::fs::remove_dir_all(path).expect("remove test capture");
+    }
+}
+
+#[test]
+fn compare_readouts_withhold_unbound_uncommitted_and_missing_values() {
+    use memveil::platform::policy_reader::Json;
+    let control = mint_compare_capture("readout-control", true, true, |s| add_mapping_state(s, 7));
+    for (name, commitment, reason) in [
+        ("uncommitted", false, "session-uncommitted"),
+        ("ambiguous-source", true, "source-window-unbound"),
+        ("duplicate-sample", true, "sample-ambiguous"),
+        ("missing", true, "metric-missing"),
+        ("unavailable-source", true, "source-unavailable"),
+    ] {
+        let other = mint_compare_capture(&format!("readout-{name}"), false, commitment, |s| {
+            if name == "missing" {
+                return;
+            }
+            add_mapping_state(s, 99);
+            if name == "ambiguous-source" {
+                let mut row = s.exposure.sources.last().expect("source").clone();
+                row.window_end_ns += 1;
+                s.exposure.sources.push(row);
+            } else if name == "duplicate-sample" {
+                let mut sample = s.exposure.samples.last().expect("sample").clone();
+                sample.counts[0].1 = 123;
+                s.exposure.samples.push(sample);
+            } else if name == "unavailable-source" {
+                s.exposure.sources.last_mut().expect("source").status = "unavailable".into();
+            }
+        });
+        let out = run_compare(&compare_args(
+            &control,
+            &other,
+            &[
+                "--metric",
+                "mmio-entries",
+                "--show-samples",
+                "--format",
+                "json",
+            ],
+        ));
+        assert_eq!(out.status.code(), Some(4), "{name}: {:?}", out.stderr);
+        let row = one_readout_row(&out);
+        assert_eq!(
+            readout_object(&readout_object(&row, "left_sample"), "value"),
+            Json::Num("7".into())
+        );
+        let right = readout_object(&row, "right_sample");
+        assert_eq!(readout_object(&right, "value"), Json::Null);
+        assert_eq!(readout_object(&right, "reason"), Json::Str(reason.into()));
+        assert_eq!(readout_object(&row, "delta"), Json::Null);
+        std::fs::remove_dir_all(other).expect("remove test capture");
+    }
+    std::fs::remove_dir_all(control).expect("remove control capture");
+}
+
+fn write_duplicate_sample_control(tag: &str, values: &[Option<u64>], sibling: u64) -> PathBuf {
+    use memveil::capture::live::{LiveWriter, WriterSource};
+    use memveil::capture::writer::CommittedStream;
+    use memveil::model::session::{Capability, StopState};
+
+    // Generate fresh, settled synthetic sample metadata. This uses the
+    // ordinary writer with no event rows; no existing capture is restamped.
+    let mut session = parse_session(include_bytes!("fixtures/reader/exposure-030/session.json"))
+        .expect("synthetic session template parses");
+    assert!(session.synthetic);
+    session.session_id = format!("compare-duplicate-control-{tag}");
+    session.devices.clear();
+    session.cap_bounce_attempts = Capability {
+        status: "unavailable".to_string(),
+        reason: "Synthetic sample comparison has no attempt source.".to_string(),
+        ..Capability::default()
+    };
+    session.q_terminal.status = "complete_for_scope".to_string();
+    session.q_terminal.has_loss_count = true;
+    session.q_terminal.loss_count = 0;
+    session.stop = StopState {
+        outcome: "complete".to_string(),
+        budget_ms: 5000,
+        admission_closed: true,
+        quiescence_observed: true,
+        drain_completed: true,
+        counters_valid: true,
+        ..StopState::default()
+    };
+    session.exposure.samples.clear();
+    add_mapping_state(&mut session, 0);
+    let template = session
+        .exposure
+        .samples
+        .pop()
+        .expect("mapping sample template");
+    for value in values {
+        let mut sample = template.clone();
+        sample.counts.clear();
+        if let Some(value) = value {
+            sample.counts.push(("mmio-entries".to_string(), *value));
+        }
+        session.exposure.samples.push(sample);
+    }
+    let mut distinct = template;
+    distinct.sample_id = "mapping-sweep-secondary".to_string();
+    distinct.counts[0].1 = sibling;
+    session.exposure.samples.push(distinct);
+
+    let dir = std::env::temp_dir().join(format!(
+        "memveil-compare-duplicate-control-{tag}-{}",
+        std::process::id()
+    ));
+    let mut writer = LiveWriter::new();
+    let created = writer.create(dir.to_str().unwrap(), 1 << 20);
+    assert!(created.ok, "{}", created.message);
+    session.has_integrity = true;
+    session.integrity = CommittedStream::new().snapshot();
+    session.has_commitment = true;
+    session.commitment.version = "3".to_string();
+    let canonical = canonical_commitment(&session).expect("encode synthetic binding");
+    session.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+    let finalized = writer.finalize(
+        encode_session(&session)
+            .expect("encode synthetic controls")
+            .as_bytes(),
+    );
+    assert_eq!(finalized.status, "finalized", "{}", finalized.note);
+    dir
+}
+
+#[test]
+fn compare_settled_duplicate_samples_never_choose_one_by_order() {
+    use memveil::platform::policy_reader::{Json, parse_json};
+    const PRIMARY: &str = "mapping-inventory-scan/mapping-sweep-count/mmio-entries";
+    const SIBLING: &str = "mapping-inventory-scan/mapping-sweep-secondary/mmio-entries";
+    let left = write_duplicate_sample_control("left", &[Some(7)], 3);
+    let mut results = Vec::new();
+    let mut directories = vec![left.clone()];
+    for (tag, values) in [
+        ("forward", [Some(99), Some(123)]),
+        ("reverse", [Some(123), Some(99)]),
+        ("empty-last", [Some(99), None]),
+        ("empty-first", [None, Some(99)]),
+    ] {
+        let right = write_duplicate_sample_control(tag, &values, 11);
+        for show_samples in [false, true] {
+            let mut extra = vec!["--metric", PRIMARY, "--metric", SIBLING, "--format", "json"];
+            if show_samples {
+                extra.push("--show-samples");
+            }
+            let out = run_compare(&compare_args(&left, &right, &extra));
+            let doc = parse_json(std::str::from_utf8(&out.stdout).unwrap())
+                .unwrap_or_else(|_| panic!("{tag}: {:?}", out.stderr));
+            let Json::Arr(rows) = readout_object(&doc, "rows") else {
+                panic!("rows")
+            };
+            let [primary, sibling] = rows.as_slice() else {
+                panic!("two scoped rows: {rows:?}")
+            };
+            assert_eq!(
+                readout_object(sibling, "sample"),
+                Json::Str("mapping-sweep-secondary".into())
+            );
+            assert_eq!(readout_object(sibling, "delta"), Json::Num("8".into()));
+            assert_eq!(
+                readout_object(primary, "sample"),
+                Json::Str("mapping-sweep-count".into())
+            );
+            if show_samples {
+                assert_eq!(
+                    readout_object(&readout_object(primary, "right_sample"), "reason"),
+                    Json::Str("sample-ambiguous".into())
+                );
+            }
+            results.push((
+                tag,
+                show_samples,
+                out.status.code(),
+                readout_object(primary, "reason"),
+                readout_object(primary, "delta"),
+            ));
+        }
+        directories.push(right);
+    }
+    assert!(
+        results.iter().all(|(_, _, code, reason, delta)| {
+            *code == Some(4)
+                && *reason == Json::Str("sample-ambiguous".into())
+                && *delta == Json::Null
+        }),
+        "a repeated exact id must never select a comparison candidate: {results:?}"
+    );
+    for dir in directories {
+        std::fs::remove_dir_all(dir).expect("remove control capture");
+    }
+}
+
+// W6: two independently captured, sealed, settled inputs under
+// one authored workload produce exact nonzero deltas.
+//
+// RED: no compare verb exists.
+#[test]
+fn compare_cli_sealed_settled_pair_exact_nonzero_deltas() {
+    let left = mint_compare_capture("w6-left", true, true, |session| {
+        set_used_bytes(session, 100);
+        add_mapping_state(session, 12);
+    });
+    let right = mint_compare_capture("w6-right", true, true, |session| {
+        set_used_bytes(session, 250);
+        add_mapping_state(session, 20);
+    });
+    let out = run_compare(&compare_args(&left, &right, &["--format", "json"]));
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"pool-used-bytes\"") && stdout.contains("\"delta\": 150"),
+        "exact census delta: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"mmio-entries\"") && stdout.contains("\"delta\": 8"),
+        "exact point-sample state delta: {stdout}"
+    );
+    assert!(
+        stdout.contains("io-batch-7") && stdout.contains("caller-asserted"),
+        "authored workload rendered with provenance: {stdout}"
+    );
+}
+
+// W7: unsettled, event-sealed-only, and point-sample absence
+// requests stay refused with exit 4 and no numeric delta.
+//
+// RED: no compare verb exists.
+#[test]
+fn compare_cli_unsettled_or_legacy_refuses_requested_metrics() {
+    let settled = mint_compare_capture("w7-settled", true, true, |session| {
+        set_used_bytes(session, 100);
+    });
+    // Unsettled side: sealed but terminal-unproved.
+    let unsettled = mint_compare_capture("w7-unsettled", false, true, |session| {
+        set_used_bytes(session, 250);
+    });
+    let out = run_compare(&compare_args(&settled, &unsettled, &[]));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("terminal-unsettled"),
+        "retained but unsettled: {stdout}"
+    );
+    assert!(
+        !stdout.contains("compatible"),
+        "no delta-bearing row: {stdout}"
+    );
+    // Event-sealed-only side: settled but uncommitted.
+    let legacy = mint_compare_capture("w7-legacy", true, false, |session| {
+        set_used_bytes(session, 250);
+    });
+    let out = run_compare(&compare_args(&settled, &legacy, &[]));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("session-uncommitted"),
+        "event-only seal: {stdout}"
+    );
+    assert!(
+        !stdout.contains("compatible"),
+        "no delta-bearing row: {stdout}"
+    );
+    // A missing session binding outranks settlement in either order; neither
+    // side can turn retained numbers into an established comparison.
+    for (a, b) in [(&legacy, &unsettled), (&unsettled, &legacy)] {
+        let out = run_compare(&compare_args(a, b, &["--metric", "pool-used-bytes"]));
+        assert_eq!(out.status.code(), Some(4));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("session-uncommitted"));
+    }
+    // Requested metric absent from point-sample inputs: the
+    // inputs never fabricate it.
+    let mapped = mint_compare_capture("w7-mapped", true, true, |session| {
+        set_used_bytes(session, 100);
+        add_mapping_state(session, 12);
+    });
+    let out = run_compare(&compare_args(
+        &mapped,
+        &mapped,
+        &["--metric", "absent-metric"],
+    ));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("absent-metric") && stdout.contains("metric-missing"),
+        "absent metric refused: {stdout}"
+    );
+    assert!(
+        !stdout.contains("compatible"),
+        "no delta-bearing row: {stdout}"
+    );
+}
+
+// W8: one incompatible metric with a typed reason and no delta
+// beside one compatible metric with its exact delta, exit 4.
+//
+// RED: no compare verb exists.
+#[test]
+fn compare_cli_incompatible_metric_beside_exact_delta() {
+    let left = mint_compare_capture("w8-left", true, true, |session| {
+        set_used_bytes(session, 100);
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|sample| sample.sample_id == "census-sweep-count")
+            .expect("count sample");
+        sample.counts.push(("observed-objects".to_string(), 10));
+    });
+    let right = mint_compare_capture("w8-right", true, true, |session| {
+        set_used_bytes(session, 160);
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|sample| sample.sample_id == "census-sweep-count")
+            .expect("count sample");
+        sample.counts.push(("observed-objects".to_string(), 20));
+        sample.units = "bytes".to_string();
+    });
+    let out = run_compare(&compare_args(&left, &right, &[]));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("pool-used-bytes") && stdout.contains(" 60 "),
+        "exact delta beside refusal: {stdout}"
+    );
+    assert!(
+        stdout.contains("observed-objects")
+            && stdout.contains("incompatible")
+            && stdout.contains("unit-mismatch"),
+        "typed refusal without delta: {stdout}"
+    );
+}
+
+// W9: invalid captures refuse with exit 2 and no rows.
+//
+// RED: no compare verb exists (the top-level usage, not a
+// compare diagnostic, answers).
+#[test]
+fn compare_cli_invalid_capture_exit2_no_rows() {
+    let good = mint_compare_capture("w9-good", true, true, |session| {
+        set_used_bytes(session, 100);
+    });
+    // Tampered event bytes: the seal mismatch is invalid input.
+    let tampered = mint_compare_capture("w9-tampered", true, true, |session| {
+        set_used_bytes(session, 250);
+    });
+    let events_path = tampered.join("events.ndjson");
+    let events = std::fs::read_to_string(&events_path).expect("read events");
+    let broken = events.replacen("3171267894379576", "3171267894379577", 1);
+    assert_ne!(broken, events);
+    std::fs::write(&events_path, broken).expect("write tampered");
+    for bad in [
+        tampered,
+        repo_root().join("tests/fixtures/reader/does-not-exist"),
+    ] {
+        let out = run_compare(&compare_args(&good, &bad, &[]));
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            out.stdout.is_empty(),
+            "no rows on invalid capture: {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("memveil compare"),
+            "compare diagnostic, not top usage: {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // Unparseable session.
+    let garbage = mint_compare_capture("w9-garbage", true, true, |_| {});
+    std::fs::write(garbage.join("session.json"), "{nope").expect("write garbage");
+    let out = run_compare(&compare_args(&good, &garbage, &[]));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("memveil compare"),
+        "compare diagnostic: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+// W9 line-ending twins: a missing final newline or CRLF endings
+// change the sealed event bytes, so the compare door refuses
+// either side with exit 2 and no rows, exactly like the report
+// reader. The --policy path refuses the same bytes.
+//
+// RED: the snapshot constructor re-normalizes line
+// endings, so compare reports exact deltas over tampered bytes.
+#[test]
+fn compare_cli_line_ending_tamper_exit2_no_rows() {
+    let right = mint_compare_capture("w9e-right", true, true, |session| {
+        set_used_bytes(session, 250);
+        add_mapping_state(session, 20);
+    });
+    let policy = write_policy("w9e", &missing_coverage_policy());
+    for tag in ["w9e-strip", "w9e-crlf"] {
+        let dir = mint_compare_capture(tag, true, true, |session| {
+            set_used_bytes(session, 100);
+            add_mapping_state(session, 12);
+        });
+        let events_path = dir.join("events.ndjson");
+        let events = std::fs::read(&events_path).expect("read events");
+        assert!(events.ends_with(b"\n"));
+        let tampered = if tag == "w9e-strip" {
+            let mut bytes = events.clone();
+            assert_eq!(bytes.pop(), Some(b'\n'));
+            bytes
+        } else {
+            let mut bytes = Vec::with_capacity(events.len());
+            for byte in &events {
+                if *byte == b'\n' {
+                    bytes.push(b'\r');
+                }
+                bytes.push(*byte);
+            }
+            bytes
+        };
+        assert_ne!(
+            sha256_hex(tampered.as_slice()),
+            sha256_hex(events.as_slice()),
+            "tamper changes the sealed bytes ({tag})"
+        );
+        std::fs::write(&events_path, tampered).expect("write tampered");
+        // Report control: the reader already refuses these bytes.
+        let reported = run_report(&[dir.to_string_lossy().into_owned()]);
+        assert_eq!(reported.status.code(), Some(2), "report refuses ({tag})");
+        assert!(
+            reported.stdout.is_empty(),
+            "no report on tampered bytes ({tag})"
+        );
+        // Policy-path mirror: --policy refuses the same bytes.
+        let with_policy = run_report(&report_policy_args(&dir, &policy, &[]));
+        assert_eq!(with_policy.status.code(), Some(2), "policy refuses ({tag})");
+        assert!(
+            with_policy.stdout.is_empty(),
+            "no policy report on tampered bytes ({tag})"
+        );
+        // Compare door: both side positions refuse with no rows.
+        for (left, right) in [(&dir, &right), (&right, &dir)] {
+            let out = run_compare(&compare_args(left, right, &["--format", "json"]));
+            assert_eq!(out.status.code(), Some(2), "side refused ({tag})");
+            assert!(
+                out.stdout.is_empty(),
+                "no rows on line-ending tamper ({tag}): {:?}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("memveil compare"),
+                "compare diagnostic ({tag}): {:?}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
+
+// Compare decodes the whole events file with no excluded region:
+// one non-UTF-8 byte anywhere refuses the side with exit 2 and no
+// rows. Mirror ruling: extract_side has no
+// checkpoint prefix, so the whole file is the sealed content and
+// there is nothing to truncate before decoding.
+#[test]
+fn compare_cli_non_utf8_events_refuse_whole_file() {
+    let left = mint_compare_capture("w9u-left", true, true, |session| {
+        set_used_bytes(session, 100);
+        add_mapping_state(session, 12);
+    });
+    let right = mint_compare_capture("w9u-right", true, true, |session| {
+        set_used_bytes(session, 250);
+        add_mapping_state(session, 20);
+    });
+    let events_path = left.join("events.ndjson");
+    let mut events = std::fs::read(&events_path).expect("read events");
+    events.push(0xc3);
+    std::fs::write(&events_path, &events).expect("write bad byte");
+    for (first, second) in [(&left, &right), (&right, &left)] {
+        let out = run_compare(&compare_args(first, second, &[]));
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            out.stdout.is_empty(),
+            "no rows on non-UTF-8 events: {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("memveil compare"),
+            "compare diagnostic: {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+// Compare and report operate on the same ordinary session document. Padding
+// a valid synthetic example by one byte past the common reader limit must
+// not make it valid in just one of the two commands.
+#[test]
+fn compare_cli_honors_shared_session_byte_limit() {
+    let capture = mint_compare_capture("session-budget", true, true, |_| {});
+    let path = capture.join("session.json");
+    let mut session = std::fs::read(&path).expect("fixture session");
+    let limit = memveil::capture::reader::DEFAULT_MAX_SESSION_BYTES;
+    session.resize(limit, b' ');
+    std::fs::write(&path, &session).expect("at budget");
+    let args = compare_args(&capture, &capture, &["--metric", "pool-used-bytes"]);
+    let exact = run_compare(&args);
+    assert_eq!(
+        exact.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&exact.stderr)
+    );
+    session.push(b' ');
+    std::fs::write(&path, &session).expect("one over budget");
+    let over = run_compare(&args);
+    std::fs::remove_dir_all(&capture).expect("remove only generated fixture");
+    assert_eq!(
+        over.status.code(),
+        Some(2),
+        "oversized session must not produce a delta"
+    );
+    assert!(over.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&over.stderr).contains("session.json too large"));
+}
+
+// W10: invalid compare requests refuse with exit 2 and no rows.
+//
+// RED: no compare verb exists (the top-level usage, not a
+// compare diagnostic, answers).
+#[test]
+fn compare_cli_invalid_request_exit2_no_rows() {
+    let left = mint_compare_capture("w10-left", true, true, |_| {});
+    let right = mint_compare_capture("w10-right", true, true, |_| {});
+    let left_arg = left.to_string_lossy().into_owned();
+    let right_arg = right.to_string_lossy().into_owned();
+    let base = |extra: &[&str]| -> Vec<String> {
+        let mut args = vec![left_arg.clone(), right_arg.clone()];
+        args.extend(extra.iter().map(|item| item.to_string()));
+        args
+    };
+    let full = [
+        "--left-role",
+        "baseline",
+        "--right-role",
+        "candidate",
+        "--left-workload",
+        "io-batch-7",
+        "--right-workload",
+        "io-batch-7",
+        "--left-epoch",
+        "9",
+        "--right-epoch",
+        "9",
+    ];
+    let mut cases: Vec<Vec<String>> = Vec::new();
+    // Blank workload.
+    let mut blank = base(&full);
+    blank[5] = "   ".to_string();
+    cases.push(blank);
+    // Missing epoch.
+    let mut missing = base(&full);
+    missing.truncate(missing.len() - 2);
+    cases.push(missing);
+    // Role equal to a capture id.
+    let mut role_id = base(&full);
+    role_id[3] = "w-w10-left".to_string();
+    cases.push(role_id);
+    // Repeated metric.
+    let mut dup = base(&full);
+    dup.extend(["--metric".to_string(), "pool-used-bytes".to_string()]);
+    dup.extend(["--metric".to_string(), "pool-used-bytes".to_string()]);
+    cases.push(dup);
+    // Unknown format.
+    let mut format = base(&full);
+    format.extend(["--format".to_string(), "yaml".to_string()]);
+    cases.push(format);
+    // Missing capture: one directory plus full flags.
+    let mut single = vec![left_arg.clone()];
+    single.extend(full.iter().map(|item| item.to_string()));
+    cases.push(single);
+    for args in &cases {
+        let out = run_compare(args);
+        assert_eq!(out.status.code(), Some(2), "args: {args:?}");
+        assert!(
+            out.stdout.is_empty(),
+            "no rows on invalid request: {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("memveil compare"),
+            "compare diagnostic: {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+// W16: a metric from the wrong sample interval never deltas:
+// no capture pairs across sample ids, so the requested metric
+// refuses with no delta.
+//
+// RED: no compare verb exists.
+#[test]
+fn extraction_wrong_sample_never_deltas() {
+    let left = mint_compare_capture("w16-left", true, true, |session| {
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|sample| sample.sample_id == "census-sweep-bytes")
+            .expect("bytes sample");
+        sample.counts.push(("stray-metric".to_string(), 7));
+    });
+    let right = mint_compare_capture("w16-right", true, true, |session| {
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|sample| sample.sample_id == "census-sweep-count")
+            .expect("count sample");
+        sample.counts.push(("stray-metric".to_string(), 9));
+    });
+    let out = run_compare(&compare_args(&left, &right, &["--metric", "stray-metric"]));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("stray-metric") && stdout.contains("unavailable"),
+        "wrong-sample metric refused: {stdout}"
+    );
+    assert!(
+        !stdout.contains("compatible"),
+        "no delta across samples: {stdout}"
+    );
+}
+
+// Report --policy CLI exit fixtures (the Step-5 exit table,
+// landing with wiring): each case runs the real binary once
+// against a minted capture directory plus an authored policy
+// file. Captures mint from the recorded mapping session,
+// which already carries inventory fact lines under an
+// available mapping row.
+
+const MAPPING_A_SESSION: &str = include_str!("fixtures/reader/mapping-030-live-a/session.json");
+const MAPPING_A_EVENTS: &str = include_str!("fixtures/reader/mapping-030-live-a/events.ndjson");
+
+/// Authored scope all report fixtures evaluate under.
+const POLICY_SCOPE: &str = "offline-report-scope";
+/// Profile the recorded mapping row carries.
+const POLICY_PROFILE: &str = "linux-x86_64-7.0-reference";
+
+/// Admit boundary-stamped facts: the recorded inventory
+/// scanner stamps every fact at its scan end, which is also
+/// its coverage row end, but seal binding is half-open, so a
+/// fact exactly on the edge binds nothing and the snapshot
+/// never verifies. Extending each row end by one nanosecond
+/// admits the facts the row covers. Fixture shaping only: the
+/// live-recapture writer/seal-boundary ruling owns the
+/// boundary itself. When that ruling lands (the writer stamps
+/// facts inside the interval), these fixtures drop the +1ns
+/// shaping.
+fn admit_edge_facts(session: &mut Session) {
+    for row in &mut session.exposure.sources {
+        row.window_end_ns += 1;
+    }
+}
+
+/// Mint one policy capture directory from the recorded live
+/// mapping session.
+fn mint_policy_capture(
+    tag: &str,
+    settle: bool,
+    seal_v3: bool,
+    edit: impl FnOnce(&mut Session),
+) -> PathBuf {
+    mint_capture_from(
+        MAPPING_A_SESSION,
+        MAPPING_A_EVENTS,
+        6,
+        "policy",
+        tag,
+        settle,
+        seal_v3,
+        |session| {
+            admit_edge_facts(session);
+            edit(session);
+        },
+    )
+}
+
+/// Recorded journal-only session feeding the combined and
+/// journal-only policy fixtures.
+const JOURNAL_SUCCESS_SESSION: &str = include_str!("fixtures/journal/success/session.json");
+const JOURNAL_SUCCESS_EVENTS: &str = include_str!("fixtures/journal/success/events.ndjson");
+
+/// Graft the recorded journal block onto a minted session,
+/// re-stamping its admission bounds onto the session's own
+/// capture window: the recorded journal ran on an earlier
+/// clock, and the encoder binds admission inside the window.
+/// An unfinalized (checkpoint) session drops the terminal
+/// censored count an open prefix cannot carry. Fixture
+/// shaping only: no journal event lines ride along, so the
+/// empty journal leg still reduces over echoed quality.
+fn graft_journal(session: &mut Session) {
+    let journal_src =
+        parse_session(JOURNAL_SUCCESS_SESSION.as_bytes()).expect("journal base parses");
+    session.journal = journal_src.journal.clone();
+    session.journal.admission_start_ns = MaybeU64 {
+        has: true,
+        value: session.window_start_ns,
+    };
+    session.journal.admission_end_ns = MaybeU64 {
+        has: true,
+        value: session.window_end_ns,
+    };
+    session.journal.admission_start_reason.clear();
+    session.journal.admission_end_reason.clear();
+    session.journal.observation_end_ns = session.window_end_ns;
+    if !session.finalized {
+        session.journal.counters[4] = MaybeU64::absent();
+        session.journal.counter_reasons[4] = "not_observable".to_string();
+    }
+    session.has_journal = true;
+}
+
+/// Mint one combined capture directory: the recorded mapping
+/// exposure session plus the recorded journal block, so the
+/// report routes through the combined pipeline. No journal
+/// event lines ride along: combined sessions mix versions per
+/// record, and the empty journal leg still reduces over the
+/// session's echoed quality.
+fn mint_combined_policy_capture(
+    tag: &str,
+    settle: bool,
+    seal_v3: bool,
+    edit: impl FnOnce(&mut Session),
+) -> PathBuf {
+    mint_policy_capture(tag, settle, seal_v3, |session| {
+        graft_journal(session);
+        edit(session);
+    })
+}
+
+/// Mint one journal-only capture directory from the recorded
+/// journal success session. The single event line rides the
+/// journal envelope, so no legacy stamps remain.
+fn mint_journal_capture(tag: &str, settle: bool, seal_v3: bool) -> PathBuf {
+    mint_capture_from(
+        JOURNAL_SUCCESS_SESSION,
+        JOURNAL_SUCCESS_EVENTS,
+        0,
+        "journal",
+        tag,
+        settle,
+        seal_v3,
+        |_| {},
+    )
+}
+
+/// Mint one recovered capture directory: a checkpoint-shaped
+/// session (unfinalized, checkpoint end, first generation)
+/// written as checkpoint.json with no session.json, sealed
+/// over the prefix events. With `tail`, one extra line rides
+/// past the committed prefix as unverified bytes.
+fn mint_checkpoint_capture(tag: &str, tail: bool, edit: impl FnOnce(&mut Session)) -> PathBuf {
+    let mut session = parse_session(MAPPING_A_SESSION.as_bytes()).expect("base parses");
+    let base_id = std::mem::replace(&mut session.session_id, format!("w-{tag}"));
+    admit_edge_facts(&mut session);
+    session.finalized = false;
+    session.has_end_reason = true;
+    session.end_reason = "checkpoint".to_string();
+    session.has_checkpoint_generation = true;
+    session.checkpoint_generation = 1;
+    edit(&mut session);
+    let mut events = MAPPING_A_EVENTS.replace(
+        "\"schema_version\":\"0.1.1\"",
+        "\"schema_version\":\"0.3.0\"",
+    );
+    events = events.replace(base_id.as_str(), &session.session_id);
+    session.integrity.events_bytes = events.len() as u64;
+    session.integrity.events_sha256 = sha256_hex(events.as_bytes());
+    session.commitment.version = "3".to_string();
+    let bytes = canonical_commitment(&session).expect("v3 bytes");
+    session.commitment.sealed_sha256 = sha256_hex(bytes.as_bytes());
+    session.has_commitment = true;
+    let text = encode_session(&session).expect("session encodes");
+    let dir = std::env::temp_dir().join(format!("memveil-policy-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("tmpdir");
+    std::fs::write(dir.join("checkpoint.json"), text).expect("write checkpoint");
+    if tail {
+        let first = events.lines().next().expect("prefix line").to_string();
+        events.push_str(&first);
+        events.push('\n');
+    }
+    std::fs::write(dir.join("events.ndjson"), events).expect("write events");
+    dir
+}
+
+/// Write one authored policy file under a scratch directory.
+/// The prefix differs from the capture mint's so a policy file
+/// never wipes a minted capture directory.
+fn write_policy(tag: &str, text: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("memveil-polfile-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("tmpdir");
+    let path = dir.join("policy.json");
+    std::fs::write(&path, text).expect("write policy");
+    path
+}
+
+fn run_report(args: &[String]) -> std::process::Output {
+    Command::new(bin())
+        .arg("report")
+        .args(args)
+        .current_dir(repo_root())
+        .output()
+        .expect("run binary")
+}
+
+fn report_policy_args(
+    dir: &std::path::Path,
+    policy: &std::path::Path,
+    extra: &[&str],
+) -> Vec<String> {
+    let mut args = vec![
+        "--policy".to_string(),
+        policy.to_string_lossy().into_owned(),
+        dir.to_string_lossy().into_owned(),
+    ];
+    args.extend(extra.iter().map(|item| item.to_string()));
+    args
+}
+
+/// Versioned policy forbidding any mapping inventory fact:
+/// the recorded facts seed a proved violation.
+fn violates_policy() -> String {
+    format!(
+        r#"{{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "seeded-violation",
+  "subject_scope": "{POLICY_SCOPE}",
+  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"mapping-inventory-scan": "{POLICY_PROFILE}"}}}},
+  "required_sources": ["mapping-inventory-scan"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "no-unexpected-scan",
+      "selector": {{"source_id": "mapping-inventory-scan", "semantics": "inventory"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": []
+}}"#
+    )
+}
+
+/// The seeded violation with its device inventory admitted:
+/// every observed fact rides an exception, so the run reads
+/// an explicitly permitted deviation.
+fn deviates_policy() -> String {
+    format!(
+        r#"{{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "admitted-scan",
+  "subject_scope": "{POLICY_SCOPE}",
+  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"mapping-inventory-scan": "{POLICY_PROFILE}"}}}},
+  "required_sources": ["mapping-inventory-scan"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "no-unexpected-scan",
+      "selector": {{"source_id": "mapping-inventory-scan", "semantics": "inventory"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": [
+    {{"exception_id": "admitted-device-scan", "rule_id": "no-unexpected-scan", "field": "peer_class", "values": ["device"], "reason": "admitted device inventory"}}
+  ]
+}}"#
+    )
+}
+
+/// Versioned policy over a source the capture never ran:
+/// the dependent rule stays inconclusive with the source
+/// named, never conforms and never violates.
+fn missing_coverage_policy() -> String {
+    format!(
+        r#"{{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "missing-coverage",
+  "subject_scope": "{POLICY_SCOPE}",
+  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"dma-virtio-paths": "{POLICY_PROFILE}"}}}},
+  "required_sources": ["dma-virtio-paths"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "no-unexpected-dma",
+      "selector": {{"source_id": "dma-virtio-paths", "semantics": "request"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": []
+}}"#
+    )
+}
+
+// Strict healthy workload pins exit 0 `conforms`.
+//
+// BLOCKED on independently witnessed live route evidence
+// (the Section-4 record owner holds the healthy input):
+// un-ignore at Step 5 beside the recaptured input. A minted
+// capture can never satisfy this pin, so it stays ignored
+// rather than failing through the wiring commits.
+#[test]
+#[ignore]
+fn report_policy_strict_healthy_conforms_exit0() {
+    let dir =
+        std::env::var("MEMVEIL_B8_HEALTHY_DIR").expect("BLOCKED: healthy input arrives at Step 5");
+    let policy = std::env::var("MEMVEIL_B8_HEALTHY_POLICY")
+        .expect("BLOCKED: healthy policy arrives at Step 5");
+    let out = run_report(&report_policy_args(
+        std::path::Path::new(&dir),
+        std::path::Path::new(&policy),
+        &["--strict"],
+    ));
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=conforms"),
+        "healthy run conforms: {stdout}"
+    );
+}
+
+// Strict missing-coverage control pins exit 4
+// `inconclusive`, never conforms.
+#[test]
+fn report_policy_strict_missing_coverage_exit4() {
+    let dir = mint_policy_capture("p-missing-strict", true, true, |_| {});
+    let policy = write_policy("p-missing-strict", &missing_coverage_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &["--strict"]));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=inconclusive"),
+        "missing coverage stays inconclusive: {stdout}"
+    );
+    assert!(
+        !stdout.contains("overall=conforms") && !stdout.contains("overall=violates"),
+        "no proved outcome: {stdout}"
+    );
+}
+
+// Non-strict seeded violation pins exit 0 reporting
+// `violates`: the finding shows without the strict flag.
+#[test]
+fn report_policy_nonstrict_seeded_violation_exit0() {
+    let dir = mint_policy_capture("p-violates", true, true, |_| {});
+    let policy = write_policy("p-violates", &violates_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &[]));
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=violates") && stdout.contains("no-unexpected-scan"),
+        "violation shown: {stdout}"
+    );
+    let out = run_report(&report_policy_args(&dir, &policy, &["--format", "json"]));
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"schema_version\": \"0.4.0\"")
+            && stdout.contains("\"observations\":")
+            && stdout.contains("\"policy_results\"")
+            && stdout.contains("\"violates\""),
+        "JSON exposes the policy field: {stdout}"
+    );
+}
+
+// Summaries are visible, and raw records stay in the original capture.
+#[test]
+fn report_json_exposure_note_promises_no_version() {
+    let dir = mint_policy_capture("p-note", true, true, |_| {});
+    let out = run_report(&[
+        "--format".to_string(),
+        "json".to_string(),
+        dir.to_string_lossy().into_owned(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(
+            "Observations describe retained capture-wide evidence, not absence of activity; see session.json exposure and events.ndjson exposure_fact lines for the original records."
+        ),
+        "omission stays explicit: {stdout:.600}"
+    );
+    assert!(
+        !stdout.contains("ships with report 0.3.0"),
+        "no forward reference: {stdout:.600}"
+    );
+}
+
+// Strict seeded violation pins exit 5 `violates`: the new
+// public exit proves out end to end on the same input the
+// non-strict pin shows with exit 0.
+#[test]
+fn report_policy_strict_seeded_violation_exit5() {
+    let dir = mint_policy_capture("p-violates-strict", true, true, |_| {});
+    let policy = write_policy("p-violates-strict", &violates_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &["--strict"]));
+    assert_eq!(out.status.code(), Some(5));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=violates") && stdout.contains("no-unexpected-scan"),
+        "violation shown: {stdout}"
+    );
+}
+
+// Non-strict missing coverage pins exit 0 reporting
+// `inconclusive`.
+#[test]
+fn report_policy_nonstrict_missing_coverage_exit0() {
+    let dir = mint_policy_capture("p-missing", true, true, |_| {});
+    let policy = write_policy("p-missing", &missing_coverage_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &[]));
+    assert_eq!(out.status.code(), Some(0));
+}
+
+// Invalid policy or schema pins exit 2 with no report:
+// nothing repaired, nothing guessed.
+#[test]
+fn report_policy_invalid_policy_or_schema_exit2() {
+    let dir = mint_policy_capture("p-invalid", true, true, |_| {});
+    let bad_version = violates_policy().replace("\"0.2.0\"", "\"9.9.9\"");
+    assert_ne!(bad_version, violates_policy());
+    let empty_rules = violates_policy().replace(
+        "\"rules\": [\n    {\n      \"rule_id\": \"no-unexpected-scan\",\n      \"selector\": {\"source_id\": \"mapping-inventory-scan\", \"semantics\": \"inventory\"},\n      \"permitted\": \"allowlisted-only\",\n      \"limit\": {\"window\": \"capture\", \"max\": \"0\"},\n      \"obligation\": null\n    }\n  ]",
+        "\"rules\": []",
+    );
+    assert_ne!(empty_rules, violates_policy());
+    let cases = [
+        ("malformed", "{not json".to_string()),
+        ("bad-version", bad_version),
+        ("empty-rules", empty_rules),
+    ];
+    for (name, text) in &cases {
+        let policy = write_policy(&format!("p-invalid-{name}"), text);
+        let out = run_report(&report_policy_args(&dir, &policy, &[]));
+        assert_eq!(out.status.code(), Some(2), "case {name}");
+        assert!(
+            out.stdout.is_empty(),
+            "no report on invalid policy ({name}): {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("memveil report") && !stderr.contains("unknown option"),
+            "report diagnostic names the policy refusal ({name}): {stderr:?}"
+        );
+    }
+}
+
+// Strict permitted deviation pins exit 0 `deviates_known`.
+//
+// BLOCKED on complete-observation input: the frozen outcome
+// ladder ranks detail gaps above applied exceptions, so a
+// fully admitted rule over a point-scan source still reads
+// inconclusive ("re-run with complete observation"). No
+// recorded source is detail-complete (all partial or
+// point-span), and minting complete spans plus complete
+// quality would fabricate the observation the verdict
+// reasons about. Un-ignore beside a complete-observation
+// input (live family) or a design amendment.
+#[test]
+#[ignore]
+fn report_policy_strict_permitted_deviation_exit0() {
+    let dir = mint_policy_capture("p-deviates", true, true, |_| {});
+    let policy = write_policy("p-deviates", &deviates_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &["--strict"]));
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=deviates_known")
+            && stdout.contains("no-unexpected-scan:admitted-device-scan"),
+        "permitted deviation shown: {stdout}"
+    );
+}
+
+// Recovered unfinalized capture plus a policy finding pins
+// exit 4 in both modes: recovery precedes strict violation,
+// and the finding still shows. Both the clean prefix and a
+// prefix with unverified tail bytes behave the same.
+#[test]
+fn report_policy_recovered_finding_exit4_both_modes() {
+    let policy = write_policy("p-recovered", &violates_policy());
+    for tail in [false, true] {
+        let tag = if tail {
+            "p-recovered-tail"
+        } else {
+            "p-recovered-clean"
+        };
+        let dir = mint_checkpoint_capture(tag, tail, |_| {});
+        for strict in [&[] as &[&str], &["--strict"]] {
+            let mut extra: Vec<&str> = vec!["--allow-partial"];
+            extra.extend(strict.iter().copied());
+            let out = run_report(&report_policy_args(&dir, &policy, &extra));
+            assert_eq!(
+                out.status.code(),
+                Some(4),
+                "tail={tail} strict={}",
+                !strict.is_empty()
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                stdout.contains("overall=violates"),
+                "finding shown past recovery (tail={tail}): {stdout}"
+            );
+        }
+    }
+}
+
+// Combined strict seeded violation pins exit 5 `violates`:
+// the policy leg wins the combined exit composition, and the
+// JSON envelope proves both documents rendered.
+#[test]
+fn report_policy_combined_strict_violation_exit5() {
+    let dir = mint_combined_policy_capture("pc-violates-strict", true, true, |_| {});
+    let policy = write_policy("pc-violates-strict", &violates_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &["--strict"]));
+    assert_eq!(out.status.code(), Some(5));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=violates") && stdout.contains("no-unexpected-scan"),
+        "violation shown: {stdout}"
+    );
+    let out = run_report(&report_policy_args(
+        &dir,
+        &policy,
+        &["--strict", "--format", "json"],
+    ));
+    assert_eq!(out.status.code(), Some(5));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"journal\":") && stdout.contains("\"ordinary\":"),
+        "combined envelope carries both documents: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"policy_results\"") && stdout.contains("\"violates\""),
+        "ordinary document exposes the policy field: {stdout}"
+    );
+}
+
+// Combined recovered capture plus a policy finding pins exit
+// 4 in both modes: recovery precedes strict violation on the
+// combined path too, and the finding still shows.
+#[test]
+fn report_policy_combined_recovered_exit4_both_modes() {
+    let policy = write_policy("pc-recovered", &violates_policy());
+    for tail in [false, true] {
+        let tag = if tail {
+            "pc-recovered-tail"
+        } else {
+            "pc-recovered-clean"
+        };
+        let dir = mint_checkpoint_capture(tag, tail, graft_journal);
+        for strict in [&[] as &[&str], &["--strict"]] {
+            let mut extra: Vec<&str> = vec!["--allow-partial"];
+            extra.extend(strict.iter().copied());
+            let out = run_report(&report_policy_args(&dir, &policy, &extra));
+            assert_eq!(
+                out.status.code(),
+                Some(4),
+                "tail={tail} strict={}",
+                !strict.is_empty()
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                stdout.contains("overall=violates"),
+                "finding shown past recovery (tail={tail}): {stdout}"
+            );
+        }
+    }
+    let dir = mint_checkpoint_capture("pc-recovered-envelope", false, graft_journal);
+    let out = run_report(&report_policy_args(
+        &dir,
+        &policy,
+        &["--allow-partial", "--strict", "--format", "json"],
+    ));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"journal\":")
+            && stdout.contains("\"ordinary\":")
+            && stdout.contains("\"policy_results\""),
+        "recovered run keeps the combined envelope: {stdout}"
+    );
+}
+
+/// Sealed prefix length committed by a minted checkpoint session.
+fn checkpoint_prefix_len(dir: &std::path::Path) -> usize {
+    let text = std::fs::read_to_string(dir.join("checkpoint.json")).expect("read checkpoint");
+    let key = "\"events_bytes\"";
+    let start = text.find(key).expect("prefix length committed") + key.len();
+    let tail = text[start..].chars().skip_while(|ch| !ch.is_ascii_digit());
+    let digits: String = tail.take_while(|ch| ch.is_ascii_digit()).collect();
+    digits.parse().expect("prefix length parses")
+}
+
+// A non-UTF-8 byte past the committed checkpoint prefix never
+// suppresses the verified policy finding: the prefix is the
+// sealed content and the tail is excluded bytes. Both the
+// ordinary and the combined recovery paths keep exit 4 with the
+// finding rendered.
+//
+// RED: policy evaluation decodes the whole events
+// file before truncating to the prefix, so one bad tail byte
+// exits 2 with no report.
+#[test]
+fn report_policy_recovered_non_utf8_tail_keeps_finding() {
+    let policy = write_policy("p-tailbytes", &violates_policy());
+    for (tag, combined) in [("p-tailbytes", false), ("pc-tailbytes", true)] {
+        let dir = if combined {
+            mint_checkpoint_capture(tag, false, graft_journal)
+        } else {
+            mint_checkpoint_capture(tag, false, |_| {})
+        };
+        let strict_policy = |dir: &std::path::Path| {
+            run_report(&report_policy_args(
+                dir,
+                &policy,
+                &["--allow-partial", "--strict"],
+            ))
+        };
+        // Checkpoint control: the clean prefix pins exit 4 with
+        // the finding.
+        let control = strict_policy(&dir);
+        assert_eq!(control.status.code(), Some(4), "clean control ({tag})");
+        assert!(
+            String::from_utf8_lossy(&control.stdout).contains("overall=violates"),
+            "clean control shows the finding ({tag}): {:?}",
+            String::from_utf8_lossy(&control.stdout)
+        );
+        // One incomplete UTF-8 byte past the committed prefix.
+        let events_path = dir.join("events.ndjson");
+        let mut events = std::fs::read(&events_path).expect("read events");
+        events.push(0xc3);
+        std::fs::write(&events_path, &events).expect("write tail byte");
+        assert_eq!(
+            events.len(),
+            checkpoint_prefix_len(&dir) + 1,
+            "the bad byte rides past the prefix ({tag})"
+        );
+        // Plain recovery still exits 4 over the excluded byte.
+        let plain = run_report(&[
+            dir.to_string_lossy().into_owned(),
+            "--allow-partial".to_string(),
+            "--strict".to_string(),
+        ]);
+        assert_eq!(plain.status.code(), Some(4), "plain recovery ({tag})");
+        // Strict --policy keeps exit 4 with the finding rendered,
+        // never exit 2 empty.
+        let out = strict_policy(&dir);
+        assert_eq!(out.status.code(), Some(4), "finding kept ({tag})");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("overall=violates") && stdout.contains("no-unexpected-scan"),
+            "finding rendered past the bad tail byte ({tag}): {stdout}"
+        );
+    }
+}
+
+// Journal-only captures refuse --policy with exit 2 and no
+// report: no exposure lineage exists to evaluate against.
+// The same capture reports cleanly without --policy, so the
+// refusal pins the policy gate, never readability.
+#[test]
+fn report_policy_journal_only_refused_exit2() {
+    let dir = mint_journal_capture("pj-only", true, false);
+    let policy = write_policy("pj-only", &violates_policy());
+    let plain = run_report(&[dir.to_string_lossy().into_owned()]);
+    assert_eq!(
+        plain.status.code(),
+        Some(0),
+        "journal-only capture reads: {:?}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    let out = run_report(&report_policy_args(&dir, &policy, &[]));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stdout.is_empty(),
+        "no report on journal-only refusal: {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("memveil report: cannot evaluate policy"),
+        "report diagnostic names the policy refusal: {stderr:?}"
+    );
 }

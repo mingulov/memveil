@@ -772,7 +772,13 @@ fn dump_wire_corpus() {
 /// Fresh capture admitting the corpus window: epoch 1000,
 /// capture start 900, admission opened at 1000.
 fn corpus_capture(callers: bool) -> JournalCapture {
-    let mut capture = JournalCapture::new(1000, 900, JOURNAL_CANDIDATE_ID.to_string(), callers);
+    let mut capture = JournalCapture::new(
+        1000,
+        900,
+        JOURNAL_CANDIDATE_ID.to_string(),
+        "source_reviewed_provisional",
+        callers,
+    );
     capture.opened(1000).expect("admission opens");
     capture
 }
@@ -1255,6 +1261,7 @@ fn journal_only_config() -> CollectorConfig {
         journal_only: true,
         journal_callers: false,
         journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
+        journal_evidence_class: "source_reviewed_provisional".to_string(),
         duration_s: 1,
         ..Default::default()
     }
@@ -1268,9 +1275,25 @@ fn journal_only_collection_uses_no_attempt_source() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = ScriptSignal;
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1300,6 +1323,51 @@ fn journal_only_collection_uses_no_attempt_source() {
 }
 
 #[test]
+fn journal_only_session_carries_no_commitment() {
+    // The versioned commitment covers ordinary and mixed
+    // captures; journal-only 0.2.0 keeps v1-only bytes, so the
+    // writer emits no commitment key at all.
+    let mut collector = Collector::new(journal_only_config());
+    let mut kernel = ScriptKernel::new();
+    let mut journal = JournalFixture::new();
+    let mut clock = ScriptClock::new(1000, 100_000_000);
+    let mut signal = ScriptSignal;
+    let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
+    let result = collector.run_with_journal(
+        &mut kernel,
+        &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
+        &mut clock,
+        &mut signal,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    let session = parse_session(&writer.session_bytes).expect("session parses");
+    assert!(session.has_journal);
+    assert!(!session.has_exposure);
+    assert!(!session.has_commitment);
+    assert!(
+        !String::from_utf8_lossy(&writer.session_bytes).contains("\"commitment\""),
+        "journal-only bytes stay v1-only"
+    );
+}
+
+#[test]
 fn journal_checkpoint_carries_open_snapshot() {
     let mut collector = Collector::new(journal_only_config());
     let mut kernel = ScriptKernel::new();
@@ -1307,9 +1375,25 @@ fn journal_checkpoint_carries_open_snapshot() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = ScriptSignal;
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1405,9 +1489,25 @@ fn unproved_close_keeps_admission_end_absent() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = ScriptSignal;
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1427,9 +1527,25 @@ fn journal_attach_failure_refuses_cleanly() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = ScriptSignal;
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1452,6 +1568,7 @@ fn mixed_close_drain_fault_still_detaches_ordinary_session() {
         journal_only: false,
         journal_callers: false,
         journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
+        journal_evidence_class: "source_reviewed_provisional".to_string(),
         duration_s: 1,
         ..Default::default()
     });
@@ -1464,9 +1581,25 @@ fn mixed_close_drain_fault_still_detaches_ordinary_session() {
     // timeout polls persist nothing and checkpoints bypass
     // append, so the first-append fault lands in the drain.
     writer.fail_append_at = 1;
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
+        &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,

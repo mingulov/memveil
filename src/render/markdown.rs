@@ -15,8 +15,8 @@
 use super::context::{measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use super::text::{
-    attestation_text, escape_text, integrity_line, journal_summary_lines, summary_lines,
-    verdict_line,
+    attestation_text, escape_text, exposure_operation_marker, integrity_line,
+    journal_summary_lines, push_exposure_fact_window, summary_lines, verdict_line,
 };
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
 use crate::analysis::journal_regions::JournalRegions;
@@ -190,7 +190,77 @@ fn exposure_markdown(rep: &Report) -> String {
         out.push_str(&quality_loss_cell(&sample.quality));
         out.push_str(" |\n");
     }
+    if let Some(deltas) =
+        crate::capture::direct_map::reconcile_report_samples(&rep.session_id, &rep.exposure)
+    {
+        out.push_str("\n| reconcile class | compatibility | delta | reason |\n");
+        out.push_str("| --- | --- | --- | --- |\n");
+        for delta in &deltas {
+            out.push_str("| ");
+            out.push_str(&escape_text(&delta.class_id));
+            out.push_str(" | ");
+            out.push_str(&delta.compatibility);
+            out.push_str(" | ");
+            if let Some(exact) = delta.delta {
+                out.push_str(&format!("{exact:+}"));
+            }
+            out.push_str(" | ");
+            if delta.compatibility != "compatible" {
+                out.push_str(&delta.reason);
+            } else if let Some(reason) = delta.delta_reason.as_deref() {
+                out.push_str(&escape_text(reason));
+            }
+            out.push_str(" |\n");
+        }
+    }
     out.push_str(&exposure_facts_markdown(rep));
+    out
+}
+
+/// Evaluated policy outcomes table, or "" when no policy ran
+/// (reports without --policy render byte-identically to before).
+fn policy_markdown(rep: &Report) -> String {
+    if !rep.has_policy_results {
+        return String::new();
+    }
+    fn cells(items: &[String]) -> String {
+        items
+            .iter()
+            .map(|item| escape_text(item))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    let mut out = String::from("\n## Policy\n\n");
+    out.push_str("overall: ");
+    out.push_str(&escape_text(&rep.policy_overall));
+    out.push_str(" (");
+    out.push_str(&rep.policy_results.len().to_string());
+    out.push_str(" rules)\n\n");
+    out.push_str(
+        "| rule | result | scope | evidence | missing | gaps | exceptions | clock | reason |\n",
+    );
+    out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
+    for result in &rep.policy_results {
+        out.push_str("| ");
+        out.push_str(&escape_text(&result.rule_id));
+        out.push_str(" | ");
+        out.push_str(&escape_text(&result.result));
+        out.push_str(" | ");
+        out.push_str(&escape_text(&result.scope_id));
+        out.push_str(" | ");
+        out.push_str(&result.evidence_ids.len().to_string());
+        out.push_str(" | ");
+        out.push_str(&cells(&result.missing_sources));
+        out.push_str(" | ");
+        out.push_str(&cells(&result.detail_gaps));
+        out.push_str(" | ");
+        out.push_str(&cells(&result.exceptions_applied));
+        out.push_str(" | ");
+        out.push_str(&escape_text(&result.clock_domain));
+        out.push_str(" | ");
+        out.push_str(&escape_markdown(&result.reason));
+        out.push_str(" |\n");
+    }
     out
 }
 
@@ -215,6 +285,7 @@ fn exposure_facts_markdown(rep: &Report) -> String {
         out.push_str(&escape_text(&fact.kind));
         out.push_str(" | ");
         out.push_str(&fact.semantics);
+        out.push_str(exposure_operation_marker(fact));
         out.push_str(" | ");
         out.push_str(&fact.peer_class);
         out.push_str(" | ");
@@ -222,11 +293,9 @@ fn exposure_facts_markdown(rep: &Report) -> String {
             Some(result) => out.push_str(&result.to_string()),
             None => out.push_str(&escape_text(&fact.native_result_reason)),
         }
-        out.push_str(" | [");
-        out.push_str(&format_u64(fact.observed_start));
-        out.push(',');
-        out.push_str(&format_u64(fact.observed_end));
-        out.push_str(") |\n");
+        out.push_str(" | ");
+        push_exposure_fact_window(&mut out, fact);
+        out.push_str(" |\n");
     }
     out
 }
@@ -324,6 +393,7 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
     out.push_str(&quality_row("baseline", &rep.q_baseline));
     out.push_str(&quality_row("terminal", &rep.q_terminal));
     out.push_str(&exposure_markdown(rep));
+    out.push_str(&policy_markdown(rep));
     out.push_str("\n## Metrics\n\n");
     out.push_str(
         "| name | dimensions | value | unit | measurement | coverage | confidence | scope | notes |\n",
@@ -650,6 +720,25 @@ mod tests {
     }
 
     #[test]
+    fn golden_markdown_policy() {
+        let mut rep = analyze_fixture("tests/fixtures/reader/exposure-030");
+        super::super::attach_policy_results(&mut rep);
+        assert_eq!(
+            render_markdown(&rep, ""),
+            golden("tests/golden/report-policy.md")
+        );
+    }
+
+    #[test]
+    fn golden_markdown_directmap_reconcile() {
+        let rep = analyze_fixture("tests/fixtures/reader/census-directmap-synthetic");
+        assert_eq!(
+            render_markdown(&rep, ""),
+            golden("tests/golden/report-directmap-reconcile.md")
+        );
+    }
+
+    #[test]
     fn render_markdown_exposure_object() {
         let mut hostile = ExposureObject::example();
         hostile.object_token = "tok\n1".to_string();
@@ -664,6 +753,34 @@ mod tests {
         let out = render_markdown(&rep, "");
         assert!(out.contains("| tok-1 | 1 | buffer | live | shared |\n"));
         assert!(out.contains("| tok\\n1 | 1 | buffer | live | shared |\n"));
+    }
+
+    #[test]
+    fn render_markdown_direct_map_reconcile() {
+        // The synthetic baseline/close pair reconciles through the
+        // production report path: exact per-class deltas render
+        // beside the samples. Fails while the renderer emits
+        // samples only.
+        let rep = analyze_fixture("tests/fixtures/reader/census-directmap-synthetic");
+        let out = render_markdown(&rep, "");
+        assert!(
+            out.contains("| direct-enc-marked-slots | compatible | +0 |"),
+            "enc delta renders exact: {out}"
+        );
+    }
+
+    #[test]
+    fn render_markdown_direct_map_reconcile_unknowns() {
+        // Unknowns render through the production report path: a
+        // denied pair shows unknown rows with the coverage
+        // reason, never zeroes. Fails while the renderer emits
+        // samples only.
+        let rep = analyze_fixture("tests/fixtures/reader/census-denied-040-synthetic");
+        let out = render_markdown(&rep, "");
+        assert!(
+            out.contains("| direct-4k-slots | compatible |  | access-denied |"),
+            "unknown rows name the coverage reason: {out}"
+        );
     }
 
     #[test]

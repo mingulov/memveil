@@ -47,11 +47,16 @@ pub fn record_usage() -> String {
         "       [--profiles-dir DIR] [--capability IDS]\n",
         "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--journal-object PATH] [--journal-callers]\n",
+        "       [--journal-profile ID|PATH]\n",
+        "       [--host-object PATH] [--host-profile ID|PATH]\n",
         "       [--device NAME] [--strict]\n",
         "\n",
         "conversion-journal selects only global wrapper requests/results.\n",
         "Mixed lists also select attempts. Journal callers are off by default.\n",
         "Provisional journal profiles refuse with exit 3; no unsafe override.\n",
+        "Mixed journal-plus-lifetimes requests bind the journal leg with\n",
+        "--journal-profile (defaulting to --profile); each leg binds\n",
+        "exactly, and either refusal aborts before attach or output.\n",
         "\n",
         "Capture swiotlb bounce attempts into DIR (needs root): the\n",
         "common case is sudo memveil record --output DIR --duration 10.\n",
@@ -66,8 +71,9 @@ pub fn record_usage() -> String {
         "check) refuses. Diagnostics go to stderr.\n",
         "\n",
         "--capability selects extra channels as a comma-separated\n",
-        "list without spaces (default: attempt-trace, which is\n",
-        "implicitly included for ordinary channels). Journal-only uses no attempts.\n",
+        "list without spaces (default: attempt-trace).\n",
+        "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
+        "Snapshot and journal channels do not add attempt tracing.\n",
         "mapping-lifecycle uses --lc-object\n",
         "and copy-actual uses --cp-object when given, else the\n",
         "embedded object for that channel; the winning profile\n",
@@ -164,6 +170,9 @@ const RECORD_VALUE_FLAGS: &[&str] = &[
     "--lc-object",
     "--cp-object",
     "--journal-object",
+    "--journal-profile",
+    "--host-object",
+    "--host-profile",
     "--capability",
     "--device",
 ];
@@ -316,6 +325,47 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
         } else if tok == "--journal-callers" {
             opts.journal_callers = true;
             i += 1;
+        } else if tok == "--journal-profile" {
+            if i + 1 >= args.len() {
+                return Err(CliError {
+                    message: "--journal-profile needs a value".to_string(),
+                });
+            }
+            if args[i + 1].is_empty() {
+                return Err(CliError {
+                    message: "--journal-profile needs a value".to_string(),
+                });
+            }
+            opts.journal_profile = args[i + 1].clone();
+            opts.has_journal_profile = true;
+            i += 2;
+        } else if tok == "--host-object" {
+            if i + 1 >= args.len() {
+                return Err(CliError {
+                    message: "--host-object needs a value".to_string(),
+                });
+            }
+            if args[i + 1].is_empty() {
+                return Err(CliError {
+                    message: "--host-object needs a value".to_string(),
+                });
+            }
+            opts.host_object = args[i + 1].clone();
+            i += 2;
+        } else if tok == "--host-profile" {
+            if i + 1 >= args.len() {
+                return Err(CliError {
+                    message: "--host-profile needs a value".to_string(),
+                });
+            }
+            if args[i + 1].is_empty() {
+                return Err(CliError {
+                    message: "--host-profile needs a value".to_string(),
+                });
+            }
+            opts.host_profile = args[i + 1].clone();
+            opts.has_host_profile = true;
+            i += 2;
         } else if tok == "--capability" {
             // A repeated flag refuses instead of silently
             // keeping the last list: dropping a requested
@@ -390,6 +440,7 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
         opts.journal_callers,
         opts.has_device,
         !opts.journal_object.is_empty(),
+        opts.has_host_profile || !opts.host_object.is_empty(),
     ) {
         return Err(CliError {
             message: e.to_string(),

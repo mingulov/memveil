@@ -1,0 +1,66 @@
+{
+  "contract": "memveil-host-profile/1",
+  "profile_id": "linux-7.0.14-x86-host-tdx",
+  "status": "admitted",
+  "evidence_class": "admitted",
+  "linux_commit": "458c6079fc1d41d564c37679c8ace02cd83ee817",
+  "architecture": "x86_64",
+  "page_size": "4096",
+  "transient_key": {
+    "fields": [
+      "current_task_pointer",
+      "start_boottime",
+      "window_epoch",
+      "nesting_depth"
+    ],
+    "helper": "bpf_get_current_task_btf",
+    "btf_field": "task_struct.start_boottime:u64",
+    "read": "bounded CO-RE u64 read; error refuses pairing",
+    "persistence": "none; bounded BPF memory only",
+    "loss_rule": "matching tokens do not prove correlation when callback detection is unproved"
+  },
+  "source_files": [
+    {
+      "path": "arch/x86/coco/tdx/tdx.c",
+      "sha256": null
+    },
+    {
+      "path": "arch/x86/kernel/traps.c",
+      "sha256": null
+    }
+  ],
+  "config_sha256": null,
+  "btf_sha256": null,
+  "object_sha256": null,
+  "required_config": [
+    "CONFIG_X86_64=y",
+    "CONFIG_BPF=y",
+    "CONFIG_BPF_SYSCALL=y",
+    "CONFIG_DEBUG_INFO_BTF=y",
+    "CONFIG_FTRACE=y",
+    "CONFIG_DYNAMIC_FTRACE_WITH_ARGS=y",
+    "CONFIG_INTEL_TDX_GUEST=y"
+  ],
+  "required_btf": "Hooked: int tdx_enc_status_change_prepare(unsigned long vaddr, int numpages, bool enc); int tdx_enc_status_change_finish(unsigned long vaddr, int numpages, bool enc); bool tdx_handle_virt_exception(struct pt_regs *regs, struct ve_info *ve); inventory-only: bool tdx_enc_status_changed(unsigned long vaddr, int numpages, bool enc); void tdx_get_ve_info(struct ve_info *ve); void exc_virtualization_exception(struct pt_regs *regs); x86-64 unsigned long=64, int=32, bool=8; task_struct.start_boottime is u64 with an admitted CO-RE read and current-task helper.",
+  "hooks": [
+    "fentry/tdx_enc_status_change_prepare",
+    "fexit/tdx_enc_status_change_prepare",
+    "fentry/tdx_enc_status_change_finish",
+    "fexit/tdx_enc_status_change_finish",
+    "fexit/tdx_handle_virt_exception"
+  ],
+  "native_result": "Signed int at the finish exit, zero completes; the observe kind carries the VE outcome boolean. Outermost pairs only.",
+  "effect": "request_only",
+  "admission_required": [
+    "exact_config_btf_object",
+    "enabled_tdx",
+    "actual_attach",
+    "window_and_loss"
+  ],
+  "runtime_technology": "tdx",
+  "host_bin": "host-tdx",
+  "host_sources": [
+    "tdx-conversions",
+    "tdx-ve-metadata"
+  ]
+}

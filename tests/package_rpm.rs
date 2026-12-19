@@ -257,10 +257,16 @@ fn rpm_file_list_exact() {
         .map(|rel| format!("/usr/share/memveil/profiles/{rel}"))
         .collect();
     profiles.insert("/usr/share/memveil/profiles/manifest.txt".to_string());
-    let docs: BTreeSet<String> = doc_rels
+    let mut docs: BTreeSet<String> = doc_rels
         .into_iter()
         .map(|rel| format!("/usr/share/memveil/docs/{rel}"))
         .collect();
+    docs.insert("/usr/share/memveil/docs/schemas/report-v0.4.0.schema.json".to_string());
+    docs.extend(
+        repo_tree_files(&root, "examples", "")
+            .into_iter()
+            .map(|rel| format!("/usr/share/memveil/docs/examples/{rel}")),
+    );
     let mut tree_dirs = BTreeSet::new();
     for path in profiles
         .iter()
@@ -549,8 +555,26 @@ fn fedora_gate_matrix() {
 }
 
 #[test]
+fn fedora_opt_out_reason_is_shared() {
+    // The Fedora journey honors the same opt-out as the other
+    // journeys, worded identically, before any docker check or
+    // image pull. The journey body returns past this reason only
+    // when the opt-out is unset.
+    assert_eq!(
+        j::OPT_OUT_REASON,
+        "MV_RUSTPKG_JOURNEY=0 opts out of the privileged journey"
+    );
+}
+
+#[test]
 fn rpm_fedora_journey() {
     if !need_rpm() {
+        return;
+    }
+    // The opt-out short-circuits before any docker check or image
+    // pull, like every other journey entry.
+    if j::journey_opted_out() {
+        eprintln!("skip: {}", j::OPT_OUT_REASON);
         return;
     }
     let usable = docker_usable();

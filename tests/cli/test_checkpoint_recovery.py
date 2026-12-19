@@ -64,7 +64,8 @@ class RecoveryTests(unittest.TestCase):
                     self.assertEqual(report['integrity'], {
                         'status': 'checkpoint_prefix', 'verified_bytes': str(len(raw)),
                         'verified_events': doc['capture']['integrity']['line_count'],
-                        'unverified_bytes': str(len(suffix))})
+                        'unverified_bytes': str(len(suffix)),
+                        'commitment': 'absent'})
                     self.assertNotEqual(report['verdict']['name'], 'complete')
                     attempts = [json.loads(line) for line in raw.splitlines()]
                     metrics = {(m['name'], m['dimensions']['device_id'], m['dimensions']['pool_id']): m['value'] for m in report['metrics']}

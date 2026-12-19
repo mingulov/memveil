@@ -13,7 +13,7 @@
 #   cargo build --release --locked --offline   # at the root
 #   scripts/package-tarball.py --out dist
 #   scripts/package-rpm.py --work build/rpm --out dist \
-#       --bundle "$PWD/dist/memveil-0.3.0"
+#       --bundle "$PWD/dist/memveil-0.4.0"
 #
 # The Version tag tracks the engine version printed by
 # `memveil version` (bump together; the package gate fails
@@ -54,7 +54,7 @@ AutoReq: no
 %global __os_install_post %{nil}
 
 Name: memveil
-Version: 0.3.0
+Version: 0.4.0
 # Pinned across hosts: only the build-host header (the
 # packager defines _buildhost to build.invalid). Release
 # keeps the distro %{?dist} expansion, so the same source
@@ -127,7 +127,9 @@ install -D -m0755 "$B/bin/memveil" "%{buildroot}/usr/bin/memveil"
 mkdir -p "%{buildroot}/usr/lib/memveil"
 cp -rp "$B"/lib/memveil/*.so* "%{buildroot}/usr/lib/memveil/"
 for obj in swiotlb_attempt.bpf.o swiotlb_lifecycle.bpf.o \
-    swiotlb_copy.bpf.o conversion_journal.bpf.o; do
+    swiotlb_copy.bpf.o conversion_journal.bpf.o direct_map.bpf.o \
+    lifetimes.bpf.o dma.bpf.o shared_buffers.bpf.o \
+    host_ghcb.bpf.o host_tdx.bpf.o host_vmbus.bpf.o; do
   test -f "$B/bpf/$obj" || exit 1
   install -m0644 "$B/bpf/$obj" "%{buildroot}/usr/lib/memveil/$obj"
 done
@@ -136,14 +138,7 @@ cp -rp "$B"/profiles/* "%{buildroot}/usr/share/memveil/profiles/"
 mkdir -p "%{buildroot}/usr/share/memveil/docs"
 cp -rp "$B"/docs/. "%{buildroot}/usr/share/memveil/docs/"
 mkdir -p "%{buildroot}/usr/share/memveil/docs/examples"
-cp -rp "$B/examples/real-capture" \
-    "%{buildroot}/usr/share/memveil/docs/examples/real-capture"
-cp -rp "$B/examples/lifecycle-copy" \
-    "%{buildroot}/usr/share/memveil/docs/examples/lifecycle-copy"
-cp -rp "$B/examples/policies" \
-    "%{buildroot}/usr/share/memveil/docs/examples/policies"
-cp -rp "$B/examples/exposure" \
-    "%{buildroot}/usr/share/memveil/docs/examples/exposure"
+cp -rp "$B"/examples/. "%{buildroot}/usr/share/memveil/docs/examples/"
 mkdir -p "%{buildroot}/usr/share/doc/memveil"
 cat > "%{buildroot}/usr/share/doc/memveil/copyright" <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
@@ -261,6 +256,8 @@ EOF
 /usr/share/man/man1/memveil.1
 /usr/share/man/man1/memveil-record.1
 /usr/share/man/man1/memveil-report.1
+/usr/share/man/man1/memveil-compare.1
+/usr/share/man/man1/memveil-activity.1
 /usr/share/man/man1/memveil-top.1
 /usr/share/man/man1/memveil-doctor.1
 /usr/share/man/man1/memveil-qualify.1
@@ -271,6 +268,9 @@ EOF
 %dir /var/lib/memveil/receipts
 
 %changelog
+* Fri Dec 18 2026 MemVeil contributors <noreply@github.com> - 0.4.0-1
+- Build the 0.4.0 observation and offline analysis candidate.
+
 * Sun Dec 06 2026 Denis Mingulov <denis@mingulov.com> - 0.3.0-1
 - Version 0.3.0 release (census and mapping-inventory exposure channels).
 * Sun Nov 22 2026 Denis Mingulov <denis@mingulov.com> - 0.2.0-1

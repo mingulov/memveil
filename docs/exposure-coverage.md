@@ -1,22 +1,31 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Exposure coverage beyond SWIOTLB
 
-This document freezes what the 0.3.0 exposure
-capabilities (census, mapping-inventory) cover, what each
-claim requires, and what stays unknown. Wider security
-families moved to the 0.4.0 backlog when 0.3.0's scope
-froze. The machine-readable companion is the
+This document describes what the exposure
+capabilities cover, what each claim requires, and what
+stays unknown: census and mapping-inventory shipped in
+0.3.0, and exposure-context lands during 0.4.0
+development. Wider security families moved to the
+0.4.0 backlog when 0.3.0's scope froze. The
+machine-readable companion is the
 [exposure catalog](../profiles/exposure/catalog.json):
 capability, source, platform, record, reason, reservation,
 exit and scenario entries. The two stay in lockstep; when
 they disagree, the catalog wins and this document is fixed.
 
-The `census` and `mapping-inventory` capabilities
-ship: `record --capability census` runs a hookless
+The `census`, `mapping-inventory`, and
+`exposure-context` capabilities ship:
+`record --capability census` runs a hookless
 sweep on profiles that declare it (candidate status:
 pool files and event counts are read passively,
-semantics unproven) and writes a 0.3.0 session with a
-coverage row plus byte and count baseline samples, and
+semantics unproven) plus a direct-map traversal
+(attach-time interval baseline and close-time
+re-measurement over guest page tables, reconciled
+into exact per-class deltas; needs BPF plus readable
+kallsyms and 4-level paging, degrades per source)
+and writes a 0.3.0 session with sweep and traversal
+coverage rows plus byte, count, and traversal
+baseline samples,
 `record --capability mapping-inventory` runs a hookless
 mapping scan on profiles that declare it (candidate
 status: `/proc/iomem` and bus listings are read
@@ -26,12 +35,58 @@ and one fact event per label-matched MMIO/DAX entry:
 classes match kernel label keywords (labels are
 hints, classes are closed), regions with unmatched
 labels stay out of scope and uncounted, and the flat
-scan counts nested entries separately. The other five
-capabilities below parse and refuse as having no record
-channel (exit 3) until their adapters land with test
-evidence on an admitted cell; the reserved journal
-names refuse the same way. Ordinary-Linux evidence
-never qualifies a confidential-guest claim.
+scan counts nested entries separately. A complete DAX bus listing can
+supply a retained device count even when both required iomem and PCI reads
+are unavailable. In that case coverage remains partial and the count
+(including zero for a readable empty listing) describes only registered
+entries in this view. A missing or unreadable DAX listing without other
+qualifying evidence does not establish zero or DAX support.
+For a uniquely bound, commitment-verified mapping sample, the text report
+locates the sweep's measured read span relative to capture start. That short
+snapshot is not a continuous description of the capture window.
+
+`record --capability exposure-context` runs a hookless
+egress resample on profiles that declare it (candidate
+status: swap, dump, hibernation, and module control
+files are read passively at open, one-second
+resamples, and close, semantics unproven) and writes a
+0.3.0 session with a coverage row, a count baseline
+sample, and one fact event per control sample: denied
+reads stay unknown, missed ticks read as explicit
+per-control interval gaps (gap-intervals and
+gap-ticks totals plus gap-{control}-{index}-from/to
+boundary counters on the count sample, derived from
+scheduled ticks plus per-control read outcomes, so a
+successfully read idle swap tick covers its tick; a
+skipped tail with no following covered tick counts
+in refused-record loss), the usable-facts counter
+carries the observed facts with a known control value
+for the mint gate (observed singletons whose mode
+stays unknown observe nothing usable), and
+the channel, nic, and device controls have no live
+source and stay explicit gaps.
+The other four capabilities below parse and refuse as
+having no record channel (exit 3) until their adapters
+land with test evidence on an admitted cell; the
+reserved journal names refuse the same way.
+Ordinary-Linux evidence never qualifies a
+confidential-guest claim.
+
+On ordinary Linux, `swap-pages-in` and `swap-pages-out` in the
+`egress-controls` observation count kernel-reported pages across adjacent
+valid reads. A missing read or a counter decrease censors the corresponding
+interval, so these are totals only over the accepted pairs. They describe the
+kernel view, not a process, device, transfer in bytes, or encryption state.
+A zero with an accepted pair is measured quiet; a missing count is unknown.
+
+The text egress-control timeline separately locates retained `/proc/swaps`
+inventory reads by their first and last sample stamps, using only directly
+observed records from the matching snapshot source. `empty` means a
+readable table explicitly reported no entries; `listed-entry` means at
+least one entry was retained at a sampled tick, not that all rows were
+retained. A class shown as `unobserved` or a tick with no retained evidence
+is not an empty reading. These point summaries neither describe the state
+between samples nor measure swap-page activity or device behavior.
 
 ## Capability families
 
@@ -101,9 +156,10 @@ no unsealed sidecar can supply policy evidence, and
 quality stays independent per detail, aggregate,
 identity, baseline and terminal channel. Scans stay
 bounded: 65,536 live objects, 262,144 reference edges,
-1,048,576 visited entries and 65,536 returned records
-per inventory scan, with census inside one second on
-its admitted reference cell.
+8,388,608 visited entries and 8,388,608 returned
+records per scan (the direct-map traversal visited
+cap; smaller scans use small fractions), with census
+inside one second on its admitted reference cell.
 
 Policy evaluation binds records to the snapshot's own
 capture id and requires a sealed stream, a settled
@@ -118,12 +174,13 @@ the session block the digest does not cover, so
 evaluation consistency-checks them without
 authenticating them against a rewriter.
 
-Report 0.3.0 plus standalone policy 0.1.0 are
-reserved for this milestone; their schema files ship
-for contract review and offline validation only, and
-current readers refuse them. Session and event 0.3.0
-are current instead of reserved: readers accept them
-and exposure captures emit them. See
+Report 0.3.0 is produced when a policy evaluated,
+carrying policy_results verdicts over this milestone's
+records, and only then; it never embeds the records
+themselves. Session and event 0.3.0 are current instead
+of reserved: readers accept them and exposure captures
+emit them. Standalone policy 0.2.0 is likewise current
+for authored files, with 0.1.0 retained. See
 [format compatibility](format-compatibility.md) for the
 reservation table.
 
@@ -161,7 +218,7 @@ never equal to another blank and never a change or
 a mismatch; a blank value reason explains nothing,
 so the capture refuses as `invalid-value`. Units
 compare only when both sides name the frozen
-catalog vocabulary (`bytes`, `unknown`); any other
+catalog vocabulary (`bytes`, `count`, `unknown`); any other
 unit label refuses its metric as `unit-unknown`
 with no delta and records the result unit as
 `unknown`, never the invalid input label. A
@@ -184,22 +241,23 @@ Checks run in order; the first failure names the reason:
 | Order | Reason | Meaning |
 | --- | --- | --- |
 | 1 | `metric-missing` | Metric absent on one side; reported `unavailable`, recording the present side's unit when it names the frozen vocabulary and `unknown` otherwise |
-| 2 | `unit-unknown` | A side names a unit outside the frozen `bytes`/`unknown` vocabulary; a blank unit counts as no unit and the row records `unknown` |
+| 2 | `unit-unknown` | A side names a unit outside the frozen `bytes`/`count`/`unknown` vocabulary; a blank unit counts as no unit and the row records `unknown` |
 | 3 | `unit-mismatch` | Units differ; no delta across units |
 | 4 | `scope-mismatch` | Scopes differ; scan scopes stay distinct |
 | 5 | `legacy-input` | One side predates integrity metadata |
 | 6 | `epoch-mismatch` | Epochs differ; counters restarted |
 | 7 | `device-binding-mismatch` | Bound devices differ |
 | 8 | `profile-mismatch` | Profiles differ; every metric refuses |
-| 9 | `workload-mismatch` | Workloads differ under an equal profile |
-| 10 | `source-mismatch` | The metric names different sources per side |
-| 11 | `source-meaning-unknown` | A side records no meaning for the source; a blank meaning counts as no meaning |
-| 12 | `source-meaning-change` | The metric's source changed meaning |
-| 13 | `clock-unknown` | A side records no clock domain; a blank clock is unknown, never shared |
-| 14 | `clock-mismatch` | Clock domains differ |
-| 15 | `window-mismatch` | Window bounds differ |
-| 16 | `partial-census` | Census-derived on either side with a bounded scan on either side |
-| 17 | `compatible` | Predicate passed; delta rules below apply |
+| 9 | `workload-unknown` | A side records no workload; a blank workload counts as no workload, and two blanks never agree |
+| 10 | `workload-mismatch` | Workloads differ under an equal profile |
+| 11 | `source-mismatch` | The metric names different sources per side |
+| 12 | `source-meaning-unknown` | A side records no meaning for the source; a blank meaning counts as no meaning |
+| 13 | `source-meaning-change` | The metric's source changed meaning |
+| 14 | `clock-unknown` | A side records no clock domain; a blank clock is unknown, never shared |
+| 15 | `clock-mismatch` | Clock domains differ |
+| 16 | `window-mismatch` | Either compared window is empty (start equal to end); endpoints, duration, and overlap are no longer required |
+| 17 | `partial-census` | Census-derived on either side with a bounded scan on either side |
+| 18 | `compatible` | Predicate passed; delta rules below apply |
 
 Compatible rows carry `delta` except when a side is
 unknown (`value-unknown`, null delta with reason) or
@@ -239,8 +297,8 @@ differently:
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | Always required when selected, and `attempt-trace` is the mandatory base | Selects |
 | Journal (opt-in) | `conversion-observe`, `conversion-journal` | Never required, and never implied by the default or `all` | Parses, then refuses: no record channel exists yet |
-| Shipped exposure | `census`, `mapping-inventory` | None: a hookless sweep or scan attaches nothing and needs no attempt base | Selects on profiles declaring it (candidate); exposure-only runs record no attempts |
-| Planned exposure | `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces`, `exposure-context` | None yet | Parses, then refuses: no record channel exists yet |
+| Shipped exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks, `dma-paths` attaches dm-trace hooks, `shared-buffers` attaches bf-trace hooks plus a dmabuf iterator, and `host-interfaces` attaches pairing or tracepoint hooks through host admission | Selects on profiles declaring it (candidate); exposure-only runs record no attempts |
+| Planned exposure | None: every planned id ships | — | — |
 
 Any selection containing an ordinary channel keeps the
 existing attempt dependency, as does legacy input on an

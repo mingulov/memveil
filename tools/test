@@ -11,13 +11,14 @@
 # exposure-quality, exposure-policy, exposure-compare, iterator,
 # exposure-lineage, exposure-dma, exposure-buffers,
 # exposure-protocols, exposure-platforms, exposure-vmbus,
+# exposure-host,
 # exposure-mappings, exposure-context, exposure-cli,
 # exposure-adversarial, exposure-acceptance, exposure-census,
 # journal-contracts, journal-reports,
 # top, oracle-ledger, vm-oracle,
 # profile-semantics, vm-lifecycle, vm-copy, vm-real-io,
 # vm-topwalk, vm-journal, vm-kernels, vm-scenarios, vm-stop,
-# vm-saturation, vm-cleanup, vm-attempts, quality,
+# vm-saturation, vm-cleanup, vm-attempts, quality, battery,
 # reader-adversarial, fuzz-smoke, fuzz-campaign,
 # record-failures, output-paths, privacy, render-escaping,
 # offline-environment, perf-replay, perf-region,
@@ -1262,6 +1263,7 @@ suite_exposure_oracle() {
 
 suite_exposure_contracts() {
     python3 -m pytest "$ROOT/tests/exposure/test_contracts.py" -q || return 1
+    python3 -m pytest "$ROOT/tests/exposure/test_execution_rows.py" -q || return 1
     fast_cargo test --locked --test exposure_contracts
 }
 
@@ -1285,15 +1287,24 @@ suite_iterator() {
 
 suite_exposure_lineage() {
     python3 -m pytest "$ROOT/tests/exposure/test_lineage.py" -q || return 1
-    fast_cargo test --locked --test exposure_lineage
+    python3 -m pytest "$ROOT/tests/exposure/test_lifetimes.py" -q || return 1
+    fast_cargo test --locked --test exposure_lineage || return 1
+    fast_cargo test --locked --test lifetimes_resolver || return 1
+    fast_cargo test --locked --test lifetimes_cli || return 1
+    fast_cargo test --locked --test lifetimes_capture || return 1
+    fast_cargo test --locked --test lifetimes_admission || return 1
+    fast_cargo test --locked --test budget_harness
 }
 
 suite_exposure_dma() {
-    python3 -m pytest "$ROOT/tests/exposure/test_dma.py" -q
+    python3 -m pytest "$ROOT/tests/exposure/test_dma.py" -q || return 1
+    fast_cargo test --locked --test dma_ledger || return 1
+    fast_cargo test --locked --test dma_capture
 }
 
 suite_exposure_buffers() {
-    python3 -m pytest "$ROOT/tests/exposure/test_buffers.py" -q
+    python3 -m pytest "$ROOT/tests/exposure/test_buffers.py" \
+        "$ROOT/tests/exposure/test_buffers_judge.py" -q
 }
 
 suite_exposure_protocols() {
@@ -1308,6 +1319,13 @@ suite_exposure_vmbus() {
     python3 -m pytest "$ROOT/tests/exposure/test_vmbus.py" -q
 }
 
+suite_exposure_host() {
+    fast_cargo test --locked --test host_admission || return 1
+    fast_cargo test --locked --test host_matrix || return 1
+    fast_cargo test --locked --test host_wire || return 1
+    fast_cargo test --locked --test host_capture
+}
+
 suite_exposure_mappings() {
     python3 -m pytest "$ROOT/tests/exposure/test_mappings.py" -q || return 1
     fast_cargo test --locked --test exposure_mappings
@@ -1315,7 +1333,8 @@ suite_exposure_mappings() {
 
 suite_exposure_context() {
     python3 -m pytest "$ROOT/tests/exposure/test_context.py" -q || return 1
-    fast_cargo test --locked --test exposure_context
+    fast_cargo test --locked --test exposure_context || return 1
+    fast_cargo test --locked --test context_scan
 }
 
 suite_exposure_cli() {
@@ -1333,7 +1352,9 @@ suite_exposure_acceptance() {
 
 suite_exposure_census() {
     python3 -m pytest "$ROOT/tests/exposure/test_census.py" -q || return 1
-    fast_cargo test --locked --test exposure_census
+    python3 -m pytest "$ROOT/tests/exposure/test_direct_map.py" -q || return 1
+    fast_cargo test --locked --test exposure_census || return 1
+    fast_cargo test --locked --test direct_map_census
 }
 
 suite_journal_contracts() {
@@ -1478,7 +1499,7 @@ suite_profile_semantics() {
         echo "profile-semantics: pytest not importable" >&2
         return 1
     fi
-    python3 -m pytest "$ROOT/tests/vm/test_profile_semantics.py" "$ROOT/tests/vm/test_harness_refusal.py" "$ROOT/tests/vm/test_harness_env.py" "$ROOT/tests/vm/test_export_validation.py" "$ROOT/tests/vm/test_mint_record3.py" "$ROOT/tests/vm/test_oracle_kver.py" "$ROOT/tests/vm/test_guest_teardown.py" "$ROOT/tests/vm/test_gate_kernel.py" "$ROOT/tests/vm/test_kernel_matrix.py" "$ROOT/tests/vm/test_core_layouts.py" "$ROOT/tests/vm/test_fixture_generation.py" "$ROOT/tests/vm/test_kernel_build.py" "$ROOT/tests/vm/test_kernel_matrix_load.py" "$ROOT/tests/vm/test_kernel_scenarios.py" "$ROOT/tests/vm/test_bpf_race_pins.py" "$ROOT/tests/vm/test_bpf_negatives.py" -q
+    python3 -m pytest "$ROOT/tests/vm/test_profile_semantics.py" "$ROOT/tests/vm/test_harness_refusal.py" "$ROOT/tests/vm/test_harness_env.py" "$ROOT/tests/vm/test_export_validation.py" "$ROOT/tests/vm/test_mint_record3.py" "$ROOT/tests/vm/test_oracle_kver.py" "$ROOT/tests/vm/test_guest_teardown.py" "$ROOT/tests/vm/test_gate_kernel.py" "$ROOT/tests/vm/test_kernel_matrix.py" "$ROOT/tests/vm/test_core_layouts.py" "$ROOT/tests/vm/test_fixture_generation.py" "$ROOT/tests/vm/test_kernel_build.py" "$ROOT/tests/vm/test_kernel_matrix_load.py" "$ROOT/tests/vm/test_kernel_scenarios.py" "$ROOT/tests/vm/test_bpf_race_pins.py" "$ROOT/tests/vm/test_bpf_negatives.py" "$ROOT/tests/vm/test_p10_tracer.py" "$ROOT/tests/vm/test_p10_snapshots.py" -q
 }
 
 suite_vm_kernels() {
@@ -1521,14 +1542,12 @@ suite_vm_scenarios() {
 }
 
 vm_lifecycle_preflight() {
+    # Arming check only: the standalone armed legs retired onto
+    # the battery runner and skip individually with their
+    # re-home, so no legacy probe path is demanded here.
     if [ "${MEMVEIL_VM_LIFECYCLE:-0}" != "1" ]; then
-        echo "$1: SKIP: needs MEMVEIL_VM_LIFECYCLE=1" \
-            "with qualified probes" >&2
+        echo "$1: SKIP: needs MEMVEIL_VM_LIFECYCLE=1" >&2
         return 77
-    fi
-    if [ ! -f "$ROOT/build/bpf/swiotlb_lifecycle.bpf.o" ]; then
-        echo "$1: FAIL: armed but lifecycle probes not qualified" >&2
-        return 1
     fi
     return 0
 }
@@ -1550,29 +1569,23 @@ suite_vm_lifecycle() {
 
 suite_vm_copy() {
     vm_lifecycle_preflight "vm-copy" || return $?
-    if ! python3 -m pytest --version >/dev/null 2>&1; then
-        echo "vm-copy: pytest not importable" >&2
-        return 1
-    fi
-    python3 -m pytest "$ROOT/tests/vm/test_copy_semantics.py" -q
+    echo "vm-copy: SKIP: retired; re-homed to the battery copy case" >&2
+    echo "vm-copy: SKIP: run MEMVEIL_VM_BATTERY=1 python3 tests/vm/test_battery.py --case copy --out <dir>" >&2
+    return 77
 }
 
 suite_vm_real_io() {
     vm_lifecycle_preflight "vm-real-io" || return $?
-    if ! python3 -m pytest --version >/dev/null 2>&1; then
-        echo "vm-real-io: pytest not importable" >&2
-        return 1
-    fi
-    python3 -m pytest "$ROOT/tests/vm/test_real_io.py" -q
+    echo "vm-real-io: SKIP: retired; re-homed to the battery matrix and copy cases and the host-kernel rows" >&2
+    echo "vm-real-io: SKIP: the real-NIC/disk premise is dropped as unproven on current kernels" >&2
+    return 77
 }
 
 suite_vm_topwalk() {
     vm_lifecycle_preflight "vm-topwalk" || return $?
-    if ! python3 -m pytest --version >/dev/null 2>&1; then
-        echo "vm-topwalk: pytest not importable" >&2
-        return 1
-    fi
-    python3 -m pytest "$ROOT/tests/vm/test_topwalk.py" -q
+    echo "vm-topwalk: SKIP: retired; re-homed to the top suite and the battery record3 case" >&2
+    echo "vm-topwalk: SKIP: live-top-in-guest is dropped (no admitted row claims it)" >&2
+    return 77
 }
 
 suite_vm_journal() {
@@ -1598,6 +1611,26 @@ suite_vm_stop() {
 
 suite_quality() {
     python3 "$ROOT/tests/cli/test_uncertainty.py"
+}
+
+suite_battery() {
+    # Offline battery checks only (judges, staging, witness
+    # ties, self-test): the arming variable is cleared, so
+    # this suite can never boot a guest even when it
+    # inherits MEMVEIL_VM_BATTERY=1 — offline safety never
+    # depends on the armed test's name. The name exclusion
+    # stays as well (an absolute --deselect does not match
+    # pytest's relative node ids, so -k carries it). The
+    # armed run stays a direct MEMVEIL_VM_BATTERY=1
+    # test_battery.py invocation (--case/--out) or an
+    # explicit test_armed_battery selection.
+    if ! python3 -m pytest --version >/dev/null 2>&1; then
+        echo "battery: pytest not importable" >&2
+        return 1
+    fi
+    env -u MEMVEIL_VM_BATTERY python3 -m pytest \
+        "$ROOT/tests/vm/test_battery.py" -q \
+        -k "not test_armed_battery"
 }
 
 suite_vm_saturation() {
@@ -2504,6 +2537,9 @@ case "$1" in
     exposure-vmbus)
         suite_exposure_vmbus
         ;;
+    exposure-host)
+        suite_exposure_host
+        ;;
     exposure-mappings)
         suite_exposure_mappings
         ;;
@@ -2566,6 +2602,9 @@ case "$1" in
         ;;
     quality)
         suite_quality
+        ;;
+    battery)
+        suite_battery
         ;;
     vm-saturation)
         suite_vm_saturation

@@ -344,8 +344,12 @@ def capture_evidence(folder):
                    requested_bytes=str(requested_bytes) if size_reason is None else None,
                    requested_bytes_reason=size_reason, shared_bytes=None, unreverted_ranges=None,
                    state_reason='request_only_source')
+    # Journal-only sessions keep v1-only bytes: a commitment
+    # key here is refused, and reports render absent.
+    need('commitment' not in session['capture'], 'commitment needs non-journal schema')
     integrity = dict(status='verified' if final else 'checkpoint_prefix',
-                     verified_bytes=str(byte_count), verified_events=str(line_count))
+                     verified_bytes=str(byte_count), verified_events=str(line_count),
+                     commitment='absent')
     if not final:
         integrity['unverified_bytes'] = '0'
     return dict(session=session, journal=summary, integrity=integrity, failed_refs=failed_refs)

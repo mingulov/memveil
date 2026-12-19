@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil quickstart (development bundle 0.3.0)
+# MemVeil quickstart (development bundle 0.4.0)
 
 MemVeil captures swiotlb bounce **attempts**, mapping **lifetimes**,
 and executed **copies** on x86-64 Linux and replays them offline as
@@ -11,10 +11,10 @@ shipping collector, offline reducers and laboratory probes.
 Lifecycle/copy collection is admitted through the live
 interface checks on covered kernels (see the support
 envelope) or a machine-local receipt (advanced, step 6); a full
-confidential release is not yet qualified. The host supplies libc,
-libm, libdl, and the dynamic loader for offline use, plus the
-bundled libgcc for recording; see the support envelope for the exact
-floor and tested OS.
+confidential release is not yet qualified. The GNU package uses the host libc and dynamic loader plus its bundled
+libgcc. The separate portable musl executable needs no host libc.
+See the [portable quickstart](portable-quickstart.md) and the
+[offline observation tour](observations-quick-tour.md) for unpack-and-run examples.
 
 System packages install the same layout instead: see
 [installed packages](install.md) for the `.deb`/`.rpm`
@@ -28,9 +28,9 @@ extra lifecycle/copy channels.
 
 ## 1. Extract and check the version
 
-    tar -xzf memveil-0.3.0.tar.gz
-    cd memveil-0.3.0
-    ./bin/memveil version        # memveil-0.3.0, exit 0
+    tar -xzf memveil-0.4.0.tar.gz
+    cd memveil-0.4.0
+    ./bin/memveil version        # memveil-0.4.0, exit 0
     ./bin/memveil help           # verb list, exit 0
 
 This flow uses the tarball binary, which is byte-identical

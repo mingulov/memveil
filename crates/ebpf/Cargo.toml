@@ -40,6 +40,34 @@ path = "src/bin/copy.rs"
 name = "memveil-ebpf-journal"
 path = "src/bin/conversion_journal.rs"
 
+[[bin]]
+name = "memveil-ebpf-direct-map"
+path = "src/bin/direct_map.rs"
+
+[[bin]]
+name = "memveil-ebpf-lifetimes"
+path = "src/bin/lifetimes.rs"
+
+[[bin]]
+name = "memveil-ebpf-dma"
+path = "src/bin/dma.rs"
+
+[[bin]]
+name = "memveil-ebpf-buffers"
+path = "src/bin/shared_buffers.rs"
+
+[[bin]]
+name = "memveil-ebpf-host-ghcb"
+path = "src/bin/host_ghcb.rs"
+
+[[bin]]
+name = "memveil-ebpf-host-tdx"
+path = "src/bin/host_tdx.rs"
+
+[[bin]]
+name = "memveil-ebpf-host-vmbus"
+path = "src/bin/host_vmbus.rs"
+
 [profile.release]
 panic = "abort"
 lto = true

@@ -21,8 +21,28 @@
 //! which keeps the port reviewable; the split must preserve
 //! behavior and the scripted matrix exactly.
 
+use super::budget::{BudgetLoader, BudgetVerdict, enter_loader};
+use super::buffer_ledger::{
+    BuffersInput as BuffersLedgerInput, resolve_buffers as resolve_buffers_ledger,
+};
 use super::correlation::CorrelationRegistry;
-use super::exposure_census::{SweepInput, sweep_census};
+use super::direct_map;
+use super::dma::{
+    DMA_NATIVE_COUNTERS, DmaCapture, DmaCloseHealth, DmaKernel, NativeDma, build_dma_coverage,
+    build_unavailable_dma_coverage, encode_dma_control,
+};
+use super::dma_ledger::{
+    BounceAttempt as DmaBounceAttempt, OpInput as DmaOpInput, QueueInput as DmaQueueInput,
+    ResolvedOperations as DmaResolvedOperations, ResolvedQueues as DmaResolvedQueues,
+    admit_dma_hooks, resolve_dma_operations, resolve_dma_queues,
+};
+use super::exposure_census::{SWEEP_SOURCE_ID, SweepInput, sweep_census};
+use super::exposure_context_scan as context_scan;
+use super::host::{
+    HostCapture, HostCaptureData, HostCloseHealth, HostCounters, HostKernel, HostLoader,
+    HostReadiness, build_host_coverage, build_host_objects, build_unavailable_host_coverage,
+    encode_host_control, host_counter_count, host_fallback_status,
+};
 use super::journal_capture::{JournalCapture, JournalKernel, encode_journal_control};
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::lifecycle::{
@@ -31,6 +51,13 @@ use super::lifecycle::{
     HOOK_MAP_OUTER_ENTER, HOOK_MAP_RESULT, HOOK_RELEASE, HOOK_SYNC_CPU, HOOK_SYNC_DEVICE,
     HOOK_UNMAP, LC_LEN, copy_unknown_reason_name, decode_copy, decode_lifecycle,
     normalize_copy_event, normalize_lifecycle_event,
+};
+use super::lifetime_resolver::{
+    CensusWindow, JournalCorroboration, ResolvedLifetimes, ResolverInput, resolve_lifetimes,
+};
+use super::lifetimes::{
+    LIFETIMES_SOURCE_ID, LifetimesCapture, LifetimesCloseHealth, LifetimesKernel, NativeLifetimes,
+    build_lifetimes_coverage, build_unavailable_lifetimes_coverage, encode_lifetimes_control,
 };
 use super::live::WriterSource;
 use super::liveness::{
@@ -50,17 +77,27 @@ use super::pools::{
 };
 use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
-use crate::model::encode::{EncodeError, encode_event_line, encode_session};
+use crate::capture::buffers::{
+    BUFFERS_NATIVE_COUNTERS, BuffersCapture, BuffersCloseHealth, BuffersKernel, BuffersScope,
+    NativeBuffers, build_buffers_coverage, build_unavailable_buffers_coverage,
+    encode_buffers_control,
+};
+use crate::model::encode::{EncodeError, canonical_commitment, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
-use crate::model::exposure::ExposureFact;
+use crate::model::exposure::{AGGREGATE, BASELINE, ChannelQuality, DETAIL, ExposureFact, TERMINAL};
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
-use crate::model::session::{Capability, Channel, DeviceEntry, EvidenceItem, Session};
+use crate::model::session::{
+    Capability, Channel, DeviceEntry, EvidenceItem, MAX_BASELINE_SAMPLES, MAX_EVIDENCE_ITEMS,
+    Session,
+};
 use crate::model::validate::format_u64;
 use crate::platform::clock::MonoClock;
 use crate::platform::evidence::GuestInfo;
+use crate::platform::hash::sha256_hex;
 use crate::platform::narrow::{encode_offsets_table, validate_table_extents};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader};
+use crate::platform::runtime::embedded_object;
 use crate::platform::signal::{LiveSignalSource, SignalOut};
 
 /// Clean finalized exit.
@@ -387,6 +424,8 @@ pub struct CollectorConfig {
     pub journal_callers: bool,
     /// Journal source profile identity.
     pub journal_profile: String,
+    /// Evidence class the journal profile declares.
+    pub journal_evidence_class: String,
     /// True when a device filter selects.
     pub has_device_filter: bool,
     /// Device selector.
@@ -415,16 +454,77 @@ pub struct CollectorConfig {
     /// Empty reads the live host; tests point it at
     /// fixture roots. Mirrors the pool root.
     pub mapping_root: String,
+    /// Admitted context cell; empty disables the resample.
+    ///
+    /// Same admission-token contract as the census
+    /// cell: the open sample, resamples, and close
+    /// sample run if and only if it is set.
+    pub context_cell: String,
+    /// Evidence root override for context reads.
+    ///
+    /// Empty reads the live host; tests point it at
+    /// fixture roots. Mirrors the mapping root.
+    pub context_root: String,
+    /// Evidence root override for direct-map traversal
+    /// reads (iomem, cpuinfo, kallsyms).
+    ///
+    /// Empty reads the live host; tests point it at
+    /// fixture roots. Mirrors the mapping root.
+    pub direct_map_root: String,
     /// True when the attempt channel runs.
     ///
     /// Exposure-only runs set this false: startup skips the
     /// kernel open, load, map checks, and attach, the poll
     /// loop sleeps instead of polling rings, and close
     /// skips detach, drain, and snapshots. Pool sampling,
-    /// checkpoints, journal, and the census and mapping
-    /// scans still run. Defaults true: every existing construction
+    /// checkpoints, journal, the census and mapping
+    /// scans, and the context resample still run.
+    /// Defaults true: every existing construction
     /// attaches.
     pub has_attempt: bool,
+    /// True when the lifetimes channel runs.
+    pub has_lifetimes: bool,
+    /// Admitted lifetimes cell; empty disables the channel.
+    ///
+    /// Same admission-token contract as the census cell:
+    /// prepare, attach, poll, and assembly run if and only
+    /// if it is set.
+    pub lifetimes_cell: String,
+    /// Lifetimes source profile identity.
+    pub lifetimes_profile: String,
+    /// True when the dma channel runs.
+    pub has_dma: bool,
+    /// Admitted dma cell; empty disables the channel.
+    ///
+    /// Same admission-token contract as the lifetimes
+    /// cell: prepare, attach, poll, and assembly run if
+    /// and only if it is set.
+    pub dma_cell: String,
+    /// Dma source profile identity.
+    pub dma_profile: String,
+    /// True when the buffers channel runs.
+    pub has_buffers: bool,
+    /// Admitted buffers cell; empty disables the channel.
+    ///
+    /// Same admission-token contract as the dma cell:
+    /// prepare, attach, poll, scan, and assembly run if
+    /// and only if it is set.
+    pub buffers_cell: String,
+    /// Buffers source profile identity.
+    pub buffers_profile: String,
+    /// The one host loader this capture admits.
+    ///
+    /// By construction a capture names at most one: two
+    /// host loaders in one capture are unconstructible.
+    pub host_loader: super::host::HostLoader,
+    /// Admitted host cell; empty disables the channel.
+    ///
+    /// Same admission-token contract as the lifetimes
+    /// cell: prepare, attach, poll, and assembly run if
+    /// and only if it is set.
+    pub host_cell: String,
+    /// Host source profile identity.
+    pub host_profile: String,
 }
 
 impl Default for CollectorConfig {
@@ -461,6 +561,7 @@ impl Default for CollectorConfig {
             journal_only: false,
             journal_callers: false,
             journal_profile: String::new(),
+            journal_evidence_class: String::new(),
             has_device_filter: false,
             device_filter: String::new(),
             attempt_loss_lower_bound: false,
@@ -468,7 +569,22 @@ impl Default for CollectorConfig {
             census_cell: String::new(),
             mapping_cell: String::new(),
             mapping_root: String::new(),
+            context_cell: String::new(),
+            context_root: String::new(),
+            direct_map_root: String::new(),
             has_attempt: true,
+            has_lifetimes: false,
+            lifetimes_cell: String::new(),
+            lifetimes_profile: String::new(),
+            has_dma: false,
+            dma_cell: String::new(),
+            dma_profile: String::new(),
+            has_buffers: false,
+            buffers_cell: String::new(),
+            buffers_profile: String::new(),
+            host_loader: super::host::HostLoader::None,
+            host_cell: String::new(),
+            host_profile: String::new(),
         }
     }
 }
@@ -840,6 +956,13 @@ pub struct Collector {
     attempt_known: bool,
     attempt_post_snapshot: bool,
     attempt_void_cause: String,
+    /// An attempt-arm frame dropped before
+    /// persist+tap (bad-UTF8 name, non-fatal
+    /// normalize rejection). Copy and lifecycle
+    /// drops never set it: only the attempt arm
+    /// feeds the dma join, so only its drops void
+    /// the settled stream.
+    attempt_dropped: bool,
     has_recursion: bool,
     rec_has_detail: bool,
     rec_has_lc_detail: bool,
@@ -878,6 +1001,12 @@ pub struct Collector {
     pool_final_ts: u64,
     pool_has_final: bool,
     mapping: Option<MappingStored>,
+    context: Option<context_scan::ContextStored>,
+    direct_map: Option<direct_map::DirectMapStored>,
+    context_records: Vec<context_scan::TickRecord>,
+    context_samples: u64,
+    context_next_ts: u64,
+    context_outer_bounded: bool,
     pool_ok: bool,
     pool_reason: String,
     pool_next_ts: u64,
@@ -888,6 +1017,15 @@ pub struct Collector {
     stop_ctl: StopController,
     stop_drained: i64,
     stop_drain_busy: bool,
+    /// Attempt detach verified ok during close.
+    attempt_detach_ok: bool,
+    /// The attempt close block (detach, misses, drain,
+    /// end cuts, stats, confirm) completed. Only the
+    /// normal close sets it, never the error close.
+    attempt_close_reconciled: bool,
+    /// Confirm-phase batches observed: post-cut
+    /// activity, omitted from the stream.
+    confirm_batches: u64,
     stop_misuse: bool,
     stop_evidence: StopEvidence,
     has_stop_evidence: bool,
@@ -896,6 +1034,43 @@ pub struct Collector {
     journal_counts: Vec<u64>,
     journal_readable: bool,
     journal_done: bool,
+    lifetimes_data: LifetimesCapture,
+    lifetimes_counts: Vec<u64>,
+    lifetimes_close: LifetimesCloseHealth,
+    lifetimes_done: bool,
+    lifetimes_resolved: Option<ResolvedLifetimes>,
+    lifetimes_emit_failed: bool,
+    dma_data: DmaCapture,
+    dma_counts: Vec<u64>,
+    dma_close: DmaCloseHealth,
+    dma_done: bool,
+    dma_queues_resolved: Option<DmaResolvedQueues>,
+    dma_ops_resolved: Option<DmaResolvedOperations>,
+    dma_emit_failed: bool,
+    buffers_data: BuffersCapture,
+    buffers_counts: Vec<u64>,
+    buffers_close: BuffersCloseHealth,
+    buffers_done: bool,
+    buffers_resolved: Option<super::buffer_ledger::ResolvedBuffers>,
+    buffers_emit_failed: bool,
+    host_data: HostCaptureData,
+    host_counts: Vec<u64>,
+    host_close: HostCloseHealth,
+    host_done: bool,
+    host_emit_failed: bool,
+    host_readiness: Option<HostReadiness>,
+    #[cfg(test)]
+    synthetic_fixture: bool,
+    assembling_checkpoint: bool,
+    lifetimes_open_ns: u64,
+    lifetimes_close_ns: u64,
+    dma_open_ns: u64,
+    dma_close_ns: u64,
+    buffers_open_ns: u64,
+    buffers_close_ns: u64,
+    buffers_last_scan_ns: u64,
+    host_open_ns: u64,
+    host_close_ns: u64,
 }
 
 /// Bounded admission-close drain budget in nanoseconds.
@@ -913,9 +1088,130 @@ fn stats_out_blank(ok: bool) -> StatsOut {
     }
 }
 
+/// Shared aggregate-budget gate: derive the loader selection
+/// from one config, substitute charge overrides, and evaluate
+/// the formula with the live possible-CPU count.
+///
+/// Collector startup and the test-only budget harness enter
+/// here alike, below admission: startup always passes empty
+/// overrides (no shipped flag or variable reaches them), and
+/// the harness passes its parsed substitutions. Declared
+/// per-CPU charges always scale by the live count, never by
+/// an override.
+/// Canonical loader selection from one config: the gate's
+/// admitted set, in dispatch order. Pure flag derivation;
+/// charge overrides never change membership.
+pub fn select_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
+    let mut selected = Vec::new();
+    // A named host loader composes host-only: the attempt
+    // family never rides a host capture, so Ordinary
+    // selects only when no host loader is named.
+    if cfg.has_attempt && matches!(cfg.host_loader, super::host::HostLoader::None) {
+        selected.push(BudgetLoader::Ordinary);
+    }
+    if cfg.has_journal {
+        selected.push(BudgetLoader::Journal);
+    }
+    if cfg.has_lifetimes && !cfg.lifetimes_cell.is_empty() {
+        selected.push(BudgetLoader::Lifetimes);
+    }
+    if cfg.has_dma && !cfg.dma_cell.is_empty() {
+        selected.push(BudgetLoader::Dma);
+    }
+    if cfg.has_buffers && !cfg.buffers_cell.is_empty() {
+        selected.push(BudgetLoader::Buffers);
+    }
+    if !cfg.census_cell.is_empty() && !cfg.journal_only {
+        selected.push(BudgetLoader::DirectMap);
+    }
+    if !cfg.host_cell.is_empty() {
+        match cfg.host_loader {
+            super::host::HostLoader::Ghcb => selected.push(BudgetLoader::HostGhcb),
+            super::host::HostLoader::Tdx => selected.push(BudgetLoader::HostTdx),
+            super::host::HostLoader::Vmbus => selected.push(BudgetLoader::HostVmbus),
+            super::host::HostLoader::None => {}
+        }
+    }
+    selected
+}
+
+/// Startup dispatch list: the selection minus the lazy
+/// DirectMap entry (first sweep, not startup), and minus
+/// Ordinary under journal-only (the early return never
+/// opens the ordinary session).
+pub fn startup_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
+    select_loaders(cfg)
+        .into_iter()
+        .filter(|loader| {
+            *loader != BudgetLoader::DirectMap
+                && (*loader != BudgetLoader::Ordinary || !cfg.journal_only)
+        })
+        .collect()
+}
+
+/// One startup path: the aggregate-budget guard decision,
+/// then loader dispatch in `loaders` order through
+/// [`enter_loader`].
+///
+/// The gate evaluates first; over budget refuses with zero
+/// body runs, so no caller can move the guard below a
+/// loader entry. Production passes declared charges (empty
+/// overrides) with its real loader bodies; the test-only
+/// harness passes its parsed substitutions with recording
+/// stubs. Charge substitutions arrive evaluated — override
+/// parsing stays harness-confined. The diagnostic guard
+/// line precedes every marker exactly as before.
+pub fn startup_guarded(
+    cfg: &CollectorConfig,
+    overrides: &[(BudgetLoader, u64)],
+    diagnostic: bool,
+    sink: &mut dyn std::io::Write,
+    loaders: &[BudgetLoader],
+    mut body: impl FnMut(BudgetLoader) -> Result<(), String>,
+) -> Result<(), String> {
+    let verdict = budget_gate(cfg, overrides);
+    if diagnostic {
+        super::budget::emit_guard(sink, &verdict);
+    }
+    if !verdict.fit {
+        return Err(format!(
+            "{}: total {} exceeds ceiling {}",
+            super::budget::AGGREGATE_OVER_BUDGET,
+            verdict.total,
+            verdict.ceiling,
+        ));
+    }
+    for loader in loaders {
+        enter_loader(*loader, sink, diagnostic, || body(*loader))?;
+    }
+    Ok(())
+}
+
+pub fn budget_gate(cfg: &CollectorConfig, overrides: &[(BudgetLoader, u64)]) -> BudgetVerdict {
+    let selected = select_loaders(cfg);
+    let cpus = super::budget::possible_cpus();
+    let mut verdict = super::budget::evaluate_budget(&selected, cpus);
+    if !overrides.is_empty() {
+        let mut total = 0u64;
+        for loader in &verdict.loaders {
+            let nonpercpu = overrides
+                .iter()
+                .find(|(id, _)| id == loader)
+                .map(|(_, charge)| *charge)
+                .unwrap_or_else(|| loader.declared_nonpercpu());
+            total = total.saturating_add(nonpercpu);
+            total = total.saturating_add(loader.declared_percpu().saturating_mul(cpus));
+        }
+        verdict.total = total;
+        verdict.fit = total <= super::budget::BUDGET_CEILING_BYTES;
+    }
+    verdict
+}
+
 impl Collector {
     /// A fresh collector over one config.
     pub fn new(cfg: CollectorConfig) -> Self {
+        let dma_scope = super::dma::DmaScope::for_profile(&cfg.dma_profile);
         Self {
             cfg,
             stop_reason: String::new(),
@@ -978,6 +1274,7 @@ impl Collector {
             attempt_known: false,
             attempt_post_snapshot: false,
             attempt_void_cause: String::new(),
+            attempt_dropped: false,
             has_recursion: false,
             rec_has_detail: false,
             rec_has_lc_detail: false,
@@ -1016,6 +1313,12 @@ impl Collector {
             pool_final_ts: 0,
             pool_has_final: false,
             mapping: None,
+            context: None,
+            direct_map: None,
+            context_records: Vec::new(),
+            context_samples: 0,
+            context_next_ts: 0,
+            context_outer_bounded: false,
             pool_ok: false,
             pool_reason: String::new(),
             pool_next_ts: 0,
@@ -1026,6 +1329,9 @@ impl Collector {
             stop_ctl: StopController::new(),
             stop_drained: 0,
             stop_drain_busy: false,
+            attempt_detach_ok: false,
+            attempt_close_reconciled: false,
+            confirm_batches: 0,
             stop_misuse: false,
             stop_evidence: StopEvidence {
                 outcome: "partial".to_string(),
@@ -1053,10 +1359,48 @@ impl Collector {
                 sequence_gaps: 0,
                 sequences: std::collections::HashMap::new(),
                 last_result: 0,
+                last_wire: None,
             },
             journal_counts: Vec::new(),
             journal_readable: false,
             journal_done: false,
+            lifetimes_data: LifetimesCapture::new(),
+            lifetimes_counts: Vec::new(),
+            lifetimes_close: LifetimesCloseHealth::clean(),
+            lifetimes_done: false,
+            lifetimes_resolved: None,
+            lifetimes_emit_failed: false,
+            dma_data: DmaCapture::for_scope(dma_scope),
+            dma_counts: Vec::new(),
+            dma_close: DmaCloseHealth::clean(),
+            dma_done: false,
+            dma_queues_resolved: None,
+            dma_ops_resolved: None,
+            dma_emit_failed: false,
+            buffers_data: BuffersCapture::new(),
+            buffers_counts: Vec::new(),
+            buffers_close: BuffersCloseHealth::clean(),
+            buffers_done: false,
+            buffers_resolved: None,
+            buffers_emit_failed: false,
+            host_data: HostCaptureData::new(),
+            host_counts: Vec::new(),
+            host_close: HostCloseHealth::default(),
+            host_done: false,
+            host_emit_failed: false,
+            host_readiness: None,
+            #[cfg(test)]
+            synthetic_fixture: false,
+            assembling_checkpoint: false,
+            lifetimes_open_ns: 0,
+            lifetimes_close_ns: 0,
+            dma_open_ns: 0,
+            dma_close_ns: 0,
+            buffers_open_ns: 0,
+            buffers_close_ns: 0,
+            buffers_last_scan_ns: 0,
+            host_open_ns: 0,
+            host_close_ns: 0,
         }
     }
 
@@ -1116,6 +1460,116 @@ impl Collector {
             self.result_state = "error".to_string();
             self.note_unknown("stop protocol misuse".to_string());
         }
+    }
+
+    /// Quiescence equivalence over Q0-Q7: the one live proof
+    /// that may observe quiescence.
+    ///
+    /// Detach closes admission but never waits for callbacks
+    /// already in flight, so the collector proves their fate
+    /// itself: eligibility (Q0), admission close (Q1), a clean
+    /// boundary drain (Q2), a stable end cut (Q3), exact
+    /// detail accounting (Q4), nothing latched (Q5), fresh
+    /// terminal revalidation (Q6), and explicit post-cut
+    /// activity zeros (Q7). Every conjunct must hold. Q6 is
+    /// the only conjunct that reads the kernel (one counter
+    /// read, one stats read, one empty poll, in that order);
+    /// the rest read fields already computed at the quiesce
+    /// point, so a stored-field failure consumes no reads.
+    /// A failed conjunct is not an error: the run simply
+    /// finalizes partial, exactly as today. The proof covers
+    /// the ordinary attempt stream only; journal, lifetimes,
+    /// and DMA rings each keep their own close legs, and the
+    /// journal overwrite still forces partial at assembly.
+    fn quiescence_equivalent<K: KernelSource>(&mut self, kernel: &mut K, drain_busy: bool) -> bool {
+        // Q0 eligibility: the attempt transport was attached,
+        // detach succeeded, and no fexit-family channel is
+        // armed. A call inside a hooked body at detach runs
+        // its fexit on return, arbitrarily late, so fexit
+        // families are excluded however quiet; the hookless
+        // else-branch never qualifies either.
+        if !self.cfg.has_attempt || !self.attempt_detach_ok {
+            return false;
+        }
+        if self.cfg.has_lifecycle || self.cfg.has_copy || self.cfg.has_lifetimes {
+            return false;
+        }
+        // Q1 admission really closed: the stop_close(true)
+        // path with detach ok, which Q0 already established.
+        // Q2 the boundary drain ran and was not busy, with no
+        // staged residue (the recorded fold already covers
+        // drain stats readability and staged).
+        if drain_busy {
+            return false;
+        }
+        // Q3 every armed ordinary channel has a stable end
+        // cut with wrap flags clear and observed equal to
+        // emitted plus submit_fail. Under Q0 only the
+        // channel-0 cut executes live.
+        if !self.stop_counters_valid() {
+            return false;
+        }
+        // Q4 exact detail accounting exists, whatever its
+        // total.
+        if !self.loss_known() {
+            return false;
+        }
+        // Q5 no unknown cause is latched at the quiesce
+        // point. Q4 already implies it; the pin keeps the
+        // two facts from drifting.
+        if !self.unknown_cause.is_empty() {
+            return false;
+        }
+        // Q7 post-cut activity zeros, explicit: no confirm
+        // batches (a), the confirm final matches the drain
+        // snapshot on received and malformed (b), no
+        // post-snapshot attempt aggregate (c), stable miss
+        // re-reads (d), and no stored staged residue (e).
+        if self.confirm_batches != 0 {
+            return false;
+        }
+        if !self.has_final_stats
+            || self.stats_final.received != self.stats_drain.received
+            || self.stats_final.malformed != self.stats_drain.malformed
+        {
+            return false;
+        }
+        if self.attempt_post_snapshot {
+            return false;
+        }
+        if self.misses_unstable_lc || self.misses_unstable_cp {
+            return false;
+        }
+        if self.stats_drain.staged != 0 {
+            return false;
+        }
+        // Q6 fresh terminal revalidation, in this order: the
+        // counters re-read equal to the stored end cut (a),
+        // the stats re-read equal to the confirm final on
+        // received, delivered, malformed, and dropped (b),
+        // the fresh staged count zero (c), and one empty
+        // poll with no batch (d). Any inequality, unreadable
+        // read, nonzero staged, or batch fails the proof.
+        let fresh = kernel.read_full_at(0);
+        if !fresh.ok || fresh.vals != self.end_vals {
+            return false;
+        }
+        let stats = kernel.stats();
+        if !stats.ok
+            || stats.received != self.stats_final.received
+            || stats.delivered != self.stats_final.delivered
+            || stats.malformed != self.stats_final.malformed
+            || stats.dropped != self.stats_final.dropped
+        {
+            return false;
+        }
+        if stats.staged != 0 {
+            return false;
+        }
+        if self.poll_one(kernel, 0).kind != "timeout" {
+            return false;
+        }
+        true
     }
 
     /// End cuts present and usable, mirroring evaluate.
@@ -1207,10 +1661,9 @@ impl Collector {
     /// never truncate into the budget. A regressing
     /// stamp notes a clock failure; elapsed then stays
     /// zero beside that cause. Quiescence is never
-    /// observed here: without the kernel-side protocol no
-    /// consumer signal proves admitted writers settled,
-    /// so live evidence always carries quiescence
-    /// unproven.
+    /// observed here: the normal path observes it only
+    /// through the quiescence-equivalence proof, and a
+    /// quiet ring alone still proves nothing.
     fn stop_finalize(&mut self, t1_ns: u64) {
         let mut elapsed = 0u64;
         if t1_ns >= self.detach_ns {
@@ -1352,10 +1805,23 @@ impl Collector {
         writer: &mut W,
     ) -> RunResult {
         let mut journal = NativeJournalKernel::new();
-        self.run_with_journal(kernel, &mut journal, clock, signal, writer)
+        let mut lifetimes = NativeLifetimes::new();
+        let mut dma = NativeDma::new();
+        let mut buffers = NativeBuffers::new();
+        self.run_with_journal(
+            kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut dma,
+            &mut buffers,
+            clock,
+            signal,
+            writer,
+        )
     }
 
-    /// Full run with an explicit journal source.
+    /// Full run with explicit journal and lifetimes sources.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_with_journal<
         K: KernelSource,
         J: JournalKernel,
@@ -1366,11 +1832,16 @@ impl Collector {
         &mut self,
         kernel: &mut K,
         journal: &mut J,
+        lifetimes: &mut dyn LifetimesKernel,
+        dma: &mut dyn DmaKernel,
+        buffers: &mut dyn BuffersKernel,
         clock: &mut C,
         signal: &mut G,
         writer: &mut W,
     ) -> RunResult {
-        let refusal = self.startup_with_journal(kernel, journal, clock, signal, writer);
+        let refusal = self.startup_with_journal(
+            kernel, journal, lifetimes, dma, buffers, clock, signal, writer,
+        );
         if !refusal.is_empty() {
             if self.cfg.journal_only {
                 // Journal-only rollback mirrors the ordinary
@@ -1420,24 +1891,69 @@ impl Collector {
             if self.cfg.has_journal {
                 let _ = journal.close();
             }
+            if self.cfg.has_lifetimes {
+                let _ = lifetimes.close();
+            }
+            if self.cfg.has_dma {
+                let _ = dma.close();
+            }
+            if self.cfg.has_buffers {
+                let _ = buffers.close();
+            }
             return self.refuse(kernel, writer, refusal);
         }
-        let stop = self.poll_loop_with_journal(kernel, journal, clock, signal, writer);
+        let stop = self.poll_loop_with_journal(
+            kernel, journal, lifetimes, dma, buffers, clock, signal, writer,
+        );
         if self.cfg.has_journal {
             self.close_journal(journal, clock, writer);
+        }
+        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
+            self.close_lifetimes(lifetimes, clock, writer);
+        }
+        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+            self.close_dma(dma, clock, writer);
+        }
+        if self.cfg.has_buffers && !self.cfg.buffers_cell.is_empty() {
+            self.close_buffers(buffers, clock, writer);
         }
         if stop == "unfinalizable"
             || (self.cfg.journal_only && self.result_state == "unfinalizable")
         {
             return self.drop_unfinalizable(writer);
         }
+        // Dma resolves after the attempt channel
+        // drains and reconciles, never at device
+        // close: attempt coverage means a settled
+        // stream, which only the close below proves.
+        // The error and journal-only paths resolve
+        // with that coverage unproved (unknown paths,
+        // outer results preserved).
         if self.cfg.journal_only {
+            if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+                self.resolve_emit_dma(writer);
+            }
+            if self.cfg.has_buffers && !self.cfg.buffers_cell.is_empty() {
+                self.resolve_emit_buffers(writer);
+            }
             return self.finish(clock, writer);
         }
         if stop == "error-path" {
+            if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+                self.resolve_emit_dma(writer);
+            }
+            if self.cfg.has_buffers && !self.cfg.buffers_cell.is_empty() {
+                self.resolve_emit_buffers(writer);
+            }
             return self.error_close(kernel, clock, writer);
         }
         self.normal_close(kernel, clock, writer);
+        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+            self.resolve_emit_dma(writer);
+        }
+        if self.cfg.has_buffers && !self.cfg.buffers_cell.is_empty() {
+            self.resolve_emit_buffers(writer);
+        }
         if self.result_state == "unfinalizable" {
             return self.drop_unfinalizable(writer);
         }
@@ -1501,7 +2017,29 @@ impl Collector {
         if event.ts_ns > self.max_persisted_ts {
             self.max_persisted_ts = event.ts_ns;
         }
+        self.tap_journal_corroboration();
         String::new()
+    }
+
+    /// Retain the latest accepted journal wire result for
+    /// lifetimes corroboration (bounded, overflow marks
+    /// transport loss). Runs after every persisted journal
+    /// line, in the poll loop and both close drains alike.
+    fn tap_journal_corroboration(&mut self) {
+        if !self.cfg.has_lifetimes || self.cfg.lifetimes_cell.is_empty() {
+            return;
+        }
+        if let Some(wire) = self.journal_data.last_wire {
+            self.lifetimes_data.push_journal(JournalCorroboration {
+                epoch: wire.epoch,
+                direction: wire.direction,
+                pages: wire.pages,
+                entry_ns: wire.entry_ns,
+                exit_ns: wire.exit_ns,
+                native_result: wire.native_result,
+                evidence_id: format!("jr-{}-{}-{}", wire.token, wire.cpu, wire.sequence),
+            });
+        }
     }
 
     /// Bounded admission close: close admission, drain, detach, snapshot.
@@ -1596,6 +2134,7 @@ impl Collector {
             if event.ts_ns > self.max_persisted_ts {
                 self.max_persisted_ts = event.ts_ns;
             }
+            self.tap_journal_corroboration();
         }
         let final_counters = journal.counters();
         self.journal_counts = final_counters.values.clone();
@@ -1603,6 +2142,285 @@ impl Collector {
         self.journal_done = true;
         if !journal.close().ok {
             self.fail("error".to_string());
+        }
+    }
+
+    /// Bounded admission close: close admission, drain, detach, snapshot,
+    /// then resolve and persist fact lines.
+    fn close_lifetimes<C: ClockSource, W: WriterSource>(
+        &mut self,
+        lifetimes: &mut dyn LifetimesKernel,
+        clock: &mut C,
+        writer: &mut W,
+    ) {
+        let close_ns = clock.now();
+        let epoch = self.start_ns.max(1);
+        let closed = lifetimes.control(&encode_lifetimes_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            true,
+        ));
+        // Stamp the lifetime observation close from the
+        // control transition: the boundary holds even when
+        // the write itself failed (health carries that).
+        self.lifetimes_close_ns = close_ns;
+        let close_ns = clock.now();
+        // Close health grades the persisted coverage: control
+        // covers both control writes, drain covers record and
+        // counter collection, detach covers the detach and
+        // close. Mid-run drain failures stick (the poll path
+        // clears the leg directly), so a close after a failed
+        // drain never claims clean.
+        let mut close = LifetimesCloseHealth::clean();
+        if !closed.ok {
+            close.control_ok = false;
+            self.fail("error".to_string());
+        }
+        let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
+        // Settle proves the cutoff: ACTIVE at zero means no
+        // operation is still outstanding. A deadline break
+        // or iteration exhaustion without settle leaves the
+        // cutoff unproved, so the drain leg fails (the
+        // error-path break is already graded sticky).
+        let mut drain_settled = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let result = self.lifetimes_poll(lifetimes, clock, 10);
+            if !result.is_empty() {
+                break;
+            }
+            let counters = lifetimes.counters();
+            if counters.ok
+                && counters.values.len() == super::lifetimes::LIFETIMES_NATIVE_COUNTERS
+                && counters.values[super::lifetimes::LT_CNT_ACTIVE] == 0
+            {
+                drain_settled = true;
+                break;
+            }
+        }
+        if !drain_settled {
+            close.drain_ok = false;
+        }
+        let disabled = lifetimes.control(&encode_lifetimes_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            false,
+        ));
+        if !disabled.ok {
+            close.control_ok = false;
+        }
+        let detached = lifetimes.detach();
+        if !detached.ok {
+            close.detach_ok = false;
+        }
+        // Detached/quiet is only a bounded observation cut, never closure proof.
+        // An empty poll proves the queue drained; a
+        // deadline break or iteration exhaustion without
+        // that proof leaves the cutoff unsettled, so the
+        // drain leg fails. The drain also validates before
+        // claiming completeness: the empty queue must pair
+        // with zero outstanding operations and submitted
+        // records reconciled with the drain — an early zero
+        // followed by a nonzero final count, or submitted
+        // records the drain never saw, keeps the cutoff
+        // unsettled. Disagreeing mid-drain reads retry
+        // inside the same bound; only the validated sample
+        // claims completeness.
+        let mut queue_drained = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let polled = lifetimes.poll(0);
+            if !polled.ok {
+                close.drain_ok = false;
+                break;
+            }
+            if polled.data.is_empty() {
+                let counters = lifetimes.counters();
+                if !counters.ok
+                    || counters.values.len() != super::lifetimes::LIFETIMES_NATIVE_COUNTERS
+                {
+                    close.drain_ok = false;
+                    break;
+                }
+                if counters.values[super::lifetimes::LT_CNT_ACTIVE] == 0
+                    && counters.values[super::lifetimes::LT_CNT_EMITTED] == self.lifetimes_drained()
+                {
+                    queue_drained = true;
+                    break;
+                }
+                continue;
+            }
+            if self.lifetimes_data.consume(&polled.data) == super::lifetimes::Consumed::Invalid {
+                close.drain_ok = false;
+                self.fail("error".to_string());
+                break;
+            }
+        }
+        if !queue_drained {
+            close.drain_ok = false;
+        }
+        // The final snapshot used for accounting validates
+        // like the drain sample: a nonzero ACTIVE or a
+        // changed EMITTED on this last read alone (a
+        // straggler landing after the validated sample)
+        // fails the drain leg instead of yielding complete
+        // terminal coverage.
+        let final_counters = lifetimes.counters();
+        if !final_counters.ok
+            || final_counters.values.len() != super::lifetimes::LIFETIMES_NATIVE_COUNTERS
+            || final_counters.values[super::lifetimes::LT_CNT_ACTIVE] != 0
+            || final_counters.values[super::lifetimes::LT_CNT_EMITTED] != self.lifetimes_drained()
+        {
+            close.drain_ok = false;
+        }
+        self.lifetimes_counts = final_counters.values.clone();
+        self.lifetimes_data.fold_counters(&final_counters);
+        close.drain_ok = close.drain_ok && self.lifetimes_close.drain_ok;
+        self.lifetimes_close = close;
+        self.lifetimes_done = true;
+        if !lifetimes.close().ok {
+            self.lifetimes_close.detach_ok = false;
+            self.fail("error".to_string());
+        }
+        // A failed close leg degrades uncertainty exactly
+        // like transport loss: the window and cutoff are
+        // unproved, so loss is unknown on every object.
+        if !self.lifetimes_close.ok() {
+            self.lifetimes_data.transport_loss = true;
+        }
+        self.resolve_lifetimes();
+        self.emit_lifetimes_facts(writer);
+    }
+
+    /// Resolve retained observations against tapped journal
+    /// corroboration over the lifetime observation window.
+    /// Close runs before the final window end exists, but
+    /// the close stamp does exist, and the reader still
+    /// enforces the session window on replay. Census inputs
+    /// stay empty here (close runs before census
+    /// completes); assembly reconciles once samples exist.
+    fn resolve_lifetimes(&mut self) {
+        let input = ResolverInput {
+            observations: self.lifetimes_data.observations.clone(),
+            journal: self.lifetimes_data.journal.clone(),
+            window_start_ns: self.lifetimes_window_start(),
+            window_end_ns: self.lifetimes_window_end(u64::MAX),
+            transport_loss: self.lifetimes_data.transport_loss,
+            census_windows: Vec::new(),
+            enc_delta: None,
+        };
+        self.lifetimes_resolved = Some(resolve_lifetimes(&input));
+    }
+
+    /// Persist resolved fact lines in one closing group. Any
+    /// failure rolls the group back and quarantines the row:
+    /// unwritten facts stay visible as quarantined, never as
+    /// silent drops, and no dangling evidence cites them.
+    fn emit_lifetimes_facts<W: WriterSource>(&mut self, writer: &mut W) {
+        let Some(mut resolved) = self.lifetimes_resolved.take() else {
+            return;
+        };
+        if !resolved.facts.is_empty() {
+            self.emit_lifetime_group(writer, &mut resolved.facts);
+        }
+        // A recoverable group failure quarantines the ledger. A fatal
+        // writer error never publishes; keeping the ledger mirrors the
+        // old behavior without cloning all facts at entry.
+        if !self.lifetimes_emit_failed {
+            self.lifetimes_resolved = Some(resolved);
+        }
+    }
+
+    fn emit_lifetime_group<W: WriterSource>(&mut self, writer: &mut W, facts: &mut [ExposureFact]) {
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return;
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let mut failed = false;
+        let mut event = self.fact_envelope("lifetimes:transitions", "fentry_fexit");
+        // Bind closing facts to their own coverage document, which may
+        // differ from the ordinary capture profile stamped by fact_envelope.
+        event
+            .source_profile_id
+            .clone_from(&self.cfg.lifetimes_profile);
+        // The envelope is constant apart from seq and timestamp. Maximal
+        // decimals and the dummy fact give a conservative bound on just
+        // its envelope bytes. If even that line doesn't fit, check each
+        // real record exactly; this proof can never refuse a legal line.
+        event.seq = u64::MAX;
+        event.ts_ns = u64::MAX;
+        let base = encode_event_line(&event).map_or(usize::MAX, |line| line.len());
+        // Reserve in the same order as the original preflight. There is
+        // no disk write until every row is known encodable. All fact text
+        // is typed UTF-8; the only data-dependent error is the length cap.
+        for fact in facts.iter_mut() {
+            let seq = self.next_seq;
+            self.next_seq += 1;
+            if !crate::model::encode::fact_definitely_fits(base, fact)
+                && Self::lifetime_line(&mut event, fact, seq).is_err()
+            {
+                failed = true;
+                break;
+            }
+        }
+        let group_end = facts.last().map(|fact| fact.observed_end).unwrap_or(0);
+        if !failed {
+            for (i, fact) in facts.iter_mut().enumerate() {
+                let fresh = match Self::lifetime_line(&mut event, fact, seq_mark + i as u64) {
+                    Ok(line) => line,
+                    Err(_) => {
+                        failed = true;
+                        break;
+                    }
+                };
+                let line = &fresh;
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return;
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, "exposure_fact");
+                if group_end > self.max_persisted_ts {
+                    self.max_persisted_ts = group_end;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return;
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.closing_error = true;
+            self.result_state = "error".to_string();
+            self.lifetimes_data.transport_loss = true;
+            self.lifetimes_resolved = None;
+            self.lifetimes_emit_failed = true;
+            return;
+        }
+        let ended = writer.group_end();
+        if !ended.ok {
+            self.result_state = "unfinalizable".to_string();
         }
     }
 
@@ -1628,6 +2446,1920 @@ impl Collector {
             return "journal readiness clock invalid".to_string();
         }
         String::new()
+    }
+
+    /// Records drained so far: retained observations plus
+    /// invalid/marker plus retention-overflow consumptions.
+    /// Submitted records (EMITTED) reconcile against this
+    /// count before completeness is claimed.
+    fn lifetimes_drained(&self) -> u64 {
+        self.lifetimes_data.invalid_records.saturating_add(
+            self.lifetimes_data
+                .unretained
+                .saturating_add(self.lifetimes_data.observations.len() as u64),
+        )
+    }
+
+    /// Poll one lifetimes record into retention; "" continues.
+    ///
+    /// Records retain in memory for close-time resolution;
+    /// undecodable bytes fail the run (journal parity) while
+    /// unattributable markers and retention overflow count
+    /// with transport loss.
+    fn lifetimes_poll<C: ClockSource>(
+        &mut self,
+        lifetimes: &mut dyn LifetimesKernel,
+        clock: &mut C,
+        wait_ms: i64,
+    ) -> String {
+        let polled = lifetimes.poll(wait_ms);
+        if !polled.ok {
+            // A failed poll may have lost records: transport
+            // loss plus a sticky failed drain leg, so the
+            // persisted row degrades however the run ends.
+            self.lifetimes_data.transport_loss = true;
+            self.lifetimes_close.drain_ok = false;
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        }
+        if polled.data.is_empty() {
+            return String::new();
+        }
+        let now = clock.now();
+        if now == u64::MAX {
+            self.lifetimes_close.drain_ok = false;
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        }
+        // Undecodable bytes fail closed (journal parity);
+        // markers and retention overflow stay counted loss.
+        // Consume already marks transport loss; the drain
+        // leg sticks failed beside it.
+        if self.lifetimes_data.consume(&polled.data) == super::lifetimes::Consumed::Invalid {
+            self.lifetimes_close.drain_ok = false;
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        }
+        String::new()
+    }
+
+    /// Open lifetimes admission at readiness.
+    fn open_lifetimes<C: ClockSource>(
+        &mut self,
+        lifetimes: &mut dyn LifetimesKernel,
+        clock: &mut C,
+    ) -> String {
+        let start = clock.now();
+        if start == u64::MAX {
+            return "lifetimes readiness clock invalid".to_string();
+        }
+        let control = encode_lifetimes_control(self.start_ns.max(1), start, 0, true, true);
+        if !lifetimes.control(&control).ok {
+            return "lifetimes readiness control failed".to_string();
+        }
+        // Stamp the opening after the control write
+        // succeeds (confirmed by its readback), never
+        // before it: a lifecycle beginning and ending
+        // between a pre-write stamp and the write would sit
+        // inside a window later reported complete without
+        // ever being observable. The installed block keeps
+        // the pre-write start, so probe eligibility is
+        // unchanged and gap-window observations drop
+        // counted as edge effects. Coverage and resolution
+        // share this one confirmed boundary.
+        let confirmed = clock.now();
+        if confirmed == u64::MAX {
+            return "lifetimes readiness clock invalid".to_string();
+        }
+        self.lifetimes_open_ns = confirmed;
+        String::new()
+    }
+
+    /// Lifetime observation start: the stamped
+    /// admission-open, or the session attach while unstamped
+    /// (pre-open checkpoints).
+    fn lifetimes_window_start(&self) -> u64 {
+        if self.lifetimes_open_ns != 0 {
+            self.lifetimes_open_ns
+        } else {
+            self.attach_ns
+        }
+    }
+
+    /// Lifetime observation end: the stamped close, or the
+    /// caller fallback while unstamped (mid-run
+    /// checkpoints assemble before close exists).
+    fn lifetimes_window_end(&self, fallback: u64) -> u64 {
+        if self.lifetimes_close_ns != 0 {
+            self.lifetimes_close_ns
+        } else {
+            fallback
+        }
+    }
+
+    /// True when this capture runs the host-only path: a
+    /// set host cell with a named loader. Host never
+    /// mixes, so the cell alone discriminates.
+    fn host_only(&self) -> bool {
+        !self.cfg.host_cell.is_empty() && self.cfg.host_loader != HostLoader::None
+    }
+
+    /// Full host-only run with an explicit host source.
+    pub fn run_with_host<H: HostKernel, C: ClockSource, G: SignalSource, W: WriterSource>(
+        &mut self,
+        host: &mut H,
+        readiness: HostReadiness,
+        clock: &mut C,
+        signal: &mut G,
+        writer: &mut W,
+    ) -> RunResult {
+        self.host_readiness = Some(readiness);
+        let refusal = self.startup_host_only(host, clock, signal, writer);
+        if !refusal.is_empty() {
+            let closed = host.close();
+            let residual = writer.abandon();
+            if !residual.is_empty() || !closed.ok {
+                let mut diag = refusal;
+                if !residual.is_empty() {
+                    diag += &format!("; writer residual: {residual}");
+                }
+                if !closed.ok {
+                    diag += &format!("; close: {}", closed.message);
+                }
+                return RunResult {
+                    exit_code: EXIT_ERROR,
+                    end_reason: "unknown".to_string(),
+                    outcome: "refusal-rollback-failed".to_string(),
+                    diagnostic: diag,
+                    fix: String::new(),
+                    code: String::new(),
+                    unknown: false,
+                    trusted: false,
+                };
+            }
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: "unknown".to_string(),
+                outcome: "refused".to_string(),
+                diagnostic: refusal,
+                fix: String::new(),
+                code: String::new(),
+                unknown: false,
+                trusted: false,
+            };
+        }
+        let stop = self.poll_loop_host_only(host, clock, signal, writer);
+        self.close_host(host, clock, writer);
+        if stop == "unfinalizable" || self.result_state == "unfinalizable" {
+            return self.drop_unfinalizable(writer);
+        }
+        if stop == "error-path" {
+            self.result_state = "error".to_string();
+        }
+        self.finish(clock, writer)
+    }
+
+    /// Transactional host-only start: signal setup, the
+    /// aggregate-budget guard, host prepare, output
+    /// creation, attach, the readiness checkpoint, and
+    /// admission open. "" starts; anything else refuses.
+    fn startup_host_only<H: HostKernel, C: ClockSource, G: SignalSource, W: WriterSource>(
+        &mut self,
+        host: &mut H,
+        clock: &mut C,
+        signal: &mut G,
+        writer: &mut W,
+    ) -> String {
+        let sig_ready = signal.setup();
+        if !sig_ready.ok {
+            return format!("signal setup: {}", sig_ready.message);
+        }
+        self.start_ns = clock.now();
+        self.max_persisted_ts = self.start_ns;
+        self.session_id = format!("cap-{}-{}", format_u64(self.start_ns), self.cfg.pid);
+        let diagnostic = super::budget::diagnostic_mode();
+        let gate_cfg = self.cfg.clone();
+        let started = startup_guarded(
+            &gate_cfg,
+            &[],
+            diagnostic,
+            &mut std::io::stderr(),
+            &startup_loaders(&gate_cfg),
+            |loader| match loader {
+                BudgetLoader::HostGhcb | BudgetLoader::HostTdx | BudgetLoader::HostVmbus => {
+                    self.startup_host_prepare(host)
+                }
+                _ => Ok(()),
+            },
+        );
+        if let Err(reason) = started {
+            return reason;
+        }
+        let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
+        if !made.ok {
+            return "host output create failed".to_string();
+        }
+        self.output_fs = fs_type_name(&self.cfg.output);
+        // The window floor reads before attach, exactly as
+        // the ordinary path: nothing can fire before the
+        // links exist.
+        self.attach_ns = clock.now();
+        if !host.attach().ok {
+            return "host attach failed".to_string();
+        }
+        self.ready_ns = clock.now();
+        let checkpoint_note = self.checkpoint(writer, self.ready_ns);
+        if !checkpoint_note.is_empty() {
+            return checkpoint_note;
+        }
+        self.open_host(host, clock)
+    }
+
+    /// Prepare the host object behind the budget guard.
+    fn startup_host_prepare<H: HostKernel>(&mut self, host: &mut H) -> Result<(), String> {
+        self.host_data = HostCaptureData::new();
+        let epoch = self.start_ns.max(1);
+        let prepared = host.prepare(&encode_host_control(epoch, 0, 0, false, false));
+        if !prepared.ok {
+            return Err(prepared.message);
+        }
+        Ok(())
+    }
+
+    /// Open host admission at readiness: the control
+    /// write plus its readback stamps the confirmed
+    /// observation open, never a pre-write stamp. The
+    /// capture epoch fixes here, once, onto both the
+    /// control block and the stored readiness, so the
+    /// wire epoch and the normalization epoch agree.
+    fn open_host<H: HostKernel, C: ClockSource>(&mut self, host: &mut H, clock: &mut C) -> String {
+        let start = clock.now();
+        if start == u64::MAX {
+            return "host readiness clock invalid".to_string();
+        }
+        let epoch = self.start_ns.max(1);
+        let control = encode_host_control(epoch, start, 0, true, true);
+        if !host.control(&control).ok {
+            return "host readiness control failed".to_string();
+        }
+        if let Some(readiness) = self.host_readiness.as_mut() {
+            readiness.epoch = epoch;
+        }
+        let confirmed = clock.now();
+        if confirmed == u64::MAX {
+            return "host readiness clock invalid".to_string();
+        }
+        self.host_open_ns = confirmed;
+        String::new()
+    }
+
+    /// Host observation start: the stamped admission-open,
+    /// or the session attach while unstamped.
+    fn host_window_start(&self) -> u64 {
+        if self.host_open_ns != 0 {
+            self.host_open_ns
+        } else {
+            self.attach_ns
+        }
+    }
+
+    /// Host observation end: the confirmed detach
+    /// readback, or the caller fallback while no
+    /// detach confirmed.
+    fn host_window_end(&self, fallback: u64) -> u64 {
+        if self.host_close_ns != 0 {
+            self.host_close_ns
+        } else {
+            fallback
+        }
+    }
+
+    /// Host-only poll loop: signals, the duration budget,
+    /// checkpoints, and the one host ring. Mirrors the
+    /// journal-only loop one channel over.
+    fn poll_loop_host_only<H: HostKernel, C: ClockSource, G: SignalSource, W: WriterSource>(
+        &mut self,
+        host: &mut H,
+        clock: &mut C,
+        signal: &mut G,
+        writer: &mut W,
+    ) -> String {
+        let mut dur_ns = u64::MAX;
+        if self.cfg.duration_s <= u64::MAX / 1000000000 {
+            dur_ns = self.cfg.duration_s * 1000000000;
+        }
+        let deadline = checked_add(self.attach_ns, dur_ns);
+        loop {
+            let sig = signal.check();
+            if sig.state == "pending" {
+                self.latch("signal".to_string());
+                return "closed".to_string();
+            }
+            if sig.state == "error" {
+                self.latch("signal".to_string());
+                self.result_state = "error".to_string();
+                self.signal_error = sig.message;
+                return "closed".to_string();
+            }
+            let now = clock.now();
+            if now >= deadline {
+                self.latch("duration".to_string());
+                return "closed".to_string();
+            }
+            if now >= self.checkpoint_next_ns || self.next_seq >= self.checkpoint_next_seq {
+                let _ = self.checkpoint(writer, now);
+            }
+            let tick = self.host_poll(host, clock, 10, u64::MAX);
+            if !tick.is_empty() {
+                return tick;
+            }
+        }
+    }
+
+    /// Poll one host record into retention; "" continues.
+    /// A record returned at or past the stop bound drops
+    /// unconsumed ("expired"): frozen pin 9 consumes zero
+    /// further records after stop-deadline expiry. The
+    /// mid-run loop passes no bound (`u64::MAX`).
+    fn host_poll<H: HostKernel, C: ClockSource>(
+        &mut self,
+        host: &mut H,
+        clock: &mut C,
+        wait_ms: i64,
+        stop_ns: u64,
+    ) -> String {
+        let polled = host.poll(wait_ms);
+        if !polled.ok {
+            self.host_data.transport_loss = true;
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        }
+        if polled.data.is_empty() {
+            return String::new();
+        }
+        let now = clock.now();
+        if now == u64::MAX {
+            self.host_data.transport_loss = true;
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        }
+        if now >= stop_ns {
+            return "expired".to_string();
+        }
+        let Some(readiness) = self.host_readiness.clone() else {
+            self.host_data.transport_loss = true;
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        };
+        self.host_data.consume(&polled.data, &readiness);
+        String::new()
+    }
+
+    /// Bounded host close: close admission, drain, detach,
+    /// snapshot. Facts persist in the closing group right
+    /// here, like the lifetimes close one channel over.
+    fn close_host<H: HostKernel, C: ClockSource, W: WriterSource>(
+        &mut self,
+        host: &mut H,
+        clock: &mut C,
+        writer: &mut W,
+    ) {
+        let loader = self.cfg.host_loader;
+        let active_index = match loader {
+            HostLoader::Vmbus => super::host::HT_VB_ACTIVE,
+            _ => super::host::HT_CNT_ACTIVE,
+        };
+        let emitted_index = match loader {
+            HostLoader::Vmbus => super::host::HT_VB_EMITTED,
+            _ => super::host::HT_CNT_EMITTED,
+        };
+        let expected_count = host_counter_count(loader);
+        let close_ns = clock.now();
+        let epoch = self.start_ns.max(1);
+        let closed = host.control(&encode_host_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            true,
+        ));
+        let close_ns = clock.now();
+        let mut close = HostCloseHealth {
+            detach_ok: true,
+            counters_stable: true,
+            active_zero: true,
+            accounted: true,
+        };
+        if !closed.ok {
+            close.counters_stable = false;
+            self.fail("error".to_string());
+        }
+        let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
+        // Settle proves the cutoff: active lineages (or
+        // operations) at zero means nothing is still
+        // outstanding.
+        let mut drain_settled = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let result = self.host_poll(host, clock, 10, deadline);
+            if !result.is_empty() {
+                break;
+            }
+            let counters = host.counters();
+            if counters.ok
+                && counters.values.len() == expected_count
+                && counters.values[active_index] == 0
+            {
+                drain_settled = true;
+                break;
+            }
+        }
+        if !drain_settled {
+            close.active_zero = false;
+        }
+        let disabled = host.control(&encode_host_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            false,
+        ));
+        if !disabled.ok {
+            close.counters_stable = false;
+        }
+        let detached = host.detach();
+        if !detached.ok {
+            close.detach_ok = false;
+        } else {
+            // The confirmed close boundary: the detach
+            // readback, never a pre-write stamp (frozen
+            // §8 window honesty). Without a confirmed
+            // detach the stamp stays unset and the window
+            // falls back; the failed close leg degrades
+            // the row through the close proof.
+            self.host_close_ns = clock.now();
+        }
+        // The drain validates before claiming completeness:
+        // the empty queue must pair with zero outstanding
+        // operations and submitted records reconciled with
+        // the drain.
+        let mut queue_drained = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let polled = host.poll(0);
+            if !polled.ok {
+                close.accounted = false;
+                break;
+            }
+            if polled.data.is_empty() {
+                let counters = host.counters();
+                if !counters.ok || counters.values.len() != expected_count {
+                    close.accounted = false;
+                    break;
+                }
+                if counters.values[active_index] == 0
+                    && counters.values[emitted_index] == self.host_data.drained()
+                {
+                    queue_drained = true;
+                    break;
+                }
+                continue;
+            }
+            // Frozen pin 9, post-detach drain mirror: a
+            // straggler returned at or past the stop bound
+            // drops unconsumed, leaving the cutoff
+            // unproved.
+            if clock.now() >= deadline {
+                break;
+            }
+            let Some(readiness) = self.host_readiness.clone() else {
+                close.accounted = false;
+                self.fail("error".to_string());
+                break;
+            };
+            self.host_data.consume(&polled.data, &readiness);
+        }
+        if !queue_drained {
+            close.accounted = false;
+        }
+        // The close proof reads two consecutive final
+        // snapshots: identical vectors prove stability, a
+        // nonzero active leg or unaccounted emitted count
+        // fails its own leg instead of yielding a zero.
+        let first = host.counters();
+        let second = host.counters();
+        if !first.ok
+            || !second.ok
+            || first.values.len() != expected_count
+            || second.values != first.values
+        {
+            close.counters_stable = false;
+        }
+        if !first.ok
+            || first.values.len() != expected_count
+            || first.values[active_index] != 0
+            || first.values[emitted_index] != self.host_data.drained()
+        {
+            close.accounted = false;
+            if first.ok && first.values.len() == expected_count && first.values[active_index] != 0 {
+                close.active_zero = false;
+            }
+        }
+        // The detail channel's read leg: the exact
+        // counted sum renders only when both final
+        // snapshots read with the expected shape.
+        self.host_data.final_counters_read = first.ok
+            && second.ok
+            && first.values.len() == expected_count
+            && second.values.len() == expected_count;
+        self.host_counts = first.values.clone();
+        self.host_data.fold_counters(
+            &HostCounters {
+                ok: first.ok,
+                values: first.values.clone(),
+            },
+            loader,
+        );
+        self.host_close = close;
+        self.host_done = true;
+        if !host.close().ok {
+            self.host_close.detach_ok = false;
+            self.fail("error".to_string());
+        }
+        // A failed close leg degrades exactly like
+        // transport loss: the window and cutoff are
+        // unproved, so loss is unknown on every fact.
+        if !self.host_close.ok() {
+            self.host_data.transport_loss = true;
+        }
+        self.emit_host_facts(writer);
+    }
+
+    /// Persist retained host fact lines in one closing group.
+    /// Any failure rolls the group back and quarantines the
+    /// rows: unwritten facts stay visible as quarantined,
+    /// never as silent drops, and no dangling evidence
+    /// cites them.
+    fn emit_host_facts<W: WriterSource>(&mut self, writer: &mut W) {
+        if !self.host_done {
+            return;
+        }
+        let facts = self.host_data.facts.clone();
+        if facts.is_empty() {
+            return;
+        }
+        let backend = match self.cfg.host_loader {
+            HostLoader::Vmbus => "tracepoint",
+            _ => "fentry_fexit",
+        };
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return;
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        let mut failed = false;
+        for fact in &facts {
+            match self.fact_event(fact, fact.observed_end, "host:interfaces", backend) {
+                Ok(line) => lines.push(line),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        let group_end = facts.last().map(|fact| fact.observed_end).unwrap_or(0);
+        if !failed {
+            for line in &lines {
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return;
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, "exposure_fact");
+                if group_end > self.max_persisted_ts {
+                    self.max_persisted_ts = group_end;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return;
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.host_data.transport_loss = true;
+            self.host_emit_failed = true;
+        }
+    }
+
+    /// Bounded admission close: close admission, drain, detach, snapshot.
+    /// Resolution and emission run later (after the
+    /// attempt channel drains and reconciles), never
+    /// here: coverage means a settled attempt stream.
+    /// Mirrors the lifetimes close one channel over.
+    fn close_dma<C: ClockSource, W: WriterSource>(
+        &mut self,
+        dma: &mut dyn DmaKernel,
+        clock: &mut C,
+        _writer: &mut W,
+    ) {
+        let close_ns = clock.now();
+        let epoch = self.start_ns.max(1);
+        let closed = dma.control(&encode_dma_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            true,
+        ));
+        // Stamp the dma observation close from the control
+        // transition: the boundary holds even when the
+        // write itself failed (health carries that).
+        self.dma_close_ns = close_ns;
+        let close_ns = clock.now();
+        // Close health grades the persisted coverage: control
+        // covers both control writes, drain covers record and
+        // counter collection, detach covers the detach and
+        // close.
+        let mut close = DmaCloseHealth::clean();
+        if !closed.ok {
+            close.control_ok = false;
+            self.fail("error".to_string());
+        }
+        let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
+        // Settle proves the cutoff: ACTIVE at zero means no
+        // operation is still outstanding. A deadline break
+        // or iteration exhaustion without settle leaves the
+        // cutoff unproved, so the drain leg fails. The
+        // settle claim re-checks the deadline after the
+        // counters: a poll batch that consumed the bound
+        // proves nothing, and terminal completeness is
+        // refused on exhaustion.
+        let mut drain_settled = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let result = self.dma_poll_deadline(dma, clock, 10, deadline);
+            if !result.is_empty() {
+                break;
+            }
+            // A poll batch that consumed the bound proves
+            // nothing further: the settle sample below is an
+            // observation read, so expiry suppresses it
+            // instead of reading past the cutoff.
+            if clock.now() >= deadline {
+                break;
+            }
+            let counters = dma.counters();
+            if counters.ok
+                && counters.values.len() == DMA_NATIVE_COUNTERS
+                && counters.values[super::dma::DM_CNT_ACTIVE] == 0
+                && clock.now() < deadline
+            {
+                drain_settled = true;
+                break;
+            }
+        }
+        if !drain_settled {
+            close.drain_ok = false;
+        }
+        let disabled = dma.control(&encode_dma_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            false,
+        ));
+        if !disabled.ok {
+            close.control_ok = false;
+        }
+        let detached = dma.detach();
+        if !detached.ok {
+            close.detach_ok = false;
+        }
+        // Detached/quiet is only a bounded observation cut, never closure proof.
+        // An empty poll proves the queue drained; the empty
+        // queue must pair with zero outstanding operations
+        // and submitted records reconciled with the drain.
+        let mut queue_drained = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let polled = dma.poll(0);
+            if !polled.ok {
+                close.drain_ok = false;
+                break;
+            }
+            // Post-poll expiry: a late record is discarded
+            // with the drain unproved — consuming it would
+            // credit post-expiry evidence.
+            if !polled.data.is_empty() && clock.now() >= deadline {
+                break;
+            }
+            if polled.data.is_empty() {
+                // The drain sample below is an observation
+                // read: expiry suppresses it instead of
+                // reading past the cutoff.
+                if clock.now() >= deadline {
+                    break;
+                }
+                let counters = dma.counters();
+                if !counters.ok || counters.values.len() != DMA_NATIVE_COUNTERS {
+                    close.drain_ok = false;
+                    break;
+                }
+                // The drain claim re-checks the deadline
+                // after the counters (the poll above may
+                // have consumed it): exhaustion refuses
+                // terminal completeness at the next
+                // top-check instead of claiming it here.
+                if counters.values[super::dma::DM_CNT_ACTIVE] == 0
+                    && counters.values[super::dma::DM_CNT_EMITTED] == self.dma_data.drained
+                    && clock.now() < deadline
+                {
+                    queue_drained = true;
+                    break;
+                }
+                continue;
+            }
+            match self.dma_data.consume(&polled.data, epoch) {
+                super::dma::Consumed::Observation => {}
+                _ => {
+                    close.drain_ok = false;
+                    self.fail("error".to_string());
+                    break;
+                }
+            }
+        }
+        if !queue_drained {
+            close.drain_ok = false;
+        }
+        // The final snapshot used for accounting validates
+        // like the drain sample, inside the deadline on both
+        // edges of the read: a pre-read gate suppresses an
+        // expired read outright instead of observing past
+        // the cutoff, and a post-read gate discards a sample
+        // that started in-bound but returned at or past the
+        // cutoff before its counts are used. A nonzero
+        // ACTIVE or a changed EMITTED on this last read
+        // alone fails the drain leg instead of yielding
+        // complete terminal coverage.
+        let final_now = clock.now();
+        if final_now >= deadline {
+            close.drain_ok = false;
+            self.dma_data.transport_loss = true;
+        } else {
+            let final_counters = dma.counters();
+            if clock.now() >= deadline {
+                close.drain_ok = false;
+                self.dma_data.transport_loss = true;
+            } else {
+                if !final_counters.ok
+                    || final_counters.values.len() != DMA_NATIVE_COUNTERS
+                    || final_counters.values[super::dma::DM_CNT_ACTIVE] != 0
+                    || final_counters.values[super::dma::DM_CNT_EMITTED] != self.dma_data.drained
+                {
+                    close.drain_ok = false;
+                }
+                self.dma_counts = final_counters.values.clone();
+                self.dma_data.fold_counters(&super::dma::DmaCounters {
+                    ok: final_counters.ok,
+                    values: final_counters.values.clone(),
+                });
+            }
+        }
+        close.drain_ok = close.drain_ok && self.dma_close.drain_ok;
+        self.dma_close = close;
+        self.dma_done = true;
+        if !dma.close().ok {
+            self.dma_close.detach_ok = false;
+            self.fail("error".to_string());
+        }
+        // A failed close leg degrades uncertainty exactly
+        // like transport loss: the window and cutoff are
+        // unproved, so loss is unknown on every object.
+        if !self.dma_close.ok() {
+            self.dma_data.transport_loss = true;
+        }
+    }
+
+    /// Bounded admission close: close admission, drain, detach, snapshot.
+    /// The close scan runs after detach (hooks quiet, maps
+    /// stable, object still loaded) so the end-state snapshot
+    /// pairs with the drained events. Resolution and emission
+    /// run later, never here. Mirrors the dma close one
+    /// channel over.
+    fn close_buffers<C: ClockSource, W: WriterSource>(
+        &mut self,
+        buffers: &mut dyn BuffersKernel,
+        clock: &mut C,
+        _writer: &mut W,
+    ) {
+        let close_ns = clock.now();
+        let epoch = self.start_ns.max(1);
+        let closed = buffers.control(&encode_buffers_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            true,
+        ));
+        // Stamp the buffers observation close from the control
+        // transition: the boundary holds even when the
+        // write itself failed (health carries that).
+        self.buffers_close_ns = close_ns;
+        let close_ns = clock.now();
+        // Close health grades the persisted coverage: control
+        // covers both control writes, drain covers record and
+        // counter collection, detach covers the detach and
+        // close.
+        let mut close = BuffersCloseHealth::clean();
+        if !closed.ok {
+            close.control_ok = false;
+            self.fail("error".to_string());
+        }
+        let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
+        // Settle proves the cutoff: ACTIVE at zero means no
+        // operation is still outstanding. A deadline break
+        // or iteration exhaustion without settle leaves the
+        // cutoff unproved, so the drain leg fails.
+        let mut drain_settled = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let result = self.buffers_poll_deadline(buffers, clock, 10, deadline);
+            if !result.is_empty() {
+                break;
+            }
+            // A poll batch that consumed the bound proves
+            // nothing further: the settle sample below is an
+            // observation read, so expiry suppresses it
+            // instead of reading past the cutoff.
+            if clock.now() >= deadline {
+                break;
+            }
+            let counters = buffers.counters();
+            if counters.ok
+                && counters.values.len() == BUFFERS_NATIVE_COUNTERS
+                && counters.values[super::buffers::BF_CNT_ACTIVE] == 0
+                && clock.now() < deadline
+            {
+                drain_settled = true;
+                break;
+            }
+        }
+        if !drain_settled {
+            close.drain_ok = false;
+        }
+        let disabled = buffers.control(&encode_buffers_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            false,
+        ));
+        if !disabled.ok {
+            close.control_ok = false;
+        }
+        let detached = buffers.detach();
+        if !detached.ok {
+            close.detach_ok = false;
+        }
+        // Close scan after detach: hooks quiet, maps stable —
+        // but only while the drain proved in-bound and the
+        // deadline still holds. A scan started after expiry
+        // observes past the settled cutoff, so post-expiry
+        // observation work is suppressed outright (the drain
+        // leg already failed); the bounded scan truncates if
+        // the walk itself crosses the deadline. Cleanup below
+        // stays unconditional either way.
+        if self.buffers_scope().scans() && drain_settled && clock.now() < deadline {
+            let scan = buffers.scan_bounded(deadline);
+            self.buffers_data.push_scan(scan);
+        }
+        // Detached/quiet is only a bounded observation cut, never closure proof.
+        let mut queue_drained = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let polled = buffers.poll(0);
+            if !polled.ok {
+                close.drain_ok = false;
+                break;
+            }
+            // Post-poll expiry: a late record is discarded
+            // with the drain unproved — consuming it would
+            // credit post-expiry evidence.
+            if !polled.data.is_empty() && clock.now() >= deadline {
+                break;
+            }
+            if polled.data.is_empty() {
+                // The drain sample below is an observation
+                // read: expiry suppresses it instead of
+                // reading past the cutoff.
+                if clock.now() >= deadline {
+                    break;
+                }
+                let counters = buffers.counters();
+                if !counters.ok || counters.values.len() != BUFFERS_NATIVE_COUNTERS {
+                    close.drain_ok = false;
+                    break;
+                }
+                if counters.values[super::buffers::BF_CNT_ACTIVE] == 0
+                    && counters.values[super::buffers::BF_CNT_EMITTED] == self.buffers_data.drained
+                    && clock.now() < deadline
+                {
+                    queue_drained = true;
+                    break;
+                }
+                continue;
+            }
+            match self.buffers_data.consume(&polled.data, epoch) {
+                super::buffers::Consumed::Observation => {}
+                _ => {
+                    close.drain_ok = false;
+                    self.fail("error".to_string());
+                    break;
+                }
+            }
+        }
+        if !queue_drained {
+            close.drain_ok = false;
+        }
+        // The final snapshot used for accounting validates
+        // like the drain sample, inside the deadline on both
+        // edges of the read: a pre-read gate suppresses an
+        // expired read outright instead of observing past
+        // the cutoff, and a post-read gate discards a sample
+        // that started in-bound but returned at or past the
+        // cutoff before its counts are used. A nonzero
+        // ACTIVE or a changed EMITTED on this last read
+        // alone fails the drain leg instead of yielding
+        // complete terminal coverage.
+        let final_now = clock.now();
+        if final_now >= deadline {
+            close.drain_ok = false;
+            self.buffers_data.transport_loss = true;
+        } else {
+            let final_counters = buffers.counters();
+            if clock.now() >= deadline {
+                close.drain_ok = false;
+                self.buffers_data.transport_loss = true;
+            } else {
+                if !final_counters.ok
+                    || final_counters.values.len() != BUFFERS_NATIVE_COUNTERS
+                    || final_counters.values[super::buffers::BF_CNT_ACTIVE] != 0
+                    || final_counters.values[super::buffers::BF_CNT_EMITTED]
+                        != self.buffers_data.drained
+                {
+                    close.drain_ok = false;
+                }
+                self.buffers_counts = final_counters.values.clone();
+                self.buffers_data
+                    .fold_counters(&super::buffers::BuffersCounters {
+                        ok: final_counters.ok,
+                        values: final_counters.values.clone(),
+                    });
+            }
+        }
+        close.drain_ok = close.drain_ok && self.buffers_close.drain_ok;
+        self.buffers_close = close;
+        self.buffers_done = true;
+        if !buffers.close().ok {
+            self.buffers_close.detach_ok = false;
+            self.fail("error".to_string());
+        }
+        // A failed close leg degrades uncertainty exactly
+        // like transport loss: the window and cutoff are
+        // unproved, so loss is unknown on every object.
+        if !self.buffers_close.ok() {
+            self.buffers_data.transport_loss = true;
+        }
+    }
+
+    /// Resolve the retained dma capture against the
+    /// settled attempt stream and persist fact lines
+    /// plus outer events. Runs after the attempt
+    /// channel drains and reconciles (or, on the error
+    /// and journal-only paths, with that coverage
+    /// unproved). Idempotent through `resolve_dma`.
+    fn resolve_emit_dma<W: WriterSource>(&mut self, writer: &mut W) {
+        self.resolve_dma();
+        self.emit_dma_facts(writer);
+        self.emit_dma_outer_events(writer);
+    }
+
+    /// Resolve the retained buffers capture and persist fact
+    /// lines. Runs after the attempt channel drains and
+    /// reconciles (or, on the error and journal-only paths,
+    /// with that coverage unproved). Idempotent through
+    /// `resolve_buffers_capture`.
+    fn resolve_emit_buffers<W: WriterSource>(&mut self, writer: &mut W) {
+        self.resolve_buffers_capture();
+        self.emit_buffers_facts(writer);
+    }
+
+    fn resolve_buffers_capture(&mut self) {
+        if self.buffers_resolved.is_some() {
+            return;
+        }
+        self.buffers_resolved = Some(self.resolve_scoped_buffers());
+    }
+
+    fn buffers_scope(&self) -> BuffersScope {
+        BuffersScope::for_profile(&self.cfg.buffers_profile)
+    }
+
+    fn resolve_scoped_buffers(&self) -> super::buffer_ledger::ResolvedBuffers {
+        let input = self.buffers_resolve_inputs();
+        let mut resolved = resolve_buffers_ledger(&input);
+        if !self.buffers_scope().scans() {
+            for fact in &mut resolved.facts {
+                fact.quality[BASELINE] = ChannelQuality {
+                    status: "unavailable".to_string(),
+                    loss: None,
+                };
+            }
+        }
+        resolved
+    }
+
+    fn buffers_resolve_inputs(&self) -> BuffersLedgerInput {
+        let start = self.buffers_window_start();
+        let end = self.buffers_window_end(u64::MAX);
+        let close_ok = self.buffers_done && self.buffers_close.ok();
+        let scans = self
+            .buffers_data
+            .scans
+            .iter()
+            .map(|scan| super::buffer_ledger::ScanInput {
+                rows: scan
+                    .rows
+                    .iter()
+                    .map(|row| super::buffer_ledger::ScanRowInput {
+                        ino: row.ino,
+                        size: row.size,
+                        tag: row.tag,
+                        generation: row.generation,
+                        token: row.token,
+                    })
+                    .collect(),
+                complete: scan.complete,
+                dropped_lines: scan.dropped_lines,
+                started_ns: scan.started_ns,
+                completed_ns: scan.completed_ns,
+            })
+            .collect();
+        // A failed snapshot read degrades unknown-by-default
+        // (partial grading) instead of falsely agreeing: any
+        // retained scan gap plus transport loss marks it.
+        let scan_failed = self.buffers_scope().scans()
+            && self.buffers_data.transport_loss
+            && self.buffers_data.scans.is_empty();
+        let edge_exhaustion = self
+            .buffers_counts
+            .get(super::buffers::BF_CNT_EDGE_EXHAUSTION)
+            .is_some_and(|count| *count != 0);
+        BuffersLedgerInput {
+            buffers: self.buffers_data.buffers.clone(),
+            edges: self.buffers_data.edges.clone(),
+            scans,
+            scan_failed,
+            edge_exhaustion,
+            window_start_ns: start,
+            window_end_ns: end,
+            transport_loss: self.buffers_data.transport_loss,
+            close_ok,
+        }
+    }
+
+    /// Emit resolved buffers facts into one closing group.
+    /// Mirrors the dma fact emit one channel over: encode
+    /// all, append all, or abort atomically with the seq,
+    /// stream, and ts marks rolled back.
+    fn emit_buffers_facts<W: WriterSource>(&mut self, writer: &mut W) {
+        let facts = match self.buffers_resolved.as_ref() {
+            Some(resolved) => resolved.facts.clone(),
+            None => return,
+        };
+        if facts.is_empty() {
+            return;
+        }
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return;
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        let mut failed = false;
+        // Fact lines order by observation exit inside the
+        // window; the persisted-ts maximum tracks the
+        // group's latest end.
+        let mut facts = facts;
+        facts.sort_by_key(|fact| fact.observed_end);
+        let group_end = facts.last().map(|fact| fact.observed_end).unwrap_or(0);
+        for fact in &facts {
+            let ts = fact.observed_end.max(1);
+            match self.fact_event(
+                fact,
+                ts,
+                super::buffer_ledger::BF_TRANSITIONS_HOOK,
+                super::buffer_ledger::BF_TRACE_BACKEND,
+            ) {
+                Ok(line) => lines.push(line),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if !failed {
+            for line in &lines {
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return;
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, "exposure_fact");
+                if group_end > self.max_persisted_ts {
+                    self.max_persisted_ts = group_end;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return;
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.closing_error = true;
+            self.result_state = "error".to_string();
+            self.buffers_data.transport_loss = true;
+            self.buffers_resolved = None;
+            self.buffers_emit_failed = true;
+            return;
+        }
+        let ended = writer.group_end();
+        if !ended.ok {
+            self.result_state = "unfinalizable".to_string();
+        }
+    }
+
+    /// Resolve the retained dma capture over the
+    /// observation window: queue lines plus outer
+    /// operations with the tapped attempts joined. A
+    /// truncated join leaves the candidate relation
+    /// unproven, so it marks transport loss beside the
+    /// unknown paths.
+    fn resolve_dma(&mut self) {
+        if self.dma_queues_resolved.is_some() {
+            return;
+        }
+        let (queues, ops) = self.dma_resolve_inputs();
+        self.dma_queues_resolved = Some(resolve_dma_queues(&queues));
+        let resolved = resolve_dma_operations(&ops);
+        if resolved.join_truncated {
+            self.dma_data.transport_loss = true;
+        }
+        self.dma_ops_resolved = Some(resolved);
+    }
+
+    /// True when the tapped attempt stream settled
+    /// over the dma window: the source was selected,
+    /// the normal close drained and reconciled the
+    /// attempt channel (detach verified, no
+    /// attempt-arm userspace drop, drain clean with
+    /// nothing omitted, end cut present with valid
+    /// counters and count identity plus a readable
+    /// zero-failure submit count, staged empty,
+    /// final stats stable), no confirm-phase batch
+    /// arrived post-cut, the miss re-read never
+    /// moved past the first read, and every
+    /// channel-pure attempt loss leg reads zero. The
+    /// dma window nests inside the attempt
+    /// observation span (open past startup, close
+    /// before detach, all ops complete at close), so
+    /// a settled stream covers every in-window
+    /// operation interval without timestamp
+    /// comparisons across clock domains.
+    ///
+    /// Leg coupling (receipt carries the matrix):
+    /// no source never reconciles; the error close
+    /// never sets reconciled nor reads drain stats;
+    /// a failed end snapshot leaves the stale
+    /// all-zero start vector in the cut store
+    /// (stored at start, never cleared — only the
+    /// flag clears), which passes the content leg,
+    /// so the end-cut flag sole-guards; drain and
+    /// confirm batches pass the omit hook; a
+    /// confirm failure also voids the aggregate
+    /// (pair-guard with the re-read leg); rejected
+    /// stays unread (shared): only the attempt-arm flag voids.
+    fn dma_attempt_stream_settled(&self) -> bool {
+        if !self.cfg.has_attempt {
+            return false;
+        }
+        if !self.attempt_close_reconciled {
+            return false;
+        }
+        if !self.attempt_detach_ok {
+            return false;
+        }
+        if self.attempt_dropped {
+            return false;
+        }
+        if self.stop_drain_busy {
+            return false;
+        }
+        if self.stop_drained != 0 {
+            return false;
+        }
+        if self.confirm_batches != 0 {
+            return false;
+        }
+        if !self.has_end_cut {
+            return false;
+        }
+        if self.end_vals.len() != 6
+            || !submit_valid(&self.end_vals)
+            || self.end_vals[CNT_SUBMIT_FAIL] != 0
+            || !counters_valid(&self.end_vals)
+            || !count_identity(&self.end_vals)
+        {
+            return false;
+        }
+        if !self.stats_drain.ok || self.stats_drain.staged != 0 {
+            return false;
+        }
+        if !self.has_final_stats {
+            return false;
+        }
+        if self.stats_final.received != self.stats_drain.received
+            || self.stats_final.malformed != self.stats_drain.malformed
+        {
+            return false;
+        }
+        if self.stats_final.malformed != self.stats_start.malformed
+            || self.stats_final.dropped != self.stats_start.dropped
+        {
+            return false;
+        }
+        if !self.attempt_known || self.attempt_missed != 0 {
+            return false;
+        }
+        if self.attempt_post_snapshot {
+            return false;
+        }
+        if self.size_omitted != 0 || self.duration_omitted != 0 || self.signal_omitted != 0 {
+            return false;
+        }
+        true
+    }
+
+    /// One resolver input pair over the current
+    /// observation window. Assembly resolves the
+    /// checkpoint prefix through this without storing,
+    /// so the close-time resolution still runs fresh.
+    fn dma_resolve_inputs(&self) -> (DmaQueueInput, DmaOpInput) {
+        let start = self.dma_window_start();
+        let end = self.dma_window_end(u64::MAX);
+        // Attempt coverage means a settled stream, not
+        // a selected source: a standalone dma capture
+        // cannot rule out unobserved bounces, and
+        // neither can an undrained or lossy stream.
+        // Terminal quality needs the settled close
+        // itself, not just the transport flags.
+        let settled = self.dma_attempt_stream_settled();
+        let close_ok = self.dma_done && self.dma_close.ok();
+        (
+            DmaQueueInput {
+                observations: self.dma_data.queues.clone(),
+                window_start_ns: start,
+                window_end_ns: end,
+                transport_loss: self.dma_data.transport_loss,
+                close_ok,
+            },
+            DmaOpInput {
+                completions: self.dma_data.ops.clone(),
+                attempts: self.dma_data.attempts.clone(),
+                attempt_coverage: settled,
+                window_start_ns: start,
+                window_end_ns: end,
+                transport_loss: self.dma_data.transport_loss,
+                close_ok,
+            },
+        )
+    }
+
+    /// Emit resolved dma facts into one closing group.
+    /// Mirrors the lifetimes fact emit one channel over:
+    /// encode all, append all, or abort atomically with
+    /// the seq, stream, and ts marks rolled back.
+    fn emit_dma_facts<W: WriterSource>(&mut self, writer: &mut W) {
+        let mut facts: Vec<crate::model::exposure::ExposureFact> = Vec::new();
+        if let Some(ops) = self.dma_ops_resolved.as_ref() {
+            facts.extend(ops.facts.iter().cloned());
+        }
+        if let Some(queues) = self.dma_queues_resolved.as_ref() {
+            facts.extend(queues.facts.iter().cloned());
+        }
+        if facts.is_empty() {
+            return;
+        }
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return;
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        let mut failed = false;
+        // Fact lines order by observation exit inside the
+        // window; the persisted-ts maximum tracks the
+        // group's latest end.
+        facts.sort_by_key(|fact| fact.observed_end);
+        let group_end = facts.last().map(|fact| fact.observed_end).unwrap_or(0);
+        for fact in &facts {
+            let ts = fact.observed_end.max(1);
+            match self.fact_event(fact, ts, "dma:paths", "fentry_fexit") {
+                Ok(line) => lines.push(line),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if !failed {
+            for line in &lines {
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return;
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, "exposure_fact");
+                if group_end > self.max_persisted_ts {
+                    self.max_persisted_ts = group_end;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return;
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.closing_error = true;
+            self.result_state = "error".to_string();
+            self.dma_data.transport_loss = true;
+            self.dma_ops_resolved = None;
+            self.dma_queues_resolved = None;
+            self.dma_emit_failed = true;
+            return;
+        }
+        let ended = writer.group_end();
+        if !ended.ok {
+            self.result_state = "unfinalizable".to_string();
+        }
+    }
+
+    /// Wire generation for one dma mapping token: the
+    /// probe token partitioned above the lifecycle
+    /// generation space, so the shared gphys wire-id
+    /// space never collides across channels.
+    fn dma_wire_generation(token: u64) -> u64 {
+        token | (1u64 << 63)
+    }
+
+    /// Emit outer map/unmap completions as
+    /// registry-normalized lifecycle events in one closing
+    /// group, under the frozen attempt-gated precedence: a
+    /// linked outer map takes the pending path (its
+    /// operation id is the attempt's op id, so the
+    /// registry pairs it through the existing pending
+    /// store with the carried mapping), while an unlinked
+    /// outer map pairs wire-style with a minted mapping
+    /// and is never dropped for lacking an attempt.
+    /// Linked failures resolve the pending op with no
+    /// mapping minted; unlinked failures travel the wire
+    /// failure arm; dangling releases carry the miss
+    /// identity with the frozen cause. Any failure rolls
+    /// the group back; admitted completions pair and none
+    /// drop silently.
+    ///
+    /// Full-channel mixes (lifecycle co-recorded) keep
+    /// both completions on separate paths: the inner
+    /// takes the wire path live, never touching
+    /// pending, while the linked outer resolves the
+    /// live-opened pending op at close — no `duplicate
+    /// result`, no inner-wins (F3 erratum); facts
+    /// persist with full evidence either way.
+    fn emit_dma_outer_events<W: WriterSource>(&mut self, writer: &mut W) {
+        let ops = match self.dma_ops_resolved.clone() {
+            Some(ops) => ops,
+            None => return,
+        };
+        // Hook admission is the only registry change dma
+        // needs; admit once before normalizing (idempotent
+        // backstop: startup already admitted when dma was
+        // selected).
+        if admit_dma_hooks(&mut self.registry).is_err() {
+            self.dma_emit_failed = true;
+            return;
+        }
+        // The tapped attempts already opened their pending
+        // ops in the live registry at tap time, in tap
+        // order, before any later live event normalized:
+        // the linked completions below pair against that
+        // live pending store. Nothing re-opens here (a
+        // second open would read `duplicate operation`).
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return;
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let mut lines: Vec<(Vec<u8>, String, u64)> = Vec::new();
+        let mut failed = false;
+        for operation in &ops.operations {
+            let completion = match self
+                .dma_data
+                .ops
+                .iter()
+                .find(|completion| completion.ordinal == operation.ordinal)
+            {
+                Some(completion) => completion.clone(),
+                None => {
+                    failed = true;
+                    break;
+                }
+            };
+            let sg = operation.nents > 0;
+            let event = match operation.kind {
+                super::dma_ledger::DM_OP_MAP => {
+                    let mut ev = Event::default();
+                    self.fill_source_hook(&mut ev);
+                    ev.kind = "map_result".to_string();
+                    ev.source_hook = if sg {
+                        "fexit:dma_map_sg_attrs"
+                    } else {
+                        "fexit:dma_map_page_attrs"
+                    }
+                    .to_string();
+                    // The strict event reader rejects an
+                    // empty backend: tracing names the
+                    // fentry/fexit mechanism, like the
+                    // lifecycle channel's identical hooks.
+                    ev.source_backend = "tracing".to_string();
+                    ev.ts_ns = completion.exit_ns.max(1);
+                    ev.map_result.operation_id = operation.operation_id.clone();
+                    ev.map_result.success = completion.result == 0;
+                    if completion.result == 0 {
+                        if let Some(token) = operation.mapping_token {
+                            let generation = Self::dma_wire_generation(token);
+                            ev.map_result.has_mapping_id = true;
+                            ev.map_result.mapping_id = format!("gen-{generation}");
+                            ev.map_result.has_mapped_bytes = true;
+                            ev.map_result.mapped_bytes = completion.size_bytes;
+                            if operation.attempt.is_none() {
+                                // Unlinked success: the wire
+                                // path mints the mapping.
+                                ev.map_result.has_wire_generation = true;
+                                ev.map_result.wire_generation = generation;
+                                ev.map_result.has_wire_identity = true;
+                                ev.map_result.wire_identity = "known".to_string();
+                            }
+                            // Linked success: the pending
+                            // path pairs the attempt's op
+                            // id with the carried mapping;
+                            // no wire fields.
+                        }
+                    } else if operation.attempt.is_none() {
+                        // Unlinked failure: the wire
+                        // failure arm (generation 0, no
+                        // identity); never a mapping.
+                        ev.map_result.has_return_code = true;
+                        ev.map_result.return_code = completion.result as i64;
+                        ev.map_result.has_wire_generation = true;
+                        ev.map_result.wire_generation = 0;
+                    } else {
+                        // Linked failure: the pending
+                        // failure arm resolves the op
+                        // with no mapping minted.
+                        ev.map_result.has_return_code = true;
+                        ev.map_result.return_code = completion.result as i64;
+                    }
+                    ev
+                }
+                super::dma_ledger::DM_OP_UNMAP => {
+                    let mut ev = Event::default();
+                    self.fill_source_hook(&mut ev);
+                    ev.kind = "unmap".to_string();
+                    ev.source_hook = if sg {
+                        "fentry:dma_unmap_sg_attrs"
+                    } else {
+                        "fentry:dma_unmap_page_attrs"
+                    }
+                    .to_string();
+                    ev.source_backend = "tracing".to_string();
+                    ev.ts_ns = completion.exit_ns.max(1);
+                    match operation.mapping_token {
+                        Some(token) => {
+                            let generation = Self::dma_wire_generation(token);
+                            ev.unmap.has_mapping_id = true;
+                            ev.unmap.mapping_id = format!("gen-{generation}");
+                            ev.unmap.has_wire_generation = true;
+                            ev.unmap.wire_generation = generation;
+                            ev.unmap.has_wire_identity = true;
+                            ev.unmap.wire_identity = "known".to_string();
+                        }
+                        None => {
+                            // Dangling release: the miss
+                            // identity carries no mapping
+                            // and resolves unknown with
+                            // the frozen cause.
+                            ev.unmap.has_wire_generation = true;
+                            ev.unmap.wire_generation = 0;
+                            ev.unmap.has_wire_identity = true;
+                            ev.unmap.wire_identity = "miss".to_string();
+                        }
+                    }
+                    ev
+                }
+                // Coherent alloc/free persist as facts only:
+                // no lifecycle event kind names them, so no
+                // registry path applies.
+                _ => continue,
+            };
+            let normalized = match self.registry.normalize(event, "capture") {
+                Ok(normalized) => normalized,
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            };
+            let kind = normalized.kind.clone();
+            let ts = normalized.ts_ns;
+            match encode_event_line(&normalized) {
+                Ok(line) => lines.push((line, kind, ts)),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if !failed {
+            for (line, kind, ts) in &lines {
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return;
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, kind);
+                // Dma completions mint real operation and
+                // mapping identities, so the reader-budget
+                // estimate counts them with the ordinary
+                // channel's.
+                if kind == "map_result" {
+                    self.persisted_map += 1;
+                } else if kind == "unmap" {
+                    self.persisted_unmap += 1;
+                }
+                if *ts > self.max_persisted_ts {
+                    self.max_persisted_ts = *ts;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return;
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.closing_error = true;
+            self.result_state = "error".to_string();
+            self.dma_data.transport_loss = true;
+            self.dma_ops_resolved = None;
+            self.dma_emit_failed = true;
+            return;
+        }
+        let ended = writer.group_end();
+        if !ended.ok {
+            self.result_state = "unfinalizable".to_string();
+        }
+        self.dma_ops_resolved = None;
+    }
+
+    /// Poll one dma record into the capture; "closed" ends the drain.
+    fn dma_poll<C: ClockSource>(
+        &mut self,
+        dma: &mut dyn DmaKernel,
+        clock: &mut C,
+        wait_ms: i64,
+    ) -> String {
+        self.dma_poll_deadline(dma, clock, wait_ms, u64::MAX)
+    }
+
+    /// Poll one dma record against the close
+    /// deadline: the call takes the deadline and each
+    /// blocking poll caps to the remaining bound,
+    /// rechecked per poll. "closed" ends the drain.
+    fn dma_poll_deadline<C: ClockSource>(
+        &mut self,
+        dma: &mut dyn DmaKernel,
+        clock: &mut C,
+        wait_ms: i64,
+        deadline: u64,
+    ) -> String {
+        // The finite-deadline drain stops at expiry
+        // with zero further polls: each blocking poll
+        // caps to the remaining bound at its own poll
+        // time, and once the clock reaches the deadline
+        // the call returns with the records drained so
+        // far (the caller grades the cutoff). The
+        // unbounded wrapper above never expires.
+        // Scripted clocks burn a tick per poll here.
+        for _ in 0..super::dma::DMA_DRAIN_PER_TICK {
+            let now = clock.now();
+            if now == u64::MAX {
+                self.dma_data.transport_loss = true;
+                return "closed".to_string();
+            }
+            if deadline != u64::MAX && now >= deadline {
+                return String::new();
+            }
+            let wait = if deadline == u64::MAX {
+                wait_ms
+            } else {
+                let remaining_ms =
+                    (deadline.saturating_sub(now) / 1_000_000).min(i64::MAX as u64) as i64;
+                wait_ms.min(remaining_ms.max(0))
+            };
+            let polled = dma.poll(wait);
+            if !polled.ok {
+                self.dma_data.transport_loss = true;
+                return "closed".to_string();
+            }
+            if polled.data.is_empty() {
+                return String::new();
+            }
+            // Post-poll expiry: a record that arrived at or
+            // past the deadline is discarded, never consumed
+            // — the observation landed outside the settled
+            // cutoff, so retaining it would credit
+            // post-expiry evidence. The caller grades the
+            // cutoff from the empty return.
+            if deadline != u64::MAX && clock.now() >= deadline {
+                return String::new();
+            }
+            match self.dma_data.consume(&polled.data, self.start_ns.max(1)) {
+                super::dma::Consumed::Observation => {}
+                super::dma::Consumed::Capped | super::dma::Consumed::Invalid => {}
+            }
+        }
+        String::new()
+    }
+
+    /// Poll one buffers record into the capture; "closed" ends the drain.
+    fn buffers_poll<C: ClockSource>(
+        &mut self,
+        buffers: &mut dyn BuffersKernel,
+        clock: &mut C,
+        wait_ms: i64,
+    ) -> String {
+        self.buffers_poll_deadline(buffers, clock, wait_ms, u64::MAX)
+    }
+
+    /// Poll one buffers record against the close
+    /// deadline: the call takes the deadline and each
+    /// blocking poll caps to the remaining bound,
+    /// rechecked per poll. "closed" ends the drain.
+    fn buffers_poll_deadline<C: ClockSource>(
+        &mut self,
+        buffers: &mut dyn BuffersKernel,
+        clock: &mut C,
+        wait_ms: i64,
+        deadline: u64,
+    ) -> String {
+        // The finite-deadline drain stops at expiry
+        // with zero further polls (the dma precedent
+        // one channel over).
+        for _ in 0..super::buffers::BUFFERS_DRAIN_PER_TICK {
+            let now = clock.now();
+            if now == u64::MAX {
+                self.buffers_data.transport_loss = true;
+                return "closed".to_string();
+            }
+            if deadline != u64::MAX && now >= deadline {
+                return String::new();
+            }
+            let wait = if deadline == u64::MAX {
+                wait_ms
+            } else {
+                let remaining_ms =
+                    (deadline.saturating_sub(now) / 1_000_000).min(i64::MAX as u64) as i64;
+                wait_ms.min(remaining_ms.max(0))
+            };
+            let polled = buffers.poll(wait);
+            if !polled.ok {
+                self.buffers_data.transport_loss = true;
+                return "closed".to_string();
+            }
+            if polled.data.is_empty() {
+                return String::new();
+            }
+            // Post-poll expiry: a record that arrived at or
+            // past the deadline is discarded, never consumed
+            // — the observation landed outside the settled
+            // cutoff, so retaining it would credit
+            // post-expiry evidence. The caller grades the
+            // cutoff from the empty return.
+            if deadline != u64::MAX && clock.now() >= deadline {
+                return String::new();
+            }
+            match self
+                .buffers_data
+                .consume(&polled.data, self.start_ns.max(1))
+            {
+                super::buffers::Consumed::Observation => {}
+                super::buffers::Consumed::Capped | super::buffers::Consumed::Invalid => {}
+            }
+        }
+        String::new()
+    }
+
+    /// Run one bounded snapshot scan when the cadence
+    /// elapsed (10 s): short-lived buffers never survive
+    /// to the close scan, so periodic scans catch held
+    /// buffers mid-window. Scan rows inherit the capture
+    /// window at resolve time.
+    fn maybe_scan_buffers(&mut self, buffers: &mut dyn BuffersKernel, now: u64) {
+        const SCAN_CADENCE_NS: u64 = 10_000_000_000;
+        if !self.buffers_scope().scans()
+            || now.saturating_sub(self.buffers_last_scan_ns) < SCAN_CADENCE_NS
+        {
+            return;
+        }
+        self.buffers_last_scan_ns = now;
+        let scan = buffers.scan();
+        self.buffers_data.push_scan(scan);
+    }
+
+    /// Open dma admission over the capture window.
+    fn open_dma<C: ClockSource>(&mut self, dma: &mut dyn DmaKernel, clock: &mut C) -> String {
+        let start = clock.now();
+        if start == u64::MAX {
+            return "clock unavailable".to_string();
+        }
+        if !dma
+            .control(&encode_dma_control(
+                self.start_ns.max(1),
+                start,
+                0,
+                true,
+                true,
+            ))
+            .ok
+        {
+            return "dma control write failed".to_string();
+        }
+        // Stamp the opening after the control write
+        // succeeds (confirmed by its readback), never
+        // before it: an operation beginning and ending
+        // between a pre-write stamp and the write would sit
+        // inside a window later reported complete without
+        // ever being observable. The installed block keeps
+        // the pre-write start, so probe eligibility is
+        // unchanged and gap-window observations drop
+        // counted as edge effects. Coverage and resolution
+        // share this one confirmed boundary (the lifetimes
+        // precedent one channel over).
+        let confirmed = clock.now();
+        if confirmed == u64::MAX {
+            return "clock unavailable".to_string();
+        }
+        self.dma_open_ns = confirmed;
+        String::new()
+    }
+
+    /// Dma observation window start.
+    fn dma_window_start(&self) -> u64 {
+        self.dma_open_ns
+    }
+
+    /// Dma observation window end.
+    fn dma_window_end(&self, fallback: u64) -> u64 {
+        if self.dma_close_ns != 0 {
+            self.dma_close_ns
+        } else {
+            fallback
+        }
+    }
+
+    /// Open buffers admission over the capture window.
+    fn open_buffers<C: ClockSource>(
+        &mut self,
+        buffers: &mut dyn BuffersKernel,
+        clock: &mut C,
+    ) -> String {
+        let start = clock.now();
+        if start == u64::MAX {
+            return "clock unavailable".to_string();
+        }
+        if !buffers
+            .control(&encode_buffers_control(
+                self.start_ns.max(1),
+                start,
+                0,
+                true,
+                true,
+            ))
+            .ok
+        {
+            return "buffers control write failed".to_string();
+        }
+        // Stamp the opening after the control write
+        // succeeds (the dma precedent one channel over).
+        let confirmed = clock.now();
+        if confirmed == u64::MAX {
+            return "clock unavailable".to_string();
+        }
+        self.buffers_open_ns = confirmed;
+        // Anchor the mid-window cadence to the opening: the
+        // first periodic scan lands 10 s after admission-open,
+        // never on an absolute tick a workload cannot time.
+        self.buffers_last_scan_ns = confirmed;
+        // Baseline scan at attach: pre-existing buffers
+        // enter the ledger before any workload event.
+        if self.buffers_scope().scans() {
+            let scan = buffers.scan();
+            self.buffers_data.push_scan(scan);
+        }
+        String::new()
+    }
+
+    /// Buffers observation window start.
+    fn buffers_window_start(&self) -> u64 {
+        self.buffers_open_ns
+    }
+
+    /// Buffers observation window end.
+    fn buffers_window_end(&self, fallback: u64) -> u64 {
+        if self.buffers_close_ns != 0 {
+            self.buffers_close_ns
+        } else {
+            fallback
+        }
     }
 
     /// Clean rollback after a pre-readiness failure.
@@ -1658,20 +4390,27 @@ impl Collector {
                 trusted: false,
             };
         }
+        // The aggregate-budget refusal carries its frozen
+        // code; every other startup refusal stays codeless.
+        let code = if reason.starts_with(super::budget::AGGREGATE_OVER_BUDGET) {
+            super::budget::AGGREGATE_OVER_BUDGET.to_string()
+        } else {
+            String::new()
+        };
         RunResult {
             exit_code: EXIT_REFUSAL,
             end_reason: "unknown".to_string(),
             outcome: "refused".to_string(),
             diagnostic: reason,
             fix: String::new(),
-            code: String::new(),
+            code,
             unknown: false,
             trusted: false,
         }
     }
 
     fn extra_channels(&self) -> bool {
-        self.cfg.has_lifecycle || self.cfg.has_copy
+        self.cfg.has_lifecycle || self.cfg.has_copy || self.cfg.has_dma
     }
 
     /// Verify one extra channel's mv_counts + ring; "" ok.
@@ -1730,6 +4469,12 @@ impl Collector {
                 .and_then(|()| self.registry.admit_hook(HOOK_SYNC_CPU, "tlb-phys"))
                 .and_then(|()| self.registry.admit_hook(HOOK_BOUNCE, "tlb-phys"));
         }
+        if res.is_ok() && self.cfg.has_dma {
+            // The live attempt tap opens pending ops
+            // through an admitted dma hook, so dma hooks
+            // admit at startup beside the channel hooks.
+            res = admit_dma_hooks(&mut self.registry);
+        }
         if res.is_err() {
             return "hook admission failed".to_string();
         }
@@ -1745,10 +4490,251 @@ impl Collector {
         writer: &mut W,
     ) -> String {
         let mut journal = NativeJournalKernel::new();
-        self.startup_with_journal(kernel, &mut journal, clock, signal, writer)
+        let mut lifetimes = NativeLifetimes::new();
+        let mut dma = NativeDma::new();
+        let mut buffers = NativeBuffers::new();
+        self.startup_with_journal(
+            kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut dma,
+            &mut buffers,
+            clock,
+            signal,
+            writer,
+        )
+    }
+
+    /// Ordinary startup phase: open, load, map geometries,
+    /// offsets, channel maps, start snapshots, start stats.
+    /// Runs as the Ordinary body of the shared startup path,
+    /// so the budget guard always precedes it.
+    fn startup_ordinary_phase<K: KernelSource, C: ClockSource>(
+        &mut self,
+        kernel: &mut K,
+        clock: &mut C,
+    ) -> Result<(), String> {
+        let opened = kernel.open_session();
+        if !opened.ok {
+            return Err(format!("open: {}", opened.message));
+        }
+        let loaded = kernel.load();
+        if !loaded.ok {
+            return Err(format!("load: {}", loaded.message));
+        }
+        let counts = kernel.map_info("mv_counts");
+        if !counts.ok {
+            return Err(format!("map mv_counts: {}", counts.message));
+        }
+        if counts.map_type != MAP_TYPE_ARRAY
+            || counts.key_size != 4
+            || counts.value_size != 8
+            || counts.max_entries != 6
+        {
+            return Err("map mv_counts geometry".to_string());
+        }
+        let ring = kernel.map_info("mv_attempts");
+        if !ring.ok {
+            return Err(format!("map mv_attempts: {}", ring.message));
+        }
+        if ring.map_type != MAP_TYPE_RINGBUF {
+            return Err("map mv_attempts geometry".to_string());
+        }
+        if self.cfg.has_ring_bytes && ring.max_entries != self.cfg.ring_bytes {
+            return Err("map mv_attempts ring size".to_string());
+        }
+        // The load-time offset table installs between load
+        // and attach: the program reads every attempt field
+        // through it, so a bad install refuses here, before
+        // any firing can misread.
+        let offgeom = kernel.map_info("mv_offsets");
+        if !offgeom.ok {
+            return Err(format!("map mv_offsets: {}", offgeom.message));
+        }
+        let offsets_len = crate::platform::narrow::MV_OFFSETS_TABLE_LEN as u32;
+        if offgeom.map_type != MAP_TYPE_ARRAY
+            || offgeom.key_size != 4
+            || offgeom.value_size != offsets_len
+            || offgeom.max_entries != 1
+        {
+            return Err("map mv_offsets geometry".to_string());
+        }
+        let bad = validate_table_extents(
+            self.cfg.off_loc,
+            self.cfg.off_size,
+            self.cfg.off_force,
+            self.cfg.off_fixed_end,
+        );
+        if !bad.is_empty() {
+            return Err(format!("install offsets: {bad}"));
+        }
+        let table = encode_offsets_table(
+            self.cfg.off_loc,
+            self.cfg.off_size,
+            self.cfg.off_force,
+            self.cfg.off_fixed_end,
+        );
+        let installed = kernel.install_offsets(&table);
+        if !installed.ok {
+            return Err(format!("install offsets: {}", installed.message));
+        }
+        if self.cfg.has_lifecycle {
+            let lc_maps = self.check_channel_maps(
+                kernel,
+                1,
+                "lc",
+                "mv_lifecycle",
+                self.cfg.lifecycle_ring_bytes,
+            );
+            if !lc_maps.is_empty() {
+                return Err(lc_maps);
+            }
+        }
+        if self.cfg.has_copy {
+            let cp_maps =
+                self.check_channel_maps(kernel, 2, "cp", "mv_copies", self.cfg.copy_ring_bytes);
+            if !cp_maps.is_empty() {
+                return Err(cp_maps);
+            }
+            let fb = kernel.map_info_at(2, "mv_copy_fb");
+            if !fb.ok {
+                return Err(format!("map cp mv_copy_fb: {}", fb.message));
+            }
+            if fb.map_type != MAP_TYPE_ARRAY
+                || fb.key_size != 4
+                || fb.value_size != 8
+                || fb.max_entries != 4
+            {
+                return Err("map cp mv_copy_fb geometry".to_string());
+            }
+            let claims = kernel.map_info_at(2, "mv_claims");
+            if !claims.ok {
+                return Err(format!("map cp mv_claims: {}", claims.message));
+            }
+            if claims.map_type != MAP_TYPE_ARRAY
+                || claims.key_size != 4
+                || claims.value_size != 16
+                || claims.max_entries != 4096
+            {
+                return Err("map cp mv_claims geometry".to_string());
+            }
+        }
+        if !self.stable_pair_at(kernel, clock, 0) {
+            return Err("start snapshot unresolved".to_string());
+        }
+        self.start_vals = self.end_vals.clone();
+        self.start_pair_ts = self.end_pair_ts;
+        self.has_start_pair = true;
+        self.has_end_cut = false;
+        if !all_zero(&self.start_vals) {
+            return Err("start snapshot nonzero".to_string());
+        }
+        if self.cfg.has_lifecycle {
+            if !self.stable_pair_at(kernel, clock, 1) {
+                return Err("start lc snapshot unresolved".to_string());
+            }
+            self.start_vals_lc = self.end_vals_lc.clone();
+            self.has_end_cut_lc = false;
+            if !all_zero(&self.start_vals_lc) {
+                return Err("start lc snapshot nonzero".to_string());
+            }
+        }
+        if self.cfg.has_copy {
+            if !self.stable_pair_at(kernel, clock, 2) {
+                return Err("start cp snapshot unresolved".to_string());
+            }
+            self.start_vals_cp = self.end_vals_cp.clone();
+            self.has_end_cut_cp = false;
+            if !all_zero(&self.start_vals_cp) {
+                return Err("start cp snapshot nonzero".to_string());
+            }
+        }
+        let baseline = kernel.stats();
+        if !baseline.ok {
+            return Err(format!("start stats: {}", baseline.message));
+        }
+        self.stats_start = baseline;
+        if self.extra_channels() {
+            let ch0 = kernel.stats_at(0);
+            if !ch0.ok {
+                return Err(format!("start ch0 stats: {}", ch0.message));
+            }
+            self.stats_start_ch0 = ch0;
+            if self.cfg.has_lifecycle {
+                let blc = kernel.stats_at(1);
+                if !blc.ok {
+                    return Err(format!("start lc stats: {}", blc.message));
+                }
+                self.stats_start_lc = blc;
+            }
+            if self.cfg.has_copy {
+                let bcp = kernel.stats_at(2);
+                if !bcp.ok {
+                    return Err(format!("start cp stats: {}", bcp.message));
+                }
+                self.stats_start_cp = bcp;
+            }
+        }
+        Ok(())
+    }
+
+    /// Journal startup phase: capture state, then prepare.
+    /// Runs as the Journal body of the shared startup path.
+    fn startup_journal_prepare<J: JournalKernel>(&mut self, journal: &mut J) -> Result<(), String> {
+        self.journal_data = JournalCapture::new(
+            self.start_ns.max(1),
+            self.start_ns,
+            self.cfg.journal_profile.clone(),
+            self.cfg.journal_evidence_class.as_str(),
+            self.cfg.journal_callers,
+        );
+        let epoch = self.journal_data.session.epoch;
+        let callers = self.cfg.journal_callers;
+        let prepared = journal.prepare(&encode_journal_control(epoch, 0, 0, false, false, callers));
+        if !prepared.ok {
+            return Err(prepared.message);
+        }
+        Ok(())
+    }
+
+    /// Lifetimes startup phase: capture state, then prepare.
+    /// Runs as the Lifetimes body of the shared startup path.
+    fn startup_lifetimes_prepare(
+        &mut self,
+        lifetimes: &mut dyn LifetimesKernel,
+    ) -> Result<(), String> {
+        self.lifetimes_data = LifetimesCapture::new();
+        let epoch = self.start_ns.max(1);
+        let prepared = lifetimes.prepare(&encode_lifetimes_control(epoch, 0, 0, false, false));
+        if !prepared.ok {
+            return Err(prepared.message);
+        }
+        Ok(())
+    }
+
+    fn startup_dma_prepare(&mut self, dma: &mut dyn DmaKernel) -> Result<(), String> {
+        self.dma_data =
+            DmaCapture::for_scope(super::dma::DmaScope::for_profile(&self.cfg.dma_profile));
+        let epoch = self.start_ns.max(1);
+        let prepared = dma.prepare(&encode_dma_control(epoch, 0, 0, false, false));
+        if !prepared.ok {
+            return Err(prepared.message);
+        }
+        Ok(())
+    }
+
+    fn startup_buffers_prepare(&mut self, buffers: &mut dyn BuffersKernel) -> Result<(), String> {
+        self.buffers_data = BuffersCapture::new();
+        let epoch = self.start_ns.max(1);
+        let prepared = buffers.prepare(&encode_buffers_control(epoch, 0, 0, false, false));
+        if !prepared.ok {
+            return Err(prepared.message);
+        }
+        Ok(())
     }
 
     /// Transactional start with an explicit journal source.
+    #[allow(clippy::too_many_arguments)]
     pub fn startup_with_journal<
         K: KernelSource,
         J: JournalKernel,
@@ -1759,6 +4745,9 @@ impl Collector {
         &mut self,
         kernel: &mut K,
         journal: &mut J,
+        lifetimes: &mut dyn LifetimesKernel,
+        dma: &mut dyn DmaKernel,
+        buffers: &mut dyn BuffersKernel,
         clock: &mut C,
         signal: &mut G,
         writer: &mut W,
@@ -1770,207 +4759,61 @@ impl Collector {
         self.start_ns = clock.now();
         self.max_persisted_ts = self.start_ns;
         self.session_id = format!("cap-{}-{}", format_u64(self.start_ns), self.cfg.pid);
-        if self.cfg.has_journal {
-            self.journal_data = JournalCapture::new(
-                self.start_ns.max(1),
-                self.start_ns,
-                self.cfg.journal_profile.clone(),
-                self.cfg.journal_callers,
-            );
-            let prepared = journal.prepare(&encode_journal_control(
-                self.journal_data.session.epoch,
-                0,
-                0,
-                false,
-                false,
-                self.cfg.journal_callers,
-            ));
-            if !prepared.ok {
-                return prepared.message;
-            }
-            if self.cfg.journal_only {
-                let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
-                if !made.ok {
-                    return "journal output create failed".to_string();
-                }
-                self.attach_ns = clock.now();
-                self.journal_data.capture_start = self.attach_ns;
-                if !journal.attach().ok {
-                    return "journal attach failed".to_string();
-                }
-                self.ready_ns = clock.now();
-                let checkpoint_note = self.checkpoint(writer, self.ready_ns);
-                if !checkpoint_note.is_empty() {
-                    return checkpoint_note;
-                }
-                return self.open_journal(journal, clock);
-            }
+        // One startup path: the aggregate-budget guard
+        // decides first, then every loader entry dispatches
+        // in order; over budget refuses with zero entries.
+        // The config clone frees the bodies to borrow the
+        // collector mutably through dispatch. Exposure-only
+        // runs dispatch nothing: no hooks were requested, so
+        // nothing opens, loads, or attaches.
+        let diagnostic = super::budget::diagnostic_mode();
+        let gate_cfg = self.cfg.clone();
+        let started = startup_guarded(
+            &gate_cfg,
+            &[],
+            diagnostic,
+            &mut std::io::stderr(),
+            &startup_loaders(&gate_cfg),
+            |loader| match loader {
+                BudgetLoader::Ordinary => self.startup_ordinary_phase(kernel, clock),
+                BudgetLoader::Journal => self.startup_journal_prepare(journal),
+                BudgetLoader::Lifetimes => self.startup_lifetimes_prepare(lifetimes),
+                BudgetLoader::Dma => self.startup_dma_prepare(dma),
+                BudgetLoader::Buffers => self.startup_buffers_prepare(buffers),
+                // Never dispatched: the lazy DirectMap entry
+                // runs at the first sweep, not at startup.
+                BudgetLoader::DirectMap => Ok(()),
+                // Host loaders never reach this ordinary/mixed
+                // startup dispatch: host-only runs prepare
+                // through startup_host_only instead, and
+                // host mixes refuse before dispatch. The arm
+                // stays a no-op.
+                BudgetLoader::HostGhcb | BudgetLoader::HostTdx | BudgetLoader::HostVmbus => Ok(()),
+            },
+        );
+        if let Err(reason) = started {
+            return reason;
         }
-        // Exposure-only runs load no kernel session: no hooks
-        // were requested, so nothing opens, loads, or attaches.
-        if self.cfg.has_attempt {
-            let opened = kernel.open_session();
-            if !opened.ok {
-                return format!("open: {}", opened.message);
+        if self.cfg.has_journal && self.cfg.journal_only {
+            let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
+            if !made.ok {
+                return "journal output create failed".to_string();
             }
-            let loaded = kernel.load();
-            if !loaded.ok {
-                return format!("load: {}", loaded.message);
+            self.attach_ns = clock.now();
+            self.journal_data.capture_start = self.attach_ns;
+            if !journal.attach().ok {
+                return "journal attach failed".to_string();
             }
-            let counts = kernel.map_info("mv_counts");
-            if !counts.ok {
-                return format!("map mv_counts: {}", counts.message);
+            self.ready_ns = clock.now();
+            let checkpoint_note = self.checkpoint(writer, self.ready_ns);
+            if !checkpoint_note.is_empty() {
+                return checkpoint_note;
             }
-            if counts.map_type != MAP_TYPE_ARRAY
-                || counts.key_size != 4
-                || counts.value_size != 8
-                || counts.max_entries != 6
-            {
-                return "map mv_counts geometry".to_string();
-            }
-            let ring = kernel.map_info("mv_attempts");
-            if !ring.ok {
-                return format!("map mv_attempts: {}", ring.message);
-            }
-            if ring.map_type != MAP_TYPE_RINGBUF {
-                return "map mv_attempts geometry".to_string();
-            }
-            if self.cfg.has_ring_bytes && ring.max_entries != self.cfg.ring_bytes {
-                return "map mv_attempts ring size".to_string();
-            }
-            // The load-time offset table installs between load
-            // and attach: the program reads every attempt field
-            // through it, so a bad install refuses here, before
-            // any firing can misread.
-            let offgeom = kernel.map_info("mv_offsets");
-            if !offgeom.ok {
-                return format!("map mv_offsets: {}", offgeom.message);
-            }
-            let offsets_len = crate::platform::narrow::MV_OFFSETS_TABLE_LEN as u32;
-            if offgeom.map_type != MAP_TYPE_ARRAY
-                || offgeom.key_size != 4
-                || offgeom.value_size != offsets_len
-                || offgeom.max_entries != 1
-            {
-                return "map mv_offsets geometry".to_string();
-            }
-            let bad = validate_table_extents(
-                self.cfg.off_loc,
-                self.cfg.off_size,
-                self.cfg.off_force,
-                self.cfg.off_fixed_end,
-            );
-            if !bad.is_empty() {
-                return format!("install offsets: {bad}");
-            }
-            let table = encode_offsets_table(
-                self.cfg.off_loc,
-                self.cfg.off_size,
-                self.cfg.off_force,
-                self.cfg.off_fixed_end,
-            );
-            let installed = kernel.install_offsets(&table);
-            if !installed.ok {
-                return format!("install offsets: {}", installed.message);
-            }
-            if self.cfg.has_lifecycle {
-                let lc_maps = self.check_channel_maps(
-                    kernel,
-                    1,
-                    "lc",
-                    "mv_lifecycle",
-                    self.cfg.lifecycle_ring_bytes,
-                );
-                if !lc_maps.is_empty() {
-                    return lc_maps;
-                }
-            }
-            if self.cfg.has_copy {
-                let cp_maps =
-                    self.check_channel_maps(kernel, 2, "cp", "mv_copies", self.cfg.copy_ring_bytes);
-                if !cp_maps.is_empty() {
-                    return cp_maps;
-                }
-                let fb = kernel.map_info_at(2, "mv_copy_fb");
-                if !fb.ok {
-                    return format!("map cp mv_copy_fb: {}", fb.message);
-                }
-                if fb.map_type != MAP_TYPE_ARRAY
-                    || fb.key_size != 4
-                    || fb.value_size != 8
-                    || fb.max_entries != 4
-                {
-                    return "map cp mv_copy_fb geometry".to_string();
-                }
-                let claims = kernel.map_info_at(2, "mv_claims");
-                if !claims.ok {
-                    return format!("map cp mv_claims: {}", claims.message);
-                }
-                if claims.map_type != MAP_TYPE_ARRAY
-                    || claims.key_size != 4
-                    || claims.value_size != 16
-                    || claims.max_entries != 4096
-                {
-                    return "map cp mv_claims geometry".to_string();
-                }
-            }
-            if !self.stable_pair_at(kernel, clock, 0) {
-                return "start snapshot unresolved".to_string();
-            }
-            self.start_vals = self.end_vals.clone();
-            self.start_pair_ts = self.end_pair_ts;
-            self.has_start_pair = true;
-            self.has_end_cut = false;
-            if !all_zero(&self.start_vals) {
-                return "start snapshot nonzero".to_string();
-            }
-            if self.cfg.has_lifecycle {
-                if !self.stable_pair_at(kernel, clock, 1) {
-                    return "start lc snapshot unresolved".to_string();
-                }
-                self.start_vals_lc = self.end_vals_lc.clone();
-                self.has_end_cut_lc = false;
-                if !all_zero(&self.start_vals_lc) {
-                    return "start lc snapshot nonzero".to_string();
-                }
-            }
-            if self.cfg.has_copy {
-                if !self.stable_pair_at(kernel, clock, 2) {
-                    return "start cp snapshot unresolved".to_string();
-                }
-                self.start_vals_cp = self.end_vals_cp.clone();
-                self.has_end_cut_cp = false;
-                if !all_zero(&self.start_vals_cp) {
-                    return "start cp snapshot nonzero".to_string();
-                }
-            }
-            let baseline = kernel.stats();
-            if !baseline.ok {
-                return format!("start stats: {}", baseline.message);
-            }
-            self.stats_start = baseline;
-            if self.extra_channels() {
-                let ch0 = kernel.stats_at(0);
-                if !ch0.ok {
-                    return format!("start ch0 stats: {}", ch0.message);
-                }
-                self.stats_start_ch0 = ch0;
-                if self.cfg.has_lifecycle {
-                    let blc = kernel.stats_at(1);
-                    if !blc.ok {
-                        return format!("start lc stats: {}", blc.message);
-                    }
-                    self.stats_start_lc = blc;
-                }
-                if self.cfg.has_copy {
-                    let bcp = kernel.stats_at(2);
-                    if !bcp.ok {
-                        return format!("start cp stats: {}", bcp.message);
-                    }
-                    self.stats_start_cp = bcp;
-                }
-            }
+            return self.open_journal(journal, clock);
         }
+        // Loader entries dispatched up front through the
+        // shared startup path, in ordinary, journal,
+        // lifetimes order.
         let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
         if !made.ok {
             return format!("output {}: {}", made.kind, made.message);
@@ -2010,22 +4853,55 @@ impl Collector {
                 return format!("arm copy: {}", armed.message);
             }
         }
-        // Ready means firing is live; R starts a guard later, past in-flight maps.
-        self.ready_ns = clock.now();
-        let t_r = sat_add_u64(self.ready_ns, LIVENESS_GUARD_NS).0;
-        self.live.retarget(self.attach_ns, t_r);
         if self.cfg.has_journal {
             self.journal_data.capture_start = self.attach_ns;
             if !journal.attach().ok {
                 return "journal attach failed".to_string();
             }
         }
+        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() && !lifetimes.attach().ok {
+            return "lifetimes attach failed".to_string();
+        }
+        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() && !dma.attach().ok {
+            return "dma attach failed".to_string();
+        }
+        if self.cfg.has_buffers && !self.cfg.buffers_cell.is_empty() && !buffers.attach().ok {
+            return "buffers attach failed".to_string();
+        }
+        // The attach baseline anchors the late-attach census
+        // before readiness is declared: no workload precedes
+        // it, and the readiness checkpoint already carries it.
+        self.run_direct_map_baseline(clock);
+        // Ready means firing is live; R starts a guard later, past in-flight maps.
+        // Readiness declares once the baseline window closed, so the
+        // readiness checkpoint horizon covers the baseline it carries.
+        self.ready_ns = clock.now();
+        let t_r = sat_add_u64(self.ready_ns, LIVENESS_GUARD_NS).0;
+        self.live.retarget(self.attach_ns, t_r);
         let checkpoint_note = self.checkpoint(writer, self.ready_ns);
         if !checkpoint_note.is_empty() {
             return format!("output readiness checkpoint: {checkpoint_note}");
         }
         if self.cfg.has_journal {
             let note = self.open_journal(journal, clock);
+            if !note.is_empty() {
+                return note;
+            }
+        }
+        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
+            let note = self.open_lifetimes(lifetimes, clock);
+            if !note.is_empty() {
+                return note;
+            }
+        }
+        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+            let note = self.open_dma(dma, clock);
+            if !note.is_empty() {
+                return note;
+            }
+        }
+        if self.cfg.has_buffers && !self.cfg.buffers_cell.is_empty() {
+            let note = self.open_buffers(buffers, clock);
             if !note.is_empty() {
                 return note;
             }
@@ -2062,6 +4938,11 @@ impl Collector {
             }
         }
         self.pool_next_ts = checked_add(self.attach_ns, POOL_SAMPLE_INTERVAL_NS);
+        // The open context sample anchors the resample
+        // ticks at readiness (tick zero); resamples and
+        // the close sample follow in the loop and close
+        // paths.
+        self.sample_context_open(clock);
         println!(
             "ready session={} start_ns={}",
             self.session_id,
@@ -2084,16 +4965,31 @@ impl Collector {
         self.checkpoint_generation += 1;
         let mut note = String::new();
         let snap: Result<Session, EncodeError> = (|| {
-            let mut snapshot = self.assemble()?;
+            let horizon = now.max(self.max_persisted_ts);
+            if horizon == u64::MAX {
+                return Err(EncodeError::new("checkpoint", "window end overflow"));
+            }
+            // The checkpoint assembly runs over the partial
+            // window so the census sweep is preserved (mapping
+            // and context still skip on their unstored scans);
+            // end_ns restores before return so the live run
+            // keeps its running window.
+            let held_end = self.end_ns;
+            self.end_ns = horizon + 1;
+            // Checkpoint assembly publishes coverage but no
+            // lifetimes objects (facts commit only at close);
+            // the flag restores beside end_ns so the closing
+            // assembly still publishes resolved objects.
+            self.assembling_checkpoint = true;
+            let assembled = self.assemble();
+            self.assembling_checkpoint = false;
+            self.end_ns = held_end;
+            let mut snapshot = assembled?;
             snapshot.finalized = false;
             snapshot.end_reason = "checkpoint".to_string();
             snapshot.has_end_reason = true;
             snapshot.has_checkpoint_generation = true;
             snapshot.checkpoint_generation = self.checkpoint_generation;
-            let horizon = now.max(self.max_persisted_ts);
-            if horizon == u64::MAX {
-                return Err(EncodeError::new("checkpoint", "window end overflow"));
-            }
             snapshot.window_end_ns = horizon + 1;
             if self.cfg.has_journal {
                 match self.journal_data.snapshot(
@@ -2125,11 +5021,70 @@ impl Collector {
             snapshot.stop.drain_completed = false;
             snapshot.stop.counters_valid = false;
             snapshot.q_terminal.status = "partial".to_string();
+            // An open window never carries a terminal loss
+            // count: production checkpoints assemble before
+            // any stop completes, so this clear is
+            // unreachable defense in depth, pinned white-box.
+            snapshot.q_terminal.has_loss_count = false;
             snapshot.q_terminal.reason = snapshot.stop.reason.clone();
             snapshot.q_detail.status = "partial".to_string();
             snapshot.q_detail.has_loss_count = false;
             snapshot.q_detail.reason = snapshot.stop.reason.clone();
+            // The preserved sweep row re-grades to the
+            // checkpoint's own partial quality: an open window
+            // never claims complete detail or a loss count,
+            // and the terminal copies the checkpoint terminal.
+            // Status still answers class coverage (loss is
+            // tracked on a separate axis), so it stays as swept.
+            let terminal_loss = if snapshot.q_terminal.has_loss_count {
+                Some(snapshot.q_terminal.loss_count)
+            } else {
+                None
+            };
+            let terminal_status = snapshot.q_terminal.status.clone();
+            let partial = || ChannelQuality {
+                status: "partial".to_string(),
+                loss: None,
+            };
+            let terminal = || ChannelQuality {
+                status: terminal_status.clone(),
+                loss: terminal_loss,
+            };
+            for source in snapshot.exposure.sources.iter_mut() {
+                // The sweep row and the lifetimes row grade the
+                // open window: detail and aggregate partial,
+                // terminal copied from the checkpoint terminal.
+                if source.source_id != SWEEP_SOURCE_ID && source.source_id != LIFETIMES_SOURCE_ID {
+                    continue;
+                }
+                source.quality[DETAIL] = partial();
+                source.quality[AGGREGATE] = partial();
+                source.quality[TERMINAL] = terminal();
+            }
+            for sample in snapshot.exposure.samples.iter_mut() {
+                if sample.source_id != SWEEP_SOURCE_ID {
+                    continue;
+                }
+                sample.quality[DETAIL] = partial();
+                sample.quality[AGGREGATE] = partial();
+                sample.quality[TERMINAL] = terminal();
+            }
             snapshot.has_verdict = false;
+            // The commitment seals last: it binds the final
+            // checkpoint stop, quality, and coverage above.
+            // Journal-content-only and integrity-less
+            // sessions keep v1-only bytes.
+            let journal_content_only = snapshot.has_journal && !snapshot.has_exposure;
+            if snapshot.has_integrity && !journal_content_only {
+                let canonical = match canonical_commitment(&snapshot) {
+                    Ok(canonical) => canonical,
+                    Err(_) => {
+                        return Err(EncodeError::new("checkpoint", "commitment unencodable"));
+                    }
+                };
+                snapshot.has_commitment = true;
+                snapshot.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+            }
             let text = encode_session(&snapshot)?;
             let result = writer.checkpoint(text.as_bytes());
             if result.ok {
@@ -2200,10 +5155,23 @@ impl Collector {
         writer: &mut W,
     ) -> String {
         let mut journal = NativeJournalKernel::new();
-        self.poll_loop_with_journal(kernel, &mut journal, clock, signal, writer)
+        let mut lifetimes = NativeLifetimes::new();
+        let mut dma = NativeDma::new();
+        let mut buffers = NativeBuffers::new();
+        self.poll_loop_with_journal(
+            kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut dma,
+            &mut buffers,
+            clock,
+            signal,
+            writer,
+        )
     }
 
     /// Collect with an explicit journal source.
+    #[allow(clippy::too_many_arguments)]
     pub fn poll_loop_with_journal<
         K: KernelSource,
         J: JournalKernel,
@@ -2214,6 +5182,9 @@ impl Collector {
         &mut self,
         kernel: &mut K,
         journal: &mut J,
+        lifetimes: &mut dyn LifetimesKernel,
+        dma: &mut dyn DmaKernel,
+        buffers: &mut dyn BuffersKernel,
         clock: &mut C,
         signal: &mut G,
         writer: &mut W,
@@ -2264,10 +5235,33 @@ impl Collector {
                     continue;
                 }
             }
+            if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
+                let lifetimes_tick = self.lifetimes_poll(lifetimes, clock, 0);
+                if !lifetimes_tick.is_empty() {
+                    return lifetimes_tick;
+                }
+            }
+            if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+                let dma_tick = self.dma_poll(dma, clock, 0);
+                if !dma_tick.is_empty() {
+                    return dma_tick;
+                }
+            }
+            if self.cfg.has_buffers && !self.cfg.buffers_cell.is_empty() {
+                let buffers_tick = self.buffers_poll(buffers, clock, 0);
+                if !buffers_tick.is_empty() {
+                    return buffers_tick;
+                }
+                self.maybe_scan_buffers(buffers, now);
+            }
             let ptick = self.maybe_sample_pool(clock, writer, now);
             if !ptick.is_empty() {
                 return ptick;
             }
+            // The context resample rides the same loop:
+            // records hold in memory for the close path,
+            // so resampling never fails the run.
+            self.maybe_sample_context(now);
             let remaining_ms = (deadline - now) / 1000000;
             let mut wait = POLL_QUANTUM_MS;
             if remaining_ms < wait as u64 {
@@ -2443,6 +5437,7 @@ impl Collector {
         // dropped devices consume no catalog ids.
         if !is_valid_utf8(&attempt.name) {
             self.rejected += 1;
+            self.attempt_dropped = true;
             return String::new();
         }
         if self.cfg.has_device_filter && !selection_matches(&attempt.name, &self.cfg.device_filter)
@@ -2458,6 +5453,7 @@ impl Collector {
             Err(e) => {
                 if !e.fatal {
                     self.rejected += 1;
+                    self.attempt_dropped = true; // unreachable-defensive: non-fatal UTF8-only, pre-empted at :4079
                     return String::new();
                 }
                 self.rejected += 1;
@@ -2485,7 +5481,66 @@ impl Collector {
         };
         let requested = normalized.requested_bytes;
         let ts = normalized.ts_ns;
-        self.persist_line(writer, line, requested, ts, "bounce_attempt")
+        let res = self.persist_line(writer, line, requested, ts, "bounce_attempt");
+        if res.is_empty() {
+            self.tap_dma_attempt(&normalized);
+        }
+        res
+    }
+
+    /// Retain the latest persisted bounce attempt for the
+    /// dma pre-pass join (bounded, overflow marks
+    /// transport loss) and open its pending op in the
+    /// LIVE registry. Runs after every persisted attempt
+    /// line, so the pending store reflects live evidence
+    /// arrival order: any later live event naming the op
+    /// pairs immediately, and the close path resolves
+    /// against already-open pending ops instead of
+    /// reconstructing them after copy processing. The tap
+    /// transcribes the instantaneous attempt as the
+    /// tick-wide window [ts, ts+1): the same-tick entry
+    /// edge links, while point completions (unmaps)
+    /// still never overlap. Registry-only: the persisted
+    /// attempt line already went out, so nothing here
+    /// double-persists. The hook mirrors the pin shape
+    /// (any admitted dma hook opens; the attempt arm
+    /// ignores namespace).
+    fn tap_dma_attempt(&mut self, normalized: &NormalizedAttempt) {
+        if !self.cfg.has_dma || self.cfg.dma_cell.is_empty() {
+            return;
+        }
+        self.dma_data.push_attempt(
+            DmaBounceAttempt {
+                operation_id: normalized.operation_id.clone(),
+                requested_bytes: normalized.requested_bytes,
+                entry_ns: normalized.ts_ns,
+                exit_ns: normalized.ts_ns.saturating_add(1),
+            },
+            &normalized.device_id,
+        );
+        let ev = Event {
+            session_id: self.session_id.clone(),
+            seq: self.next_seq,
+            ts_ns: normalized.ts_ns.max(1),
+            kind: "bounce_attempt".to_string(),
+            source_hook: "fentry:dma_map_page_attrs".to_string(),
+            source_backend: "tracepoint".to_string(),
+            source_profile_id: self.cfg.profile_id.clone(),
+            source_measurement: "observed".to_string(),
+            bounce: crate::model::event::BounceAttempt {
+                device_id: normalized.device_id.clone(),
+                requested_bytes: normalized.requested_bytes,
+                forced: normalized.forced,
+                operation_id: normalized.operation_id.clone(),
+            },
+            ..Default::default()
+        };
+        if self.registry.normalize(ev, "capture").is_err() {
+            // Malformed tap ids (empty op or device) leave
+            // the pending op unproven: the loss marks, the
+            // run continues — the persisted line stands.
+            self.dma_data.transport_loss = true;
+        }
     }
 
     fn admit_lifecycle<C: ClockSource, G: SignalSource, W: WriterSource>(
@@ -2682,6 +5737,7 @@ impl Collector {
             let detached = kernel.detach();
             self.detach_ns = clock.now();
             self.stop_close(detached.ok);
+            self.attempt_detach_ok = detached.ok;
             if !detached.ok {
                 self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
             }
@@ -2714,6 +5770,7 @@ impl Collector {
                 self.note_unknown("error shutdown".to_string());
             }
             self.confirm(kernel);
+            self.attempt_close_reconciled = true;
             self.stop_drain_busy || !self.stats_drain.ok || self.stats_drain.staged != 0
         } else {
             self.detach_ns = clock.now();
@@ -2721,6 +5778,19 @@ impl Collector {
             false
         };
         self.stop_record_drain(self.stop_drained, drain_busy);
+        // Quiescence equivalence: the one live call site for
+        // observe_quiescence. On success the proof held; a
+        // protocol error from the call follows the misuse
+        // path, never a silent complete. error_close carries
+        // no call site: it never drains, so it can never
+        // qualify.
+        if self.quiescence_equivalent(kernel, drain_busy)
+            && self.stop_ctl.observe_quiescence().is_err()
+        {
+            self.stop_misuse = true;
+            self.result_state = "error".to_string();
+            self.note_unknown("stop protocol misuse".to_string());
+        }
         // The sample must follow the last drain: a new
         // boundary claim invalidates any earlier sample.
         let valid = self.stop_counters_valid();
@@ -2740,6 +5810,12 @@ impl Collector {
         // fact emission and assembly (same before-t_close
         // guarantee as the pool sample).
         self.run_mapping_scan(clock);
+        // Close context sample, closing the resample
+        // span under the same guarantee.
+        self.run_context_close(clock);
+        // Close direct-map re-measurement, closing the
+        // baseline-to-close reconcile window.
+        self.run_direct_map_close(clock);
     }
 
     /// Bounded consume-and-count; every record omitted.
@@ -3047,6 +6123,7 @@ impl Collector {
             let out = self.poll_one(kernel, 0);
             if out.kind == "batch" {
                 self.omit_for_latch();
+                self.confirm_batches += 1;
                 self.note_unknown("post-snapshot activity".to_string());
             } else if out.kind != "timeout" {
                 self.note_unknown("error shutdown".to_string());
@@ -3132,6 +6209,7 @@ impl Collector {
             let detached = kernel.detach();
             self.detach_ns = clock.now();
             self.stop_close(detached.ok);
+            self.attempt_detach_ok = detached.ok;
             if !detached.ok {
                 self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
             }
@@ -3174,6 +6252,10 @@ impl Collector {
         // coverage describe the closing span even when the
         // session outcome is already erroring.
         self.run_mapping_scan(clock);
+        // Same close resample as the success path.
+        self.run_context_close(clock);
+        // Same close re-measurement as the success path.
+        self.run_direct_map_close(clock);
         let valid = self.stop_counters_valid();
         self.stop_ctl.sample_counters(valid);
         let t1 = clock.now();
@@ -3186,9 +6268,37 @@ impl Collector {
 }
 
 impl Collector {
+    /// True when this run's event lines carry the exposure stamp.
+    ///
+    /// The exposure seal requires the exposure stamp on every
+    /// line of an exposure session, and the reader refuses an
+    /// exposure stamp outside one, so the stamp must predict the
+    /// assembled session exactly: no journal leg, plus any
+    /// exposure selection armed. Every armed selection assembles
+    /// its row on both close paths (a failed selection degrades
+    /// to an unavailable row, never a skip), so armed implies an
+    /// exposure session; the host selection additionally needs
+    /// its readiness, which the run stores before startup. The
+    /// degenerate end-before-attach shape assembles no row but
+    /// is unverifiable under either stamp (no timestamp can sit
+    /// inside a reversed window), so it changes no outcome.
+    fn exposure_lines(&self) -> bool {
+        if self.cfg.has_journal {
+            return false;
+        }
+        !self.cfg.census_cell.is_empty()
+            || !self.cfg.mapping_cell.is_empty()
+            || !self.cfg.context_cell.is_empty()
+            || (!self.cfg.host_cell.is_empty() && self.host_readiness.is_some())
+            || (!self.cfg.lifetimes_cell.is_empty() && self.cfg.has_lifetimes)
+            || (!self.cfg.dma_cell.is_empty() && self.cfg.has_dma)
+            || (!self.cfg.buffers_cell.is_empty() && self.cfg.has_buffers)
+    }
+
     /// Stamp the explicit source block on one event.
     fn fill_source(&mut self, ev: &mut Event) {
         ev.journal_version = self.cfg.has_journal;
+        ev.exposure_version = self.exposure_lines();
         ev.session_id = self.session_id.clone();
         ev.seq = self.next_seq;
         self.next_seq += 1;
@@ -3206,6 +6316,7 @@ impl Collector {
     /// this stamp, so evidence refs carry real seqs.
     fn fill_source_hook(&mut self, ev: &mut Event) {
         ev.journal_version = self.cfg.has_journal;
+        ev.exposure_version = self.exposure_lines();
         ev.session_id = self.session_id.clone();
         ev.seq = self.next_seq;
         self.next_seq += 1;
@@ -3247,26 +6358,53 @@ impl Collector {
         (sample, ts)
     }
 
-    fn fact_event(&mut self, fact: &ExposureFact, ts_ns: u64) -> Result<Vec<u8>, EncodeError> {
+    fn fact_event(
+        &mut self,
+        fact: &ExposureFact,
+        ts_ns: u64,
+        hook: &str,
+        backend: &str,
+    ) -> Result<Vec<u8>, EncodeError> {
         let seq = self.next_seq;
         self.next_seq += 1;
-        let ev = Event {
+        // Facts always stamp the exposure version, even on
+        // combined runs where the predicate above is false:
+        // legacy sessions never emit facts, so no consistent
+        // run can strand an exposure fact outside exposure.
+        let mut ev = self.fact_envelope(hook, backend);
+        ev.seq = seq;
+        ev.ts_ns = ts_ns;
+        ev.fact = fact.clone();
+        encode_event_line(&ev)
+    }
+
+    fn fact_envelope(&self, hook: &str, backend: &str) -> Event {
+        Event {
             session_id: self.session_id.clone(),
-            seq,
             journal_version: self.cfg.has_journal,
             exposure_version: true,
-            source_hook: "mapping:snapshot".to_string(),
-            source_backend: "snapshot".to_string(),
+            source_hook: hook.to_string(),
+            source_backend: backend.to_string(),
             source_profile_id: self.cfg.profile_id.clone(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
-            ts_ns,
             kind: "exposure_fact".to_string(),
             has_fact: true,
-            fact: fact.clone(),
             ..Default::default()
-        };
-        encode_event_line(&ev)
+        }
+    }
+
+    fn lifetime_line(
+        ev: &mut Event,
+        fact: &mut ExposureFact,
+        seq: u64,
+    ) -> Result<Vec<u8>, EncodeError> {
+        ev.seq = seq;
+        ev.ts_ns = fact.observed_end;
+        std::mem::swap(&mut ev.fact, fact);
+        let line = encode_event_line(ev);
+        std::mem::swap(&mut ev.fact, fact);
+        line
     }
 
     fn pool_sample_event(
@@ -3280,6 +6418,7 @@ impl Collector {
             session_id: self.session_id.clone(),
             seq,
             journal_version: self.cfg.has_journal,
+            exposure_version: self.exposure_lines(),
             source_hook: "swiotlb:debugfs".to_string(),
             source_backend: "debugfs".to_string(),
             source_profile_id: self.cfg.profile_id.clone(),
@@ -3589,6 +6728,76 @@ impl Collector {
     /// window end the finish path stamps next. Journal-only
     /// captures skip the scan: facts never persist there,
     /// so assembly claims nothing.
+    /// Capture one direct-map traversal point and store it.
+    ///
+    /// Gated on the census admission token like the sweep (the
+    /// traversal rides census capture); refused outcomes store
+    /// as unavailable rows, never as skips.
+    fn run_direct_map_point<C: ClockSource>(&mut self, clock: &mut C, baseline: bool) {
+        if self.cfg.census_cell.is_empty() || self.cfg.journal_only {
+            return;
+        }
+        let handle = if baseline {
+            direct_map::TRAVERSAL_BASELINE_HANDLE
+        } else {
+            direct_map::TRAVERSAL_CLOSE_HANDLE
+        };
+        let start_ns = clock.now();
+        let reader = match open_evidence_reader(&self.cfg.direct_map_root) {
+            Ok(reader) => reader,
+            Err(_) => {
+                let outcome = direct_map::TraversalOutcome::refused(
+                    "quarantined",
+                    start_ns,
+                    clock.now().max(start_ns),
+                );
+                let record = direct_map::TraversalRecord {
+                    outcome,
+                    profile_id: self.cfg.profile_id.clone(),
+                    platform_cell: self.cfg.census_cell.clone(),
+                    evidence_id: handle.to_string(),
+                    gap_evidence: vec!["direct-map-census: evidence root unopenable".to_string()],
+                };
+                self.store_direct_map(record, baseline);
+                return;
+            }
+        };
+        let mut backend = direct_map::NativeTraversal::new(embedded_object("direct-map"));
+        let (record, _) = direct_map::capture_traversal(
+            &reader,
+            &mut backend,
+            &self.cfg.profile_id,
+            &self.cfg.census_cell,
+            handle,
+            clock,
+        );
+        self.store_direct_map(record, baseline);
+    }
+
+    /// Store one traversal point beside its sibling.
+    fn store_direct_map(&mut self, record: direct_map::TraversalRecord, baseline: bool) {
+        let mut stored = self.direct_map.take().unwrap_or_default();
+        if baseline {
+            stored.baseline = Some(record);
+        } else {
+            stored.close = Some(record);
+        }
+        self.direct_map = Some(stored);
+    }
+
+    /// Attach-time interval baseline, ahead of the readiness
+    /// checkpoint and the ready line, so no workload precedes it
+    /// and the earliest recovery already carries it.
+    fn run_direct_map_baseline<C: ClockSource>(&mut self, clock: &mut C) {
+        self.run_direct_map_point(clock, true);
+    }
+
+    /// Close-time re-measurement, beside the mapping scan and
+    /// context close sample, on success and error paths alike.
+    fn run_direct_map_close<C: ClockSource>(&mut self, clock: &mut C) {
+        self.run_direct_map_point(clock, false);
+    }
+
     fn run_mapping_scan<C: ClockSource>(&mut self, clock: &mut C) {
         if self.cfg.mapping_cell.is_empty() || self.cfg.journal_only {
             return;
@@ -3624,6 +6833,332 @@ impl Collector {
             emitted: false,
             residual,
         });
+    }
+
+    /// Classify one context tick over the configured root.
+    ///
+    /// An unopenable root skips every control for the
+    /// tick (the mapping scan degrades its inputs the
+    /// same way); the tick still occupies the series so
+    /// neighbors span it as an explicit gap.
+    fn context_tick_record(&self, tick: u64, now: u64) -> context_scan::TickRecord {
+        let (outcome, swap_pages) = match open_evidence_reader(&self.cfg.context_root) {
+            Ok(reader) => {
+                let swap_pages = if self.cfg.context_cell == "ordinary-linux" {
+                    context_scan::read_swap_pages(&reader)
+                } else {
+                    None
+                };
+                (
+                    context_scan::classify_tick(&context_scan::read_inputs(&reader), tick),
+                    swap_pages,
+                )
+            }
+            Err(_) => (
+                context_scan::TickOutcome {
+                    samples: Vec::new(),
+                    skipped: 4,
+                    skipped_controls: vec!["swap", "dump", "hibernation", "module"],
+                    missing_controls: Vec::new(),
+                    dropped: 0,
+                    bounded: false,
+                },
+                None,
+            ),
+        };
+        context_scan::TickRecord {
+            tick,
+            ts_ns: now,
+            swap_pages,
+            samples: outcome.samples,
+            skipped: outcome.skipped,
+            skipped_controls: outcome.skipped_controls,
+            missing_controls: outcome.missing_controls,
+            dropped: outcome.dropped,
+            bounded: outcome.bounded,
+        }
+    }
+
+    /// Take the open context sample at tick zero.
+    ///
+    /// Runs once at readiness when the context cell is
+    /// admitted (journal-only captures skip: facts never
+    /// persist there, so assembly claims nothing). The
+    /// open stamp anchors every later tick: ticks count
+    /// whole elapsed seconds since this read.
+    fn sample_context_open<C: ClockSource>(&mut self, clock: &mut C) {
+        if self.cfg.context_cell.is_empty() || self.cfg.journal_only {
+            return;
+        }
+        let now = clock.now();
+        let record = self.context_tick_record(0, now);
+        self.context_samples += record.samples.len() as u64;
+        self.context_records.push(record);
+        self.context_next_ts = checked_add(now, context_scan::RESAMPLE_INTERVAL_NS);
+    }
+
+    /// Persist one context resample when due.
+    ///
+    /// Fires at most once per loop iteration on the
+    /// one-second cadence; the resync skips missed ticks
+    /// without backfill bursts, and the reader spans
+    /// them as explicit interval gaps. Resampling stops
+    /// once the held samples plus a worst-case resample
+    /// and close tick would exceed the reader bound, so
+    /// the close sample below always fits; retained
+    /// ticks stop one slot below the same bound, so a
+    /// run of skipped ticks cannot grow the vector
+    /// past it; and resampling stops once the persisted
+    /// gap boundaries plus the close tick's reserve
+    /// would exceed the replay bound, so the finalized
+    /// capture always replays. Any stop marks bounded
+    /// and the terminal gap stays explicit. Records hold
+    /// in memory and persist at close, never mid-capture.
+    fn maybe_sample_context(&mut self, now: u64) {
+        if self.cfg.context_cell.is_empty() || self.cfg.journal_only {
+            return;
+        }
+        let Some(open) = self.context_records.first().map(|record| record.ts_ns) else {
+            return;
+        };
+        if now < self.context_next_ts {
+            return;
+        }
+        self.context_next_ts = checked_add(now, context_scan::RESAMPLE_INTERVAL_NS);
+        if self.context_outer_bounded {
+            return;
+        }
+        if self.context_samples + 2 * context_scan::MAX_TICK_SAMPLES as u64
+            > context_scan::MAX_CONTEXT_SAMPLES as u64
+        {
+            self.context_outer_bounded = true;
+            return;
+        }
+        // Skipped ticks add zero samples and still append
+        // a record, so the sample cap never trips on a
+        // failing control: retained ticks bound at one
+        // slot below the reader bound, preserving the
+        // close slot the same way.
+        if self.context_records.len() + 1 >= context_scan::MAX_CONTEXT_SAMPLES {
+            self.context_outer_bounded = true;
+            return;
+        }
+        let tick = now.saturating_sub(open) / 1_000_000_000;
+        let record = self.context_tick_record(tick, now);
+        self.context_samples += record.samples.len() as u64;
+        self.context_records.push(record);
+        // Gap-boundary reserve: one record adds at most one
+        // span per live control, and the close tick below
+        // adds as many again. Stop bounded (dropping this
+        // resample) before the persisted from/to boundaries
+        // could exceed the replay bound, so the finalized
+        // capture always replays.
+        if context_scan::derive_gaps(&self.context_records).len()
+            + context_scan::MAX_NEW_GAPS_PER_TICK
+            > context_scan::MAX_CONTEXT_GAPS
+        {
+            if let Some(dropped) = self.context_records.pop() {
+                self.context_samples = self
+                    .context_samples
+                    .saturating_sub(dropped.samples.len() as u64);
+            }
+            self.context_outer_bounded = true;
+        }
+    }
+
+    /// Run the close context sample and store the resample.
+    ///
+    /// The close tick always fires (the resample cap
+    /// reserves its worst case); a defensive over-cap
+    /// check stops instead of building a snapshot the
+    /// reader must refuse. Checkpoints never reach here
+    /// (assemble without close), so stored results
+    /// always describe the resample span, strictly
+    /// before the window end the finish path stamps
+    /// next. An empty tick series stores no scan:
+    /// unwritten facts quarantine instead of claiming
+    /// or skipping.
+    fn run_context_close<C: ClockSource>(&mut self, clock: &mut C) {
+        if self.cfg.context_cell.is_empty() || self.cfg.journal_only {
+            return;
+        }
+        let now = clock.now();
+        let computed = match self.context_records.first() {
+            Some(first) => now.saturating_sub(first.ts_ns) / 1_000_000_000,
+            None => 0,
+        };
+        // The close tick advances past its predecessor
+        // when both land in one second, so sample
+        // handles stay unique; the observed interval
+        // keeps the exact read time either way.
+        let tick = match self.context_records.last() {
+            Some(prev) if computed <= prev.tick => prev.tick.saturating_add(1),
+            _ => computed,
+        };
+        if self.context_samples + context_scan::MAX_TICK_SAMPLES as u64
+            > context_scan::MAX_CONTEXT_SAMPLES as u64
+        {
+            self.context_outer_bounded = true;
+        } else {
+            let record = self.context_tick_record(tick, now);
+            self.context_samples += record.samples.len() as u64;
+            self.context_records.push(record);
+            // Defensive gap check beside the sample check
+            // above: the resample reserve keeps room for
+            // this close, but a past-reserve record still
+            // drops instead of finalizing unreadable bytes.
+            if context_scan::derive_gaps(&self.context_records).len()
+                > context_scan::MAX_CONTEXT_GAPS
+            {
+                if let Some(dropped) = self.context_records.pop() {
+                    self.context_samples = self
+                        .context_samples
+                        .saturating_sub(dropped.samples.len() as u64);
+                }
+                self.context_outer_bounded = true;
+            }
+        }
+        let (scan, facts, residual) = if self.context_records.is_empty() {
+            (None, Vec::new(), "quarantined".to_string())
+        } else {
+            match context_scan::scan_ticks(
+                &self.context_records,
+                &self.session_id,
+                self.context_outer_bounded,
+            ) {
+                Ok(shot) => {
+                    let residual = shot.residual.to_string();
+                    match context_scan::project_facts(&shot) {
+                        Ok(facts) => (Some(shot), facts, residual),
+                        Err(_) => (None, Vec::new(), "quarantined".to_string()),
+                    }
+                }
+                Err(_) => (None, Vec::new(), "quarantined".to_string()),
+            }
+        };
+        let start_ns = self
+            .context_records
+            .first()
+            .map(|record| record.ts_ns)
+            .unwrap_or(0);
+        let mut end_ns = self
+            .context_records
+            .last()
+            .map(|record| record.ts_ns)
+            .unwrap_or(0);
+        if end_ns < start_ns {
+            end_ns = start_ns;
+        }
+        self.context = Some(context_scan::ContextStored {
+            scan,
+            start_ns,
+            end_ns,
+            facts,
+            emitted: false,
+            residual,
+        });
+    }
+
+    /// Persist stored context facts as one atomic group.
+    ///
+    /// All-or-none like the mapping group: a failed
+    /// group rolls back and marks the capture errored
+    /// (the close continues, and assembly downgrades
+    /// the coverage to unavailable instead of claiming
+    /// unwritten facts). Only an unopenable or
+    /// unabortable group is unfinalizable.
+    fn context_records<W: WriterSource>(&mut self, writer: &mut W) -> String {
+        let Some(stored) = self.context.as_ref() else {
+            return String::new();
+        };
+        if stored.facts.is_empty() {
+            if let Some(stored) = self.context.as_mut() {
+                stored.emitted = true;
+            }
+            return String::new();
+        }
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return "unfinalizable".to_string();
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let ts = self
+            .context
+            .as_ref()
+            .map(|stored| stored.end_ns)
+            .unwrap_or(0);
+        let mut failed = false;
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        let facts = self
+            .context
+            .as_ref()
+            .map(|stored| stored.facts.clone())
+            .unwrap_or_default();
+        for fact in &facts {
+            // Every fact line stamps the close tick: the
+            // per-tick read stamps live in the fact
+            // interval, while the event line orders the
+            // atomic group at close.
+            match self.fact_event(fact, ts, "context:snapshot", "snapshot") {
+                Ok(line) => lines.push(line),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if !failed {
+            for line in &lines {
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    // A broken writer voids the capture
+                    // (snapshots precedent); plain I/O
+                    // failures degrade below.
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return "unfinalizable".to_string();
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, "exposure_fact");
+                if ts > self.max_persisted_ts {
+                    self.max_persisted_ts = ts;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return "unfinalizable".to_string();
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.closing_error = true;
+            self.result_state = "error".to_string();
+            // Unwritten facts quarantine the row: the
+            // resample may have been clean, but nothing
+            // it found persisted.
+            if let Some(stored) = self.context.as_mut() {
+                stored.residual = "quarantined".to_string();
+            }
+            return String::new();
+        }
+        let ended = writer.group_end();
+        if !ended.ok {
+            self.result_state = "unfinalizable".to_string();
+            return "unfinalizable".to_string();
+        }
+        if let Some(stored) = self.context.as_mut() {
+            stored.emitted = true;
+        }
+        String::new()
     }
 
     /// Persist stored mapping facts as one atomic group.
@@ -3666,7 +7201,7 @@ impl Collector {
             .map(|stored| stored.facts.clone())
             .unwrap_or_default();
         for fact in &facts {
-            match self.fact_event(fact, ts) {
+            match self.fact_event(fact, ts, "mapping:snapshot", "snapshot") {
                 Ok(line) => lines.push(line),
                 Err(_) => {
                     failed = true;
@@ -3823,6 +7358,12 @@ impl Collector {
         let mapping_status = self.mapping_records(writer);
         if !mapping_status.is_empty() {
             return mapping_status;
+        }
+        // Context facts follow the mapping group under
+        // the same ordering guarantee (close-tick end).
+        let context_status = self.context_records(writer);
+        if !context_status.is_empty() {
+            return context_status;
         }
         if !self.unknown_cause.is_empty() {
             match self.gap_event() {
@@ -4048,10 +7589,10 @@ impl Collector {
             return self.drop_unfinalizable(writer);
         }
         self.end_ns = top + 1;
-        if !self.cfg.journal_only && !self.evaluate().is_empty() {
+        if !self.cfg.journal_only && !self.host_only() && !self.evaluate().is_empty() {
             return self.drop_unfinalizable(writer);
         }
-        if !self.cfg.journal_only && !self.closing_records(writer).is_empty() {
+        if !self.cfg.journal_only && !self.host_only() && !self.closing_records(writer).is_empty() {
             return self.drop_unfinalizable(writer);
         }
         if !self.contained() {
@@ -4066,6 +7607,21 @@ impl Collector {
             Ok(mut assembled) => {
                 assembled.has_integrity = true;
                 assembled.integrity = integrity;
+                // The versioned commitment seals after
+                // integrity attaches (it chains the event
+                // digest). Journal-content-only sessions
+                // (0.2.0, journal-only or mixed without
+                // exposure) and integrity-less sessions
+                // keep v1-only bytes.
+                let journal_content_only = assembled.has_journal && !assembled.has_exposure;
+                if assembled.has_integrity && !journal_content_only {
+                    let canonical = match canonical_commitment(&assembled) {
+                        Ok(canonical) => canonical,
+                        Err(_) => return self.drop_unfinalizable(writer),
+                    };
+                    assembled.has_commitment = true;
+                    assembled.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+                }
                 assembled
             }
             Err(_) => return self.drop_unfinalizable(writer),
@@ -4506,6 +8062,13 @@ impl Collector {
         vec![submit, malformed, dropped, missed]
     }
 
+    /// Convert a last measured nanosecond to the exclusive end of a
+    /// close-scan coverage row. Never widen the containing session or
+    /// fabricate coverage for an instant already outside it.
+    fn close_fact_coverage_end(last: u64, session_end: u64) -> u64 {
+        if last < session_end { last + 1 } else { last }
+    }
+
     /// Build the session header for the closed capture.
     //
     // Sequential field writes mirror the behavior source
@@ -4527,6 +8090,23 @@ impl Collector {
         out.asserted_mode_present = false;
         out.env_attestation = "not_performed".to_string();
         out.capture_mode = "live".to_string();
+        // Test-only ordinary fixtures never load or observe a real adapter.
+        #[cfg(test)]
+        if self.synthetic_fixture {
+            out.synthetic = true;
+            out.capture_mode = "synthetic".to_string();
+        }
+        // An asserted host readiness labels the session
+        // synthetic: fixture-root runs only, since live
+        // readers never assert.
+        if self
+            .host_readiness
+            .as_ref()
+            .is_some_and(|ready| ready.asserted)
+        {
+            out.synthetic = true;
+            out.capture_mode = "synthetic".to_string();
+        }
         out.window_start_ns = self.attach_ns;
         out.window_end_ns = self.end_ns;
         out.has_baseline_start_ns = self.has_start_pair;
@@ -4579,24 +8159,30 @@ impl Collector {
         if self.result_state != "error" {
             verdict = self.liveness_verdict();
         }
-        let mut cap = Capability {
-            status: "partial".to_string(),
-            reason: format!(
-                "capture {}, {} attempts persisted; admitted under {}; device detail grouped by observed name scope",
-                self.result_state,
-                format_u64(self.persisted_attempt),
-                self.cfg.profile_id,
-            ),
-            has_profile_id: true,
-            profile_id: self.cfg.profile_id.clone(),
-            ..Default::default()
-        };
-        cap.hooks.push("swiotlb:swiotlb_bounced".to_string());
-        if !self.cfg.grade.is_empty() {
-            cap.has_grade = true;
-            cap.grade = self.cfg.grade.clone();
+        // The catalogue is not evidence that an unselected source ran.
+        let attempt_selected = self.cfg.has_attempt && !self.cfg.journal_only && !self.host_only();
+        if attempt_selected {
+            let mut cap = Capability {
+                status: "partial".to_string(),
+                reason: format!(
+                    "capture {}, {} attempts persisted; admitted under {}; device detail grouped by observed name scope",
+                    self.result_state,
+                    format_u64(self.persisted_attempt),
+                    self.cfg.profile_id,
+                ),
+                has_profile_id: true,
+                profile_id: self.cfg.profile_id.clone(),
+                ..Default::default()
+            };
+            cap.hooks.push("swiotlb:swiotlb_bounced".to_string());
+            if !self.cfg.grade.is_empty() {
+                cap.has_grade = true;
+                cap.grade = self.cfg.grade.clone();
+            }
+            out.cap_bounce_attempts = cap;
+        } else {
+            Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
         }
-        out.cap_bounce_attempts = cap;
         if self.cfg.has_lifecycle {
             let mut lc_cap = Capability {
                 status: "partial".to_string(),
@@ -5046,9 +8632,10 @@ impl Collector {
         out.stop.open_mappings = stop.open_mappings as u64;
         if self.stop_complete() {
             out.q_terminal.status = "complete_for_scope".to_string();
-            out.q_terminal.has_loss_count = false;
+            out.q_terminal.has_loss_count = true;
+            out.q_terminal.loss_count = 0;
             out.q_terminal.scope = "capture finalization".to_string();
-            out.q_terminal.reason = "stop complete: all stages proved".to_string();
+            out.q_terminal.reason = "stop complete: quiescence equivalence proved".to_string();
         } else {
             out.q_terminal.status = "partial".to_string();
             out.q_terminal.has_loss_count = false;
@@ -5277,7 +8864,6 @@ impl Collector {
             out.stop.quiescence_observed = false;
             out.has_verdict = false;
             if self.cfg.journal_only {
-                Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
                 out.q_detail.status = "partial".to_string();
                 out.q_detail.reason =
                     "Journal observed results; missed callbacks not observable.".to_string();
@@ -5302,11 +8888,7 @@ impl Collector {
                 out.q_baseline.has_loss_count = false;
             }
         }
-        while out.evidence.len() > 64 {
-            out.evidence.pop();
-        }
-        if !self.cfg.has_attempt && !self.cfg.journal_only {
-            Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
+        if !attempt_selected && !self.cfg.journal_only {
             out.q_detail.scope = "exposure only".to_string();
         }
         // The census sweep runs at close over the final pool
@@ -5372,6 +8954,47 @@ impl Collector {
             out.exposure.sources.push(swept.coverage);
             out.exposure.samples.extend(swept.samples);
         }
+        // The direct-map baseline emits whenever stored: its
+        // window closed at attach, so checkpoints preserve it
+        // exactly with no re-grade. The close side emits once
+        // its window closed too; at checkpoint time it is
+        // honestly absent. Gap specifics ride provenance
+        // evidence beside the coarse row reasons.
+        if let Some(stored) = self.direct_map.as_ref() {
+            if let Some(baseline) = stored.baseline.as_ref() {
+                let coverage = direct_map::build_traversal_coverage(
+                    &baseline.outcome,
+                    &baseline.profile_id,
+                    &baseline.platform_cell,
+                    &baseline.evidence_id,
+                );
+                let sample =
+                    direct_map::build_traversal_sample(&baseline.outcome, &baseline.evidence_id);
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+                out.exposure.samples.push(sample);
+                for line in &direct_map::fold_gap_evidence(&baseline.gap_evidence) {
+                    Self::provenance(&mut out, "direct-map-census", line);
+                }
+            }
+            if self.end_ns >= self.attach_ns
+                && let Some(close) = stored.close.as_ref()
+            {
+                let coverage = direct_map::build_traversal_coverage(
+                    &close.outcome,
+                    &close.profile_id,
+                    &close.platform_cell,
+                    &close.evidence_id,
+                );
+                let sample = direct_map::build_traversal_sample(&close.outcome, &close.evidence_id);
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+                out.exposure.samples.push(sample);
+                for line in &direct_map::fold_gap_evidence(&close.gap_evidence) {
+                    Self::provenance(&mut out, "direct-map-census", line);
+                }
+            }
+        }
         // The mapping scan runs at close and stores facts
         // plus its read span; checkpoints assemble with no
         // stored scan and skip like the census sweep. A
@@ -5400,9 +9023,509 @@ impl Collector {
                 (true, Some(shot)) => build_coverage(shot, &ctx),
                 _ => build_unavailable_coverage(&stored.residual, &ctx),
             };
+            let mut coverage = coverage;
+            if stored.emitted && !stored.facts.is_empty() {
+                // Fact envelopes are stamped at the last measured instant,
+                // whereas source windows exclude their upper endpoint. Include
+                // that instant only; the sample retains its literal read times.
+                coverage.window_end_ns =
+                    Self::close_fact_coverage_end(stored.end_ns, out.window_end_ns);
+            }
             out.has_exposure = true;
             out.exposure.sources.push(coverage);
             out.exposure.samples.push(sample);
+        }
+        // The context resample runs open, periodic, and
+        // close samples and stores facts plus its read
+        // span; checkpoints assemble with no stored
+        // resample and skip like the mapping scan. A
+        // stored resample whose facts never persisted
+        // (the closing group failed) downgrades to an
+        // unavailable row, never a silent skip: unwritten
+        // facts stay visible as quarantined.
+        if !self.cfg.context_cell.is_empty()
+            && self.end_ns >= self.attach_ns
+            && let Some(stored) = self.context.as_ref()
+        {
+            let terminal_loss = if out.q_terminal.has_loss_count {
+                Some(out.q_terminal.loss_count)
+            } else {
+                None
+            };
+            let ctx = CoverageCtx {
+                profile_id: self.cfg.profile_id.clone(),
+                cell: self.cfg.context_cell.clone(),
+                start_ns: stored.start_ns,
+                end_ns: stored.end_ns,
+                terminal_status: out.q_terminal.status.clone(),
+                terminal_loss,
+            };
+            let (coverage, sample) = match (stored.emitted, stored.scan.as_ref()) {
+                (true, Some(shot)) => context_scan::build_coverage(shot, &ctx),
+                _ => context_scan::build_unavailable_coverage(&stored.residual, &ctx),
+            };
+            let mut coverage = coverage;
+            if stored.emitted && !stored.facts.is_empty() {
+                // Fact envelopes are stamped at the last measured instant,
+                // whereas source windows exclude their upper endpoint. Include
+                // that instant only; the sample retains its literal read times.
+                coverage.window_end_ns =
+                    Self::close_fact_coverage_end(stored.end_ns, out.window_end_ns);
+            }
+            out.has_exposure = true;
+            out.exposure.sources.push(coverage);
+            out.exposure.samples.push(sample);
+        }
+        // Lifetimes resolve at close and persist facts in
+        // the closing group; checkpoints assemble the prefix
+        // resolution with no fact lines yet. An emit failure
+        // quarantines the row with no objects, so no
+        // dangling evidence cites unpersisted lines.
+        if !self.cfg.lifetimes_cell.is_empty()
+            && self.end_ns >= self.attach_ns
+            && (self.cfg.has_lifetimes || self.lifetimes_done)
+        {
+            if self.lifetimes_emit_failed {
+                let coverage = build_unavailable_lifetimes_coverage(
+                    &self.cfg.lifetimes_profile,
+                    &self.cfg.lifetimes_cell,
+                    self.attach_ns,
+                    self.end_ns,
+                );
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+            } else {
+                // Census reconciliation (interval fallback):
+                // census samples assemble before this block, so
+                // their windows read here; the enc delta needs
+                // both stored traversal sides. Without census the
+                // close-time resolution stands unchanged; with
+                // census the resolution re-runs deterministically
+                // (same observations, journal, window, and loss:
+                // only containment references and the verdict
+                // differ) and the verdict persists as one bounded
+                // evidence item. Diverged never forces either side.
+                let census_windows: Vec<CensusWindow> = out
+                    .exposure
+                    .samples
+                    .iter()
+                    .filter(|sample| {
+                        sample.source_id == SWEEP_SOURCE_ID
+                            || sample.source_id == direct_map::TRAVERSAL_SOURCE_ID
+                    })
+                    .map(|sample| CensusWindow {
+                        start_ns: sample.start_time,
+                        end_ns: sample.end_time,
+                        evidence_id: sample.sample_id.clone(),
+                    })
+                    .collect();
+                let enc_delta = match self.direct_map.as_ref() {
+                    Some(stored) => match (stored.baseline.as_ref(), stored.close.as_ref()) {
+                        (Some(baseline), Some(close)) => {
+                            direct_map::enc_marked_delta(baseline, close)
+                        }
+                        _ => None,
+                    },
+                    None => None,
+                };
+                let census_present = !census_windows.is_empty() || enc_delta.is_some();
+                // Re-resolution reuses the lifetime observation
+                // window, never the session window.
+                let cached = self.lifetimes_resolved.as_ref().filter(|_| !census_present);
+                let (dropped, verdict) = if let Some(resolved) = cached {
+                    if !self.assembling_checkpoint {
+                        out.exposure.objects.extend_from_slice(&resolved.objects);
+                    }
+                    (resolved.dropped_out_of_window, resolved.crosscheck.clone())
+                } else if self.assembling_checkpoint {
+                    let (dropped, verdict) = super::lifetime_resolver::checkpoint_projection(
+                        &self.lifetimes_data.observations,
+                        self.lifetimes_window_start(),
+                        self.lifetimes_window_end(u64::MAX),
+                        enc_delta,
+                    );
+                    (dropped, verdict.to_owned())
+                } else {
+                    let input = ResolverInput {
+                        observations: self.lifetimes_data.observations.clone(),
+                        journal: self.lifetimes_data.journal.clone(),
+                        window_start_ns: self.lifetimes_window_start(),
+                        window_end_ns: self.lifetimes_window_end(u64::MAX),
+                        transport_loss: self.lifetimes_data.transport_loss,
+                        census_windows,
+                        enc_delta,
+                    };
+                    let resolved = resolve_lifetimes(&input);
+                    out.exposure.objects.extend(resolved.objects);
+                    (resolved.dropped_out_of_window, resolved.crosscheck)
+                };
+                // The row spans lifetime observation, not the
+                // session: stamped control transitions while
+                // they exist, session frame only before.
+                let coverage = build_lifetimes_coverage(
+                    &self.cfg.lifetimes_profile,
+                    &self.cfg.lifetimes_cell,
+                    self.lifetimes_window_start(),
+                    self.lifetimes_window_end(self.end_ns),
+                    &self.lifetimes_data,
+                    &self.lifetimes_close,
+                );
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+                if census_present {
+                    out.evidence.push(EvidenceItem {
+                        item_type: "lifetimes-census-crosscheck".to_string(),
+                        source: "object-lineage".to_string(),
+                        interpretation: truncate_text(&verdict, 512),
+                    });
+                }
+                let loss = self.lifetimes_data.invalid_records + self.lifetimes_data.unretained;
+                if loss > 0 {
+                    Self::provenance(&mut out, "object-lineage", &format!("invalid={loss}"));
+                }
+                // The resolver's window-drop count persists as one
+                // bounded provenance item, never silently: drops
+                // are edge effects, not loss, so they ride their
+                // own item beside the invalid count.
+                if dropped > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "object-lineage",
+                        &format!("dropped_out_of_window={dropped}"),
+                    );
+                }
+                // The generation-overlap fallback names its
+                // cause beside the loss it folds into: the
+                // sticky bit is presence-only, so the item is
+                // one fixed token, never a count.
+                if self.lifetimes_data.overlap_fallback {
+                    Self::provenance(&mut out, "object-lineage", "generation_overlap_fallback");
+                }
+            }
+        }
+        // Host rows assemble exactly four, one per catalog
+        // host source in catalog order: admitted sources
+        // through the admitted builder; inapplicable
+        // sources as not_applicable; undecided Hyper-V
+        // pairs as unavailable with lease-pending. Facts
+        // persist in the closing group, so checkpoints
+        // carry rows but zero objects; an emit failure
+        // quarantines the admitted rows with no objects.
+        if !self.cfg.host_cell.is_empty() && self.end_ns >= self.attach_ns {
+            // Readiness is always set on the host path (the
+            // run stores it before startup); without it no
+            // host row assembles.
+            if let Some(readiness) = self.host_readiness.clone() {
+                let capture = HostCapture {
+                    transport_loss: self.host_data.transport_loss,
+                    detail_loss: Some(self.host_data.detail_drops),
+                    identity_clean: self.host_data.identity_failures == 0,
+                    counters_read: self.host_data.final_counters_read,
+                };
+                for source in [
+                    "ghcb-exceptions",
+                    "tdx-conversions",
+                    "tdx-ve-metadata",
+                    "vmbus-channels",
+                ] {
+                    let admitted = readiness.sources.iter().any(|id| id == source);
+                    let coverage = if admitted && !self.host_emit_failed {
+                        build_host_coverage(
+                            source,
+                            &readiness,
+                            self.host_window_start(),
+                            self.host_window_end(self.end_ns),
+                            &capture,
+                            &self.host_close,
+                        )
+                    } else if admitted {
+                        build_unavailable_host_coverage(
+                            source,
+                            &readiness.profile_id,
+                            &readiness.cell,
+                            "unavailable",
+                            "quarantined",
+                            self.host_window_start(),
+                            self.host_window_end(self.end_ns),
+                        )
+                    } else {
+                        let (status, reason) = host_fallback_status(source, &readiness.cell);
+                        build_unavailable_host_coverage(
+                            source,
+                            &readiness.profile_id,
+                            &readiness.cell,
+                            status,
+                            reason,
+                            self.host_window_start(),
+                            self.host_window_end(self.end_ns),
+                        )
+                    };
+                    out.has_exposure = true;
+                    out.exposure.sources.push(coverage);
+                }
+                if !self.assembling_checkpoint && !self.host_emit_failed {
+                    out.exposure.objects.extend(build_host_objects(
+                        &self.host_data.facts,
+                        self.host_data.transport_loss,
+                    ));
+                }
+                if self.host_data.detail_drops > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "host-interfaces",
+                        &format!("detail_drops={}", self.host_data.detail_drops),
+                    );
+                }
+                if self.host_data.identity_failures > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "host-interfaces",
+                        &format!("identity_failures={}", self.host_data.identity_failures),
+                    );
+                }
+            }
+        }
+        // Dma resolves at close and persists facts plus
+        // outer events in the closing groups; checkpoints
+        // assemble the prefix resolution with no lines yet.
+        // An emit failure quarantines the row with no
+        // objects, so no dangling evidence cites unpersisted
+        // lines. The two ledgers reconcile independently:
+        // no queue/op join runs here.
+        if !self.cfg.dma_cell.is_empty()
+            && self.end_ns >= self.attach_ns
+            && (self.cfg.has_dma || self.dma_done)
+        {
+            if self.cfg.dma_profile == super::dma::DMA_PAGE_PROFILE {
+                Self::provenance(
+                    &mut out,
+                    "dma-virtio-paths.observation_scope",
+                    "page map/unmap and coherent alloc/free only; scatter-gather and virtio queue coverage not selected",
+                );
+            }
+            if self.dma_emit_failed {
+                let coverage = build_unavailable_dma_coverage(
+                    &self.cfg.dma_profile,
+                    &self.cfg.dma_cell,
+                    self.attach_ns,
+                    self.end_ns,
+                );
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+            } else {
+                let (queue_input, op_input) = self.dma_resolve_inputs();
+                let queues = match self.dma_queues_resolved.clone() {
+                    Some(resolved) => resolved,
+                    None => resolve_dma_queues(&queue_input),
+                };
+                let ops = match self.dma_ops_resolved.clone() {
+                    Some(resolved) => resolved,
+                    None => resolve_dma_operations(&op_input),
+                };
+                // The row spans dma observation, not the
+                // session: stamped control transitions while
+                // they exist, session frame only before.
+                let coverage = build_dma_coverage(
+                    &self.cfg.dma_profile,
+                    &self.cfg.dma_cell,
+                    self.dma_window_start(),
+                    self.dma_window_end(self.end_ns),
+                    &self.dma_data,
+                    &self.dma_close,
+                );
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+                // Checkpoint objects build only from committed
+                // evidence: dma facts persist in the closing
+                // groups, so a checkpoint snapshot carries the
+                // coverage row but zero objects.
+                if !self.assembling_checkpoint {
+                    out.exposure.objects.extend(queues.objects.clone());
+                }
+                if self.dma_data.invalid_records > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "dma-virtio-paths",
+                        &format!("invalid={}", self.dma_data.invalid_records),
+                    );
+                }
+                // Both ledgers' window-drop counts persist as
+                // one bounded provenance item each, never
+                // silently: drops are edge effects, not loss,
+                // so they ride their own items beside the
+                // invalid count.
+                let dropped = queues.dropped_out_of_window + ops.dropped_out_of_window;
+                if dropped > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "dma-virtio-paths",
+                        &format!("dropped_out_of_window={dropped}"),
+                    );
+                }
+                // A truncated join names its cause beside
+                // the loss it folds into: the candidate
+                // relation is unproven, so every unlinked
+                // completion resolved unknown.
+                if ops.join_truncated {
+                    Self::provenance(&mut out, "dma-virtio-paths", "join_truncated");
+                }
+                // Probe-quarantined exits (mismatched exits
+                // refused at the bound) persist as one bounded
+                // item from the final counter snapshot: they
+                // are refused observations, never silent.
+                if self.dma_counts.len() == DMA_NATIVE_COUNTERS {
+                    let quarantined = self.dma_counts[super::dma::DM_CNT_QUARANTINED];
+                    if quarantined > 0 {
+                        Self::provenance(
+                            &mut out,
+                            "dma-virtio-paths",
+                            &format!("quarantined_on_bound={quarantined}"),
+                        );
+                    }
+                }
+            }
+        }
+        // Buffers resolve at close and persist facts in the
+        // closing group; checkpoints assemble the prefix
+        // resolution with no fact lines yet. An emit failure
+        // quarantines the row with no objects, so no
+        // dangling evidence cites unpersisted lines.
+        if !self.cfg.buffers_cell.is_empty()
+            && self.end_ns >= self.attach_ns
+            && (self.cfg.has_buffers || self.buffers_done)
+        {
+            if self.buffers_emit_failed {
+                let coverage = build_unavailable_buffers_coverage(
+                    &self.cfg.buffers_profile,
+                    &self.cfg.buffers_cell,
+                    self.attach_ns,
+                    self.end_ns,
+                );
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+            } else {
+                let resolved = self
+                    .buffers_resolved
+                    .clone()
+                    .unwrap_or_else(|| self.resolve_scoped_buffers());
+                // The row spans buffers observation, not the
+                // session: stamped control transitions while
+                // they exist, session frame only before.
+                let mut coverage = build_buffers_coverage(
+                    &self.cfg.buffers_profile,
+                    &self.cfg.buffers_cell,
+                    self.buffers_window_start(),
+                    self.buffers_window_end(self.end_ns),
+                    &self.buffers_data,
+                    &self.buffers_close,
+                );
+                if !self.buffers_scope().scans() {
+                    coverage.quality[BASELINE] = ChannelQuality {
+                        status: "unavailable".to_string(),
+                        loss: None,
+                    };
+                    Self::provenance(
+                        &mut out,
+                        "heap-dmabuf-objects.observation_scope",
+                        "events-only; baseline enumeration not requested",
+                    );
+                }
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+                // Checkpoint objects build only from committed
+                // evidence: buffers facts persist in the closing
+                // groups, so a checkpoint snapshot carries the
+                // coverage row but zero objects.
+                if !self.assembling_checkpoint {
+                    out.exposure.objects.extend(resolved.objects.clone());
+                    if let Some(join) = resolved.allocation_join_counts.evidence() {
+                        Self::provenance(
+                            &mut out,
+                            super::buffer_ledger::ALLOCATION_JOIN_EVIDENCE,
+                            &join,
+                        );
+                    }
+                }
+                if self.buffers_data.invalid_records > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "heap-dmabuf-objects",
+                        &format!("invalid={}", self.buffers_data.invalid_records),
+                    );
+                }
+                if resolved.dropped_out_of_window > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "heap-dmabuf-objects",
+                        &format!("dropped_out_of_window={}", resolved.dropped_out_of_window),
+                    );
+                }
+                if resolved.identity_failures > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "heap-dmabuf-objects",
+                        &format!("identity_failure={}", resolved.identity_failures),
+                    );
+                }
+                // The generation-overlap fallback names its
+                // cause beside the loss it folds into: the
+                // sticky bit is presence-only, so the item is
+                // one fixed token, never a count.
+                if self.buffers_data.overlap_fallback {
+                    Self::provenance(
+                        &mut out,
+                        "heap-dmabuf-objects",
+                        "generation_overlap_fallback",
+                    );
+                }
+                if self.buffers_counts.len() == BUFFERS_NATIVE_COUNTERS {
+                    let quarantined = self.buffers_counts[super::buffers::BF_CNT_QUARANTINED];
+                    if quarantined > 0 {
+                        Self::provenance(
+                            &mut out,
+                            "heap-dmabuf-objects",
+                            &format!("quarantined_on_bound={quarantined}"),
+                        );
+                    }
+                }
+            }
+        }
+        // A hook-type split adds no stream records. This typed sample
+        // is commitment-bound; generic environment evidence is not.
+        if !self.assembling_checkpoint
+            && self.dma_done
+            && !self.dma_emit_failed
+            && self.cfg.dma_profile != super::dma::DMA_PAGE_PROFILE
+            && out.exposure.samples.len() < MAX_BASELINE_SAMPLES
+            && let Some(queues) = &self.dma_queues_resolved
+            && let Some(source) = out
+                .exposure
+                .sources
+                .iter()
+                .find(|row| row.source_id == super::dma::DMA_SOURCE_ID)
+        {
+            let producer_unlinked = if self.dma_close.ok() && !self.dma_data.transport_loss {
+                self.dma_counts
+                    .get(super::dma::DM_CNT_UNLINKED_USE)
+                    .copied()
+            } else {
+                None
+            };
+            if let Some(sample) =
+                super::dma_ledger::VirtioHookMix::from_queues(queues, producer_unlinked)
+                    // A zero requires the confirmed close timestamp, never
+                    // the session-end fallback used by an unsettled window.
+                    .filter(|mix| mix.retained() != Some(0) || self.dma_close_ns != 0)
+                    .and_then(|mix| mix.sample(source, self.dma_data.queues.len() as u64))
+            {
+                out.exposure.samples.push(sample);
+            }
+        }
+        // Session-wide evidence cap, enforced after every append
+        // (traversal diagnostics included): the reader refuses
+        // oversize arrays, so assembled sessions never exceed it.
+        while out.evidence.len() > MAX_EVIDENCE_ITEMS {
+            out.evidence.pop();
         }
         Ok(out)
     }
@@ -7478,6 +11601,10 @@ pub(crate) mod script {
 }
 
 #[cfg(test)]
+#[path = "ordinary_examples.rs"]
+mod ordinary_examples;
+
+#[cfg(test)]
 mod tests {
     use super::script::{
         AppendFault, DropWriter, RunOpts, ScriptClock, ScriptKernel, ScriptSignal, ScriptWriter,
@@ -7488,15 +11615,22 @@ mod tests {
     };
     use super::{
         CNT_EMITTED, CNT_FLAGS, Collector, CollectorConfig, EXIT_ERROR, EXIT_OK, EXIT_PARTIAL,
-        EXIT_REFUSAL, FLAG_ARGCNT, MissOut, StatsOut, aggregate_reason, all_zero,
-        byte_coverage_valid, byte_identity, checked_add, count_identity, counters_valid,
+        EXIT_REFUSAL, FLAG_ARGCNT, FLAG_OBSERVED_WRAP, FLAG_SUBMIT_WRAP, MissOut, NativeBuffers,
+        NativeDma, NativeLifetimes, PollOut, RunResult, SnapOut, StatsOut, aggregate_reason,
+        all_zero, byte_coverage_valid, byte_identity, checked_add, count_identity, counters_valid,
         detail_reason_known, detail_reason_unknown, detection_for, env_mode_for, identity_estimate,
         op_limited, stable_cut, submit_valid,
     };
+    use crate::analysis::exposure_policy::{EvalInput, evaluate};
+    use crate::capture::exposure_records::{
+        snapshot_json, snapshot_scope_inputs, verify_sealed_snapshot,
+    };
+    use crate::capture::journal_capture::{JournalCounters, JournalKernel, JournalPoll};
     use crate::capture::live::WriterSource;
     use crate::model::exposure::{DETAIL, TERMINAL};
     use crate::model::session::{Session, parse_session};
     use crate::platform::outcome::OpOut;
+    use crate::platform::policy_reader::parse_policy_text;
     use crate::platform::test_support::TestDir;
 
     fn stop_session(cap: &str) -> Session {
@@ -7511,6 +11645,188 @@ mod tests {
         assert!(op_limited(4194304));
         assert!(op_limited(4194305));
         assert!(op_limited(u64::MAX));
+    }
+
+    #[test]
+    fn dma_tap_opens_pending_live_for_later_copies() {
+        // The attempt tap opens the pending op in the
+        // LIVE registry at persist time — before any
+        // later live copy normalizes — never
+        // reconstructed at close after copy processing.
+        // A live copy naming the tapped op therefore
+        // pairs through the pending store immediately.
+        use crate::capture::dma_ledger::admit_dma_hooks;
+        use crate::capture::lifecycle::HOOK_BOUNCE;
+        use crate::capture::normalize::NormalizedAttempt;
+        use crate::model::event::Event;
+        let cfg = CollectorConfig {
+            has_dma: true,
+            dma_cell: "ordinary-linux".to_string(),
+            ..Default::default()
+        };
+        let mut collector = Collector::new(cfg);
+        admit_dma_hooks(&mut collector.registry).expect("dma hooks admit");
+        collector
+            .registry
+            .admit_hook(HOOK_BOUNCE, "tlb-phys")
+            .expect("copy hook admits");
+        collector.tap_dma_attempt(&NormalizedAttempt {
+            device_id: "d000001".to_string(),
+            requested_bytes: 4096,
+            forced: true,
+            operation_id: "op9".to_string(),
+            ts_ns: 100,
+        });
+        let mut ev = Event {
+            kind: "copy".to_string(),
+            source_hook: HOOK_BOUNCE.to_string(),
+            ..Default::default()
+        };
+        ev.copy.operation_id = "op9".to_string();
+        let out = collector
+            .registry
+            .normalize(ev, "capture")
+            .expect("copy normalizes");
+        assert_eq!(
+            out.source_correlation, "direct",
+            "a live copy under the tapped op pairs live"
+        );
+    }
+
+    #[test]
+    fn startup_guarded_refuses_before_any_body() {
+        // The one startup path decides the guard
+        // first — over budget refuses with zero body runs,
+        // so no caller can move the guard below a loader.
+        use crate::capture::budget::BudgetLoader;
+        use crate::capture::collector::{startup_guarded, startup_loaders};
+        let cfg = CollectorConfig {
+            has_attempt: true,
+            has_journal: true,
+            ..CollectorConfig::default()
+        };
+        let loaders = startup_loaders(&cfg);
+        assert_eq!(loaders, vec![BudgetLoader::Ordinary, BudgetLoader::Journal]);
+        let overrides = vec![(BudgetLoader::Ordinary, u64::MAX)];
+        let mut ran: Vec<BudgetLoader> = Vec::new();
+        let mut sink: Vec<u8> = Vec::new();
+        let outcome = startup_guarded(&cfg, &overrides, true, &mut sink, &loaders, |loader| {
+            ran.push(loader);
+            Ok(())
+        });
+        let reason = outcome.expect_err("over budget refuses");
+        assert!(
+            reason.starts_with("aggregate-over-budget: total "),
+            "{reason}"
+        );
+        assert!(ran.is_empty(), "zero body runs: {ran:?}");
+        let text = String::from_utf8(sink).expect("utf-8 sink");
+        assert!(text.contains("budget verdict=over-budget"), "{text}");
+        assert!(!text.contains("loader-enter"), "{text}");
+    }
+
+    #[test]
+    fn startup_guarded_dispatches_fit_loaders_in_order() {
+        // Fit dispatches every listed loader in
+        // order through the marker wrapper, guard line
+        // first; a body failure stops dispatch with its own
+        // message and later bodies never run.
+        use crate::capture::budget::BudgetLoader;
+        use crate::capture::collector::{startup_guarded, startup_loaders};
+        let cfg = CollectorConfig {
+            has_attempt: true,
+            has_journal: true,
+            ..CollectorConfig::default()
+        };
+        let loaders = startup_loaders(&cfg);
+        let mut ran: Vec<BudgetLoader> = Vec::new();
+        let mut sink: Vec<u8> = Vec::new();
+        let outcome = startup_guarded(&cfg, &[], true, &mut sink, &loaders, |loader| {
+            ran.push(loader);
+            Ok(())
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(ran, loaders);
+        let text = String::from_utf8(sink).expect("utf-8 sink");
+        let guard = text.find("budget verdict=fit").expect("guard line");
+        assert!(!text[..guard].contains("loader-enter"), "{text}");
+        let first = text
+            .find("loader-enter id=ordinary")
+            .expect("ordinary marker");
+        let second = text
+            .find("loader-enter id=journal")
+            .expect("journal marker");
+        assert!(guard < first && first < second, "{text}");
+        // Body failure stops dispatch.
+        let mut ran: Vec<BudgetLoader> = Vec::new();
+        let mut sink: Vec<u8> = Vec::new();
+        let outcome = startup_guarded(&cfg, &[], true, &mut sink, &loaders, |loader| {
+            ran.push(loader);
+            if loader == BudgetLoader::Ordinary {
+                return Err("load: boom".to_string());
+            }
+            Ok(())
+        });
+        assert_eq!(outcome, Err("load: boom".to_string()));
+        assert_eq!(ran, vec![BudgetLoader::Ordinary]);
+    }
+
+    #[test]
+    fn startup_loaders_derive_from_config() {
+        // The production dispatch list is the
+        // gate selection minus the lazy DirectMap entry,
+        // and minus Ordinary under journal-only (the early
+        // return never opens the ordinary session).
+        use crate::capture::budget::BudgetLoader;
+        use crate::capture::collector::startup_loaders;
+        // The default selects Ordinary (attempts on); the
+        // exposure-only empty set needs attempts off.
+        let empty = CollectorConfig {
+            has_attempt: false,
+            ..CollectorConfig::default()
+        };
+        assert!(startup_loaders(&empty).is_empty());
+        let ordinary = CollectorConfig::default();
+        assert_eq!(startup_loaders(&ordinary), vec![BudgetLoader::Ordinary]);
+        let journal_only = CollectorConfig {
+            has_attempt: false,
+            has_journal: true,
+            journal_only: true,
+            ..CollectorConfig::default()
+        };
+        assert_eq!(startup_loaders(&journal_only), vec![BudgetLoader::Journal]);
+        let mixed = CollectorConfig {
+            has_attempt: true,
+            has_journal: true,
+            has_lifetimes: true,
+            lifetimes_cell: "cell".to_string(),
+            census_cell: "cell".to_string(),
+            ..CollectorConfig::default()
+        };
+        assert_eq!(
+            startup_loaders(&mixed),
+            vec![
+                BudgetLoader::Ordinary,
+                BudgetLoader::Journal,
+                BudgetLoader::Lifetimes
+            ]
+        );
+        // Lifetimes without a cell selects nothing; a
+        // hypothetical journal-only plus attempt config
+        // still dispatches journal alone.
+        let unbound = CollectorConfig {
+            has_attempt: false,
+            has_lifetimes: true,
+            ..CollectorConfig::default()
+        };
+        assert!(startup_loaders(&unbound).is_empty());
+        let skewed = CollectorConfig {
+            has_attempt: true,
+            has_journal: true,
+            journal_only: true,
+            ..CollectorConfig::default()
+        };
+        assert_eq!(startup_loaders(&skewed), vec![BudgetLoader::Journal]);
     }
 
     #[test]
@@ -7958,10 +12274,12 @@ mod tests {
     #[test]
     fn closeout_records_stop_evidence() {
         // A scripted full run records exact terminal stop
-        // evidence: admission closed, quiescence unproven (no
-        // kernel protocol observes it), three drained batches,
-        // valid end counters. A finalized capture exits
-        // 0; completeness rides in the session verdict.
+        // evidence: admission closed, quiescence unproven (the
+        // confirm final moves past the drain snapshot, latching
+        // post-snapshot activity, so the equivalence proof
+        // fails), three drained batches, valid end counters. A
+        // finalized capture exits 0; completeness rides in the
+        // session verdict.
         let (exit_code, tmp) = stop_run_evidence(false);
         assert_eq!(exit_code, 0);
         let s = stop_session(&format!("{}/cap", tmp.as_str()));
@@ -8169,6 +12487,15 @@ mod tests {
             .to_string()
     }
 
+    fn context_fixture(name: &str) -> String {
+        crate::platform::test_support::repo_root()
+            .join("tests/fixtures/context")
+            .join(name)
+            .to_str()
+            .expect("fixture path must be UTF-8")
+            .to_string()
+    }
+
     fn line_kind(line: &str) -> String {
         let tag = "\"kind\":\"";
         if let Some(at) = line.find(tag) {
@@ -8238,6 +12565,10 @@ mod tests {
             pool_root: tmp.as_str().to_string(),
             has_attempt: false,
             census_cell: "ordinary-linux".to_string(),
+            // The traversal reads fixture roots only: the bare
+            // tmp dir has no meta.txt, so both points refuse
+            // deterministically with no live-host reads.
+            direct_map_root: tmp.as_str().to_string(),
             ..Default::default()
         };
         let mut kernel = ScriptKernel::new();
@@ -8266,14 +12597,18 @@ mod tests {
         assert!(kernel.calls.is_empty());
         let session = read_text(&format!("{}/cap/session.json", tmp.as_str()));
         assert!(
-            session.contains("\"schema_version\":\"0.3.0\""),
+            session.contains("\"schema_version\":\"0.3.2\""),
             "{session}"
         );
         let parsed = parse_session(session.as_bytes()).expect("parses");
         assert!(parsed.has_exposure);
-        assert_eq!(parsed.exposure.sources.len(), 1);
+        assert_eq!(parsed.exposure.sources.len(), 3);
         assert_eq!(parsed.exposure.sources[0].source_id, "sharing-census");
-        assert_eq!(parsed.exposure.samples.len(), 2);
+        assert_eq!(parsed.exposure.sources[1].source_id, "direct-map-census");
+        assert_eq!(parsed.exposure.sources[2].source_id, "direct-map-census");
+        assert_eq!(parsed.exposure.sources[1].status, "unavailable");
+        assert_eq!(parsed.exposure.sources[2].status, "unavailable");
+        assert_eq!(parsed.exposure.samples.len(), 4);
     }
 
     #[test]
@@ -8316,7 +12651,7 @@ mod tests {
         assert!(kernel.calls.is_empty());
         let session = read_text(&format!("{}/cap/session.json", tmp.as_str()));
         assert!(
-            session.contains("\"schema_version\":\"0.3.0\""),
+            session.contains("\"schema_version\":\"0.3.2\""),
             "{session}"
         );
         let parsed = parse_session(session.as_bytes()).expect("parses");
@@ -8356,9 +12691,208 @@ mod tests {
         assert_eq!(parsed.exposure.samples.len(), 1);
         let sample = &parsed.exposure.samples[0];
         assert_eq!(sample.sample_id, "mapping-sweep-count");
-        assert_eq!(sample.counts.len(), 4);
+        assert_eq!(sample.counts.len(), 10);
+        for (name, value) in [
+            ("dax-extents-measured", 1),
+            ("dax-extents-redacted", 0),
+            ("dax-extents-unqualified", 0),
+            ("mmio-extents-measured", 1),
+            ("mmio-extents-redacted", 1),
+            ("mmio-extents-unqualified", 0),
+        ] {
+            assert!(
+                sample.counts.contains(&(name.into(), value)),
+                "{name} not preserved in the recorded sample"
+            );
+        }
         let events = read_text(&format!("{}/cap/events.ndjson", tmp.as_str()));
         assert_eq!(count_occurrences(&events, "\"exposure_fact\""), 3);
+    }
+
+    #[test]
+    fn mapping_dax_device_count_record_and_replay_preserves_unknown() {
+        use crate::capture::reader::{default_limits, read_capture};
+
+        for known in [true, false] {
+            let tmp = TestDir::create("memveil-dax-count-replay").expect("mkdtemp");
+            // An empty fixture root has neither PCI nor DAX sysfs.
+            // A valid header lets the evidence reader distinguish
+            // absent sources from an unopenable fixture.
+            let blind = tmp.path().join("blind");
+            std::fs::create_dir(&blind).expect("fixture dir");
+            std::fs::write(
+                blind.join("meta.txt"),
+                "arch=x86_64\nrelease=7.0.0-test\neuid=0\n",
+            )
+            .expect("fixture header");
+            let root = if known {
+                mapping_fixture("no-dax")
+            } else {
+                blind.to_str().expect("utf8").to_string()
+            };
+            let output = format!("{}/cap", tmp.as_str());
+            let cfg = CollectorConfig {
+                duration_s: 1,
+                max_events_bytes: 134217728,
+                output: output.clone(),
+                profile_id: "test-profile-1".to_string(),
+                pid: 4242,
+                has_pool_sample: true,
+                pool_root: tmp.as_str().to_string(),
+                has_attempt: false,
+                mapping_cell: "ordinary-linux".to_string(),
+                mapping_root: root,
+                ..Default::default()
+            };
+            let mut kernel = ScriptKernel::new();
+            let mut clock = ScriptClock::new();
+            clock.add(0);
+            let mut signal = ScriptSignal::new();
+            signal.add("pending");
+            let mut writer = ScriptWriter::new();
+            let result = Collector::new(cfg).run(&mut kernel, &mut clock, &mut signal, &mut writer);
+            assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+            assert!(kernel.calls.is_empty());
+
+            let replay = read_capture(&output, false, default_limits()).expect("replay capture");
+            let sample = replay
+                .session
+                .exposure
+                .samples
+                .iter()
+                .find(|sample| sample.sample_id == "mapping-sweep-count")
+                .expect("mapping sample");
+            let dax_count = sample
+                .counts
+                .iter()
+                .find(|(name, _)| name == "dax-devices")
+                .map(|(_, count)| *count);
+            assert_eq!(dax_count, if known { Some(0) } else { None });
+        }
+    }
+
+    #[test]
+    fn mapping_only_dax_listing_replays_as_independent_retained_count() {
+        use crate::analysis::exposure_compare::extract_side_with_readouts;
+        use crate::capture::reader::{default_limits, read_capture};
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        for (case, expected) in [
+            ("empty", Some(0)),
+            ("one", Some(1)),
+            ("missing", None),
+            ("failed", None),
+        ] {
+            let tmp = TestDir::create("memveil-dax-only-replay").expect("mkdtemp");
+            let root = tmp.path().join("fixture");
+            std::fs::create_dir(&root).expect("fixture dir");
+            std::fs::write(
+                root.join("meta.txt"),
+                "arch=x86_64\nrelease=7.0.0-test\neuid=0\n",
+            )
+            .expect("fixture header");
+            if case != "missing" {
+                let dax = root.join("sys/bus/dax/devices");
+                std::fs::create_dir_all(&dax).expect("fixture DAX directory");
+                if case != "empty" {
+                    std::fs::create_dir(dax.join("synthetic-entry")).expect("one inert entry");
+                }
+                if case == "failed" {
+                    // A valid prefix must not become an exact count when
+                    // the bounded reader refuses one undecodable name.
+                    let name = OsStr::from_bytes(b"synthetic-\xff");
+                    std::fs::create_dir(dax.join(name)).expect("unreadable synthetic name");
+                }
+            }
+            let output = tmp.path().join("capture");
+            let cfg = CollectorConfig {
+                duration_s: 1,
+                max_events_bytes: 8 << 20,
+                output: output.to_str().expect("utf-8 path").into(),
+                profile_id: "synthetic-dax-only".into(),
+                has_attempt: false,
+                mapping_cell: "ordinary-linux".into(),
+                mapping_root: root.to_str().expect("utf-8 root").into(),
+                ..Default::default()
+            };
+            let mut kernel = ScriptKernel::new();
+            let mut clock = ScriptClock::new();
+            clock.add(100);
+            let mut signal = ScriptSignal::new();
+            signal.add("pending");
+            let mut collector = Collector::new(cfg);
+            collector.synthetic_fixture = true;
+            let result = collector.run(
+                &mut kernel,
+                &mut clock,
+                &mut signal,
+                &mut ScriptWriter::new(),
+            );
+            assert_eq!(result.exit_code, 0, "{case}: {}", result.diagnostic);
+            assert!(kernel.calls.is_empty(), "{case}: no tracing");
+
+            let mut capture = read_capture(
+                output.to_str().expect("utf-8 path"),
+                false,
+                default_limits(),
+            )
+            .expect("read fresh inert recording");
+            while capture.has_more().expect("step sealed stream") {
+                let event = capture.next_event().expect("parse sealed record");
+                assert!(
+                    !event.has_fact,
+                    "{case}: a listing must not invent mapping extents"
+                );
+            }
+            assert!(capture.integrity_verified && capture.commitment_verified);
+            assert!(capture.session.synthetic);
+            let [source] = capture.session.exposure.sources.as_slice() else {
+                panic!("one source")
+            };
+            let [sample] = capture.session.exposure.samples.as_slice() else {
+                panic!("one sample")
+            };
+            assert_eq!(
+                source.status,
+                if expected.is_some() {
+                    "partial"
+                } else {
+                    "unavailable"
+                },
+                "{case}"
+            );
+            assert_eq!(
+                source.reason, "no-safe-source",
+                "{case}: missing required classes still recorded"
+            );
+            assert_eq!(
+                sample.counts,
+                expected
+                    .map(|n| vec![("dax-devices".into(), n)])
+                    .unwrap_or_default(),
+                "{case}"
+            );
+            assert_eq!(sample.returned, 0, "{case}: listing is not a mapping fact");
+
+            let side = extract_side_with_readouts(&output, "synthetic-dax-only", 0, true)
+                .expect("independent committed readout");
+            assert_eq!(
+                side.unavailable_reason,
+                Some("terminal-unsettled"),
+                "{case}"
+            );
+            let readout =
+                side.retained_readout("mapping-inventory-scan/mapping-sweep-count/dax-devices");
+            if let Some(count) = expected {
+                let (value, evidence) = readout.expect("measured retained count");
+                assert_eq!(value, count, "{case}");
+                assert!(evidence.synthetic && !evidence.terminal_settled);
+                assert_eq!(evidence.source_status, "partial");
+                assert_eq!(evidence.scope, "guest-view");
+            } else {
+                assert_eq!(readout, Err("source-unavailable"), "{case}");
+            }
+        }
     }
 
     #[test]
@@ -8413,6 +12947,21 @@ mod tests {
             .map(|(name, _)| name.as_str())
             .collect();
         assert_eq!(names, vec!["dax-devices", "pci-devices"]);
+        let report = crate::model::report::Report {
+            synthetic: true,
+            has_exposure: true,
+            exposure: parsed.exposure.clone(),
+            ..Default::default()
+        };
+        let text = crate::render::render_text(&report, "");
+        let json = crate::render::render_json(&report, "");
+        for view in [&text, &json] {
+            assert!(view.contains("access-denied"));
+            assert!(
+                !view.contains("-extents-"),
+                "unknown extents must not render as zero"
+            );
+        }
         let events = read_text(&format!("{}/cap/events.ndjson", tmp.as_str()));
         assert_eq!(count_occurrences(&events, "\"exposure_fact\""), 0);
     }
@@ -8623,6 +13172,149 @@ mod tests {
     }
 
     #[test]
+    fn closing_lifetime_cache_and_stream_obey_identical_atomic_output_contracts() {
+        use crate::capture::lifetime_resolver::{LT_CREATED, LT_DIR_SHARE, LifetimeObservation};
+        use crate::capture::live::WriterSource;
+        let tmp = TestDir::create("mv-lifetime-bounded-output").unwrap();
+        for (case, n, fault, oversize) in [
+            ("small", 2, None, false),
+            ("large", 128, None, false),
+            ("long-accepted", 2, None, false),
+            ("large-rollback", 128, Some("append_failed"), false),
+            ("late-encoding-refusal", 128, Some("fatal"), true),
+            ("large-fatal", 128, Some("fatal"), false),
+        ] {
+            let path = format!("{}/{}", tmp.as_str(), case);
+            let mut writer = ScriptWriter::new();
+            assert!(writer.create(&path, 4 << 20).ok);
+            let mut cfg = base_config(&path, 4 << 20);
+            cfg.lifetimes_profile = "probe-lifetimes".into();
+            let mut c = Collector::new(cfg);
+            c.session_id = "cap-bounded".into();
+            c.attach_ns = 100;
+            for k in 0..n {
+                c.lifetimes_data.observations.push(LifetimeObservation {
+                    epoch: 1,
+                    direction: LT_DIR_SHARE,
+                    pages: 1,
+                    entry_ns: 100 + k,
+                    exit_ns: 101 + k,
+                    native_result: 0,
+                    token: 1 + k,
+                    generation: 1,
+                    transition: LT_CREATED,
+                    seq: k,
+                    ordinal: k,
+                });
+            }
+            c.resolve_lifetimes();
+            if case == "long-accepted" {
+                c.lifetimes_resolved.as_mut().unwrap().facts[1].operation_id = "x".repeat(12_000);
+            }
+            let facts = c.lifetimes_resolved.as_ref().unwrap().facts.clone();
+            assert_eq!(facts.len(), n as usize);
+            let mut expected = Vec::new();
+            for (seq, f) in facts.iter().enumerate() {
+                let mut event = c.fact_envelope("lifetimes:transitions", "fentry_fexit");
+                event.source_profile_id = "probe-lifetimes".into();
+                event.seq = seq as u64;
+                event.ts_ns = f.observed_end;
+                event.fact = f.clone();
+                expected.extend(crate::model::encode::encode_event_line(&event).unwrap());
+            }
+            assert_eq!(expected.len() > 64 * 1024, n == 128);
+            assert_eq!(c.next_seq, 0);
+            if oversize {
+                c.lifetimes_resolved
+                    .as_mut()
+                    .unwrap()
+                    .facts
+                    .last_mut()
+                    .unwrap()
+                    .operation_id = "x".repeat(70_000);
+            }
+            if let Some(kind) = fault {
+                writer.append_faults.push(AppendFault {
+                    at: 2,
+                    kind: kind.into(),
+                });
+            }
+            c.emit_lifetimes_facts(&mut writer);
+            if oversize || fault == Some("append_failed") {
+                assert!(c.lifetimes_emit_failed);
+                assert!(c.lifetimes_resolved.is_none());
+                assert_eq!(c.next_seq, 0);
+                assert_eq!(c.max_persisted_ts, 0);
+                assert_eq!(c.committed_stream.snapshot().events_bytes, 0);
+                assert_eq!(writer.committed_len(), 0);
+                assert_eq!(writer.appends, if oversize { 0 } else { 2 });
+            } else if fault == Some("fatal") {
+                assert_eq!(c.result_state, "unfinalizable");
+                assert_eq!(c.next_seq, n);
+                assert!(c.lifetimes_resolved.is_some());
+            } else {
+                assert_eq!(c.lifetimes_resolved.as_ref().unwrap().facts, facts);
+                assert_eq!(
+                    std::fs::read(format!("{path}/events.ndjson")).unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    c.committed_stream.snapshot().events_sha256,
+                    crate::platform::hash::sha256_hex(&expected)
+                );
+                assert_eq!(c.next_seq, n);
+                assert_eq!(c.committed_stream.snapshot().line_count, n);
+                assert_eq!(writer.committed_len(), expected.len() as u64);
+            }
+        }
+    }
+
+    #[test]
+    fn open_lifetime_projection_preserves_coverage_and_never_emits_pending_objects() {
+        use crate::capture::lifetime_resolver::{LT_CREATED, LT_DIR_SHARE, LifetimeObservation};
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.has_lifetimes = true;
+        cfg.lifetimes_cell = "sev-snp".into();
+        cfg.lifetimes_profile = "matrix-lifetimes".into();
+        let mut c = Collector::new(cfg);
+        c.attach_ns = 100;
+        c.end_ns = 220;
+        for (i, start) in [99, 110].into_iter().enumerate() {
+            c.lifetimes_data.observations.push(LifetimeObservation {
+                epoch: 1,
+                direction: LT_DIR_SHARE,
+                pages: 1,
+                entry_ns: start,
+                exit_ns: start + 10,
+                native_result: 0,
+                token: 1 + i as u64,
+                generation: 1,
+                transition: LT_CREATED,
+                seq: i as u64,
+                ordinal: i as u64,
+            });
+        }
+        c.assembling_checkpoint = true;
+        let uncached = c.assemble().expect("checkpoint");
+        assert!(uncached.exposure.objects.is_empty());
+        assert_eq!(uncached.exposure.sources.len(), 1);
+        assert!(
+            uncached
+                .evidence
+                .iter()
+                .any(|e| e.interpretation == "dropped_out_of_window=1")
+        );
+        c.resolve_lifetimes();
+        let cached = c.assemble().expect("cached checkpoint");
+        assert_eq!(uncached.exposure, cached.exposure);
+        assert_eq!(uncached.evidence, cached.evidence);
+        c.assembling_checkpoint = false;
+        let closed = c.assemble().expect("close");
+        assert_eq!(closed.exposure.objects.len(), 1);
+        assert_eq!(c.lifetimes_resolved.as_ref().unwrap().facts.len(), 1);
+    }
+
+    #[test]
     fn assemble_mapping_checkpoint_skips() {
         // Checkpoints assemble with no stored scan: no
         // row, like the census sweep.
@@ -8634,6 +13326,455 @@ mod tests {
         let session = collector.assemble().expect("assemble");
         assert!(!session.has_exposure);
         assert!(session.exposure.sources.is_empty());
+    }
+
+    #[test]
+    fn assemble_context_failed_resample_stays_visible() {
+        // A stored resample failure assembles an
+        // unavailable row (never a silent skip): the
+        // residual names the failure and the sample
+        // omits all classes.
+        use crate::capture::exposure_context_scan::ContextStored;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.context = Some(ContextStored {
+            scan: None,
+            start_ns: 100,
+            end_ns: 200,
+            facts: Vec::new(),
+            emitted: true,
+            residual: "quarantined".to_string(),
+        });
+        let session = collector.assemble().expect("assemble");
+        assert!(session.has_exposure);
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.source_id, "egress-controls");
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
+        assert_eq!(coverage.quality[DETAIL].loss, None);
+        assert_eq!(coverage.quality[TERMINAL].status, session.q_terminal.status);
+        assert!(session.exposure.samples[0].counts.is_empty());
+    }
+
+    #[test]
+    fn assemble_context_unemitted_downgrades() {
+        // Stored facts that never persisted (the closing
+        // group failed after the resample) downgrade to
+        // an unavailable row, never a silent skip:
+        // coverage claims persisted evidence only, and
+        // unwritten facts stay visible as quarantined.
+        use crate::capture::exposure_context_scan::{
+            ContextStored, classify_tick, project_facts, read_inputs, scan_ticks,
+        };
+        use crate::platform::reader::open_evidence_reader;
+        let reader = open_evidence_reader(&context_fixture("full")).expect("open");
+        let outcome = classify_tick(&read_inputs(&reader), 0);
+        let record = crate::capture::exposure_context_scan::TickRecord {
+            tick: 0,
+            ts_ns: 100,
+            swap_pages: None,
+            samples: outcome.samples,
+            skipped: outcome.skipped,
+            skipped_controls: outcome.skipped_controls,
+            missing_controls: outcome.missing_controls,
+            dropped: outcome.dropped,
+            bounded: outcome.bounded,
+        };
+        let shot = scan_ticks(&[record], "cap-1", false).expect("scans");
+        let facts = project_facts(&shot).expect("projects");
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.context = Some(ContextStored {
+            scan: Some(shot),
+            start_ns: 100,
+            end_ns: 200,
+            facts,
+            emitted: false,
+            residual: "quarantined".to_string(),
+        });
+        let session = collector.assemble().expect("assemble");
+        assert!(session.has_exposure);
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.source_id, "egress-controls");
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
+        assert!(session.exposure.samples[0].counts.is_empty());
+    }
+
+    #[test]
+    fn assemble_context_checkpoint_skips() {
+        // Checkpoints assemble with no stored resample:
+        // no row, like the mapping scan.
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        let session = collector.assemble().expect("assemble");
+        assert!(!session.has_exposure);
+        assert!(session.exposure.sources.is_empty());
+    }
+
+    #[test]
+    fn context_schedule_samples_open_resample_close() {
+        // The admitted cell samples at open, resamples
+        // on the one-second cadence, and closes the
+        // span: ticks count whole elapsed seconds and
+        // the stored facts carry per-tick intervals.
+        use crate::capture::collector::script::ScriptClock;
+        use crate::capture::exposure_context_scan::RESAMPLE_INTERVAL_NS;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        let mut collector = Collector::new(cfg);
+        let mut clock = ScriptClock::new();
+        clock.add(1_000_000_000);
+        collector.sample_context_open(&mut clock);
+        assert_eq!(collector.context_records.len(), 1);
+        assert_eq!(collector.context_records[0].tick, 0);
+        assert_eq!(collector.context_records[0].samples.len(), 5);
+        assert_eq!(
+            collector.context_next_ts,
+            1_000_000_000 + RESAMPLE_INTERVAL_NS
+        );
+        // Before the cadence: no resample.
+        collector.maybe_sample_context(1_500_000_000);
+        assert_eq!(collector.context_records.len(), 1);
+        // On the cadence: tick 2 (tick 1 never fired, so
+        // the reader will span it as an explicit gap).
+        collector.maybe_sample_context(3_000_000_000);
+        assert_eq!(collector.context_records.len(), 2);
+        assert_eq!(collector.context_records[1].tick, 2);
+        let mut clock = ScriptClock::new();
+        clock.add(4_000_000_000);
+        collector.session_id = "cap-1".to_string();
+        collector.run_context_close(&mut clock);
+        let stored = collector.context.as_ref().expect("stored");
+        assert_eq!(stored.start_ns, 1_000_000_000);
+        assert_eq!(stored.end_ns, 4_000_000_000);
+        let shot = stored.scan.as_ref().expect("scan");
+        assert_eq!(shot.residual, "no-safe-source");
+        assert_eq!(shot.context.gaps.len(), 1);
+        assert_eq!(
+            (shot.context.gaps[0].from_tick, shot.context.gaps[0].to_tick),
+            (0, 2)
+        );
+        assert_eq!(stored.facts.len(), 15);
+        assert_eq!(stored.facts[0].observed_start, 1_000_000_000);
+        assert_eq!(stored.facts[10].observed_start, 4_000_000_000);
+    }
+
+    #[test]
+    fn context_close_advances_past_same_second_tick() {
+        // The close sample may land in its predecessor's
+        // second: the close tick advances past it so
+        // sample handles stay unique, while the observed
+        // interval keeps the exact read time.
+        use crate::capture::collector::script::ScriptClock;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        let mut collector = Collector::new(cfg);
+        let mut clock = ScriptClock::new();
+        clock.add(1_000_000_000);
+        collector.sample_context_open(&mut clock);
+        let mut clock = ScriptClock::new();
+        clock.add(1_500_000_000);
+        collector.session_id = "cap-1".to_string();
+        collector.run_context_close(&mut clock);
+        let stored = collector.context.as_ref().expect("stored");
+        let shot = stored.scan.as_ref().expect("scan");
+        assert_eq!(shot.residual, "no-safe-source");
+        assert_eq!(shot.tick_ts, vec![(0, 1_000_000_000), (1, 1_500_000_000)]);
+        assert_eq!(stored.facts.len(), 10);
+        assert_eq!(stored.facts[5].operation_id, "egress-sample-1");
+        assert_eq!(stored.facts[5].observed_start, 1_500_000_000);
+    }
+
+    #[test]
+    fn context_journal_only_skips() {
+        // Journal-only captures record no context rows:
+        // open, resample, and close all skip.
+        use crate::capture::collector::script::ScriptClock;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        cfg.journal_only = true;
+        let mut collector = Collector::new(cfg);
+        let mut clock = ScriptClock::new();
+        clock.add(1000);
+        collector.sample_context_open(&mut clock);
+        collector.maybe_sample_context(2_000_001_000);
+        collector.run_context_close(&mut clock);
+        assert!(collector.context_records.is_empty());
+        assert!(collector.context.is_none());
+    }
+
+    #[test]
+    fn context_resample_cap_stops_bounded() {
+        // Resampling stops once the held samples plus a
+        // worst-case resample and close tick would
+        // exceed the reader bound: the stop marks
+        // bounded and the close sample still fits.
+        use crate::capture::exposure_context_scan::{MAX_CONTEXT_SAMPLES, MAX_TICK_SAMPLES};
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        let mut collector = Collector::new(cfg);
+        collector
+            .context_records
+            .push(crate::capture::exposure_context_scan::TickRecord {
+                tick: 0,
+                ts_ns: 1000,
+                swap_pages: None,
+                samples: Vec::new(),
+                skipped: 0,
+                skipped_controls: Vec::new(),
+                missing_controls: Vec::new(),
+                dropped: 0,
+                bounded: false,
+            });
+        collector.context_next_ts = 1000;
+        collector.context_samples = (MAX_CONTEXT_SAMPLES - 2 * MAX_TICK_SAMPLES + 1) as u64;
+        collector.maybe_sample_context(2_000_001_000);
+        assert!(collector.context_outer_bounded);
+        assert_eq!(collector.context_records.len(), 1);
+        assert_eq!(
+            collector.context_samples as usize,
+            MAX_CONTEXT_SAMPLES - 2 * MAX_TICK_SAMPLES + 1
+        );
+    }
+
+    #[test]
+    fn context_skipped_ticks_stay_bounded() {
+        // A fully skipped tick adds zero samples and
+        // still appends a record, so the sample cap never
+        // trips: repeated failures must bound retained
+        // ticks as well, preserving the close slot,
+        // instead of growing the vector for the full
+        // requested duration.
+        use crate::capture::collector::script::ScriptClock;
+        use crate::capture::exposure_context_scan::MAX_CONTEXT_SAMPLES;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = "/nonexistent-context-root".to_string();
+        let mut collector = Collector::new(cfg);
+        let mut clock = ScriptClock::new();
+        clock.add(1000);
+        collector.sample_context_open(&mut clock);
+        assert_eq!(collector.context_records.len(), 1);
+        assert!(collector.context_records[0].samples.is_empty());
+        let mut now = 1000u64;
+        for _ in 0..(MAX_CONTEXT_SAMPLES + 10) {
+            now += 1_000_000_000;
+            collector.maybe_sample_context(now);
+        }
+        assert!(
+            collector.context_outer_bounded,
+            "repeated skipped ticks must trip the bound"
+        );
+        assert!(
+            collector.context_records.len() < MAX_CONTEXT_SAMPLES,
+            "records {} exceed the bound",
+            collector.context_records.len()
+        );
+    }
+
+    #[test]
+    fn context_gap_boundaries_stop_bounded_within_replay() {
+        // Alternating covered and missed resamples grow one
+        // gap per live control every two ticks, far below
+        // the sample and tick caps. Sampling must stop
+        // bounded with room for the close tick's own gaps,
+        // so the two persisted counters per gap still fit
+        // alongside the fixed and optional context counters.
+        use crate::capture::collector::script::ScriptClock;
+        use crate::capture::exposure_context_scan::{
+            MAX_CONTEXT_GAPS, MAX_CONTEXT_SAMPLES, MAX_NEW_GAPS_PER_TICK, MAX_TICK_SAMPLES,
+            derive_gaps,
+        };
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        let mut collector = Collector::new(cfg);
+        let mut clock = ScriptClock::new();
+        clock.add(1000);
+        collector.sample_context_open(&mut clock);
+        assert_eq!(collector.context_records.len(), 1);
+        let open = 1000u64;
+        for tick in 1..1400u64 {
+            if tick % 2 == 1 {
+                collector.cfg.context_root = "/nonexistent-context-root".to_string();
+            } else {
+                collector.cfg.context_root = context_fixture("full");
+            }
+            collector.maybe_sample_context(open + tick * 1_000_000_000);
+            if collector.context_outer_bounded {
+                break;
+            }
+        }
+        assert!(
+            collector.context_outer_bounded,
+            "alternating resamples must trip the gap bound"
+        );
+        assert!(
+            collector.context_samples + 2 * MAX_TICK_SAMPLES as u64 <= MAX_CONTEXT_SAMPLES as u64,
+            "the sample cap did not stop this scenario"
+        );
+        assert!(
+            collector.context_records.len() + 1 < MAX_CONTEXT_SAMPLES,
+            "the tick cap did not stop this scenario"
+        );
+        let gaps = derive_gaps(&collector.context_records);
+        let reserve = MAX_NEW_GAPS_PER_TICK;
+        assert!(
+            gaps.len() + reserve <= MAX_CONTEXT_GAPS,
+            "the close tick keeps its gap reserve: {} spans",
+            gaps.len()
+        );
+        assert!(
+            gaps.len() + 2 * reserve > MAX_CONTEXT_GAPS,
+            "the next full gap tick would eat into the close reserve: {} spans",
+            gaps.len()
+        );
+    }
+
+    #[test]
+    fn context_close_refusal_quarantines_row() {
+        // A refused snapshot (hostile session id through
+        // the direct close path) stores no scan:
+        // emission is vacuous and assembly downgrades to
+        // an unavailable/quarantined row instead of
+        // claiming or skipping.
+        use crate::capture::collector::script::ScriptClock;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        let mut collector = Collector::new(cfg);
+        collector.session_id = "CAPS OR SPACES".to_string();
+        let mut clock = ScriptClock::new();
+        clock.add(100);
+        clock.add(200);
+        collector.run_context_close(&mut clock);
+        let stored = collector.context.as_ref().expect("stored");
+        assert!(stored.scan.is_none());
+        assert!(stored.facts.is_empty());
+        assert!(!stored.emitted);
+        assert_eq!(stored.residual, "quarantined");
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        let session = collector.assemble().expect("assemble");
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
+    }
+
+    #[test]
+    fn context_records_failure_degrades_like_snapshots() {
+        // A fact-append failure rolls the group back and
+        // marks the capture errored without voiding it
+        // (snapshots precedent): assembly downgrades the
+        // row to unavailable/quarantined instead of
+        // claiming unwritten facts.
+        use crate::capture::exposure_context_scan::{
+            ContextStored, classify_tick, project_facts, read_inputs, scan_ticks,
+        };
+        use crate::platform::reader::open_evidence_reader;
+        let tmp = TestDir::create("memveil-context-fail").expect("mkdtemp");
+        let reader = open_evidence_reader(&context_fixture("full")).expect("open");
+        let outcome = classify_tick(&read_inputs(&reader), 0);
+        let record = crate::capture::exposure_context_scan::TickRecord {
+            tick: 0,
+            ts_ns: 100,
+            swap_pages: None,
+            samples: outcome.samples,
+            skipped: outcome.skipped,
+            skipped_controls: outcome.skipped_controls,
+            missing_controls: outcome.missing_controls,
+            dropped: outcome.dropped,
+            bounded: outcome.bounded,
+        };
+        let shot = scan_ticks(&[record], "cap-1", false).expect("scans");
+        let facts = project_facts(&shot).expect("projects");
+        assert!(!facts.is_empty());
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.context = Some(ContextStored {
+            scan: Some(shot),
+            start_ns: 100,
+            end_ns: 200,
+            facts,
+            emitted: false,
+            residual: "no-safe-source".to_string(),
+        });
+        let mut writer = ScriptWriter::new();
+        let created = writer.create(&format!("{}/cap", tmp.as_str()), 1 << 20);
+        assert!(created.ok, "{}", created.message);
+        // The second append fails: the first fact raised
+        // the persisted max, and the rollback must
+        // restore every accounting mark.
+        writer.append_faults.push(AppendFault {
+            at: 2,
+            kind: "io".to_string(),
+        });
+        collector.max_persisted_ts = 50;
+        let status = collector.context_records(&mut writer);
+        assert!(status.is_empty(), "{status}");
+        assert_eq!(collector.result_state, "error");
+        assert!(collector.closing_error);
+        assert_eq!(collector.next_seq, 0);
+        assert_eq!(collector.max_persisted_ts, 50);
+        let stored = collector.context.as_ref().expect("stored");
+        assert!(!stored.emitted);
+        assert_eq!(stored.residual, "quarantined");
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        let session = collector.assemble().expect("assemble");
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
+    }
+
+    #[test]
+    fn assemble_attempt_capability_does_not_report_unselected_hooks() {
+        let mut cfg = CollectorConfig {
+            profile_id: "attempt-fixture-profile".to_string(),
+            grade: "admitted".to_string(),
+            ..Default::default()
+        };
+        let ordinary = Collector::new(cfg.clone())
+            .assemble()
+            .expect("ordinary session");
+        assert_eq!(ordinary.cap_bounce_attempts.status, "partial");
+        assert_eq!(
+            ordinary.cap_bounce_attempts.hooks,
+            ["swiotlb:swiotlb_bounced"]
+        );
+        assert!(ordinary.cap_bounce_attempts.has_profile_id);
+        assert_eq!(
+            ordinary.cap_bounce_attempts.profile_id,
+            "attempt-fixture-profile"
+        );
+        assert!(ordinary.cap_bounce_attempts.has_grade);
+        cfg.has_attempt = false;
+        let exposure = Collector::new(cfg)
+            .assemble()
+            .expect("exposure-only session");
+        assert_eq!(exposure.cap_bounce_attempts.status, "unavailable");
+        assert!(exposure.cap_bounce_attempts.hooks.is_empty());
+        assert!(!exposure.cap_bounce_attempts.has_profile_id);
+        assert!(!exposure.cap_bounce_attempts.has_grade);
     }
 
     #[test]
@@ -9124,6 +14265,409 @@ mod tests {
         assert_eq!(collector.checkpoint_failures, 1);
         assert_eq!(collector.checkpoint_generation, u64::MAX);
         assert_eq!(writer.checkpoint_calls, 0);
+    }
+
+    #[test]
+    fn checkpoint_preserves_census_sweep_row() {
+        // Checkpoint recovery of an unfinalized census run
+        // preserves the coverage row over the partial window
+        // (partial grade, no loss count), instead of losing
+        // it. Regresses if the sweep skips checkpoints.
+        let tmp = TestDir::create("memveil-checkpoint-census").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/checkpoint-census", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.has_attempt = true;
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.session_id = "cap-100-4242".to_string();
+        collector.persisted_attempt = 5;
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
+        assert!(made.ok);
+        let note = collector.checkpoint(&mut writer, 1000);
+        assert_eq!(note, "");
+        let snap = parse_session(&writer.last_checkpoint).expect("checkpoint parses");
+        assert!(!snap.finalized);
+        assert!(snap.has_exposure);
+        assert_eq!(snap.exposure.sources.len(), 1);
+        let source = &snap.exposure.sources[0];
+        assert_eq!(source.source_id, "sharing-census");
+        assert_eq!(source.phase, "pre_attach");
+        assert_eq!(source.window_start_ns, 100);
+        // Partial window: classes covered, quality partial,
+        // terminal copied from the checkpoint terminal.
+        assert_eq!(source.quality[DETAIL].status, "partial");
+        assert_eq!(source.quality[DETAIL].loss, None);
+        assert_eq!(source.quality[TERMINAL].status, "partial");
+        assert_eq!(snap.exposure.samples.len(), 2);
+        let counts = &snap.exposure.samples[1];
+        assert!(
+            counts
+                .counts
+                .iter()
+                .any(|(name, value)| name == "bounce-attempts" && *value == 5)
+        );
+    }
+
+    #[test]
+    fn checkpoint_carries_lifetimes_coverage_without_objects() {
+        // Checkpoint assembly publishes the
+        // lifetimes coverage row (re-graded like the sweep
+        // row) but zero objects — lifetime facts commit
+        // only in the closing group, so prefix objects
+        // would cite uncommitted evidence. The closing
+        // assembly still publishes resolved objects.
+        use crate::model::exposure::AGGREGATE;
+        use memveil_ebpf_common::{Lifetime, MV_LT_DIR_SHARE, MV_LT_LIVE, encode_lifetime};
+        let tmp = TestDir::create("memveil-checkpoint-lifetimes").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/checkpoint-lifetimes", tmp.as_str()), 1 << 20);
+        cfg.has_lifetimes = true;
+        cfg.lifetimes_cell = "sev-snp".to_string();
+        cfg.lifetimes_profile = "matrix-lifetimes".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.session_id = "cap-100-4242".to_string();
+        collector
+            .lifetimes_data
+            .consume(&encode_lifetime(&Lifetime {
+                epoch: 1,
+                transition: MV_LT_LIVE,
+                dir: MV_LT_DIR_SHARE,
+                seq: 0,
+                entry_ns: 150,
+                exit_ns: 200,
+                token: 7,
+                generation: 1,
+                pages: 3,
+                result: 0,
+            }));
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
+        assert!(made.ok);
+        let note = collector.checkpoint(&mut writer, 1000);
+        assert_eq!(note, "");
+        assert!(!collector.assembling_checkpoint);
+        let snap = parse_session(&writer.last_checkpoint).expect("checkpoint parses");
+        assert!(!snap.finalized);
+        let row = snap
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "object-lineage")
+            .expect("lifetimes row");
+        assert_eq!(row.quality[DETAIL].status, "partial");
+        assert_eq!(row.quality[AGGREGATE].status, "partial");
+        assert_eq!(row.quality[TERMINAL].status, "partial");
+        assert!(
+            snap.exposure.objects.is_empty(),
+            "checkpoint carries no objects"
+        );
+        collector.end_ns = 2000;
+        let closed = collector.assemble().expect("closing assembly");
+        assert_eq!(closed.exposure.objects.len(), 1);
+        assert_eq!(closed.exposure.objects[0].object_token, "lt-7");
+    }
+
+    #[test]
+    fn checkpoint_sweep_keeps_end_closed() {
+        // The checkpoint sweep must not disturb the live run:
+        // end_ns restores to its pre-checkpoint value, so the
+        // closing assembly still sees the running window.
+        let tmp = TestDir::create("memveil-checkpoint-census").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/checkpoint-census-end", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
+        assert!(made.ok);
+        let note = collector.checkpoint(&mut writer, 1000);
+        assert_eq!(note, "");
+        assert_eq!(collector.end_ns, 0);
+    }
+
+    #[test]
+    fn assemble_direct_map_baseline_emits_ungated() {
+        // The attach baseline emits whenever stored: its window
+        // closed at attach, so no capture-window gate applies
+        // (checkpoints preserve it exactly, un-regraded).
+        use crate::capture::direct_map::{
+            ClassCounts, DirectMapStored, TRAVERSAL_BASELINE_HANDLE, TraversalOutcome,
+            TraversalRecord,
+        };
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.direct_map = Some(DirectMapStored {
+            baseline: Some(TraversalRecord {
+                outcome: TraversalOutcome {
+                    counts: ClassCounts {
+                        slots_4k: 10,
+                        leaves_2m: 2,
+                        leaves_1g: 0,
+                        unmapped: 5,
+                        enc_marked: 0,
+                    },
+                    visited_slots: 1039,
+                    range_slots: 1039,
+                    gaps: Vec::new(),
+                    wall_ms: 3,
+                    complete: true,
+                    start_ns: 100,
+                    end_ns: 3_000_100,
+                },
+                profile_id: "probe".to_string(),
+                platform_cell: "ordinary-linux".to_string(),
+                evidence_id: TRAVERSAL_BASELINE_HANDLE.to_string(),
+                gap_evidence: Vec::new(),
+            }),
+            close: None,
+        });
+        let session = collector.assemble().expect("assemble");
+        assert!(session.has_exposure);
+        let found = session
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "direct-map-census")
+            .expect("baseline row");
+        assert_eq!(found.phase, "observed");
+        assert_eq!(found.status, "available");
+        assert_eq!(found.window_start_ns, 100);
+        let sample = session
+            .exposure
+            .samples
+            .iter()
+            .find(|sample| sample.sample_id == TRAVERSAL_BASELINE_HANDLE)
+            .expect("baseline sample");
+        assert_eq!(sample.counts.len(), 5);
+    }
+
+    #[test]
+    fn assemble_direct_map_close_gated_on_window() {
+        // The close side emits once its window closed; with the
+        // window open it stays honestly absent.
+        use crate::capture::direct_map::{
+            DirectMapStored, TRAVERSAL_CLOSE_HANDLE, TraversalOutcome, TraversalRecord,
+        };
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.direct_map = Some(DirectMapStored {
+            baseline: None,
+            close: Some(TraversalRecord {
+                outcome: TraversalOutcome::refused("quarantined", 100, 200),
+                profile_id: "probe".to_string(),
+                platform_cell: "ordinary-linux".to_string(),
+                evidence_id: TRAVERSAL_CLOSE_HANDLE.to_string(),
+                gap_evidence: Vec::new(),
+            }),
+        });
+        let session = collector.assemble().expect("assemble");
+        assert!(
+            session
+                .exposure
+                .sources
+                .iter()
+                .all(|source| source.source_id != "direct-map-census"),
+            "open window withholds the close row"
+        );
+        collector.end_ns = 200;
+        let session = collector.assemble().expect("assemble");
+        assert!(
+            session
+                .exposure
+                .sources
+                .iter()
+                .any(|source| source.source_id == "direct-map-census"),
+            "closed window emits the close row"
+        );
+    }
+
+    #[test]
+    fn checkpoint_preserves_direct_map_baseline_exact() {
+        // The checkpoint preserves the attach baseline without
+        // re-grading it: its window already closed at attach,
+        // unlike the partial pool sweep beside it.
+        use crate::capture::direct_map::{
+            ClassCounts, DirectMapStored, TRAVERSAL_BASELINE_HANDLE, TraversalOutcome,
+            TraversalRecord,
+        };
+        let tmp = TestDir::create("memveil-checkpoint-census").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/checkpoint-baseline", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.session_id = "cap-100-4242".to_string();
+        collector.direct_map = Some(DirectMapStored {
+            baseline: Some(TraversalRecord {
+                outcome: TraversalOutcome {
+                    counts: ClassCounts {
+                        slots_4k: 10,
+                        leaves_2m: 2,
+                        leaves_1g: 0,
+                        unmapped: 5,
+                        enc_marked: 0,
+                    },
+                    visited_slots: 1039,
+                    range_slots: 1039,
+                    gaps: Vec::new(),
+                    wall_ms: 3,
+                    complete: true,
+                    start_ns: 100,
+                    end_ns: 3_000_100,
+                },
+                profile_id: "probe".to_string(),
+                platform_cell: "ordinary-linux".to_string(),
+                evidence_id: TRAVERSAL_BASELINE_HANDLE.to_string(),
+                gap_evidence: Vec::new(),
+            }),
+            close: None,
+        });
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
+        assert!(made.ok);
+        let note = collector.checkpoint(&mut writer, 1000);
+        assert_eq!(note, "");
+        let snap = parse_session(&writer.last_checkpoint).expect("checkpoint parses");
+        let found = snap
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "direct-map-census")
+            .expect("baseline preserved");
+        assert_eq!(found.status, "available");
+        assert_eq!(found.quality[DETAIL].status, "complete_for_scope");
+    }
+
+    #[test]
+    fn readiness_checkpoint_horizon_covers_baseline() {
+        // The readiness checkpoint carries the attach baseline, so
+        // its horizon lands after the baseline closes: readiness
+        // is declared once the baseline window is exact, and the
+        // checkpoint window covers the baseline sample end. Fails
+        // while ready_ns stamps before the baseline starts.
+        let tmp = TestDir::create("memveil-checkpoint-horizon").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/cap", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
+        let mut kernel = ScriptKernel::new();
+        zero_snaps(&mut kernel, 0);
+        zero_stats(&mut kernel);
+        let mut clock = ScriptClock::new();
+        clock.step = 1000;
+        clock.add(1000);
+        let mut signal = ScriptSignal::new();
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        let refusal = collector.startup(&mut kernel, &mut clock, &mut signal, &mut writer);
+        assert_eq!(refusal, "");
+        let baseline = collector
+            .direct_map
+            .as_ref()
+            .expect("baseline stored")
+            .baseline
+            .as_ref()
+            .expect("baseline point");
+        assert!(
+            collector.ready_ns >= baseline.outcome.end_ns,
+            "readiness {} predates baseline end {}",
+            collector.ready_ns,
+            baseline.outcome.end_ns
+        );
+        let snap = parse_session(&writer.first_checkpoint).expect("checkpoint parses");
+        let sample = snap
+            .exposure
+            .samples
+            .iter()
+            .find(|sample| {
+                sample.sample_id == crate::capture::direct_map::TRAVERSAL_BASELINE_HANDLE
+            })
+            .expect("checkpoint carries the baseline");
+        assert!(
+            snap.window_end_ns > sample.end_time,
+            "checkpoint horizon {} predates baseline end {}",
+            snap.window_end_ns,
+            sample.end_time
+        );
+    }
+
+    #[test]
+    fn assemble_two_gap_heavy_sweeps_replay_within_evidence_cap() {
+        // Two gap-heavy sweeps budget their traversal diagnostics
+        // within the session-wide evidence cap: assemble, encode,
+        // and replay roundtrip instead of refusing too many
+        // items. Fails while traversal diagnostics append past
+        // the reader's session-evidence limit.
+        use crate::capture::direct_map::{
+            ClassCounts, DirectMapStored, TRAVERSAL_BASELINE_HANDLE, TRAVERSAL_CLOSE_HANDLE,
+            TRAVERSAL_MAX_GAPS, TraversalGap, TraversalOutcome, TraversalRecord, gap_evidence_line,
+        };
+        use crate::model::encode::encode_session;
+        fn heavy(handle: &str) -> TraversalRecord {
+            let gaps: Vec<TraversalGap> = (0..TRAVERSAL_MAX_GAPS as u64)
+                .map(|i| TraversalGap {
+                    start_slot: i * 4096,
+                    end_slot: (i + 1) * 4096,
+                    reason: "chunk-read-failed".to_string(),
+                })
+                .collect();
+            let gap_evidence: Vec<String> = gaps
+                .iter()
+                .map(|gap| {
+                    gap_evidence_line(gap.end_slot.saturating_sub(gap.start_slot), &gap.reason)
+                })
+                .collect();
+            TraversalRecord {
+                outcome: TraversalOutcome {
+                    counts: ClassCounts {
+                        slots_4k: 1_048_576,
+                        leaves_2m: 0,
+                        leaves_1g: 0,
+                        unmapped: 0,
+                        enc_marked: 0,
+                    },
+                    visited_slots: 1_048_576,
+                    range_slots: 1_310_720,
+                    gaps,
+                    wall_ms: 40,
+                    complete: false,
+                    start_ns: 100,
+                    end_ns: 40_000_100,
+                },
+                profile_id: "probe".to_string(),
+                platform_cell: "ordinary-linux".to_string(),
+                evidence_id: handle.to_string(),
+                gap_evidence,
+            }
+        }
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.session_id = "cap-100-4242".to_string();
+        collector.stop_reason = "duration".to_string();
+        collector.direct_map = Some(DirectMapStored {
+            baseline: Some(heavy(TRAVERSAL_BASELINE_HANDLE)),
+            close: Some(heavy(TRAVERSAL_CLOSE_HANDLE)),
+        });
+        let mut session = collector.assemble().expect("assemble");
+        session.has_integrity = true;
+        session.integrity = collector.committed_stream.snapshot();
+        let encoded = encode_session(&session).expect("encode");
+        let replay = parse_session(encoded.as_bytes()).expect("gap-heavy session replays");
+        assert!(replay.evidence.len() <= 64);
+        let rows: Vec<_> = replay
+            .exposure
+            .sources
+            .iter()
+            .filter(|source| source.source_id == "direct-map-census")
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.status == "partial"));
     }
 
     #[test]
@@ -14106,17 +19650,34 @@ mod tests {
         assert_eq!(c.end_reason, "signal");
         assert_eq!(c.events, GOLDEN_EVENTS);
         assert!(c.session.contains(GOLDEN_INTEGRITY));
-        assert!(c.session.contains(r#""schema_version":"0.1.4""#));
+        assert!(c.session.contains(r#""schema_version":"0.1.6""#));
+        // New captures seal a versioned metadata commitment
+        // beside the event integrity; legacy bytes predate it.
+        assert!(c.session.contains(r#""commitment":{"version":"3""#));
+        let commitment_stripped = strip_commitment(&c.session);
         // This scripted run has no checkpoint failures; prove that new field
         // before removing only its exact encoding for the legacy comparison.
-        let legacy = without_zero_checkpoint_failures(&c.session);
+        let legacy = without_zero_checkpoint_failures(&commitment_stripped);
         let legacy = legacy.replace(GOLDEN_INTEGRITY, "");
         let legacy = legacy.replace(
-            r#""schema_version":"0.1.4","#,
+            r#""schema_version":"0.1.6","#,
             r#""schema_version":"0.1.3","#,
         );
         let golden = GOLDEN_SESSION.replace("memveil-0.1.1", crate::ENGINE_VERSION);
         assert_eq!(mask_output_fs(&legacy), mask_output_fs(&golden));
+    }
+
+    fn strip_commitment(session: &str) -> String {
+        // The commitment object is flat (no nested braces),
+        // so the first close brace past its key ends it.
+        let Some(start) = session.find(r#","commitment":{"#) else {
+            return session.to_string();
+        };
+        let rest = &session[start..];
+        let Some(end) = rest.find('}') else {
+            return session.to_string();
+        };
+        format!("{}{}", &session[..start], &session[start + end + 1..])
     }
 
     fn without_zero_checkpoint_failures(session: &str) -> String {
@@ -14172,5 +19733,1701 @@ mod tests {
         assert_eq!(writer.appends, 4194302 + 4);
         let session = read_text(&format!("{dir}/session.json"));
         assert!(session.contains("size_omitted=(3)"));
+    }
+
+    /// Close settlement: an in-bound drain settles, runs the
+    /// close scan, and grades every leg clean.
+    #[test]
+    fn buffers_close_clean_in_bound_scans_and_settles() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        let mut buffers =
+            FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], vec![scan]);
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let mut clock = ScriptClock::new();
+        for _ in 0..9 {
+            clock.add(1000);
+        }
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        assert!(collector.buffers_close.ok());
+        assert_eq!(collector.buffers_data.scans.len(), 1);
+        assert!(!collector.buffers_data.transport_loss);
+    }
+
+    /// Close settlement at expiry: a settle sample landing
+    /// exactly on the deadline proves nothing — the drain
+    /// fails, the close scan never starts, and cleanup still
+    /// runs unconditionally.
+    #[test]
+    fn buffers_close_settle_at_expiry_suppresses_scan() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        let mut buffers =
+            FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], vec![scan]);
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..4 {
+            clock.add(1000);
+        }
+        clock.add(deadline);
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        assert!(!collector.buffers_close.drain_ok);
+        assert!(collector.buffers_close.control_ok);
+        assert!(collector.buffers_close.detach_ok);
+        assert!(collector.buffers_data.scans.is_empty());
+        assert!(collector.buffers_data.transport_loss);
+    }
+
+    /// Close settlement, late final read: the empty-queue
+    /// check passed in-bound but the accounting read crossed
+    /// expiry, so the drain fails instead of publishing
+    /// terminal completeness. The close scan ran (it was
+    /// in-bound); cleanup stays unconditional. The script
+    /// lands the deadline on the final gate read: two
+    /// control stamps, settle top/poll/pre/sample, the scan
+    /// gate, then drain top/pre/sample.
+    #[test]
+    fn buffers_close_late_final_read_fails_drain() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        let mut buffers =
+            FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], vec![scan]);
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..10 {
+            clock.add(1000);
+        }
+        clock.add(deadline);
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        assert!(!collector.buffers_close.drain_ok);
+        assert!(collector.buffers_close.control_ok);
+        assert!(collector.buffers_close.detach_ok);
+        assert_eq!(collector.buffers_data.scans.len(), 1);
+        assert!(collector.buffers_data.transport_loss);
+    }
+
+    /// Close settlement control: a final read one tick inside
+    /// the deadline still settles clean — the expiry edge is
+    /// exact, never early. The script mirrors the late-read
+    /// pin: eleven in-bound gate reads, then deadline minus
+    /// one on the post-read sample, so both edges of the
+    /// accounting read land inside the bound.
+    #[test]
+    fn buffers_close_final_read_just_in_bound_stays_clean() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        let mut buffers =
+            FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], vec![scan]);
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..11 {
+            clock.add(1000);
+        }
+        clock.add(deadline - 1);
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        assert!(collector.buffers_close.ok());
+        assert_eq!(collector.buffers_data.scans.len(), 1);
+        assert!(!collector.buffers_data.transport_loss);
+    }
+
+    /// Close settlement, read crossing expiry: the accounting
+    /// read starts in-bound but returns at the deadline, so
+    /// the drain fails instead of publishing terminal
+    /// completeness on a late sample. The close scan ran (it
+    /// was in-bound); cleanup stays unconditional. The script
+    /// lands an in-bound stamp on the pre-read gate and the
+    /// deadline on the post-read sample: eleven in-bound
+    /// gate reads, then the deadline itself.
+    #[test]
+    fn buffers_close_final_read_crossing_expiry_fails_drain() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        let mut buffers =
+            FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], vec![scan]);
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..11 {
+            clock.add(1000);
+        }
+        clock.add(deadline);
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        assert!(!collector.buffers_close.drain_ok);
+        assert!(collector.buffers_close.control_ok);
+        assert!(collector.buffers_close.detach_ok);
+        assert_eq!(collector.buffers_data.scans.len(), 1);
+        assert!(collector.buffers_data.transport_loss);
+    }
+
+    /// Dma mirror: the accounting read on the sibling channel
+    /// carries the same deadline — a late read fails the
+    /// drain instead of publishing terminal completeness.
+    /// The script lands the deadline on the final gate read:
+    /// two control stamps, settle top/poll/pre/sample, then
+    /// drain top/pre/sample (no scan gate on this channel).
+    #[test]
+    fn dma_close_late_final_read_fails_drain() {
+        use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
+        let mut collector = Collector::new(CollectorConfig::default());
+        let mut dma = FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]);
+        DmaKernel::prepare(&mut dma, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..9 {
+            clock.add(1000);
+        }
+        clock.add(deadline);
+        let mut writer = ScriptWriter::new();
+        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        assert!(!collector.dma_close.drain_ok);
+        assert!(collector.dma_close.control_ok);
+        assert!(collector.dma_close.detach_ok);
+        assert!(collector.dma_data.transport_loss);
+    }
+
+    /// Dma mirror of the crossing read: the accounting read
+    /// starts in-bound but returns at the deadline, so the
+    /// drain fails instead of publishing terminal
+    /// completeness on a late sample. The script lands an
+    /// in-bound stamp on the pre-read gate and the deadline
+    /// on the post-read sample: ten in-bound gate reads,
+    /// then the deadline itself (no scan gate on this
+    /// channel).
+    #[test]
+    fn dma_close_final_read_crossing_expiry_fails_drain() {
+        use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
+        let mut collector = Collector::new(CollectorConfig::default());
+        let mut dma = FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]);
+        DmaKernel::prepare(&mut dma, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..10 {
+            clock.add(1000);
+        }
+        clock.add(deadline);
+        let mut writer = ScriptWriter::new();
+        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        assert!(!collector.dma_close.drain_ok);
+        assert!(collector.dma_close.control_ok);
+        assert!(collector.dma_close.detach_ok);
+        assert!(collector.dma_data.transport_loss);
+    }
+
+    /// Dma mirror of the in-bound control: a final read one
+    /// tick inside the deadline still settles clean — the
+    /// expiry edge is exact, never early. The script lands
+    /// deadline minus one on the post-read sample, so both
+    /// edges of the accounting read land inside the bound.
+    #[test]
+    fn dma_close_final_read_just_in_bound_stays_clean() {
+        use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
+        let mut collector = Collector::new(CollectorConfig::default());
+        let mut dma = FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]);
+        DmaKernel::prepare(&mut dma, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..10 {
+            clock.add(1000);
+        }
+        clock.add(deadline - 1);
+        let mut writer = ScriptWriter::new();
+        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        assert!(collector.dma_close.ok());
+        assert!(!collector.dma_data.transport_loss);
+    }
+
+    /// Counting buffers transport: delegates to the scripted
+    /// fixture while counting observation calls (poll,
+    /// counters, scan) so the expiry pins can assert zero
+    /// further observations after the at-expiry poll.
+    struct CountingBuffers {
+        inner: crate::capture::buffers::FixtureBuffers,
+        polls: u64,
+        counters_reads: u64,
+        scans: u64,
+    }
+
+    impl crate::capture::buffers::BuffersKernel for CountingBuffers {
+        fn prepare(&mut self, control: &[u8]) -> OpOut {
+            self.inner.prepare(control)
+        }
+
+        fn attach(&mut self) -> OpOut {
+            self.inner.attach()
+        }
+
+        fn control(&mut self, value: &[u8]) -> OpOut {
+            self.inner.control(value)
+        }
+
+        fn poll(&mut self, timeout_ms: i64) -> crate::capture::buffers::BuffersPoll {
+            self.polls += 1;
+            self.inner.poll(timeout_ms)
+        }
+
+        fn counters(&mut self) -> crate::capture::buffers::BuffersCounters {
+            self.counters_reads += 1;
+            self.inner.counters()
+        }
+
+        fn scan(&mut self) -> crate::capture::buffers::BuffersScan {
+            self.scans += 1;
+            self.inner.scan()
+        }
+
+        fn scan_bounded(&mut self, deadline_ns: u64) -> crate::capture::buffers::BuffersScan {
+            self.scans += 1;
+            self.inner.scan_bounded(deadline_ns)
+        }
+
+        fn detach(&mut self) -> OpOut {
+            self.inner.detach()
+        }
+
+        fn close(&mut self) -> OpOut {
+            self.inner.close()
+        }
+    }
+
+    /// Counting dma transport: the sibling-channel mirror of
+    /// the buffers counter above.
+    struct CountingDma {
+        inner: crate::capture::dma::FixtureDma,
+        polls: u64,
+        counters_reads: u64,
+    }
+
+    impl crate::capture::dma::DmaKernel for CountingDma {
+        fn prepare(&mut self, control: &[u8]) -> OpOut {
+            self.inner.prepare(control)
+        }
+
+        fn attach(&mut self) -> OpOut {
+            self.inner.attach()
+        }
+
+        fn control(&mut self, value: &[u8]) -> OpOut {
+            self.inner.control(value)
+        }
+
+        fn poll(&mut self, timeout_ms: i64) -> crate::capture::dma::DmaPoll {
+            self.polls += 1;
+            self.inner.poll(timeout_ms)
+        }
+
+        fn counters(&mut self) -> crate::capture::dma::DmaCounters {
+            self.counters_reads += 1;
+            self.inner.counters()
+        }
+
+        fn detach(&mut self) -> OpOut {
+            self.inner.detach()
+        }
+
+        fn close(&mut self) -> OpOut {
+            self.inner.close()
+        }
+    }
+
+    /// Close settlement, ready record at expiry: the poll
+    /// returned a record exactly on the deadline, so the
+    /// close discards it with zero further observation calls
+    /// (no counter reads, no scan, no second poll), fails
+    /// the drain, and still runs cleanup unconditionally.
+    #[test]
+    fn buffers_close_ready_at_expiry_discards_without_further_observation() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        use memveil_ebpf_common::{Bf, MV_BF_EXPORT, MV_BF_TAG_SYSTEM};
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        // A well-formed export: pre-repair this record was
+        // retained and followed by two counter reads past
+        // the cutoff.
+        let record = Bf {
+            kind: MV_BF_EXPORT,
+            heap_tag: MV_BF_TAG_SYSTEM,
+            flags: 0,
+            seq: 1,
+            entry_ns: 100,
+            exit_ns: 200,
+            token: 7,
+            ino: 12345,
+            generation: 1,
+            aux: 0,
+            result: 0,
+        };
+        let inner = FixtureBuffers::new(
+            vec![record],
+            vec![0u64; BUFFERS_NATIVE_COUNTERS],
+            vec![scan],
+        );
+        let mut buffers = CountingBuffers {
+            inner,
+            polls: 0,
+            counters_reads: 0,
+            scans: 0,
+        };
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        clock.step = 0;
+        for _ in 0..4 {
+            clock.add(1000);
+        }
+        for _ in 0..4 {
+            clock.add(deadline);
+        }
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        // Exactly the at-expiry poll, then nothing: the
+        // late record is discarded, never consumed.
+        assert_eq!(buffers.polls, 1);
+        assert_eq!(buffers.counters_reads, 0);
+        assert_eq!(buffers.scans, 0);
+        assert_eq!(collector.buffers_data.drained, 0);
+        assert!(collector.buffers_data.buffers.is_empty());
+        assert!(collector.buffers_data.edges.is_empty());
+        assert!(!collector.buffers_close.drain_ok);
+        assert!(collector.buffers_close.control_ok);
+        assert!(collector.buffers_close.detach_ok);
+        assert!(collector.buffers_data.scans.is_empty());
+        assert!(collector.buffers_data.transport_loss);
+    }
+
+    /// Dma mirror: a record arriving exactly on the deadline
+    /// is discarded with zero further observation calls on
+    /// the sibling channel too — one poll, no counter
+    /// reads, drain failed, cleanup unconditional.
+    #[test]
+    fn dma_close_ready_at_expiry_discards_without_further_observation() {
+        use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
+        use memveil_ebpf_common::{Dma, MV_DMA_QUEUE_CREATE};
+        let mut collector = Collector::new(CollectorConfig::default());
+        let record = Dma {
+            kind: MV_DMA_QUEUE_CREATE,
+            flags: 0,
+            dir: 0,
+            seq: 1,
+            entry_ns: 100,
+            exit_ns: 200,
+            token: 5,
+            idem: 1,
+            vdev_index: 0,
+            queue_index: 0,
+            num_or_nents: 0,
+            result: 0,
+        };
+        let inner = FixtureDma::new(vec![record], vec![0u64; DMA_NATIVE_COUNTERS]);
+        let mut dma = CountingDma {
+            inner,
+            polls: 0,
+            counters_reads: 0,
+        };
+        DmaKernel::prepare(&mut dma, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        clock.step = 0;
+        for _ in 0..4 {
+            clock.add(1000);
+        }
+        for _ in 0..4 {
+            clock.add(deadline);
+        }
+        let mut writer = ScriptWriter::new();
+        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        assert_eq!(dma.polls, 1);
+        assert_eq!(dma.counters_reads, 0);
+        assert_eq!(collector.dma_data.drained, 0);
+        assert!(!collector.dma_close.drain_ok);
+        assert!(collector.dma_close.control_ok);
+        assert!(collector.dma_close.detach_ok);
+        assert!(collector.dma_data.transport_loss);
+    }
+
+    // ==== B8 Step-1 settlement (S1-S9, S22, S26) ====
+    //
+    // Quiescence-equivalence runs: attempt-only duration-latch
+    // captures shaped to reach the quiesce point clean. Queue
+    // layout on the clean path, in read order:
+    // - polls: 3 drain batches, 2 drain timeouts, 100 confirm
+    //   timeouts, 1 equivalence timeout, then slack;
+    // - stats: startup, 2 drain reads, drain snapshot, confirm
+    //   final, equivalence re-read;
+    // - snaps: startup pair, end-cut pair, equivalence re-read.
+    // Lifecycle/copy rows additionally queue per-channel stats
+    // and snaps (startup, end cut, finals) so the only failing
+    // conjunct is eligibility.
+    struct QRun {
+        tag: String,
+        has_attempt: bool,
+        has_lifecycle: bool,
+        has_copy: bool,
+        has_lifetimes: bool,
+        census: bool,
+        mapping: bool,
+        detach_ok: bool,
+        stats: Vec<StatsOut>,
+        stats1: Vec<StatsOut>,
+        stats2: Vec<StatsOut>,
+        snaps: Vec<SnapOut>,
+        snaps1: Vec<SnapOut>,
+        snaps2: Vec<SnapOut>,
+        polls: Vec<(PollOut, i64)>,
+        misses: MissOut,
+        misses2: MissOut,
+        use_misses2: bool,
+        clock: Vec<u64>,
+        clock_step: u64,
+    }
+
+    impl QRun {
+        fn base(tag: &str) -> Self {
+            let zero = snap_ok(0, 0, 0, 0, 0, 0);
+            // Three programs ran and submitted cleanly, matching
+            // the three drained batches and the stats deltas, so
+            // the close-out bridge identity holds exactly.
+            let cut = snap_ok(3, 0, 3, 0, 0, 0);
+            let drained = stats_ok(3, 3, 0, 0, 0);
+            Self {
+                tag: tag.to_string(),
+                has_attempt: true,
+                has_lifecycle: false,
+                has_copy: false,
+                has_lifetimes: false,
+                census: false,
+                mapping: false,
+                detach_ok: true,
+                stats: vec![
+                    stats_ok(0, 0, 0, 0, 0),
+                    stats_ok(0, 0, 0, 0, 0),
+                    stats_ok(0, 0, 0, 0, 0),
+                    drained.clone(),
+                    drained.clone(),
+                    drained,
+                ],
+                stats1: Vec::new(),
+                stats2: Vec::new(),
+                snaps: vec![zero.clone(), zero, cut.clone(), cut.clone(), cut],
+                snaps1: Vec::new(),
+                snaps2: Vec::new(),
+                polls: vec![(stop_batch(), 3), (timeout_poll(), 300)],
+                misses: MissOut {
+                    ok: true,
+                    ..Default::default()
+                },
+                misses2: MissOut {
+                    ok: true,
+                    ..Default::default()
+                },
+                use_misses2: false,
+                clock: vec![1000000000],
+                clock_step: 1000000,
+            }
+        }
+
+        fn config(&self, tmp: &TestDir) -> CollectorConfig {
+            CollectorConfig {
+                duration_s: 0,
+                max_events_bytes: 134217728,
+                output: format!("{}/cap", tmp.as_str()),
+                profile_id: format!("b8s1-{}", self.tag),
+                pid: 4242,
+                has_attempt: self.has_attempt,
+                has_ring_bytes: true,
+                ring_bytes: 8388608,
+                has_lifecycle: self.has_lifecycle,
+                lifecycle_ring_bytes: 8388608,
+                has_copy: self.has_copy,
+                copy_ring_bytes: 8388608,
+                has_lifetimes: self.has_lifetimes,
+                census_cell: if self.census {
+                    "ordinary-linux".to_string()
+                } else {
+                    String::new()
+                },
+                mapping_cell: if self.mapping {
+                    "ordinary-linux".to_string()
+                } else {
+                    String::new()
+                },
+                mapping_root: if self.mapping {
+                    mapping_fixture("full")
+                } else {
+                    String::new()
+                },
+                ..Default::default()
+            }
+        }
+
+        fn kernel(&self) -> ScriptKernel {
+            let mut kernel = ScriptKernel::new();
+            if self.has_lifecycle || self.has_copy {
+                kernel.channels = 3;
+            }
+            kernel.detach_out = OpOut {
+                ok: self.detach_ok,
+                message: if self.detach_ok {
+                    String::new()
+                } else {
+                    "boom".to_string()
+                },
+            };
+            kernel.misses_out = self.misses.clone();
+            kernel.misses_out2 = self.misses2.clone();
+            kernel.use_misses2 = self.use_misses2;
+            for (item, repeat) in &self.polls {
+                kernel.add_poll(item.clone(), *repeat);
+            }
+            for item in &self.stats {
+                kernel.add_stats(item.clone());
+            }
+            for item in &self.stats1 {
+                kernel.add_stats_at(1, item.clone());
+            }
+            for item in &self.stats2 {
+                kernel.add_stats_at(2, item.clone());
+            }
+            for item in &self.snaps {
+                kernel.add_snap(item.clone());
+            }
+            for item in &self.snaps1 {
+                kernel.add_snap_at(1, item.clone());
+            }
+            for item in &self.snaps2 {
+                kernel.add_snap_at(2, item.clone());
+            }
+            kernel
+        }
+
+        fn clock(&self) -> ScriptClock {
+            let mut clock = ScriptClock::new();
+            clock.step = self.clock_step;
+            for v in &self.clock {
+                clock.add(*v);
+            }
+            clock
+        }
+
+        fn launch(self) -> (TestDir, RunResult) {
+            let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+            let cfg = self.config(&tmp);
+            let mut kernel = self.kernel();
+            let mut clock = self.clock();
+            let mut signal = ScriptSignal::new();
+            let mut writer = ScriptWriter::new();
+            let mut collector = Collector::new(cfg);
+            let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
+            (tmp, result)
+        }
+
+        fn run(self) -> (TestDir, Session, String, String) {
+            let tag = self.tag.clone();
+            let (tmp, result) = self.launch();
+            assert_eq!(result.exit_code, 0, "{}: {}", tag, result.diagnostic);
+            assert_eq!(result.end_reason, "duration", "{tag}");
+            let cap = format!("{}/cap", tmp.as_str());
+            let events = read_text(&format!("{cap}/events.ndjson"));
+            let session_text = read_text(&format!("{cap}/session.json"));
+            check_integrity(&events, &session_text);
+            let session = parse_session(session_text.as_bytes()).expect("session parses");
+            (tmp, session, events, session_text)
+        }
+    }
+
+    /// S1: a clean attempt-only stop settles the terminal leg.
+    ///
+    /// Kills the never-emit mutant (terminal stays `None` on a
+    /// complete stop) and the emit-on-partial mutant (the S3 pin
+    /// holds the partial branch at `None` beside it).
+    #[test]
+    fn complete_stop_emits_terminal_known_zero() {
+        let mut run = QRun::base("s1-settle");
+        run.census = true;
+        let (_tmp, s, _events, _text) = run.run();
+        // Quiesce-point preconditions: the drain ran clean, the
+        // end counters validated, and exact detail accounting
+        // closed with nothing latched.
+        assert!(s.stop.admission_closed);
+        assert!(s.stop.drain_completed);
+        assert!(!s.stop.busy_at_drain);
+        assert!(s.stop.counters_valid);
+        assert!(
+            s.evidence
+                .iter()
+                .any(|item| item.source == "drain_closure" && item.interpretation == "proven"),
+            "clean close latches no unknown cause"
+        );
+        assert!(s.q_detail.has_loss_count);
+        // The settlement claim: a complete stop carries a
+        // proven-zero terminal leg with observed quiescence.
+        assert_eq!(s.stop.outcome, "complete");
+        assert!(s.stop.quiescence_observed);
+        assert_eq!(s.q_terminal.status, "complete_for_scope");
+        assert!(s.q_terminal.has_loss_count);
+        assert_eq!(s.q_terminal.loss_count, 0);
+        // The sweep row inherits the settled terminal by copy,
+        // never better than the capture proved.
+        let sweep = s
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "sharing-census")
+            .expect("census row assembles");
+        assert_eq!(sweep.quality[TERMINAL].status, "complete_for_scope");
+        assert_eq!(sweep.quality[TERMINAL].loss, Some(0));
+    }
+
+    /// S26: the census detail grade is unreachable beside the
+    /// lifecycle lower bound, so the route predicate cannot pass
+    /// on current collector semantics. Executable pin of that
+    /// proof: if this row ever grades complete, the route
+    /// expectation must be re-derived in the open.
+    #[test]
+    fn sweep_detail_partial_under_lifecycle_lower_bound() {
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.has_attempt = true;
+        cfg.has_lifecycle = true;
+        cfg.has_copy = true;
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        // Zero counted loss with exact accounting: stable end
+        // cuts, final stats, recursion counters, no latch.
+        let zero = vec![0u64; 6];
+        collector.end_vals = zero.clone();
+        collector.has_end_cut = true;
+        collector.end_vals_lc = zero.clone();
+        collector.has_end_cut_lc = true;
+        collector.end_vals_cp = zero;
+        collector.has_end_cut_cp = true;
+        collector.stats_final = stats_ok(0, 0, 0, 0, 0);
+        collector.has_final_stats = true;
+        collector.has_recursion = true;
+        let session = collector.assemble().expect("assemble");
+        // The lower-bound downgrade forces partial detail with
+        // the counted total kept, never a complete claim.
+        assert_eq!(session.q_detail.status, "partial");
+        assert!(session.q_detail.has_loss_count);
+        assert_eq!(session.q_detail.loss_count, 0);
+        let sweep = session
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "sharing-census")
+            .expect("census row assembles");
+        assert_eq!(sweep.quality[DETAIL].status, "partial");
+        assert_eq!(session.exposure.samples.len(), 2);
+        for sample in &session.exposure.samples {
+            assert_eq!(sample.quality[DETAIL].status, "partial");
+        }
+    }
+
+    /// One unsettled S2 row: partial terminal with no loss count,
+    /// a partial stop, and unobserved quiescence.
+    fn assert_unsettled(tag: &str, s: &Session) {
+        assert_eq!(s.q_terminal.status, "partial", "{tag}");
+        assert!(!s.q_terminal.has_loss_count, "{tag}");
+        assert_eq!(s.stop.outcome, "partial", "{tag}");
+        assert!(!s.stop.quiescence_observed, "{tag}");
+    }
+
+    /// S2: every quiescence-equivalence conjunct gates settlement.
+    ///
+    /// One row per conjunct (Q0-Q7): each faulty script assembles
+    /// partial plus `None` plus quiescence false, while the
+    /// admitted control row asserts the S1 values. Rows that break
+    /// two conjuncts by construction (Q4/Q5, Q7/latch) are marked
+    /// coupled. Kills the lost-competitor mutant (row-20: a submit
+    /// between confirm and the quiesce point fails the fresh
+    /// re-read) and the fexit-straggler mutant (row-02-row-04: armed
+    /// fexit families never qualify however quiet).
+    #[test]
+    fn quiescence_equivalence_requires_every_conjunct() {
+        // row-01 hookless: no attempt transport, never eligible.
+        let run = QRun::base("s2-hookless");
+        let mut h = run;
+        h.has_attempt = false;
+        let (_tmp, s, _, _) = h.run();
+        assert_unsettled("hookless", &s);
+
+        // row-02 lifecycle-armed: excluded by Q0 however quiet.
+        let mut lc = QRun::base("s2-lifecycle");
+        lc.has_lifecycle = true;
+        lc.stats = vec![
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+        ];
+        lc.stats1 = vec![stats_ok(0, 0, 0, 0, 0), stats_ok(0, 0, 0, 0, 0)];
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let cut = snap_ok(3, 0, 3, 0, 0, 0);
+        lc.snaps = vec![zero.clone(), zero, cut.clone(), cut];
+        let lz = snap_ok(0, 0, 0, 0, 0, 0);
+        lc.snaps1 = vec![lz.clone(), lz.clone(), lz.clone(), lz];
+        let (_tmp, s, _, _) = lc.run();
+        assert_unsettled("lifecycle-armed", &s);
+
+        // row-03 copy-armed: excluded by Q0 however quiet.
+        let mut cp = QRun::base("s2-copy");
+        cp.has_copy = true;
+        cp.stats = vec![
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+        ];
+        cp.stats2 = vec![stats_ok(0, 0, 0, 0, 0), stats_ok(0, 0, 0, 0, 0)];
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let cut = snap_ok(3, 0, 3, 0, 0, 0);
+        cp.snaps = vec![zero.clone(), zero, cut.clone(), cut];
+        let cz = snap_ok(0, 0, 0, 0, 0, 0);
+        cp.snaps2 = vec![cz.clone(), cz.clone(), cz.clone(), cz];
+        let (_tmp, s, _, _) = cp.run();
+        assert_unsettled("copy-armed", &s);
+
+        // row-04 lifetimes-armed: excluded by Q0 however quiet.
+        let mut lt = QRun::base("s2-lifetimes");
+        lt.has_lifetimes = true;
+        let (_tmp, s, _, _) = lt.run();
+        assert_unsettled("lifetimes-armed", &s);
+
+        // row-05 detach failed: admission never closed.
+        let mut dt = QRun::base("s2-detach");
+        dt.detach_ok = false;
+        let (_tmp, s, _, _) = dt.run();
+        assert_unsettled("detach-failed", &s);
+        assert_eq!(s.stop.reason, "admission close failed");
+
+        // row-06 drain busy: the drain's second stats read fails,
+        // marking the boundary busy and unproven.
+        let mut db = QRun::base("s2-drain-busy");
+        db.stats[2] = StatsOut {
+            ok: false,
+            received: 0,
+            delivered: 0,
+            staged: 0,
+            malformed: 0,
+            dropped: 0,
+            message: "boom".to_string(),
+        };
+        let (_tmp, s, _, _) = db.run();
+        assert_unsettled("drain-busy", &s);
+        assert!(s.stop.busy_at_drain);
+
+        // row-07 staged residue at the drain snapshot: the boundary
+        // drain ran but left a staged record behind.
+        let mut st = QRun::base("s2-staged");
+        st.stats[3] = stats_ok(3, 3, 1, 0, 0);
+        let (_tmp, s, _, _) = st.run();
+        assert_unsettled("drain-staged", &s);
+
+        // row-08 unstable cut: the end snapshot never stabilizes.
+        let mut uc = QRun::base("s2-unstable");
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let alt = snap_ok(4, 0, 4, 0, 0, 0);
+        let cut = snap_ok(3, 0, 3, 0, 0, 0);
+        let mut snaps = vec![zero.clone(), zero];
+        for _ in 0..10 {
+            snaps.push(cut.clone());
+            snaps.push(alt.clone());
+        }
+        uc.snaps = snaps;
+        let (_tmp, s, _, _) = uc.run();
+        assert_unsettled("unstable-cut", &s);
+
+        // row-09 identity-broken cut: observed != emitted +
+        // submit_fail with clear flags.
+        let mut ib = QRun::base("s2-identity");
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let broken = snap_ok(10, 0, 5, 0, 3, 0);
+        ib.snaps = vec![zero.clone(), zero, broken.clone(), broken];
+        let (_tmp, s, _, _) = ib.run();
+        assert_unsettled("identity-broken", &s);
+
+        // row-10 wrap-flag cut: the identity holds but an epoch
+        // wrap flag voids the counters.
+        let mut wf = QRun::base("s2-wrap");
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let wrapped = snap_ok(3, 0, 3, 0, 0, FLAG_OBSERVED_WRAP);
+        wf.snaps = vec![zero.clone(), zero, wrapped.clone(), wrapped];
+        let (_tmp, s, _, _) = wf.run();
+        assert_unsettled("wrap-flag", &s);
+
+        // row-11 submit-wrap cut: submit legs unreadable, so exact
+        // detail accounting is unknown (coupled Q3+Q4).
+        let mut sw = QRun::base("s2-submit-wrap");
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let wrapped = snap_ok(3, 0, 3, 0, 0, FLAG_SUBMIT_WRAP);
+        sw.snaps = vec![zero.clone(), zero, wrapped.clone(), wrapped];
+        let (_tmp, s, _, _) = sw.run();
+        assert_unsettled("submit-wrap", &s);
+        assert!(!s.q_detail.has_loss_count);
+
+        // row-12 confirm batch: post-cut activity latches a cause
+        // (coupled Q5+Q7a+Q7b: the batch moves the final past
+        // the drain snapshot, and the counters stay coherent so
+        // the run finalizes partial instead of unfinalizable).
+        let mut cb = QRun::base("s2-confirm-batch");
+        cb.polls = vec![
+            (stop_batch(), 3),
+            (timeout_poll(), 2),
+            (stop_batch(), 1),
+            (timeout_poll(), 300),
+        ];
+        cb.stats[4] = stats_ok(4, 4, 0, 0, 0);
+        cb.stats[5] = stats_ok(4, 4, 0, 0, 0);
+        let (_tmp, s, _, _) = cb.run();
+        assert_unsettled("confirm-batch", &s);
+
+        // row-13 incoherent final stats: the re-read contradicts
+        // the drain snapshot with no batch to explain it, so the
+        // close-out bridge refuses to finalize at all. Louder
+        // than partial, and never settled: no session exists to
+        // carry a loss count.
+        let mut mf = QRun::base("s2-moved-final");
+        mf.stats[4] = stats_ok(4, 3, 0, 0, 0);
+        let (tmp, result) = mf.launch();
+        assert_eq!(result.exit_code, 1, "moved-final");
+        assert!(
+            std::fs::read(format!("{}/cap/session.json", tmp.as_str())).is_err(),
+            "moved-final: no session finalizes"
+        );
+
+        // row-14 miss re-read moved the attempt term (coupled
+        // Q5+Q7c: every attempt move voids the aggregate).
+        let mut mm = QRun::base("s2-miss-move");
+        mm.use_misses2 = true;
+        mm.misses2 = MissOut {
+            ok: true,
+            count: 1,
+            attempt: 1,
+            ..Default::default()
+        };
+        let (_tmp, s, _, _) = mm.run();
+        assert_unsettled("miss-attempt-moved", &s);
+
+        // row-15 miss re-read moved a channel term (coupled
+        // Q5+Q7d).
+        let mut mc = QRun::base("s2-miss-channel");
+        mc.misses = MissOut {
+            ok: true,
+            count: 5,
+            ..Default::default()
+        };
+        mc.misses2 = MissOut {
+            ok: true,
+            count: 6,
+            ..Default::default()
+        };
+        mc.use_misses2 = true;
+        let (_tmp, s, _, _) = mc.run();
+        assert_unsettled("miss-channel-moved", &s);
+
+        // row-16 unreadable fresh counters: the equivalence
+        // re-read itself fails.
+        let mut fc = QRun::base("s2-fresh-counters");
+        fc.snaps.truncate(4);
+        let (_tmp, s, _, _) = fc.run();
+        assert_unsettled("fresh-counters-unreadable", &s);
+
+        // row-17 stale fresh stats: the re-read stats disagree
+        // with the confirm final, readable and wrong.
+        let mut fs = QRun::base("s2-fresh-stats");
+        fs.stats[5] = stats_ok(9, 9, 0, 0, 0);
+        let (_tmp, s, _, _) = fs.run();
+        assert_unsettled("fresh-stats-stale", &s);
+        // row-17b unreadable fresh stats: same gate, no read.
+        let mut fu = QRun::base("s2-fresh-stats-unreadable");
+        fu.stats.truncate(5);
+        let (_tmp, s, _, _) = fu.run();
+        assert_unsettled("fresh-stats-unreadable", &s);
+
+        // row-18 fresh staged residue: the re-read finds a staged
+        // record the drain snapshot did not see.
+        let mut fg = QRun::base("s2-fresh-staged");
+        fg.stats[5] = stats_ok(3, 3, 1, 0, 0);
+        let (_tmp, s, _, _) = fg.run();
+        assert_unsettled("fresh-staged", &s);
+
+        // row-19 equivalence poll batch: a record arrives at the
+        // quiesce point itself.
+        let mut pb = QRun::base("s2-poll-batch");
+        pb.polls = vec![
+            (stop_batch(), 3),
+            (timeout_poll(), 102),
+            (stop_batch(), 1),
+            (timeout_poll(), 200),
+        ];
+        let (_tmp, s, _, _) = pb.run();
+        assert_unsettled("poll-batch", &s);
+
+        // row-20 post-confirm submit: a submit lands between
+        // confirm and the quiesce point, moving the fresh
+        // counters past the stored end cut. The lost-competitor
+        // row: stored fields alone would pass.
+        let mut ps = QRun::base("s2-post-confirm");
+        let moved = snap_ok(5, 0, 5, 0, 0, 0);
+        ps.snaps[4] = moved;
+        let (_tmp, s, _, _) = ps.run();
+        assert_unsettled("post-confirm-submit", &s);
+
+        // row-21 error close: clean end cuts beside an error
+        // shutdown read partial plus `None` plus quiescence
+        // false. The error path never drains and carries no
+        // equivalence call site.
+        let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+        let cfg = CollectorConfig {
+            duration_s: 0,
+            max_events_bytes: 134217728,
+            output: format!("{}/cap", tmp.as_str()),
+            profile_id: "b8s1-s2-error".to_string(),
+            pid: 4242,
+            has_ring_bytes: true,
+            ring_bytes: 8388608,
+            ..Default::default()
+        };
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            ..Default::default()
+        };
+        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        let cut = snap_ok(0, 0, 0, 0, 0, 0);
+        kernel.add_snap(cut.clone());
+        kernel.add_snap(cut);
+        let mut clock = ScriptClock::new();
+        clock.add(1000000000);
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&format!("{}/cap", tmp.as_str()), 134217728);
+        assert!(made.ok);
+        let mut collector = Collector::new(cfg);
+        collector.stop_ctl.mark_ready();
+        let result = collector.error_close(&mut kernel, &mut clock, &mut writer);
+        assert_eq!(result.exit_code, 0);
+        let s = collector.assemble().expect("assemble");
+        assert_unsettled("error-close", &s);
+
+        // row-22 admitted control: the clean script settles.
+        let (_tmp, s, _, _) = QRun::base("s2-control").run();
+        assert_eq!(s.stop.outcome, "complete", "control settles");
+        assert!(s.stop.quiescence_observed, "control settles");
+        assert_eq!(s.q_terminal.status, "complete_for_scope", "control settles");
+        assert!(s.q_terminal.has_loss_count, "control settles");
+        assert_eq!(s.q_terminal.loss_count, 0, "control settles");
+    }
+
+    /// Drain-budget expiry with ready records: fourteen 1s
+    /// stamps cover startup through the third drain batch, then
+    /// the clock jumps past the drain budget on the fourth drain
+    /// iteration. Fifty batches wait past confirm's polls, so the
+    /// stop expires with records ready and never drained. Shared
+    /// by the S3 budget row and S7.
+    fn budget_expiry_run(tag: &str) -> (TestDir, Session) {
+        let mut run = QRun::base(tag);
+        run.clock = vec![1000000000u64; 14];
+        run.clock.push(32000000000);
+        run.polls = vec![
+            (stop_batch(), 3),
+            (timeout_poll(), 102),
+            (stop_batch(), 50),
+            (timeout_poll(), 300),
+        ];
+        let (tmp, s, _, _) = run.run();
+        (tmp, s)
+    }
+
+    /// S3: every partial stop keeps terminal loss unknown.
+    ///
+    /// PIN over the six existing partial causes: close, drain,
+    /// BUSY, counters, budget, misuse. Kills the emit-on-partial
+    /// mutant beside S1.
+    #[test]
+    fn partial_stop_never_emits_terminal_loss() {
+        // Close: detach failed, admission never closed.
+        let mut close = QRun::base("s3-close");
+        close.detach_ok = false;
+        let (_tmp, s, _, _) = close.run();
+        assert_eq!(s.q_terminal.status, "partial", "close");
+        assert!(!s.q_terminal.has_loss_count, "close");
+
+        // Drain: the error path never drains.
+        let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+        let cfg = CollectorConfig {
+            duration_s: 0,
+            max_events_bytes: 134217728,
+            output: format!("{}/cap", tmp.as_str()),
+            profile_id: "b8s1-s3-drain".to_string(),
+            pid: 4242,
+            has_ring_bytes: true,
+            ring_bytes: 8388608,
+            ..Default::default()
+        };
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            ..Default::default()
+        };
+        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        let cut = snap_ok(0, 0, 0, 0, 0, 0);
+        kernel.add_snap(cut.clone());
+        kernel.add_snap(cut);
+        let mut clock = ScriptClock::new();
+        clock.add(1000000000);
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&format!("{}/cap", tmp.as_str()), 134217728);
+        assert!(made.ok);
+        let mut collector = Collector::new(cfg);
+        collector.stop_ctl.mark_ready();
+        let result = collector.error_close(&mut kernel, &mut clock, &mut writer);
+        assert_eq!(result.exit_code, 0);
+        let s = collector.assemble().expect("assemble");
+        assert_eq!(s.q_terminal.status, "partial", "drain");
+        assert!(!s.q_terminal.has_loss_count, "drain");
+
+        // BUSY: the drain boundary never proved.
+        let mut busy = QRun::base("s3-busy");
+        busy.stats[2] = StatsOut {
+            ok: false,
+            received: 0,
+            delivered: 0,
+            staged: 0,
+            malformed: 0,
+            dropped: 0,
+            message: "boom".to_string(),
+        };
+        let (_tmp, s, _, _) = busy.run();
+        assert_eq!(s.q_terminal.status, "partial", "busy");
+        assert!(!s.q_terminal.has_loss_count, "busy");
+
+        // Counters: the end cut breaks the count identity.
+        let mut counters = QRun::base("s3-counters");
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let broken = snap_ok(10, 0, 5, 0, 3, 0);
+        counters.snaps = vec![zero.clone(), zero, broken.clone(), broken];
+        let (_tmp, s, _, _) = counters.run();
+        assert_eq!(s.q_terminal.status, "partial", "counters");
+        assert!(!s.q_terminal.has_loss_count, "counters");
+
+        // Budget: the drain budget expired with ready records.
+        let (_tmp, s) = budget_expiry_run("s3-budget");
+        assert_eq!(s.q_terminal.status, "partial", "budget");
+        assert!(!s.q_terminal.has_loss_count, "budget");
+
+        // Misuse: the stop protocol ran out of order.
+        let misuse = QRun::base("s3-misuse");
+        let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+        let cfg = misuse.config(&tmp);
+        let mut kernel = misuse.kernel();
+        let mut clock = misuse.clock();
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        collector.normal_close(&mut kernel, &mut clock, &mut writer);
+        let s = collector.assemble().expect("assemble");
+        assert_eq!(s.q_terminal.status, "partial", "misuse");
+        assert!(!s.q_terminal.has_loss_count, "misuse");
+        assert_eq!(s.stop.reason, "stop protocol misuse");
+    }
+
+    /// S7: drain-budget expiry with ready records never settles.
+    ///
+    /// PIN for the expiry class: the budget expires inside the
+    /// drain loop with fifty batches still queued, so the stop
+    /// stays partial with unknown terminal loss and a busy
+    /// drain marker.
+    #[test]
+    fn drain_budget_expiry_stop_never_settles() {
+        let (_tmp, s) = budget_expiry_run("s7-expiry");
+        assert_eq!(s.stop.outcome, "partial");
+        assert!(!s.stop.quiescence_observed);
+        assert!(s.stop.busy_at_drain);
+        assert_eq!(s.stop.drained_records, 3);
+        assert_eq!(s.q_terminal.status, "partial");
+        assert!(!s.q_terminal.has_loss_count);
+        assert!(
+            s.evidence.iter().any(|item| item.source == "drain_closure"
+                && item.interpretation.contains("drain budget exhausted")),
+            "expiry cause recorded"
+        );
+    }
+
+    /// S4: hookless capture never settles, read back through the
+    /// scope-inputs path the policy consumes.
+    ///
+    /// PIN: exposure-only runs attach no attempt transport, so
+    /// the terminal leg stays partial with unknown loss however
+    /// complete the sweep reads.
+    #[test]
+    fn hookless_capture_scope_never_settles() {
+        let mut run = QRun::base("s4-hookless");
+        run.has_attempt = false;
+        run.census = true;
+        let (_tmp, _s, events, session_text) = run.run();
+        let snapshot = snapshot_json(&session_text, &events);
+        let inputs = snapshot_scope_inputs(&snapshot).expect("scope inputs shape");
+        assert_eq!(inputs.terminal_status, "partial");
+        assert_eq!(inputs.terminal_loss, None);
+    }
+
+    /// S6: the checkpoint regrade clears an assembled terminal
+    /// loss count.
+    ///
+    /// Installs completed-stop state (complete stop evidence with
+    /// an assembled terminal `Some(0)`, unreachable on the live
+    /// checkpoint path) and drives `checkpoint()`: the snapshot
+    /// carries terminal partial plus `None` in the session, in
+    /// the regraded census and lifetimes rows, and in their
+    /// samples. Kills the checkpoint-inherits-settlement mutant.
+    #[test]
+    fn checkpoint_regrade_clears_terminal_loss() {
+        let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/s6", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.lifetimes_cell = "ordinary-linux".to_string();
+        cfg.lifetimes_profile = "test".to_string();
+        cfg.has_lifetimes = true;
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.session_id = "cap-100-4242".to_string();
+        collector.persisted_attempt = 5;
+        collector.has_stop_evidence = true;
+        collector.stop_evidence.outcome = "complete".to_string();
+        // Precondition: the installed stop assembles a settled
+        // terminal leg.
+        let assembled = collector.assemble().expect("assemble");
+        assert_eq!(assembled.q_terminal.status, "complete_for_scope");
+        assert!(assembled.q_terminal.has_loss_count);
+        assert_eq!(assembled.q_terminal.loss_count, 0);
+        // The checkpoint regrade clears it everywhere.
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
+        assert!(made.ok);
+        let note = collector.checkpoint(&mut writer, 1000);
+        assert_eq!(note, "");
+        let snap = parse_session(&writer.last_checkpoint).expect("checkpoint parses");
+        assert_eq!(snap.q_terminal.status, "partial");
+        assert!(!snap.q_terminal.has_loss_count);
+        for source in &snap.exposure.sources {
+            assert_eq!(
+                source.quality[TERMINAL].status, "partial",
+                "{}",
+                source.source_id
+            );
+            assert_eq!(source.quality[TERMINAL].loss, None, "{}", source.source_id);
+        }
+        assert!(snap.exposure.sources.len() >= 2);
+        for sample in &snap.exposure.samples {
+            assert_eq!(sample.quality[DETAIL].status, "partial");
+            assert_eq!(sample.quality[DETAIL].loss, None);
+        }
+    }
+
+    /// Silent journal transport for the mixed twin: attached but
+    /// idle, so the journal leg assembles with no records.
+    struct SilentJournal;
+
+    impl JournalKernel for SilentJournal {
+        fn prepare(&mut self, _control: &[u8]) -> OpOut {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        }
+        fn attach(&mut self) -> OpOut {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        }
+        fn control(&mut self, _value: &[u8]) -> OpOut {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        }
+        fn poll(&mut self, _timeout_ms: i64) -> JournalPoll {
+            JournalPoll {
+                ok: true,
+                data: Vec::new(),
+            }
+        }
+        fn counters(&mut self) -> JournalCounters {
+            JournalCounters {
+                ok: true,
+                values: vec![0u64; 15],
+            }
+        }
+        fn detach(&mut self) -> OpOut {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        }
+        fn close(&mut self) -> OpOut {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        }
+    }
+
+    /// S5: a journal leg forces terminal partial after a complete
+    /// stop.
+    ///
+    /// The control (the S2 control script, journal-free) settles;
+    /// its mixed twin reruns the same ordinary script with an
+    /// idle journal leg and must assemble terminal partial plus
+    /// `None`, stop partial, quiescence false. Kills the
+    /// journal-borrows-Q mutant and any emission-after-overwrite
+    /// reordering.
+    #[test]
+    fn journal_mixed_forces_terminal_partial_after_complete_stop() {
+        // Control precondition: the ordinary leg alone settles.
+        let (_tmp, control, _, _) = QRun::base("s5-control").run();
+        assert_eq!(control.stop.outcome, "complete", "control settles");
+        assert!(control.stop.quiescence_observed, "control settles");
+        assert_eq!(
+            control.q_terminal.status, "complete_for_scope",
+            "control settles"
+        );
+        assert!(control.q_terminal.has_loss_count, "control settles");
+        // Mixed twin: the same script plus an idle journal leg.
+        let twin = QRun::base("s5-twin");
+        let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+        let mut cfg = twin.config(&tmp);
+        cfg.has_journal = true;
+        cfg.journal_profile = "matrix-journal".to_string();
+        cfg.journal_evidence_class = "source_reviewed_provisional".to_string();
+        let mut kernel = twin.kernel();
+        let mut journal = SilentJournal;
+        let mut lifetimes = NativeLifetimes::new();
+        let mut dma = NativeDma::new();
+        let mut buffers = NativeBuffers::new();
+        let mut clock = twin.clock();
+        let mut signal = ScriptSignal::new();
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        let result = collector.run_with_journal(
+            &mut kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut dma,
+            &mut buffers,
+            &mut clock,
+            &mut signal,
+            &mut writer,
+        );
+        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+        let cap = format!("{}/cap", tmp.as_str());
+        let session_text = read_text(&format!("{cap}/session.json"));
+        let s = parse_session(session_text.as_bytes()).expect("session parses");
+        assert!(s.has_journal, "twin carries a journal leg");
+        // Mixed, not journal-only: exact detail accounting
+        // survives beside the forced terminal partial.
+        assert!(s.q_detail.has_loss_count);
+        assert_eq!(s.q_terminal.status, "partial");
+        assert!(!s.q_terminal.has_loss_count);
+        assert_eq!(s.stop.outcome, "partial");
+        assert!(!s.stop.quiescence_observed);
+    }
+
+    /// S8: a settled scope with nonzero detail loss never
+    /// conforms on absence, while an observed violation in the
+    /// twin still violates.
+    ///
+    /// The settled scope is scripted from a collection-deadline
+    /// (duration latch) run with a clean close drain and a
+    /// mapping scan: the terminal leg settles while session
+    /// detail loss stays `Some(n>0)` (the drained batches omit
+    /// at the latch) and the mapping row's sub-window span keeps
+    /// its detail incomplete. Kills leg-merging mutants.
+    ///
+    /// Bind the untouched session and events from the writer. Rewriting
+    /// timestamps or recomputing the seal would hide coverage-window errors.
+    #[test]
+    fn terminal_zero_with_positive_detail_loss_blocks_absence() {
+        let mut run = QRun::base("s8-map");
+        run.mapping = true;
+        let (_tmp, s, events, session_text) = run.run();
+        // Session detail loss is exactly counted and nonzero.
+        assert!(s.q_detail.has_loss_count);
+        let loss = s.q_detail.loss_count;
+        assert!(loss > 0, "duration latch omits the drained batches");
+        // The terminal leg settles.
+        assert_eq!(s.stop.outcome, "complete", "settled scope");
+        assert_eq!(s.q_terminal.status, "complete_for_scope", "settled scope");
+        assert_eq!(
+            s.q_terminal
+                .has_loss_count
+                .then_some(s.q_terminal.loss_count),
+            Some(0),
+            "settled scope"
+        );
+        // The mapping row is present but detail-incomplete.
+        let row = s
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "mapping-inventory-scan")
+            .expect("mapping row assembles");
+        let profile = row.profile_id.clone();
+        let span_start = row.window_start_ns;
+        let span_end = row.window_end_ns;
+        assert!(
+            span_start < span_end,
+            "ordered row span, strictly inside the session window"
+        );
+        assert!(span_end < s.window_end_ns, "sub-window span");
+        let actual: Vec<_> = events
+            .lines()
+            .filter(|line| line.contains("\"kind\":\"exposure_fact\""))
+            .collect();
+        assert_eq!(
+            actual.len(),
+            3,
+            "the close scan emitted its three actual facts"
+        );
+        let stamp = format!("\"ts_ns\":\"{}\"", span_end - 1);
+        assert!(
+            actual.iter().all(|line| line.contains(&stamp)),
+            "close stamp belongs to its half-open source row"
+        );
+        let snapshot = snapshot_json(&session_text, &events);
+        let input =
+            EvalInput::from_snapshot(&snapshot, "s8-scope".to_string()).expect("sealed bytes bind");
+        // Absence arm: a rule matching no fact stays
+        // inconclusive on the incomplete detail, never conforms.
+        let absence_text = format!(
+            r#"{{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "s8-absence",
+  "subject_scope": "s8-scope",
+  "applies_to": {{"platform": "ordinary-linux", "profile": "{profile}"}},
+  "required_sources": ["mapping-inventory-scan"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "no-unexpected-request",
+      "selector": {{"capability": "mapping-inventory", "semantics": "request"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": []
+}}"#
+        );
+        let absence = parse_policy_text(&absence_text).expect("parse");
+        let out = evaluate(&absence, &input).expect("evaluate");
+        assert_eq!(out.results.len(), 1);
+        assert_eq!(out.results[0].result, "inconclusive");
+        // Violation twin: the observed inventory facts violate
+        // the same bound under the matching semantics.
+        let twin_text =
+            absence_text.replace("\"semantics\": \"request\"", "\"semantics\": \"inventory\"");
+        let twin = parse_policy_text(&twin_text).expect("parse");
+        let out = evaluate(&twin, &input).expect("evaluate");
+        assert_eq!(out.results.len(), 1);
+        assert_eq!(out.results[0].result, "violates");
+    }
+
+    /// S22: attempt-only end to end over shipping formats.
+    ///
+    /// The scripted run's session and event files splice into a
+    /// snapshot whose scope inputs read settled; the absence gate
+    /// then opens only where detail also completes per fixture
+    /// rows. Scripted fidelity of "a real complete capture must
+    /// reach settled"; guest fidelity is the route recapture.
+    #[test]
+    fn scripted_complete_capture_reaches_settled() {
+        // Arm A (scripted): settled scope inputs over shipping
+        // formats. Census rows give the session an exposure
+        // block for the shapes path without disturbing the
+        // attempt-stream proof.
+        let mut script = QRun::base("s22-e2e");
+        script.census = true;
+        let (_tmp, _s, events, session_text) = script.run();
+        let snapshot = snapshot_json(&session_text, &events);
+        let inputs = snapshot_scope_inputs(&snapshot).expect("scope inputs shape");
+        assert_eq!(
+            inputs.terminal_status, "complete_for_scope",
+            "settled scope"
+        );
+        assert_eq!(inputs.terminal_loss, Some(0), "settled scope");
+        assert!(inputs.finalized, "settled scope");
+        // Arm B (fixture rows): detail completion follows the
+        // row fold, complete row versus denied row.
+        const SEALED: &str =
+            include_str!("../../tests/exposure/fixtures/contracts/sealed_snapshot.json");
+        const DENIED: &str =
+            include_str!("../../tests/exposure/fixtures/contracts/sealed_detail_denied.json");
+        let inputs = snapshot_scope_inputs(SEALED).expect("sealed shapes");
+        let (_, census) = inputs
+            .sources
+            .iter()
+            .find(|(id, _)| id == "sharing-census")
+            .expect("census row");
+        assert!(census.detail_complete, "complete row proves detail");
+        assert_eq!(inputs.platforms.len(), 1);
+        assert_eq!(inputs.profiles.len(), 1);
+        let platform = inputs.platforms[0].clone();
+        let profile = inputs.profiles[0].clone();
+        let inputs = snapshot_scope_inputs(DENIED).expect("denied shapes");
+        let (_, census) = inputs
+            .sources
+            .iter()
+            .find(|(id, _)| id == "sharing-census")
+            .expect("census row");
+        assert!(!census.detail_complete, "denied row proves nothing");
+        // Arm C: the gate opens where detail completes.
+        let input =
+            EvalInput::from_snapshot(SEALED, "s22-scope".to_string()).expect("sealed binds");
+        let text = format!(
+            r#"{{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "s22-absence",
+  "subject_scope": "s22-scope",
+  "applies_to": {{"platform": "{platform}", "profile": "{profile}"}},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "no-unexpected-request",
+      "selector": {{"capability": "census", "source_id": "sharing-census", "semantics": "request"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": []
+}}"#
+        );
+        let policy = parse_policy_text(&text).expect("parse");
+        let out = evaluate(&policy, &input).expect("evaluate");
+        assert_eq!(out.results.len(), 1);
+        assert_eq!(out.results[0].result, "conforms");
+    }
+
+    /// Exposure line stamps bind scripted bundles to evaluation.
+    ///
+    /// RED: the writer emits non-fact lines at the legacy
+    /// envelope stamp while the exposure contract requires the
+    /// exposure stamp on every line, so a scripted exposure
+    /// bundle reads unverified and evaluation inputs refuse to
+    /// bind it. The writer fix stamps the exposure line version
+    /// on every event line of an exposure run; the legacy
+    /// control below proves runs without an exposure selection
+    /// keep their stamps and their bindings byte-identically.
+    #[test]
+    fn scripted_exposure_lines_verify_under_exposure_contract() {
+        // Exposure arm: an attempt-only census run settles and
+        // seals, so its bundle must verify and bind.
+        let mut script = QRun::base("seal-lines-census");
+        script.census = true;
+        let (_tmp, session, events, session_text) = script.run();
+        assert!(session.has_exposure, "census run carries exposure");
+        for line in events.lines() {
+            assert!(
+                line.contains("\"schema_version\":\"0.3.0\""),
+                "exposure stamp on every line: {line}"
+            );
+        }
+        let snapshot = snapshot_json(&session_text, &events);
+        let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
+        assert!(seal.verified(), "exposure bundle verifies");
+        assert!(seal.commitment_verified(), "v3 commitment recomputes");
+        let inputs = snapshot_scope_inputs(&snapshot).expect("scope inputs shape");
+        assert_eq!(inputs.terminal_status, "complete_for_scope");
+        assert_eq!(inputs.terminal_loss, Some(0));
+        assert!(inputs.finalized);
+        EvalInput::from_snapshot(&snapshot, "seal-lines-scope".to_string())
+            .expect("exposure bundle binds");
+        // Legacy control: a run with no exposure selection keeps
+        // legacy stamps, still verifies under the legacy contract,
+        // and still refuses evaluation at the shapes gate.
+        let plain = QRun::base("seal-lines-plain");
+        let (_tmp, session, events, session_text) = plain.run();
+        assert!(!session.has_exposure, "plain run carries no exposure");
+        assert!(
+            !events
+                .lines()
+                .any(|line| line.contains("\"schema_version\":\"0.3.0\"")),
+            "no exposure stamp leaks into legacy runs"
+        );
+        let snapshot = snapshot_json(&session_text, &events);
+        let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
+        assert!(seal.verified(), "legacy bundle still verifies");
+        let err = EvalInput::from_snapshot(&snapshot, "seal-lines-plain".to_string())
+            .expect_err("legacy bundle still refuses to bind");
+        assert_eq!(
+            err.message, "snapshot exposure: expected object",
+            "refusal stays at the shapes gate, before evaluation"
+        );
+    }
+
+    /// Exposure stamp selection predicts the assembled session.
+    ///
+    /// Each exposure selection arms the stamp on its own; a
+    /// journal leg vetoes it however armed; a bare channel flag
+    /// without its admission cell, and a host cell without
+    /// readiness, arm nothing. Kills predicate mutants: a dropped
+    /// selection under-stamps its runs (the seal refuses), while
+    /// a dropped veto over-stamps journal and legacy runs into
+    /// reader-invalid bytes.
+    #[test]
+    fn exposure_stamp_selection_matches_armed_runs() {
+        use super::CollectorConfig;
+        use crate::capture::host::{HostReadiness, HostRuntimeEvidence};
+        fn stamped_with(mutate: impl FnOnce(&mut CollectorConfig)) -> bool {
+            let mut cfg = base_config("/tmp/x", 1 << 20);
+            mutate(&mut cfg);
+            Collector::new(cfg).exposure_lines()
+        }
+        assert!(!stamped_with(|_| {}), "bare run stamps legacy");
+        for cell in ["census_cell", "mapping_cell", "context_cell", "host_cell"] {
+            let mut cfg = base_config("/tmp/x", 1 << 20);
+            match cell {
+                "census_cell" => cfg.census_cell = "ordinary-linux".to_string(),
+                "mapping_cell" => cfg.mapping_cell = "ordinary-linux".to_string(),
+                "context_cell" => cfg.context_cell = "ordinary-linux".to_string(),
+                _ => cfg.host_cell = "ordinary-linux".to_string(),
+            }
+            let mut collector = Collector::new(cfg);
+            if cell == "host_cell" {
+                assert!(
+                    !collector.exposure_lines(),
+                    "host cell without readiness arms nothing"
+                );
+                collector.host_readiness = Some(HostReadiness {
+                    profile_id: "test".to_string(),
+                    evidence_class: "test".to_string(),
+                    evidence: HostRuntimeEvidence {
+                        page_size: 4096,
+                        ..Default::default()
+                    },
+                    cell: "ordinary-linux".to_string(),
+                    bin: "host-ghcb".to_string(),
+                    sources: Vec::new(),
+                    epoch: 9,
+                    asserted: false,
+                    birth_offset: 0,
+                    format_offsets: Vec::new(),
+                });
+            }
+            assert!(collector.exposure_lines(), "{cell} arms the stamp");
+        }
+        assert!(
+            !stamped_with(|cfg| cfg.has_lifetimes = true),
+            "lifetimes flag alone arms nothing"
+        );
+        assert!(
+            stamped_with(|cfg| {
+                cfg.has_lifetimes = true;
+                cfg.lifetimes_cell = "ordinary-linux".to_string();
+            }),
+            "lifetimes selection arms the stamp"
+        );
+        assert!(
+            stamped_with(|cfg| {
+                cfg.has_dma = true;
+                cfg.dma_cell = "ordinary-linux".to_string();
+            }),
+            "dma selection arms the stamp"
+        );
+        assert!(
+            stamped_with(|cfg| {
+                cfg.has_buffers = true;
+                cfg.buffers_cell = "ordinary-linux".to_string();
+            }),
+            "buffers selection arms the stamp"
+        );
+        assert!(
+            !stamped_with(|cfg| {
+                cfg.has_journal = true;
+                cfg.census_cell = "ordinary-linux".to_string();
+                cfg.has_lifetimes = true;
+                cfg.lifetimes_cell = "ordinary-linux".to_string();
+            }),
+            "journal leg vetoes the stamp however armed"
+        );
     }
 }

@@ -14,6 +14,7 @@
 
 use super::journal_findings::journal_findings;
 use super::journal_regions::JournalRegions;
+use super::journal_timing::JournalTiming;
 use crate::ENGINE_VERSION;
 use crate::model::event::Event;
 use crate::model::report::{
@@ -106,6 +107,7 @@ pub struct JournalReport {
     pub summary: JournalSummary,
     /// Synthetic offline region observation.
     pub regions: JournalRegions,
+    pub(crate) timing: Option<Box<JournalTiming>>,
 }
 
 /// Incremental conversion-journal reducer over one session's events.
@@ -121,6 +123,7 @@ pub struct JournalAnalyzer {
     tokens: BTreeMap<u64, BTreeMap<u64, u64>>,
     intervals: usize,
     regions: JournalRegions,
+    timing: Option<Box<JournalTiming>>,
 }
 
 impl JournalAnalyzer {
@@ -137,7 +140,14 @@ impl JournalAnalyzer {
             tokens: BTreeMap::new(),
             intervals: 0,
             regions: JournalRegions::new(),
+            timing: None,
         }
+    }
+
+    /// Allocate the timing accumulator only for the explicit report view.
+    pub(crate) fn with_recorded_timing(mut self) -> Self {
+        self.timing = Some(Box::default());
+        self
     }
 
     /// Fold one event into the request counts.
@@ -158,6 +168,9 @@ impl JournalAnalyzer {
         self.regions.observe(ev);
         if !ev.journal.operation_token.has {
             self.unmatched += 1;
+            if let Some(timing) = &mut self.timing {
+                timing.unmatched(ev);
+            }
             return Ok(());
         }
         let token = ev.journal.operation_token.value;
@@ -169,9 +182,15 @@ impl JournalAnalyzer {
             // unmatched rows carry absent), so this counts the
             // row unmatched rather than claiming token zero.
             self.unmatched += 1;
+            if let Some(timing) = &mut self.timing {
+                timing.unmatched(ev);
+            }
             return Ok(());
         }
         self.requests += 1;
+        if let Some(timing) = &mut self.timing {
+            timing.matched(ev);
+        }
         if ev.journal.native_result != 0 {
             self.failures += 1;
             if self.failed_refs.len() < JOURNAL_MAX_FAILURE_REFS {
@@ -387,6 +406,7 @@ impl JournalAnalyzer {
             report: out,
             summary,
             regions: self.regions.clone(),
+            timing: self.timing.clone(),
         }
     }
 }

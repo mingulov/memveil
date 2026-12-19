@@ -1,0 +1,1 @@
+{"case": "mixed-ordinary-host", "description": "A mixed ordinary plus shipped-host list keeps the attempt dependency and selects cleanly.", "expected": {"device": null, "exit": 0, "reason": null, "requires_attempt_hook": true, "selected": ["attempt-trace", "host-interfaces"]}, "selection": {"capabilities": "attempt-trace,host-interfaces", "device": null, "legacy": false}}

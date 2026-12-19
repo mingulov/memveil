@@ -16,7 +16,10 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))
-BIN = os.path.join(ROOT, "build", "memveil")
+sys.path.insert(0, os.path.join(ROOT, "tests", "cli"))
+from memveil_bin import resolve_memveil_bin
+
+BIN = resolve_memveil_bin()
 EXAMPLE = os.path.join(ROOT, "examples", "real-capture")
 EXAMPLE3 = os.path.join(ROOT, "examples", "lifecycle-copy")
 

@@ -1,0 +1,435 @@
+{
+  "schema_version": "0.1.3",
+  "profile_id": "linux-7.0.14-x86-dma-ordinary",
+  "status": "reference-unvalidated",
+  "identity": {
+    "arch": "x86_64",
+    "min_kernel": "6.11",
+    "source": {
+      "origin": "upstream",
+      "revision": "028ef9c96e96197026887c0f092424679298aae8",
+      "note": "Hook signatures for the dma leg transcribe Step-1 spike BTF with fn(...) normalization; no independent source inspection is claimed by this document."
+    },
+    "note": "Reference identity only. A running kernel also needs its own source/config/BTF identity plus attachment and test evidence before any validated claim."
+  },
+  "hooks": [
+    {
+      "attach": "fentry",
+      "function": "vring_create_virtqueue",
+      "kind": "tracing",
+      "name": "fentry:vring_create_virtqueue",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "struct virtqueue *vring_create_virtqueue(unsigned int index, unsigned int num, unsigned int vring_align, struct virtio_device *vdev, bool weak_barriers, bool may_reduce_num, bool context, fn(...) * notify, fn(...) * callback, char *name)"
+    },
+    {
+      "attach": "fexit",
+      "function": "vring_create_virtqueue",
+      "kind": "tracing",
+      "name": "fexit:vring_create_virtqueue",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "struct virtqueue *vring_create_virtqueue(unsigned int index, unsigned int num, unsigned int vring_align, struct virtio_device *vdev, bool weak_barriers, bool may_reduce_num, bool context, fn(...) * notify, fn(...) * callback, char *name)"
+    },
+    {
+      "attach": "fentry",
+      "function": "vring_del_virtqueue",
+      "kind": "tracing",
+      "name": "fentry:vring_del_virtqueue",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "void vring_del_virtqueue(struct virtqueue *_vq)"
+    },
+    {
+      "attach": "fentry",
+      "function": "virtqueue_add_sgs",
+      "kind": "tracing",
+      "name": "fentry:virtqueue_add_sgs",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "int virtqueue_add_sgs(struct virtqueue *_vq, struct scatterlist * *sgs, unsigned int out_sgs, unsigned int in_sgs, void *data, gfp_t gfp)"
+    },
+    {
+      "attach": "fexit",
+      "function": "virtqueue_get_buf",
+      "kind": "tracing",
+      "name": "fexit:virtqueue_get_buf",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "void *virtqueue_get_buf(struct virtqueue *_vq, unsigned int *len)"
+    },
+    {
+      "attach": "fentry",
+      "function": "virtqueue_kick",
+      "kind": "tracing",
+      "name": "fentry:virtqueue_kick",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "bool virtqueue_kick(struct virtqueue *vq)"
+    },
+    {
+      "attach": "fentry",
+      "function": "virtqueue_notify",
+      "kind": "tracing",
+      "name": "fentry:virtqueue_notify",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "bool virtqueue_notify(struct virtqueue *_vq)"
+    },
+    {
+      "attach": "fentry",
+      "function": "dma_map_page_attrs",
+      "kind": "tracing",
+      "name": "fentry:dma_map_page_attrs",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "dma_addr_t dma_map_page_attrs(struct device *dev, struct page *page, size_t offset, size_t size, enum dma_data_direction dir, unsigned long attrs)"
+    },
+    {
+      "attach": "fexit",
+      "function": "dma_map_page_attrs",
+      "kind": "tracing",
+      "name": "fexit:dma_map_page_attrs",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "dma_addr_t dma_map_page_attrs(struct device *dev, struct page *page, size_t offset, size_t size, enum dma_data_direction dir, unsigned long attrs)"
+    },
+    {
+      "attach": "fentry",
+      "function": "dma_unmap_page_attrs",
+      "kind": "tracing",
+      "name": "fentry:dma_unmap_page_attrs",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "void dma_unmap_page_attrs(struct device *dev, dma_addr_t addr, size_t size, enum dma_data_direction dir, unsigned long attrs)"
+    },
+    {
+      "attach": "fentry",
+      "function": "dma_map_sg_attrs",
+      "kind": "tracing",
+      "name": "fentry:dma_map_sg_attrs",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "unsigned int dma_map_sg_attrs(struct device *dev, struct scatterlist *sg, int nents, enum dma_data_direction dir, unsigned long attrs)"
+    },
+    {
+      "attach": "fexit",
+      "function": "dma_map_sg_attrs",
+      "kind": "tracing",
+      "name": "fexit:dma_map_sg_attrs",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "unsigned int dma_map_sg_attrs(struct device *dev, struct scatterlist *sg, int nents, enum dma_data_direction dir, unsigned long attrs)"
+    },
+    {
+      "attach": "fentry",
+      "function": "dma_unmap_sg_attrs",
+      "kind": "tracing",
+      "name": "fentry:dma_unmap_sg_attrs",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "void dma_unmap_sg_attrs(struct device *dev, struct scatterlist *sg, int nents, enum dma_data_direction dir, unsigned long attrs)"
+    },
+    {
+      "attach": "fentry",
+      "function": "dma_alloc_attrs",
+      "kind": "tracing",
+      "name": "fentry:dma_alloc_attrs",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag, unsigned long attrs)"
+    },
+    {
+      "attach": "fexit",
+      "function": "dma_alloc_attrs",
+      "kind": "tracing",
+      "name": "fexit:dma_alloc_attrs",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag, unsigned long attrs)"
+    },
+    {
+      "attach": "fentry",
+      "function": "dma_free_attrs",
+      "kind": "tracing",
+      "name": "fentry:dma_free_attrs",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "void dma_free_attrs(struct device *dev, size_t size, void *cpu_addr, dma_addr_t dma_handle, unsigned long attrs)"
+    },
+    {
+      "name": "swiotlb:swiotlb_bounced",
+      "kind": "tracepoint",
+      "id_path": "/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/id",
+      "format_path": "/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/format",
+      "format_text": null,
+      "note": "No recorded format signature yet, so layout conformity cannot be verified under this profile."
+    },
+    {
+      "name": "fexit:swiotlb_tbl_map_single",
+      "kind": "tracing",
+      "function": "swiotlb_tbl_map_single",
+      "attach": "fexit",
+      "signature": "phys_addr_t swiotlb_tbl_map_single(struct device *dev, phys_addr_t orig_addr, size_t mapping_size, unsigned int alloc_align_mask, enum dma_data_direction dir, unsigned long attrs)",
+      "signature_alt": [
+        "phys_addr_t swiotlb_tbl_map_single(struct device *dev, phys_addr_t orig_addr, size_t mapping_size, unsigned int alloc_align_mask, enum dma_data_direction dir, unsigned long *attrs)"
+      ],
+      "note": "Frozen tracing hook; live verification decides under this profile."
+    },
+    {
+      "name": "fentry:swiotlb_map",
+      "kind": "tracing",
+      "function": "swiotlb_map",
+      "attach": "fentry",
+      "signature": "dma_addr_t swiotlb_map(struct device *dev, phys_addr_t paddr, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+      "note": "Frozen tracing hook; live verification decides under this profile."
+    },
+    {
+      "name": "fexit:swiotlb_map",
+      "kind": "tracing",
+      "function": "swiotlb_map",
+      "attach": "fexit",
+      "signature": "dma_addr_t swiotlb_map(struct device *dev, phys_addr_t paddr, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+      "note": "Frozen tracing hook; live verification decides under this profile."
+    },
+    {
+      "name": "fentry:__swiotlb_tbl_unmap_single",
+      "kind": "tracing",
+      "function": "__swiotlb_tbl_unmap_single",
+      "attach": "fentry",
+      "signature": "void __swiotlb_tbl_unmap_single(struct device *dev, phys_addr_t tlb_addr, size_t mapping_size, enum dma_data_direction dir, unsigned long attrs, struct io_tlb_pool *pool)",
+      "note": "Frozen tracing hook; live verification decides under this profile."
+    },
+    {
+      "name": "fentry:swiotlb_release_slots",
+      "kind": "tracing",
+      "function": "swiotlb_release_slots",
+      "attach": "fentry",
+      "signature": "void swiotlb_release_slots(struct device *dev, phys_addr_t tlb_addr, struct io_tlb_pool *pool)",
+      "note": "Frozen tracing hook; live verification decides under this profile."
+    },
+    {
+      "name": "fentry:__swiotlb_sync_single_for_device",
+      "kind": "tracing",
+      "function": "__swiotlb_sync_single_for_device",
+      "attach": "fentry",
+      "signature": "void __swiotlb_sync_single_for_device(struct device *dev, phys_addr_t tlb_addr, size_t size, enum dma_data_direction dir, struct io_tlb_pool *pool)",
+      "note": "Frozen tracing hook; live verification decides under this profile."
+    },
+    {
+      "name": "fentry:__swiotlb_sync_single_for_cpu",
+      "kind": "tracing",
+      "function": "__swiotlb_sync_single_for_cpu",
+      "attach": "fentry",
+      "signature": "void __swiotlb_sync_single_for_cpu(struct device *dev, phys_addr_t tlb_addr, size_t size, enum dma_data_direction dir, struct io_tlb_pool *pool)",
+      "note": "Frozen tracing hook; live verification decides under this profile."
+    },
+    {
+      "name": "fentry:swiotlb_bounce",
+      "kind": "tracing",
+      "function": "swiotlb_bounce",
+      "attach": "fentry",
+      "signature": "void swiotlb_bounce(struct device *dev, phys_addr_t tlb_addr, size_t size, enum dma_data_direction dir, struct io_tlb_pool *mem)",
+      "note": "Frozen tracing hook; live verification decides under this profile."
+    }
+  ],
+  "capabilities": [
+    {
+      "hooks": [
+        "fentry:vring_create_virtqueue",
+        "fexit:vring_create_virtqueue",
+        "fentry:vring_del_virtqueue",
+        "fentry:virtqueue_add_sgs",
+        "fexit:virtqueue_get_buf",
+        "fentry:virtqueue_kick",
+        "fentry:virtqueue_notify",
+        "fentry:dma_map_page_attrs",
+        "fexit:dma_map_page_attrs",
+        "fentry:dma_unmap_page_attrs",
+        "fentry:dma_map_sg_attrs",
+        "fexit:dma_map_sg_attrs",
+        "fentry:dma_unmap_sg_attrs",
+        "fentry:dma_alloc_attrs",
+        "fexit:dma_alloc_attrs",
+        "fentry:dma_free_attrs"
+      ],
+      "id": "dma-paths",
+      "reason": "Candidate DMA-path source; live interfaces are verified per host, semantics are unproven under this profile.",
+      "status": "candidate"
+    },
+    {
+      "id": "attempt-trace",
+      "status": "candidate",
+      "hooks": [
+        "swiotlb:swiotlb_bounced"
+      ],
+      "reason": "Candidate collection source; availability is checked passively, semantics are unproven under this profile."
+    },
+    {
+      "id": "mapping-lifecycle",
+      "status": "candidate",
+      "hooks": [
+        "fexit:swiotlb_tbl_map_single",
+        "fentry:swiotlb_map",
+        "fexit:swiotlb_map",
+        "fentry:__swiotlb_tbl_unmap_single",
+        "fentry:swiotlb_release_slots"
+      ],
+      "reason": "Candidate lifecycle source; live interfaces are verified per host, semantics are unproven under this profile."
+    },
+    {
+      "id": "copy-actual",
+      "status": "candidate",
+      "hooks": [
+        "fentry:__swiotlb_sync_single_for_device",
+        "fentry:__swiotlb_sync_single_for_cpu",
+        "fentry:swiotlb_bounce"
+      ],
+      "reason": "Candidate executed-length source; live interfaces and member layouts are verified per host, semantics are unproven under this profile."
+    }
+  ],
+  "notes": [
+    "This file must not acquire validated status without the evidence gates in the execution plan.",
+    "No technology leg: ordinary capture admits on floors plus live evidence, never on confidential-computing runtime proofs.",
+    "Inventory status: dma-leg hook signatures transcribed from Step-1 spike BTF transcripts (fn(...) normalization); distro patch set not recorded; kernel config identity not recorded; BTF build identity not recorded. None of these become evidence until a validated profile records them with test receipts.",
+    "mapping-lifecycle and copy-actual (capabilities, hooks, layouts) transcribed verbatim from linux-x86_64-7.0-reference.json so one packaged document binds every frozen mixed-envelope selection"
+  ],
+  "layouts": [
+    {
+      "capability": "copy-actual",
+      "target": "enumerator",
+      "struct": "dma_data_direction",
+      "field": "DMA_BIDIRECTIONAL",
+      "type_kind": "enum",
+      "bit_size": 32,
+      "optional": false
+    },
+    {
+      "capability": "copy-actual",
+      "target": "enumerator",
+      "struct": "dma_data_direction",
+      "field": "DMA_FROM_DEVICE",
+      "type_kind": "enum",
+      "bit_size": 32,
+      "optional": false
+    },
+    {
+      "capability": "copy-actual",
+      "target": "enumerator",
+      "struct": "dma_data_direction",
+      "field": "DMA_TO_DEVICE",
+      "type_kind": "enum",
+      "bit_size": 32,
+      "optional": false
+    },
+    {
+      "capability": "copy-actual",
+      "target": "field",
+      "struct": "device",
+      "field": "dma_io_tlb_mem",
+      "type_kind": "ptr",
+      "bit_size": 64,
+      "optional": true
+    },
+    {
+      "capability": "copy-actual",
+      "target": "field",
+      "struct": "device",
+      "field": "dma_parms",
+      "type_kind": "ptr",
+      "bit_size": 64,
+      "optional": false
+    },
+    {
+      "capability": "copy-actual",
+      "target": "field",
+      "struct": "device_dma_parameters",
+      "field": "min_align_mask",
+      "type_kind": "int",
+      "bit_size": 32,
+      "optional": false
+    },
+    {
+      "capability": "copy-actual",
+      "target": "field",
+      "struct": "io_tlb_mem",
+      "field": "cc_shared",
+      "type_kind": "int",
+      "bit_size": 8,
+      "optional": true
+    },
+    {
+      "capability": "copy-actual",
+      "target": "field",
+      "struct": "io_tlb_pool",
+      "field": "end",
+      "type_kind": "int",
+      "bit_size": 64,
+      "optional": false
+    },
+    {
+      "capability": "copy-actual",
+      "target": "field",
+      "struct": "io_tlb_pool",
+      "field": "nslabs",
+      "type_kind": "int",
+      "bit_size": 64,
+      "optional": false
+    },
+    {
+      "capability": "copy-actual",
+      "target": "field",
+      "struct": "io_tlb_pool",
+      "field": "slots",
+      "type_kind": "ptr",
+      "bit_size": 64,
+      "optional": false
+    },
+    {
+      "capability": "copy-actual",
+      "target": "field",
+      "struct": "io_tlb_pool",
+      "field": "start",
+      "type_kind": "int",
+      "bit_size": 64,
+      "optional": false
+    },
+    {
+      "capability": "copy-actual",
+      "target": "field",
+      "struct": "io_tlb_slot",
+      "field": "alloc_size",
+      "type_kind": "int",
+      "bit_size": 64,
+      "optional": false
+    },
+    {
+      "capability": "copy-actual",
+      "target": "field",
+      "struct": "io_tlb_slot",
+      "field": "orig_addr",
+      "type_kind": "int",
+      "bit_size": 64,
+      "optional": false
+    },
+    {
+      "capability": "copy-actual",
+      "target": "type",
+      "struct": "io_tlb_slot",
+      "type_kind": "struct",
+      "bit_size": 128,
+      "optional": false
+    },
+    {
+      "capability": "mapping-lifecycle",
+      "target": "enumerator",
+      "struct": "dma_data_direction",
+      "field": "DMA_BIDIRECTIONAL",
+      "type_kind": "enum",
+      "bit_size": 32,
+      "optional": false
+    },
+    {
+      "capability": "mapping-lifecycle",
+      "target": "enumerator",
+      "struct": "dma_data_direction",
+      "field": "DMA_FROM_DEVICE",
+      "type_kind": "enum",
+      "bit_size": 32,
+      "optional": false
+    },
+    {
+      "capability": "mapping-lifecycle",
+      "target": "enumerator",
+      "struct": "dma_data_direction",
+      "field": "DMA_TO_DEVICE",
+      "type_kind": "enum",
+      "bit_size": 32,
+      "optional": false
+    }
+  ]
+}

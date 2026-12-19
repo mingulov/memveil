@@ -63,8 +63,8 @@ PINNED_INPUTS = {
         "ff66d753570934d2edc3f5610abfb085246d45a005f6a919"
         "9462e03a93914db1",
     "crates/ebpf/Cargo.toml":
-        "e1aaef9a0906497813d9acd01ad0c2c1cf9e261b65e2a28a"
-        "a19f9e33c2f19fec",
+        "76c3e930ff008d606079187b8bb53311065ab001355de907"
+        "8d740b5628ae074d",
     "crates/ebpf/Cargo.lock":
         "73ce54d9a6a19029d8d6e2dc5242ea53e8054285d205b32b"
         "066ef8bb432f5ea8",
@@ -72,8 +72,8 @@ PINNED_INPUTS = {
         "657c8d393a73b47d61d0cde44129f255f73fdc5d72d115830"
         "d7ecd1ca0f51c63",
     "crates/ebpf-common/src/lib.rs":
-        "69f15fe6b112ef87a2a9ce85dd8719b88bb23ccde5cc378a"
-        "bef020e8a3c4bd2b",
+        "41621816ea862a24db7f3561ed39562398aadf5f07c7a5b02"
+        "bca12e97e331cac",
     "crates/ebpf-common/Cargo.toml":
         "e59200948711141d02dd44718c9e00bceee5cd3c7ffd22077"
         "5af9b70ba0d19e8",

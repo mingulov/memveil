@@ -48,7 +48,8 @@ BIN = os.path.join(REPO, "build", "memveil")
 
 
 def require_lifecycle_env(*probes, memveil=None, objects=None,
-                          profiles=None, sat_object=None):
+                          profiles=None, sat_object=None,
+                          retired_to=None):
     """Preflight one lifecycle gate. Skips or fails honestly.
 
     Legs that run verified inputs name the engine
@@ -58,6 +59,11 @@ def require_lifecycle_env(*probes, memveil=None, objects=None,
     check and the gate-kernel selection/doctor check then
     run against those inputs and never consult the build
     tree. Without them the build tree inputs apply.
+
+    A leg retired onto a maintained runner names it in
+    retired_to and skips with that re-home, armed or not:
+    a retired leg never boots, never fails for missing
+    legacy inputs, and never passes.
     """
     armed = os.environ.get("MEMVEIL_VM_LIFECYCLE") == "1"
     missing = [p for p in probes if not os.path.isfile(p)]
@@ -65,6 +71,9 @@ def require_lifecycle_env(*probes, memveil=None, objects=None,
         pytest.skip(
             "lifecycle VM gates need MEMVEIL_VM_LIFECYCLE=1 "
             "with qualified probes")
+    if retired_to is not None:
+        pytest.skip("retired: this armed leg is re-homed to %s"
+                    % retired_to)
     if missing:
         pytest.fail("armed but missing probes: %s"
                     % ", ".join(missing))

@@ -104,6 +104,11 @@ def git_head(repo):
     return bcore.git_head(repo)
 
 
+def build_release(repo):
+    """Fresh release build of the checked HEAD for staging."""
+    return bcore.build_release(repo)
+
+
 def profile_pins(repo):
     """Digest pins for the bound test profile doc."""
     return bcore.profile_pins(repo)
@@ -123,7 +128,7 @@ def guest_binding(repo):
     return binding
 
 
-def materialize(repo, work):
+def materialize(repo, work, built=None):
     """Stage the dev-tree run inputs under work, measured.
 
     Shared supply points with the battery core: stages
@@ -132,9 +137,10 @@ def materialize(repo, work):
     over the dev lifecycle/copy pair plus the oracle
     fixture; the attempt object, the binary, and the
     profile ride as supplied slots the manifest binds.
-    Any absence refuses.
+    A build_release stamp binds staging to the
+    executable that build produced. Any absence refuses.
     """
-    return bcore.materialize(repo, work)
+    return bcore.materialize(repo, work, built=built)
 
 
 def stage_consumer(dest_root, built):

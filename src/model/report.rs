@@ -7,13 +7,18 @@
 //! The terminal-loss leg and quiescence predicate live here with
 //! the record verdict they feed.
 
-use super::exposure::ExposureFact;
+use super::exposure::{ExposureFact, PolicyResult};
 use super::metric::{Finding, Metric};
 use super::session::{Channel, DeviceEntry, EvidenceItem, Session, SessionExposure, StopState};
 use crate::ENGINE_VERSION;
 
 /// Report schema version stamped on every JSON document.
 pub const REPORT_SCHEMA_VERSION: &str = "0.1.4";
+/// Exposure report schema version stamped on JSON documents
+/// that carry evaluated policy results.
+pub const POLICY_REPORT_SCHEMA_VERSION: &str = "0.3.0";
+/// Exposure summaries with measured values and coverage.
+pub const OBSERVATION_REPORT_SCHEMA_VERSION: &str = "0.4.0";
 /// Journal report schema version stamped on journal JSON documents.
 pub const JOURNAL_REPORT_SCHEMA_VERSION: &str = "0.2.0";
 
@@ -58,6 +63,9 @@ pub struct Report {
     pub integrity_context: String,
     /// Integrity status enum.
     pub integrity_status: String,
+    /// Metadata commitment status: `verified`, `absent`, or ""
+    /// when no commitment check ran.
+    pub commitment_status: String,
     /// Suffix bytes past the verified prefix.
     pub unverified_bytes: u64,
     /// Verified prefix bytes.
@@ -126,8 +134,26 @@ pub struct Report {
     /// Exposure-fact records reduced from the event
     /// stream, bounded like the reader entry cap.
     pub exposure_facts: Vec<ExposureFact>,
+    /// Internal envelope witness aligned with `exposure_facts`. True
+    /// only for producer-declared observed/direct buffer or edge transitions
+    /// from the native hook role. Edge witnesses also bind the covering
+    /// profile. This is not emitted by renderers.
+    pub native_buffer_transition_witnesses: Vec<bool>,
+    /// Internal envelope witness aligned with `exposure_facts`. True only
+    /// for producer-declared observed/direct swap facts from the matching
+    /// egress snapshot hook and profile. Not a serialized field.
+    pub observed_swap_snapshot_witnesses: Vec<bool>,
     /// Fact records withheld past the report budget.
     pub exposure_facts_withheld: usize,
+    /// Omitted rows that might affect DMA-BUF turnover uniqueness, if
+    /// classified by the consuming analyzer. Not a serialized field.
+    pub turnover_candidates_withheld: Option<usize>,
+    /// True when a policy evaluation ran for this report.
+    pub has_policy_results: bool,
+    /// Per-rule outcomes, sorted by rule id; empty unless evaluated.
+    pub policy_results: Vec<PolicyResult>,
+    /// Worst-of aggregate outcome; empty unless evaluated.
+    pub policy_overall: String,
 }
 
 impl Default for Report {
@@ -135,6 +161,7 @@ impl Default for Report {
         Self {
             integrity_context: "capture".to_string(),
             integrity_status: "legacy_unverified".to_string(),
+            commitment_status: String::new(),
             unverified_bytes: 0,
             verified_bytes: 0,
             verified_events: 0,
@@ -166,7 +193,13 @@ impl Default for Report {
             has_exposure: false,
             exposure: SessionExposure::default(),
             exposure_facts: Vec::new(),
+            native_buffer_transition_witnesses: Vec::new(),
+            observed_swap_snapshot_witnesses: Vec::new(),
             exposure_facts_withheld: 0,
+            turnover_candidates_withheld: None,
+            has_policy_results: false,
+            policy_results: Vec::new(),
+            policy_overall: String::new(),
         }
     }
 }
@@ -383,6 +416,20 @@ fn demote_integrity(rep: &mut Report, note: &str) {
         if m.coverage == "complete_for_scope" {
             m.coverage = "partial".to_string();
         }
+    }
+}
+
+/// Record metadata-commitment presence and verification without
+/// changing reduction arithmetic. Mismatches never reach here:
+/// the reader refuses them before reduction, so `present`
+/// without `verified` cannot happen.
+pub fn apply_commitment(rep: &mut Report, present: bool, verified: bool) {
+    if present && verified {
+        rep.commitment_status = "verified".to_string();
+    } else if !present {
+        rep.commitment_status = "absent".to_string();
+    } else {
+        rep.commitment_status = String::new();
     }
 }
 

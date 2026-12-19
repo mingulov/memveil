@@ -176,7 +176,7 @@ def test_help_version(bundle):
     proc = run(binary, "help")
     assert proc.returncode == 0, proc.stderr
     assert "usage: memveil " \
-        "<record|report|top|doctor|qualify|bind-profile|help|version>" \
+        "<record|report|compare|activity|top|doctor|qualify|bind-profile|help|version>" \
         in proc.stdout
     proc = run(binary, "version")
     assert proc.returncode == 0, proc.stderr

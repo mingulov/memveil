@@ -6,7 +6,8 @@
 //! below is hand-written from the fixture inputs, never copied
 //! from reader output.
 
-use memveil::analysis::exposure_context::{ContextFact, Gap, read_context};
+use memveil::analysis::exposure_context::{ContextFact, Gap, project_fact, read_context};
+use memveil::cli::qualify::smoke_context_observed_usable_bytes;
 
 const ENCRYPTED: &str = include_str!("exposure/fixtures/context/swap-encrypted.json");
 const MIXED: &str = include_str!("exposure/fixtures/context/swap-mixed-unresolved.json");
@@ -28,6 +29,7 @@ fn fact(evidence: &str, tick: u64, control: &str, status: &str) -> ContextFact {
         channel: None,
         name: None,
         writeback: None,
+        swap_inventory_empty: false,
     }
 }
 
@@ -409,6 +411,148 @@ fn two_control_gap_matches_hand_written_expectation() {
 }
 
 #[test]
+fn empty_swap_inventory_requires_successful_unambiguous_metadata() {
+    let input = r#"{"format":"exposure-context-fixture/0.1.0","provenance":"synthetic count checks","capture_id":"cap-1","source_id":"egress-controls","clock_domain":"guest_monotonic_active","resample":{"interval_ticks":1},"samples":[{"sample_id":"swap-0-0","tick":0,"control":"swap","native_result":0,"detail":{"inventory":"empty"}}]}"#;
+    let read = read_context(input).expect("closed snapshot shape");
+    assert!(read.facts[0].swap_inventory_empty);
+    let projected = project_fact(&read.facts[0], 10);
+    assert_eq!(projected.kind, "swap-inventory-empty");
+    assert_eq!(projected.semantics, "inventory");
+    projected.validate().expect("inventory fact validates");
+    use memveil::model::{
+        encode::encode_event,
+        event::{Event, parse_event},
+    };
+    let event = Event {
+        session_id: "cap-1".into(),
+        seq: 1,
+        exposure_version: true,
+        source_hook: "context:snapshot".into(),
+        source_backend: "snapshot".into(),
+        source_profile_id: "prof-1".into(),
+        source_measurement: "observed".into(),
+        source_correlation: "direct".into(),
+        ts_ns: 10,
+        kind: "exposure_fact".into(),
+        has_fact: true,
+        fact: projected.clone(),
+        ..Default::default()
+    };
+    let wire = encode_event(&event).expect("encodes event");
+    let replayed = parse_event(wire.as_bytes()).expect("replays event");
+    assert_eq!(replayed.fact, projected);
+    for wrong in [
+        input.replace("\"native_result\":0", "\"native_result\":-13"),
+        input.replace("\"control\":\"swap\"", "\"control\":\"dump\""),
+        input.replace(
+            "\"inventory\":\"empty\"",
+            "\"inventory\":\"empty\",\"backing\":\"file\"",
+        ),
+    ] {
+        let read = read_context(&wrong).expect("well-formed envelope");
+        assert_eq!(read.refused_samples, 1);
+        assert!(read.facts.is_empty());
+    }
+}
+
+#[test]
+fn project_swap_fact_carries_backing_state() {
+    let context = read_context(ENCRYPTED).expect("encrypted fixture reads");
+    let fact = project_fact(&context.facts[0], 100);
+    fact.validate().expect("projected fact validates");
+    assert_eq!(fact.evidence_id, "swap-enc-1");
+    assert_eq!(fact.source_id, "egress-controls");
+    assert_eq!(fact.kind, "swap-partition-encrypted-resolved-unknown");
+    assert_eq!(fact.direction, "none");
+    assert_eq!(fact.semantics, "state");
+    assert_eq!(fact.peer_class, "none-observed");
+    assert_eq!(fact.caller_class, "egress-scanner");
+    assert_eq!(fact.native_result, Some(0));
+    assert_eq!(fact.operation_id, "egress-sample-0");
+    assert_eq!((fact.observed_start, fact.observed_end), (100, 100));
+    assert_eq!(fact.epoch, 0);
+    assert_eq!(fact.generation, 0);
+    assert_eq!(fact.offset, 0);
+    assert_eq!(fact.length_bytes, 0);
+}
+
+#[test]
+fn project_dump_nic_module_facts_carry_exact_state() {
+    // Configured inputs for the controls the live row sets
+    // independently: each projects to its exact kind.
+    let mut dump = fact("cap-1:dump-1", 3, "dump", "observed");
+    dump.encryption = Some("unknown".to_string());
+    dump.mode = Some("strict".to_string());
+    let projected = project_fact(&dump, 300);
+    projected.validate().expect("dump fact validates");
+    assert_eq!(projected.kind, "dump-strict");
+    assert_eq!(projected.native_result, Some(0));
+    assert_eq!(projected.operation_id, "egress-sample-3");
+
+    let mut nic = fact("cap-1:nic-1", 3, "nic", "observed");
+    nic.encryption = Some("unknown".to_string());
+    nic.mode = Some("unknown".to_string());
+    nic.name = Some("eth0".to_string());
+    let projected = project_fact(&nic, 300);
+    projected.validate().expect("nic fact validates");
+    assert_eq!(projected.kind, "nic-unknown-eth0");
+    assert_eq!(projected.native_result, Some(0));
+
+    let mut module = fact("cap-1:mod-1", 3, "module", "observed");
+    module.encryption = Some("unknown".to_string());
+    module.mode = Some("permissive".to_string());
+    let projected = project_fact(&module, 300);
+    projected.validate().expect("module fact validates");
+    assert_eq!(projected.kind, "module-permissive");
+    assert_eq!(projected.native_result, Some(0));
+}
+
+#[test]
+fn project_denied_fact_stays_unknown() {
+    // Denied samples drop every detail at the reader, so
+    // the kind carries unknown slots only, never an
+    // interpolated state, beside the denied native result.
+    let context = read_context(DENIED).expect("denied fixture reads");
+    let denied = context
+        .facts
+        .iter()
+        .find(|fact| fact.status == "denied")
+        .expect("denied fact");
+    let projected = project_fact(denied, 100);
+    projected.validate().expect("denied fact validates");
+    assert_eq!(projected.kind, "dump-unknown");
+    assert_eq!(projected.native_result, Some(-13));
+    assert_eq!(projected.semantics, "state");
+}
+
+#[test]
+fn project_encryption_stays_explicit_field_only() {
+    // A suggestive name never implies an encryption
+    // state: the mixed fixture's cryptswap0 sample
+    // carries no encryption field, so its kind reads
+    // unknown; an explicit field carries verbatim.
+    let context = read_context(MIXED).expect("mixed fixture reads");
+    let named = context
+        .facts
+        .iter()
+        .find(|fact| fact.name.as_deref() == Some("cryptswap0"))
+        .expect("named fact");
+    assert_eq!(named.encryption.as_deref(), Some("unknown"));
+    let projected = project_fact(named, 100);
+    projected.validate().expect("named fact validates");
+    assert_eq!(
+        projected.kind,
+        "swap-partition-unknown-unresolved-cryptswap0"
+    );
+    let encrypted = read_context(ENCRYPTED).expect("encrypted fixture reads");
+    let carried = project_fact(&encrypted.facts[0], 100);
+    assert_eq!(
+        carried.kind, "swap-partition-encrypted-resolved-unknown",
+        "the explicit field carries into the kind"
+    );
+}
+
+#[test]
 fn unknown_top_level_and_resample_keys_refuse() {
     let top = ENCRYPTED.replacen("\"capture_id\"", "\"zzz\": 1, \"capture_id\"", 1);
     let err = read_context(&top).expect_err("unknown top-level key must refuse");
@@ -422,4 +566,80 @@ fn unknown_top_level_and_resample_keys_refuse() {
     );
     let err = read_context(&resample).expect_err("unknown resample key must refuse");
     assert_eq!(err.what, "payload", "{err}");
+}
+
+/// Native session input for the mint predicate, derived only from the
+/// deterministic synthetic mixed mapping/context fixture.
+fn synthetic_context_session(returned: u64, usable: Option<u64>) -> (String, u64) {
+    use memveil::model::encode::encode_session;
+    use memveil::model::session::parse_session;
+
+    let mut session = parse_session(include_bytes!(
+        "fixtures/reader/context-030-synthetic/session.json"
+    ))
+    .expect("synthetic context session parses");
+    assert!(session.synthetic && !session.has_boot_id && returned <= 2);
+    // The smoke predicate takes already-bound session bytes and only checks
+    // parsed source/sample eligibility. These edited controls are not replay
+    // captures; leave no stale metadata commitment on them.
+    session.has_commitment = false;
+    let sample = session
+        .exposure
+        .samples
+        .iter_mut()
+        .find(|sample| sample.source_id == "egress-controls")
+        .expect("context sample");
+    sample.returned = returned;
+    sample.counts = vec![
+        ("swap-facts".to_string(), returned.min(1)),
+        ("dump-facts".to_string(), returned.saturating_sub(1)),
+        ("hibernation-facts".to_string(), 0),
+        ("module-facts".to_string(), 0),
+    ];
+    if let Some(usable) = usable {
+        sample.counts.push(("usable-facts".to_string(), usable));
+    }
+    let bytes = encode_session(&session).expect("synthetic context mutations encode");
+    let parsed = parse_session(bytes.as_bytes()).expect("synthetic context mutations parse");
+    let returned = parsed
+        .exposure
+        .samples
+        .iter()
+        .find(|sample| sample.source_id == "egress-controls")
+        .expect("context sample survives")
+        .returned;
+    (bytes, returned)
+}
+
+#[test]
+fn zero_fact_context_smoke_observes_nothing_usable() {
+    // All-skipped resample: a partial row with zero returned facts
+    // does not mint, even alongside positive ordinary mapping evidence.
+    let (bytes, returned) = synthetic_context_session(0, None);
+    assert_eq!(returned, 0);
+    assert!(!smoke_context_observed_usable_bytes(bytes.as_bytes()));
+}
+
+#[test]
+fn usable_fact_context_smoke_observes_usable() {
+    let (bytes, returned) = synthetic_context_session(2, Some(1));
+    assert_eq!(returned, 2);
+    assert!(smoke_context_observed_usable_bytes(bytes.as_bytes()));
+}
+
+#[test]
+fn all_unknown_context_smoke_observes_nothing_usable() {
+    // A nonzero returned tally includes denied/unusable samples.
+    // The explicit usable count, not the returned count, is decisive.
+    let (bytes, returned) = synthetic_context_session(2, Some(0));
+    assert_eq!(returned, 2);
+    assert!(!smoke_context_observed_usable_bytes(bytes.as_bytes()));
+}
+
+#[test]
+fn missing_usable_count_refuses_closed() {
+    // Older session shape has a positive return tally but no usable field.
+    let (bytes, returned) = synthetic_context_session(2, None);
+    assert_eq!(returned, 2);
+    assert!(!smoke_context_observed_usable_bytes(bytes.as_bytes()));
 }

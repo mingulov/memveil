@@ -89,7 +89,10 @@ def check_capture_session(events, session, record, tag,
     expect_decision overrides the admitted profile
     decision string for rebound legs (the battery runner
     admits under the bound reference profile instead of
-    the retired record3-ephemeral mint).
+    the retired record3-ephemeral mint). strict_loss
+    demands exact loss accounting, and detail accepts the
+    honest lifecycle partial (partial status, zero loss,
+    lower-bound label) beside complete_for_scope.
     """
     bad = []
     if record["exit"] != 0:
@@ -116,7 +119,14 @@ def check_capture_session(events, session, record, tag,
     for channel in ("detail", "aggregate"):
         quality = session["quality"][channel]
         if strict_loss:
-            if quality["status"] != "complete_for_scope":
+            honest_partial = (
+                channel == "detail"
+                and quality["status"] == "partial"
+                and quality["loss_count"] == "0"
+                and "lifecycle loss counts are a lower bound"
+                in quality["reason"])
+            if quality["status"] != "complete_for_scope" \
+                    and not honest_partial:
                 bad.append("%s: %s quality %r"
                            % (tag, channel, quality))
             if quality["loss_count"] != "0":
@@ -267,9 +277,60 @@ def check_record3_capture(events, session, record, tag,
     return sorted(bad)
 
 
+def check_record3_witness(ops_log, events, tag, per_op):
+    """Executed-copy witness ties for one scenario-1 run.
+
+    Every oracle op must carry exactly its frozen witness
+    entries — the expected map kind, its own outcome
+    mapping, and the verified lengths — and the
+    witnessed-executed total must equal the captured copy
+    bytes: requested sizes alone never prove executed
+    copies, and matching totals alone never prove the
+    right op witnessed them. per_op is the frozen
+    scenario-1 per-op table.
+    """
+    bad = []
+    witnessed = 0
+    for op in sorted(ops_log):
+        entries = ops_log[op].get("witness", [])
+        if not entries:
+            bad.append("%s: op %d lacks executed-copy witness"
+                       % (tag, op))
+            continue
+        for entry in entries:
+            if entry["verified"] != entry["copied"]:
+                bad.append(
+                    "%s: op %d witness copy=%s verified %d "
+                    "!= copied %d" % (
+                        tag, op, entry["copy"],
+                        entry["verified"], entry["copied"]))
+            witnessed += entry["verified"]
+        want = per_op.get(str(op), {}).get("witness")
+        if want is None:
+            bad.append("%s: op %d lacks frozen witness "
+                       "expectation" % (tag, op))
+            continue
+        mapping = ops_log[op].get("mapping")
+        expected = sorted((kind, mapping, copied, verified)
+                          for kind, copied, verified in want)
+        got = sorted((entry["copy"], entry.get("mapping"),
+                      entry["copied"], entry["verified"])
+                     for entry in entries)
+        if got != expected:
+            bad.append("%s: op %d witness %r != frozen %r"
+                       % (tag, op, got, expected))
+    eff = sum(int(event["data"]["bytes"]) for event in events
+              if event["kind"] == "copy")
+    if eff != witnessed:
+        bad.append("%s: captured copy bytes %d != "
+                   "witnessed-executed %d" % (tag, eff, witnessed))
+    return sorted(bad)
+
+
 def test_record3_three_channel_capture():
     require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE,
-                          ATTEMPT_PROBE, BRIDGE)
+                          ATTEMPT_PROBE, BRIDGE,
+                          retired_to="the battery record3 case")
     ensure_oracle_module()
     _mint_profile()
     with open(SPEC) as handle:

@@ -1,26 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Explicit discovery of source-reviewed candidates, separate from live admission.
+//! Explicit discovery of journal profiles, separate from live admission.
 //!
-//! [`discover_journal_binding`] reads one candidate document into
+//! [`discover_journal_binding`] reads one profile document into
 //! closed bindings; admission itself lives in
 //! `crate::capture::journal_admission`, which binds these
 //! declarations against freshly rebound runtime evidence. A
 //! profile edit alone is not admission: discovery never admits.
 //!
+//! Two profiles exist. The provisional candidate is the
+//! default (no explicit selection): unadmitted, null-bound,
+//! and forever refusing. The SNP production profile is
+//! explicit-only (by id or by path) and carries exact
+//! bindings plus a declared runtime technology. Discovery
+//! resolves either; admission decides.
+//!
 //! The user-facing refusal keeps one documented form everywhere:
-//! the bare frozen `journal_profile_not_admitted` diagnostic plus
-//! a fix line naming the failed gate. Discovery detail below is
-//! machine-readable ([`JournalDiscoveryFailure`]); no suffixed
-//! refusal string exists anymore.
+//! the bare frozen diagnostic plus a fix line naming the
+//! failed gate. Discovery detail below is machine-readable
+//! ([`JournalDiscoveryFailure`]); no suffixed refusal string
+//! exists anymore.
 
 use crate::model::journal_event::{fields, text, uint};
-use crate::model::scan::{Scanner, object_is_empty};
+use crate::model::scan::{Scanner, array_is_empty, array_next, object_is_empty};
 use crate::platform::reader::read_host_file;
 
-/// The one declared journal candidate id.
+/// The provisional journal candidate id (the default).
 pub const JOURNAL_CANDIDATE_ID: &str = "linux-7.0.14-x86-journal-provisional";
 
-/// Closed candidate-profile shape: every name must appear exactly once.
+/// The SNP production journal profile id (explicit only, never the default).
+pub const JOURNAL_SNP_ID: &str = "linux-7.0.14-x86-journal-snp";
+
+/// The TDX production journal profile id (explicit only, never the default).
+pub const JOURNAL_TDX_ID: &str = "linux-7.0.14-x86-journal-tdx";
+/// The Hyper-V SNP paravisor journal profile id (explicit only).
+pub const JOURNAL_HYPERV_SNP_PARAVISOR_ID: &str = "linux-7.0.14-x86-journal-hyperv-snp-paravisor";
+/// The Hyper-V SNP host-topology journal profile id (explicit only).
+pub const JOURNAL_HYPERV_SNP_HOST_ID: &str = "linux-7.0.14-x86-journal-hyperv-snp-host";
+/// The Hyper-V TDX paravisor journal profile id (explicit only).
+pub const JOURNAL_HYPERV_TDX_PARAVISOR_ID: &str = "linux-7.0.14-x86-journal-hyperv-tdx-paravisor";
+/// The Hyper-V TDX host-topology journal profile id (explicit only).
+pub const JOURNAL_HYPERV_TDX_HOST_ID: &str = "linux-7.0.14-x86-journal-hyperv-tdx-host";
+
+/// Closed provisional-profile shape: every name must appear exactly once.
 const PROFILE_FIELDS: &[&str] = &[
     "contract",
     "profile_id",
@@ -43,22 +64,99 @@ const PROFILE_FIELDS: &[&str] = &[
     "admission_required",
 ];
 
-/// Closed candidate bindings: the declared half of admission.
+/// Closed SNP production-profile shape: the provisional shape
+/// plus the declared runtime technology.
+const SNP_PROFILE_FIELDS: &[&str] = &[
+    "contract",
+    "profile_id",
+    "status",
+    "evidence_class",
+    "linux_commit",
+    "architecture",
+    "page_size",
+    "transient_key",
+    "source_files",
+    "config_sha256",
+    "btf_sha256",
+    "object_sha256",
+    "required_config",
+    "required_btf",
+    "hooks",
+    "native_result",
+    "effect",
+    "caller_labels",
+    "admission_required",
+    "runtime_technology",
+];
+
+/// Closed Hyper-V production-profile shape: the standalone
+/// 20-field shape plus the declared peer topology.
+const HYPERV_PROFILE_FIELDS: &[&str] = &[
+    "contract",
+    "profile_id",
+    "status",
+    "evidence_class",
+    "linux_commit",
+    "architecture",
+    "page_size",
+    "transient_key",
+    "source_files",
+    "config_sha256",
+    "btf_sha256",
+    "object_sha256",
+    "required_config",
+    "required_btf",
+    "hooks",
+    "native_result",
+    "effect",
+    "caller_labels",
+    "admission_required",
+    "runtime_technology",
+    "runtime_topology",
+];
+
+/// Standalone production ids with their declared runtime.
+const STANDALONE_ID_TECHNOLOGY_PAIRS: [(&str, &str); 2] =
+    [(JOURNAL_SNP_ID, "snp"), (JOURNAL_TDX_ID, "tdx")];
+
+/// Hyper-V production ids with their declared
+/// technology/topology pairs.
+const HYPERV_ID_TOPOLOGY_PAIRS: [(&str, &str, &str); 4] = [
+    (JOURNAL_HYPERV_SNP_PARAVISOR_ID, "snp", "hyperv-paravisor"),
+    (JOURNAL_HYPERV_SNP_HOST_ID, "snp", "hyperv-host"),
+    (JOURNAL_HYPERV_TDX_PARAVISOR_ID, "tdx", "hyperv-paravisor"),
+    (JOURNAL_HYPERV_TDX_HOST_ID, "tdx", "hyperv-host"),
+];
+
+/// Closed profile bindings: the declared half of admission.
 ///
 /// Empty hashes mean unbound (null in the document); admission
 /// refuses unbound legs, so null is never a wildcard.
+/// Binding status and evidence class are separate axes with
+/// separate owners: admission requires the `admitted` status
+/// word, while the evidence class grades the capture the
+/// profile produces. An empty required technology means the
+/// profile declares no runtime leg (provisional documents).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JournalProfileBinding {
-    /// Declared candidate id (always the known id when parsed).
+    /// Declared profile id (always a known id when parsed).
     pub profile_id: String,
     /// Declared status word; admission requires `admitted`.
     pub status: String,
+    /// Declared evidence class; grades captures, never admits.
+    pub evidence_class: String,
+    /// Declared runtime technology the host must show, or "".
+    pub required_technology: String,
+    /// Declared peer topology the host must show, or "".
+    pub required_topology: String,
     /// Declared host architecture the bindings cover.
     pub architecture: String,
     /// Declared host page size the bindings cover.
     pub page_size: u64,
     /// True when the document carries caller labels.
     pub callers_admitted: bool,
+    /// Hook declarations; empty if absent or not a string inventory.
+    pub hooks: Vec<String>,
     /// Bound config hash, or "" when null.
     pub config_sha256: String,
     /// Bound BTF hash, or "" when null.
@@ -76,41 +174,108 @@ pub enum JournalDiscoveryFailure {
     Invalid,
 }
 
-/// Discover the candidate bindings under `profiles_dir`.
+/// Discover the profile bindings under `profiles_dir`.
 ///
-/// An explicit non-candidate id resolves verbatim as a path;
-/// anything unreadable reads as unavailable. The returned
-/// bindings are declarations only, never admission.
+/// No explicit selection resolves the provisional default; an
+/// explicit known id resolves its own candidate file. Any
+/// other explicit value resolves verbatim as a path, and
+/// anything unreadable reads as unavailable. Default and
+/// symbolic (by-id) selections check the document's id
+/// against the resolved name, so a misplaced valid document
+/// fails closed instead of changing the default or resolving
+/// a named selection to the other profile; explicit paths
+/// keep content-based identification. The returned bindings
+/// are declarations only, never admission.
 pub fn discover_journal_binding(
     profiles_dir: &str,
     explicit: &str,
     has_explicit: bool,
 ) -> Result<JournalProfileBinding, JournalDiscoveryFailure> {
     let mut path = format!("{profiles_dir}/journal-candidates/{JOURNAL_CANDIDATE_ID}.json");
-    if has_explicit && explicit != JOURNAL_CANDIDATE_ID {
-        path = explicit.to_string();
+    let mut expected: Option<&str> = Some(JOURNAL_CANDIDATE_ID);
+    if has_explicit {
+        if explicit == JOURNAL_CANDIDATE_ID
+            || explicit == JOURNAL_SNP_ID
+            || explicit == JOURNAL_TDX_ID
+            || explicit == JOURNAL_HYPERV_SNP_PARAVISOR_ID
+            || explicit == JOURNAL_HYPERV_SNP_HOST_ID
+            || explicit == JOURNAL_HYPERV_TDX_PARAVISOR_ID
+            || explicit == JOURNAL_HYPERV_TDX_HOST_ID
+        {
+            path = format!("{profiles_dir}/journal-candidates/{explicit}.json");
+            expected = Some(explicit);
+        } else {
+            path = explicit.to_string();
+            expected = None;
+        }
     }
     let data = match read_host_file(&path, "journal candidate profile", 1048576) {
         Ok(data) => data,
         Err(_) => return Err(JournalDiscoveryFailure::Unavailable),
     };
-    parse_journal_binding(&data)
+    let binding = parse_journal_binding(&data)?;
+    if let Some(want) = expected
+        && binding.profile_id != want
+    {
+        return Err(JournalDiscoveryFailure::Invalid);
+    }
+    Ok(binding)
 }
 
-/// Parse one candidate document into bindings.
+/// Parse one profile document into bindings.
 ///
-/// The closed 19-field shape, no trailing bytes, the exact
+/// The Hyper-V 21-field shape parses first, then the
+/// standalone 20-field shape, then the provisional 19-field
+/// shape; the three are mutually exclusive (the declaration
+/// fields are present in exactly their arm), so every
+/// document takes at most one arm and anything else is
+/// invalid. Each arm requires no trailing bytes, the exact
 /// contract/id/class/effect tuple, a non-empty architecture, a
-/// present page size, and an object-shaped caller-labels map are
-/// all required; anything else is invalid. The status word and
-/// the nullable hashes pass through verbatim for admission to
-/// judge against rebound evidence.
+/// present page size, and an object-shaped caller-labels map.
+/// The status word and the nullable hashes pass through
+/// verbatim for admission to judge against rebound evidence.
 pub fn parse_journal_binding(
     data: &[u8],
 ) -> Result<JournalProfileBinding, JournalDiscoveryFailure> {
+    if let Ok(binding) = parse_shaped_binding(data, HYPERV_PROFILE_FIELDS) {
+        return Ok(binding);
+    }
+    if let Ok(binding) = parse_shaped_binding(data, SNP_PROFILE_FIELDS) {
+        return Ok(binding);
+    }
+    parse_shaped_binding(data, PROFILE_FIELDS)
+}
+
+/// Read just the declared hook names. Discovery does not judge attachment
+/// compatibility; missing or malformed inventories cannot match a loader.
+fn declared_hooks(span: &[u8]) -> Option<Vec<String>> {
+    let mut scan = Scanner::new(span);
+    scan.skip_ws();
+    scan.begin_array("journal hooks").ok()?;
+    let mut hooks = Vec::new();
+    if !array_is_empty(&mut scan, "journal hooks").ok()? {
+        loop {
+            scan.skip_ws();
+            hooks.push(scan.parse_string("journal hooks").ok()?);
+            if !array_next(&mut scan, "journal hooks").ok()? {
+                break;
+            }
+        }
+    }
+    scan.end_array("journal hooks").ok()?;
+    scan.skip_ws();
+    scan.expect_end("journal hooks").ok()?;
+    Some(hooks)
+}
+
+/// Parse one document against one closed shape.
+fn parse_shaped_binding(
+    data: &[u8],
+    shape: &[&str],
+) -> Result<JournalProfileBinding, JournalDiscoveryFailure> {
     let mut scan = Scanner::new(data);
     scan.skip_ws();
-    let found = match fields(&mut scan, PROFILE_FIELDS) {
+    let found = match fields(&mut scan, shape) {
         Ok(found) => found,
         Err(_) => return Err(JournalDiscoveryFailure::Invalid),
     };
@@ -149,11 +314,70 @@ pub fn parse_journal_binding(
         ),
         _ => return Err(JournalDiscoveryFailure::Invalid),
     };
-    if contract != "memveil-journal-profile/1"
-        || profile_id != JOURNAL_CANDIDATE_ID
-        || evidence_class != "source_reviewed_provisional"
-        || effect != "request_only"
+    if contract != "memveil-journal-profile/1" || effect != "request_only" {
+        return Err(JournalDiscoveryFailure::Invalid);
+    }
+    // The id selects the shape: each production id carries
+    // the admitted class with its frozen declaration tuple,
+    // while the provisional document keeps its reviewed
+    // class and declares no runtime leg. Shape exclusivity
+    // comes from the closed field lists above (a cross-shaped
+    // document matches no arm), so this branch only checks
+    // the per-id class tuple.
+    let mut required_technology = String::new();
+    let mut required_topology = String::new();
+    if profile_id == JOURNAL_CANDIDATE_ID {
+        if evidence_class != "source_reviewed_provisional"
+            || found.contains_key("runtime_technology")
+            || found.contains_key("runtime_topology")
+        {
+            return Err(JournalDiscoveryFailure::Invalid);
+        }
+    } else if let Some((_, technology)) = STANDALONE_ID_TECHNOLOGY_PAIRS
+        .iter()
+        .find(|(id, _)| *id == profile_id)
     {
+        if evidence_class != "admitted" {
+            return Err(JournalDiscoveryFailure::Invalid);
+        }
+        let declared = match found.get("runtime_technology") {
+            Some(span) => match text(span, false) {
+                Ok(declared) => declared,
+                Err(_) => return Err(JournalDiscoveryFailure::Invalid),
+            },
+            None => return Err(JournalDiscoveryFailure::Invalid),
+        };
+        if declared != *technology || found.contains_key("runtime_topology") {
+            return Err(JournalDiscoveryFailure::Invalid);
+        }
+        required_technology = declared;
+    } else if let Some((_, technology, topology)) = HYPERV_ID_TOPOLOGY_PAIRS
+        .iter()
+        .find(|(id, _, _)| *id == profile_id)
+    {
+        if evidence_class != "admitted" {
+            return Err(JournalDiscoveryFailure::Invalid);
+        }
+        let declared_technology = match found.get("runtime_technology") {
+            Some(span) => match text(span, false) {
+                Ok(declared) => declared,
+                Err(_) => return Err(JournalDiscoveryFailure::Invalid),
+            },
+            None => return Err(JournalDiscoveryFailure::Invalid),
+        };
+        let declared_topology = match found.get("runtime_topology") {
+            Some(span) => match text(span, false) {
+                Ok(declared) => declared,
+                Err(_) => return Err(JournalDiscoveryFailure::Invalid),
+            },
+            None => return Err(JournalDiscoveryFailure::Invalid),
+        };
+        if declared_technology != *technology || declared_topology != *topology {
+            return Err(JournalDiscoveryFailure::Invalid);
+        }
+        required_technology = declared_technology;
+        required_topology = declared_topology;
+    } else {
         return Err(JournalDiscoveryFailure::Invalid);
     }
     if architecture.is_empty() {
@@ -187,11 +411,128 @@ pub fn parse_journal_binding(
     Ok(JournalProfileBinding {
         profile_id: profile_id.clone(),
         status,
+        evidence_class,
+        required_technology,
+        required_topology,
         architecture,
         page_size,
         callers_admitted,
+        hooks: declared_hooks(found["hooks"]).unwrap_or_default(),
         config_sha256,
         btf_sha256,
         object_sha256,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snp_doc() -> String {
+        std::fs::read_to_string("profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json")
+            .expect("shipped SNP doc reads")
+    }
+
+    fn provisional_doc() -> String {
+        std::fs::read_to_string(
+            "profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json",
+        )
+        .expect("shipped provisional doc reads")
+    }
+
+    #[test]
+    fn shipped_documents_parse_unchanged() {
+        // The provisional and SNP documents keep their exact
+        // tuples: the new shapes add arms, never loosen these.
+        let parsed =
+            parse_journal_binding(provisional_doc().as_bytes()).expect("provisional parses");
+        assert_eq!(parsed.profile_id, JOURNAL_CANDIDATE_ID);
+        assert!(parsed.required_technology.is_empty());
+        assert!(parsed.required_topology.is_empty());
+        let parsed = parse_journal_binding(snp_doc().as_bytes()).expect("SNP parses");
+        assert_eq!(parsed.profile_id, JOURNAL_SNP_ID);
+        assert_eq!(parsed.required_technology, "snp");
+        assert!(parsed.required_topology.is_empty());
+        assert!(parsed.callers_admitted);
+    }
+
+    #[test]
+    fn tdx_and_hyperv_shapes_parse_per_id() {
+        // The TDX 20-field shape and the Hyper-V 21-field
+        // shape parse with their frozen technology/topology
+        // pairs.
+        let tdx = snp_doc().replace(JOURNAL_SNP_ID, JOURNAL_TDX_ID).replace(
+            "\"runtime_technology\": \"snp\"",
+            "\"runtime_technology\": \"tdx\"",
+        );
+        let parsed = parse_journal_binding(tdx.as_bytes()).expect("TDX parses");
+        assert_eq!(parsed.profile_id, JOURNAL_TDX_ID);
+        assert_eq!(parsed.required_technology, "tdx");
+        assert!(parsed.required_topology.is_empty());
+        for (id, technology, topology) in [
+            (JOURNAL_HYPERV_SNP_PARAVISOR_ID, "snp", "hyperv-paravisor"),
+            (JOURNAL_HYPERV_SNP_HOST_ID, "snp", "hyperv-host"),
+            (JOURNAL_HYPERV_TDX_PARAVISOR_ID, "tdx", "hyperv-paravisor"),
+            (JOURNAL_HYPERV_TDX_HOST_ID, "tdx", "hyperv-host"),
+        ] {
+            let mut doc = snp_doc().replace(JOURNAL_SNP_ID, id).replace(
+                "\"runtime_technology\": \"snp\"",
+                &format!("\"runtime_technology\": \"{technology}\""),
+            );
+            doc.pop();
+            doc.pop();
+            doc.push_str(&format!(",\n  \"runtime_topology\": \"{topology}\"\n}}\n"));
+            let parsed = parse_journal_binding(doc.as_bytes()).expect("Hyper-V journal parses");
+            assert_eq!(parsed.profile_id, id, "id {id}");
+            assert_eq!(parsed.required_technology, technology, "id {id}");
+            assert_eq!(parsed.required_topology, topology, "id {id}");
+        }
+    }
+
+    #[test]
+    fn journal_cross_shapes_refuse() {
+        // Cross-shaped documents match no arm: the provisional
+        // id with a runtime technology, the SNP id without
+        // one, and a Hyper-V id without its topology all
+        // refuse.
+        let mut cross = provisional_doc();
+        cross.pop();
+        cross.pop();
+        cross.push_str(",\n  \"runtime_technology\": \"snp\"\n}\n");
+        assert_eq!(
+            parse_journal_binding(cross.as_bytes()),
+            Err(JournalDiscoveryFailure::Invalid)
+        );
+        let dropped = snp_doc().replace(", \"runtime_technology\": \"snp\"", "");
+        // The SNP document ends with the technology line and a
+        // newline; drop the field exactly as written.
+        let dropped = if dropped == snp_doc() {
+            snp_doc().replace(",\n  \"runtime_technology\": \"snp\"", "")
+        } else {
+            dropped
+        };
+        assert_eq!(
+            parse_journal_binding(dropped.as_bytes()),
+            Err(JournalDiscoveryFailure::Invalid)
+        );
+    }
+
+    #[test]
+    fn journal_new_ids_discover_by_id() {
+        // The five new ids resolve by id to their own
+        // candidate files, like the SNP id does.
+        let root = std::env::temp_dir().join(format!("memveil-jtdx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lane = root.join("journal-candidates");
+        std::fs::create_dir_all(&lane).expect("candidates dir");
+        let tdx = snp_doc().replace(JOURNAL_SNP_ID, JOURNAL_TDX_ID).replace(
+            "\"runtime_technology\": \"snp\"",
+            "\"runtime_technology\": \"tdx\"",
+        );
+        std::fs::write(lane.join(format!("{JOURNAL_TDX_ID}.json")), &tdx).expect("tdx doc");
+        let binding = discover_journal_binding(root.to_str().expect("utf-8"), JOURNAL_TDX_ID, true)
+            .expect("TDX discovers by id");
+        assert_eq!(binding.profile_id, JOURNAL_TDX_ID);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

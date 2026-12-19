@@ -88,8 +88,7 @@ FIXTURE_ATTEMPT_SHA256 = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
 # record3-ephemeral mint.
 PROFILE_REL = os.path.join(
     "profiles", "linux-x86_64-7.0-reference.json")
-PROFILE_SHA256 = "cc9db3c96dea2c99c7849bd3e979ac54d2" \
-    "e4c3738911846291ccd0ee5dca27c9"
+PROFILE_SHA256 = "512f1400856c7c04e33e23cf5628c28605889b8c994f09423d6d20a27e07d385"
 PROFILE_ID = "linux-x86_64-7.0-reference"
 PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
                     "live interfaces verified "
@@ -244,34 +243,228 @@ def guest_binding(repo):
     return binding
 
 
-def materialize(repo, work):
-    """Stage the dev-tree run inputs under work, measured.
+# Channels the release binary embeds and reports through
+# --embedded-manifest, in manifest order.
+RELEASE_CHANNELS = (
+    "attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes",
+    "dma", "buffers", "host-ghcb", "host-tdx", "host-vmbus",
+)
 
-    Copies the dev record binary plus the three channel
-    objects and the bound profile into the run work dir,
-    hashing every byte. The objects are measured, not
-    pinned: they are the bytes under test. Returns the
+
+def build_release(repo):
+    """Fresh release build of the checked HEAD for staging.
+
+    Armed runners stage the release binary plus the
+    embedded-manifest inspection objects: rebuilding first
+    binds the staged bytes to the checked HEAD by
+    construction, so a stale prebuilt binary can never
+    ride under a newer commit label. Cargo decides
+    rebuild versus fresh incrementally, so unchanged
+    trees restage fast. Dirty trees refuse before any
+    build; the checkout toolchain pin wins over any
+    session-wide override. The stamp carries the path
+    and digest of the executable the successful build
+    reported (same env throughout, so target-dir
+    overrides and target triples resolve as the build
+    did), so staging copies the executable the
+    successful build produced and refuses a swap.
+    Returns the build stamp.
+    """
+    head = core.assert_clean_tree(repo)
+    env = core.cargo_env()
+    proc = core.run(["cargo", "build", "--release", "--locked",
+                     "--message-format=json"],
+                    cwd=repo, timeout=1800, env=env)
+    if proc.returncode != 0:
+        raise ValueError("release build failed: %s"
+                         % (proc.stderr.strip()[-2000:]))
+    binary = core.reported_executable_under_target_dir(
+        core.built_executable(
+            proc.stdout,
+            os.path.join(repo, "Cargo.toml"), "memveil"),
+        repo, env)
+    if not os.path.isfile(binary):
+        raise ValueError("release binary missing after build: %s"
+                         % binary)
+    rustc = core.run(["rustc", "--version"], timeout=30, env=env)
+    cargo = core.run(["cargo", "--version"], timeout=30, env=env)
+    return {
+        "source_commit": head,
+        "tree_clean": True,
+        "binary": binary,
+        "binary_sha256": sha_file(binary),
+        "rustc": rustc.stdout.strip(),
+        "cargo": cargo.stdout.strip(),
+        "profile": "release",
+        "locked": True,
+    }
+
+
+def resolve_release_binary(repo):
+    """The release record binary under test, or a refusal."""
+    binary = os.path.join(repo, "target", "release", "memveil")
+    if not os.path.isfile(binary):
+        raise ValueError(
+            "release binary missing: %s (run cargo build --release "
+            "--locked in %s with the pinned toolchain first)"
+            % (binary, repo))
+    return binary
+
+
+def resolve_bpf_out_dir(release_dir):
+    """OUT_DIR holding the release BPF inspection copies.
+
+    Several build-script output dirs can hold copies; every
+    complete set must agree byte-for-byte, and the newest
+    wins. Divergent sets fail closed. Mirrors the packager
+    resolver so staged bytes always equal shipped bytes.
+    """
+    base = os.path.join(release_dir, "build", "memveil")
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        names = []
+    sets = []
+    for name in names:
+        out = os.path.join(base, name, "out")
+        if all(os.path.isfile(os.path.join(
+                out, "memveil-ebpf-" + channel))
+               for channel in RELEASE_CHANNELS):
+            sets.append(out)
+    if not sets:
+        raise ValueError(
+            "no BPF artifacts under %s (run cargo build --release "
+            "--locked first)" % release_dir)
+    first = {channel: sha_file(os.path.join(
+        sets[0], "memveil-ebpf-" + channel))
+        for channel in RELEASE_CHANNELS}
+    for other in sets[1:]:
+        for channel in RELEASE_CHANNELS:
+            digest = sha_file(os.path.join(
+                other, "memveil-ebpf-" + channel))
+            if digest != first[channel]:
+                raise ValueError(
+                    "divergent BPF sets: %s vs %s" % (sets[0], other))
+    return max(sets, key=lambda out: os.path.getmtime(
+        os.path.join(out, "memveil-ebpf-attempt")))
+
+
+def parse_embedded_manifest(text):
+    """{channel: sha256} from --embedded-manifest output.
+
+    Strict: exactly one `channel hex64` line per release
+    channel, nothing else. A hand-edited dump must never
+    bind inspection copies.
+    """
+    rows = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        words = stripped.split()
+        if len(words) != 2:
+            raise ValueError(
+                "malformed embedded manifest line: %r" % line[:80])
+        channel, digest = words
+        if channel not in RELEASE_CHANNELS:
+            raise ValueError(
+                "embedded manifest names unknown channel: %r"
+                % channel[:40])
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError(
+                "embedded manifest carries a bad digest for %s"
+                % channel)
+        if channel in rows:
+            raise ValueError(
+                "embedded manifest repeats channel: %s" % channel)
+        rows[channel] = digest
+    if set(rows) != set(RELEASE_CHANNELS):
+        raise ValueError(
+            "embedded manifest lacks channels: %s"
+            % sorted(set(RELEASE_CHANNELS) - set(rows)))
+    return rows
+
+
+def read_embedded_manifest(binary):
+    """Run the staged binary's --embedded-manifest probe."""
+    try:
+        proc = subprocess.run(
+            [binary, "--embedded-manifest"],
+            capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("embedded manifest probe failed: %s" % exc)
+    if proc.returncode != 0:
+        raise ValueError(
+            "embedded manifest probe exits %d: %s"
+            % (proc.returncode, proc.stderr.strip()[:160]))
+    return parse_embedded_manifest(proc.stdout)
+
+
+def materialize(repo, work, built=None):
+    """Stage the release run inputs under work, measured.
+
+    Copies the release record binary plus the three channel
+    objects the battery legs load (attempt, lifecycle, copy)
+    from the release build-script OUT_DIR, plus the bound
+    profile, into the run work dir, hashing every byte. The
+    staged object digests must equal the staged binary's own
+    --embedded-manifest rows: inspection copies that differ
+    from the embedded bytes refuse. The objects are measured,
+    not pinned: they are the bytes under test. When built is
+    the successful build_release stamp, the binary and its
+    OUT_DIR resolve from the executable that build
+    produced (never the assumed in-tree path), and the
+    staged binary digest must equal the stamped digest: a
+    swap between build and staging refuses. Returns the
     input dict the manifest carries. Any absence refuses.
     """
     os.makedirs(work, exist_ok=True)
+    if built is None:
+        binary = resolve_release_binary(repo)
+        want_digest = None
+    else:
+        binary = built["binary"]
+        want_digest = built["binary_sha256"]
+        if not os.path.isfile(binary):
+            raise ValueError("built release binary missing: %s"
+                             % binary)
+    release_dir = os.path.dirname(binary)
+    out_dir = resolve_bpf_out_dir(release_dir)
     staged = {
-        "memveil": os.path.join(repo, "build", "memveil"),
+        "memveil": binary,
         "attempt.bpf.o": os.path.join(
-            repo, "build", "bpf", "swiotlb_attempt.bpf.o"),
+            out_dir, "memveil-ebpf-attempt"),
         "lifecycle.bpf.o": os.path.join(
-            repo, "build", "bpf", "swiotlb_lifecycle.bpf.o"),
+            out_dir, "memveil-ebpf-lifecycle"),
         "copy.bpf.o": os.path.join(
-            repo, "build", "bpf", "swiotlb_copy.bpf.o"),
+            out_dir, "memveil-ebpf-copy"),
     }
     out = {}
     for name, src in sorted(staged.items()):
         if not os.path.isfile(src):
-            raise ValueError("dev battery input missing: %s"
+            raise ValueError("release battery input missing: %s"
                              % src)
         dst = os.path.join(work, name)
         shutil.copyfile(src, dst)
         os.chmod(dst, 0o755 if name == "memveil" else 0o644)
         out[name] = {"path": dst, "sha256": sha_file(dst)}
+    if want_digest is not None \
+            and out["memveil"]["sha256"] != want_digest:
+        raise ValueError(
+            "staged binary digest differs from the successful "
+            "build: staged %s... vs built %s..."
+            % (out["memveil"]["sha256"][:16],
+               want_digest[:16]))
+    manifest = read_embedded_manifest(out["memveil"]["path"])
+    for name, channel in (("attempt.bpf.o", "attempt"),
+                          ("lifecycle.bpf.o", "lifecycle"),
+                          ("copy.bpf.o", "copy")):
+        if out[name]["sha256"] != manifest[channel]:
+            raise ValueError(
+                "staged %s digest differs from the release "
+                "binary manifest: staged %s... vs manifest %s..."
+                % (name, out[name]["sha256"][:16],
+                   manifest[channel][:16]))
     prof = profile_pins(repo)
     prof_dir = os.path.join(work, "profiles")
     os.makedirs(prof_dir, exist_ok=True)
@@ -303,6 +496,46 @@ def materialize(repo, work):
         },
         "guest": guest_binding(repo),
     }
+
+
+def stage_consumer(work, built):
+    """Copy the built consumer under the guest-visible run dir, verified.
+
+    The guest resolves run-dir paths identically but hides
+    host-private paths (an alternate target under host
+    /tmp is invisible in-guest), so an armed run never
+    hands the guest the host build path: the bytes the
+    builder hashed are copied under the run work dir and
+    re-hashed, and the staged digest must equal the built
+    digest or the stage refuses. Returns {path, sha256,
+    build} for the inputs docs and the manifest writer.
+    Mirrors lateattach_core.stage_consumer for this
+    runner's layout.
+    """
+    src = built["path"]
+    if not src or not os.path.isfile(src):
+        raise ValueError("consumer build has no binary: %r"
+                         % (src,))
+    dst = os.path.join(work, "consumer", "stress-consume")
+    parent = os.path.dirname(dst)
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except OSError as exc:
+        raise ValueError("consumer stage dir failed: %s"
+                         % exc)
+    try:
+        shutil.copyfile(src, dst)
+        os.chmod(dst, 0o755)
+    except OSError as exc:
+        raise ValueError("consumer stage copy failed: %s"
+                         % exc)
+    got = sha_file(dst)
+    if got != built["sha256"]:
+        raise ValueError(
+            "staged consumer drift: want %s... got %s..."
+            % (built["sha256"][:16], got[:16]))
+    return {"path": dst, "sha256": got,
+            "build": built["build"]}
 
 
 def materialize_test_objects(repo, work):

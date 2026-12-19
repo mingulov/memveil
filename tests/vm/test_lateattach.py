@@ -86,8 +86,9 @@ def check(name, cond, detail=""):
     return bool(cond)
 
 
-def consumer_run(args, timeout=120):
-    return subprocess.run([score.CONSUMER_RELEASE] + args,
+def consumer_run(args, timeout=120, binary=None):
+    exe = binary or score.CONSUMER_RELEASE
+    return subprocess.run([exe] + args,
                           capture_output=True, text=True,
                           timeout=timeout)
 
@@ -467,11 +468,21 @@ def self_test_judges(tmp):
 # -- Unarmed self-test: consumer build + layouts ------------
 
 def self_test_consumer_build():
-    """Release consumer builds pinned; its self-check is green."""
+    """Release consumer builds pinned; its self-check is green.
+
+    Returns (ok, binary): every later offline check runs
+    the built executable, never the assumed in-tree path,
+    so an alternate target dir cannot silently validate
+    stale bytes. On a failed build the path falls back to
+    the in-tree default so the later checks still execute
+    (and fail loudly when it is absent).
+    """
     try:
         built = score.build_consumer()
     except ValueError as exc:
-        return check("build-consumer", False, str(exc)[:300])
+        return (check("build-consumer", False,
+                      str(exc)[:300]),
+                score.CONSUMER_RELEASE)
     ok = True
     ok = check("build-consumer",
                os.path.isfile(built["path"])) and ok
@@ -480,7 +491,8 @@ def self_test_consumer_build():
                and built["build"]["locked"].get("aya-obj")
                == "0.3.0",
                "%r" % (built["build"]["locked"],)) and ok
-    proc = consumer_run(["--self-check"])
+    proc = consumer_run(["--self-check"],
+                        binary=built["path"])
     ok = check("build-self-check",
                proc.returncode == 0 and "ok" in proc.stdout,
                (proc.stdout + proc.stderr).strip()[-200:]) \
@@ -489,7 +501,8 @@ def self_test_consumer_build():
         "--verify-layout",
         str(REPO / "tests/vm/fixtures/aya/"
                    "swiotlb_lifecycle.bpf.o"),
-        "mv_lifecycle"])
+        "mv_lifecycle"],
+        binary=built["path"])
     parsed = score.parse_verify_layout(digest_proc.stdout)
     ok = check("build-sha-agrees",
                parsed["sha256"] == sha_file(
@@ -501,12 +514,13 @@ def self_test_consumer_build():
     # blocker the port removes from the guest path.
     bridge_proc = consumer_run([
         "--bridge", "bridge", "obj", "ring", "sites", "1",
-        "out"])
+        "out"],
+        binary=built["path"])
     ok = check("build-bridge-refused",
                bridge_proc.returncode == 2
                and "usage:" in bridge_proc.stdout,
                "exit=%d" % bridge_proc.returncode) and ok
-    return ok
+    return ok, built["path"]
 
 
 LAYOUT_WANT = {
@@ -554,7 +568,7 @@ LAYOUT_WANT = {
 }
 
 
-def self_test_layouts(tmp, pairs):
+def self_test_layouts(tmp, pairs, binary=None):
     """Candidate layouts verified against pinned bytes, offline."""
     from test_battery import LAYOUT_WANT as battery_layouts
     rings = {"lc": "mv_lifecycle", "cp": "mv_copies"}
@@ -562,7 +576,8 @@ def self_test_layouts(tmp, pairs):
     for (name, channel), want in sorted(LAYOUT_WANT.items()):
         proc = consumer_run(["--verify-layout",
                              pairs[name][channel]["path"],
-                             rings[channel]])
+                             rings[channel]],
+                            binary=binary)
         parsed = score.parse_verify_layout(proc.stdout)
         tag = "layout-%s-%s" % (name, channel)
         good = proc.returncode == 0 \
@@ -593,7 +608,8 @@ def self_test_layouts(tmp, pairs):
                    == want) and ok
     proc = consumer_run(["--verify-layout",
                          pairs["c9"]["cp"]["path"],
-                         "mv_lifecycle"])
+                         "mv_lifecycle"],
+                        binary=binary)
     ok = check("layout-cross-channel",
                proc.returncode == 1
                and "neither family" in proc.stdout,
@@ -604,7 +620,8 @@ def self_test_layouts(tmp, pairs):
     with open(trunc, "wb") as handle:
         handle.write(head)
     proc = consumer_run(["--verify-layout", trunc,
-                         "mv_lifecycle"])
+                         "mv_lifecycle"],
+                        binary=binary)
     ok = check("layout-truncated",
                proc.returncode == 1
                and "ELF parse failed" in proc.stdout,
@@ -612,7 +629,7 @@ def self_test_layouts(tmp, pairs):
     return ok
 
 
-def self_test_wrong_pair(pairs):
+def self_test_wrong_pair(pairs, binary=None):
     """Wrong-pair refusals through the real consume entrypoint.
 
     The digest and family gates fire before any privilege or
@@ -642,7 +659,7 @@ def self_test_wrong_pair(pairs):
          "exactly the mv_lifecycle program set"),
     ]
     for name, argv, want in cases:
-        proc = consumer_run(argv)
+        proc = consumer_run(argv, binary=binary)
         ok = check("refuse-%s" % name,
                    proc.returncode == 1
                    and want in proc.stdout,
@@ -1371,7 +1388,8 @@ def run_self_test(work=None):
     try:
         ok = self_test_pins() and ok
         ok = self_test_gate_constants() and ok
-        ok = self_test_consumer_build() and ok
+        build_ok, consumer = self_test_consumer_build()
+        ok = build_ok and ok
         pairs = {"c9": {
             "lc": {"path": str(
                 REPO / "tests/vm/fixtures/aya/"
@@ -1381,8 +1399,10 @@ def run_self_test(work=None):
                 REPO / "tests/vm/fixtures/aya/"
                        "swiotlb_copy.bpf.o"),
                 "sha256": core.FIXTURE_CP_SHA256}}}
-        ok = self_test_layouts(tmp, pairs) and ok
-        ok = self_test_wrong_pair(pairs) and ok
+        ok = self_test_layouts(tmp, pairs,
+                                  binary=consumer) and ok
+        ok = self_test_wrong_pair(pairs,
+                                  binary=consumer) and ok
         ok = self_test_stage(tmp) and ok
         ok = self_test_judges(tmp) and ok
         ok = self_test_manifest(tmp) and ok
@@ -1806,8 +1826,10 @@ def armed_run(args):
     work = Path(tempfile.mkdtemp(prefix="lateattach-",
                                  dir=str(lock_dir)))
     try:
+        release = core.build_release(str(REPO))
         inputs = core.materialize(
-            str(REPO), str(work / "inputs"))
+            str(REPO), str(work / "inputs"), built=release)
+        inputs["build"]["release_build"] = release
         built = score.build_consumer()
         commit = core.git_head(str(REPO))
     except (ValueError, OSError) as exc:
@@ -1871,6 +1893,61 @@ def armed_run(args):
 
 
 # -- pytest entry points ------------------------------------------
+
+def test_consumer_run_uses_explicit_binary(tmp_path):
+    exe = tmp_path / "fake-consume"
+    exe.write_text("#!/bin/sh\necho explicit-consumer-ok\n")
+    os.chmod(exe, 0o755)
+    proc = consumer_run(["--self-check"], binary=str(exe))
+    assert proc.returncode == 0 \
+        and "explicit-consumer-ok" in proc.stdout, \
+        (proc.returncode, proc.stdout[-200:])
+
+
+def test_offline_layout_checks_use_explicit_binary(tmp_path):
+    # The truncated-object check opens the lc path, so it
+    # names the real fixture (the checks still fail: the
+    # explicit binary answers nothing but exit 1).
+    pairs = {"c9": {
+        "lc": {"path": str(
+            REPO / "tests/vm/fixtures/aya/"
+                   "swiotlb_lifecycle.bpf.o"),
+            "sha256": "0" * 64},
+        "cp": {"path": "/w/never.o",
+               "sha256": "0" * 64}}}
+    assert self_test_layouts(
+        str(tmp_path), pairs, binary="/bin/false") is False
+
+
+def test_self_test_consumer_build_validates_built_binary(
+        tmp_path, monkeypatch):
+    fixture = REPO / "tests/vm/fixtures/aya/" \
+        "swiotlb_lifecycle.bpf.o"
+    want = sha_file(str(fixture))
+    exe = tmp_path / "built-consume"
+    exe.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"--self-check\" ]; then\n"
+        "  echo ok\n"
+        "  exit 0\n"
+        "fi\n"
+        "if [ \"$1\" = \"--bridge\" ]; then\n"
+        "  echo \"usage: retired\"\n"
+        "  exit 2\n"
+        "fi\n"
+        "echo \"sha256: %s\"\n"
+        "exit 0\n" % want)
+    os.chmod(exe, 0o755)
+    monkeypatch.setattr(
+        score, "build_consumer", lambda: {
+            "path": str(exe), "sha256": sha_file(str(exe)),
+            "build": {"locked": {"aya": "0.14.0",
+                                 "aya-obj": "0.3.0"}}})
+    monkeypatch.setattr(score, "CONSUMER_RELEASE",
+                        str(tmp_path / "missing-consume"))
+    ok, path = self_test_consumer_build()
+    assert ok is True and path == str(exe), (ok, path)
+
 
 def test_self_test_unarmed(tmp_path):
     assert run_self_test(work=str(tmp_path / "self"))

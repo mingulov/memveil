@@ -124,7 +124,9 @@ def check_inner_outer(ops_log, lc, cp, tag):
 
 
 def test_witness_windows(tmp_path):
-    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER)
+    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER,
+                          retired_to="the battery faults case "
+                          "(window judges stay in this file)")
     ensure_oracle_module()
     with open(SPEC) as handle:
         frozen = json.load(handle)

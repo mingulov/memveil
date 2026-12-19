@@ -24,19 +24,32 @@ pub const EXPOSURE_POLICY_VERSION: &str = "0.1.0";
 /// Frozen exposure catalog version these shapes follow.
 pub const EXPOSURE_CATALOG_VERSION: &str = "0.1.2";
 
-/// True for the session/event/report versions carrying exposure records.
+/// True for the session versions carrying exposure records:
+/// the 0.3.0 session line and its 0.3.2 commitment twin.
+/// Event and report lines keep 0.3.0 under both.
 pub fn is_exposure_version(version: &str) -> bool {
     version == EXPOSURE_SESSION_VERSION
+        || version == super::session::SESSION_SCHEMA_VERSION_EXPOSURE_V3
+}
+
+/// True on the combined journal-plus-exposure session lines:
+/// these carry a journal block beside exposure rows.
+pub fn is_combined_version(version: &str) -> bool {
+    version == super::session::SESSION_SCHEMA_VERSION_COMBINED
+        || version == super::session::SESSION_SCHEMA_VERSION_COMBINED_V3
 }
 
 /// Live objects per inventory scan.
 pub const MAX_OBJECTS: u64 = 65_536;
 /// Reference edges per inventory scan.
 pub const MAX_EDGES: u64 = 262_144;
-/// Visited entries per inventory scan.
-pub const MAX_VISITED: u64 = 1_048_576;
-/// Returned records per inventory scan.
-pub const MAX_RETURNED: u64 = 65_536;
+/// Visited entries per scan: the largest admitted scan (the
+/// direct-map traversal visited cap); smaller scans use small
+/// fractions, and corrupt huge values still refuse.
+pub const MAX_VISITED: u64 = 8_388_608;
+/// Returned records per scan: same largest-scan bound as
+/// [`MAX_VISITED`].
+pub const MAX_RETURNED: u64 = 8_388_608;
 /// Policy file size cap in bytes.
 pub const POLICY_MAX_BYTES: usize = 1_048_576;
 /// Rules per policy file.
@@ -88,6 +101,9 @@ pub const SEMANTICS: [&str; 6] = [
     "state",
     "native_rejection",
 ];
+/// Readout-only interval over the saved virtio queue hook records.
+pub(crate) const VIRTIO_HOOK_MIX_SCOPE: &str = "virtio-retained-hook-mix-v1";
+
 /// Frozen observation phases.
 pub const PHASES: [&str; 3] = ["boot", "pre_attach", "observed"];
 /// Frozen source statuses.
@@ -236,8 +252,9 @@ pub const ALL_CAPABILITIES: [&str; 12] = [
     CAP_EXPOSURE_CONTEXT,
 ];
 /// Each catalog source with its owning capability.
-pub const SOURCE_CAPABILITIES: [(&str, &str); 11] = [
+pub const SOURCE_CAPABILITIES: [(&str, &str); 12] = [
     ("sharing-census", CAP_CENSUS),
+    ("direct-map-census", CAP_CENSUS),
     ("object-lineage", CAP_OBJECT_LIFETIMES),
     ("dma-virtio-paths", CAP_DMA_PATHS),
     ("heap-dmabuf-objects", CAP_SHARED_BUFFERS),
@@ -273,8 +290,9 @@ pub fn capability_sources(capability: &str) -> Vec<&'static str> {
 
 /// Planned exposure source identifiers, plus the reserved
 /// journal-composition source that feeds composed rows.
-pub const EXPOSURE_SOURCES: [&str; 11] = [
+pub const EXPOSURE_SOURCES: [&str; 12] = [
     "sharing-census",
+    "direct-map-census",
     "object-lineage",
     "dma-virtio-paths",
     "heap-dmabuf-objects",
@@ -417,7 +435,15 @@ pub fn is_planned_capability(value: &str) -> bool {
 /// ordinary always records, journal refuses on its own
 /// channel-less path. Each capability batch flips its id
 /// here when the adapter, admission, and tests land.
-pub const SHIPPED_ADAPTERS: [&str; 2] = [CAP_CENSUS, CAP_MAPPING_INVENTORY];
+pub const SHIPPED_ADAPTERS: [&str; 7] = [
+    CAP_CENSUS,
+    CAP_MAPPING_INVENTORY,
+    CAP_EXPOSURE_CONTEXT,
+    CAP_OBJECT_LIFETIMES,
+    CAP_DMA_PATHS,
+    CAP_SHARED_BUFFERS,
+    CAP_HOST_INTERFACES,
+];
 
 /// True when the planned channel's collection adapter shipped.
 pub fn is_adapter_shipped(value: &str) -> bool {
@@ -1292,6 +1318,8 @@ mod tests {
     #[test]
     fn versions_and_bounds_match_contract() {
         assert!(is_exposure_version("0.3.0"));
+        assert!(is_exposure_version("0.3.2"));
+        assert!(!is_exposure_version("0.3.3"));
         assert!(!is_exposure_version("0.1.4"));
         assert_eq!(EXPOSURE_EVENT_VERSION, "0.3.0");
         assert_eq!(EXPOSURE_REPORT_VERSION, "0.3.0");
@@ -1299,8 +1327,8 @@ mod tests {
         assert_eq!(EXPOSURE_CATALOG_VERSION, "0.1.2");
         assert_eq!(MAX_OBJECTS, 65_536);
         assert_eq!(MAX_EDGES, 262_144);
-        assert_eq!(MAX_VISITED, 1_048_576);
-        assert_eq!(MAX_RETURNED, 65_536);
+        assert_eq!(MAX_VISITED, 8_388_608);
+        assert_eq!(MAX_RETURNED, 8_388_608);
         assert_eq!(POLICY_MAX_BYTES, 1_048_576);
         assert_eq!(POLICY_MAX_RULES, 1024);
         assert_eq!(POLICY_MAX_SOURCES, 1024);
@@ -1572,10 +1600,28 @@ mod tests {
         }
         assert_eq!(ordinary, ORDINARY_CAPABILITIES.to_vec());
         assert_eq!(journal, JOURNAL_CAPABILITIES.to_vec());
-        assert_eq!(shipped, SHIPPED_ADAPTERS.to_vec());
-        let mut want_planned: Vec<&str> = PLANNED_CAPABILITIES.to_vec();
-        want_planned.retain(|id| !SHIPPED_ADAPTERS.contains(id));
-        assert_eq!(planned, want_planned);
+        // Statuses track the released product: between
+        // releases the model may run ahead of the
+        // catalog. Every implemented id must have a
+        // shipped adapter, and the implemented plus
+        // planned ids must cover the exposure family
+        // exactly; the release batch restores the exact
+        // status split.
+        for id in &shipped {
+            assert!(
+                SHIPPED_ADAPTERS.contains(&id.as_str()),
+                "implemented without an adapter: {id}"
+            );
+        }
+        let mut have: Vec<&str> = shipped
+            .iter()
+            .map(String::as_str)
+            .chain(planned.iter().map(String::as_str))
+            .collect();
+        have.sort_unstable();
+        let mut want = PLANNED_CAPABILITIES.to_vec();
+        want.sort_unstable();
+        assert_eq!(have, want);
     }
 
     #[test]
@@ -1669,7 +1715,10 @@ mod tests {
             owned.validate().unwrap();
         }
         assert_eq!(source_capability("unknown-source"), None);
-        assert_eq!(capability_sources("census"), ["sharing-census"]);
+        assert_eq!(
+            capability_sources("census"),
+            ["sharing-census", "direct-map-census"]
+        );
         assert_eq!(
             capability_sources("host-interfaces"),
             [

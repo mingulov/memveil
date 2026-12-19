@@ -6,22 +6,21 @@ and are copies actually happening? MemVeil records SWIOTLB
 bounce attempts, mapping lifetimes and executed copies from
 inside an x86-64 Linux guest, and replays captures offline.
 
-Status: attempt/lifecycle/copy/census/mapping development bundle
-0.3.0, with runnable build, test, and tarball packaging wrappers.
-The shipping collector records attempts, mapping lifetimes, and
-executed copies on the admitted profile, census sweeps and mapping
-scans from 6.0 up, plus optional readable default-pool samples at
-start, on a best-effort 1 s cadence, and close. `top` observes live
-or replays finished captures; samples alone cannot diagnose
-sustained pressure. Laboratory probes and offline reducers do not
-qualify shipping
-collection, successful DMA, sustained pressure, or
-confidential-memory collection. The original lifecycle preview and
-full confidential first-release gates remain open.
+**0.4.0 release candidate.** In addition to SWIOTLB attempts, lifetimes,
+copies and pool samples, the development line adds DMA paths, shared
+buffers, guest configuration changes, and specifically admitted journal,
+lifetime and guest-interface observations. Use `report` and `top` for one
+capture, `compare` for paired observations and `report --policy` for an
+authored rule set. See [what is new and what remains unqualified](docs/release-notes.md).
+Start with the [three-minute offline tour](docs/observations-quick-tour.md):
+replay a real historical ordinary capture, inspect synthetic DMA, buffer and
+TDX traces, and compare an exact zero, a change and a missing observation.
+The [capability table](docs/support.md#capabilities-by-mode) distinguishes
+a compiled path from evidence that it works on a named platform.
 
 > **What this RnD release is — and is not**
 >
-> MemVeil 0.3.0 is a research-and-development preview for
+> MemVeil 0.4.0 is a research-and-development candidate for
 > explaining SWIOTLB bounce behaviour and guest-view sharing
 > from inside an ordinary x86-64 Linux guest. It records bounce
 > *attempts* (try-counts and requested bytes), mapping lifetimes,
@@ -92,29 +91,18 @@ under test (see [VM gate kernel](docs/recipes/ordinary-linux.md#vm-gate-kernel))
 which exercises the code but qualifies nothing.
 A rebuilt package or matching kernel name alone earns no qualification.
 
-## Use (tested .deb first)
+## Use
 
-One canonical binary: the bundle, `.deb`, and `.rpm`
-binaries are byte-identical; matrix ran bundle mode of
-it, byte-identical to the `.deb` install (see [Known
-issues](docs/release-notes.md#known-issues) and [installed
-packages](docs/install.md)). Verify the download first.
-For 0.3.0 (checksum plus `gh attestation`):
+The portable Linux x86-64 candidate uses a static executable, distributed
+as `memveil-0.4.0-linux-x86_64-musl` and with licenses and examples in
+`memveil-0.4.0-linux-x86_64-musl.tar.gz`. Candidate artifacts are not a
+published release. Check the accompanying digests with `sha256sum -c SHA256SUMS`
+from the download directory. A checksum identifies bytes, not a supported
+kernel or guest. The GNU packages have separate runtime requirements.
 
-    sha256sum -c SHA256SUMS
-    gh attestation verify <file> --repo mingulov/memveil
+For the Debian package:
 
-Expected: every file `OK`, then a verified `gh attestation`.
-For 0.2.0 (signed checksums, history):
-
-    sha256sum -c SHA256SUMS.txt
-    (echo -n "qualifier " && cat signer.pub) > allowed-signers
-    ssh-keygen -Y verify -f allowed-signers -I qualifier -n memveil-candidate -s SHA256SUMS.txt.sig < SHA256SUMS.txt
-
-Expected: every file `OK`, then `Good "memveil-candidate"
-signature for qualifier`. Then install and run:
-
-    sudo dpkg -i memveil_0.3.0-1_amd64.deb
+    sudo dpkg -i memveil_0.4.0-1_amd64.deb
     memveil doctor                            # passive host check
     sudo memveil record --output /tmp/cap1 --duration 10
     memveil report --format text /tmp/cap1   # unprivileged replay
@@ -125,9 +113,9 @@ Confidential guests are not qualified; the
 [confidential-guest recipe](docs/recipes/confidential-guest.md)
 states the boundary, and no support claim follows from it.
 
-## Use (from the tarball)
+## GNU development tarball
 
-    tar -xzf memveil-0.3.0.tar.gz && cd memveil-0.3.0
+    tar -xzf memveil-0.4.0.tar.gz && cd memveil-0.4.0
     ./bin/memveil doctor                            # passive host check
     sudo ./bin/memveil record --output /tmp/cap1 --duration 10
     # BPF objects are embedded in the binary with the loader

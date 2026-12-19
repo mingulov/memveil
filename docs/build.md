@@ -45,10 +45,14 @@ RUSTUP_TOOLCHAIN cargo ...`).
 | `scripts/` | `package-tarball.py`, `package-deb.py`, `package-rpm.py`, `gen-man.py`, `gen-completions.py`, `gen-docs.py` |
 | `packaging/` | deb templates, rpm spec, and the pinned libgcc provider |
 | `tools/test <suite>` | Harness suite runner; `--help` lists suites |
-| `tools/validate-schemas` | Schema and capture validator (Python standard library only) |
+| `tools/validate-schemas` | Legacy-capture development validator and independent attempts oracle (Python standard library only) |
 | `bpf/include/memveil_events.h` | Shared wire-contract header for the C oracles |
 | `schemas/`, `profiles/` | External format contracts and kernel semantic profiles |
 | `tests/` | Rust integration suites, harness suites, fixtures, and native oracles |
+
+For current exposure captures, use the native replay reader and the installed
+schemas, not the legacy development validator. See the [independent oracle
+scope](oracles.md).
 
 Build, test, package, and document generation:
 
@@ -230,9 +234,9 @@ pass its directory to both package adapters:
 ```sh
 cargo build --release --locked
 python3 scripts/package-tarball.py --out dist
-python3 scripts/package-deb.py --bundle "$PWD/dist/memveil-0.3.0" --out dist
+python3 scripts/package-deb.py --bundle "$PWD/dist/memveil-0.4.0" --out dist
 python3 scripts/package-rpm.py --work build/rpm --out dist \
-    --bundle "$PWD/dist/memveil-0.3.0"
+    --bundle "$PWD/dist/memveil-0.4.0"
 ```
 
 These commands prepare local, unqualified artifacts and
@@ -247,9 +251,12 @@ bytes to `/usr/bin`, `/usr/lib/memveil` and
 `/usr/share/memveil/profiles`. The manifest's file
 inventory contains all runtime entries with normalized
 path, type, size and SHA-256. Verification rejects
-missing, added, changed and escaping entries.
+missing, added, changed and escaping entries. The current report JSON
+schema is under `docs/schemas/` in the GNU archive and
+`/usr/share/memveil/docs/schemas/` in installed native packages.
+The portable archive carries the source `schemas/` directory instead.
 
-The minimum runtime CPU eligibility is **x86-64-v3**.
+The minimum GNU runtime CPU eligibility is **x86-64-v3**.
 Code generation stays at the compiler default, which is
 x86-64 baseline for the pinned toolchain (rustc 1.100.0
 enables fxsr/sse/sse2 only, per `--print cfg`); the v3

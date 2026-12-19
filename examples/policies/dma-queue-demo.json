@@ -1,0 +1,64 @@
+{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "synthetic-queue-contrast",
+  "subject_scope": "offline-report-scope",
+  "applies_to": {
+    "platform": "ordinary-linux",
+    "source_profiles": {
+      "dma-virtio-paths": "ordinary-dma-synthetic"
+    }
+  },
+  "required_sources": [
+    "dma-virtio-paths"
+  ],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "exceptions": [
+    {
+      "exception_id": "observed-device-peer",
+      "rule_id": "device-peer-permitted",
+      "field": "peer_class",
+      "values": [
+        "device"
+      ],
+      "reason": "This synthetic fixture allows the named device peer."
+    }
+  ],
+  "rules": [
+    {
+      "rule_id": "no-queue-use",
+      "selector": {
+        "source_id": "dma-virtio-paths",
+        "semantics": "state"
+      },
+      "permitted": "allowlisted-only",
+      "limit": {
+        "window": "capture",
+        "max": "0"
+      },
+      "obligation": null
+    },
+    {
+      "rule_id": "device-peer-permitted",
+      "selector": {
+        "source_id": "dma-virtio-paths",
+        "semantics": "state"
+      },
+      "permitted": "allowlisted-only",
+      "limit": {
+        "window": "capture",
+        "max": "0"
+      },
+      "obligation": null
+    }
+  ],
+  "prerequisites": {
+    "platform_cell": "ordinary-linux",
+    "workload": "Bundled ordinary-dma-synthetic capture with a retained queue-use window."
+  },
+  "expected_findings": [
+    "no-queue-use violates because the sealed synthetic capture retains a queue-use window.",
+    "device-peer-permitted is inconclusive: its device exception applies, but detail loss is unknown."
+  ]
+}

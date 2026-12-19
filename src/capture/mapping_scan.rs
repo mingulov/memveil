@@ -15,8 +15,8 @@
 //! Expected set on the x86_64 floor: iomem plus PCI. A
 //! missing iomem or PCI tree is partial (no-safe-source),
 //! never a complete-negative; DAX is optional (an absent
-//! bus under a visible sysfs is a complete-negative
-//! absent/unsupported pair, while absence with an
+//! bus under a visible sysfs establishes zero registered
+//! DAX bus devices, not whether DAX is supported; absence with an
 //! unreadable PCI tree stays unknown: it cannot be told
 //! apart from an unmounted sysfs). Denied reads keep
 //! access-denied; I/O failures hold out as quarantined;
@@ -343,6 +343,16 @@ pub fn build_coverage(scan: &MappingScan, ctx: &CoverageCtx) -> (CoverageSource,
     if scan.iomem_read {
         counts.push(("dax-entries".to_string(), dax));
         counts.push(("mmio-entries".to_string(), mmio));
+        // Per-entry extent qualification, not a byte total or a unique
+        // footprint. Count only the accepted inventory facts in this scan.
+        for (class, tally) in ["dax", "mmio"].into_iter().zip(extent_counts(scan)) {
+            for (bucket, n) in ["measured", "redacted", "unqualified"]
+                .into_iter()
+                .zip(tally)
+            {
+                counts.push((format!("{class}-extents-{bucket}"), n));
+            }
+        }
     }
     if scan.pci_read {
         counts.push(("pci-devices".to_string(), pci));
@@ -364,6 +374,43 @@ pub fn build_coverage(scan: &MappingScan, ctx: &CoverageCtx) -> (CoverageSource,
     (coverage, sample)
 }
 
+fn extent_counts(scan: &MappingScan) -> [[u64; 3]; 2] {
+    let mut by_class = [[0; 3]; 2];
+    for entry in &scan.inventory.facts {
+        let class = match entry.mapping_class.as_str() {
+            "dax" => 0,
+            "mmio" => 1,
+            _ => continue,
+        };
+        let bucket = match (entry.configuration.as_str(), entry_size(scan, entry)) {
+            ("present", Ok(size)) if size > 0 => 0,
+            // Exactly the observed zero-bounds sentinel, not a generic
+            // refusal and not an unavailable iomem source.
+            ("denied", Ok(0)) => 1,
+            _ => 2,
+        };
+        by_class[class][bucket] += 1;
+    }
+    by_class
+}
+
+fn entry_size(scan: &MappingScan, entry: &MappingFact) -> Result<u64, String> {
+    let tail = entry
+        .evidence_id
+        .split_once(':')
+        .map_or("", |(_, tail)| tail);
+    let digits = tail
+        .strip_prefix("iomem-")
+        .ok_or_else(|| format!("unkeyable evidence id: {tail}"))?;
+    let ordinal: usize = digits
+        .parse()
+        .map_err(|_| format!("unkeyable evidence id: {tail}"))?;
+    ordinal
+        .checked_sub(1)
+        .and_then(|index| scan.sizes.get(index).copied())
+        .ok_or_else(|| format!("ordinal {ordinal} out of range"))
+}
+
 /// Project inventory facts to exposure facts, keying
 /// sizes by entry ordinal.
 ///
@@ -379,21 +426,7 @@ pub fn project_facts(
 ) -> Result<Vec<ExposureFact>, String> {
     let mut facts = Vec::with_capacity(scan.inventory.facts.len());
     for entry in &scan.inventory.facts {
-        let tail = entry
-            .evidence_id
-            .split_once(':')
-            .map(|(_, tail)| tail)
-            .unwrap_or("");
-        let digits = tail
-            .strip_prefix("iomem-")
-            .ok_or_else(|| format!("unkeyable evidence id: {tail}"))?;
-        let ordinal: usize = digits
-            .parse()
-            .map_err(|_| format!("unkeyable evidence id: {tail}"))?;
-        let size = ordinal
-            .checked_sub(1)
-            .and_then(|index| scan.sizes.get(index).copied())
-            .ok_or_else(|| format!("ordinal {ordinal} out of range"))?;
+        let size = entry_size(scan, entry)?;
         facts.push(project_fact(entry, size, start, end));
     }
     Ok(facts)
@@ -591,23 +624,21 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
             dax_known = true;
             visited = visited.saturating_add(names.len() as u64);
             if names.is_empty() {
-                ("absent", "unsupported")
+                ("absent", "unknown")
             } else {
                 ("present", "supported")
             }
         }
-        // An absent DAX bus is a complete negative only
-        // under a visible sysfs (a clean PCI listing
-        // proves the bus hierarchy reads): without it,
-        // absence is indistinguishable from an
-        // unmounted sysfs, so presence stays unknown and
-        // no zero is measured. No residual accrues on a
-        // genuine negative; the PCI arm already named
-        // the sysfs gap otherwise.
+        // Under a visible bus hierarchy, an absent DAX
+        // bus means zero registered DAX bus devices. It
+        // does not prove that the kernel lacks DAX support.
+        // Without a clean PCI listing, an absent path could
+        // instead be an unmounted sysfs; then neither the
+        // presence nor device count is established.
         SourceRead::Absent => {
             if pci_clean {
                 dax_known = true;
-                ("absent", "unsupported")
+                ("absent", "unknown")
             } else {
                 ("unknown", "unknown")
             }
@@ -661,7 +692,10 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
     }
     let status = if residual == "none" {
         "available"
-    } else if iomem_clean || pci_clean {
+    } else if iomem_clean || pci_clean || dax_known {
+        // A whole DAX listing is a measured guest-view count even
+        // without the required iomem and PCI classes. A missing DAX
+        // path with no PCI witness never sets dax_known.
         "partial"
     } else {
         "unavailable"

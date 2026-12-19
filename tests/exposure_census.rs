@@ -1385,3 +1385,102 @@ fn sweep_labels_stay_in_vocab() {
         assert!(is_source_reason(reason), "{reason}");
     }
 }
+
+#[test]
+fn sweep_phase_freeze_keeps_pre_attach() {
+    // Frozen meanings: the close-time pool sweep keeps its
+    // historical wire ids (source/subject/phase) byte for
+    // byte; only the documented meaning is re-frozen as a
+    // close-time interval sweep, never a true pre-attach
+    // baseline. The true baseline is direct-map-census.
+    use memveil::capture::exposure_census::{
+        SWEEP_NAMESPACE, SWEEP_PHASE, SWEEP_SCOPE, SWEEP_SOURCE_ID, SWEEP_SUBJECT_ID,
+    };
+    assert_eq!(SWEEP_SOURCE_ID, "sharing-census");
+    assert_eq!(SWEEP_SUBJECT_ID, "guest-direct-map");
+    assert_eq!(SWEEP_PHASE, "pre_attach");
+    assert_eq!(SWEEP_NAMESPACE, "guest_physical");
+    assert_eq!(SWEEP_SCOPE, "guest-view");
+    let out = sweep_census(&sweep_input());
+    assert_eq!(out.coverage.phase, "pre_attach");
+}
+
+#[test]
+fn traversal_source_accepted_under_census() {
+    // The reserved-id direct-map traversal source reads as
+    // census-owned. Regresses if the model drops it.
+    use memveil::model::exposure::source_capability;
+    assert!(is_exposure_source("direct-map-census"));
+    assert_eq!(source_capability("direct-map-census"), Some("census"));
+}
+
+#[test]
+fn synthetic_pressure_sweep_is_exact_nonzero() {
+    // Explicit scripted attempts and a pool sample exercise the same
+    // nonzero sweep classes without claiming a live workload.
+    use memveil::capture::reader::{default_limits, read_capture};
+    use memveil::model::session::parse_session;
+    let path = "tests/fixtures/reader/census-pressure-synthetic";
+    let bytes = std::fs::read(format!("{path}/session.json")).expect("fixture reads");
+    let session = parse_session(&bytes).expect("synthetic session parses");
+    assert!(session.synthetic);
+    let bytes_sample = session
+        .exposure
+        .samples
+        .iter()
+        .find(|sample| sample.sample_id == "census-sweep-bytes")
+        .expect("byte sample recorded");
+    let get = |name: &str| {
+        bytes_sample
+            .counts
+            .iter()
+            .find(|(other, _)| other == name)
+            .unwrap_or_else(|| panic!("class {name} recorded"))
+            .1
+    };
+    assert_eq!(get("pool-capacity-bytes"), 67108864);
+    assert_eq!(get("pool-hiwater-bytes"), 4096);
+    assert_eq!(get("pool-used-bytes"), 4096);
+    let count_sample = session
+        .exposure
+        .samples
+        .iter()
+        .find(|sample| sample.sample_id == "census-sweep-count")
+        .expect("count sample recorded");
+    let attempts = count_sample
+        .counts
+        .iter()
+        .find(|(name, _)| name == "bounce-attempts")
+        .expect("attempts recorded")
+        .1;
+    assert_eq!(attempts, 300);
+
+    let mut replay = read_capture(path, false, default_limits()).expect("open synthetic capture");
+    let (mut replayed_attempts, mut pool_samples) = (0, 0);
+    while replay.has_more().expect("check replay") {
+        let event = replay.next_event().expect("replay event");
+        match event.kind.as_str() {
+            "bounce_attempt" => replayed_attempts += 1,
+            "pool_sample" => pool_samples += 1,
+            kind => panic!("unexpected fixture event {kind}"),
+        }
+    }
+    assert_eq!((replayed_attempts, pool_samples), (attempts, 1));
+    assert!(replay.integrity_verified && replay.commitment_verified);
+}
+
+#[test]
+fn old_pre_attach_capture_replays_recorded_meanings() {
+    // Backward replay: the recorded 0.3.0 capture keeps its
+    // sweep row under the recorded wire meanings.
+    use memveil::model::session::parse_session;
+    let bytes = std::fs::read("tests/fixtures/reader/exposure-030-live-a/session.json")
+        .expect("fixture reads");
+    let session = parse_session(&bytes).expect("recorded session parses");
+    assert!(session.has_exposure);
+    assert_eq!(session.exposure.sources.len(), 1);
+    let source = &session.exposure.sources[0];
+    assert_eq!(source.source_id, "sharing-census");
+    assert_eq!(source.phase, "pre_attach");
+    assert_eq!(session.exposure.samples.len(), 2);
+}

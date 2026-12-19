@@ -1,0 +1,41 @@
+{
+  "contract": "memveil-host-profile/1",
+  "profile_id": "linux-7.0.14-x86-host-provisional",
+  "status": "unadmitted",
+  "evidence_class": "source_reviewed_provisional",
+  "linux_commit": "458c6079fc1d41d564c37679c8ace02cd83ee817",
+  "architecture": "x86_64",
+  "page_size": "4096",
+  "transient_key": {
+    "fields": [
+      "current_task_pointer",
+      "start_boottime",
+      "window_epoch",
+      "nesting_depth"
+    ],
+    "helper": "bpf_get_current_task_btf",
+    "btf_field": "task_struct.start_boottime:u64",
+    "read": "bounded CO-RE u64 read; error refuses pairing",
+    "persistence": "none; bounded BPF memory only",
+    "loss_rule": "matching tokens do not prove correlation when callback detection is unproved"
+  },
+  "source_files": [],
+  "config_sha256": null,
+  "btf_sha256": null,
+  "object_sha256": null,
+  "required_config": [
+    "CONFIG_X86_64=y",
+    "CONFIG_BPF=y",
+    "CONFIG_BPF_SYSCALL=y",
+    "CONFIG_DEBUG_INFO_BTF=y",
+    "CONFIG_FTRACE=y",
+    "CONFIG_DYNAMIC_FTRACE_WITH_ARGS=y"
+  ],
+  "required_btf": "No bindings: the default refuses every selection.",
+  "hooks": [],
+  "native_result": "No capture: the default refuses.",
+  "effect": "request_only",
+  "admission_required": [
+    "exact_config_btf_object"
+  ]
+}

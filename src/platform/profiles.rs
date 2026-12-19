@@ -2,7 +2,7 @@
 //! Semantic profiles: exact-identity collection manifests.
 //!
 //! `parse_profile_bytes` validates one profile JSON document against
-//! the profile-v0.1.1 rules (0.1.2 documents accepted). Parsing is
+//! the profile-v0.1.1 rules (0.1.2-family documents accepted). Parsing is
 //! strict: unknown keys, duplicates, overlong text, bad enums, and
 //! capability hook names that resolve to nothing are all rejected.
 //!
@@ -18,8 +18,9 @@
 //! release covers nothing.
 
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_MAPPING_INVENTORY,
-    CAP_MAPPING_LIFECYCLE,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
+    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    CAP_SHARED_BUFFERS,
 };
 use crate::model::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
@@ -65,6 +66,10 @@ pub const MAX_PROFILE_LAYOUTS: usize = 16;
 pub const MAX_PROFILE_LAYOUTS_V012: usize = 64;
 /// Cap for /proc/kallsyms reads during hook arbitration.
 pub const MAX_KALLSYMS_BYTES: usize = 67_108_864;
+
+/// Explicit ordinary profile that requests events without the snapshot iterator.
+/// It is not part of the automatic profile manifest.
+pub(crate) const BUFFERS_EVENTS_ONLY_PROFILE: &str = "linux-7.0.14-x86-buffers-events-only";
 
 const MANIFEST_CAP: usize = 65536;
 const PROFILE_CAP: usize = 1_048_576;
@@ -217,7 +222,14 @@ pub struct Profile {
     pub profile_id: String,
     /// `validated` or `reference-unvalidated`.
     pub status: String,
-    /// `0.1.1` or `0.1.2`.
+    /// Declared lifetimes runtime technology (`snp`, `tdx`,
+    /// or "" when the document carries no declaration).
+    pub runtime_technology: String,
+    /// Declared lifetimes peer topology (`""`,
+    /// `hyperv-paravisor`, `hyperv-host`, or "" when the
+    /// document carries no declaration).
+    pub runtime_topology: String,
+    /// `0.1.1`, `0.1.2`, or `0.1.3`.
     pub schema_version: String,
     /// Covered kernel identity.
     pub identity: ProfileIdentity,
@@ -446,6 +458,70 @@ fn parse_source(scan: &mut Scanner<'_>) -> Result<ProfileSource, ValidationError
 }
 
 /// Parse the identity object: arch, min_kernel, source, note?.
+/// Parse the optional `runtime_binding` declaration: an object
+/// with exactly the `technology` (`snp`, `tdx`) and
+/// `topology` (`""`, `hyperv-paravisor`, `hyperv-host`)
+/// string members. Any other value, a missing member, an
+/// extra member, or a duplicate refuses like the status
+/// bad-enum.
+fn parse_runtime_binding(scan: &mut Scanner<'_>) -> Result<(String, String), ValidationError> {
+    scan.begin_object("runtime_binding")?;
+    let mut technology = String::new();
+    let mut topology = String::new();
+    let mut has_technology = false;
+    let mut has_topology = false;
+    if !object_is_empty(scan, "runtime_binding")? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string("runtime_binding")?;
+            expect_colon(scan, "runtime_binding")?;
+            if key == "technology" {
+                if has_technology {
+                    return Err(ValidationError::new(
+                        "runtime_binding.technology",
+                        "duplicate",
+                    ));
+                }
+                let v = scan.parse_string("runtime_binding.technology")?;
+                if v != "snp" && v != "tdx" {
+                    return Err(ValidationError::new(
+                        "runtime_binding.technology",
+                        "bad enum",
+                    ));
+                }
+                technology = v;
+                has_technology = true;
+            } else if key == "topology" {
+                if has_topology {
+                    return Err(ValidationError::new(
+                        "runtime_binding.topology",
+                        "duplicate",
+                    ));
+                }
+                let v = scan.parse_string("runtime_binding.topology")?;
+                if !v.is_empty() && v != "hyperv-paravisor" && v != "hyperv-host" {
+                    return Err(ValidationError::new("runtime_binding.topology", "bad enum"));
+                }
+                topology = v;
+                has_topology = true;
+            } else {
+                return Err(ValidationError::new(
+                    "runtime_binding",
+                    "unknown runtime_binding field",
+                ));
+            }
+            if !object_next(scan, "runtime_binding")? {
+                break;
+            }
+        }
+    }
+    scan.end_object("runtime_binding")?;
+    if !has_technology || !has_topology {
+        return Err(ValidationError::new("runtime_binding", "missing field"));
+    }
+    Ok((technology, topology))
+}
+
 fn parse_identity(scan: &mut Scanner<'_>) -> Result<ProfileIdentity, ValidationError> {
     scan.begin_object("identity")?;
     let mut out = ProfileIdentity::default();
@@ -877,6 +953,10 @@ fn parse_capability(
                     && v != CAP_CONVERSION_OBSERVE
                     && !(allow_exposure && v == CAP_CENSUS)
                     && !(allow_exposure && v == CAP_MAPPING_INVENTORY)
+                    && !(allow_exposure && v == CAP_EXPOSURE_CONTEXT)
+                    && !(allow_exposure && v == CAP_OBJECT_LIFETIMES)
+                    && !(allow_exposure && v == CAP_DMA_PATHS)
+                    && !(allow_exposure && v == CAP_SHARED_BUFFERS)
                 {
                     return Err(ValidationError::new("capability.id", "bad enum"));
                 }
@@ -939,6 +1019,18 @@ fn parse_capability(
     Ok(out)
 }
 
+/// True for the 0.1.2 layout family: 0.1.2 plus 0.1.3.
+///
+/// Both versions carry capability-owned layout items
+/// (field, type, and enumerator targets) checked by the
+/// enum-aware core layouts; legacy 0.1.1 documents keep
+/// the struct-only search. The single spelling of this
+/// membership: the parser, the version acceptance, and
+/// live verification all call this predicate.
+fn is_v012_family(version: &str) -> bool {
+    version == "0.1.2" || version == "0.1.3"
+}
+
 /// Best-effort top-level schema_version, else "".
 ///
 /// Layouts may precede schema_version in key order, so
@@ -973,7 +1065,7 @@ fn prescan_schema_version(data: &[u8]) -> String {
 /// Parse and validate one profile JSON document.
 pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
     let prescanned = prescan_schema_version(data);
-    let is_v012 = prescanned == "0.1.2" || prescanned == "0.1.3";
+    let is_v012 = is_v012_family(&prescanned);
     let is_v013 = prescanned == "0.1.3";
     let mut scan = Scanner::new(data);
     scan.skip_ws();
@@ -982,6 +1074,7 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
     let mut has_version = false;
     let mut has_id = false;
     let mut has_status = false;
+    let mut has_binding = false;
     let mut has_identity = false;
     let mut has_hooks = false;
     let mut has_caps = false;
@@ -997,7 +1090,7 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
                     return Err(ValidationError::new("schema_version", "duplicate"));
                 }
                 let v = scan.parse_string("schema_version")?;
-                if v != PROFILE_SCHEMA_VERSION && v != "0.1.2" && v != "0.1.3" {
+                if v != PROFILE_SCHEMA_VERSION && !is_v012_family(&v) {
                     return Err(ValidationError::new("schema_version", "bad const"));
                 }
                 out.schema_version = v;
@@ -1020,6 +1113,14 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
                 }
                 out.status = v;
                 has_status = true;
+            } else if key == "runtime_binding" {
+                if has_binding {
+                    return Err(ValidationError::new("runtime_binding", "duplicate"));
+                }
+                let (technology, topology) = parse_runtime_binding(&mut scan)?;
+                out.runtime_technology = technology;
+                out.runtime_topology = topology;
+                has_binding = true;
             } else if key == "identity" {
                 if has_identity {
                     return Err(ValidationError::new("identity", "duplicate"));
@@ -1474,6 +1575,221 @@ pub fn cp_trace() -> Vec<TraceWant> {
     ]
 }
 
+/// Frozen object-lifetimes tracing hooks; mirrors the hook freeze.
+pub fn lt_trace() -> Vec<TraceWant> {
+    vec![
+        TraceWant::of(
+            "fentry:set_memory_decrypted",
+            "set_memory_decrypted",
+            "fentry",
+            "int set_memory_decrypted(unsigned long addr, int numpages)",
+        ),
+        TraceWant::of(
+            "fexit:set_memory_decrypted",
+            "set_memory_decrypted",
+            "fexit",
+            "int set_memory_decrypted(unsigned long addr, int numpages)",
+        ),
+        TraceWant::of(
+            "fentry:set_memory_encrypted",
+            "set_memory_encrypted",
+            "fentry",
+            "int set_memory_encrypted(unsigned long addr, int numpages)",
+        ),
+        TraceWant::of(
+            "fexit:set_memory_encrypted",
+            "set_memory_encrypted",
+            "fexit",
+            "int set_memory_encrypted(unsigned long addr, int numpages)",
+        ),
+    ]
+}
+
+/// Frozen dma-paths tracing hooks; mirrors the hook freeze.
+///
+/// Sixteen rows over twelve kernel functions: create
+/// fentry/fexit, the single del/add/kick/notify entries,
+/// the fexit-only queue completion, and the map/unmap/
+/// alloc/free family (entries, exits, and the
+/// single-timestamp releases). Signatures are the
+/// BTF-verified canonical spellings, byte-equal to the
+/// checker's canonical rendering: `unsigned long` for BTF
+/// `long unsigned int`, the `dma_addr_t` typedef kept
+/// verbatim wherever BTF names it (the renderer preserves
+/// typedef spellings; only word order normalizes),
+/// `fn(...) *` with the transcript space for callback
+/// parameters (pointee signatures never compare), and
+/// spaced stars for the double pointer
+/// (`struct scatterlist * *sgs`).
+pub fn dm_trace() -> Vec<TraceWant> {
+    vec![
+        TraceWant::of(
+            "fentry:vring_create_virtqueue",
+            "vring_create_virtqueue",
+            "fentry",
+            "struct virtqueue *vring_create_virtqueue(unsigned int index, unsigned int num, unsigned int vring_align, struct virtio_device *vdev, bool weak_barriers, bool may_reduce_num, bool context, fn(...) * notify, fn(...) * callback, char *name)",
+        ),
+        TraceWant::of(
+            "fexit:vring_create_virtqueue",
+            "vring_create_virtqueue",
+            "fexit",
+            "struct virtqueue *vring_create_virtqueue(unsigned int index, unsigned int num, unsigned int vring_align, struct virtio_device *vdev, bool weak_barriers, bool may_reduce_num, bool context, fn(...) * notify, fn(...) * callback, char *name)",
+        ),
+        TraceWant::of(
+            "fentry:vring_del_virtqueue",
+            "vring_del_virtqueue",
+            "fentry",
+            "void vring_del_virtqueue(struct virtqueue *_vq)",
+        ),
+        TraceWant::of(
+            "fentry:virtqueue_add_sgs",
+            "virtqueue_add_sgs",
+            "fentry",
+            "int virtqueue_add_sgs(struct virtqueue *_vq, struct scatterlist * *sgs, unsigned int out_sgs, unsigned int in_sgs, void *data, gfp_t gfp)",
+        ),
+        TraceWant::of(
+            "fexit:virtqueue_get_buf",
+            "virtqueue_get_buf",
+            "fexit",
+            "void *virtqueue_get_buf(struct virtqueue *_vq, unsigned int *len)",
+        ),
+        TraceWant::of(
+            "fentry:virtqueue_kick",
+            "virtqueue_kick",
+            "fentry",
+            "bool virtqueue_kick(struct virtqueue *vq)",
+        ),
+        TraceWant::of(
+            "fentry:virtqueue_notify",
+            "virtqueue_notify",
+            "fentry",
+            "bool virtqueue_notify(struct virtqueue *_vq)",
+        ),
+        TraceWant::of(
+            "fentry:dma_map_page_attrs",
+            "dma_map_page_attrs",
+            "fentry",
+            "dma_addr_t dma_map_page_attrs(struct device *dev, struct page *page, size_t offset, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fexit:dma_map_page_attrs",
+            "dma_map_page_attrs",
+            "fexit",
+            "dma_addr_t dma_map_page_attrs(struct device *dev, struct page *page, size_t offset, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fentry:dma_unmap_page_attrs",
+            "dma_unmap_page_attrs",
+            "fentry",
+            "void dma_unmap_page_attrs(struct device *dev, dma_addr_t addr, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fentry:dma_map_sg_attrs",
+            "dma_map_sg_attrs",
+            "fentry",
+            "unsigned int dma_map_sg_attrs(struct device *dev, struct scatterlist *sg, int nents, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fexit:dma_map_sg_attrs",
+            "dma_map_sg_attrs",
+            "fexit",
+            "unsigned int dma_map_sg_attrs(struct device *dev, struct scatterlist *sg, int nents, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fentry:dma_unmap_sg_attrs",
+            "dma_unmap_sg_attrs",
+            "fentry",
+            "void dma_unmap_sg_attrs(struct device *dev, struct scatterlist *sg, int nents, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fentry:dma_alloc_attrs",
+            "dma_alloc_attrs",
+            "fentry",
+            "void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fexit:dma_alloc_attrs",
+            "dma_alloc_attrs",
+            "fexit",
+            "void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fentry:dma_free_attrs",
+            "dma_free_attrs",
+            "fentry",
+            "void dma_free_attrs(struct device *dev, size_t size, void *cpu_addr, dma_addr_t dma_handle, unsigned long attrs)",
+        ),
+    ]
+}
+
+/// Frozen shared-buffers tracing hooks: eight programs over
+/// seven functions (exits first, matching the attach order
+/// the producer pins) plus the dmabuf iterator target. The
+/// iterator attaches via the iterator loader (BTF ID), not
+/// fentry; the `fentry` label is the profile grammar's
+/// BTF-anchored tracing kind, and the gap verifies the
+/// target's existence plus signature (the context layout the
+/// raw iterator program assumes). Signatures transcribe live
+/// BTF; parameter names never compare.
+pub fn bf_trace() -> Vec<TraceWant> {
+    vec![
+        TraceWant::of(
+            "fexit:dma_heap_ioctl",
+            "dma_heap_ioctl",
+            "fexit",
+            "long dma_heap_ioctl(struct file *file, unsigned int ucmd, unsigned long arg)",
+        ),
+        TraceWant::of(
+            "fexit:dma_buf_mmap_internal",
+            "dma_buf_mmap_internal",
+            "fexit",
+            "int dma_buf_mmap_internal(struct file *file, struct vm_area_struct *vma)",
+        ),
+        TraceWant::of(
+            "fexit:dma_buf_release",
+            "dma_buf_release",
+            "fexit",
+            "void dma_buf_release(struct dentry *dentry)",
+        ),
+        TraceWant::of(
+            "fexit:dma_buf_map_attachment",
+            "dma_buf_map_attachment",
+            "fexit",
+            "struct sg_table *dma_buf_map_attachment(struct dma_buf_attachment *attach, enum dma_data_direction direction)",
+        ),
+        TraceWant::of(
+            "fexit:dma_buf_unmap_attachment",
+            "dma_buf_unmap_attachment",
+            "fexit",
+            "void dma_buf_unmap_attachment(struct dma_buf_attachment *attach, struct sg_table *sg_table, enum dma_data_direction direction)",
+        ),
+        TraceWant::of(
+            "fexit:dma_buf_dynamic_attach",
+            "dma_buf_dynamic_attach",
+            "fexit",
+            "struct dma_buf_attachment *dma_buf_dynamic_attach(struct dma_buf *dmabuf, struct device *dev, struct dma_buf_attach_ops *importer_ops, void *importer_priv)",
+        ),
+        TraceWant::of(
+            "fentry:dma_heap_ioctl",
+            "dma_heap_ioctl",
+            "fentry",
+            "long dma_heap_ioctl(struct file *file, unsigned int ucmd, unsigned long arg)",
+        ),
+        TraceWant::of(
+            "fentry:dma_buf_detach",
+            "dma_buf_detach",
+            "fentry",
+            "void dma_buf_detach(struct dma_buf *dmabuf, struct dma_buf_attachment *attach)",
+        ),
+        TraceWant::of(
+            "fentry:bpf_iter_dmabuf",
+            "bpf_iter_dmabuf",
+            "fentry",
+            "int bpf_iter_dmabuf(struct bpf_iter_meta *meta, struct dma_buf *dmabuf)",
+        ),
+    ]
+}
+
 /// First reason the doc's tracing bindings fail, else "".
 ///
 /// Every hook named by a requested extra capability must
@@ -1498,8 +1814,24 @@ pub fn tracing_gap(doc: &Profile, caps: &[String]) -> String {
         // frozen.
         let wants = if cap == CAP_MAPPING_LIFECYCLE {
             lc_trace()
-        } else if cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY {
+        } else if cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT {
             Vec::new()
+        } else if cap == CAP_OBJECT_LIFETIMES {
+            lt_trace()
+        } else if cap == CAP_DMA_PATHS {
+            let scope = crate::capture::dma::DmaScope::for_profile(&doc.profile_id);
+            dm_trace()
+                .into_iter()
+                .filter(|target| scope.includes_target(&target.function))
+                .collect()
+        } else if cap == CAP_SHARED_BUFFERS {
+            let mut wants = bf_trace();
+            if doc.profile_id == BUFFERS_EVENTS_ONLY_PROFILE {
+                // Only this standalone scope drops the iterator declaration.
+                // All tracing event hooks still verify against the frozen set.
+                wants.retain(|want| want.function != "bpf_iter_dmabuf");
+            }
+            wants
         } else {
             cp_trace()
         };
@@ -1634,13 +1966,20 @@ fn normalize_frozen_signature(frozen: &str, function: &str) -> Option<String> {
     if open < need + 1 {
         return None;
     }
-    if fb[open - need] != 0x20 {
+    // Pointer returns spell `*fn(` (no space, the pinned
+    // pointer convention); plain returns spell ` fn(`.
+    if fb[open - need] != 0x20 && fb[open - need] != 0x2A {
         return None;
     }
     if fb[open - nb.len()..open] != nb[..] {
         return None;
     }
-    let ret = core::str::from_utf8(&fb[0..open - need]).ok()?;
+    let cut = if fb[open - need] == 0x2A {
+        open - need + 1
+    } else {
+        open - need
+    };
+    let ret = core::str::from_utf8(&fb[0..cut]).ok()?;
     let tail = core::str::from_utf8(&fb[open + 1..]).ok()?;
     Some(format!("{ret} ({tail}"))
 }
@@ -1705,6 +2044,9 @@ fn is_identifier(word: &str) -> bool {
 /// word, a keyword run, or tag plus name. Unnamed
 /// multi-word types keep every word, and malformed
 /// trailing words stay whole and mismatch loudly.
+/// Function-pointer spellings (`fn(...) * name`, with the
+/// transcript space) cut after the star: the name never
+/// compares, only the pointer-ness.
 fn strip_param_name(p: &str) -> String {
     let b = p.as_bytes();
     let mut star: Option<usize> = None;
@@ -1723,6 +2065,16 @@ fn strip_param_name(p: &str) -> String {
         }
         if clean && let Ok(s) = core::str::from_utf8(&b[0..star + 1]) {
             return s.to_string();
+        }
+        let mut pre_end = star;
+        while pre_end > 0 && b[pre_end - 1] == 0x20 {
+            pre_end -= 1;
+        }
+        if pre_end > 0
+            && b[pre_end - 1] == 0x29
+            && let Ok(pre) = core::str::from_utf8(&b[0..pre_end])
+        {
+            return format!("{pre} *");
         }
         return p.to_string();
     }
@@ -1795,6 +2147,15 @@ pub fn frozen_sig_types(sig: &str, function: &str) -> FrozenSig {
     }
     out.has = true;
     out
+}
+
+/// True when live BTF spelling equals the frozen signature text.
+pub fn frozen_sig_matches(sig: &BtfFuncSig, frozen: &str, function: &str) -> bool {
+    let fs = frozen_sig_types(frozen, function);
+    if !fs.has {
+        return false;
+    }
+    sig_types_equal(sig, &fs)
 }
 
 /// True when a live signature equals one frozen spelling.
@@ -1993,7 +2354,7 @@ fn live_unknown_code(reason: String, code: &str) -> LiveVerdict {
 /// kernel cannot serve tracing), denial reports unknown,
 /// and bytes failing the health check report unknown
 /// with the health code.
-fn read_live_btf(reader: &EvidenceReader, btf: &mut Vec<u8>) -> LiveVerdict {
+pub(crate) fn read_live_btf(reader: &EvidenceReader, btf: &mut Vec<u8>) -> LiveVerdict {
     let st = file_state(reader, "/sys/kernel/btf/vmlinux");
     if st == EVIDENCE_ABSENT {
         return live_refuse_code(
@@ -2327,7 +2688,7 @@ pub fn verify_core_layouts(
 /// frozen signature (or any recorded alternate) must
 /// spell exactly the live BTF prototype, copy-actual
 /// also checks every recorded member layout against the
-/// same BTF bytes (a 0.1.2 doc instead checks kind and
+/// same BTF bytes (a 0.1.2-family doc instead checks kind and
 /// size for the items naming this capability, except a
 /// struct or union type size, which CO-RE relocates), a present
 /// kernel.ftrace_enabled
@@ -2518,11 +2879,18 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
                 "signature-mismatch",
             );
         }
-        want_names.push(&hook.name);
-        want_fns.push(&hook.function);
+        // The dmabuf iterator target resolves by BTF ID at
+        // load; it is never an ftrace site, so BTF
+        // presence plus the signature verified above is
+        // the whole leg — it must not join the
+        // available_filter_functions want list.
+        if hook.function != "bpf_iter_dmabuf" {
+            want_names.push(&hook.name);
+            want_fns.push(&hook.function);
+        }
     }
     let mut layout_lines: Vec<String> = Vec::new();
-    if profile.schema_version == "0.1.2" {
+    if is_v012_family(&profile.schema_version) {
         let mut core = verify_core_layouts(&btf, &profile.layouts, cap_id, &mut layout_lines);
         if !core.ok {
             core.evidence = layout_lines;
@@ -3989,6 +4357,63 @@ mod tests {
         expect_reject(&note_doc(1025));
     }
 
+    fn binding_doc(technology: &str, topology: &str) -> String {
+        let mut doc = minimal_doc();
+        doc.pop();
+        doc.push_str(&format!(
+            ",\"runtime_binding\":{{\"technology\":\"{technology}\",\"topology\":\"{topology}\"}}}}"
+        ));
+        doc
+    }
+
+    #[test]
+    fn parse_runtime_binding_accepts_closed_pairs() {
+        // The optional declaration parses with its exact
+        // pair; absence parses empty and every shipped
+        // document keeps parsing byte-identically.
+        for (technology, topology) in [
+            ("snp", ""),
+            ("tdx", ""),
+            ("snp", "hyperv-paravisor"),
+            ("snp", "hyperv-host"),
+            ("tdx", "hyperv-paravisor"),
+            ("tdx", "hyperv-host"),
+        ] {
+            let p = parse_profile_bytes(binding_doc(technology, topology).as_bytes())
+                .expect("declaration parses");
+            assert_eq!(p.runtime_technology, technology);
+            assert_eq!(p.runtime_topology, topology);
+        }
+        let p = parse_profile_bytes(minimal_doc().as_bytes()).expect("bare parses");
+        assert!(p.runtime_technology.is_empty());
+        assert!(p.runtime_topology.is_empty());
+    }
+
+    #[test]
+    fn parse_runtime_binding_rejects_bad_shapes() {
+        // Bad enums, duplicates, missing and extra members
+        // all refuse like the status bad-enum.
+        expect_reject(&binding_doc("bogus", ""));
+        expect_reject(&binding_doc("snp", "bogus"));
+        let mut doc = minimal_doc();
+        doc.pop();
+        doc.push_str(",\"runtime_binding\":{\"technology\":\"snp\"}}");
+        expect_reject(&doc);
+        let mut doc = minimal_doc();
+        doc.pop();
+        doc.push_str(
+            ",\"runtime_binding\":{\"technology\":\"snp\",\"topology\":\"\",\"extra\":\"x\"}}",
+        );
+        expect_reject(&doc);
+        let mut doc = minimal_doc();
+        doc.pop();
+        doc.push_str(
+            ",\"runtime_binding\":{\"technology\":\"snp\",\"topology\":\"\"},\
+             \"runtime_binding\":{\"technology\":\"snp\",\"topology\":\"\"}}",
+        );
+        expect_reject(&doc);
+    }
+
     #[test]
     fn admitted_profiles_lack_conversion() {
         // Guard: no shipped profile declares conversion hooks
@@ -4019,17 +4444,46 @@ mod tests {
     #[test]
     fn parse_reference_file() {
         let ps = load_profiles(&profiles_dir()).expect("loads");
-        assert_eq!(ps.len(), 2);
+        // The manifest lists packaged documents last,
+        // after the reference documents: the SNP
+        // document holds its slot, then dma ordinary,
+        // then buffers ordinary, then the TDX and
+        // Hyper-V lifetimes documents in frozen order.
+        assert_eq!(ps.len(), 10);
+        assert_eq!(ps[2].profile_id, "linux-7.0.14-x86-lifetimes-snp");
+        assert_eq!(ps[3].profile_id, "linux-7.0.14-x86-dma-ordinary");
+        assert_eq!(ps[4].profile_id, "linux-7.0.14-x86-buffers-ordinary");
+        assert_eq!(ps[5].profile_id, "linux-7.0.14-x86-lifetimes-tdx");
+        assert_eq!(
+            ps[6].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-paravisor"
+        );
+        assert_eq!(
+            ps[7].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-host"
+        );
+        assert_eq!(
+            ps[8].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-paravisor"
+        );
+        assert_eq!(
+            ps[9].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-host"
+        );
+        assert_eq!(ps[2].status, "reference-unvalidated");
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[0].status, "reference-unvalidated");
         assert_eq!(ps[0].hooks.len(), 9);
-        assert_eq!(ps[0].caps.len(), 5);
+        assert_eq!(ps[0].caps.len(), 6);
         assert_eq!(ps[0].caps[3].id, "census");
         assert_eq!(ps[0].caps[3].status, "candidate");
         assert!(ps[0].caps[3].hooks.is_empty());
         assert_eq!(ps[0].caps[4].id, "mapping-inventory");
         assert_eq!(ps[0].caps[4].status, "candidate");
         assert!(ps[0].caps[4].hooks.is_empty());
+        assert_eq!(ps[0].caps[5].id, "exposure-context");
+        assert_eq!(ps[0].caps[5].status, "candidate");
+        assert!(ps[0].caps[5].hooks.is_empty());
         assert_eq!(ps[0].notes.len(), 3);
         assert_eq!(ps[0].layouts.len(), 17);
         assert_eq!(ps[0].hooks[0].kind, "tracepoint");
@@ -4213,6 +4667,44 @@ mod tests {
         assert_eq!(p.hooks[0].attach, "fexit");
         assert!(!p.hooks[0].signature.is_empty());
         assert!(!p.hooks[0].format_has);
+    }
+
+    #[test]
+    fn page_coherent_dma_profile_keeps_exactly_the_page_and_alloc_hooks() {
+        let path = include_bytes!("../../profiles/linux-7.0.14-x86-dma-ordinary.json");
+        let mut profile = parse_profile_bytes(path).expect("frozen profile parses");
+        let caps = vec!["dma-paths".to_string()];
+        let full_targets = [
+            "fentry:dma_map_page_attrs",
+            "fexit:dma_map_page_attrs",
+            "fentry:dma_unmap_page_attrs",
+            "fentry:dma_alloc_attrs",
+            "fexit:dma_alloc_attrs",
+            "fentry:dma_free_attrs",
+        ];
+        let cap = profile.caps.iter_mut().find(|c| c.id == caps[0]).unwrap();
+        cap.hooks
+            .retain(|name| full_targets.contains(&name.as_str()));
+        assert_eq!(cap.hooks.len(), 6);
+        assert!(tracing_gap(&profile, &caps).contains("missing frozen hook"));
+
+        profile.profile_id = crate::capture::dma::DMA_PAGE_PROFILE.into();
+        assert_eq!(tracing_gap(&profile, &caps), "");
+        let bundled = parse_profile_bytes(include_bytes!(
+            "../../profiles/explicit/linux-x86-64-dma-page-coherent.json"
+        ))
+        .expect("bundled reference parses");
+        assert_eq!(bundled.profile_id, profile.profile_id);
+        assert_eq!(tracing_gap(&bundled, &caps), "");
+        assert!(!include_str!("../../profiles/manifest.txt").contains(&bundled.profile_id));
+        let cap = profile.caps.iter_mut().find(|c| c.id == caps[0]).unwrap();
+        cap.hooks.retain(|name| name != "fexit:dma_map_page_attrs");
+        assert!(tracing_gap(&profile, &caps).contains("fexit:dma_map_page_attrs"));
+
+        let cap = profile.caps.iter_mut().find(|c| c.id == caps[0]).unwrap();
+        cap.hooks.push("fexit:dma_map_page_attrs".into());
+        cap.hooks.push("fentry:dma_map_sg_attrs".into());
+        assert!(tracing_gap(&profile, &caps).contains("binds no frozen"));
     }
 
     #[test]
@@ -4678,9 +5170,199 @@ mod tests {
     fn load_profiles_named_aligns() {
         let named = load_profiles_named(&profiles_dir()).expect("loads");
         assert_eq!(named.names.len(), named.profiles.len());
-        assert_eq!(named.names.len(), 2);
+        // Packaged documents append last: the lifetimes
+        // SNP document holds its slot, then dma ordinary,
+        // then buffers ordinary, then the TDX and Hyper-V
+        // lifetimes documents in frozen order.
+        assert_eq!(named.names.len(), 10);
         assert_eq!(named.names[0], "linux-x86_64-7.0-reference.json");
         assert_eq!(named.profiles[0].profile_id, "linux-x86_64-7.0-reference");
+        assert_eq!(named.names[2], "linux-7.0.14-x86-lifetimes-snp.json");
+        assert_eq!(
+            named.profiles[2].profile_id,
+            "linux-7.0.14-x86-lifetimes-snp"
+        );
+        assert_eq!(named.names[3], "linux-7.0.14-x86-dma-ordinary.json");
+        assert_eq!(
+            named.profiles[3].profile_id,
+            "linux-7.0.14-x86-dma-ordinary"
+        );
+        assert_eq!(named.names[4], "linux-7.0.14-x86-buffers-ordinary.json");
+        assert_eq!(
+            named.profiles[4].profile_id,
+            "linux-7.0.14-x86-buffers-ordinary"
+        );
+        assert_eq!(named.names[5], "linux-7.0.14-x86-lifetimes-tdx.json");
+        assert_eq!(
+            named.profiles[5].profile_id,
+            "linux-7.0.14-x86-lifetimes-tdx"
+        );
+        assert_eq!(
+            named.names[6],
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-paravisor.json"
+        );
+        assert_eq!(
+            named.profiles[6].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-paravisor"
+        );
+        assert_eq!(
+            named.names[7],
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-host.json"
+        );
+        assert_eq!(
+            named.profiles[7].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-host"
+        );
+        assert_eq!(
+            named.names[8],
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-paravisor.json"
+        );
+        assert_eq!(
+            named.profiles[8].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-paravisor"
+        );
+        assert_eq!(
+            named.names[9],
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-host.json"
+        );
+        assert_eq!(
+            named.profiles[9].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-host"
+        );
+    }
+
+    #[test]
+    fn dma_doc_transcribes_dm_trace_byte_equal() {
+        // The packaged dma document's dma-paths hooks
+        // transcribe the frozen TraceWant rows byte for
+        // byte: names, functions, attaches, signatures.
+        let named = load_profiles_named(&profiles_dir()).expect("loads");
+        let doc = named
+            .profiles
+            .iter()
+            .find(|doc| doc.profile_id == "linux-7.0.14-x86-dma-ordinary")
+            .expect("dma doc packaged");
+        assert_eq!(doc.status, "reference-unvalidated");
+        let cap = doc
+            .caps
+            .iter()
+            .find(|cap| cap.id == "dma-paths")
+            .expect("dma-paths declared");
+        let wants = dm_trace();
+        assert_eq!(cap.hooks.len(), wants.len());
+        for (i, want) in wants.iter().enumerate() {
+            assert_eq!(cap.hooks[i], want.name, "hook order pins");
+            let hook = doc
+                .hooks
+                .iter()
+                .find(|hook| hook.name == want.name)
+                .expect("hook packaged");
+            assert_eq!(hook.kind, "tracing");
+            assert_eq!(hook.function, want.function);
+            assert_eq!(hook.attach, want.attach);
+            assert_eq!(hook.signature, want.signature, "hook {}", want.name);
+        }
+        assert_eq!(tracing_gap(doc, &caps_of(&["dma-paths"])), "");
+    }
+
+    #[test]
+    fn bf_trace_freeze() {
+        // Nine rows over eight functions plus the iterator
+        // target; exits ride first inside the attach order
+        // the producer pins, and the iterator rides last.
+        let wants = bf_trace();
+        assert_eq!(wants.len(), 9);
+        let names: Vec<&str> = wants.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "fexit:dma_heap_ioctl",
+                "fexit:dma_buf_mmap_internal",
+                "fexit:dma_buf_release",
+                "fexit:dma_buf_map_attachment",
+                "fexit:dma_buf_unmap_attachment",
+                "fexit:dma_buf_dynamic_attach",
+                "fentry:dma_heap_ioctl",
+                "fentry:dma_buf_detach",
+                "fentry:bpf_iter_dmabuf",
+            ]
+        );
+    }
+
+    #[test]
+    fn buffers_doc_transcribes_bf_trace_byte_equal() {
+        // The packaged buffers document's shared-buffers
+        // hooks transcribe the frozen TraceWant rows byte
+        // for byte: names, functions, attaches, signatures.
+        // The five tracepoint hooks ride documentary (live
+        // tracefs presence gates them, not the gap).
+        let named = load_profiles_named(&profiles_dir()).expect("loads");
+        let doc = named
+            .profiles
+            .iter()
+            .find(|doc| doc.profile_id == "linux-7.0.14-x86-buffers-ordinary")
+            .expect("buffers doc packaged");
+        assert_eq!(doc.status, "reference-unvalidated");
+        let cap = doc
+            .caps
+            .iter()
+            .find(|cap| cap.id == "shared-buffers")
+            .expect("shared-buffers declared");
+        let wants = bf_trace();
+        assert_eq!(cap.hooks.len(), wants.len());
+        for (i, want) in wants.iter().enumerate() {
+            assert_eq!(cap.hooks[i], want.name, "hook order pins");
+            let hook = doc
+                .hooks
+                .iter()
+                .find(|hook| hook.name == want.name)
+                .expect("hook packaged");
+            assert_eq!(hook.kind, "tracing");
+            assert_eq!(hook.function, want.function);
+            assert_eq!(hook.attach, want.attach);
+            assert_eq!(hook.signature, want.signature, "hook {}", want.name);
+        }
+        assert_eq!(tracing_gap(doc, &caps_of(&["shared-buffers"])), "");
+        // Thirteen sites, fourteen programs: eight tracing
+        // programs plus five tracepoints plus the iterator.
+        assert_eq!(doc.hooks.len(), 9 + 5 + 9);
+        let tracepoints = doc
+            .hooks
+            .iter()
+            .filter(|hook| hook.kind == "tracepoint" && hook.name.starts_with("dma_buf:"))
+            .count();
+        assert_eq!(tracepoints, 5);
+    }
+
+    #[test]
+    fn event_only_buffers_profile_keeps_the_frozen_event_contract() {
+        let doc = parse_profile_bytes(include_bytes!(
+            "../../profiles/explicit/linux-7.0.14-x86-buffers-events-only.json"
+        ))
+        .expect("explicit profile parses");
+        let caps = caps_of(&["shared-buffers"]);
+        assert_eq!(doc.profile_id, BUFFERS_EVENTS_ONLY_PROFILE);
+        assert_eq!(doc.status, "reference-unvalidated");
+        assert_eq!(doc.caps.len(), 1);
+        assert_eq!(doc.caps[0].hooks.len(), bf_trace().len() - 1);
+        assert_eq!(tracing_gap(&doc, &caps), "");
+        assert!(
+            !load_profiles(&profiles_dir())
+                .unwrap()
+                .iter()
+                .any(|p| p.profile_id == doc.profile_id)
+        );
+        let mut normal = doc.clone();
+        normal.profile_id = "linux-7.0.14-x86-buffers-ordinary".to_string();
+        assert!(tracing_gap(&normal, &caps).contains("missing frozen hook fentry:bpf_iter_dmabuf"));
+        let mut missing_event = doc;
+        missing_event.caps[0]
+            .hooks
+            .retain(|hook| hook != "fexit:dma_buf_release");
+        assert!(
+            tracing_gap(&missing_event, &caps)
+                .contains("missing frozen hook fexit:dma_buf_release")
+        );
     }
 
     #[test]
@@ -5948,6 +6630,140 @@ mod tests {
         assert_eq!(v.reason, "");
     }
 
+    fn v013_doc(layouts_json: &str) -> String {
+        v012_doc(layouts_json).replace(
+            "\"schema_version\":\"0.1.2\"",
+            "\"schema_version\":\"0.1.3\"",
+        )
+    }
+
+    #[test]
+    fn verify_live_routing_v013_copy_reaches_enum_check() {
+        // The 0.1.2 family (0.1.2 + 0.1.3) routes through the
+        // enum-aware core layouts. The fixture BTF declares
+        // the dma_data_direction enum with no enumerators, so
+        // this profile must refuse at the enum check with a
+        // layout code, never at the struct-only search.
+        let doc = parse_profile_bytes(
+            v013_doc(
+                "{\"capability\":\"copy-actual\",\"target\":\"enumerator\",\
+                 \"struct\":\"dma_data_direction\",\"field\":\
+                 \"DMA_BIDIRECTIONAL\",\"type_kind\":\"enum\",\
+                 \"bit_size\":32,\"optional\":false}",
+            )
+            .as_bytes(),
+        )
+        .expect("parses");
+        let v = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["copy-actual"]));
+        assert!(!v.ok);
+        assert_eq!(v.code, "layout-missing");
+        assert!(
+            v.reason.contains("dma_data_direction.DMA_BIDIRECTIONAL"),
+            "{}",
+            v.reason
+        );
+        assert!(!v.reason.contains("not found"), "{}", v.reason);
+    }
+
+    #[test]
+    fn verify_live_routing_v013_lifecycle_layouts_checked() {
+        // 0.1.3 lifecycle layouts check like 0.1.2 ones: an
+        // absent member refuses instead of passing silently.
+        let doc = parse_profile_bytes(
+            v013_doc(&v012_field(
+                "mapping-lifecycle",
+                "io_tlb_pool",
+                "cc_shared",
+                "int",
+                8,
+                false,
+            ))
+            .as_bytes(),
+        )
+        .expect("parses");
+        let v = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["mapping-lifecycle"]));
+        assert!(!v.ok);
+        assert_eq!(v.code, "layout-missing");
+    }
+
+    #[test]
+    fn verify_live_routing_v012_copy_core_via_routing() {
+        // 0.1.2 keeps routing through core layouts end to end,
+        // not just when the checker is called directly.
+        let doc = parse_profile_bytes(
+            v012_doc(&format!(
+                "{},{}",
+                v012_field("copy-actual", "io_tlb_pool", "start", "int", 64, false),
+                v012_field(
+                    "copy-actual",
+                    "device_dma_parameters",
+                    "min_align_mask",
+                    "int",
+                    32,
+                    false
+                ),
+            ))
+            .as_bytes(),
+        )
+        .expect("parses");
+        let v = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["copy-actual"]));
+        assert!(v.ok);
+        assert_eq!(v.reason, "");
+    }
+
+    #[test]
+    fn v012_family_membership() {
+        // The single version predicate behind parser,
+        // acceptance, and live verification.
+        assert!(is_v012_family("0.1.2"));
+        assert!(is_v012_family("0.1.3"));
+        assert!(!is_v012_family("0.1.1"));
+        assert!(!is_v012_family("0.1.4"));
+        assert!(!is_v012_family(""));
+    }
+
+    #[test]
+    fn core_layout_missing_enum_refuses() {
+        // Synthetic BTF without the enum: a genuine
+        // missing-enum negative, retained after the family
+        // routing fix.
+        let raw = members_btf();
+        let doc = parse_profile_bytes(
+            v012_doc(
+                "{\"capability\":\"copy-actual\",\"target\":\"enumerator\",\
+                 \"struct\":\"mvt_none\",\"field\":\"MVT_MISSING\",\
+                 \"type_kind\":\"enum\",\"bit_size\":32,\"optional\":false}",
+            )
+            .as_bytes(),
+        )
+        .expect("parses");
+        let mut lines = Vec::new();
+        let v = verify_core_layouts(&raw, &doc.layouts, "copy-actual", &mut lines);
+        assert!(!v.ok);
+        assert_eq!(v.code, "layout-missing");
+        assert!(v.reason.contains("mvt_none.MVT_MISSING"), "{}", v.reason);
+    }
+
+    #[test]
+    fn verify_live_routing_v012_lifecycle_core_via_routing() {
+        // Same end-to-end routing for the lifecycle cap.
+        let doc = parse_profile_bytes(
+            v012_doc(&v012_field(
+                "mapping-lifecycle",
+                "io_tlb_pool",
+                "start",
+                "int",
+                64,
+                false,
+            ))
+            .as_bytes(),
+        )
+        .expect("parses");
+        let v = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["mapping-lifecycle"]));
+        assert!(v.ok);
+        assert_eq!(v.reason, "");
+    }
+
     fn v012_field(
         cap: &str,
         sname: &str,
@@ -6766,6 +7582,23 @@ mod tests {
     }
 
     #[test]
+    fn context_capability_needs_schema_013() {
+        let with_context = minimal_doc().replace(
+            "\"capabilities\":[{\"id\":\"attempt-trace\",",
+            "\"capabilities\":[{\"id\":\"exposure-context\",\"status\":\"candidate\",\"hooks\":[],\"reason\":\"r\"},{\"id\":\"attempt-trace\",",
+        );
+        let err = parse_profile_bytes(with_context.as_bytes()).expect_err("0.1.1 refuses context");
+        assert!(err.to_string().contains("capability.id"), "{err}");
+        let v013 = with_context.replacen(
+            "\"schema_version\":\"0.1.1\"",
+            "\"schema_version\":\"0.1.3\"",
+            1,
+        );
+        let doc = parse_profile_bytes(v013.as_bytes()).expect("0.1.3 accepts context");
+        assert!(doc.caps.iter().any(|cap| cap.id == "exposure-context"));
+    }
+
+    #[test]
     fn tracing_gap_pins() {
         // attempt-trace never binds: it is skipped outright.
         let doc = parse_profile_bytes(live_ref_doc().as_bytes()).expect("parses");
@@ -6803,6 +7636,198 @@ mod tests {
         assert!(
             gap_census.contains("binds no frozen census hook"),
             "names the bind failure: {gap_census}"
+        );
+        // Hookless exposure-context wants no bindings
+        // either: empty hooks pass, any named hook
+        // refuses as binding nothing.
+        let mut context_doc = parse_profile_bytes(live_ref_doc().as_bytes()).expect("parses");
+        context_doc.caps.push(ProfileCapability {
+            id: "exposure-context".to_string(),
+            status: "candidate".to_string(),
+            hooks: Vec::new(),
+            reason: "hookless egress resample".to_string(),
+        });
+        assert_eq!(
+            tracing_gap(&context_doc, &caps_of(&["exposure-context"])),
+            ""
+        );
+        context_doc.caps.last_mut().expect("context cap").hooks =
+            vec!["fexit:swiotlb_tbl_map_single".to_string()];
+        let gap_context = tracing_gap(&context_doc, &caps_of(&["exposure-context"]));
+        assert!(
+            gap_context.contains("binds no frozen exposure-context hook"),
+            "names the bind failure: {gap_context}"
+        );
+    }
+
+    #[test]
+    fn dm_trace_freeze() {
+        // Sixteen rows over twelve functions; exits ride
+        // first inside the attach order the producer pins.
+        let wants = dm_trace();
+        assert_eq!(wants.len(), 16);
+        let names: Vec<&str> = wants.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "fentry:vring_create_virtqueue",
+                "fexit:vring_create_virtqueue",
+                "fentry:vring_del_virtqueue",
+                "fentry:virtqueue_add_sgs",
+                "fexit:virtqueue_get_buf",
+                "fentry:virtqueue_kick",
+                "fentry:virtqueue_notify",
+                "fentry:dma_map_page_attrs",
+                "fexit:dma_map_page_attrs",
+                "fentry:dma_unmap_page_attrs",
+                "fentry:dma_map_sg_attrs",
+                "fexit:dma_map_sg_attrs",
+                "fentry:dma_unmap_sg_attrs",
+                "fentry:dma_alloc_attrs",
+                "fexit:dma_alloc_attrs",
+                "fentry:dma_free_attrs",
+            ]
+        );
+        // Every frozen signature normalizes: byte-equality
+        // against the checker's canonical rendering starts
+        // here, with pointer returns accepted.
+        for w in &wants {
+            let sig = frozen_sig_types(&w.signature, &w.function);
+            assert!(sig.has, "hook {} normalizes", w.name);
+        }
+    }
+
+    #[test]
+    fn dm_trace_signature_types() {
+        // The create row splits into the exact canonical
+        // types: pointer return, bool legs, two elided
+        // callback pointers, and the trailing name.
+        let wants = dm_trace();
+        let create = &wants[0];
+        let sig = frozen_sig_types(&create.signature, &create.function);
+        assert!(sig.has);
+        assert_eq!(sig.ret, "struct virtqueue *");
+        assert_eq!(
+            sig.params,
+            vec![
+                "unsigned int".to_string(),
+                "unsigned int".to_string(),
+                "unsigned int".to_string(),
+                "struct virtio_device *".to_string(),
+                "bool".to_string(),
+                "bool".to_string(),
+                "bool".to_string(),
+                "fn(...) *".to_string(),
+                "fn(...) *".to_string(),
+                "char *".to_string(),
+            ]
+        );
+        // The double pointer spells spaced stars, exactly
+        // as the canonical renderer spells two levels.
+        let add = &wants[3];
+        let sig = frozen_sig_types(&add.signature, &add.function);
+        assert!(sig.has);
+        assert_eq!(sig.params[1], "struct scatterlist * *");
+        // The alloc handle keeps the BTF `dma_addr_t`
+        // typedef verbatim: the canonical renderer
+        // preserves typedef spellings (Step-4 live
+        // falsified the resolving assumption on 7.2.13).
+        let alloc = &wants[13];
+        let sig = frozen_sig_types(&alloc.signature, &alloc.function);
+        assert!(sig.has);
+        assert_eq!(sig.ret, "void *");
+        assert_eq!(sig.params[2], "dma_addr_t *");
+        // Directions spell the enum; attrs spells the
+        // normalized unsigned long.
+        let map = &wants[7];
+        let sig = frozen_sig_types(&map.signature, &map.function);
+        assert!(sig.has);
+        assert_eq!(sig.ret, "dma_addr_t");
+        assert_eq!(sig.params[4], "enum dma_data_direction");
+        assert_eq!(sig.params[5], "unsigned long");
+    }
+
+    #[test]
+    fn strip_param_name_fnptr() {
+        // Function-pointer names cut after the star; plain
+        // pointers keep their cut; malformed spellings
+        // stay whole and mismatch loudly.
+        assert_eq!(strip_param_name("fn(...) * notify"), "fn(...) *");
+        assert_eq!(strip_param_name("fn(...) *notify"), "fn(...) *");
+        assert_eq!(strip_param_name("struct device *dev"), "struct device *");
+        assert_eq!(
+            strip_param_name("struct device * dev"),
+            "struct device * dev"
+        );
+    }
+
+    fn dma_gap_doc() -> Profile {
+        // A parsed doc binding exactly the frozen dma set.
+        let mut doc = parse_profile_bytes(live_ref_doc().as_bytes()).expect("parses");
+        for w in dm_trace() {
+            doc.hooks.push(ProfileHook {
+                name: w.name.clone(),
+                kind: "tracing".to_string(),
+                id_path: String::new(),
+                format_path: String::new(),
+                format_has: false,
+                format_text: String::new(),
+                function: w.function.clone(),
+                attach: w.attach.clone(),
+                signature: w.signature.clone(),
+                signature_alt: Vec::new(),
+                has_note: false,
+                note: String::new(),
+            });
+        }
+        doc.caps.push(ProfileCapability {
+            id: "dma-paths".to_string(),
+            status: "candidate".to_string(),
+            hooks: dm_trace().iter().map(|w| w.name.clone()).collect(),
+            reason: "dma leg".to_string(),
+        });
+        doc
+    }
+
+    #[test]
+    fn tracing_gap_dma() {
+        // The exact frozen set binds with no gap.
+        let doc = dma_gap_doc();
+        assert_eq!(tracing_gap(&doc, &caps_of(&["dma-paths"])), "");
+        // A missing frozen hook names itself.
+        let mut thin = dma_gap_doc();
+        thin.caps
+            .last_mut()
+            .expect("dma cap")
+            .hooks
+            .retain(|name| name != "fexit:virtqueue_get_buf");
+        let gap = tracing_gap(&thin, &caps_of(&["dma-paths"]));
+        assert!(
+            gap.contains("missing frozen hook fexit:virtqueue_get_buf"),
+            "names the missing hook: {gap}"
+        );
+        // A drifted signature names the mismatch.
+        let mut drift = dma_gap_doc();
+        for hook in drift.hooks.iter_mut() {
+            if hook.name == "fentry:virtqueue_kick" {
+                hook.signature = hook
+                    .signature
+                    .replace("struct virtqueue *vq", "struct virtqueue *qq");
+            }
+        }
+        // A renamed parameter still binds: names never compare.
+        assert_eq!(tracing_gap(&drift, &caps_of(&["dma-paths"])), "");
+        for hook in drift.hooks.iter_mut() {
+            if hook.name == "fentry:virtqueue_kick" {
+                hook.signature = hook
+                    .signature
+                    .replace("struct virtqueue *qq", "unsigned long qq");
+            }
+        }
+        let gap_drift = tracing_gap(&drift, &caps_of(&["dma-paths"]));
+        assert!(
+            gap_drift.contains("signature mismatch"),
+            "names the mismatch: {gap_drift}"
         );
     }
 

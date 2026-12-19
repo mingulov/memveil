@@ -17,7 +17,7 @@ Everything else keeps its own scope:
 | Scope | Selector | What it narrows |
 | --- | --- | --- |
 | Device | `record --device NAME` | `bounce_attempt` events only |
-| Channel | `record --capability IDS` | Admits the lifecycle/copy channels as a whole; the hookless `census` and `mapping-inventory` channels select without the attempt base and record no attempts on exposure-only runs |
+| Channel | `record --capability IDS` | Admits the lifecycle/copy channels as a whole; the `census`, `mapping-inventory`, and `exposure-context` channels select without the attempt base and record no attempts on exposure-only runs (the census sweep is hookless; its direct-map traversal needs BPF plus readable kallsyms and degrades per source) |
 | Global | none | Counter snapshots, pool samples, conversions, gaps, markers |
 
 Lifecycle and copy wire records carry no device

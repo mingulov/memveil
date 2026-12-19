@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil support envelope (development bundle 0.3.0)
+# MemVeil support envelope (development bundle 0.4.0)
 
 ## Capabilities by mode
 
-This is an attempt/lifecycle/copy/census/mapping development
-preview. `0.3.0` is a development version; it does not mean the
+This preview includes the ordinary, inventory, guest-control and experimental
+guest-interface sources listed below. `0.4.0` is a development version; it does not mean the
 original lifecycle-qualified preview or full confidential first
 release has passed its gates.
 
@@ -13,8 +13,14 @@ release has passed its gates.
 | Bounce attempts/requested bytes | `swiotlb_bounced` attempts on an admitted profile; attempts are not successful DMA or actual copies | Report and replay `top` reduce captured attempts/counters without adding alternative measurements |
 | Default-pool capacity/used/high-water | Readable debugfs samples at start, on a best-effort 1 s cadence (cap 4,096; missed ticks skipped), and close; unreadable reads persist as unavailable, never failed runs | Pool reducers require matching generation/scope; samples are opportunistic reads with possible gaps, so they cannot establish sustained pressure alone |
 | Allocation occupancy, copy, sync, lifetimes | Eligible only on source-admitted profiles, with runtime attachment plus exact-artifact evidence (see Kernel generations); a machine-local `local-auto` receipt from `memveil qualify` supplies bounded local admission; collect with `--capability` (with `--lc-object`/`--cp-object` as optional overrides). Exact bindings and live checks refuse anything else | Offline reducers accept corresponding records; laboratory probes and scripted DMA comparisons do not qualify packaged lifecycle collection |
-| Sharing census (0.3.0 exposure) | `record --capability census` runs a hookless sweep on profiles declaring `census` (candidate): pool byte classes plus attempt/map/unmap/copy count classes from 6.0 up with no hook or BTF requirement. Exposure-only runs attach nothing and record no attempts. Unknown classes stay omitted, never zeroed | Point samples with interval atomicity; a sample never proves absence over the capture window. Report JSON stays 0.1.4 without the exposure block (see Format compatibility); compared census values refuse across differing windows, profiles, or bounded scans |
-| Mapping inventory (0.3.0 exposure) | `record --capability mapping-inventory` runs a hookless scan on profiles declaring `mapping-inventory` (candidate): one fact event per label-matched MMIO/DAX `/proc/iomem` entry (classes match kernel label keywords; unmatched labels are out of scope and uncounted) plus PCI/DAX count classes from 6.0 up with no hook or BTF requirement. Exposure-only runs attach nothing and record no attempts. Unknown classes stay omitted, never zeroed | Point scans with interval atomicity; a scan never proves absence over the capture window. Report JSON stays 0.1.4 without the exposure block (see Format compatibility) |
+| Sharing census (0.3.0 exposure) | `record --capability census` runs a hookless sweep on profiles declaring `census` (candidate): pool byte classes plus attempt/map/unmap/copy count classes from 6.0 up with no hook or BTF requirement, plus a direct-map traversal (attach baseline and close re-measurement with exact per-class deltas; needs BPF plus readable kallsyms and 4-level paging, degrades per source). Exposure-only runs attach nothing and record no attempts. Unknown classes stay omitted, never zeroed | Point samples with interval atomicity; a sample never proves absence over the capture window. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)); compared census values refuse across differing windows, profiles, or bounded scans |
+| Mapping inventory (0.3.0 exposure) | `record --capability mapping-inventory` runs a hookless scan on profiles declaring `mapping-inventory` (candidate): one fact event per label-matched MMIO/DAX `/proc/iomem` entry (classes match kernel label keywords; unmatched labels are out of scope and uncounted) plus PCI/DAX count classes from 6.0 up with no hook or BTF requirement. Exposure-only runs attach nothing and record no attempts. Unknown classes stay omitted, never zeroed | Point scans with interval atomicity; a scan never proves absence over the capture window. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)) |
+| Egress context (0.4.0 exposure) | `record --capability exposure-context` runs a hookless resample on profiles declaring `exposure-context` (candidate): one fact event per swap/dump/hibernation/module control sample at open, one-second resamples, and close from 6.0 up with no hook or BTF requirement. Exposure-only runs attach nothing and record no attempts. Denied reads stay unknown, never interpolated; channel/nic/device controls have no live source and stay explicit gaps | Point resamples with interval atomicity; samples never prove absence over the capture window, and missed ticks read as explicit interval gaps. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)) |
+| Conversion journal (experimental) | `record --capability conversion-journal` selects global wrapper requests/results, not DMA attempts. The standalone SNP profile binds one exact image and journal object; the provisional default and shipped TDX/Hyper-V candidates refuse | Offline reports preserve signed native results, request counts and loss/censoring. Wrapper success does not prove converted bytes or a privacy state; see [conversion journal](conversion-journal.md) |
+| Object lifetimes (experimental) | `record --capability object-lifetimes` uses compatible conversion-wrapper hooks on kernels 6.11+ with BTF and exact runtime binding. Standalone SNP/TDX and Hyper-V host/paravisor references are distinct; ordinary guests refuse. Combined journal-plus-lifetimes records the combined envelope (0.3.3 with the current commitment) | Observe per-range token/generation and created/live/released/quarantined/unknown states. Ambiguous joins remain unlinked; journal-only input is not lifetime evidence. Shipped references and offline tests do not qualify live hardware |
+| Host interfaces (experimental) | `record --capability host-interfaces` selects one loader and cannot mix with other capabilities. Standalone SNP targets GHCB, standalone TDX targets conversion and VE metadata, and Hyper-V targets VMBus; the shipped candidates have unset exact bindings and refuse before attachment | Coverage and facts keep those sources separate. Host versus paravisor topology is binding-specific. Offline fixtures verify metadata and refusal behavior, not host access, encryption state or platform qualification |
+| DMA paths (candidate) | `record --capability dma-paths` with the ordinary dma profile attaches the dm-trace hooks on kernels 6.11+ with BTF: one virtio queue-ledger line per observed queue plus per-map/alloc fact events over coherent, single-page, scatter-gather, and streaming shapes. Other journal/exposure mixes still refuse; unadmitted profiles refuse binding | Unlinked observations stay unknown, never zeroed; ambiguous joins fail. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)). No confidential-guest claim: ordinary guests only |
+| Shared buffers (candidate) | `record --capability shared-buffers` with the ordinary buffers profile attaches the bf-trace hooks plus a dmabuf iterator on kernels 6.11+ with BTF and an admitted heap: per-buffer `(token, generation)` identity lines in live/released/pre-existing/unknown states plus per-transition fact events over system-heap exports, mmaps, and kernel attach/map cycles. Other journal/exposure mixes still refuse; unadmitted profiles refuse binding | Unlinked observations stay unknown, never zeroed; ambiguous joins fail. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)). No confidential-guest claim: ordinary guests only |
 | Private/shared state and physical unions | No qualified shipping source | Offline region/baseline reducers and laboratory conversion probes; ordinary-Linux APIs do not prove confidential transitions |
 | Summary | `top --output DIR [--object PATH]` observes live under the same admission as `record`, retaining the capture while printing prefix summaries (provisional; the final answer always equals a replay of the retained capture); startup/collection refusals exit 3 | `top DIR` replays prefixes of a finished capture |
 | Joint observers/two instances | No current-candidate qualification | Historical experiments only; see [coexistence](coexistence.md) |
@@ -40,7 +46,7 @@ A device name persists verbatim only for the canonical 12-byte PCI scope
 session IDs with label `unresolved`; driver identity can remain unresolved.
 A scope label identifies observed device context, not causal application
 origin. Exact literal device filtering applies to device-scoped ordinary
-channels; the planned conversion journal has global scope.
+channels; the opt-in conversion journal has global scope.
 
 ## Trace-offset admission
 
@@ -56,9 +62,11 @@ exact binding checks live in [profiles](profiles.md#4-record-hook-evidence).
 
 ## Requirements
 
-Collection needs all of these on the recording host; `memveil
-doctor --load-check` is the authoritative check, and passive
-doctor leaves the load verdict at `ready (load not checked)`.
+Tracing channels need the checks below on the recording host. Hookless
+mapping and context snapshots do not require a BPF attach; they still
+need readable scoped inputs and a verifiable capture clock. Offline
+replay needs neither a trace mount nor a recording profile. For tracing,
+`memveil doctor --load-check` tests loading; passive doctor does not.
 
 - Kernel BTF: built with `CONFIG_DEBUG_INFO_BTF=y` and
   readable at `/sys/kernel/btf/vmlinux`. Check with
@@ -82,7 +90,8 @@ doctor leaves the load verdict at `ready (load not checked)`.
 - Memory-cgroup headroom for the BPF maps (see the map
   sizes under Resource defaults); the memcg precheck
   reports `unknown` when outer limits are not visible.
-- glibc 2.35 or later. The floor is derived from the
+- GNU distribution only: glibc 2.35 or later for its supported package
+  closure. The portable musl executable has no host libc loader. The GNU floor is derived from the
   staged bytes and currently set by the pinned Debian
   libgcc (libgcc-s1 14.2.0-19, GLIBC_2.35, no ABI
   nodes), pinned because the host toolchain libgcc would
@@ -91,8 +100,9 @@ doctor leaves the load verdict at `ready (load not checked)`.
 Known out of reach: Kata, CoCo, Contrast, and AKS
 kernel-uvm guests (no BTF; some also lack `FTRACE` or
 `KPROBES`), RHEL 9 (kernel 5.14, below the 6.0 floor),
-and Debian 12, AL2023, and RHEL 9 userlands below the
-applicable glibc floor. External BTF files and a kprobe
+and, for the GNU distribution, userlands below its
+applicable glibc floor. Portable replay is independent of that glibc floor;
+its success does not qualify a host for live BPF. External BTF files and a kprobe
 fallback are not provided.
 
 ## Confidential preflight facts
@@ -160,6 +170,12 @@ preflight notes.
 - `forced` mirrors the kernel's swiotlb force bit and is
   not a confidential-guest signal (see
   [privacy](privacy.md)).
+- A measured lifecycle total is always a lower bound:
+  detail reads `partial` with the reason suffix `lifecycle
+  loss counts are a lower bound`, and per-channel ring legs
+  that stay out of the counted total undercount only, never
+  overstate it (see
+  [lifecycle hooks](lifecycle-hooks.md)).
 - The 7.0 scenario guest admits, and the 12 detection
   scenarios are 12/12 legs green on 3 sealed-bytes runs
   (formal row receipt privately retained,
@@ -171,6 +187,11 @@ preflight notes.
 - This repository's booted matrix (below) qualifies
   the 6.0 and 6.6 attempt-only rows for the exact
   sealed bytes named there.
+- Whitespace-only tails refuse via framing though
+  completions exist; brief-vs-framing tension referred
+  to owner. The framing ruling stays open, so a cut
+  that held only whitespace never recovers into a
+  record.
 
 ## Configuration and artifact admission
 
@@ -208,7 +229,7 @@ preflight notes.
   re-proves the host. A same-version executable rebuild or unrelated profile
   text change is not automatically detected by the receipt. Attempt-only
   recording can fall back to partial diagnostics.
-- Minimum CPU eligibility is x86-64-v3, declared by the
+- The GNU package minimum CPU eligibility is x86-64-v3, declared by the
   loader mark. The engine emits the compiler default
   (x86-64 baseline); the mark declares eligibility, not
   the generated instruction set.
@@ -280,8 +301,9 @@ through 6.6. 7.3 is a qualification ceiling, not a code refusal ceiling.
 Kernels above
 it still need live semantic admission and a machine-local `local-auto`
 receipt, and never become support claims without exact-artifact booted
-evidence. The planned conversion journal starts at 6.11 with BTF required;
-it is not implemented or admitted by an ordinary-channel receipt.
+evidence. The conversion journal starts at 6.11 with BTF required;
+its production profile admits only with matching runtime
+evidence, and no ordinary-channel receipt admits it.
 
 Booted 2026-11-23 with the sealed 0.2.0 build
 (seal `08bdeaed2e8646c28b1a6dda760ae9071f603816ab8e219600cb465749b890c9`,
@@ -368,7 +390,7 @@ existing evidence dir, so start from a fresh one):
 cargo build --release --locked
 python3 scripts/package-deb.py --out dist
 rm -rf build/vm/kernels
-MV_DEB=dist/memveil_0.3.0-1_amd64.deb \
+MV_DEB=dist/memveil_0.4.0-1_amd64.deb \
   MEMVEIL_VM_KERNELS=1 ./tools/test vm-kernels
 ```
 
@@ -563,7 +585,11 @@ cases are defined separately in [capture integrity](capture-integrity.md).
   2 usage error; 1 runtime/output error or unfinalizable capture.
 - `report`: 0 successfully rendered valid report, including partial evidence;
   4 under `--strict` unless complete; 2 invalid input or usage;
-  1 internal/render/output failure.
+  1 internal/render/output failure. With `--policy`, a proved
+  violation under `--strict` exits 5, incomplete strict evidence
+  exits 4, and recovery exits 4 in both modes.
+- `compare`: 0 exact comparison rows; 4 refused rows with typed
+  reasons; 2 invalid request or capture with no rows.
 - `top`: same normal/strict verdict policy as `report`, judged on the final
   summary. Live `top` adds 3 for startup/collection refusal and 1 for runtime
   failures; printed prefixes remain provisional when the run fails.

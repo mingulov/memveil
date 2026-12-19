@@ -159,8 +159,9 @@ def test_guest_pins_match_host_pins():
         guest_oracle.KO_SHA256
     assert guest_lifecycle.FAULTS_BTF_SHA256 == \
         guest_oracle.GUEST_BTF_SHA256
-    assert guest_lifecycle.FAULTS_PROFILE_MEMBER == \
-        "profiles/linux-x86_64-7.0-reference.json"
+    assert guest_lifecycle.FAULTS_PROFILE_MEMBER == faults.PROFILE_REL
+    assert Path(faults.PROFILE_REL).parts == (
+        "tests", "vm", "fixtures", "v0.3.0", "linux-x86_64-7.0-reference.json")
     fixture = os.path.join(
         REPO, *guest_lifecycle.FAULTS_KO_FIXTURE)
     assert fixture == guest_oracle.FIXTURE_KO
@@ -172,8 +173,18 @@ def test_release_single_sourced_across_runners():
     assert faults.EXPECT_RELEASE == \
         battery_tests.core.EXPECT_RELEASE
     assert faults.PROFILE_ID == battery_tests.core.PROFILE_ID
-    assert faults.PROFILE_SHA256 == \
-        battery_tests.core.PROFILE_SHA256
+    # The runners share the ordinary measurement contract, not bytes
+    # from different revisions of the same named profile.
+    historical_path = Path(REPO) / faults.PROFILE_REL
+    current_path = Path(REPO) / battery_tests.core.PROFILE_REL
+    assert historical_path != current_path
+    assert faults.sha_file(historical_path) == faults.PROFILE_SHA256
+    assert faults.sha_file(current_path) == battery_tests.core.PROFILE_SHA256
+    historical = json.loads(historical_path.read_bytes())
+    current = json.loads(current_path.read_bytes())
+    current["capabilities"] = [
+        cap for cap in current["capabilities"] if cap["id"] != "exposure-context"]
+    assert historical == current
     assert faults.PROFILE_DECISION == \
         battery_tests.core.PROFILE_DECISION
     assert faults.VNG_TAG == battery_tests.core.VNG_TAG

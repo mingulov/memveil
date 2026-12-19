@@ -230,13 +230,13 @@ impl DiagnosisEngine {
             code: "LONG_LIVED_ALLOCATION".to_string(),
             severity: "informational".to_string(),
             explanation: format!(
-                "Oldest open mapping is {} ns old, past the configured {} ns threshold.",
+                "Oldest map without a matched release was observed {} ns before the report horizon (threshold: {} ns).",
                 format_u64(row.value),
                 format_u64(policy.long_lived_after_ns)
             ),
             evidence_refs: vec!["metric:oldest_open_mapping_age_ns".to_string()],
             scope: window.to_string(),
-            limitations: "Open is not a leak; the mapping may still be in legitimate use."
+            limitations: "An open observation is not a leak or proof that occupancy continued to the horizon."
                 .to_string(),
         });
     }

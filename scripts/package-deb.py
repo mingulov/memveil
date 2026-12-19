@@ -13,7 +13,8 @@ code resolves with zero flags or environment::
                                     libgcc_s only), stripped
                                     (--strip-unneeded)
     usr/lib/memveil/*.bpf.o         Aya BPF inspection objects (attempt,
-                                    lifecycle, copy) beside the runtime:
+                                    lifecycle, copy, journal,
+                                    direct-map) beside the runtime:
                                     arch-dependent ELF under /usr/share
                                     is a packaging error
     usr/share/memveil/profiles/     manifest plus shipped profiles
@@ -93,6 +94,13 @@ BPF_OBJECTS = (
     "swiotlb_lifecycle.bpf.o",
     "swiotlb_copy.bpf.o",
     "conversion_journal.bpf.o",
+    "direct_map.bpf.o",
+    "lifetimes.bpf.o",
+    "dma.bpf.o",
+    "shared_buffers.bpf.o",
+    "host_ghcb.bpf.o",
+    "host_tdx.bpf.o",
+    "host_vmbus.bpf.o",
 )
 
 CLOSURE_LIB = "libgcc_s.so.1"
@@ -684,10 +692,8 @@ def main(argv):
                 dest = os.path.join(docdir, rel)
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 shutil.copy2(src, dest)
-        for leaf in ("real-capture", "lifecycle-copy", "policies",
-                     "exposure"):
-            shutil.copytree(os.path.join(bundle, "examples", leaf),
-                            os.path.join(docdir, "examples", leaf))
+        shutil.copytree(os.path.join(bundle, "examples"),
+                        os.path.join(docdir, "examples"), symlinks=True)
         with open(os.path.join(licdir, "copyright"), "w") as handle:
             handle.write(read_template("copyright"))
         for name in ("LICENSE", "THIRD-PARTY-NOTICES.md"):

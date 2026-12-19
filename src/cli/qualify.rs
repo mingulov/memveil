@@ -24,8 +24,10 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES,
 };
+use crate::model::host::HOST_PROFILE_NOT_ADMITTED;
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::model::session::parse_session;
 use crate::platform::artifact_files::{
@@ -228,6 +230,7 @@ pub fn parse_qualify_args(args: &[String]) -> Result<QualifyOptions, CliError> {
         opts.journal_callers,
         false,
         !opts.journal_object.is_empty(),
+        false,
     ) {
         return Err(CliError {
             message: e.to_string(),
@@ -248,6 +251,10 @@ pub fn qualify_usage() -> String {
         "conversion-journal selects only global wrapper requests/results.\n",
         "Mixed lists also select attempts. Journal callers are off by default.\n",
         "Provisional journal profiles refuse with exit 3; no unsafe override.\n",
+        "Qualify mints local receipts for ordinary channels only:\n",
+        "journal requests refuse with exit 3 (judge journal admission\n",
+        "with record or doctor instead). Receipts stay machine-local;\n",
+        "they never claim broader qualification.\n",
         "\n",
         "Prove this host can be measured (needs root): the common\n",
         "case is sudo memveil qualify --output DIR --object PATH\n",
@@ -266,8 +273,9 @@ pub fn qualify_usage() -> String {
         "validated. Diagnostics go to stderr.\n",
         "\n",
         "--capability selects channels as a comma-separated\n",
-        "list without spaces (default: attempt-trace, which is\n",
-        "implicitly included for ordinary channels). Journal-only uses no attempts.\n",
+        "list without spaces (default: attempt-trace).\n",
+        "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
+        "Snapshot and journal channels do not add attempt tracing.\n",
         "mapping-lifecycle needs\n",
         "--lc-object and copy-actual needs --cp-object when\n",
         "those channels are wanted, else the run refuses\n",
@@ -460,8 +468,15 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
         if cap == CAP_CONVERSION_OBSERVE {
             return refuse_plan("capability conversion-observe has no record channel".to_string());
         }
+        // Qualify covers ordinary channels only (see the
+        // usage): journal plans refuse with the frozen reason.
         if cap == CAP_CONVERSION_JOURNAL {
             return refuse_plan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
+        }
+        // Host plans refuse the same way: qualify never
+        // judges host-interfaces.
+        if cap == CAP_HOST_INTERFACES {
+            return refuse_plan(HOST_PROFILE_NOT_ADMITTED.to_string());
         }
     }
     if let Some(cap) = ask.unwired.first() {
@@ -835,7 +850,7 @@ fn smoke_shutdown_ok_bytes(raw: &[u8]) -> bool {
 fn smoke_note_for(caps: &[String]) -> &'static str {
     if caps
         .iter()
-        .all(|cap| cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY)
+        .all(|cap| cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT)
     {
         SMOKE_NOTE_HOOKLESS
     } else {
@@ -861,6 +876,15 @@ pub fn smoke_mapping_status(output: &str) -> Option<String> {
     smoke_source_status(output, "mapping-inventory-scan")
 }
 
+/// Context coverage status from the smoke's own session.
+///
+/// Same nothing-usable rule as the census readback:
+/// `None` when the session is unreadable, unparseable,
+/// or carries no egress coverage row.
+pub fn smoke_context_status(output: &str) -> Option<String> {
+    smoke_source_status(output, "egress-controls")
+}
+
 /// Coverage status for one exposure source id from the
 /// smoke's own session.
 fn smoke_source_status(output: &str, source_id: &str) -> Option<String> {
@@ -877,6 +901,51 @@ fn smoke_source_status_bytes(raw: &[u8], source_id: &str) -> Option<String> {
         .iter()
         .find(|source| source.source_id == source_id)
         .map(|source| source.status.clone())
+}
+
+/// Every coverage status for one source id, in row order:
+/// multi-row sources (the traversal baseline plus close)
+/// mint on any usable row, never on the first alone.
+fn smoke_source_statuses_bytes(raw: &[u8], source_id: &str) -> Vec<String> {
+    parse_session(raw).map_or(Vec::new(), |session| {
+        session
+            .exposure
+            .sources
+            .iter()
+            .filter(|source| source.source_id == source_id)
+            .map(|source| source.status.clone())
+            .collect()
+    })
+}
+
+/// True when already-bound session bytes show a usable
+/// context observation: an available or partial
+/// egress-controls row plus a persisted usable fact.
+/// An all-skipped resample carries partial coverage
+/// with zero facts and an emitted-but-empty group,
+/// and an all-denied or all-unsupported resample
+/// returns facts that observe no usable control
+/// value: both observe nothing usable and mint
+/// nothing. Sessions recorded before the usable count
+/// existed refuse closed.
+pub fn smoke_context_observed_usable_bytes(raw: &[u8]) -> bool {
+    let Ok(session) = parse_session(raw) else {
+        return false;
+    };
+    let covered = session.exposure.sources.iter().any(|source| {
+        source.source_id == "egress-controls"
+            && (source.status == "available" || source.status == "partial")
+    });
+    if !covered {
+        return false;
+    }
+    session
+        .exposure
+        .samples
+        .iter()
+        .filter(|sample| sample.source_id == "egress-controls")
+        .flat_map(|sample| sample.counts.iter())
+        .any(|(name, value)| name == "usable-facts" && *value > 0)
 }
 
 /// sha256: hash of the smoke's exercised bridge bytes.
@@ -941,12 +1010,15 @@ fn missing_channel_object(
 /// before any receipt exists.
 pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -> i64 {
     // Admission precedes every pin and the smoke: journal requests
-    // stop here with the frozen reason, creating nothing.
+    // stop here with the frozen reason, creating nothing. Qualify
+    // covers ordinary channels only (documented in the usage);
+    // journal admission is judged by record and doctor.
     let selection = match collection_selection(
         &opts.capabilities,
         opts.journal_callers,
         false,
         !opts.journal_object.is_empty(),
+        false,
     ) {
         Ok(selection) => selection,
         Err(e) => return qualify_failed(&e.to_string()),
@@ -1075,22 +1147,30 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
                 format!("layout holds; {smoke}"),
             ));
         } else if cap == CAP_CENSUS {
-            // Hookless census has no signatures to hold:
-            // the receipt certifies observed coverage, so
-            // a smoke that observed nothing usable mints
-            // nothing.
-            match smoke_source_status_bytes(&session_raw, "sharing-census") {
-                Some(status) if status == "available" || status == "partial" => {
-                    caps.push(CapQualification::new(
-                        cap.clone(),
-                        format!("sweep observed, coverage {status}; {smoke}"),
-                    ));
-                }
-                _ => {
-                    return qualify_failed(
-                        "smoke observed no usable census evidence: coverage unavailable or missing",
-                    );
-                }
+            // Census has no signatures to hold: the receipt
+            // certifies observed coverage, so a smoke that
+            // observed nothing usable mints nothing. The sweep
+            // and the traversal degrade independently, so
+            // either usable row mints, naming both rows.
+            let sweep = smoke_source_statuses_bytes(&session_raw, "sharing-census");
+            let traversal = smoke_source_statuses_bytes(&session_raw, "direct-map-census");
+            let usable = |rows: &[String]| {
+                rows.iter()
+                    .any(|status| status == "available" || status == "partial")
+            };
+            if usable(&sweep) || usable(&traversal) {
+                caps.push(CapQualification::new(
+                    cap.clone(),
+                    format!(
+                        "census observed, sweep [{}]; traversal [{}]; {smoke}",
+                        sweep.join("+"),
+                        traversal.join("+"),
+                    ),
+                ));
+            } else {
+                return qualify_failed(
+                    "smoke observed no usable census evidence: coverage unavailable or missing",
+                );
             }
         } else if cap == CAP_MAPPING_INVENTORY {
             // Hookless mapping mints on observed scans
@@ -1109,6 +1189,40 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
                     );
                 }
             }
+        } else if cap == CAP_EXPOSURE_CONTEXT {
+            // Hookless context mints on observed
+            // resamples only, like census: unavailable
+            // or missing coverage refuses the receipt,
+            // and so does a resample with no persisted
+            // usable fact (an all-skipped scan covers
+            // partial with nothing observed, and an
+            // all-denied or all-unsupported scan
+            // returns facts with no usable value).
+            match smoke_source_status_bytes(&session_raw, "egress-controls") {
+                Some(status) if status == "available" || status == "partial" => {
+                    if !smoke_context_observed_usable_bytes(&session_raw) {
+                        return qualify_failed(
+                            "smoke observed no usable context evidence: no usable resample fact",
+                        );
+                    }
+                    caps.push(CapQualification::new(
+                        cap.clone(),
+                        format!("resample observed, coverage {status}; {smoke}"),
+                    ));
+                }
+                _ => {
+                    return qualify_failed(
+                        "smoke observed no usable context evidence: coverage unavailable or missing",
+                    );
+                }
+            }
+        } else if cap == CAP_OBJECT_LIFETIMES {
+            // Lifetimes mint no receipts: object identities
+            // need settlement proof, so a smoke result alone
+            // never qualifies them.
+            return qualify_failed(
+                "smoke cannot mint lifetimes evidence: settlement proof required",
+            );
         } else {
             caps.push(CapQualification::new(
                 cap.clone(),
@@ -1205,8 +1319,8 @@ mod tests {
     use super::{
         EXIT_REFUSAL, QualifyOptions, missing_channel_object, parse_qualify_args,
         plan_qualification, publish_receipt, qualify_usage, run_qualify_with, smoke_bridge_hash,
-        smoke_census_status, smoke_mapping_status, smoke_note_for, smoke_object_hash,
-        smoke_shutdown_ok,
+        smoke_census_status, smoke_context_status, smoke_mapping_status, smoke_note_for,
+        smoke_object_hash, smoke_shutdown_ok, smoke_source_statuses_bytes,
     };
     use crate::capture::run::decide_record;
     use crate::platform::artifact_files::{open_bridge_snapshot, open_object_snapshot};
@@ -1474,16 +1588,16 @@ mod tests {
     }
 
     #[test]
-    fn plan_unwired_refuses() {
-        for want in ["dma-paths", "attempt-trace,dma-paths"] {
+    fn plan_host_refuses() {
+        // Qualify covers ordinary channels only: host
+        // selections refuse with the frozen binding code,
+        // standalone and mixed alike.
+        for want in ["host-interfaces", "attempt-trace,host-interfaces"] {
             let mut opts = base_opts();
             opts.capabilities = want.to_string();
             let plan = plan_qualification(&host(), &pdir(), &opts);
             assert!(!plan.ok, "want {want}");
-            assert_eq!(
-                plan.refusal, "capability dma-paths has no record channel",
-                "want {want}"
-            );
+            assert_eq!(plan.refusal, "host_profile_not_admitted", "want {want}");
         }
     }
 
@@ -1776,7 +1890,13 @@ mod tests {
         assert!(smoke_note_for(&census).contains("nothing attached"));
         let mapping = vec!["mapping-inventory".to_string()];
         assert!(smoke_note_for(&mapping).contains("nothing attached"));
-        let hookless = vec!["census".to_string(), "mapping-inventory".to_string()];
+        let context = vec!["exposure-context".to_string()];
+        assert!(smoke_note_for(&context).contains("nothing attached"));
+        let hookless = vec![
+            "census".to_string(),
+            "mapping-inventory".to_string(),
+            "exposure-context".to_string(),
+        ];
         assert!(smoke_note_for(&hookless).contains("nothing attached"));
         let mixed = vec!["attempt-trace".to_string(), "census".to_string()];
         assert!(smoke_note_for(&mixed).contains("attach/poll/detach"));
@@ -1792,6 +1912,44 @@ mod tests {
             Some("partial".to_string())
         );
         assert_eq!(smoke_census_status(&repo("tests/fixtures/attempts")), None);
+    }
+
+    #[test]
+    fn smoke_source_statuses_reads_rows_in_order() {
+        // Multi-row sources read every row in order: the mint
+        // gate judges any usable row, never the first alone.
+        let raw = read_host_file(
+            &repo("tests/fixtures/reader/exposure-030-live-a/session.json"),
+            "session",
+            8388608,
+        )
+        .expect("read fixture");
+        assert_eq!(
+            smoke_source_statuses_bytes(&raw, "sharing-census"),
+            vec!["partial".to_string()]
+        );
+        assert!(smoke_source_statuses_bytes(&raw, "direct-map-census").is_empty());
+        let text = String::from_utf8(raw).expect("utf-8");
+        let direct = "{\"source_id\":\"direct-map-census\",\"capability\":\"census\",\
+            \"profile_id\":\"linux-x86_64-7.0-reference\",\"subject_id\":\"guest-direct-map\",\
+            \"platform_cell\":\"ordinary-linux\",\"address_namespace\":\"guest_physical\",\
+            \"phase\":\"observed\",\"status\":\"available\",\"reason\":\"none\",\
+            \"window\":{\"start_ns\":\"3171267887585000\",\"end_ns\":\"3171267897585000\"},\
+            \"quality\":{\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":null},\
+            \"aggregate\":{\"status\":\"complete_for_scope\",\"loss_count\":null},\
+            \"identity\":{\"status\":\"complete_for_scope\",\"loss_count\":null},\
+            \"baseline\":{\"status\":\"complete_for_scope\",\"loss_count\":null},\
+            \"terminal\":{\"status\":\"complete_for_scope\",\"loss_count\":null}}},";
+        let patched = text.replacen("\"sources\":[", &format!("\"sources\":[{direct}"), 1);
+        assert_ne!(patched, text);
+        assert_eq!(
+            smoke_source_statuses_bytes(patched.as_bytes(), "direct-map-census"),
+            vec!["available".to_string()]
+        );
+        assert_eq!(
+            smoke_source_statuses_bytes(patched.as_bytes(), "sharing-census"),
+            vec!["partial".to_string()]
+        );
     }
 
     #[test]
@@ -1836,6 +1994,19 @@ mod tests {
             Some("available".to_string())
         );
         assert_eq!(smoke_mapping_status(&repo("tests/fixtures/attempts")), None);
+    }
+
+    #[test]
+    fn smoke_context_status_reads_coverage() {
+        // The synthetic context capture records partial
+        // coverage (the design gap keeps every resample
+        // partial); a capture without exposure yields no
+        // status at all.
+        assert_eq!(
+            smoke_context_status(&repo("tests/fixtures/reader/context-030-synthetic")),
+            Some("partial".to_string())
+        );
+        assert_eq!(smoke_context_status(&repo("tests/fixtures/attempts")), None);
     }
 
     #[test]

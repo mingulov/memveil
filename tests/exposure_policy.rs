@@ -13,7 +13,10 @@
 //! refused.
 
 use memveil::analysis::exposure_policy::{EvalInput, Fact, Object, evaluate, strict_exit};
+use memveil::model::encode::canonical_commitment;
 use memveil::model::exposure::{ExposureFact, ExposureObject, PolicyResult};
+use memveil::model::session::parse_session;
+use memveil::platform::hash::sha256_hex;
 use memveil::platform::policy_reader::{
     Json, parse_decimal_u64, parse_json, parse_policy_text, read_policy_file,
 };
@@ -97,6 +100,8 @@ const SEALED_EMPTY_STREAM: &str =
     include_str!("exposure/fixtures/contracts/sealed_empty_stream.json");
 const SEALED_MIXED_PROFILES: &str =
     include_str!("exposure/fixtures/contracts/sealed_mixed_profiles.json");
+const SEALED_MIXED_JOURNAL: &str =
+    include_str!("exposure/fixtures/contracts/sealed_mixed_journal.json");
 const SEALED_DETAIL_DENIED: &str =
     include_str!("exposure/fixtures/contracts/sealed_detail_denied.json");
 const SEALED_EMPTY_DETAIL_DENIED: &str =
@@ -109,6 +114,136 @@ const SEALED_LEGACY_EXPOSURE: &str =
     include_str!("exposure/fixtures/contracts/sealed_legacy_exposure.json");
 const MULTI_USABLE_SOURCES: &str =
     include_str!("exposure/fixtures/contracts/multi_usable_sources.json");
+
+/// Byte span of the session object inside snapshot bytes.
+fn session_span(snapshot: &str) -> (usize, usize) {
+    let key = "\"session\"";
+    let at = snapshot.find(key).expect("session key");
+    let open = snapshot[at..].find('{').expect("session open") + at;
+    let bytes = snapshot.as_bytes();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut end = open;
+    for (i, byte) in bytes.iter().enumerate().skip(open) {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if *byte == b'\\' {
+                escape = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(depth == 0 && end > open, "balanced session object");
+    (open, end)
+}
+
+/// Strip the metadata commitment object from snapshot bytes, if
+/// present, dropping one adjacent comma with it.
+fn strip_snapshot_commitment(snapshot: &str) -> String {
+    let key = "\"commitment\"";
+    let Some(at) = snapshot.find(key) else {
+        return snapshot.to_string();
+    };
+    let bytes = snapshot.as_bytes();
+    let open = snapshot[at..].find('{').expect("commitment open") + at;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut end = open;
+    for (i, byte) in bytes.iter().enumerate().skip(open) {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if *byte == b'\\' {
+                escape = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(depth == 0 && end > open, "balanced commitment object");
+    let before = snapshot[..at].trim_end();
+    let (cut_start, cut_end) = if before.ends_with(',') {
+        (before.len() - 1, end)
+    } else {
+        let after = snapshot[end..].trim_start();
+        assert!(after.starts_with(','), "trailing comma");
+        (at, end + (snapshot[end..].len() - after.len()) + 1)
+    };
+    format!("{}{}", &snapshot[..cut_start], &snapshot[cut_end..])
+}
+
+/// Re-mint snapshot bytes with a version-3 commitment through
+/// the product encoder: strip any carried commitment, compute
+/// version-3 bytes over the parsed session, bump the session
+/// line, and inject the digest. Spliced variants that must stay
+/// sealed re-mint here; content-refusal pins strip instead.
+fn remint_snapshot_v3(snapshot: &str) -> String {
+    let stripped = strip_snapshot_commitment(snapshot);
+    let (open, end) = session_span(&stripped);
+    let session_text = stripped[open..end].to_string();
+    let mut session = parse_session(session_text.as_bytes()).expect("mint session parses");
+    session.commitment.version = "3".to_string();
+    let bytes = canonical_commitment(&session).expect("v3 bytes encode");
+    assert!(bytes.starts_with("{\"v\":\"3\","), "v3 prefix shape");
+    let digest = sha256_hex(bytes.as_bytes());
+    let mut sealed = session_text;
+    let mut bumped = false;
+    for (old, new) in [("0.3.0", "0.3.2"), ("0.3.1", "0.3.3")] {
+        let from = format!("\"schema_version\": \"{old}\"");
+        if sealed.contains(&from) {
+            assert_eq!(sealed.matches(&from).count(), 1);
+            sealed = sealed.replacen(&from, &format!("\"schema_version\": \"{new}\""), 1);
+            bumped = true;
+        }
+    }
+    if !bumped {
+        assert!(
+            sealed.matches("\"schema_version\": \"0.3.2\"").count() == 1
+                || sealed.matches("\"schema_version\": \"0.3.3\"").count() == 1,
+            "minted line already versioned"
+        );
+    }
+    let anchor = "\"capture\": {";
+    assert_eq!(sealed.matches(anchor).count(), 1);
+    let sealed = sealed.replacen(
+        anchor,
+        &format!(
+            "\"capture\": {{\"commitment\": {{\"version\": \"3\", \"algorithm\": \"sha256\", \"sealed_sha256\": \"{digest}\"}}, "
+        ),
+        1,
+    );
+    format!("{}{}{}", &stripped[..open], sealed, &stripped[end..])
+}
 
 fn capability_policy(selector: &str, required: &str) -> String {
     CLOSED_POLICY
@@ -766,11 +901,19 @@ fn bundle_from_snapshot_replays_verified_records() {
     let err = EvalInput::from_snapshot(UNSEALED_SNAPSHOT, SCOPE.to_string())
         .expect_err("unsealed bytes refuse");
     assert!(err.message.contains("unverified"), "{}", err.message);
-    // Mixed run contexts refuse rather than letting the caller
-    // pick a platform or profile.
-    let err = EvalInput::from_snapshot(SEALED_MIXED_PROFILES, SCOPE.to_string())
-        .expect_err("mixed profiles refuse");
-    assert!(err.message.contains("unanimous"), "{}", err.message);
+    // Mixed profiles attest without a unanimous pin; a legacy
+    // policy then refuses the whole input at evaluation entry.
+    let mixed =
+        EvalInput::from_snapshot(SEALED_MIXED_PROFILES, SCOPE.to_string()).expect("mixed admits");
+    let mut legacy = parse_policy_text(&text).expect("parse");
+    legacy.subject_scope = SCOPE.to_string();
+    legacy.platform = "ordinary-linux".to_string();
+    legacy.profile = "synthetic-census-1".to_string();
+    let err = evaluate(&legacy, &mixed).expect_err("legacy refuses mixed input");
+    assert_eq!(
+        err.message,
+        "profile mismatch: legacy policy pins 'synthetic-census-1', input carries no unanimous profile"
+    );
 }
 
 #[test]
@@ -826,12 +969,15 @@ fn zero_width_coverage_is_unusable() {
 #[test]
 fn empty_sealed_stream_proves_absence() {
     // A sealed, settled, usable capture with zero lines replays
-    // zero records: proved absence conforms.
+    // zero records: proved absence conforms. The rule narrows
+    // the census capability to its covered source (the
+    // capability now spans two sources; multi-source scope
+    // pins live with the global-scope tests).
     let bundle = EvalInput::from_snapshot(SEALED_EMPTY_STREAM, SCOPE.to_string())
         .expect("empty sealed bytes bind");
     assert!(bundle.facts().is_empty());
     let text = capability_policy(
-        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""selector": {"capability": "census", "source_id": "sharing-census", "semantics": "inventory"}"#,
         r#""required_sources": ["sharing-census"]"#,
     );
     let mut policy = parse_policy_text(&text).expect("parse");
@@ -873,9 +1019,10 @@ fn coverage_must_cover_the_capture_window() {
     // Absence over the capture window needs complete-detail rows
     // covering every instant of it: a row outside the window or
     // beside a gap vouches nothing, while split rows that
-    // jointly cover settle the claim.
+    // jointly cover settle the claim. The rule narrows the
+    // census capability to its covered source.
     let policy_text = capability_policy(
-        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""selector": {"capability": "census", "source_id": "sharing-census", "semantics": "inventory"}"#,
         r#""required_sources": ["sharing-census"]"#,
     );
     let mut policy = parse_policy_text(&policy_text).expect("parse");
@@ -888,10 +1035,12 @@ fn coverage_must_cover_the_capture_window() {
         ("0", "1", "row outside the window"),
         ("1000000000", "2000000000", "narrow row beside a gap"),
     ] {
-        let shifted = SEALED_EMPTY_STREAM.replace(
-            window,
-            &format!(
-                "\"window\": {{\n            \"start_ns\": \"{start}\",\n            \"end_ns\": \"{end}\"\n          }}"
+        let shifted = remint_snapshot_v3(
+            &SEALED_EMPTY_STREAM.replace(
+                window,
+                &format!(
+                    "\"window\": {{\n            \"start_ns\": \"{start}\",\n            \"end_ns\": \"{end}\"\n          }}"
+                ),
             ),
         );
         let bundle =
@@ -920,11 +1069,11 @@ fn coverage_must_cover_the_capture_window() {
         "\"start_ns\": \"1000000000\"",
         "\"start_ns\": \"2000000000\"",
     );
-    let split = format!(
+    let split = remint_snapshot_v3(&format!(
         "{}{first},{second}{}",
         &SEALED_EMPTY_STREAM[..start],
         &SEALED_EMPTY_STREAM[end..]
-    );
+    ));
     let bundle = EvalInput::from_snapshot(&split, SCOPE.to_string()).expect("split bytes bind");
     let out = evaluate(&policy, &bundle).expect("evaluate");
     assert_eq!(only(&out.results).result, "conforms");
@@ -954,7 +1103,7 @@ fn detail_loss_blocks_absence() {
     let detail = "\"detail\": {\n              \"status\": \"complete_for_scope\",\n              \"loss_count\": \"0\"\n            }";
     assert_eq!(section.matches(detail).count(), 1);
     for (loss, label) in [("\"1\"", "reported loss"), ("null", "unknown loss")] {
-        let tainted = format!(
+        let tainted = remint_snapshot_v3(&format!(
             "{}{}{}",
             &SEALED_EMPTY_STREAM[..start],
             section.replace(
@@ -964,7 +1113,7 @@ fn detail_loss_blocks_absence() {
                 ),
             ),
             &SEALED_EMPTY_STREAM[end..]
-        );
+        ));
         let bundle =
             EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect("tainted bytes bind");
         let out = evaluate(&policy, &bundle).expect("evaluate");
@@ -993,10 +1142,12 @@ fn terminal_loss_blocks_absence() {
     let needle = "\"terminal\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",";
     assert_eq!(SEALED_EMPTY_STREAM.matches(needle).count(), 1);
     for (loss, label) in [("\"1\"", "reported loss"), ("null", "unknown loss")] {
-        let tainted = SEALED_EMPTY_STREAM.replace(
-            needle,
-            &format!(
-                "\"terminal\": {{\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": {loss},"
+        let tainted = remint_snapshot_v3(
+            &SEALED_EMPTY_STREAM.replace(
+                needle,
+                &format!(
+                    "\"terminal\": {{\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": {loss},"
+                ),
             ),
         );
         let bundle =
@@ -1016,9 +1167,10 @@ fn terminal_loss_blocks_absence() {
 fn sealed_gaps_gate_absence_by_loss() {
     // Sealed detail gaps join the detail gate: positive or
     // unknown loss blocks absence while the seal still holds;
-    // an explicit zero-loss gap changes nothing.
+    // an explicit zero-loss gap changes nothing. The rule
+    // narrows the census capability to its covered source.
     let policy_text = capability_policy(
-        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""selector": {"capability": "census", "source_id": "sharing-census", "semantics": "inventory"}"#,
         r#""required_sources": ["sharing-census"]"#,
     );
     let mut policy = parse_policy_text(&policy_text).expect("parse");
@@ -1071,9 +1223,11 @@ fn session_detail_loss_blocks_absence() {
     policy.profile = "synthetic-census-1".to_string();
     let needle = "\"detail\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      }";
     assert_eq!(SEALED_EMPTY_STREAM.matches(needle).count(), 1);
-    let tainted = SEALED_EMPTY_STREAM.replace(
-        needle,
-        "\"detail\": {\n        \"status\": \"partial\",\n        \"loss_count\": \"7\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      }",
+    let tainted = remint_snapshot_v3(
+        &SEALED_EMPTY_STREAM.replace(
+            needle,
+            "\"detail\": {\n        \"status\": \"partial\",\n        \"loss_count\": \"7\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      }",
+        ),
     );
     let bundle = EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect("tainted bytes bind");
     let out = evaluate(&policy, &bundle).expect("evaluate");
@@ -1118,11 +1272,11 @@ fn split_subjects_do_not_cover_together() {
             "\"subject_id\": \"guest-direct-map\"",
             "\"subject_id\": \"guest-kernel-allocator\"",
         );
-    let split = format!(
+    let split = remint_snapshot_v3(&format!(
         "{}{first},{second}{}",
         &SEALED_EMPTY_STREAM[..start],
         &SEALED_EMPTY_STREAM[end..]
-    );
+    ));
     let bundle = EvalInput::from_snapshot(&split, SCOPE.to_string()).expect("split binds");
     let out = evaluate(&policy, &bundle).expect("evaluate");
     let result = only(&out.results);
@@ -1172,7 +1326,9 @@ fn version_gate_precedes_record_content_on_both_paths() {
             .count(),
         1
     );
-    let tainted = SEALED_SNAPSHOT.replace("\"object_token\": \"tok-1\"", "\"object_token\": 5");
+    let tainted = strip_snapshot_commitment(
+        &SEALED_SNAPSHOT.replace("\"object_token\": \"tok-1\"", "\"object_token\": 5"),
+    );
     let err = EvalInput::from_snapshot(&tainted, SCOPE.to_string())
         .expect_err("malformed objects refuse");
     assert!(err.message.contains("snapshot object"), "{}", err.message);
@@ -1180,7 +1336,9 @@ fn version_gate_precedes_record_content_on_both_paths() {
     // generation and an out-of-catalog origin both fail the
     // objects read on a current bundle.
     assert_eq!(SEALED_SNAPSHOT.matches("\"generation\": \"1\"").count(), 1);
-    let mistyped = SEALED_SNAPSHOT.replace("\"generation\": \"1\"", "\"generation\": 1");
+    let mistyped = strip_snapshot_commitment(
+        &SEALED_SNAPSHOT.replace("\"generation\": \"1\"", "\"generation\": 1"),
+    );
     let err = EvalInput::from_snapshot(&mistyped, SCOPE.to_string())
         .expect_err("mistyped generation refuses");
     assert!(err.message.contains("snapshot object"), "{}", err.message);
@@ -1190,24 +1348,26 @@ fn version_gate_precedes_record_content_on_both_paths() {
             .count(),
         1
     );
-    let bad_origin = SEALED_SNAPSHOT.replace(
+    let bad_origin = strip_snapshot_commitment(&SEALED_SNAPSHOT.replace(
         "\"origin_source\": \"heap-dmabuf-objects\"",
         "\"origin_source\": \"no-such-source\"",
-    );
+    ));
     let err =
         EvalInput::from_snapshot(&bad_origin, SCOPE.to_string()).expect_err("bad origin refuses");
     assert!(err.message.contains("snapshot object"), "{}", err.message);
     // Compound vocabulary defects report check order: origin
     // before lifecycle (mirrors the oracle twin).
-    let compound = SEALED_SNAPSHOT
-        .replace(
-            "\"origin_source\": \"heap-dmabuf-objects\"",
-            "\"origin_source\": \"no-such-source\"",
-        )
-        .replace(
-            "\"lifecycle_status\": \"live\"",
-            "\"lifecycle_status\": \"no-such-status\"",
-        );
+    let compound = strip_snapshot_commitment(
+        &SEALED_SNAPSHOT
+            .replace(
+                "\"origin_source\": \"heap-dmabuf-objects\"",
+                "\"origin_source\": \"no-such-source\"",
+            )
+            .replace(
+                "\"lifecycle_status\": \"live\"",
+                "\"lifecycle_status\": \"no-such-status\"",
+            ),
+    );
     let err = EvalInput::from_snapshot(&compound, SCOPE.to_string()).expect_err("compound refuses");
     assert!(err.message.contains("origin_source"), "{}", err.message);
     assert!(!err.message.contains("lifecycle_status"), "{}", err.message);
@@ -1215,16 +1375,18 @@ fn version_gate_precedes_record_content_on_both_paths() {
     // absence is fine, null is malformed.
     const BOUNDARY: &str = "\"expected_boundary\": {\n            \"boundary_type\": \"revert_boundary\",\n            \"reference\": \"release\"\n          },";
     assert_eq!(SEALED_SNAPSHOT.matches(BOUNDARY).count(), 1);
-    let nulled = SEALED_SNAPSHOT.replace(BOUNDARY, "\"expected_boundary\": null,");
+    let nulled = strip_snapshot_commitment(
+        &SEALED_SNAPSHOT.replace(BOUNDARY, "\"expected_boundary\": null,"),
+    );
     let err =
         EvalInput::from_snapshot(&nulled, SCOPE.to_string()).expect_err("null boundary refuses");
     assert!(err.message.contains("snapshot object"), "{}", err.message);
-    let missing = SEALED_SNAPSHOT.replace(BOUNDARY, "");
+    let missing = remint_snapshot_v3(&SEALED_SNAPSHOT.replace(BOUNDARY, ""));
     EvalInput::from_snapshot(&missing, SCOPE.to_string()).expect("absent boundary binds");
     // A non-object entry refuses like the oracle's `[5]`
     // mutation, and an empty entry refuses like its `{}`.
     for (inner, label) in [("5", "numeric entry"), ("{}", "empty entry")] {
-        let numeric = splice_objects(SEALED_SNAPSHOT, inner);
+        let numeric = strip_snapshot_commitment(&splice_objects(SEALED_SNAPSHOT, inner));
         let err = EvalInput::from_snapshot(&numeric, SCOPE.to_string()).expect_err(label);
         assert!(
             err.message.contains("snapshot object"),
@@ -1242,7 +1404,8 @@ fn version_gate_precedes_record_content_on_both_paths() {
     ] {
         assert_eq!(SEALED_SNAPSHOT.matches(leaf).count(), 1, "{label}");
         let head = leaf.split_at(leaf.find(':').expect("colon") + 1).0;
-        let tainted = SEALED_SNAPSHOT.replacen(leaf, &format!("{head} []"), 1);
+        let tainted =
+            strip_snapshot_commitment(&SEALED_SNAPSHOT.replacen(leaf, &format!("{head} []"), 1));
         let err = EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect_err(label);
         assert!(
             err.message.contains("snapshot object"),
@@ -1255,10 +1418,10 @@ fn version_gate_precedes_record_content_on_both_paths() {
     // terminal first (shapes before content).
     const TERMINAL: &str = "\"terminal\": {\n        \"status\": \"complete_for_scope\",";
     assert_eq!(SEALED_SNAPSHOT.matches(TERMINAL).count(), 1);
-    let doubly = splice_objects(
+    let doubly = strip_snapshot_commitment(&splice_objects(
         &SEALED_SNAPSHOT.replace(TERMINAL, "\"terminal\": {\n        \"status\": [],"),
         "5",
-    );
+    ));
     let err = EvalInput::from_snapshot(&doubly, SCOPE.to_string()).expect_err("terminal first");
     assert!(err.message.contains("terminal"), "{}", err.message);
     assert!(!err.message.contains("snapshot object"), "{}", err.message);
@@ -1276,8 +1439,9 @@ fn bundle_admission_refuses_like_oracle() {
             .count(),
         1
     );
-    let tainted =
-        SEALED_EMPTY_STREAM.replace("\"status\": \"available\"", "\"status\": \"unavailable\"");
+    let tainted = strip_snapshot_commitment(
+        &SEALED_EMPTY_STREAM.replace("\"status\": \"available\"", "\"status\": \"unavailable\""),
+    );
     let err =
         EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect_err("contradiction refuses");
     assert!(
@@ -1287,10 +1451,10 @@ fn bundle_admission_refuses_like_oracle() {
     );
     const ROW: &str = "\"sources\": [\n        {\n          \"source_id\": \"sharing-census\",";
     assert_eq!(SEALED_EMPTY_STREAM.matches(ROW).count(), 1);
-    let unknown = SEALED_EMPTY_STREAM.replace(
+    let unknown = strip_snapshot_commitment(&SEALED_EMPTY_STREAM.replace(
         ROW,
         "\"sources\": [\n        {\n          \"source_id\": \"no-such-source\",",
-    );
+    ));
     let err =
         EvalInput::from_snapshot(&unknown, SCOPE.to_string()).expect_err("unknown source refuses");
     assert!(
@@ -1300,13 +1464,15 @@ fn bundle_admission_refuses_like_oracle() {
     );
     const PLATFORM: &str = "\"platform_cell\": \"ordinary-linux\"";
     assert_eq!(SEALED_EMPTY_STREAM.matches(PLATFORM).count(), 1);
-    let shapeless = SEALED_EMPTY_STREAM.replace(PLATFORM, "\"platform_cell\": \"has space\"");
+    let shapeless = strip_snapshot_commitment(
+        &SEALED_EMPTY_STREAM.replace(PLATFORM, "\"platform_cell\": \"has space\""),
+    );
     let err = EvalInput::from_snapshot(&shapeless, SCOPE.to_string())
         .expect_err("shapeless platform refuses");
     assert!(err.message.contains("is not opaque"), "{}", err.message);
     // Mixed run context across two rows refuses unanimity
-    // (session bytes sit outside the seal, so the taint
-    // reaches admission with the seal green).
+    // (committed session bytes strip above, so each taint
+    // reaches admission with the event seal green).
     const CELL: &str = "\"platform_cell\": \"ordinary-linux\"";
     assert_eq!(MULTI_USABLE_SOURCES.matches(CELL).count(), 2);
     let first = MULTI_USABLE_SOURCES.find(CELL).expect("two rows");
@@ -1334,17 +1500,22 @@ fn admission_ignores_id_less_rows_like_oracle() {
     // to attest and refuses.
     const SOURCES: &str = "\"sources\": [\n        {";
     assert_eq!(SEALED_EMPTY_STREAM.matches(SOURCES).count(), 1);
-    let extra = SEALED_EMPTY_STREAM.replace(
-        SOURCES,
-        "\"sources\": [\n        {\"platform_cell\": \"sev-snp\", \"profile_id\": \"other-profile\"},\n        {",
+    // The id-less row never typed-parses, so this variant
+    // cannot re-mint; it strips and binds through the
+    // event seal, which skips id-less rows.
+    let extra = strip_snapshot_commitment(
+        &SEALED_EMPTY_STREAM.replace(
+            SOURCES,
+            "\"sources\": [\n        {\"platform_cell\": \"sev-snp\", \"profile_id\": \"other-profile\"},\n        {",
+        ),
     );
     EvalInput::from_snapshot(&extra, SCOPE.to_string()).expect("id-less row skipped");
     const ROW: &str = "\"sources\": [\n        {\n          \"source_id\": \"sharing-census\",";
     assert_eq!(SEALED_EMPTY_STREAM.matches(ROW).count(), 1);
-    let lonely = SEALED_EMPTY_STREAM.replace(
+    let lonely = strip_snapshot_commitment(&SEALED_EMPTY_STREAM.replace(
         ROW,
         "\"sources\": [\n        {\n          \"source_id\": [],",
-    );
+    ));
     let err =
         EvalInput::from_snapshot(&lonely, SCOPE.to_string()).expect_err("no platform refuses");
     assert!(err.message.contains("is not unanimous"), "{}", err.message);
@@ -1357,10 +1528,10 @@ fn admission_refuses_unknown_terminal_status_like_oracle() {
     // an unsettled scope.
     const TERMINAL: &str = "\"terminal\": {\n        \"status\": \"complete_for_scope\",";
     assert_eq!(SEALED_EMPTY_STREAM.matches(TERMINAL).count(), 1);
-    let tainted = SEALED_EMPTY_STREAM.replace(
+    let tainted = strip_snapshot_commitment(&SEALED_EMPTY_STREAM.replace(
         TERMINAL,
         "\"terminal\": {\n        \"status\": \"bogus-status\",",
-    );
+    ));
     let err =
         EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect_err("bogus terminal refuses");
     assert!(err.message.contains("frozen statuses"), "{}", err.message);
@@ -1764,4 +1935,409 @@ fn compound_section_defects_follow_document_order_on_both_paths() {
 fn reader_refuses_limit_past_u64() {
     let text = CLOSED_POLICY.replace(r#""max": "0""#, r#""max": "18446744073709551616""#);
     assert_eq!(refuse_code(&text), "bad-integer");
+}
+
+/// Index of the bracket matching the opener at `open`.
+fn match_bracket(text: &str, open: usize, open_ch: u8, close_ch: u8) -> usize {
+    let bytes = text.as_bytes();
+    assert_eq!(bytes[open], open_ch);
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    for (i, byte) in bytes.iter().enumerate().skip(open) {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if *byte == b'\\' {
+                escape = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b if *b == open_ch => depth += 1,
+            b if *b == close_ch => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced brackets");
+}
+
+const JOURNAL_PROFILE: &str = "synthetic-journal-1";
+const JOURNAL_PROFILE_FLIP: &str = "synthetic-journal-2";
+const LIFETIMES_PROFILE: &str = "synthetic-lifetimes-1";
+
+/// W11: flipping only the journal-bound profile moves only
+/// journal-dependent rule results.
+///
+/// RED: no versioned per-source policy form exists, so the
+/// 0.2.0 document refuses to parse.
+#[test]
+fn policy_per_source_journal_profile_changes_only_dependents() {
+    let snapshot = SEALED_MIXED_JOURNAL.to_string();
+    let policy_text = format!(
+        r#"{{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "w11-mixed",
+  "subject_scope": "w11-scope",
+  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"sharing-census": "synthetic-census-1", "conversion-requests": "{JOURNAL_PROFILE}", "object-lineage": "{LIFETIMES_PROFILE}"}}}},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "journal-quiet",
+      "selector": {{"source_id": "conversion-requests"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }},
+    {{
+      "rule_id": "census-quiet",
+      "selector": {{"source_id": "sharing-census", "semantics": "request"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": []
+}}"#
+    );
+    let policy = parse_policy_text(&policy_text).expect("0.2.0 parses");
+    let input = EvalInput::from_snapshot(&snapshot, "w11-scope".to_string()).expect("mixed binds");
+    let before = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(before.results.len(), 2);
+    let journal_before = before
+        .results
+        .iter()
+        .find(|result| result.rule_id == "journal-quiet")
+        .expect("journal rule");
+    assert_eq!(journal_before.result, "inconclusive");
+    assert!(
+        journal_before.reason.contains("conversion-requests"),
+        "journal gap named: {}",
+        journal_before.reason
+    );
+    assert!(
+        !journal_before.reason.contains("binding blocked"),
+        "bound before the flip: {}",
+        journal_before.reason
+    );
+    let census_before = before
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-quiet")
+        .expect("census rule");
+    assert_eq!(census_before.result, "conforms");
+    // Flip only the journal-bound profile (journal block plus
+    // its agreeing conversion profile) and re-mint: only the
+    // journal-dependent result moves.
+    assert_eq!(snapshot.matches(JOURNAL_PROFILE).count(), 2);
+    let flipped = snapshot.replace(JOURNAL_PROFILE, JOURNAL_PROFILE_FLIP);
+    let flipped = remint_snapshot_v3(&flipped);
+    let input = EvalInput::from_snapshot(&flipped, "w11-scope".to_string()).expect("flipped binds");
+    let after = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(after.results.len(), 2);
+    let journal_after = after
+        .results
+        .iter()
+        .find(|result| result.rule_id == "journal-quiet")
+        .expect("journal rule");
+    assert_eq!(journal_after.result, "inconclusive");
+    assert!(
+        journal_after
+            .reason
+            .contains("binding blocked for 'conversion-requests' (profile mismatch)"),
+        "mismatch named: {}",
+        journal_after.reason
+    );
+    let census_after = after
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-quiet")
+        .expect("census rule");
+    assert_eq!(
+        census_after, census_before,
+        "disjoint result byte-identical across the flip"
+    );
+    // Without the re-mint the flip breaks commitment
+    // verification and refuses instead of changing results.
+    EvalInput::from_snapshot(
+        &snapshot.replace(JOURNAL_PROFILE, JOURNAL_PROFILE_FLIP),
+        "w11-scope".to_string(),
+    )
+    .expect_err("unminted flip refuses");
+}
+
+/// W12: a dependent rule without an authored binding reads
+/// inconclusive with its source named; the disjoint rule still
+/// conforms on the same input.
+///
+/// RED: no versioned per-source policy form exists.
+#[test]
+fn policy_per_source_missing_binding_dependent_inconclusive() {
+    let snapshot = SEALED_MIXED_JOURNAL.to_string();
+    let policy_text = r#"{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "w12-mixed",
+  "subject_scope": "w12-scope",
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1"}},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "journal-quiet",
+      "selector": {"source_id": "conversion-requests"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    },
+    {
+      "rule_id": "census-quiet",
+      "selector": {"source_id": "sharing-census", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let policy = parse_policy_text(policy_text).expect("0.2.0 parses");
+    let input = EvalInput::from_snapshot(&snapshot, "w12-scope".to_string()).expect("mixed binds");
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(out.results.len(), 2);
+    let journal = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "journal-quiet")
+        .expect("journal rule");
+    assert_eq!(journal.result, "inconclusive");
+    assert!(
+        journal
+            .reason
+            .contains("binding blocked for 'conversion-requests' (authored binding missing)"),
+        "missing binding named: {}",
+        journal.reason
+    );
+    let census = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-quiet")
+        .expect("census rule");
+    assert_eq!(census.result, "conforms");
+}
+
+/// W14: a legacy policy against a mixed capture refuses the
+/// whole input at evaluation entry with the frozen message.
+///
+/// RED: construction still refuses mixed profiles itself.
+#[test]
+fn legacy_policy_mixed_capture_whole_input_refusal() {
+    let snapshot = SEALED_MIXED_JOURNAL.to_string();
+    let policy_text = r#"{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "w14-legacy",
+  "subject_scope": "w14-scope",
+  "applies_to": {"platform": "ordinary-linux", "profile": "synthetic-census-1"},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "census-quiet",
+      "selector": {"source_id": "sharing-census", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let policy = parse_policy_text(policy_text).expect("legacy parses");
+    let input = EvalInput::from_snapshot(&snapshot, "w14-scope".to_string()).expect("mixed admits");
+    let err = evaluate(&policy, &input).expect_err("legacy refuses mixed input");
+    assert_eq!(
+        err.message,
+        "profile mismatch: legacy policy pins 'synthetic-census-1', input carries no unanimous profile"
+    );
+}
+
+/// W15 (file arm): a versioned policy with a required source
+/// lacking a binding refuses structurally with the reader code.
+///
+/// RED: the 0.2.0 document refuses on its version, not its
+/// missing binding. The code-built arm lands with the model.
+#[test]
+fn policy_v2_form_required_source_without_binding_refuses() {
+    let text = r#"{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "w15-unbound",
+  "subject_scope": "w15-scope",
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1"}},
+  "required_sources": ["sharing-census", "object-lineage"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "census-quiet",
+      "selector": {"source_id": "sharing-census", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let err = parse_policy_text(text).expect_err("unbound required source refuses");
+    assert_eq!(err.code, "missing-binding");
+}
+
+/// W15 (code-built arm): the same structural refusal fires
+/// through the model gate on a mutated policy.
+#[test]
+fn policy_v2_form_required_source_without_binding_refuses_code_built() {
+    use memveil::model::policy::validate_policy;
+    let text = r#"{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "w15-code",
+  "subject_scope": "w15-scope",
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1", "object-lineage": "synthetic-lifetimes-1"}},
+  "required_sources": ["sharing-census", "object-lineage"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "census-quiet",
+      "selector": {"source_id": "sharing-census", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let mut policy = parse_policy_text(text).expect("bound parses");
+    policy.source_profiles.pop();
+    let err = validate_policy(&policy).expect_err("unbound required source refuses");
+    assert_eq!(err.code, "missing-binding");
+}
+
+/// Shipped example policies keep their legacy form: they
+/// parse as 0.1.0 with no per-source bindings, so no legacy
+/// result changes on any input that evaluates today.
+#[test]
+fn shipped_example_policies_keep_legacy_form() {
+    use memveil::model::policy::validate_policy;
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for name in [
+        "closed-scope.json",
+        "config-deviation.json",
+        "lifecycle-boundary.json",
+    ] {
+        let text = std::fs::read_to_string(root.join("examples/policies").join(name))
+            .expect("example readable");
+        let policy = parse_policy_text(&text).expect("example parses");
+        assert_eq!(policy.form, "0.1.0", "{name} stays legacy");
+        assert!(policy.source_profiles.is_empty(), "{name} binds nothing");
+        validate_policy(&policy).expect("example validates");
+    }
+}
+
+/// Census-plus-traversal snapshot, runtime-minted.
+///
+/// The sealed census snapshot gains a traversal row under a
+/// profile the W13 policy does not author, then re-mints.
+/// Fact lines stay untouched: rule capability derives from the
+/// fact source, so no line surgery is needed.
+fn census_traversal_snapshot() -> String {
+    let row = "{\n          \"source_id\": \"direct-map-census\",\n          \"capability\": \"census\",\n          \"profile_id\": \"synthetic-directmap-2\",\n          \"subject_id\": \"guest-direct-map\",\n          \"platform_cell\": \"ordinary-linux\",\n          \"address_namespace\": \"guest_physical\",\n          \"phase\": \"observed\",\n          \"status\": \"available\",\n          \"reason\": \"none\",\n          \"window\": {\"start_ns\": \"1500000000\", \"end_ns\": \"2500000000\"},\n          \"quality\": {\n            \"detail\": {\"status\": \"partial\", \"loss_count\": null},\n            \"aggregate\": {\"status\": \"partial\", \"loss_count\": null},\n            \"identity\": {\"status\": \"partial\", \"loss_count\": null},\n            \"baseline\": {\"status\": \"partial\", \"loss_count\": null},\n            \"terminal\": {\"status\": \"partial\", \"loss_count\": null}\n          }\n        }";
+    let sources_key = "\"sources\": [";
+    assert_eq!(SEALED_SNAPSHOT.matches(sources_key).count(), 1);
+    let sources_at = SEALED_SNAPSHOT.find(sources_key).expect("sources") + sources_key.len() - 1;
+    let sources_close = match_bracket(SEALED_SNAPSHOT, sources_at, b'[', b']');
+    let snapshot = format!(
+        "{},\n        {row}{}",
+        &SEALED_SNAPSHOT[..sources_close],
+        &SEALED_SNAPSHOT[sources_close..]
+    );
+    remint_snapshot_v3(&snapshot)
+}
+
+/// W13: a mismatched binding never violates; a binding-blocked
+/// rule beside a violating disjoint rule still reports violates
+/// overall.
+///
+/// RED: no versioned per-source policy form exists.
+#[test]
+fn policy_per_source_mismatch_never_violates() {
+    let snapshot = census_traversal_snapshot();
+    let policy_text = r#"{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "w13-mixed",
+  "subject_scope": "w13-scope",
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1", "direct-map-census": "synthetic-directmap-1"}},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "census-capped",
+      "selector": {"capability": "census"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    },
+    {
+      "rule_id": "census-inventory",
+      "selector": {"source_id": "sharing-census", "semantics": "inventory"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let policy = parse_policy_text(policy_text).expect("0.2.0 parses");
+    let input = EvalInput::from_snapshot(&snapshot, "w13-scope".to_string()).expect("mixed binds");
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(out.results.len(), 2);
+    let capped = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-capped")
+        .expect("capped rule");
+    assert_eq!(capped.result, "inconclusive");
+    assert!(
+        capped
+            .reason
+            .contains("binding blocked for 'direct-map-census' (profile mismatch)"),
+        "mismatch named: {}",
+        capped.reason
+    );
+    assert!(
+        capped.reason.contains("2 unexpected records"),
+        "hits disclosed: {}",
+        capped.reason
+    );
+    let inventory = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-inventory")
+        .expect("inventory rule");
+    assert_eq!(inventory.result, "violates");
+    assert_eq!(out.overall, "violates");
 }

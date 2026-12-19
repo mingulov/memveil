@@ -1,16 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Capture pipeline: collector state machine over a kernel source.
 
+pub mod budget;
+pub mod buffer_ledger;
+pub mod buffers;
 pub mod collector;
 pub mod correlation;
+pub mod direct_map;
+pub mod dma;
+pub mod dma_ledger;
 pub mod exposure_census;
+pub mod exposure_context_scan;
 pub mod exposure_records;
+pub mod host;
 pub mod journal_admission;
 pub mod journal_callers;
 pub mod journal_capture;
 pub mod journal_kernel;
 pub mod kernel;
 pub mod lifecycle;
+pub mod lifetime_resolver;
+pub mod lifetimes;
 pub mod live;
 pub mod liveness;
 pub mod loadcheck;
@@ -21,6 +31,7 @@ pub mod reader;
 pub mod regions;
 pub mod run;
 pub mod stop;
+pub mod swap_activity;
 pub mod tee;
 pub mod writer;
 
