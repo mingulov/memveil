@@ -184,7 +184,7 @@ pub(super) fn render(
         .map_or_else(|| "null".to_string(), q);
     let scope = row.map_or_else(|| "null".to_string(), scope_json);
     // This is the recorded mode, not a platform measurement. Legacy
-    // commitments authenticate neither the mode nor the synthetic bit.
+    // commitments bind neither the mode nor the synthetic bit.
     let provenance = if !final_verified {
         "unverified"
     } else if session.has_commitment && session.commitment.version == "4" {

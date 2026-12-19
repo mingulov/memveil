@@ -99,6 +99,7 @@ fn parse_receipt(scan: &mut Scanner<'_>) -> Result<Option<WorkloadReceipt>, Vali
     let mut fields = [None; KEYS.len()];
     if !object_is_empty(scan, FIELD)? {
         loop {
+            scan.skip_ws();
             let key = scan.parse_string(FIELD)?;
             expect_colon(scan, FIELD)?;
             let index = KEYS
@@ -155,6 +156,7 @@ pub(crate) fn parse_workload_boundary(
     let mut seen = [false; KEYS.len()];
     if !object_is_empty(scan, FIELD)? {
         loop {
+            scan.skip_ws();
             let key = scan.parse_string(FIELD)?;
             expect_colon(scan, FIELD)?;
             let index = KEYS

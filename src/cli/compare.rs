@@ -580,14 +580,33 @@ fn write_sample_json(out: &mut String, side: &ExtractedSide, id: &str, exact: bo
                 .map_or_else(|| "null".to_string(), number);
             let _ = write!(
                 out,
-                ", \"window_start_offset_ns\": {}, \"window_end_offset_ns\": {}, \"baseline_loss\": {}, \"bounded\": {}, \"terminal_settled\": {}, \"synthetic\": {}}}",
+                ", \"window_start_offset_ns\": {}, \"window_end_offset_ns\": {}, \"baseline_loss\": {}, \"bounded\": {}, \"terminal_settled\": {}, \"synthetic\": {}",
                 number(sample.start_offset_ns),
                 number(sample.end_offset_ns),
                 baseline_loss,
                 sample.bounded,
                 sample.terminal_settled,
-                sample.synthetic
+                if exact && !side.synthetic_committed {
+                    "null"
+                } else if sample.synthetic {
+                    "true"
+                } else {
+                    "false"
+                }
             );
+            if exact {
+                let provenance = if side.synthetic_committed {
+                    "committed-declaration"
+                } else {
+                    "unbound-declaration"
+                };
+                let _ = write!(
+                    out,
+                    ", \"synthetic_declared\": {}, \"synthetic_provenance\": \"{provenance}\"",
+                    sample.synthetic
+                );
+            }
+            out.push('}');
         }
         Err(reason) => {
             out.push_str("{\"value\": null, \"reason\": \"");

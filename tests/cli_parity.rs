@@ -117,7 +117,7 @@ fn no_verb_prints_usage_to_stderr() {
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with(
-        "usage: memveil <record|report|compare|activity|top|doctor|qualify|bind-profile|help|version> [args]\n"
+        "usage: memveil <record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]\n"
     ));
 }
 
@@ -364,13 +364,14 @@ fn help_bytes_pinned_rust() {
     // --version byte-pinned. Help prose describes the shipped
     // product (embedded objects, linked loader, explicit-only
     // minting); any wording change re-pins here deliberately.
-    const TOP_HELP: &str = r#"usage: memveil <record|report|compare|activity|top|doctor|qualify|bind-profile|help|version> [args]
+    const TOP_HELP: &str = r#"usage: memveil <record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   doctor        check which observations are available (passive by default)
   record        capture selected guest activity (root for eBPF tracing)
   report        inspect a capture or evaluate a policy offline
   compare       compare compatible measurements across two captures
+  profile       save and compare a local workload reference
   activity      find bounce and copy bursts, including between pool samples
   top           watch live, or replay a capture over time
 advanced:
@@ -387,13 +388,14 @@ Unmapping does not imply erasure. Exit 0 can include partial
 evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See docs/support.md.
 "#;
-    const HELP_VERB: &str = r#"usage: memveil <record|report|compare|activity|top|doctor|qualify|bind-profile|help|version> [args]
+    const HELP_VERB: &str = r#"usage: memveil <record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   doctor        check which observations are available (passive by default)
   record        capture selected guest activity (root for eBPF tracing)
   report        inspect a capture or evaluate a policy offline
   compare       compare compatible measurements across two captures
+  profile       save and compare a local workload reference
   activity      find bounce and copy bursts, including between pool samples
   top           watch live, or replay a capture over time
 advanced:
@@ -412,21 +414,36 @@ kernel fingerprints. See docs/support.md.
 "#;
     const COMPARE_HELP: &str = r#"usage: memveil compare LEFT RIGHT --left-role ROLE --right-role ROLE \
   --left-workload ID --right-workload ID --left-epoch N --right-epoch N \
-  [--metric ID ...] [--format text|json] [--show-samples]
+  [--metric ID ...] [--format text|json] [--show-samples] [--explain]
 
 Compare two captures metric by metric over paired baseline samples.
 Use --metric NAME across samples or --metric SOURCE/SAMPLE/NAME for one printed row.
 Each side binds a logical role, a caller-asserted workload id, and an
 explicit epoch; no side defaults. Compatible metrics carry exact
 deltas; the rest refuse per metric with a typed reason and no delta.
+--explain adds interpretation and next checks, not a safety verdict;
+it includes the retained samples and labels caller-asserted context.
 --show-samples adds retained values and their scope on each side. It
 does not change deltas, refusals, or exits.
 Each side must be sealed: sealed means its local integrity digest
 verifies. Roles are logical names, never capture ids. Exits: 0 exact rows,
 2 invalid request or capture with no rows, 4 refused rows.
 "#;
+    const PROFILE_HELP: &str = r#"usage: memveil profile save CAPTURE --output REFERENCE --workload ID --epoch N
+   or: memveil profile compare REFERENCE CANDIDATE --workload ID --epoch N
+       [--metric ID ...] [--format text|json]
+   or: memveil profile cleanup CAPTURE --expect temporary-private
+       --deadline DURATION [--format text|json] [--strict]
+
+Save a standalone copy of a sealed capture with a versioned reference.
+Workload is an opaque name, never a path; it and epoch are caller assertions.
+The reference includes the capture; no overwrite. Compare re-verifies it.
+A local integrity digest establishes consistency, not authenticity.
+Results are descriptive; a single pair is not a regression or safety verdict.
+Cleanup is synthetic-only; unqualified live state remains inconclusive.
+"#;
     const RECORD_HELP: &str = r#"usage: memveil record --output DIR [--object PATH]
-       [--duration SEC] [--max-events-bytes N]
+       [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]
        [--bridge PATH] [--profile ID|PATH]
        [--profiles-dir DIR] [--capability IDS]
        [--lc-object PATH] [--cp-object PATH]
@@ -447,6 +464,11 @@ common case is sudo memveil record --output DIR --duration 10.
 SEC defaults to 60; N defaults to 1073741824 (1 GiB, the replay
 default) and must lie in 131072..4294967296; a larger
 capture replays with the same --max-events-bytes.
+--observe-after-ms N opts into one completion receipt via stdin pipe.
+After readiness, send: complete SESSION EARLIEST_NS LATEST_NS
+then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.
+The normal duration and size limits still apply. The marker is
+controller-declared, and follow-up does not prove source coverage.
 Without --profile, the first validated profile passing
 full identity binding wins, then the first reference
 profile whose receipt verifies, else the first covering
@@ -803,6 +825,7 @@ Example:
         (&["--help"], TOP_HELP, 0),
         (&["help"], HELP_VERB, 0),
         (&["compare", "--help"], COMPARE_HELP, 0),
+        (&["profile", "--help"], PROFILE_HELP, 0),
         (&["record", "--help"], RECORD_HELP, 0),
         (&["report", "--help"], REPORT_HELP, 0),
         (&["top", "--help"], TOP_VERB_HELP, 0),

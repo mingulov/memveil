@@ -24,9 +24,13 @@ use crate::model::exposure::{
     ExposureObject, Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_combined_version,
     is_correlation, is_exposure_version, is_measurement, is_opaque_id,
 };
-use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
+use crate::model::integrity::{
+    COMMITMENT_VERSION, EMPTY_SHA256, INTEGRITY_KINDS, WORKLOAD_COMMITMENT_VERSION,
+    integrity_kind_index,
+};
 use crate::model::session::{
-    SESSION_SCHEMA_VERSION_EXPOSURE_V3, is_legacy_seal_version, parse_session,
+    SESSION_SCHEMA_VERSION_EXPOSURE_V3, SESSION_SCHEMA_VERSION_WORKLOAD, is_legacy_seal_version,
+    parse_session,
 };
 use crate::platform::hash::{Sha256, sha256_hex};
 use std::collections::HashMap;
@@ -76,6 +80,20 @@ const SOURCE_BOUNDS: [(&str, usize); 3] = [("hook", 256), ("backend", 64), ("pro
 /// cannot bind.
 fn session_contract(session: &[(String, JsonValue)]) -> Option<SealContract> {
     let version = sealed_str(session, "schema_version")?;
+    if version == SESSION_SCHEMA_VERSION_WORKLOAD {
+        // A workload boundary versions the session and commitment, not
+        // its event lines. This verifier has no journal-line contract;
+        // never admit such a stream, even if it happens to contain no
+        // journal rows. A separate native reader supports those captures.
+        if find_field(session, "journal").is_some() {
+            return None;
+        }
+        return match find_field(session, "exposure") {
+            Some(JsonValue::Object(_)) => Some(SealContract::Exposure),
+            None => Some(SealContract::Legacy),
+            _ => None,
+        };
+    }
     if version == EXPOSURE_LINE_VERSION
         || version == SESSION_SCHEMA_VERSION_EXPOSURE_V3
         || is_combined_version(version)
@@ -2944,10 +2962,12 @@ fn verify_session_lines(
     // typed-parsed session. A present commitment that does
     // not recompute, or whose version or algorithm is
     // unsupported, is invalid input, never a fallback to v1
-    // trust; only a recomputed version-3 commitment verifies.
-    // Snapshots without a commitment skip the seam and keep
-    // their event-sealed-only replay.
+    // trust; only a recomputed v3 or opted-in v4 commitment
+    // verifies. Older captures without a commitment keep
+    // event-sealed-only replay. A workload capture never does.
+    let workload = sealed_str(session, "schema_version") == Some(SESSION_SCHEMA_VERSION_WORKLOAD);
     let commitment_verified = match find_field(capture, "commitment") {
+        None if workload => return Err(SealError::new("commitment", "workload capture needs v4")),
         None => false,
         Some(_) => {
             let mut rendered = Vec::new();
@@ -2962,7 +2982,10 @@ fn verify_session_lines(
             if sha256_hex(canonical.as_bytes()) != typed.commitment.sealed_sha256 {
                 return Err(SealError::new("commitment", "commitment mismatch"));
             }
-            typed.commitment.version == "3"
+            matches!(
+                typed.commitment.version.as_str(),
+                COMMITMENT_VERSION | WORKLOAD_COMMITMENT_VERSION
+            )
         }
     };
     // The model integrity parser admits the ten legacy kinds
@@ -5315,6 +5338,63 @@ mod tests {
                 reference(&input)
             );
         }
+    }
+
+    #[test]
+    fn workload_capture_seal_requires_bound_v4_exposure_records() {
+        use crate::model::encode::encode_session;
+        use crate::model::workload::{WorkloadBoundary, WorkloadReceipt};
+
+        // Use the ordinary DMA synthetic fixture's admitted exposure lines;
+        // the additional boundary is authored test input, not a live claim.
+        let original = include_str!("../../examples/ordinary-dma-synthetic/session.json");
+        let events = include_str!("../../examples/ordinary-dma-synthetic/events.ndjson");
+        let verify = |session: &str| {
+            verify_capture_lines(
+                session,
+                SnapshotLines(
+                    events.split_inclusive('\n').map(Ok),
+                    std::marker::PhantomData,
+                ),
+            )
+        };
+        let mut session = parse_session(original.as_bytes()).unwrap();
+        assert!(session.synthetic);
+        let floor = session.window_start_ns;
+        let ceiling = session.window_end_ns - 1;
+        session.workload_boundary = Some(WorkloadBoundary {
+            readiness_ns: floor,
+            active_end_ns: ceiling,
+            requested_follow_up_ns: 10_000_000,
+            rejected: false,
+            receipt: Some(WorkloadReceipt {
+                completion_earliest_ns: floor,
+                completion_latest_ns: floor + 1,
+                received_ns: floor + 2,
+            }),
+        });
+        session.commitment.version = "4".into();
+        session.commitment.sealed_sha256 =
+            sha256_hex(canonical_commitment(&session).unwrap().as_bytes());
+        let sealed = encode_session(&session).unwrap();
+        let verified = verify(&sealed).unwrap();
+        assert!(verified.verified() && verified.commitment_verified());
+        assert_eq!(verified.lines(), events.lines().count() as u64);
+
+        // Same records and a syntactically valid but changed marker are
+        // invalid, not a downgrade to event-only verification.
+        session.workload_boundary.as_mut().unwrap().active_end_ns -= 1;
+        let tampered = encode_session(&session).unwrap();
+        assert_ne!(sealed, tampered);
+        assert!(verify(&tampered).is_err());
+
+        session.workload_boundary = None;
+        session.commitment.version = "2".into();
+        session.commitment.sealed_sha256 =
+            sha256_hex(canonical_commitment(&session).unwrap().as_bytes());
+        let legacy = verify(&encode_session(&session).unwrap()).unwrap();
+        assert!(legacy.verified());
+        assert!(!legacy.commitment_verified());
     }
 
     #[test]

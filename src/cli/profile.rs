@@ -18,12 +18,15 @@ pub fn profile_usage() -> String {
     concat!(
         "usage: memveil profile save CAPTURE --output REFERENCE --workload ID --epoch N\n",
         "   or: memveil profile compare REFERENCE CANDIDATE --workload ID --epoch N\n",
-        "       [--metric ID ...] [--format text|json]\n\n",
+        "       [--metric ID ...] [--format text|json]\n",
+        "   or: memveil profile cleanup CAPTURE --expect temporary-private\n",
+        "       --deadline DURATION [--format text|json] [--strict]\n\n",
         "Save a standalone copy of a sealed capture with a versioned reference.\n",
         "Workload is an opaque name, never a path; it and epoch are caller assertions.\n",
         "The reference includes the capture; no overwrite. Compare re-verifies it.\n",
         "A local integrity digest establishes consistency, not authenticity.\n",
-        "Results are descriptive; a single pair is not a regression or safety verdict.\n"
+        "Results are descriptive; a single pair is not a regression or safety verdict.\n",
+        "Cleanup is synthetic-only; unqualified live state remains inconclusive.\n"
     )
     .to_string()
 }
@@ -53,7 +56,24 @@ pub(crate) fn reference_json(
     let mut out = String::from("{\"format\":\"memveil-reference-v1\",\"workload\":");
     quote(workload, &mut out);
     out.push_str(",\"workload_provenance\":\"caller-asserted\",\"synthetic\":");
+    out.push_str(if !side.synthetic_committed {
+        "null"
+    } else if side.synthetic {
+        "true"
+    } else {
+        "false"
+    });
+    out.push_str(",\"synthetic_declared\":");
     out.push_str(if side.synthetic { "true" } else { "false" });
+    out.push_str(",\"synthetic_provenance\":");
+    quote(
+        if side.synthetic_committed {
+            "committed-declaration"
+        } else {
+            "unbound-declaration"
+        },
+        &mut out,
+    );
     out.push_str(",\"epoch\":");
     quote(&epoch.to_string(), &mut out);
     out.push_str(",\"capture_evidence\":\"session.json+events.ndjson\",\"session_sha256\":");
@@ -250,7 +270,7 @@ fn read_reference(dir: &str) -> Result<(String, String, String, String, String),
         return Err("invalid reference index");
     };
     let get = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-    if fields.len() != 9
+    if fields.len() != 11
         || !fields.iter().all(|(k, _)| {
             matches!(
                 k.as_str(),
@@ -258,6 +278,8 @@ fn read_reference(dir: &str) -> Result<(String, String, String, String, String),
                     | "workload"
                     | "workload_provenance"
                     | "synthetic"
+                    | "synthetic_declared"
+                    | "synthetic_provenance"
                     | "epoch"
                     | "capture_evidence"
                     | "session_sha256"
@@ -276,7 +298,12 @@ fn read_reference(dir: &str) -> Result<(String, String, String, String, String),
         || s("workload_provenance") != Some("caller-asserted")
         || s("capture_evidence") != Some("session.json+events.ndjson")
         || !matches!(get("observations"), Some(Json::Arr(_)))
-        || !matches!(get("synthetic"), Some(Json::Bool(_)))
+        || !matches!(get("synthetic"), Some(Json::Bool(_) | Json::Null))
+        || !matches!(get("synthetic_declared"), Some(Json::Bool(_)))
+        || !matches!(
+            s("synthetic_provenance"),
+            Some("committed-declaration" | "unbound-declaration")
+        )
     {
         return Err("unsupported reference format");
     }
@@ -317,8 +344,11 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
         };
     }
     let Some(mode) = args.first().map(String::as_str) else {
-        return fail("expected save or compare");
+        return fail("expected save, compare or cleanup");
     };
+    if mode == "cleanup" {
+        return crate::cli::profile_cleanup::run(&args[1..]);
+    }
     let mut pos = Vec::new();
     let mut output: Option<String> = None;
     let mut workload: Option<String> = None;
