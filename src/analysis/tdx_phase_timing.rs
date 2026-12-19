@@ -310,14 +310,16 @@ mod tests {
     }
 
     fn stage(finish: bool, result: i64, token: &str, epoch: u64, from: u64, to: u64) -> Event {
-        let mut ev = Event::default();
-        ev.has_fact = true;
-        ev.source_profile_id = "test-tdx".to_string();
-        ev.source_hook = "host:interfaces".to_string();
-        ev.source_backend = "fentry_fexit".to_string();
-        ev.source_measurement = "observed".to_string();
-        ev.source_correlation = "direct".to_string();
-        ev.ts_ns = to;
+        let mut ev = Event {
+            has_fact: true,
+            source_profile_id: "test-tdx".to_string(),
+            source_hook: "host:interfaces".to_string(),
+            source_backend: "fentry_fexit".to_string(),
+            source_measurement: "observed".to_string(),
+            source_correlation: "direct".to_string(),
+            ts_ns: to,
+            ..Event::default()
+        };
         ev.fact.source_id = "tdx-conversions".to_string();
         ev.fact.operation_id = token.to_string();
         ev.fact.epoch = epoch;
@@ -402,7 +404,7 @@ mod tests {
     fn a_quiet_complete_source_is_not_an_unavailable_source() {
         assert!(TdxTiming::new(&[]).is_none());
         let complete = coverage();
-        let quiet = TdxTiming::new(&[complete.clone()]).unwrap();
+        let quiet = TdxTiming::new(std::slice::from_ref(&complete)).unwrap();
         assert_eq!(quiet.status, "available");
         assert_eq!(quiet.summarize().unwrap().complete_pairs, 0);
         let mut partial = complete.clone();

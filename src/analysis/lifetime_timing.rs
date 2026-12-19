@@ -425,13 +425,15 @@ mod tests {
     }
 
     fn fact(direction: &str, from: u64, to: u64, result: i64) -> Event {
-        let mut ev = Event::default();
-        ev.has_fact = true;
-        ev.source_hook = "lifetimes:transitions".to_string();
-        ev.source_backend = "fentry_fexit".to_string();
-        ev.source_measurement = "observed".to_string();
-        ev.source_correlation = "direct".to_string();
-        ev.ts_ns = to;
+        let mut ev = Event {
+            has_fact: true,
+            source_hook: "lifetimes:transitions".to_string(),
+            source_backend: "fentry_fexit".to_string(),
+            source_measurement: "observed".to_string(),
+            source_correlation: "direct".to_string(),
+            ts_ns: to,
+            ..Event::default()
+        };
         ev.fact.source_id = "object-lineage".to_string();
         ev.fact.kind = LT_FACT_KIND.to_string();
         ev.fact.semantics = "lifecycle".to_string();
