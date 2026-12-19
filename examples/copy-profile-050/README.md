@@ -57,4 +57,4 @@ EX=examples/copy-profile-050
 The expected exit is 5. The 8,192 guest-wide original-to-bounce bytes
 exceed the 4,096-byte cap. Substitute `baseline` for equality and exit 0,
 or `partial` for incomplete coverage and exit 4. See the
-[rule contract](../../docs/exposure-policy.md#directional-cpu-copy-cap).
+“Directional CPU copy cap” section in `docs/exposure-policy.md`.

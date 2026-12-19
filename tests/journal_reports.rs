@@ -174,10 +174,9 @@ print("journal-oracle-ok")
 /// schema using the frozen contract tool's own validator.
 fn assert_schema_valid(generated: &std::path::Path) {
     let script = r#"
-import importlib.machinery, json, sys
-loader = importlib.machinery.SourceFileLoader("journal_contracts", "tools/validate-journal-contracts")
-contract = loader.load_module()
-contract.validate_document(json.load(open(sys.argv[1])), "report-v0.2.0")
+import json, runpy, sys
+contract = runpy.run_path("tools/validate-journal-contracts")
+contract["validate_document"](json.load(open(sys.argv[1])), "report-v0.2.0")
 print("schema-ok")
 "#;
     let out = Command::new("python3")

@@ -730,10 +730,17 @@ def stage_tracked_tree(root, commit, source, destination, *, include=None):
             for rel, oid, _mode in selected}
 
 
-def stage_gnu_report_schema(root, revision, staged):
-    # Stage only the exact current public report contract, not the legacy
-    # format inventory or similarly named nested schemas.
-    name = "report-v0.4.0.schema.json"
+GNU_SCHEMAS = ("report-v0.4.0.schema.json", "policy-v0.3.0.schema.json")
+
+
+def include_profile(rel):
+    return os.path.basename(rel) == "manifest.txt" or rel.endswith(".json")
+
+
+def stage_gnu_schema(root, revision, staged, name):
+    # Only current, top-level contracts belong in the installed documentation.
+    if name not in GNU_SCHEMAS:
+        fail("unexpected schema: " + name)
     dest = os.path.join(staged, "docs", "schemas")
     if revision != "export":
         digest = stage_tracked_tree(root, revision, "schemas", dest,
@@ -741,7 +748,7 @@ def stage_gnu_report_schema(root, revision, staged):
     else:
         source = os.path.join(root, "schemas", name)
         if not os.path.isfile(source) or os.path.islink(source):
-            fail("missing or aliased current report schema: " + name)
+            fail("missing or aliased current schema: " + name)
         digest = sha256_file(source)
         os.makedirs(dest, exist_ok=True)
         shutil.copy2(source, os.path.join(dest, name))
@@ -2401,7 +2408,7 @@ def main(argv):
         # A Git-free source export still has only its supplied file tree.
         expected_data = {}
         for source, include in (
-                ("profiles", lambda rel: os.path.basename(rel) == "manifest.txt" or rel.endswith(".json")),
+                ("profiles", include_profile),
                 ("docs", lambda rel: rel.endswith(".md")),
                 ("examples", None), ("LICENSES", None)):
             dest = os.path.join(staged, source)
@@ -2431,10 +2438,11 @@ def main(argv):
             if not os.path.isfile(os.path.join(staged, "docs", name)):
                 fail("missing docs/%s" % name)
         try:
-            schema_path, schema_digest = stage_gnu_report_schema(root, memveil_rev, staged)
+            for name in GNU_SCHEMAS:
+                path, digest = stage_gnu_schema(root, memveil_rev, staged, name)
+                expected_data[path] = digest
         except (ValueError, subprocess.CalledProcessError) as err:
             fail(str(err))
-        expected_data[schema_path] = schema_digest
         for leaf in ("real-capture", "lifecycle-copy"):
             example = os.path.join(staged, "examples", leaf)
             for name in ("events.ndjson", "session.json"):

@@ -36,10 +36,12 @@ review rule for later changes live in
 
 ## Directional CPU copy cap
 
-Use [policy 0.3.0](../schemas/policy-v0.3.0.schema.json) with
-`report --policy` to cap repeated CPU copy bytes in one direction.
-Try the [synthetic rule](../examples/copy-profile-050/policy.json) from
-the extracted bundle.
+Use policy 0.3.0 with `report --policy` to cap repeated CPU copy bytes
+in one direction. The schema is `schemas/policy-v0.3.0.schema.json`
+in the portable bundle and source tree. Look under `docs/schemas/` in
+the GNU archive or `/usr/share/memveil/docs/schemas/` for DEB and RPM.
+
+Try the synthetic rule from the root of either extracted archive.
 
 ```sh
 EX=examples/copy-profile-050

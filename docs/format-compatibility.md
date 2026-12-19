@@ -114,11 +114,10 @@ from these formats.
   note says. Session and event 0.3.0 are current
   instead of reserved: readers accept them and exposure captures
   produce them (fact lines only for events; legacy records keep
-  their versions per record). Standalone policy 0.2.0 is likewise
-  current for the authored policy files in
-  [exposure policy](exposure-policy.md), with 0.1.0 retained as an
-  accepted input. No schema
-  number may be reused. Old schema files remain immutable.
+  their versions per record). The [policy reader](exposure-policy.md)
+  accepts exposure policies 0.2.0 and 0.1.0. Policy 0.3.0 specifies
+  a directional copy cap over a whole capture. No schema number may
+  be reused. Old schema files remain immutable.
 
 The [integrity and recovery contract](capture-integrity.md) specifies the
 required fields, literal-byte verification, quality demotion, durable

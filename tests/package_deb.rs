@@ -253,6 +253,7 @@ fn file_list_exact() {
         .map(|rel| format!("usr/share/memveil/docs/{rel}"))
         .collect();
     docs.insert("usr/share/memveil/docs/schemas/report-v0.4.0.schema.json".to_string());
+    docs.insert("usr/share/memveil/docs/schemas/policy-v0.3.0.schema.json".to_string());
     docs.extend(
         repo_tree_files(&root, "examples", "")
             .into_iter()
