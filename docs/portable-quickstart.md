@@ -11,7 +11,7 @@ For a GitHub Release, verify the downloaded tarball before unpacking
 with a current, authenticated GitHub CLI:
 
 ```sh
-gh attestation verify memveil-0.4.0-linux-x86_64-musl.tar.gz --repo mingulov/memveil
+gh attestation verify memveil-0.5.0-linux-x86_64-musl.tar.gz --repo mingulov/memveil
 ```
 
 Local and PR candidates have no release provenance.
@@ -26,7 +26,7 @@ has the same name as the standalone executable, so keep that executable
 outside the extraction directory. Set `version` to the release version.
 
 ```sh
-version=0.5.0  # local candidate, use 0.4.0 for the published example above
+version=0.5.0
 tar -xzf "memveil-${version}-linux-x86_64-musl.tar.gz"
 cd "memveil-${version}-linux-x86_64-musl"
 ```
@@ -43,7 +43,7 @@ Inspect the machine without attaching probes:
 ./bin/memveil doctor
 ```
 
-On a 0.5.0 development bundle, follow [First run on an unfamiliar guest](first-run.md)
+Follow [First run on an unfamiliar guest](first-run.md)
 for a useful local report. This does not require a reference, provider connection or guest attestation.
 
 The [offline tour](observations-quick-tour.md) walks through real copy

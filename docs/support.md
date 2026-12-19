@@ -1,12 +1,11 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil support envelope (development bundle 0.5.0)
+# MemVeil support envelope (research preview 0.5.0)
 
 ## Capabilities by mode
 
 This preview includes the ordinary, inventory, guest-control and experimental
-guest-interface sources listed below. `0.5.0` is a development version; it does not mean the
-original lifecycle-qualified preview or full confidential first
-release has passed its gates.
+guest-interface sources listed below. Lifecycle qualification remains open.
+Live collection on SNP, TDX and Hyper-V confidential VMs remains unqualified.
 
 | Capability | Shipping collection | Offline/laboratory boundary |
 | --- | --- | --- |

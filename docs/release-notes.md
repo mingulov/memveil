@@ -1,9 +1,12 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil release notes
 
-## 0.5.0 candidate: workload behavior profiles (unpublished)
+## 0.5.0 — Workload behavior profiles for Linux x86-64
 
-New in 0.5.0: save and compare local workload references.
+This research preview lets you save and compare local workload references.
+For a first experiment, download `memveil-0.5.0-linux-x86_64-musl.tar.gz`
+and follow [the first-run guide](https://github.com/mingulov/memveil/blob/v0.5.0/docs/first-run.md).
+Live collection on SNP, TDX and Hyper-V confidential VMs remains unqualified.
 Start with [Compare an owned workload](behavior-profile.md). You can save a
 reusable local reference, compare an update, and see an actionable reason
 instead of a misleading zero when the source or metric is missing. Specify
@@ -30,7 +33,7 @@ region policy distinguishes an observed restoration, a still-open obligation,
 a failed conversion, and uncertainty. All six positive/negative policy
 examples are **synthetic**. An ordinary Linux file read can demonstrate
 receipt handling and partial inventory without measuring private/shared state.
-The 0.5.0 workload-profile candidate preserves existing event versions.
+Version 0.5.0 preserves existing event versions.
 The older immutable schemas and unmarked recording behavior stay unchanged.
 
 ## 0.4.0 — Linux x86-64 R&D preview
