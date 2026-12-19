@@ -571,6 +571,10 @@ type RetainedSamples = BTreeMap<String, BTreeMap<String, Result<RetainedSample, 
 pub struct ExtractedSide {
     /// Capture session id.
     pub session_id: String,
+    /// Exact bytes of the session used to derive this comparison.
+    pub(crate) session_digest: String,
+    /// Event digest verified against those same session bytes.
+    pub(crate) event_digest: String,
     /// True when the side is commitment-verified and settled:
     /// only then do samples project delta-bearing captures.
     pub usable: bool,
@@ -852,6 +856,8 @@ pub(crate) fn extract_side_with_readouts(
     }
     Ok(ExtractedSide {
         session_id: session.session_id.clone(),
+        session_digest: crate::platform::hash::sha256_hex(session_text.as_bytes()),
+        event_digest: session.integrity.events_sha256.clone(),
         usable,
         unavailable_reason,
         samples,

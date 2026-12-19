@@ -6,6 +6,7 @@ use memveil::capture::collector::EXIT_REFUSAL;
 use memveil::cli::bind::{bind_usage, run_bind};
 use memveil::cli::compare::{compare_usage, run_compare_os};
 use memveil::cli::doctor::{doctor_usage, run_doctor_os};
+use memveil::cli::profile::{profile_usage, run_profile_os};
 use memveil::cli::qualify::{qualify_usage, run_qualify};
 use memveil::cli::record::{record_usage, run_record};
 use memveil::cli::report::{
@@ -23,13 +24,14 @@ use std::process::ExitCode;
 /// Usage text for the memveil program.
 fn top_usage() -> String {
     concat!(
-        "usage: memveil <record|report|compare|activity|top|doctor|qualify|bind-profile|help|version> [args]\n",
+        "usage: memveil <record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]\n",
         "\n",
         "Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:\n",
         "  doctor        check which observations are available (passive by default)\n",
         "  record        capture selected guest activity (root for eBPF tracing)\n",
         "  report        inspect a capture or evaluate a policy offline\n",
         "  compare       compare compatible measurements across two captures\n",
+        "  profile       save and compare a local workload reference\n",
         "  activity      find bounce and copy bursts, including between pool samples\n",
         "  top           watch live, or replay a capture over time\n",
         "advanced:\n",
@@ -126,8 +128,8 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
         // top-level text.
         if let Some(second) = raw.get(1).and_then(|w| w.to_str()) {
             match second {
-                "record" | "report" | "compare" | "activity" | "top" | "doctor" | "qualify"
-                | "bind-profile" => {
+                "record" | "report" | "compare" | "profile" | "activity" | "top" | "doctor"
+                | "qualify" | "bind-profile" => {
                     return Dispatch::VerbHelp {
                         verb: second.to_string(),
                     };
@@ -149,7 +151,12 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
     if verb == "--embedded-manifest" {
         return Dispatch::EmbeddedManifest;
     }
-    if verb == "report" || verb == "doctor" || verb == "compare" || verb == "activity" {
+    if verb == "report"
+        || verb == "doctor"
+        || verb == "compare"
+        || verb == "profile"
+        || verb == "activity"
+    {
         return Dispatch::RunOs {
             verb: verb.to_string(),
             rest: raw[1..].to_vec(),
@@ -212,6 +219,7 @@ fn main() -> ExitCode {
                 "record" => record_usage(),
                 "report" => report_usage(),
                 "compare" => compare_usage(),
+                "profile" => profile_usage(),
                 "activity" => memveil::cli::activity::usage(),
                 "top" => top_verb_usage(),
                 "doctor" => doctor_usage(),
@@ -247,6 +255,8 @@ fn main() -> ExitCode {
                 run_top_os(&rest)
             } else if verb == "activity" {
                 memveil::cli::activity::run_os(&rest)
+            } else if verb == "profile" {
+                run_profile_os(&rest)
             } else if verb == "compare" {
                 run_compare_os(&rest)
             } else {

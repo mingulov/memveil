@@ -13,7 +13,7 @@
 #   cargo build --release --locked --offline   # at the root
 #   scripts/package-tarball.py --out dist
 #   scripts/package-rpm.py --work build/rpm --out dist \
-#       --bundle "$PWD/dist/memveil-0.4.0"
+#       --bundle "$PWD/dist/memveil-0.5.0"
 #
 # The Version tag tracks the engine version printed by
 # `memveil version` (bump together; the package gate fails
@@ -54,7 +54,7 @@ AutoReq: no
 %global __os_install_post %{nil}
 
 Name: memveil
-Version: 0.4.0
+Version: 0.5.0
 # Pinned across hosts: only the build-host header (the
 # packager defines _buildhost to build.invalid). Release
 # keeps the distro %{?dist} expansion, so the same source
@@ -272,6 +272,9 @@ EOF
 %dir /var/lib/memveil/receipts
 
 %changelog
+* Sat Dec 19 2026 MemVeil contributors <noreply@github.com> - 0.5.0-1
+- Build the 0.5.0 research candidate.
+
 * Fri Dec 18 2026 MemVeil contributors <noreply@github.com> - 0.4.0-1
 - Build the 0.4.0 observation and offline analysis candidate.
 

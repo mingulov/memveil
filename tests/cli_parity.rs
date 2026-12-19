@@ -504,20 +504,28 @@ Unmapping does not imply erasure. Exit 0 can include partial
 evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See docs/support.md.
 "#;
-    const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix] [--allow-partial]
+    const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix|source-quality] [--allow-partial]
        [--strict] [--policy FILE] [--long-lived-after DURATION]
        [--max-line-bytes N] [--max-session-bytes N]
-       [--max-events-bytes N] DIR
+       [--max-events-bytes N]
+       [--source ID] [--source-profile PROFILE] [--require-channels CHANNELS] DIR
 
 Explain one capture: the common case is memveil report DIR
 (no root needed). Read the capture in DIR, reduce its events
 to metrics, and print one report on stdout. Diagnostics go to
 stderr. Counts always cover the whole capture window.
 
-  --format NAME     text (default), json, markdown, conversion-timing, or virtio-hook-mix.
+  --format NAME     text (default), json, markdown, conversion-timing, virtio-hook-mix, or source-quality.
                     conversion-timing is experimental JSON for retained
                     journal, object-lifetimes or TDX callback intervals.
                     virtio-hook-mix reports retained queue hook types.
+                    source-quality is experimental JSON for a verified source.
+  --source ID       exact registered source id for source-quality.
+  --source-profile PROFILE
+                    optional exact profile id for source-quality.
+  --require-channels CHANNELS
+                    required comma-separated quality channels for source-quality.
+                    Names: detail,aggregate,identity,baseline,terminal.
   --allow-partial   recover a verified checkpoint prefix, or
                     allow a truncated legacy final record.
   --strict          exit 4 unless the report verdict is
@@ -549,6 +557,9 @@ a proved strict violation exits 5, incomplete strict
 evidence exits 4, and a non-strict run shows the policy
 result with exit 0. Invalid input or
 usage exits 2; corrupt final captures are never recovered.
+source-quality independently exits 0 when requested channels
+qualify, or 4 when withheld. It does not use --strict, --policy,
+--allow-partial or --long-lived-after.
 
 Research preview for ordinary Linux guests. Live collection is
 unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.
@@ -786,7 +797,7 @@ Example:
   sudo memveil bind-profile --output my-host.json --object attempt.bpf.o
   sudo memveil bind-profile --output my-host.json --object attempt.bpf.o --profile-id my-host
 "#;
-    const VERSION_OUT: &str = r#"memveil-0.4.0
+    const VERSION_OUT: &str = r#"memveil-0.5.0
 "#;
     let cases: &[(&[&str], &str, i32)] = &[
         (&["--help"], TOP_HELP, 0),

@@ -342,13 +342,15 @@ pub fn compare_usage() -> String {
     concat!(
         "usage: memveil compare LEFT RIGHT --left-role ROLE --right-role ROLE \\\n",
         "  --left-workload ID --right-workload ID --left-epoch N --right-epoch N \\\n",
-        "  [--metric ID ...] [--format text|json] [--show-samples]\n",
+        "  [--metric ID ...] [--format text|json] [--show-samples] [--explain]\n",
         "\n",
         "Compare two captures metric by metric over paired baseline samples.\n",
         "Use --metric NAME across samples or --metric SOURCE/SAMPLE/NAME for one printed row.\n",
         "Each side binds a logical role, a caller-asserted workload id, and an\n",
         "explicit epoch; no side defaults. Compatible metrics carry exact\n",
         "deltas; the rest refuse per metric with a typed reason and no delta.\n",
+        "--explain adds interpretation and next checks, not a safety verdict;\n",
+        "it includes the retained samples and labels caller-asserted context.\n",
         "--show-samples adds retained values and their scope on each side. It\n",
         "does not change deltas, refusals, or exits.\n",
         "Each side must be sealed: sealed means its local integrity digest\n",
@@ -371,6 +373,7 @@ struct CompareArgs {
     metrics: Vec<String>,
     format_json: bool,
     show_samples: bool,
+    explain: bool,
 }
 
 /// True for a bounded ASCII label without controls: the workload shape.
@@ -392,10 +395,14 @@ fn parse_compare_args(args: &[String]) -> Result<CompareArgs, String> {
     let mut metrics: Vec<String> = Vec::new();
     let mut format: Option<String> = None;
     let mut show_samples = false;
+    let mut explain = false;
     let mut index = 0;
     while index < args.len() {
         let word = &args[index];
-        if word == "--show-samples" {
+        if word == "--explain" {
+            explain = true;
+            show_samples = true;
+        } else if word == "--show-samples" {
             show_samples = true;
         } else if word == "--left-role"
             || word == "--right-role"
@@ -486,6 +493,7 @@ fn parse_compare_args(args: &[String]) -> Result<CompareArgs, String> {
         metrics,
         format_json,
         show_samples,
+        explain,
     })
 }
 
@@ -497,7 +505,7 @@ fn compare_failed(detail: &str) -> i64 {
     }
 }
 
-fn json_escape(text: &str, out: &mut String) {
+pub(crate) fn json_escape(text: &str, out: &mut String) {
     for ch in text.chars() {
         match ch {
             '\\' => out.push_str("\\\\"),
@@ -581,6 +589,62 @@ fn write_sample_json(out: &mut String, side: &ExtractedSide, id: &str) {
     }
 }
 
+// A comparison is descriptive, not a security or regression verdict.
+// Existing row compatibility and exit semantics remain authoritative.
+fn explanation(row: &Comparison) -> (&'static str, &'static str) {
+    if row.compatibility == "compatible" {
+        return match row.delta {
+            Some(0) => (
+                "no-observed-change",
+                "Repeat the matched runs and include an idle control.",
+            ),
+            Some(_) => (
+                "observed-change",
+                "Repeat matched runs to assess variability before calling this a regression.",
+            ),
+            None => (
+                "inconclusive",
+                "Inspect sample availability and measurement scope; collect comparable values before retrying.",
+            ),
+        };
+    }
+    let next = match row.reason.as_str() {
+        "metric-missing" | "source-unavailable" => {
+            "Restore the missing source and metric on both captures, then rerun the comparison."
+        }
+        "profile-mismatch" | "source-meaning-change" => {
+            "Check the changed profile or source meaning; preserve the old reference and establish a new baseline if incompatible."
+        }
+        "session-uncommitted" | "legacy-input" => {
+            "Use finalized captures with verified integrity; a local digest proves consistency, not authenticity."
+        }
+        "terminal-unsettled" => {
+            "Restore terminal coverage and record a finalized capture before comparing this metric."
+        }
+        "workload-mismatch" | "workload-unknown" => {
+            "Verify the workload and completed units; caller labels alone do not prove identity."
+        }
+        "clock-mismatch" | "clock-unknown" | "window-mismatch" | "source-window-unbound" => {
+            "Check clock and source windows and collect comparable observations before retrying."
+        }
+        "scope-mismatch" | "device-binding-mismatch" | "source-mismatch" => {
+            "Match measurement scope and device binding; do not infer missing attribution."
+        }
+        "unit-mismatch" | "unit-unknown" => {
+            "Use measurements with the same known units; do not infer a conversion."
+        }
+        "partial-census" | "sample-ambiguous" => {
+            "Restore complete, unambiguous source coverage before retrying."
+        }
+        _ => {
+            "Inspect the refusal reason and restore comparable measurement coverage before retrying."
+        }
+    };
+    ("inconclusive", next)
+}
+
+const INTERPRETATION_LIMITS: &str = "A single pair describes retained observations, not reproducibility, safety, payload content, or process attribution.";
+
 fn render_compare_text(
     args: &CompareArgs,
     left: &ExtractedSide,
@@ -605,6 +669,10 @@ fn render_compare_text(
         args.right_role,
         right.session_id,
     );
+    if args.explain {
+        out.push_str(INTERPRETATION_LIMITS);
+        out.push('\n');
+    }
     for row in rows {
         let delta = row.delta.map(|value| value.to_string());
         out.push_str(&format!(
@@ -621,6 +689,12 @@ fn render_compare_text(
             },
             workload_note,
         ));
+        if args.explain {
+            let (interpretation, next) = explanation(row);
+            out.push_str(&format!(
+                "  interpretation: {interpretation}; next: {next}\n"
+            ));
+        }
         if args.show_samples {
             write_sample_text(&mut out, "left", left, &row.metric_id);
             write_sample_text(&mut out, "right", right, &row.metric_id);
@@ -640,6 +714,10 @@ fn render_compare_json(
     if args.left_workload != args.right_workload {
         out.push_str("\", \"right_workload\": \"");
         json_escape(&args.right_workload, &mut out);
+    }
+    if args.explain {
+        out.push_str("\", \"explanation_format\": \"comparison-explanation-v1\", \"interpretation_limits\": \"");
+        json_escape(INTERPRETATION_LIMITS, &mut out);
     }
     out.push_str("\", \"workload_provenance\": \"caller-asserted\", \"left_epoch\": ");
     out.push_str(&args.left_epoch.to_string());
@@ -685,6 +763,14 @@ fn render_compare_json(
         out.push_str("\", \"scope\": \"");
         json_escape(&row.scope, &mut out);
         out.push('"');
+        if args.explain {
+            let (interpretation, next) = explanation(row);
+            out.push_str(", \"interpretation\": \"");
+            json_escape(interpretation, &mut out);
+            out.push_str("\", \"next_step\": \"");
+            json_escape(next, &mut out);
+            out.push('"');
+        }
         if args.show_samples {
             out.push_str(", \"left_sample\": ");
             write_sample_json(&mut out, left, &row.metric_id);
@@ -704,6 +790,12 @@ fn render_compare_json(
 /// to stderr. Invalid requests and captures exit 2 with no
 /// rows; refused rows exit 4; exact rows exit 0.
 pub fn run_compare(args: &[String]) -> i64 {
+    run_compare_bound(args, None)
+}
+
+/// Compare while requiring the actual extracted left-side bytes to match
+/// the reference index. Digests bind consistency, not authenticity.
+pub(crate) fn run_compare_bound(args: &[String], expected: Option<(&str, &str, &str)>) -> i64 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         match write_stdout(&compare_usage()) {
             Ok(()) => return EXIT_OK,
@@ -726,6 +818,16 @@ pub fn run_compare(args: &[String]) -> i64 {
         Ok(side) => side,
         Err(detail) => return compare_failed(&format!("left capture: {detail}")),
     };
+    if let Some((session_digest, event_digest, index_text)) = expected {
+        if left.session_digest != session_digest || left.event_digest != event_digest {
+            return compare_failed("reference capture differs from its index");
+        }
+        let rebuilt =
+            crate::cli::profile::reference_json(&left, &parsed.left_workload, parsed.left_epoch);
+        if rebuilt.as_deref() != Ok(index_text) {
+            return compare_failed("reference observations differ from verified capture");
+        }
+    }
     let right = match extract_side_with_readouts(
         std::path::Path::new(&parsed.right),
         &parsed.right_workload,

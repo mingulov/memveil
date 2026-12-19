@@ -10,9 +10,11 @@ pub mod bind;
 pub mod compare;
 pub mod doctor;
 pub mod durations;
+pub mod profile;
 pub mod qualify;
 pub mod record;
 pub mod report;
+mod source_quality;
 pub mod top;
 mod virtio_hook_mix;
 
