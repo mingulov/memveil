@@ -21,7 +21,9 @@ For that candidate's checksums, save both assets in one directory and use
 if you downloaded only the portable files. The archive's `BUILD.json`
 identifies the source commit, executable and embedded BPF objects.
 
-Unpack the verified bundle. Set `version` to the version in the filename:
+Unpack the verified bundle in a fresh directory. The extracted directory
+has the same name as the standalone executable, so keep that executable
+outside the extraction directory. Set `version` to the release version.
 
 ```sh
 version=0.4.0
@@ -41,7 +43,9 @@ Inspect the machine without attaching probes:
 ./bin/memveil doctor
 ```
 
-Replay the bundled attempt-only capture as JSON:
+The [offline tour](observations-quick-tour.md) walks through real copy
+activity, a synthetic memory conversion failure and a policy check.
+To start with the smallest example, replay the attempt-only capture.
 
 ```sh
 ./bin/memveil report --format json examples/real-capture

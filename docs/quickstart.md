@@ -1,24 +1,22 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil quickstart (development bundle 0.4.0)
 
-MemVeil captures swiotlb bounce **attempts**, mapping **lifetimes**,
-and executed **copies** on x86-64 Linux and replays them offline as
-text, JSON, or Markdown. Attempts are try-counts; actual copies come
-from the copy channel. This bundle runs from any directory: no
-compiler, network, or source checkout needed. The
-[capability table](support.md#capabilities-by-mode) distinguishes the
-shipping collector, offline reducers and laboratory probes.
-Lifecycle/copy collection is admitted through the live
-interface checks on covered kernels (see the support
-envelope) or a machine-local receipt (advanced, step 6); a full
-confidential release is not yet qualified. The GNU package uses the host libc and dynamic loader plus its bundled
-libgcc. The separate portable musl executable needs no host libc.
-See the [portable quickstart](portable-quickstart.md) and the
-[offline observation tour](observations-quick-tour.md) for unpack-and-run examples.
+Use MemVeil to investigate how a Linux guest moves data through
+I/O buffers. Start with a simple question about your workload.
+Which devices triggered bounce attempts? To measure actual copies
+or mapping lifetimes, select those channels separately. The
+[offline tour](observations-quick-tour.md) shows why the counts differ
+and how to check for unexpected activity.
 
-System packages install the same layout instead: see
-[installed packages](install.md) for the `.deb`/`.rpm`
-install, use, and uninstall flow.
+This guide uses an ordinary x86-64 Linux guest. MemVeil studies
+runtime memory sharing for confidential computing research.
+Live collection on confidential VMs remains unqualified. See the
+[capability table](support.md#capabilities-by-mode) for each source.
+
+The GNU tarball below uses the host libc and dynamic loader plus
+bundled libgcc. The [portable bundle](portable-quickstart.md) needs
+no host libc. Both can replay offline without a compiler or root.
+See [package installation](install.md) for Debian and RPM.
 
 The first run needs no qualification: inspect the host
 (step 2), record attempts (step 3), and replay offline
@@ -33,11 +31,9 @@ extra lifecycle/copy channels.
     ./bin/memveil version        # memveil-0.4.0, exit 0
     ./bin/memveil help           # verb list, exit 0
 
-This flow uses the tarball binary, which is byte-identical
-to the matrix-run `.deb` binary (one canonical binary; see
-release notes, Known issues). `MANIFEST.json` records the
-sha256 of every payload file plus the source revisions;
-re-hash any file to confirm it.
+`MANIFEST.json` records the source revisions and SHA-256 digest of
+each payload file. The [release notes](release-notes.md) describe
+the evidence available for each build.
 
 ## 2. Inspect the host (unprivileged, passive)
 
@@ -61,7 +57,7 @@ needs a capture of your own.
 
 ## 3. Record one capture (privileged, attempt-only)
 
-Recording needs root (BPF load plus tracefs). BPF objects
+Attempt tracing needs root (BPF load plus tracefs). BPF objects
 are embedded in the binary with the loader statically
 linked, so no flags or environment setup are needed
 and plain `sudo` works:
@@ -142,20 +138,18 @@ which demands a `complete` verdict; exit 2 is invalid input.
 Empty is not unavailable: an idle capture reports
 `bounce_attempts = 0` with complete detail quality, while rows
 without their event source render `unavailable` with a reason.
-A torn final line exits 2; rerun with `--allow-partial` to
-drop the torn tail and report the loss instead (exit 0 with a
-partial verdict, exit 4 only under `--strict`).
-Removed whole lines are different: they still report
-`detail: complete_for_scope loss=0` with lower counts (see
-Known issues in `release-notes.md`). See
-`troubleshooting.md` for the recovery.
+For incomplete files, check the [capture integrity guide](capture-integrity.md)
+before attempting recovery. A finalized capture whose integrity check
+fails is rejected. Legacy inputs without integrity metadata can only
+provide partial evidence.
 
 ## 5. Worked example
 
     ./bin/memveil report --format text examples/real-capture
 
-Thirty real bounce attempts, fully lossless detail, with the
-provenance and limitations each rendered beside the numbers.
+The report shows 30 bounce attempts, 2,940 requested bytes and zero
+recorded detail loss. The historical capture lacks integrity verification.
+Copy totals are unavailable because this run only traced attempts.
 The captured kernel/profile decision and measured scope are historical
 claims about that capture, not admission of the current reader host.
 Duration uses the recorded window with exact integer arithmetic; JSON
@@ -176,23 +170,14 @@ Qualification now lives in [the bundle-only qualify
 path](profiles.md#bundle-only-qualify-path-from-quickstart).
 The receipt does not hash the memveil executable; re-run `qualify` after any reinstall/upgrade.
 
-## Limits in one paragraph
+## Limits
 
-Attempt collection with default-pool samples at start, on a
-best-effort 1 s cadence (4,096 routine samples, then
-pressurized-only persists up to 64), and close when debugfs
-is readable. Opportunistic samples with possible gaps cannot
-diagnose sustained pressure alone; no pressure finding does
-not mean no pressure. Lifecycle and executed copies are
-qualified on the one admitted profile or a machine-local
-receipt only; sharing transitions and
-physical unions are unavailable, never inferred. One narrow bound
-profile plus per-host receipts, with no broad kernel qualification.
-Captures are written mode
-0600. There is no configuration file, daemon, or network
-access. Replay needs nothing live (see `performance.md` for
-targets and historical development measurements). Open mappings
-are live state, never automatic leaks (`resource-limits.md`).
-Findings are observations, not host-access or attestation
-verdicts (`support.md`). See `support.md` for the tested
-envelope and `privacy.md` for exactly what a capture contains.
+A pool sample reports usage at one instant. Identical samples can hide
+copy activity between them. An open mapping at capture end can still be
+in use. See [measurement windows](measurement-windows.md) and
+[resource limits](resource-limits.md) before interpreting either result.
+
+Recording writes private capture files. Check [capture contents](privacy.md)
+before sharing them. MemVeil cannot establish what the host read or
+whether a page became private again. See [support](support.md) for
+coverage and [performance](performance.md) for historical measurements.
