@@ -52,8 +52,9 @@ a merge; the items here do not.
 - `memveil report --policy POLICY CAPTURE` evaluates scoped evidence.
   A retained positive finding can survive incomplete coverage; a
   claim of absence still requires sealed, settled, complete evidence.
-  See the [worked queue-policy example](../examples/policies/README.md)
-  for both outcomes from the same synthetic capture.
+  See `examples/policies/README.md` in the unpacked bundle or
+  `/usr/share/memveil/docs/examples/policies/README.md` in a DEB or RPM
+  install for both outcomes from the same synthetic capture.
 - Rules with no source dimension claim every source:
   adding catalog sources moves existing policies from
   conforms toward inconclusive or unavailable, which

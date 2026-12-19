@@ -37,13 +37,15 @@ bundle root, for example:
 
 The native reader checks the capture and reports its integrity status.
 For an independent shape check, use a JSON Schema 2020-12 validator and
-the schema named by each record's own version. This example uses
-[`session-v0.3.2.schema.json`](../schemas/session-v0.3.2.schema.json) for
-`session.json`, [`event-v0.3.0.schema.json`](../schemas/event-v0.3.0.schema.json)
-for each `events.ndjson` row, and
-[`report-v0.4.0.schema.json`](../schemas/report-v0.4.0.schema.json) for the
-JSON report. Shape validation is not independent recomputation or proof
-of how an observation was acquired.
+the schema named by each record's own version. In the source checkout or
+portable archive, this example uses `schemas/session-v0.3.2.schema.json`
+for `session.json`, `schemas/event-v0.3.0.schema.json` for each
+`events.ndjson` row, and `schemas/report-v0.4.0.schema.json` for the JSON
+report. The GNU archive ships the report schema at
+`docs/schemas/report-v0.4.0.schema.json`; DEB and RPM install it under
+`/usr/share/memveil/docs/schemas/`. Use the source checkout or portable
+archive for the session and event schemas. Shape validation is not
+independent recomputation or proof of how an observation was acquired.
 
 ## Owned-DMA ledger (`tests/vm/oracle_ledger.py`)
 

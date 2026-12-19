@@ -27,8 +27,9 @@ work=$(mktemp -d)
 bash examples/ordinary-storage-io/run.sh preflight "$workload" "$work"
 ```
 
-The [ordinary DMA guide](../../docs/ordinary-io.md) gives the full
-idle/active commands. The active runner uses Python 3 and the bundle's
+The full idle/active commands are in `docs/ordinary-io.md` in the
+unpacked bundle or `/usr/share/memveil/docs/ordinary-io.md` in a DEB or RPM
+install. The active runner uses Python 3 and the bundle's
 native recorder; it does not raise privileges. This example instead
 uses the rootless mapping and context scope, not DMA:
 
