@@ -6,7 +6,7 @@ and are copies actually happening? MemVeil records SWIOTLB
 bounce attempts, mapping lifetimes and executed copies from
 inside an x86-64 Linux guest, and replays captures offline.
 
-**0.4.0 release candidate.** In addition to SWIOTLB attempts, lifetimes,
+**0.4.0 R&D preview.** In addition to SWIOTLB attempts, lifetimes,
 copies and pool samples, the development line adds DMA paths, shared
 buffers, guest configuration changes, and specifically admitted journal,
 lifetime and guest-interface observations. Use `report` and `top` for one
@@ -20,7 +20,7 @@ a compiled path from evidence that it works on a named platform.
 
 > **What this RnD release is — and is not**
 >
-> MemVeil 0.4.0 is a research-and-development candidate for
+> MemVeil 0.4.0 is a research-and-development preview for
 > explaining SWIOTLB bounce behaviour and guest-view sharing
 > from inside an ordinary x86-64 Linux guest. It records bounce
 > *attempts* (try-counts and requested bytes), mapping lifetimes,
@@ -32,7 +32,8 @@ a compiled path from evidence that it works on a named platform.
 >   qualified on AMD SEV-SNP, Intel TDX, or Hyper-V confidential
 >   guests. One historical SEV-SNP run exists (older binary);
 >   TDX has not been run. Ordinary-Linux results do not transfer.
->   MemVeil performs **no attestation** and its output is **not evidence about what a host or hypervisor did or could read**, and not a verdict on guest confidentiality.
+>   MemVeil performs **no guest attestation** and its output is not
+>   evidence of what a host or hypervisor did or could read.
 >   `doctor`'s guest line (e.g. `guest: snp`) is a kernel-reported
 >   signal, not platform proof.
 > - **Attempts are not copies, and inner success is not DMA
@@ -72,11 +73,12 @@ a compiled path from evidence that it works on a named platform.
 >   contain a per-boot identifier, device PCI names, and
 >   kernel/build hashes: share a capture like you would share a
 >   `dmesg` — deliberately, not anonymously.
-> - **Privilege.** Recording needs root in the initial user
+> - **Privilege.** BPF tracing needs root in the initial user
 >   namespace (BPF load + tracefs); there is no supported
->   capabilities-only mode. Replay (`report`, `top DIR`) and
->   passive `doctor` are unprivileged and make no network
->   connections. This is an RnD prerelease: verify downloads
+>   capabilities-only mode. The hookless `mapping-inventory` and
+>   `exposure-context` capabilities can run without root. Replay
+>   (`report`, `top DIR`) and passive `doctor` are unprivileged
+>   and make no network connections. This is an R&D prerelease: verify downloads
 >   (signed `SHA256SUMS.txt` for 0.2.0, `SHA256SUMS` plus
 >   `gh attestation verify` after); build from source if you
 >   need a stronger chain.
@@ -93,11 +95,21 @@ A rebuilt package or matching kernel name alone earns no qualification.
 
 ## Use
 
-The portable Linux x86-64 candidate uses a static executable, distributed
-as `memveil-0.4.0-linux-x86_64-musl` and with licenses and examples in
-`memveil-0.4.0-linux-x86_64-musl.tar.gz`. Candidate artifacts are not a
-published release. Check the accompanying digests with `sha256sum -c SHA256SUMS`
-from the download directory. A checksum identifies bytes, not a supported
+For a first run on Linux x86-64, use the static musl bundle from the
+[0.4.0 R&D release](https://github.com/mingulov/memveil/releases/tag/v0.4.0).
+It needs neither a host glibc loader nor installed Rust. With a recent,
+authenticated GitHub CLI, download and verify the asset before extracting:
+
+```sh
+asset=memveil-0.4.0-linux-x86_64-musl.tar.gz
+gh release download v0.4.0 --repo mingulov/memveil --pattern "$asset"
+gh attestation verify "$asset" --repo mingulov/memveil
+tar -xzf "$asset"
+cd memveil-0.4.0-linux-x86_64-musl
+./bin/memveil report --format json examples/real-capture
+```
+
+Build provenance identifies the file and its build, not a supported
 kernel or guest. The GNU packages have separate runtime requirements.
 
 For the Debian package:

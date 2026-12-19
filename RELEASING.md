@@ -1,24 +1,25 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Releasing
 
-Releases ship as GitHub Releases from version tags. Push `vX.Y.Z`
-and the `release` workflow (`.github/workflows/release.yml`)
-builds the bundle, `.deb`, and `.rpm` fresh from the tag,
-publishes the release with SHA256SUMS plus the frozen SBOM,
-and attests the subjects with stock SLSA provenance. Verify
-with `gh attestation verify <file>`. No seals, no custody,
-no per-commit ceremony: per-commit sealing returns no
-earlier than 1.0, if ever.
+Releases ship as GitHub Releases from version tags. The `release`
+workflow builds a static Linux x86-64 musl bundle and standalone
+executable as well as the GNU tar, Debian and RPM packages. It creates
+one checksum list and attaches the existing GNU SPDX SBOM. The build job
+attests these exact files with GitHub build provenance.
+
+The publish job stages all assets on a draft, downloads them back, checks
+their bytes and verifies the portable tarball against the release workflow
+and exact tag commit. Only then does the release become visible. Build
+provenance is not live hardware qualification.
 
 ## Portable pull-request candidate
 
 The read-only `portable candidate` workflow on a pull request uploads a
 `portable-<version>` artifact, then qualifies the downloaded executable and
-tarball. It does not create GitHub Releases. The portable and GNU native
-artifacts are different builds: static-musl baseline Linux x86-64 versus
-GNU x86-64-v3 with a declared glibc floor. The existing tag workflow below
-still builds and publishes the GNU format; it does not attach these
-portable candidates.
+tarball. It does not create GitHub Releases or release attestations. The
+release rebuilds those artifacts from the exact tag instead of promoting
+a pull-request artifact. The musl and GNU packages remain distinct:
+static Linux x86-64 baseline versus GNU x86-64-v3 with a glibc floor.
 
 To build the same portable file layout locally from a clean checkout, use
 the pinned Rust and eBPF toolchains (see [build](docs/build.md)), binutils,
@@ -52,9 +53,13 @@ test -z "$(git status --porcelain)" || echo "REFUSING: dirty tree"
 grep -m1 '^version = ' Cargo.toml
 ```
 
-Tag only a clean tree whose `Cargo.toml` version matches the
-tag. A rerun of the same tag fails instead of replacing
-uploaded files; rollback is a new tag.
+Tag only the verified commit on main, with matching `Cargo.toml` version.
+Never move an existing tag. The publish job can resume an unpublished
+draft only if the entire asset list and exact bytes match its staged
+payload. It never replaces assets or edits a published release. If a
+draft contains incomplete or different files, inspect it before retrying.
+To retry a failed publication step, rerun the failed jobs so it uses the
+same build artifact.
 
 ## Operator order
 
@@ -64,16 +69,24 @@ uploaded files; rollback is a new tag.
    mismatch), release notes in `docs/release-notes.md`,
    everything green on CI.
 2. Apply the light rule above on the release commit.
-3. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-4. Watch the `release` workflow: the `build` job records
-   HEAD, builds the bundle, `.deb`, `.rpm`, SBOM, and
-   SHA256SUMS; the `publish` job creates the GitHub
-   Release and attests the subjects.
-5. Verify from a clean machine:
-   `gh release download vX.Y.Z` plus `gh attestation verify
-   <file> --repo mingulov/memveil`.
+3. Tag the exact reviewed main commit and push that tag with an account
+   authorized to trigger the workflow:
+   `git tag vX.Y.Z <verified-main-commit> && git push origin refs/tags/vX.Y.Z`.
+4. Watch the tag's `release` workflow. Confirm the publish job verified the
+   downloaded draft archive and the release is visible.
+5. On a clean machine with current, authenticated GitHub CLI, verify a fresh download:
 
-## Local build (same commands the workflow runs)
+   ```sh
+   tag=v0.4.0
+   file="memveil-${tag#v}-linux-x86_64-musl.tar.gz"
+   source_commit=... # full reviewed commit from the release run
+   gh release download "$tag" --repo mingulov/memveil --pattern "$file"
+   gh attestation verify "$file" --repo mingulov/memveil \
+     --signer-workflow mingulov/memveil/.github/workflows/release.yml \
+     --source-ref "refs/tags/$tag" --source-digest "$source_commit" --deny-self-hosted-runners
+   ```
+
+## Local GNU build
 
 Prerequisites: Rust 1.100.0 (`rust-toolchain.toml`),
 nightly-2026-05-20 plus bpf-linker 0.10.4 for the eBPF

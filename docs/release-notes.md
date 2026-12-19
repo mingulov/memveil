@@ -1,8 +1,18 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil 0.4.0 release notes (candidate)
+# MemVeil 0.4.0 — Linux x86-64 R&D preview
 
-0.4.0 adds guest-side observation channels and offline comparisons. This
-is a development candidate, not an announcement of a published release.
+Start with the static musl tarball. It includes the executable, reference
+profiles, schemas, examples and license notices, and needs neither a host
+glibc loader nor installed Rust. GNU tar, Debian and RPM packages are also
+available. Build provenance applies to the downloaded files, not hardware
+or capture completeness.
+
+0.4.0 adds guest-side observation channels and offline comparisons.
+The ordinary hookless mapping and egress context sources can run without
+root. Live DMA and confidential-guest collection are not qualified by
+this release; the bundled DMA, DMA-BUF, and TDX cases are synthetic replay
+examples. Exit 0 can contain partial observations; use `report --strict`
+when completeness is required.
 
 | What changed since 0.3.0 | What the observation can establish | What it cannot establish |
 |---|---|---|
@@ -15,7 +25,7 @@ is a development candidate, not an announcement of a published release.
   named measurements, source windows/quality, and retained fact and object
   counts in report schema 0.4.0. Missing samples are not converted to zero.
 
-The hardened 0.4.0 ordinary-Linux candidate retains the earlier attempt,
+The 0.4.0 ordinary-Linux preview retains the earlier attempt,
 mapping-lifecycle, copy and pool channels. The [support table](support.md)
 distinguishes candidate paths, admission requirements and platform limits.
 An older trace replay proves reader compatibility, not a new live run.
