@@ -6,6 +6,10 @@ disk you intend to exercise**, with at least 64 MiB free. Use a disposable
 ordinary guest and its test filesystem, not production storage. The
 helper requires Bash, GNU coreutils, grep, and util-linux `findmnt`.
 
+For Btrfs subvolumes with an anonymous filesystem device number, the
+helper requires a visible block-device mount source. Use a separate tmpfs
+for the capture output. The subvolume number cannot supply block counters.
+
 From the unpacked bundle root:
 
 ```sh
@@ -170,3 +174,37 @@ control brackets and requested follow-up were verified; it is not a policy
 pass, copy measurement or suitability decision. Exit 3 preserves partial
 results and labels unattempted trials. No automatic baseline, idle subtraction
 or expected-traffic threshold is derived from these controls.
+
+## Optional SWIOTLB copy controls
+
+Use this selection only in a disposable, approved guest with existing
+collection privileges, Linux 6.11 or later, matching BTF and an admitted
+profile. Set `PROFILE` to that profile ID or path. Prepare the owned file
+and separate private capture parent as above. Pick a fresh output directory.
+
+```sh
+python3 examples/ordinary-storage-io/run-window.py --memveil ./bin/memveil \
+  --profile "$PROFILE" --capability attempt-trace,copy-actual --duration 4 \
+  --observe-after-ms 250 --max-events-bytes 8388608 --local-controls 142 \
+  "$workload" "$work/copy-controls"
+```
+
+The same selector and profile go to passive diagnosis and recording.
+Refusal stops the trial without requesting additional privileges or
+substituting another capability. A successful timing receipt requires
+a verified v4 commitment with the selected copy profile and the ordered
+`fentry:swiotlb_bounce`, `fexit:swiotlb_bounce` descriptor. The
+`copy_source` field reports the descriptor's quality and capture-wide
+retained record count. A partial source can retain zero records while
+actual work remains unknown. Even a positive count cannot attribute work
+to this read. `workload_exercised` and the independent path witness stay
+null until separately established.
+
+For marked runs, inspect `readiness_ns`, `completion_earliest_ns`,
+`completion_latest_ns` and `active_end_ns` in the receipt. The controller
+brackets the whole operation, so the gap between the completion bounds
+can include all its work. The readiness phase ends before the earliest
+bound. The fixed follow-up starts strictly after the latest bound.
+Finalization time never extends it. Compare the same phase in each block
+and keep the exact durations. A timing success alone cannot establish
+that the active source settled or that repeated runs are comparable.

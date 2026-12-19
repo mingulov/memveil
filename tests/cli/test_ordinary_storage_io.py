@@ -109,6 +109,12 @@ class OrdinaryStorage(unittest.TestCase):
         self.assertIn("of=/dev/null", read)
         self.assertIn("count=64", read)
 
+    def test_virtual_btrfs_device_requires_verified_block_source(self):
+        out = self.invoke("prepare", self.root, TEST_MOUNT="btrfs 0:36", TEST_FILE_DEV="0:36")
+        self.assertEqual(out.returncode, 3)
+        self.assertIn("Btrfs backing device", out.stderr)
+        self.assertEqual(self.calls(), [])
+
     def test_memory_filesystem_and_device_mismatch_refuse_before_write(self):
         out = self.invoke("prepare", self.root, TEST_MOUNT="tmpfs 0:39")
         self.assertEqual(out.returncode, 3, out.stderr)

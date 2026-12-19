@@ -27,6 +27,14 @@ class RegionResidenceComparison(unittest.TestCase):
             self.assertEqual(saved.returncode, 0, saved.stderr)
             return run("compare", profile, FIXTURES / name, "--format", "json", *work)
 
+    def test_one_sided_experiment_context_withholds_state_delta(self):
+        result = self.compare("slow", *WORK, "--context", "kernel=6.11")
+        self.assertEqual(result.returncode, 4, result.stderr)
+        state = json.loads(result.stdout)["state_residence"]
+        self.assertEqual(state["reason"], "context-missing")
+        self.assertIsNone(state["delta"])
+        self.assertIsNotNone(state["candidate"]["episode_history"])
+
     def test_exact_native_durations_for_matched_fast_and_slow(self):
         for name, union, tail in [("fast", "0", "0"), ("slow", "196608000000", "48000000")]:
             with self.subTest(candidate=name):

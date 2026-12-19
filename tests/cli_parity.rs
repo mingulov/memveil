@@ -430,9 +430,9 @@ verifies. Roles are logical names, never capture ids. Exits: 0 exact rows,
 2 invalid request or capture with no rows, 4 refused rows.
 "#;
     const PROFILE_HELP: &str = r#"usage: memveil profile save CAPTURE --output REFERENCE --workload ID --epoch N
-       [--completed-bytes BYTES] [--input-class ID]
+       [--completed-bytes BYTES] [--input-class ID] [--context KEY=ID ...]
    or: memveil profile compare REFERENCE CANDIDATE --workload ID --epoch N
-       [--completed-bytes BYTES] [--input-class ID] [--vary ID]
+       [--completed-bytes BYTES] [--input-class ID] [--context KEY=ID ...] [--vary ID]
        [--metric ID ...] [--format text|json]
    or: memveil profile residence CAPTURE [--format text|json]
    or: memveil profile cleanup CAPTURE --expect temporary-private
@@ -440,6 +440,8 @@ verifies. Roles are logical names, never capture ids. Exits: 0 exact rows,
 
 Save a standalone copy of a sealed capture with a versioned reference.
 Workload is an opaque name, never a path; it, epoch and completed bytes are caller assertions.
+For live comparisons declare kernel, device, driver, runtime, settings, concurrency and background.
+Use --vary KEY for one changed context field. Missing or unknown fields withhold deltas.
 The reference includes the capture; no overwrite. Compare re-verifies it.
 A local integrity digest establishes consistency, not authenticity.
 Results are descriptive; a single pair is not a regression or safety verdict.

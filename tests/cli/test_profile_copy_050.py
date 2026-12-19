@@ -16,6 +16,34 @@ EX = ROOT / "examples" / "observations-compare"
 
 
 class CopyProfile(unittest.TestCase):
+    def test_declared_driver_change_withholds_phase_deltas_and_ratios(self):
+        fixtures = ROOT / "examples" / "copy-profile-050"
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = Path(tmp) / "reference"
+            common = ["--workload", "trial", "--epoch", "1", "--completed-bytes", "4096",
+                      "--input-class", "generated", "--context", "kernel=6.11",
+                      "--context", "runtime=1", "--context", "device=disk",
+                      "--context", "settings=4k", "--context", "concurrency=1",
+                      "--context", "background=quiet"]
+            save = subprocess.run([BIN, "profile", "save", fixtures / "baseline", "--output",
+                                   ref, *common, "--context", "driver=a"], capture_output=True)
+            self.assertEqual(save.returncode, 0, save.stderr)
+            command = [BIN, "profile", "compare", ref, fixtures / "changed", *common,
+                       "--context", "driver=b"]
+            result = subprocess.run([*command, "--format", "json"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 4, result.stderr)
+            copy = json.loads(result.stdout)["copy_activity"]
+            self.assertIsNotNone(copy["reference"]["capture"]["retained"])
+            self.assertEqual(copy["reference"]["completion_uncertainty_ns"], "0")
+            for phase in ("readiness_comparison", "post_comparison"):
+                self.assertEqual(copy[phase]["reason"], "context-mismatch")
+                self.assertIsNone(copy[phase]["delta_bytes"])
+                self.assertIsNone(copy[phase]["normalized"])
+            text = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(text.returncode, 4, text.stderr)
+            self.assertIn("context-mismatch", text.stdout)
+            self.assertNotIn("exact rationals", text.stdout)
+
     def test_equal_declared_rate_does_not_hide_changed_raw_copy_total(self):
         fixtures = ROOT / "examples" / "copy-profile-050"
         with tempfile.TemporaryDirectory() as tmp:

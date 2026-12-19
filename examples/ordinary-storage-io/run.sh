@@ -26,9 +26,22 @@ mount_device() {
         refuse 'could not resolve storage mount'
     [[ $spec != *$'\n'* ]] || refuse 'storage mount is ambiguous'
     read -r fs dev extra <<<"$spec"
-    [[ -n $fs && -z $extra && $dev =~ ^[1-9][0-9]*:[0-9]+$ &&
+    # Btrfs assigns an anonymous st_dev to each subvolume. Check the
+    # actual source independently, retaining only the filesystem ID.
+    if [[ $fs == btrfs && -z $extra && $dev =~ ^0:[0-9]+$ ]]; then
+        local source
+        source=$(findmnt -rn --nofsroot -o SOURCE --target "$1") ||
+            refuse 'cannot identify Btrfs backing device'
+        [[ $source == /dev/* && $source != *$'\n'* && -b $source ]] ||
+            refuse 'cannot verify Btrfs backing device'
+        dev=$(stat -Lc '%Hd:%Ld' -- "$1")
+        [[ $dev =~ ^0:[0-9]+$ && $(stat -fLc '%T' -- "$1") == btrfs ]] ||
+            refuse 'cannot verify Btrfs subvolume'
+    else
+        [[ -n $fs && -z $extra && $dev =~ ^[1-9][0-9]*:[0-9]+$ &&
         $fs != tmpfs && $fs != ramfs && $fs != overlay ]] ||
         refuse 'select an owned directory on a block-backed mount (not tmpfs or overlay)'
+    fi
     [[ $(stat -Lc '%Hd:%Ld' -- "$1") == "$dev" ]] ||
         refuse 'mounted device does not match the actual path'
     printf '%s\n' "$dev"
@@ -72,6 +85,7 @@ diskstats_fields() {
 # Mounted block counters are optional and ambient. Print literal snapshots,
 # not a delta assigned to this file (other consumers may use the device).
 block_counts() {
+    [[ $1 != 0:* ]] || return 1
     local path="/sys/dev/block/$1/stat" reads sectors rest fields source
     if [[ -r $path ]] && read -r reads _ sectors rest <"$path" &&
         counter_u64 "$reads" && counter_u64 "$sectors"; then
@@ -139,6 +153,10 @@ case ${1-} in
                 refuse 'could not identify capture parent device'
             [[ $capture_dev != "$dev" ]] ||
                 refuse "capture parent and workload share mounted device $dev; choose a different filesystem for capture"
+            if [[ $dev == 0:* ]]; then
+                [[ $(findmnt -rn -o FSTYPE --target "$capture") == tmpfs ]] ||
+                    refuse 'use a separate tmpfs capture parent for a Btrfs workload'
+            fi
             counters=unavailable
             if block_counts "$dev" >/dev/null; then
                 counters=available

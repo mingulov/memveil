@@ -82,6 +82,17 @@ if verb == "record":
         assert command == "complete" and identity == "test-session"
         session["schema_version"] = "0.3.4"
         session["capture"]["commitment"] = {"version": "4"}
+        if "attempt-trace,copy-actual" in args and case != "copy-unbound":
+            session["capture"]["copy_capability_binding"] = "1"
+            session["capture"]["integrity"] = {"kinds": {"copy": "2"}}
+            hooks = ["fentry:swiotlb_bounce", "fexit:swiotlb_bounce"]
+            if case == "copy-wrong-order":
+                hooks.reverse()
+            if case == "copy-single-hook":
+                hooks.pop()
+            session["capabilities"] = {"copy_bytes": {
+                "status": "partial", "profile_id": "other" if case == "copy-wrong-profile" else "example-id",
+                "hooks": hooks}}
         end = int(upper) + (5_000_000 if case in ("follow-up-short", "local-short") else 10_000_000)
         session["capture"]["window"]["end_ns"] = str(end + 1)
         session["workload_boundary"] = {
@@ -175,6 +186,48 @@ class OrdinaryStorageWindow(unittest.TestCase):
 
     def series(self):
         return json.loads((self.output / "local-controls.json").read_text())
+
+    def test_copy_selector_keeps_timing_separate_from_path_and_source_quality(self):
+        selector = "attempt-trace,copy-actual"
+        proc = self.controls(extra=("--capability", selector))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for args in self.verbs():
+            if args[0] in ("doctor", "record"):
+                self.assertEqual(args[args.index("--capability") + 1], selector)
+                self.assertEqual(args[args.index("--profile") + 1], "example-id")
+        for row in self.series()["trials"]:
+            self.assertEqual(row["copy_source"]["status"], "partial")
+            self.assertEqual(row["copy_source"]["retained_records"], "2")
+            self.assertIsNone(row["control"]["path_witness"])
+            self.assertIsNone(row["copy_source"]["workload_exercised"])
+            self.assertLessEqual(int(row["readiness_ns"]), int(row["completion_earliest_ns"]))
+            self.assertLess(int(row["completion_earliest_ns"]), int(row["completion_latest_ns"]))
+            self.assertEqual(int(row["active_end_ns"]) - int(row["completion_latest_ns"]), 10_000_000)
+
+    def test_copy_selection_refuses_missing_profile_marker_and_doctor_denial(self):
+        selector = ("--capability", "attempt-trace,copy-actual")
+        for opts in (selector, (*selector, "--observe-after-ms", "10", "--profile", "")):
+            self.assertEqual(self.invoke(extra=opts).returncode, 2)
+            self.assertFalse(self.output.exists())
+        self.assertEqual(self.controls("local-denied", selector).returncode, 3)
+        self.assertEqual([x[0] for x in self.verbs()], ["doctor"])
+
+    def test_copy_missing_binding_keeps_timing_and_withholds_success(self):
+        opts = ("--capability", "attempt-trace,copy-actual", "--observe-after-ms", "10")
+        for case, reason in (("copy-unbound", "copy-descriptor-unavailable"),
+                             ("copy-single-hook", "copy-descriptor-unavailable"),
+                             ("copy-wrong-order", "copy-descriptor-unavailable"),
+                             ("copy-wrong-profile", "copy-descriptor-unavailable"),
+                             ("follow-up-short", "incomplete-follow-up"),
+                             ("short-read", "direct-read-failed")):
+            proc = self.invoke(case, extra=opts)
+            self.assertEqual(proc.returncode, 3, proc.stderr)
+            row = self.receipt()
+            self.assertEqual(row["reason"], reason)
+            if case == "copy-unbound":
+                self.assertEqual(row["post_workload_observed_ns"], "10000000")
+                self.assertIsNone(row.get("copy_source"))
+            shutil.rmtree(self.output)
 
     def test_local_controls_balance_positions_keep_held_out_and_never_promote_path(self):
         result = self.controls()

@@ -38,6 +38,77 @@ class ReferenceWorkflow(unittest.TestCase):
              "--workload", workload, "--epoch", "1", "--metric", "pool-used-bytes",
              "--format", "json"], capture_output=True, text=True, check=False)
 
+    def test_experiment_context_is_bound_and_gates_explicit_metrics(self):
+        labels = dict(kernel="6.11", device="disk", driver="virtio", runtime="v1",
+                      settings="4k", concurrency="1", background="idle")
+
+        def flags(context):
+            return [arg for k, v in context.items() for arg in ("--context", f"{k}={v}")]
+
+        common = ["--workload", "trial", "--epoch", "1"]
+
+        def compare(context, *extra):
+            return subprocess.run(
+                [BIN, "profile", "compare", self.ref, EX / "changed", *common,
+                 "--metric", "pool-used-bytes", "--format", "json", *flags(context), *extra],
+                capture_output=True, text=True)
+
+        save = [BIN, "profile", "save", self.capture, "--output", self.ref, *common]
+        for bad in ("extra=test", "driver=/secret", "driver=" + "a" * 129, "driver=bad cmd"):
+            proc = subprocess.run([*save, "--context", bad], capture_output=True)
+            self.assertEqual(proc.returncode, 2)
+            self.assertFalse(self.ref.exists())
+        self.assertEqual(subprocess.run([*save, *flags(labels)], capture_output=True).returncode, 0)
+        index = self.ref / "reference.json"
+        self.assertEqual(json.loads(index.read_text())["context"], labels)
+        for field in labels:
+            proc = compare({**labels, field: "changed"})
+            self.assertEqual(proc.returncode, 4, proc.stderr)
+            doc = json.loads(proc.stdout)
+            self.assertEqual(doc["comparison_context"]["field"], field)
+            self.assertEqual(doc["comparison_context"]["reason"], "context-mismatch")
+            self.assertIsNone(doc["rows"][0]["delta"])
+            self.assertIsNotNone(doc["rows"][0]["left_sample"]["value"])
+        self.assertEqual(compare(labels).returncode, 0)
+        self.assertEqual(compare({}).returncode, 4)
+        self.assertEqual(compare({**labels, "driver": "unknown"}, "--vary", "driver").returncode, 4)
+        self.assertEqual(compare(labels, "--vary", "settings").returncode, 4)
+        self.assertEqual(compare(labels, "--context", "device=disk").returncode, 2)
+        self.assertEqual(compare(labels, "--vary", "invalid").returncode, 2)
+        self.assertEqual(compare({**labels, "settings": "8k", "driver": "other"},
+                                 "--vary", "settings").returncode, 4)
+        varied = compare({**labels, "settings": "8k"}, "--vary", "settings")
+        self.assertEqual(varied.returncode, 0, varied.stderr)
+        self.assertEqual(json.loads(varied.stdout)["rows"][0]["delta"], "4096")
+        index.write_text(index.read_text().replace('"virtio"', '"other"'))
+        self.assertEqual(compare(labels).returncode, 2)
+
+    def test_captured_kernel_and_resolved_driver_can_contradict_matching_labels(self):
+        for key in ("driver", "kernel"):
+            with self.subTest(field=key):
+                ref = self.root / key
+                session = self.capture / "session.json"
+                data = json.loads(session.read_text())
+                data["environment"]["evidence"] = [{"type": "provenance", "source": "kernel.release",
+                                                     "interpretation": "6.12" if key == "kernel" else "6.11"}]
+                session.write_text(json.dumps(data))
+                driver = "wrong" if key == "driver" else "synthetic-test"
+                args = ["--workload", "trial", "--epoch", "1", "--context", "device=testdev0",
+                        "--context", "kernel=6.11", "--context", f"driver={driver}",
+                        "--context", "settings=4k", "--context", "concurrency=1",
+                        "--context", "runtime=batch", "--context", "background=quiet"]
+                save = subprocess.run([BIN, "profile", "save", self.capture, "--output", ref, *args],
+                                      capture_output=True)
+                self.assertEqual(save.returncode, 0, save.stderr)
+                result = subprocess.run([BIN, "profile", "compare", ref, EX / "changed", *args,
+                                         "--metric", "pool-used-bytes", "--format", "json"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 4, result.stderr)
+                doc = json.loads(result.stdout)
+                self.assertEqual(doc["comparison_context"]["reason"], "context-capture-conflict")
+                self.assertEqual(doc["comparison_context"]["field"], key)
+                self.assertIsNone(doc["rows"][0]["delta"])
+
     def test_reference_is_portable_and_compare_reports_observed_change(self):
         saved = self.save()
         self.assertEqual(saved.returncode, 0, saved.stderr)
