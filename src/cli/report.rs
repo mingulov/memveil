@@ -12,6 +12,8 @@
 //! failure on an accepted report is an internal error and exits 1.
 //! An oversized render exits 2 via report_failed, mirroring invalid input.
 
+use super::source_quality;
+pub use super::source_quality::SourceQualityRequest;
 use super::virtio_hook_mix::{Replay as VirtioHookMixReplay, VIRTIO_HOOK_MIX_FORMAT};
 use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
@@ -115,6 +117,8 @@ pub struct ReportOptions {
     pub dir: String,
     /// Authored policy file to evaluate; `None` skips evaluation.
     pub policy: Option<String>,
+    /// Independent explicit source quality request.
+    pub source_quality: Option<SourceQualityRequest>,
     /// Per-record byte cap.
     pub max_line_bytes: usize,
     /// Session-file byte cap.
@@ -133,6 +137,7 @@ impl Default for ReportOptions {
             long_lived_after_ns: 0,
             dir: String::new(),
             policy: None,
+            source_quality: None,
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
             max_session_bytes: DEFAULT_MAX_SESSION_BYTES,
             max_events_bytes: DEFAULT_MAX_EVENTS_BYTES,
@@ -165,20 +170,28 @@ pub fn final_capture_summary(text: &str, path: &str, capture_exit: i64) -> i64 {
 /// Usage text for the report verb.
 pub fn report_usage() -> String {
     concat!(
-        "usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix] [--allow-partial]\n",
+        "usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix|source-quality] [--allow-partial]\n",
         "       [--strict] [--policy FILE] [--long-lived-after DURATION]\n",
         "       [--max-line-bytes N] [--max-session-bytes N]\n",
-        "       [--max-events-bytes N] DIR\n",
+        "       [--max-events-bytes N]\n",
+        "       [--source ID] [--source-profile PROFILE] [--require-channels CHANNELS] DIR\n",
         "\n",
         "Explain one capture: the common case is memveil report DIR\n",
         "(no root needed). Read the capture in DIR, reduce its events\n",
         "to metrics, and print one report on stdout. Diagnostics go to\n",
         "stderr. Counts always cover the whole capture window.\n",
         "\n",
-        "  --format NAME     text (default), json, markdown, conversion-timing, or virtio-hook-mix.\n",
+        "  --format NAME     text (default), json, markdown, conversion-timing, virtio-hook-mix, or source-quality.\n",
         "                    conversion-timing is experimental JSON for retained\n",
         "                    journal, object-lifetimes or TDX callback intervals.\n",
         "                    virtio-hook-mix reports retained queue hook types.\n",
+        "                    source-quality is experimental JSON for a verified source.\n",
+        "  --source ID       exact registered source id for source-quality.\n",
+        "  --source-profile PROFILE\n",
+        "                    optional exact profile id for source-quality.\n",
+        "  --require-channels CHANNELS\n",
+        "                    required comma-separated quality channels for source-quality.\n",
+        "                    Names: detail,aggregate,identity,baseline,terminal.\n",
         "  --allow-partial   recover a verified checkpoint prefix, or\n",
         "                    allow a truncated legacy final record.\n",
         "  --strict          exit 4 unless the report verdict is\n",
@@ -210,6 +223,9 @@ pub fn report_usage() -> String {
         "evidence exits 4, and a non-strict run shows the policy\n",
         "result with exit 0. Invalid input or\n",
         "usage exits 2; corrupt final captures are never recovered.\n",
+        "source-quality independently exits 0 when requested channels\n",
+        "qualify, or 4 when withheld. It does not use --strict, --policy,\n",
+        "--allow-partial or --long-lived-after.\n",
         "\n",
         "Research preview for ordinary Linux guests. Live collection is\n",
         "unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.\n",
@@ -611,13 +627,48 @@ const REPORT_VALUE_FLAGS: &[&str] = &[
     "--max-session-bytes",
     "--max-events-bytes",
     "--policy",
+    "--source",
+    "--source-profile",
+    "--require-channels",
 ];
 
 fn report_format_supported(format: &str) -> bool {
     matches!(
         format,
-        "text" | "json" | "markdown" | CONVERSION_TIMING_FORMAT | VIRTIO_HOOK_MIX_FORMAT
+        "text"
+            | "json"
+            | "markdown"
+            | CONVERSION_TIMING_FORMAT
+            | VIRTIO_HOOK_MIX_FORMAT
+            | source_quality::FORMAT
     )
+}
+
+fn validate_source_quality(opts: &ReportOptions) -> Result<(), CliError> {
+    let message = if opts.format == source_quality::FORMAT {
+        if opts.source_quality.is_none() {
+            Some("source-quality requires --source and --require-channels")
+        } else if opts.strict
+            || opts.allow_partial
+            || opts.policy.is_some()
+            || opts.has_long_lived_after
+        {
+            Some(
+                "source-quality cannot be combined with --strict, --allow-partial, --policy or --long-lived-after",
+            )
+        } else {
+            None
+        }
+    } else if opts.source_quality.is_some() {
+        Some("source quality options require --format source-quality")
+    } else {
+        None
+    };
+    message.map_or(Ok(()), |message| {
+        Err(CliError {
+            message: message.into(),
+        })
+    })
 }
 
 /// Parse report arguments without the leading verb.
@@ -625,6 +676,7 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
     let expanded = expand_flag_eq(args, REPORT_VALUE_FLAGS);
     let args = &expanded;
     let mut opts = ReportOptions::default();
+    let mut source_quality = source_quality::Arguments::default();
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_str();
@@ -696,6 +748,14 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
             }
             opts.policy = Some(args[i + 1].clone());
             i += 2;
+        } else if source_quality::FLAGS.contains(&tok) {
+            let value = args.get(i + 1).ok_or_else(|| CliError {
+                message: format!("{tok} needs a value"),
+            })?;
+            source_quality
+                .set(tok, value)
+                .map_err(|message| CliError { message })?;
+            i += 2;
         } else if is_option(tok) {
             return Err(CliError {
                 message: format!("unknown option: {tok}"),
@@ -715,6 +775,10 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
             message: "missing capture directory".to_string(),
         });
     }
+    opts.source_quality = source_quality
+        .finish(&opts.format)
+        .map_err(|message| CliError { message })?;
+    validate_source_quality(&opts)?;
     Ok(opts)
 }
 
@@ -755,10 +819,14 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
         b"--max-session-bytes",
         b"--max-events-bytes",
         b"--policy",
+        b"--source",
+        b"--source-profile",
+        b"--require-channels",
     ];
     let expanded = expand_flag_eq_os(args, FLAGS);
     let args = &expanded;
     let mut opts = ReportOptions::default();
+    let mut source_quality = source_quality::Arguments::default();
     let mut dir_os = OsString::new();
     let mut i = 0;
     while i < args.len() {
@@ -853,6 +921,21 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
             };
             opts.policy = Some(path.to_string());
             i += 2;
+        } else if let Some(flag) = source_quality::FLAGS
+            .iter()
+            .copied()
+            .find(|f| f.as_bytes() == tok)
+        {
+            let value = args.get(i + 1).ok_or_else(|| {
+                OsParseFail::Message(CliError {
+                    message: format!("{flag} needs a value"),
+                })
+            })?;
+            let value = value.to_str().ok_or(OsParseFail::Silent)?;
+            source_quality
+                .set(flag, value)
+                .map_err(|message| OsParseFail::Message(CliError { message }))?;
+            i += 2;
         } else if tok.first() == Some(&0x2d) {
             match args[i].to_str() {
                 Some(text) => {
@@ -881,6 +964,10 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
             message: "missing capture directory".to_string(),
         }));
     }
+    opts.source_quality = source_quality
+        .finish(&opts.format)
+        .map_err(|message| OsParseFail::Message(CliError { message }))?;
+    validate_source_quality(&opts).map_err(OsParseFail::Message)?;
     Ok(ReportArgsOs { opts, dir_os })
 }
 
@@ -1481,6 +1568,9 @@ fn evaluate_policy(
 /// `dir_os` carries the raw capture directory when the words did
 /// not decode; otherwise the report opens `opts.dir`.
 fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
+    if let Err(err) = validate_source_quality(opts) {
+        return report_failed("memveil report: ", &err.message);
+    }
     if opts.format == CONVERSION_TIMING_FORMAT
         && (opts.policy.is_some() || opts.has_long_lived_after)
     {
@@ -1509,6 +1599,32 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         Ok(reader) => reader,
         Err(e) => return report_read_failed(&e.message),
     };
+    if let Some(request) = opts.source_quality.as_ref() {
+        loop {
+            match reader.has_more() {
+                Ok(false) => break,
+                Ok(true) => {}
+                Err(err) => return report_read_failed(&err.message),
+            }
+            if let Err(err) = reader.next_event() {
+                return report_read_failed(&err.message);
+            }
+        }
+        let (text, met) = source_quality::render(
+            request,
+            &reader.session,
+            reader.session.finalized
+                && !reader.checkpoint_prefix
+                && !reader.partial
+                && reader.integrity_verified
+                && reader.commitment_verified,
+        );
+        if write_stdout(&text).is_err() {
+            let _ = write_stderr("memveil report: cannot write stdout\n");
+            return EXIT_INTERNAL;
+        }
+        return if met { EXIT_OK } else { EXIT_INCOMPLETE };
+    }
     if opts.format == VIRTIO_HOOK_MIX_FORMAT {
         let mut replay = VirtioHookMixReplay::new(&reader.session);
         loop {
@@ -2547,7 +2663,7 @@ mod tests {
     fn report_usage_shape() {
         let text = report_usage();
         assert!(text.starts_with(
-            "usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix]"
+            "usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix|source-quality]"
         ));
         assert!(text.contains("--long-lived-after DURATION"));
         assert!(text.contains("--policy FILE"));

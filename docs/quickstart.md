@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil quickstart (development bundle 0.4.0)
+# MemVeil quickstart (development bundle 0.5.0)
 
 Use MemVeil to investigate how a Linux guest moves data through
 I/O buffers. Start with a simple question about your workload.
@@ -26,9 +26,9 @@ extra lifecycle/copy channels.
 
 ## 1. Extract and check the version
 
-    tar -xzf memveil-0.4.0.tar.gz
-    cd memveil-0.4.0
-    ./bin/memveil version        # memveil-0.4.0, exit 0
+    tar -xzf memveil-0.5.0.tar.gz
+    cd memveil-0.5.0
+    ./bin/memveil version        # memveil-0.5.0, exit 0
     ./bin/memveil help           # verb list, exit 0
 
 `MANIFEST.json` records the source revisions and SHA-256 digest of

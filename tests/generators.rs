@@ -74,6 +74,9 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
             "--max-line-bytes",
             "--max-session-bytes",
             "--policy",
+            "--require-channels",
+            "--source",
+            "--source-profile",
             "--strict",
             "-h",
         ],
@@ -201,6 +204,7 @@ const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 3] = [
             "markdown",
             "conversion-timing",
             "virtio-hook-mix",
+            "source-quality",
         ],
     ),
     ("compare", &["text", "json"]),
@@ -611,7 +615,7 @@ fn format_guard_catches_extra_value() {
     // naming the verb, the flag, and the extra value.
     let live = format_values_from_synopsis(concat!(
         "usage: memveil report [--format ",
-        "text|json|markdown|conversion-timing|virtio-hook-mix|xml] DIR"
+        "text|json|markdown|conversion-timing|virtio-hook-mix|source-quality|xml] DIR"
     ));
     assert_eq!(
         live,
@@ -621,6 +625,7 @@ fn format_guard_catches_extra_value() {
             "markdown".to_string(),
             "conversion-timing".to_string(),
             "virtio-hook-mix".to_string(),
+            "source-quality".to_string(),
             "xml".to_string(),
         ])
     );

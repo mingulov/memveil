@@ -45,7 +45,8 @@ FROZEN_FLAGS = {
     "report": ("--allow-partial", "--format", "--help",
                "--long-lived-after", "--max-events-bytes",
                "--max-line-bytes", "--max-session-bytes",
-               "--policy", "--strict", "-h"),
+               "--policy", "--require-channels", "--source", "--source-profile",
+               "--strict", "-h"),
     "compare": ("--format", "--help", "--left-epoch", "--left-role",
                 "--left-workload", "--metric", "--right-epoch",
                 "--right-role", "--right-workload", "--show-samples", "-h"),
@@ -75,7 +76,7 @@ FROZEN_FLAGS = {
                      "-h"),
 }
 FROZEN_FORMAT_VALUES = {
-    "report": ("text", "json", "markdown", "conversion-timing", "virtio-hook-mix"),
+    "report": ("text", "json", "markdown", "conversion-timing", "virtio-hook-mix", "source-quality"),
     "compare": ("text", "json"),
     "activity": ("text", "json"),
 }
@@ -130,6 +131,9 @@ _ZSH_DESC = {
     "--right-role": "right logical role",
     "--right-workload": "right workload id",
     "--show-samples": "include independently retained sample counts",
+    "--source": "exact source id for source-quality",
+    "--source-profile": "exact source profile id for source-quality",
+    "--require-channels": "required source-quality channels",
     "--strict": "exit 4 unless complete",
 }
 

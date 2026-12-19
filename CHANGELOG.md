@@ -1,7 +1,12 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
-## 0.4.0 development candidate (not published)
+## 0.5.0 (in development)
+
+The 0.5.0 candidate is built from source or pull-request artifacts.
+The most recent published research preview is [v0.4.0](https://github.com/mingulov/memveil/releases/tag/v0.4.0).
+
+## v0.4.0 -- 2026-12-19
 
 See [0.4.0 release notes](docs/release-notes.md) for user-visible observations,
 offline comparison and policy workflows, and the difference between exercised
