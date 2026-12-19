@@ -282,9 +282,7 @@ pub(crate) fn importer_gap(rep: &Report) -> Option<ImporterGap> {
             .enumerate()
             .filter(|(_, fact)| fact.source_id == BF_SOURCE && fact.kind == BF_FACT_EDGE_TRANSITION)
     };
-    if candidates().next().is_none() {
-        return None;
-    }
+    candidates().next()?;
     let mut result = ImporterGap::default();
     if rep.exposure_facts_withheld != 0 {
         result.clipped = true;
