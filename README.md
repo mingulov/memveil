@@ -32,7 +32,7 @@ a compiled path from evidence that it works on a named platform.
 >   qualified on AMD SEV-SNP, Intel TDX, or Hyper-V confidential
 >   guests. One historical SEV-SNP run exists (older binary);
 >   TDX has not been run. Ordinary-Linux results do not transfer.
->   MemVeil performs **no guest attestation** and its output is not
+>   MemVeil does not perform guest attestation. Its output is not
 >   evidence of what a host or hypervisor did or could read.
 >   `doctor`'s guest line (e.g. `guest: snp`) is a kernel-reported
 >   signal, not platform proof.
