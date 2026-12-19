@@ -22,6 +22,13 @@ TARGET = "x86_64-unknown-linux-musl"
 RUST_WITH_RUNTIME_NOTICES = "1.100.0"
 
 
+def root_guide(text):
+    """Relocate the two sibling guides when staging at the bundle root."""
+    for name in ("first-run.md", "observations-quick-tour.md"):
+        text = text.replace(f"]({name})", f"](docs/{name})")
+    return text
+
+
 def verify_portable_elf(path):
     """Check the exact bytes that ship, rather than ldd or the target label."""
     result = subprocess.run(
@@ -31,7 +38,7 @@ def verify_portable_elf(path):
     elf = result.stdout
     fields = dict(re.findall(r"^\s*([^:\n]+):\s*([^\n]+)", elf, re.MULTILINE))
     entry = fields.get("Entry point address", "0x0")
-    if (result.returncode or result.stderr
+    if (result.returncode
             or fields.get("Class") != "ELF64"
             or "little endian" not in fields.get("Data", "")
             or fields.get("Machine") != "Advanced Micro Devices X86-64"
@@ -48,6 +55,10 @@ def verify_portable_elf(path):
         if match := re.search(pattern, elf, re.MULTILINE):
             level = f": {match.group(1)}" if match.groups() else ""
             raise ValueError(f"{path}: {reason}{level}")
+    # Report specific disqualifiers first, including on distributions
+    # where readelf also warns about gaps in compiler build notes.
+    if result.stderr:
+        raise ValueError(f"{path}: readelf reported diagnostics")
 
 
 def bundle_tools():
@@ -157,7 +168,8 @@ def build(output):
         for directory in ("LICENSES", "profiles", "schemas", "examples", "docs"):
             tools.stage_tracked_tree(ROOT, commit, directory, bundle / directory)
         shutil.copyfile(ROOT / "LICENSE", bundle / "LICENSE")
-        shutil.copyfile(bundle / "docs/portable-quickstart.md", bundle / "QUICKSTART.md")
+        guide = (bundle / "docs/portable-quickstart.md").read_text(encoding="utf-8")
+        (bundle / "QUICKSTART.md").write_text(root_guide(guide), encoding="utf-8")
         stage_notices(tools, bundle, commit)
         (bundle / "BUILD.json").write_text(json.dumps({
             "version": version, "source_commit": commit, "userspace_target": TARGET,

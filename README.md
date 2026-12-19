@@ -13,18 +13,17 @@ a Linux guest.** It uses eBPF and kernel counters to trace I/O and measure
 mapping lifetimes without recording payloads. Compare runs after a kernel
 or driver update, or check a capture against your own sharing policy.
 
-[Download 0.4.0](https://github.com/mingulov/memveil/releases/tag/v0.4.0) ·
+[Download 0.5.0](https://github.com/mingulov/memveil/releases/tag/v0.5.0) ·
 [Try the examples](#try-it-offline) ·
 [Investigate a workload](docs/observations-quick-tour.md) ·
 [Supported configurations](docs/support.md#capabilities-by-mode)
 
-**0.5.0 candidate:** [assess one capture](docs/first-run.md) without a reference,
-or [compare a workload](docs/behavior-profile.md) across runs. Both are in
-development builds and pull-request artifacts, not the published 0.4.0 download.
+With 0.5.0 you can [assess one capture](docs/first-run.md) without a reference
+or [compare a workload](docs/behavior-profile.md) across runs.
 
 ## What can I verify today?
 
-**0.4.0 is a research preview.** Start on an ordinary x86-64 Linux guest
+**0.5.0 is a research preview.** Start on an ordinary x86-64 Linux guest
 or replay the bundled captures. Live collection on AMD SEV-SNP, Intel TDX
 and Hyper-V confidential VMs is still unqualified.
 
@@ -38,7 +37,7 @@ A guest trace cannot establish what the host could read or did read.
 | --- | --- |
 | What changed for a named workload? | [Behavior profiles](docs/behavior-profile.md) save a reference, explain missing or changed measurements, and exercise an explicitly synthetic cleanup policy. |
 | What was already present when tracing began? | [Census and inventory](docs/exposure-coverage.md) capture an initial view of selected mappings, pools and devices. |
-| How much data did Linux copy for a device workload? | [SWIOTLB tracing](examples/lifecycle-copy/README.md) separates per-device bounce attempts, mapping lifetimes and CPU copies in each direction. |
+| How much data did Linux copy for a device workload? | [SWIOTLB tracing](examples/lifecycle-copy/README.md) separates per-device bounce attempts, mapping lifetimes and guest-wide CPU copies in each direction. |
 | Did a request to restore private memory fail? | [Conversion records](docs/conversion-journal.md) preserve requests and return codes on selected experimental configurations. Try the [synthetic TDX example](examples/tdx-interfaces/README.md). |
 | Which queues and buffers did the guest use? | [Experimental DMA, virtio and DMA-BUF tracing](docs/ordinary-io.md) can show queue use and buffer lifetimes. A DMA-BUF can be shared within the guest alone. |
 | Did a change violate a sharing policy? | [Compare compatible measurements](examples/observations-compare/README.md) or [check a policy](docs/observations-quick-tour.md#evaluate-a-policy). Missing observations stay explicit. |
@@ -90,8 +89,8 @@ includes the executable, profiles, schemas and examples.
 It runs without a host glibc loader or Rust toolchain.
 
 ```sh
-asset=memveil-0.4.0-linux-x86_64-musl.tar.gz
-gh release download v0.4.0 --repo mingulov/memveil --pattern "$asset" &&
+asset=memveil-0.5.0-linux-x86_64-musl.tar.gz
+gh release download v0.5.0 --repo mingulov/memveil --pattern "$asset" &&
 gh attestation verify "$asset" --repo mingulov/memveil &&
 tar -xzf "$asset" &&
 cd "${asset%.tar.gz}"
@@ -151,7 +150,7 @@ queue policy and distinguish a measured zero from a missing observation.
 
 ## Other packages
 
-Use the commands below for the **0.5.0 development packages** from the PR or a local build.
+These commands use the **0.5.0 packages**.
 For published release files, verify each asset with `gh attestation verify FILE --repo mingulov/memveil`
 before installing or extracting it.
 

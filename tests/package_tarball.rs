@@ -84,11 +84,15 @@ fn tarball_layout() {
             );
         }
     }
-    let report_schema = "schemas/report-v0.4.0.schema.json";
-    assert_eq!(
-        fs::read(set.bundle.join("docs").join(report_schema)).expect("packaged report schema"),
-        fs::read(h::pristine_root().join(report_schema)).expect("report schema in source"),
-    );
+    for schema in [
+        "schemas/report-v0.4.0.schema.json",
+        "schemas/policy-v0.3.0.schema.json",
+    ] {
+        assert_eq!(
+            fs::read(set.bundle.join("docs").join(schema)).expect("packaged schema"),
+            fs::read(h::pristine_root().join(schema)).expect("schema in source"),
+        );
+    }
     for name in ["README.md", "run.sh", "check-window.py"] {
         let rel = format!("examples/ordinary-observations/{name}");
         let staged =

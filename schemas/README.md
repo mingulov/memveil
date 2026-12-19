@@ -28,7 +28,7 @@ reader. Families version independently of the product and BPF wire version.
 | Profile | 0.1.2 | 0.1.1 (accepted input) | None | None |
 | Doctor | 0.1.1 | 0.1.0 (retained schema; no report-input reader) | None | None |
 | Receipt | 0.1.0 | None | None | None |
-| Policy | 0.2.0 (authored file) | 0.1.0 (accepted input) | None | None |
+| Policy | 0.3.0 (copy cap), 0.2.0 (exposure policy) | 0.1.0 (accepted exposure input) | None | None |
 
 Never reuse a frozen schema number or modify old schemas to carry new fields.
 Session/report 0.1.4 are the current integrity outputs, adding the
@@ -44,10 +44,9 @@ them and exposure captures emit them (fact lines only for
 events). Report 0.4.0 carries the observation summary and also the policy results
 when a policy was evaluated. Historic 0.3.0 policy report contracts
 remain available; raw records are not duplicated by either version.
-Standalone policy 0.2.0 is
-current for the authored policy files in
-[exposure policy](../docs/exposure-policy.md), with 0.1.0 retained
-as an accepted input; readers accept both forms.
+The [policy reader](../docs/exposure-policy.md) accepts exposure
+policies 0.2.0 and 0.1.0. Use [policy 0.3.0](policy-v0.3.0.schema.json)
+for one directional copy cap over a whole capture.
 
 Events 0.1.2 adds true-only copy `pool_private` and
 `offset_past_allocation` markers. Session 0.1.2 adds optional correlation

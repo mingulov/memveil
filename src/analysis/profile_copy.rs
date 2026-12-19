@@ -6,6 +6,7 @@
 use std::num::NonZeroU64;
 
 use crate::analysis::region_cleanup_replay::Verification;
+use crate::capture::lifecycle::{HOOK_BOUNCE as COPY_HOOK, HOOK_BOUNCE_EXIT};
 use crate::model::{
     event::Event,
     integrity::WORKLOAD_COMMITMENT_VERSION,
@@ -159,8 +160,6 @@ impl CopyReadout {
         Ok(())
     }
 }
-
-const COPY_HOOK: &str = "fentry:swiotlb_bounce";
 
 impl CopyRefusal {
     /// Stable reason code suitable for profile JSON.
@@ -393,9 +392,7 @@ impl CopyReplay {
         let native_source = self.source.or(qualifying.clone());
         let quality = complete_zero(&session.q_detail)
             && complete_zero(&session.q_terminal)
-            && session.stop.outcome == "complete"
-            && session.stop.admission_closed
-            && session.stop.quiescence_observed
+            && session.stop.consistent_completion()
             && !self.detail_gap;
         let base_refusal = if self.foreign {
             Some(CopyRefusal::SourceMismatch)
@@ -411,7 +408,11 @@ impl CopyReplay {
             Some(CopyRefusal::CoverageIncomplete)
         } else if !session.copy_capability_binding {
             Some(CopyRefusal::CapabilityUnbound)
-        } else if qualifying.is_none() || session.has_filter_device || session.filter_matched_key {
+        } else if qualifying.is_none()
+            || session.cap_copy_bytes.status != "verified"
+            || session.has_filter_device
+            || session.filter_matched_key
+        {
             Some(CopyRefusal::SourceUnavailable)
         } else {
             None
@@ -477,16 +478,30 @@ fn qualifying_source(session: &Session) -> Option<CopySource> {
     // The full copy capability, not just its profile id, must be
     // covered by the same v4 binding before this source can qualify.
     if !session.copy_capability_binding
-        || capability.status != "verified"
+        || session.workload_boundary.is_none()
         || !capability.has_profile_id
         || capability.profile_id.is_empty()
-        || capability.hooks != [COPY_HOOK]
     {
         return None;
     }
     let backend = match session.capture_mode.as_str() {
-        "synthetic" if session.synthetic => "synthetic",
-        "live" if !session.synthetic => "tracing",
+        "synthetic"
+            if session.synthetic
+                && capability.status == "verified"
+                && capability.hooks == [COPY_HOOK] =>
+        {
+            "synthetic"
+        }
+        // Entry and recovery both emit at observation time. The bound
+        // family supports retained observations even when detail is
+        // partial. Strict totals require a separate completeness check.
+        "live"
+            if !session.synthetic
+                && matches!(capability.status.as_str(), "partial" | "verified")
+                && capability.hooks == [COPY_HOOK, HOOK_BOUNCE_EXIT] =>
+        {
+            "tracing"
+        }
         _ => return None,
     };
     Some(CopySource {

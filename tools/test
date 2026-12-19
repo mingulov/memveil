@@ -1408,10 +1408,9 @@ suite_journal_reports() {
             continue
         fi
         if ! python3 - "$ROOT/tools/validate-journal-contracts" "$TMP/journal-$s.json" <<'PYEOF'
-import importlib.machinery, json, sys
-loader = importlib.machinery.SourceFileLoader("journal_contracts", sys.argv[1])
-contract = loader.load_module()
-contract.validate_document(json.load(open(sys.argv[2])), "report-v0.2.0")
+import json, runpy, sys
+contract = runpy.run_path(sys.argv[1])
+contract["validate_document"](json.load(open(sys.argv[2])), "report-v0.2.0")
 PYEOF
         then
             report_bad "journal-$s-json: fails report-v0.2.0 schema"
@@ -1429,10 +1428,9 @@ PYEOF
             continue
         fi
         if ! python3 - "$ROOT/tools/validate-journal-contracts" "$TMP/journal-$s.json" <<'PYEOF'
-import importlib.machinery, json, sys
-loader = importlib.machinery.SourceFileLoader("journal_contracts", sys.argv[1])
-contract = loader.load_module()
-contract.validate_document(json.load(open(sys.argv[2])), "report-v0.2.0")
+import json, runpy, sys
+contract = runpy.run_path(sys.argv[1])
+contract["validate_document"](json.load(open(sys.argv[2])), "report-v0.2.0")
 PYEOF
         then
             report_bad "journal-$s-json: fails report-v0.2.0 schema"

@@ -14,6 +14,19 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 PACKAGER = ROOT / "scripts/package-portable.py"
 
 
+class PortableGuideTests(unittest.TestCase):
+    def test_links_resolve_from_both_locations(self):
+        spec = importlib.util.spec_from_file_location("package_portable", PACKAGER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        original = (ROOT / "docs/portable-quickstart.md").read_text()
+        staged = module.root_guide(original)
+        for name in ("first-run.md", "observations-quick-tour.md"):
+            self.assertIn(f"]({name})", original)
+            self.assertIn(f"](docs/{name})", staged)
+            self.assertTrue((ROOT / "docs" / name).is_file())
+
+
 class PortableElfTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -138,13 +151,13 @@ class TrackedPackageTests(unittest.TestCase):
         (schemas / name).write_bytes(payload)
         (schemas / "elsewhere" / name).write_bytes(b"nested duplicate\n")
         self.commit()
-        rel, digest = self.package.stage_gnu_report_schema(self.root, self.head, self.out)
+        rel, digest = self.package.stage_gnu_schema(self.root, self.head, self.out, name)
         self.assertEqual(rel, f"docs/schemas/{name}")
         self.assertEqual((self.out / rel).read_bytes(), payload)
         self.assertEqual(digest, hashlib.sha256(payload).hexdigest())
         self.assertEqual(list((self.out / "docs/schemas").iterdir()), [self.out / rel])
         export = self.root.parent / "export-bundle"
-        self.assertEqual(self.package.stage_gnu_report_schema(self.root, "export", export),
+        self.assertEqual(self.package.stage_gnu_schema(self.root, "export", export, name),
                          (rel, digest))
         self.assertEqual((export / rel).read_bytes(), payload)
 

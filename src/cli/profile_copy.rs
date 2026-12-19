@@ -7,6 +7,7 @@ use crate::analysis::region_cleanup_replay::{Replay, Verification};
 use crate::analysis::region_compare::Side;
 use crate::capture::reader::{default_limits, read_capture_with_digest_os};
 use crate::cli::compare::DeclaredWork;
+use crate::cli::profile::context::{ContextCheck, Labels};
 use std::ffi::OsStr;
 use std::fmt::Write;
 use std::num::NonZeroU64;
@@ -29,7 +30,7 @@ pub(crate) struct CopyPair {
     pub candidate: CopySide,
 }
 
-fn read_side(path: &str) -> Result<CopySide, &'static str> {
+fn read_side(path: &str, labels: &mut Labels) -> Result<CopySide, &'static str> {
     let (mut reader, session_digest) =
         read_capture_with_digest_os(OsStr::new(path), default_limits())
             .map_err(|_| "invalid profile replay capture")?;
@@ -53,6 +54,7 @@ fn read_side(path: &str) -> Result<CopySide, &'static str> {
         metadata: reader.commitment_verified,
         recovered: reader.partial || reader.checkpoint_prefix,
     };
+    labels.check_capture(&reader.session);
     let readout = replay.finish(&reader.session, verified);
     let state = Side::finish(state, &reader.session, verified);
     Ok(CopySide {
@@ -64,14 +66,21 @@ fn read_side(path: &str) -> Result<CopySide, &'static str> {
 }
 
 impl CopyPair {
-    pub(crate) fn read(reference: &str, candidate: &str) -> Result<Self, &'static str> {
+    pub(crate) fn read(
+        reference: &str,
+        candidate: &str,
+        context: &mut ContextCheck,
+    ) -> Result<Self, &'static str> {
         Ok(Self {
-            reference: read_side(reference)?,
-            candidate: read_side(candidate)?,
+            reference: read_side(reference, &mut context.reference)?,
+            candidate: read_side(candidate, &mut context.candidate)?,
         })
     }
 
     fn reason(&self, phase: Phase, work: &DeclaredWork, context_matches: bool) -> &'static str {
+        if let Some(reason) = work.context.refusal() {
+            return reason;
+        }
         if !context_matches {
             return "workload-or-epoch-mismatch";
         }
@@ -198,6 +207,9 @@ impl CopyPair {
             "null".to_string()
         };
         let next = match reason {
+            reason if reason.starts_with("context-") => {
+                "Check the declared experiment fields and any varied factor before comparing."
+            }
             "compatible" => {
                 "Repeat matched runs to assess variability; this is not a regression verdict."
             }
@@ -231,6 +243,9 @@ impl CopyPair {
             ("reference", &self.reference.readout),
             ("candidate", &self.candidate.readout),
         ] {
+            if let Some(width) = side.completion_uncertainty_ns {
+                let _ = writeln!(out, "  {name} completion uncertainty: {width} ns");
+            }
             if let Some(raw) = side.capture.retained {
                 let _ = writeln!(
                     out,
@@ -326,11 +341,14 @@ fn side_json(side: &CopyReadout) -> String {
     let synthetic = side
         .synthetic
         .map_or_else(|| "null".to_string(), |v| v.to_string());
+    let uncertainty = side
+        .completion_uncertainty_ns
+        .map_or_else(|| "null".to_owned(), |ns| format!(r#""{ns}""#));
     let ambiguous = side
         .boundary_ambiguous
         .map_or_else(|| "null".to_string(), totals_json);
     format!(
-        "{{\"source\":{source},\"synthetic_committed\":{synthetic},\"capture\":{},\"readiness_to_completion\":{},\"post_completion\":{},\"boundary_ambiguous\":{ambiguous}}}",
+        "{{\"source\":{source},\"synthetic_committed\":{synthetic},\"capture\":{},\"readiness_to_completion\":{},\"post_completion\":{},\"completion_uncertainty_ns\":{uncertainty},\"boundary_ambiguous\":{ambiguous}}}",
         window_json(&side.capture),
         window_json(&side.readiness_to_completion),
         window_json(&side.post_completion)
@@ -379,6 +397,11 @@ mod tests {
             reference_input_class: Some("fixture".into()),
             candidate_input_class: Some("fixture".into()),
             varied_factor: None,
+            context: {
+                let mut check = crate::cli::profile::context::ContextCheck::default();
+                check.evaluate(true, true, None);
+                check
+            },
         };
         assert_eq!(
             pair.reason(Phase::ReadinessToCompletion, &work, true),

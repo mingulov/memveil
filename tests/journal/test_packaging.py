@@ -11,7 +11,7 @@ shape is checked separately and says nothing about packaged live support.
 import json
 import re
 import sys
-from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,8 +39,11 @@ def fail(message):
 
 def load(path, name):
     try:
-        return SourceFileLoader(
-            name, str(path)).load_module()
+        spec = spec_from_file_location(name, path)
+        module = module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
     except Exception as exc:  # noqa: BLE001 -- fail closed with the cause
         fail("cannot import %s: %s" % (path, exc))
 
@@ -109,11 +112,14 @@ def main():
         value = snp.get(key)
         if not isinstance(value, str) or len(value) != 64:
             fail("production profile must bind %s" % key)
-    for path, needle in (
-            (TARBALL, 'for base, dirs, files in os.walk(os.path.join(root, "profiles"))'),
-            (DEB, "os.path.join(bundle, \"profiles\")")):
-        if needle not in path.read_text():
-            fail("%s no longer stages profiles recursively" % path.name)
+    for profile_path in (PROFILE, SNP_PROFILE):
+        rel = profile_path.relative_to(ROOT / "profiles").as_posix()
+        if not tarball.include_profile(rel):
+            fail(f"tarball excludes profile {rel}")
+    if '("profiles", include_profile)' not in TARBALL.read_text():
+        fail("tarball no longer stages the profile selection")
+    if 'os.path.join(bundle, "profiles")' not in DEB.read_text():
+        fail("DEB no longer stages profiles recursively")
     if 'cp -rp "$B"/profiles/*' not in spec:
         fail("rpm spec no longer stages profiles recursively")
     # Fixture shape, reconciled (not equated) with the payload count:

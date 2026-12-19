@@ -35,10 +35,10 @@
 //! the reader never consults the schema, and ones only code
 //! can express (duplicate ids, references, per-rule counts).
 //!
-use crate::model::exposure::{POLICY_MAX_BYTES, is_id};
+use crate::model::exposure::{POLICY_MAX_BYTES, POLICY_MAX_ID_LEN, is_id, is_opaque_id};
 use crate::model::policy::{
-    Exception, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, POLICY_SCHEMA_VERSION_V2, Policy,
-    Prerequisites, Rule, validate_policy,
+    CopyDirection, CopyPolicy, Exception, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION,
+    POLICY_SCHEMA_VERSION_V2, Policy, Prerequisites, Rule, validate_policy,
 };
 use std::collections::HashSet;
 use std::io::Read;
@@ -91,8 +91,7 @@ impl std::fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
-/// Read and validate one policy file.
-pub fn read_policy_file(path: &Path) -> Result<Policy, ReadError> {
+fn read_policy_text(path: &Path) -> Result<String, ReadError> {
     // Bound the read itself: one byte past the cap is
     // enough to prove too-big, and an endless source
     // must never be read to the end first.
@@ -116,7 +115,75 @@ pub fn read_policy_file(path: &Path) -> Result<Policy, ReadError> {
     }
     let text = String::from_utf8(bytes)
         .map_err(|_| ReadError::new("malformed", "policy file is not UTF-8".to_string()))?;
-    parse_policy_text(&text)
+    Ok(text)
+}
+
+/// Read and validate a legacy or per-source exposure policy.
+pub fn read_policy_file(path: &Path) -> Result<Policy, ReadError> {
+    parse_policy_text(&read_policy_text(path)?)
+}
+
+/// A copy cap cannot enter the exposure count evaluator.
+pub(crate) enum ReportPolicy {
+    Exposure(Box<Policy>),
+    Copy(CopyPolicy),
+}
+
+/// Dispatch once on the bounded, duplicate-checked document.
+pub(crate) fn read_report_policy(path: &Path) -> Result<ReportPolicy, ReadError> {
+    let root = parse_json(&read_policy_text(path)?)?;
+    let top = obj(&root, "policy")?;
+    if !matches!(field(top, "schema_version", "policy"), Ok(Json::Str(v)) if v == "0.3.0") {
+        return build_policy(&root).map(|p| ReportPolicy::Exposure(Box::new(p)));
+    }
+    unknown_fields(
+        top,
+        &[
+            "schema",
+            "schema_version",
+            "rule_id",
+            "subject_scope",
+            "window",
+            "provenance",
+            "profile_id",
+            "direction",
+            "max_bytes",
+        ],
+        "copy policy",
+    )?;
+    let get = |key| text(field(top, key, "copy policy")?, key);
+    let invalid = |key| ReadError::new("bad-copy-policy", format!("invalid copy policy {key}"));
+    for (key, required) in [
+        ("schema", POLICY_SCHEMA),
+        ("subject_scope", "guest-wide"),
+        ("window", "capture"),
+    ] {
+        if get(key)? != required {
+            return Err(invalid(key));
+        }
+    }
+    let id = |key| {
+        let value = get(key)?;
+        if !is_opaque_id(value) || value.len() > POLICY_MAX_ID_LEN {
+            return Err(invalid(key));
+        }
+        Ok(value.to_string())
+    };
+    Ok(ReportPolicy::Copy(CopyPolicy {
+        rule_id: id("rule_id")?,
+        profile_id: id("profile_id")?,
+        synthetic: match get("provenance")? {
+            "synthetic" => true,
+            "live" => false,
+            _ => return Err(invalid("provenance")),
+        },
+        direction: match get("direction")? {
+            "original_to_bounce" => CopyDirection::OriginalToBounce,
+            "bounce_to_original" => CopyDirection::BounceToOriginal,
+            _ => return Err(invalid("direction")),
+        },
+        max_bytes: parse_decimal_u64(get("max_bytes")?)?,
+    }))
 }
 
 /// Parse and validate one policy document held in memory.

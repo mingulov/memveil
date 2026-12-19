@@ -42,6 +42,7 @@ fn capture() -> Session {
             outcome: "complete".into(),
             admission_closed: true,
             quiescence_observed: true,
+            counters_valid: true,
             ..StopState::default()
         },
         workload_boundary: Some(WorkloadBoundary {
@@ -356,6 +357,18 @@ fn first_run_retains_repeated_copy_work_without_attributing_pool_state_or_enabli
     );
     assert!(!rep.has_policy_results);
 
+    for (device, matched_key) in [(true, false), (true, true), (false, true)] {
+        let mut filtered = s.clone();
+        filtered.has_filter_device = device;
+        filtered.filter_matched_key = matched_key;
+        let reverse = copy(16, "bounce_to_original", 1024);
+        let counts = replay(&filtered, OK, &[first.clone(), reverse]);
+        for row in project_copy(&rep, &filtered, Some(&counts)) {
+            assert_eq!(row.scope, "guest-wide.retained-copy-records");
+            assert_eq!(row.outcome, "observed");
+        }
+    }
+
     let one = replay(&s, OK, std::slice::from_ref(&first));
     assert_eq!(
         project_copy(&rep, &s, Some(&one))[0].observations[1].1,
@@ -378,4 +391,53 @@ fn first_run_retains_repeated_copy_work_without_attributing_pool_state_or_enabli
             .iter()
             .all(|r| r.outcome == "unknown")
     );
+}
+
+#[test]
+fn bound_native_copy_supports_only_retained_observations() {
+    let mut s = capture();
+    s.synthetic = false;
+    s.capture_mode = "live".into();
+    s.cap_copy_bytes.status = "partial".into();
+    let mut event = copy(19, "original_to_bounce", 81920);
+    event.source_backend = "tracing".into();
+    let read = |s: &Session| replay(s, OK, std::slice::from_ref(&event));
+    assert!(!read(&s).positive_capture_bound);
+    s.cap_copy_bytes.hooks.push("fexit:swiotlb_bounce".into());
+    let bound = read(&s);
+    assert!(bound.positive_capture_bound);
+    assert!(bound.capture.refusal.is_some());
+    assert!(bound.readiness_to_completion.refusal.is_some());
+    assert!(bound.post_completion.retained.is_none());
+    assert!(bound.compare_eligibility(&bound, Phase::Capture).is_err());
+    assert!(!replay(&s, OK, &[]).positive_capture_bound);
+    assert!(
+        !replay(
+            &s,
+            Verification {
+                recovered: true,
+                ..OK
+            },
+            std::slice::from_ref(&event)
+        )
+        .positive_capture_bound
+    );
+    s.q_detail.loss_count = 1;
+    s.stop.quiescence_observed = false;
+    assert!(read(&s).positive_capture_bound);
+    let mut bad = event.clone();
+    bad.source_profile_id = "other".into();
+    assert!(!replay(&s, OK, &[bad]).positive_capture_bound);
+    for change in [
+        |s: &mut Session| s.cap_copy_bytes.hooks.reverse(),
+        |s: &mut Session| s.copy_capability_binding = false,
+        |s: &mut Session| s.has_filter_device = true,
+        |s: &mut Session| s.cap_copy_bytes.status = "unavailable".into(),
+        |s: &mut Session| s.synthetic = true,
+        |s: &mut Session| s.workload_boundary = None,
+    ] {
+        let mut bad = s.clone();
+        change(&mut bad);
+        assert!(!read(&bad).positive_capture_bound);
+    }
 }

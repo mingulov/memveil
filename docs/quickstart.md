@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil quickstart (development bundle 0.5.0)
+# MemVeil quickstart (research preview 0.5.0)
 
 Use MemVeil to investigate how a Linux guest moves data through
 I/O buffers. Start with a simple question about your workload.

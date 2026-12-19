@@ -34,7 +34,9 @@ CONTROL_PHASES = {
 RECORD_CLOSE_ALLOWANCE_S = 45
 RECORD_TERM_GRACE_S = 8
 RECORD_KILL_REAP_S = 2
-CAPABILITIES = ("dma-paths", "attempt-trace,dma-paths", "mapping-inventory,exposure-context")
+HOOKLESS = "mapping-inventory,exposure-context"
+COPY = "attempt-trace,copy-actual"
+CAPABILITIES = ("dma-paths", "attempt-trace,dma-paths", HOOKLESS, COPY)
 READY = re.compile(rb"ready session=([A-Za-z0-9._:-]{1,128}) start_ns=([0-9]{1,20})\n")
 
 
@@ -190,9 +192,28 @@ def prove_follow_up(session, report, before, after, requested_ms):
         return "workload-receipt-mismatch", {}
     observed = horizon - after
     return (None if observed >= requested else "incomplete-follow-up"), {
+        "readiness_ns": boundary["readiness_ns"],
+        "completion_earliest_ns": str(before),
+        "completion_latest_ns": str(after),
+        "active_end_ns": str(horizon),
         "post_workload_observed_ns": str(observed),
         "post_workload_requested_ns": str(requested),
     }
+
+
+def copy_source(session, profile_id):
+    """Describe only the native descriptor and retained rows after verified readback."""
+    capture = session["capture"]
+    descriptor = session.get("capabilities", {}).get("copy_bytes", {})
+    if (capture.get("copy_capability_binding") != "1"
+            or descriptor.get("status") not in ("partial", "verified")
+            or not profile_id or descriptor.get("profile_id") != profile_id
+            or descriptor.get("hooks") != ["fentry:swiotlb_bounce", "fexit:swiotlb_bounce"]):
+        return None
+    count = ns(capture["integrity"]["kinds"]["copy"])
+    return {"status": descriptor["status"], "profile_id": descriptor["profile_id"],
+            "scope": "guest-wide", "retained_records": str(count),
+            "workload_exercised": None}
 
 
 def recording_status(started=False, exit_code=None):
@@ -285,15 +306,24 @@ def experiment(args, output, storage, phase=None):
         common += ["--profile", args.profile]
     details = {} if phase is None else {"control": control_state(phase), "passive_readiness": None}
     doctor_path = output / "doctor.stdout"
-    doctor_status = bounded([args.memveil, "doctor", *(["--json"] if phase else []), *common],
+    check_profile = phase is not None or args.capability == COPY
+    doctor_status = bounded([args.memveil, "doctor", *(["--json"] if check_profile else []), *common],
                             doctor_path, output / "doctor.stderr", 30)
-    if phase is not None:
+    if check_profile:
         try:
             details["passive_readiness"] = passive_readiness(doctor_path, args.capability.split(","))
         except (OSError, KeyError, TypeError, ValueError, RecursionError):
             return ("passive-readiness-unavailable" if doctor_status == 0 else "doctor-refused"), details
     if doctor_status != 0:
         return "doctor-refused", details
+
+    if args.capability == COPY:
+        selected = details["passive_readiness"]["profile_id"]
+        # Paths select a document. The resolved profile ID must still agree
+        # between passive admission and the bound recorder descriptor.
+        if not selected or ("/" not in args.profile and not args.profile.endswith(".json")
+                            and selected != args.profile):
+            return "passive-readiness-unavailable", details
 
     capture = output / "capture"
     stdout = output / "record.stdout"
@@ -407,6 +437,10 @@ def experiment(args, output, storage, phase=None):
     if reason is None and args.observe_after_ms is not None:
         reason, horizon = prove_follow_up(session, report, before, after, args.observe_after_ms)
         proof.update(horizon)
+        if args.capability == COPY and horizon:
+            proof["copy_source"] = copy_source(session, details["passive_readiness"]["profile_id"])
+            if proof["copy_source"] is None:
+                reason = reason or "copy-descriptor-unavailable"
     return reason, {**details, **proof}
 
 
@@ -555,7 +589,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--memveil", default="memveil")
     parser.add_argument("--profiles-dir")
-    parser.add_argument("--profile", help="explicit profile for the two DMA selections")
+    parser.add_argument("--profile", help="explicit profile for DMA and copy selections")
     parser.add_argument("--capability", required=True, choices=CAPABILITIES)
     parser.add_argument("--duration", required=True, type=int, help="active seconds, 4–300")
     parser.add_argument("--observe-after-ms", type=int,
@@ -584,8 +618,10 @@ def main():
             parser.error("local control duration must not exceed 15 seconds per window")
         if args.observe_after_ms is None:
             parser.error("--local-controls requires --observe-after-ms")
-    if args.capability != CAPABILITIES[-1] and not args.profile:
-        parser.error("DMA selections require an explicit --profile")
+    if args.capability == COPY and args.observe_after_ms is None:
+        parser.error("copy collection requires --observe-after-ms")
+    if args.capability != HOOKLESS and not args.profile:
+        parser.error("DMA and copy selections require an explicit --profile")
 
     os.umask(0o077)
     output = args.output.absolute()

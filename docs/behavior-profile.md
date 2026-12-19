@@ -37,6 +37,20 @@ idle control for each run. Do not equate guest-wide activity with a process.
 | Did temporary pages meet my cleanup deadline? | Equal final counters can hide different histories. | Try the six **synthetic** fixtures below: a supported delay, witnessed breach, censoring or explicit abstention. Live resolved private/shared state is not qualified. |
 | Did actual copy activity occur between equal pool gauges? | Already supported: event-time pool windows. | Same historical replay, not a new sensor: count retained records across the capture, never assign them to a pool or a workload based solely on timing. |
 
+For live comparisons, supply [comparison context](comparison-context.md)
+on both runs. The kernel, driver, device and experiment labels are operator
+declarations. Source compatibility is checked separately.
+
+The device option selects bounce attempts only. All copy records remain
+guest-wide. On new marked native captures, the sealed copy descriptor names
+both entry and recovery exit for `swiotlb_bounce`. The v1 record retains the
+entry label for the whole family. Its timestamp is the observation time.
+It cannot distinguish a recovered record from an entry or locate the
+instant a transfer completed. A matching partial source can establish
+a lower bound on retained work in the capture. Missing rows, device-filtered
+captures and legacy unbound descriptors cannot prove a zero. The current
+live collector does not establish complete scope for strict phase deltas.
+
 For directed-copy comparisons, provide each run's own positive completed-byte
 count and input class only if your workload ledger supports them. Those
 declarations are not attested by MemVeil. The raw retained counts are

@@ -555,15 +555,15 @@ impl AttemptAnalyzer {
                     ev.has_fact
                         && ev.fact.source_id == BF_SOURCE
                         && (ev.fact.kind == BF_FACT_BUFFER_TRANSITION
-                            || ev.fact.kind == BF_FACT_EDGE_TRANSITION
-                                && self.session.exposure.sources.iter().any(|source| {
-                                    source.source_id == BF_SOURCE
-                                        && source.address_namespace
-                                            == crate::capture::buffers::BUFFERS_NAMESPACE
-                                        && source.profile_id == ev.source_profile_id
-                                        && source.window_start_ns <= ev.fact.observed_start
-                                        && ev.fact.observed_end < source.window_end_ns
-                                }))
+                            || ev.fact.kind == BF_FACT_EDGE_TRANSITION)
+                        && self.session.exposure.sources.iter().any(|source| {
+                            source.source_id == BF_SOURCE
+                                && source.address_namespace
+                                    == crate::capture::buffers::BUFFERS_NAMESPACE
+                                && source.profile_id == ev.source_profile_id
+                                && source.window_start_ns <= ev.fact.observed_start
+                                && ev.fact.observed_end < source.window_end_ns
+                        })
                         && ev.source_measurement == "observed"
                         && ev.source_correlation == "direct"
                         && ev.source_hook == BF_TRANSITIONS_HOOK

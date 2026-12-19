@@ -62,6 +62,7 @@
 //! from by fixed rules.
 
 use super::exposure_quality::{COMPLETE, source_complete};
+use super::profile_copy::CopyReadout;
 use crate::capture::exposure_records::{
     RequiredSourceEvidence, SealError, SealReport, snapshot_bundle_data, verify_sealed_snapshot,
 };
@@ -72,7 +73,8 @@ use crate::model::exposure::{
     source_capability,
 };
 use crate::model::policy::{
-    DEFERRED_SELECTOR_FIELDS, Exception, POLICY_SCHEMA_VERSION_V2, Policy, Rule, validate_policy,
+    CopyDirection, CopyPolicy, DEFERRED_SELECTOR_FIELDS, Exception, POLICY_SCHEMA_VERSION_V2,
+    Policy, Rule, validate_policy,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -1028,6 +1030,88 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
         results,
         unselected_evidence: unselected,
         refused_cross_capture: refused,
+    })
+}
+
+/// One directional cap over retained repeated CPU work. Positive evidence
+/// can prove an overage under loss. Conformity also needs complete coverage
+/// and an exercised direction, even on a quiet but otherwise valid capture.
+pub(crate) fn evaluate_copy(
+    policy: &CopyPolicy,
+    copy: &CopyReadout,
+) -> Result<Evaluation, EvalError> {
+    let retained = copy.capture.retained;
+    let (direction, bytes) = match policy.direction {
+        CopyDirection::OriginalToBounce => (
+            "original_to_bounce",
+            retained.map(|n| n.original_to_bounce_bytes),
+        ),
+        CopyDirection::BounceToOriginal => (
+            "bounce_to_original",
+            retained.map(|n| n.bounce_to_original_bytes),
+        ),
+    };
+    let provenance = if policy.synthetic {
+        "synthetic"
+    } else {
+        "live"
+    };
+    let max = policy.max_bytes;
+    let refusal = copy.capture.refusal.map(|r| r.code()).unwrap_or("complete");
+    let (result, detail) = if copy.synthetic != Some(policy.synthetic) {
+        (
+            "inconclusive",
+            format!("unverified or mismatched provenance ({refusal})"),
+        )
+    } else if copy
+        .source
+        .as_ref()
+        .is_none_or(|s| s.profile != policy.profile_id)
+    {
+        (
+            "inconclusive",
+            format!("missing or mismatched source profile ({refusal})"),
+        )
+    } else if let Some(amount) = bytes.filter(|&n| n > 0 && copy.positive_capture_bound) {
+        let exceeds = amount > u128::from(max);
+        match copy.capture.refusal {
+            Some(_) => (
+                if exceeds { "violates" } else { "inconclusive" },
+                format!("retained lower bound {amount} bytes ({refusal})"),
+            ),
+            None => (
+                if exceeds { "violates" } else { "conforms" },
+                format!("complete total {amount} bytes"),
+            ),
+        }
+    } else {
+        (
+            "inconclusive",
+            format!("no qualified exercise of this direction ({refusal})"),
+        )
+    };
+    let result = PolicyResult {
+        rule_id: policy.rule_id.clone(),
+        scope_id: "guest-wide".into(),
+        result: result.into(),
+        evidence_ids: Vec::new(),
+        missing_sources: Vec::new(),
+        detail_gaps: Vec::new(),
+        exceptions_applied: Vec::new(),
+        clock_domain: WINDOW_CLOCK_DOMAIN.into(),
+        reason: format!(
+            "guest-wide capture {direction}, {provenance} profile {}, cap {max} bytes, {detail}",
+            policy.profile_id
+        ),
+    };
+    result.validate().map_err(|err| EvalError {
+        message: format!("copy policy result failed output validation ({err})"),
+    })?;
+    Ok(Evaluation {
+        overall: result.result.clone(),
+        results: vec![result],
+        unselected_evidence: Vec::new(),
+        refused_cross_capture: 0,
     })
 }
 

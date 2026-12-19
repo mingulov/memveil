@@ -12,20 +12,26 @@ use std::ffi::OsString;
 use std::io::{Read, Seek, Write};
 use std::path::Path;
 
+#[path = "profile_context.rs"]
+pub(crate) mod context;
+use context::{ContextCheck, Labels};
+
 const MAX_REFERENCE_BYTES: usize = 16 * 1024 * 1024;
 
 pub fn profile_usage() -> String {
     concat!(
         "usage: memveil profile save CAPTURE --output REFERENCE --workload ID --epoch N\n",
-        "       [--completed-bytes BYTES] [--input-class ID]\n",
+        "       [--completed-bytes BYTES] [--input-class ID] [--context KEY=ID ...]\n",
         "   or: memveil profile compare REFERENCE CANDIDATE --workload ID --epoch N\n",
-        "       [--completed-bytes BYTES] [--input-class ID] [--vary ID]\n",
+        "       [--completed-bytes BYTES] [--input-class ID] [--context KEY=ID ...] [--vary ID]\n",
         "       [--metric ID ...] [--format text|json]\n",
         "   or: memveil profile residence CAPTURE [--format text|json]\n",
         "   or: memveil profile cleanup CAPTURE --expect temporary-private\n",
         "       --deadline DURATION [--format text|json] [--strict]\n\n",
         "Save a standalone copy of a sealed capture with a versioned reference.\n",
         "Workload is an opaque name, never a path; it, epoch and completed bytes are caller assertions.\n",
+        "For live comparisons declare kernel, device, driver, runtime, settings, concurrency and background.\n",
+        "Use --vary KEY for one changed context field. Missing or unknown fields withhold deltas.\n",
         "The reference includes the capture; no overwrite. Compare re-verifies it.\n",
         "A local integrity digest establishes consistency, not authenticity.\n",
         "Results are descriptive; a single pair is not a regression or safety verdict.\n",
@@ -57,6 +63,7 @@ pub(crate) fn reference_json(
     epoch: u64,
     completed_bytes: Option<u64>,
     input_class: Option<&str>,
+    context: &Labels,
 ) -> Result<String, &'static str> {
     let mut out = String::from("{\"format\":\"memveil-reference-v1\",\"workload\":");
     quote(workload, &mut out);
@@ -96,6 +103,15 @@ pub(crate) fn reference_json(
     quote(&side.session_digest, &mut out);
     out.push_str(",\"events_sha256\":");
     quote(&side.event_digest, &mut out);
+    if !context.is_empty() {
+        out.push_str(r#","context_provenance":"caller-asserted","context":"#);
+        out.push_str(&context.json());
+        // Cover the declarations and both capture digests. Like the capture
+        // commitment, this detects accidental changes, not malicious rewrites.
+        let digest = crate::platform::hash::sha256_hex(out.as_bytes());
+        out.push_str(r#","context_sha256":"#);
+        quote(&digest, &mut out);
+    }
     out.push_str(",\"observations\":[");
     let mut first = true;
     for sample in &side.samples {
@@ -219,6 +235,7 @@ fn save(
     epoch: u64,
     completed_bytes: Option<u64>,
     input_class: Option<&str>,
+    context: &Labels,
 ) -> Result<(), &'static str> {
     if !label_ok(workload) {
         return Err("workload must be a bounded printable label");
@@ -262,7 +279,14 @@ fn save(
     )?;
     let side = extract_side_from_open_files(copied_session, copied_events, workload, epoch, true)
         .map_err(|_| "copied capture could not be verified; incomplete reference remains")?;
-    let text = reference_json(&side, workload, epoch, completed_bytes, input_class)?;
+    let text = reference_json(
+        &side,
+        workload,
+        epoch,
+        completed_bytes,
+        input_class,
+        context,
+    )?;
     if text.len() > MAX_REFERENCE_BYTES {
         return Err("reference index exceeds size limit");
     }
@@ -285,6 +309,7 @@ struct ReferenceIndex {
     text: String,
     completed_bytes: Option<u64>,
     input_class: Option<String>,
+    context: Labels,
 }
 
 fn read_reference(dir: &str) -> Result<ReferenceIndex, &'static str> {
@@ -303,7 +328,8 @@ fn read_reference(dir: &str) -> Result<ReferenceIndex, &'static str> {
         return Err("invalid reference index");
     };
     let get = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-    if fields.len() != 15
+    let expected_fields = if get("context").is_some() { 18 } else { 15 };
+    if fields.len() != expected_fields
         || !fields.iter().all(|(k, _)| {
             matches!(
                 k.as_str(),
@@ -321,6 +347,9 @@ fn read_reference(dir: &str) -> Result<ReferenceIndex, &'static str> {
                     | "capture_evidence"
                     | "session_sha256"
                     | "events_sha256"
+                    | "context"
+                    | "context_provenance"
+                    | "context_sha256"
                     | "observations"
             )
         })
@@ -376,7 +405,12 @@ fn read_reference(dir: &str) -> Result<ReferenceIndex, &'static str> {
     };
     let session_digest = digest("session_sha256").ok_or("invalid session digest")?;
     let event_digest = digest("events_sha256").ok_or("invalid event digest")?;
+    let context = match get("context") {
+        Some(value) => Labels::from_index(value)?,
+        None => Labels::default(),
+    };
     Ok(ReferenceIndex {
+        context,
         workload: workload.to_owned(),
         epoch: epoch.to_owned(),
         session_digest: session_digest.to_owned(),
@@ -411,6 +445,7 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
     let mut epoch: Option<String> = None;
     let mut completed: Option<String> = None;
     let mut input_class: Option<String> = None;
+    let mut context = Labels::default();
     let mut vary: Option<String> = None;
     let mut rest = Vec::new();
     let mut i = 1;
@@ -423,6 +458,7 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                 | "--epoch"
                 | "--completed-bytes"
                 | "--input-class"
+                | "--context"
                 | "--vary"
                 | "--metric"
                 | "--format"
@@ -437,6 +473,14 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                 "--epoch" if epoch.is_none() => epoch = Some(v.clone()),
                 "--completed-bytes" if completed.is_none() => completed = Some(v.clone()),
                 "--input-class" if input_class.is_none() => input_class = Some(v.clone()),
+                "--context" => {
+                    let Some((key, value)) = v.split_once('=') else {
+                        return fail("expected --context KEY=ID");
+                    };
+                    if let Err(reason) = context.insert(key, value) {
+                        return fail(reason);
+                    }
+                }
                 "--vary" if vary.is_none() && mode == "compare" => vary = Some(v.clone()),
                 "--metric" | "--format" if mode == "compare" => {
                     rest.push(w.clone());
@@ -482,6 +526,7 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                 epoch,
                 completed_bytes,
                 input_class.as_deref(),
+                &context,
             ) {
                 Ok(()) => {
                     if write_stdout("Reference saved; workload context is caller-asserted.\n")
@@ -510,9 +555,18 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                 Ok(value) => value,
                 Err(reason) => return fail(reason),
             };
+            let mut comparison_context =
+                match ContextCheck::new(reference.context, context, vary.as_deref()) {
+                    Ok(check) => check,
+                    Err(reason) => return fail(reason),
+                };
             // The checked copy reader and sample extractor each bind to the
             // exact session and event digests before any result is emitted.
-            let copy = match crate::cli::profile_copy::CopyPair::read(&pos[0], &pos[1]) {
+            let copy = match crate::cli::profile_copy::CopyPair::read(
+                &pos[0],
+                &pos[1],
+                &mut comparison_context,
+            ) {
                 Ok(pair) => pair,
                 Err(reason) => return fail(reason),
             };
@@ -542,6 +596,7 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                     index_text: &reference.text,
                     completed_bytes: reference.completed_bytes,
                     input_class: reference.input_class.as_deref(),
+                    context: &comparison_context.reference,
                 }),
                 Some((session, events)),
                 Some(DeclaredWork {
@@ -550,6 +605,7 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                     reference_input_class: reference.input_class.clone(),
                     candidate_input_class: input_class,
                     varied_factor: vary,
+                    context: comparison_context.clone(),
                 }),
                 Some(copy),
             )

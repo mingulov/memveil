@@ -369,6 +369,7 @@ pub(crate) struct DeclaredWork {
     pub reference_input_class: Option<String>,
     pub candidate_input_class: Option<String>,
     pub varied_factor: Option<String>,
+    pub context: crate::cli::profile::context::ContextCheck,
 }
 
 /// Local consistency binding to the actual verified reference capture.
@@ -378,6 +379,7 @@ pub(crate) struct ReferenceBinding<'a> {
     pub index_text: &'a str,
     pub completed_bytes: Option<u64>,
     pub input_class: Option<&'a str>,
+    pub context: &'a crate::cli::profile::context::Labels,
 }
 
 /// Parsed compare request.
@@ -659,6 +661,10 @@ fn explanation(row: &Comparison) -> (&'static str, &'static str) {
         };
     }
     let next = match row.reason.as_str() {
+        "context-provenance-mismatch" => "Compare two synthetic controls or two live captures.",
+        reason if reason.starts_with("context-") => {
+            "Check both experiment contexts. Declare all seven fields and vary only the named factor."
+        }
         "metric-missing" | "source-unavailable" => {
             "Restore the missing source and metric on both captures, then rerun the comparison."
         }
@@ -728,6 +734,7 @@ fn render_compare_text(
             work.candidate_input_class.as_deref().unwrap_or("not declared"),
             work.varied_factor.as_deref().unwrap_or("not declared"),
         ));
+        out.push_str(&work.context.text());
     }
     if let (Some(copy), Some(work)) = (&args.copy_activity, &args.declared_work) {
         let context_matches =
@@ -824,6 +831,8 @@ fn render_compare_json(
             optional_label(work.reference_input_class.as_deref()),
             optional_label(work.candidate_input_class.as_deref()),
             optional_label(work.varied_factor.as_deref())));
+        out.push_str(r#", "comparison_context": "#);
+        out.push_str(&work.context.json());
     }
     if let (Some(copy), Some(work)) = (&args.copy_activity, &args.declared_work) {
         let context_matches =
@@ -951,6 +960,7 @@ pub(crate) fn run_compare_bound(
             parsed.left_epoch,
             binding.completed_bytes,
             binding.input_class,
+            binding.context,
         );
         if rebuilt.as_deref() != Ok(binding.index_text) {
             return compare_failed("reference observations differ from verified capture");
@@ -985,7 +995,28 @@ pub(crate) fn run_compare_bound(
     } else {
         Some(parsed.metrics.as_slice())
     };
-    let rows = compare_extracted(&left, &right, requested);
+    let mut rows = compare_extracted(&left, &right, requested);
+    let refusal = if let Some(work) = &mut parsed.declared_work {
+        work.context.evaluate(
+            left.synthetic,
+            right.synthetic,
+            work.varied_factor.as_deref(),
+        );
+        work.context.refusal()
+    } else {
+        (left.synthetic != right.synthetic).then_some("context-provenance-mismatch")
+    };
+    if let Some(reason) = refusal {
+        for row in rows
+            .iter_mut()
+            .filter(|row| row.compatibility == "compatible")
+        {
+            row.compatibility = "incompatible".into();
+            row.reason = reason.into();
+            row.delta = None;
+            row.delta_reason = Some(reason.into());
+        }
+    }
     let mut verdicts: Vec<MetricVerdict> = rows
         .iter()
         .map(|row| MetricVerdict {
@@ -1132,6 +1163,11 @@ mod tests {
             reference_input_class: Some("fixture".into()),
             candidate_input_class: Some("fixture".into()),
             varied_factor: None,
+            context: {
+                let mut check = crate::cli::profile::context::ContextCheck::default();
+                check.evaluate(true, true, None);
+                check
+            },
         };
         let sample = MetricVerdict {
             metric_id: "pool-used-bytes".into(),

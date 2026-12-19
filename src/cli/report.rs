@@ -17,10 +17,12 @@ pub use super::source_quality::SourceQualityRequest;
 use super::virtio_hook_mix::{Replay as VirtioHookMixReplay, VIRTIO_HOOK_MIX_FORMAT};
 use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
-use crate::analysis::exposure_policy::{EvalInput, Evaluation, evaluate, strict_exit};
+use crate::analysis::exposure_policy::{
+    EvalInput, Evaluation, evaluate, evaluate_copy, strict_exit,
+};
 use crate::analysis::journal_conversions::{JournalAnalyzer, apply_journal_checkpoint};
 use crate::analysis::lifetime_timing::LifetimeTiming;
-use crate::analysis::profile_copy::CopyReplay;
+use crate::analysis::profile_copy::{CopyReadout, CopyReplay};
 use crate::analysis::region_cleanup_replay::Verification;
 use crate::analysis::tdx_phase_timing::TdxTiming;
 use crate::capture::exposure_records::snapshot_json;
@@ -33,9 +35,9 @@ use crate::model::event::Event;
 use crate::model::exposure::{
     CoverageSource, JOURNAL_CAPABILITIES, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES,
 };
-use crate::model::policy::validate_policy;
+use crate::model::policy::{CopyPolicy, validate_policy};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
-use crate::platform::policy_reader::read_policy_file;
+use crate::platform::policy_reader::{ReportPolicy, read_report_policy};
 use crate::platform::stdout::write_stdout;
 use crate::render::journal_timing::{CONVERSION_TIMING_FORMAT, render as render_conversion_timing};
 use crate::render::json::render_journal_json;
@@ -1181,13 +1183,19 @@ fn report_journal_analyzer(reader: &CaptureReader, opts: &ReportOptions) -> Jour
     }
 }
 
-fn render_assessment(
-    rep: &Report,
+enum PreparedPolicy {
+    Exposure(Evaluation),
+    Copy(CopyPolicy),
+}
+
+/// Finish the single replay at checked EOF before attaching a copy verdict.
+/// The assessment and the authored rule see precisely the same readout.
+fn finish_policy(
     reader: &CaptureReader,
-    opts: &ReportOptions,
+    rep: &mut Report,
+    policy: Option<PreparedPolicy>,
     copy: Option<CopyReplay>,
-) -> String {
-    let mut rows = crate::analysis::first_run::project(rep, &reader.session);
+) -> Result<Option<CopyReadout>, String> {
     let copy = copy.map(|replay| {
         replay.finish(
             &reader.session,
@@ -1198,12 +1206,40 @@ fn render_assessment(
             },
         )
     });
+    let outcome = match policy {
+        Some(PreparedPolicy::Exposure(outcome)) => outcome,
+        Some(PreparedPolicy::Copy(rule)) => {
+            let input = copy.as_ref().ok_or("missing copy replay")?;
+            evaluate_copy(&rule, input).map_err(|err| err.message)?
+        }
+        None => return Ok(copy),
+    };
+    rep.has_policy_results = true;
+    rep.policy_results = outcome.results;
+    rep.policy_overall = outcome.overall;
+    Ok(copy)
+}
+
+fn render_assessment(
+    rep: &Report,
+    reader: &CaptureReader,
+    opts: &ReportOptions,
+    copy: Option<CopyReadout>,
+    copy_policy: bool,
+) -> String {
+    let mut rows = crate::analysis::first_run::project(rep, &reader.session);
     rows.extend(crate::analysis::first_run::project_copy(
         rep,
         &reader.session,
         copy.as_ref(),
     ));
-    crate::render::assessment::render(rep, &reader.session, &rows, opts.format == "json")
+    crate::render::assessment::render(
+        rep,
+        &reader.session,
+        &rows,
+        opts.format == "json",
+        copy_policy,
+    )
 }
 
 /// Run the journal report pipeline; return the exit code.
@@ -1267,7 +1303,7 @@ fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
         );
     }
     let text = match opts.format.as_str() {
-        _ if opts.assessment => render_assessment(&reduced.report, reader, opts, None),
+        _ if opts.assessment => render_assessment(&reduced.report, reader, opts, None, false),
         CONVERSION_TIMING_FORMAT => {
             let Some((text, _)) = render_conversion_timing(
                 &reduced.report,
@@ -1320,7 +1356,7 @@ fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
 fn run_combined_report(
     reader: &mut CaptureReader,
     opts: &ReportOptions,
-    policy: Option<&Evaluation>,
+    policy: Option<PreparedPolicy>,
     mut exposure_timing: Option<ExposureTimings>,
 ) -> i64 {
     let mut journal = report_journal_analyzer(reader, opts);
@@ -1329,7 +1365,9 @@ fn run_combined_report(
         opts.has_long_lived_after
             .then_some(opts.long_lived_after_ns),
     );
-    let mut assessment_copy = opts.assessment.then(|| CopyReplay::new(&reader.session));
+    let copy_policy = matches!(policy, Some(PreparedPolicy::Copy(_)));
+    let mut copy_replay =
+        (opts.assessment || copy_policy).then(|| CopyReplay::new(&reader.session));
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
@@ -1346,7 +1384,7 @@ fn run_combined_report(
                 return report_read_failed(&e.message);
             }
         };
-        if let Some(copy) = &mut assessment_copy {
+        if let Some(copy) = &mut copy_replay {
             copy.observe(&ev);
         }
         let routed = if ev.has_journal && ev.journal_version {
@@ -1425,14 +1463,13 @@ fn run_combined_report(
         opts.has_long_lived_after,
         opts.long_lived_after_ns,
     );
-    if let Some(outcome) = policy {
-        rep.has_policy_results = true;
-        rep.policy_results = outcome.results.clone();
-        rep.policy_overall = outcome.overall.clone();
-    }
+    let assessment_copy = match finish_policy(reader, &mut rep, policy, copy_replay) {
+        Ok(copy) => copy,
+        Err(detail) => return report_failed("memveil report: cannot evaluate policy: ", &detail),
+    };
     let mut conversion_incomplete = false;
     let text = match opts.format.as_str() {
-        _ if opts.assessment => render_assessment(&rep, reader, opts, assessment_copy),
+        _ if opts.assessment => render_assessment(&rep, reader, opts, assessment_copy, copy_policy),
         CONVERSION_TIMING_FORMAT => {
             let Some((text, incomplete)) = render_conversion_timing(
                 &reduced.report,
@@ -1512,17 +1549,16 @@ fn run_combined_report(
         }
         return exit_for_report(&reduced.report, opts.strict);
     }
-    match policy {
-        Some(outcome) => exit_for_policy_report(
+    if rep.has_policy_results {
+        exit_for_policy_report(
             &rep,
             opts.strict,
-            &outcome.overall,
+            &rep.policy_overall,
             reader.checkpoint_prefix,
         )
-        .max(exit_for_report(&reduced.report, opts.strict)),
-        None => {
-            exit_for_report(&reduced.report, opts.strict).max(exit_for_report(&rep, opts.strict))
-        }
+        .max(exit_for_report(&reduced.report, opts.strict))
+    } else {
+        exit_for_report(&reduced.report, opts.strict).max(exit_for_report(&rep, opts.strict))
     }
 }
 
@@ -1558,8 +1594,8 @@ fn read_policy_part(
     Ok(bytes)
 }
 
-/// Evaluate the authored policy at `policy_path` against the
-/// capture `reader` already opened.
+/// Prepare the authored policy against the opened capture. Copy rules
+/// defer evaluation to the ordinary replay beside the assessment.
 ///
 /// The snapshot re-reads the shipping files (checkpoint.json
 /// in recovery, else session.json) plus the verified event
@@ -1567,20 +1603,29 @@ fn read_policy_part(
 /// commits; a recovered capture evaluates its prefix, never
 /// the unverified tail. Any refusal carries its exit-2
 /// detail.
-fn evaluate_policy(
+fn prepare_policy(
     reader: &CaptureReader,
     dir: &std::path::Path,
     policy_path: &str,
     limits: ReaderLimits,
     same_session: bool,
-) -> Result<Evaluation, String> {
-    let policy = read_policy_file(std::path::Path::new(policy_path)).map_err(|err| {
+) -> Result<PreparedPolicy, String> {
+    let policy = read_report_policy(std::path::Path::new(policy_path)).map_err(|err| {
         if err.code == "io-error" {
             err.message.clone()
         } else {
             format!("invalid policy: {}: {}", err.code, err.message)
         }
     })?;
+    let policy = match policy {
+        ReportPolicy::Copy(rule) => {
+            if reader.session.has_journal && !reader.session.has_exposure {
+                return Err("cannot evaluate copy policy on a journal-only capture".into());
+            }
+            return Ok(PreparedPolicy::Copy(rule));
+        }
+        ReportPolicy::Exposure(policy) => policy,
+    };
     validate_policy(&policy)
         .map_err(|err| format!("invalid policy: {}: {}", err.code, err.message))?;
     let session_name = if reader.checkpoint_prefix {
@@ -1625,7 +1670,9 @@ fn evaluate_policy(
     let snapshot = snapshot_json(session_text, events_text);
     let input = EvalInput::from_snapshot(&snapshot, policy.subject_scope.clone())
         .map_err(|err| format!("cannot evaluate policy: {}", err.message))?;
-    evaluate(&policy, &input).map_err(|err| format!("cannot evaluate policy: {}", err.message))
+    evaluate(&policy, &input)
+        .map(PreparedPolicy::Exposure)
+        .map_err(|err| format!("cannot evaluate policy: {}", err.message))
 }
 
 /// Run the report pipeline over parsed options; return the exit code.
@@ -1739,21 +1786,21 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         Some(raw) => std::path::Path::new(raw),
         None => std::path::Path::new(&opts.dir),
     };
-    let policy_outcome: Option<Evaluation> = match opts.policy.as_deref() {
+    let policy = match opts.policy.as_deref() {
         None => None,
-        Some(path) => match evaluate_policy(&reader, dir_path, path, limits, opts.assessment) {
+        Some(path) => match prepare_policy(&reader, dir_path, path, limits, opts.assessment) {
             Ok(outcome) => Some(outcome),
             Err(detail) => return report_failed("memveil report: ", &detail),
         },
     };
     if reader.session.has_journal && reader.session.has_exposure {
-        return run_combined_report(&mut reader, opts, policy_outcome.as_ref(), exposure_timing);
+        return run_combined_report(&mut reader, opts, policy, exposure_timing);
     }
     if reader.session.has_journal {
         // Journal-only captures carry no exposure lineage, so
         // evaluation above already refused --policy; the
         // outcome is None here by construction.
-        debug_assert!(policy_outcome.is_none());
+        debug_assert!(policy.is_none());
         return run_journal_report(&mut reader, opts);
     }
     let mut analyzer = Analyzer::with_lifetime_threshold(
@@ -1761,7 +1808,9 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         opts.has_long_lived_after
             .then_some(opts.long_lived_after_ns),
     );
-    let mut assessment_copy = opts.assessment.then(|| CopyReplay::new(&reader.session));
+    let copy_policy = matches!(policy, Some(PreparedPolicy::Copy(_)));
+    let mut copy_replay =
+        (opts.assessment || copy_policy).then(|| CopyReplay::new(&reader.session));
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
@@ -1778,7 +1827,7 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
                 return report_read_failed(&e.message);
             }
         };
-        if let Some(copy) = &mut assessment_copy {
+        if let Some(copy) = &mut copy_replay {
             copy.observe(&ev);
         }
         if let Err(e) = analyzer.consume(&ev) {
@@ -1823,14 +1872,13 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         opts.has_long_lived_after,
         opts.long_lived_after_ns,
     );
-    if let Some(outcome) = policy_outcome.as_ref() {
-        rep.has_policy_results = true;
-        rep.policy_results = outcome.results.clone();
-        rep.policy_overall = outcome.overall.clone();
-    }
+    let assessment_copy = match finish_policy(&reader, &mut rep, policy, copy_replay) {
+        Ok(copy) => copy,
+        Err(detail) => return report_failed("memveil report: cannot evaluate policy: ", &detail),
+    };
     let mut conversion_incomplete = false;
     let text = if opts.assessment {
-        render_assessment(&rep, &reader, opts, assessment_copy)
+        render_assessment(&rep, &reader, opts, assessment_copy, copy_policy)
     } else if let Some(timing) = exposure_timing.as_ref() {
         let Some((text, incomplete)) = render_conversion_timing(
             &rep,
@@ -1875,14 +1923,15 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
             EXIT_OK
         };
     }
-    match policy_outcome.as_ref() {
-        Some(outcome) => exit_for_policy_report(
+    if rep.has_policy_results {
+        exit_for_policy_report(
             &rep,
             opts.strict,
-            &outcome.overall,
+            &rep.policy_overall,
             reader.checkpoint_prefix,
-        ),
-        None => exit_for_report(&rep, opts.strict),
+        )
+    } else {
+        exit_for_report(&rep, opts.strict)
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Descriptive view of two independent native synthetic state summaries.
 use crate::analysis::region_cleanup::EpisodeSummary;
-use crate::analysis::region_compare::{COMPATIBLE, Context, Side, compare};
+use crate::analysis::region_compare::{COMPATIBLE, Comparison, Context, Side, compare};
 use crate::cli::compare::DeclaredWork;
 use std::fmt::Write as _;
 
@@ -16,6 +16,16 @@ fn context(work: &DeclaredWork, matches: bool) -> Context<'_> {
         ),
         completed_bytes: (work.reference_bytes, work.candidate_bytes),
     }
+}
+
+fn compare_state(a: &Side, b: &Side, work: &DeclaredWork, matches: bool) -> Comparison {
+    if let Some(reason) = work.context.refusal() {
+        return Comparison {
+            reason,
+            duration_reason: reason,
+        };
+    }
+    compare(a, b, context(work, matches))
 }
 
 type Field = (&'static str, Option<u128>);
@@ -87,7 +97,7 @@ fn delta(a: &EpisodeSummary, b: &EpisodeSummary, durations: bool) -> String {
 }
 
 pub(super) fn json(a: &Side, b: &Side, work: &DeclaredWork, matches: bool) -> String {
-    let c = compare(a, b, context(work, matches));
+    let c = compare_state(a, b, work, matches);
     let delta = if c.reason == COMPATIBLE {
         a.history.as_ref().zip(b.history.as_ref()).map_or_else(
             || "null".into(),
@@ -112,7 +122,7 @@ pub(super) fn json(a: &Side, b: &Side, work: &DeclaredWork, matches: bool) -> St
 }
 
 pub(super) fn text(a: &Side, b: &Side, work: &DeclaredWork, matches: bool) -> String {
-    let c = compare(a, b, context(work, matches));
+    let c = compare_state(a, b, work, matches);
     let mut out = format!(
         "state residence: {} (descriptive; synthetic model only)\n",
         c.reason

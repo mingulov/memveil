@@ -8,6 +8,10 @@ per-metric explanations, independent source-quality gates, an optional committed
 workload boundary, and six synthetic cleanup-policy controls. Existing
 unmarked recordings and the whole-report strict verdict remain unchanged.
 
+First-run assessment now includes qualified DMA-BUF handoff observations.
+Add guest-wide [directional byte caps](docs/exposure-policy.md), require
+[matching context](docs/comparison-context.md) for live profile deltas,
+and keep partial copy observations separate from complete totals.
 The 0.5.0 candidate is built from source or pull-request artifacts.
 The most recent published research preview is [v0.4.0](https://github.com/mingulov/memveil/releases/tag/v0.4.0).
 

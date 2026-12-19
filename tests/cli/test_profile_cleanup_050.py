@@ -31,6 +31,7 @@ class CleanupPolicy(unittest.TestCase):
         self.assertEqual(doc["decision"], "inconclusive")
         self.assertEqual(doc["reason"], "no-qualified-live-region-source")
         self.assertIsNone(doc["summary"])
+        self.assertEqual(doc["scope"], "unavailable")
         self.assertFalse(doc["synthetic_declared"])
         self.assertIsNone(doc["synthetic"])
 
@@ -52,6 +53,7 @@ class CleanupPolicy(unittest.TestCase):
             data = json.loads(proc.stdout)
             self.assertIsNone(data["policy_decision"])
             self.assertTrue(data["synthetic"])
+            self.assertEqual(data["scope"], "admitted-synthetic-state")
             ep = data["episode_history"]
             self.assertEqual(ep["completed_p50_ns"], "6000000")
             self.assertEqual(ep["completed_p95_ns"], p95)
@@ -61,8 +63,21 @@ class CleanupPolicy(unittest.TestCase):
                                "--format", "json"], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0)
         data = json.loads(proc.stdout)
+        self.assertEqual(data["scope"], "unavailable")
         self.assertIsNone(data["episode_history"])
+        self.assertIsNone(data["handoff"])
         self.assertEqual(data["reason"], "no-qualified-live-region-source")
+
+    def test_unavailable_state_explains_what_is_missing(self):
+        for command, args, code in (
+                ("residence", [], 0),
+                ("cleanup", ["--expect", "temporary-private", "--deadline", "10ms", "--strict"], 4)):
+            with self.subTest(command=command):
+                proc = subprocess.run([BIN, "profile", command, str(EX / "lifecycle-copy"), *args],
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, code, proc.stderr)
+                for term in ("unavailable", "identity", "baseline", "continuity", "settlement"):
+                    self.assertIn(term, proc.stdout.lower())
 
     def test_explicit_expectation_and_deadline_are_required(self):
         for flags in ([], ["--expect", "temporary-private"], ["--deadline", "10ms"]):

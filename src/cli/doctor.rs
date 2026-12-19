@@ -2021,7 +2021,11 @@ fn assess_doctor_inner(
                 continue;
             }
         }
-        if precheck_demotes(&fail_code, loading) {
+        // Inventory and context read guest files only. Keep the BPF
+        // prechecks visible, but apply them only to rows that use BPF.
+        // Census can require BPF_PROG_RUN and stays gated.
+        let reads_files_only = matches!(cap.as_str(), CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT);
+        if !reads_files_only && precheck_demotes(&fail_code, loading) {
             entry.status = "unavailable".to_string();
             entry.reason = clip_n(&fail_reason, 512);
             entry.reason_code = fail_code.clone();
@@ -5490,6 +5494,42 @@ mod tests {
             "install the memveil BPF objects or pass --object, --lc-object, --cp-object"
         );
         assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
+    }
+
+    #[test]
+    fn doctor2_rootless_inventory_does_not_require_bpf_privilege() {
+        let dir = TestDir::create("memveil-rootless").unwrap();
+        let base = fx("ordinary-7.0-notracing");
+        let root = dir.as_str();
+        std::fs::create_dir_all(format!("{root}/proc/self")).unwrap();
+        std::fs::create_dir_all(format!("{root}/etc")).unwrap();
+        for path in ["meta.txt", "proc/cpuinfo", "etc/os-release"] {
+            std::fs::copy(format!("{base}/{path}"), format!("{root}/{path}")).unwrap();
+        }
+        std::fs::write(
+            format!("{root}/proc/self/status"),
+            "CapEff: 0000000000000000\n",
+        )
+        .unwrap();
+        let opts = doctor2_opts(
+            root.to_string(),
+            profiles_dir(),
+            "mapping-inventory,exposure-context",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let report = assess_doctor(&opts);
+        assert!(
+            report
+                .prechecks
+                .iter()
+                .any(|p| p.code == "no-bpf-privilege")
+        );
+        assert_eq!(report.caps.len(), 2);
+        for cap in &report.caps {
+            assert_eq!(cap.status, "available-load-unchecked", "{}", cap.reason);
+        }
     }
 
     #[test]

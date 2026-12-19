@@ -1,0 +1,11 @@
+{
+  "schema": "policy",
+  "schema_version": "0.3.0",
+  "rule_id": "outbound-copy-cap",
+  "subject_scope": "guest-wide",
+  "window": "capture",
+  "provenance": "synthetic",
+  "profile_id": "controlled-copy-test",
+  "direction": "original_to_bounce",
+  "max_bytes": "4096"
+}

@@ -34,9 +34,57 @@ file before citing a result. Deferred hardening and the
 review rule for later changes live in
 [exposure-review-backlog.md](exposure-review-backlog.md).
 
+## Directional CPU copy cap
+
+Use policy 0.3.0 with `report --policy` to cap repeated CPU copy bytes
+in one direction. The schema is `schemas/policy-v0.3.0.schema.json`
+in the portable bundle and source tree. Look under `docs/schemas/` in
+the GNU archive or `/usr/share/memveil/docs/schemas/` for DEB and RPM.
+
+Try the synthetic rule from the root of either extracted archive.
+
+```sh
+EX=examples/copy-profile-050
+./bin/memveil report "$EX/changed" --assessment --strict --policy "$EX/policy.json" --format json
+```
+
+This example exits 5. The rule allows 4,096 bytes and the capture contains
+8,192 bytes from the original buffer to the bounce buffer. Use `baseline`
+for equality and exit 0, or `partial` for inconclusive and exit 4. Without
+`--strict`, a rendered finalized report exits 0 even for a violation.
+
+One document specifies one rule. Keep `subject_scope` set to `guest-wide`
+and `window` to `capture`. Set `direction` to `original_to_bounce` or
+`bounce_to_original`, pin the exact copy `profile_id`, and declare
+`provenance` as `live` or `synthetic`. Write `max_bytes` as an unsigned
+64-bit decimal string without leading zeros. MemVeil sums the selected
+executed bytes as a 128-bit integer. Each repeated copy counts again.
+The older exposure policies keep their record count limits. Mixing
+their fields with this rule, using duplicate keys or passing a journal-only
+capture causes exit 2.
+
+A checked, finalized capture needs a version 4 commitment covering the
+copy capability and matching observed records. The cap uses the half-open
+capture window on the guest monotonic clock. For the live producer the
+descriptor must bind both entry and recovery hooks. The timestamp records
+emission. A retained lower bound above the cap proves a violation even
+with detail loss. A result at or below the cap needs a verified source,
+complete detail and terminal coverage, a settled stop and observed positive
+bytes in the chosen direction to conform. The current partial live producer
+can establish an overage only. A quiet direction, filtered capture, source
+mismatch or missing binding leaves the rule inconclusive. The whole report
+can still exit 4 under strict checks when a rule conforms.
+
+The rule reason gives the authored scope, profile, direction and cap, with
+qualified bytes or the reason they were withheld. The exposure-specific
+evidence ID and source lists stay empty for this aggregate. Review the
+copy rows in the assessment for the observations. These guest-wide bytes
+do not establish device or workload attribution, unique pages, host reads
+or a physical state transition.
+
 ## File format
 
-A policy file carries schema and version, a policy id, a
+An exposure count policy (0.1.0 or 0.2.0) carries schema and version, a policy id, a
 subject scope, platform and profile applicability, the
 required sources, a clock contract, logical-role
 bindings, rules and bounded exceptions:
