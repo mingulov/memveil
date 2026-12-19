@@ -395,9 +395,6 @@ pub(crate) fn project_copy(
         };
         r.profile = copy.source.as_ref().map(|s| s.profile.clone());
         r.time_ns = copy.capture.bounds_ns;
-        if session.has_filter_device || session.filter_matched_key {
-            r.scope = "device-filtered.retained-copy-records";
-        }
         let Some(retained) = copy.capture.retained else {
             return r.unknown(copy.capture.refusal.map_or("copy-source-unavailable", CopyRefusal::code));
         };

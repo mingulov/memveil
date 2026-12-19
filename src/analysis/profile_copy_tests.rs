@@ -356,6 +356,18 @@ fn first_run_retains_repeated_copy_work_without_attributing_pool_state_or_enabli
     );
     assert!(!rep.has_policy_results);
 
+    for (device, matched_key) in [(true, false), (true, true), (false, true)] {
+        let mut filtered = s.clone();
+        filtered.has_filter_device = device;
+        filtered.filter_matched_key = matched_key;
+        let reverse = copy(16, "bounce_to_original", 1024);
+        let counts = replay(&filtered, OK, &[first.clone(), reverse]);
+        for row in project_copy(&rep, &filtered, Some(&counts)) {
+            assert_eq!(row.scope, "guest-wide.retained-copy-records");
+            assert_eq!(row.outcome, "observed");
+        }
+    }
+
     let one = replay(&s, OK, std::slice::from_ref(&first));
     assert_eq!(
         project_copy(&rep, &s, Some(&one))[0].observations[1].1,
