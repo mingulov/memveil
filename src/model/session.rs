@@ -238,6 +238,22 @@ pub struct StopState {
     pub has_checkpoint_failures: bool,
 }
 
+impl StopState {
+    /// Require the committed stop claims and veto contradictory diagnostics.
+    /// Optional drain fields do not independently prove settlement.
+    pub(crate) fn consistent_completion(&self) -> bool {
+        self.outcome == "complete"
+            && self.admission_closed
+            && self.quiescence_observed
+            && (!self.has_drain_completed || self.drain_completed)
+            && !self.submit_after_drain
+            && !self.busy_at_drain
+            && self.counters_valid
+            && self.elapsed_ms <= self.budget_ms
+            && self.in_flight_at_close == self.late_submits_drained
+    }
+}
+
 /// One validated capture session header.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]

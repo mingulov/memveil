@@ -392,9 +392,7 @@ impl CopyReplay {
         let native_source = self.source.or(qualifying.clone());
         let quality = complete_zero(&session.q_detail)
             && complete_zero(&session.q_terminal)
-            && session.stop.outcome == "complete"
-            && session.stop.admission_closed
-            && session.stop.quiescence_observed
+            && session.stop.consistent_completion()
             && !self.detail_gap;
         let base_refusal = if self.foreign {
             Some(CopyRefusal::SourceMismatch)

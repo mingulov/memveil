@@ -232,9 +232,7 @@ impl Replay {
             return Err(CaptureRefusal::DetailNotComplete);
         }
         if !complete_zero(&session.q_terminal)
-            || session.stop.outcome != "complete"
-            || !session.stop.admission_closed
-            || !session.stop.quiescence_observed
+            || !session.stop.consistent_completion()
         {
             return Err(CaptureRefusal::TerminalNotComplete);
         }

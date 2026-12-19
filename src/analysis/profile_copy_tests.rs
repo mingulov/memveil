@@ -42,6 +42,7 @@ fn capture() -> Session {
             outcome: "complete".into(),
             admission_closed: true,
             quiescence_observed: true,
+            counters_valid: true,
             ..StopState::default()
         },
         workload_boundary: Some(WorkloadBoundary {

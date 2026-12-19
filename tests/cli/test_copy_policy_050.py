@@ -91,6 +91,22 @@ class CopyPolicy(unittest.TestCase):
             self.report(EX / "changed", code, dict(RULE, rule_id="a" * 64, max_bytes=n))
         self.report(EX / "changed", 2, " " * (1 << 20) + POLICY.read_text())
 
+    def test_stop_contradictions_never_support_conformity(self):
+        for key, value in (("busy_at_drain", True), ("drain_completed", False),
+                           ("submit_after_drain", True), ("counters_valid", False),
+                           ("in_flight_at_close", "5"), ("elapsed_ms", "6000")):
+            with self.subTest(key=key):
+                path = self.capture(4096, partial=False)
+                file = path / "session.json"
+                session = json.loads(file.read_text())
+                session["stop"][key] = value
+                session["capture"]["commitment"]["sealed_sha256"] = hashlib.sha256(
+                    CANONICAL(session).encode()).hexdigest()
+                file.write_text(json.dumps(session))
+                self.assertEqual(self.report(path, 4)["result"], "inconclusive")
+                self.assertEqual(self.report(path, 5, dict(RULE, max_bytes="1"))["result"],
+                                 "violates")
+
     def test_shipped_policy_and_renderers(self):
         for assessment in (False, True):
             hit = self.report(EX / "changed", 5, assessment=assessment)
