@@ -2748,6 +2748,10 @@ fn run_host_only<W: WriterSource>(
         cfg.has_boot_id = true;
         cfg.boot_id = boot_id;
     }
+    cfg.evidence.push(value_item(
+        "kernel.release".to_string(),
+        ready.evidence.release.clone(),
+    ));
     push_host_evidence(&mut cfg.evidence, &ready.profile_id, &ready.evidence);
     let mut host = NativeHost::new();
     host.setup(elf, host_loader_for_bin(&ready.bin));
