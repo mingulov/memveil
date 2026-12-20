@@ -169,7 +169,7 @@ const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
 pub const DMA_MAPS_NONPERCPU: u64 = 8945996;
 /// Declared per-CPU charge in bytes per CPU: one u64 sequence slot.
 pub const DMA_PERCPU_BYTES_PER_CPU: u64 = 8;
-/// Most observations retained per capture.
+/// Most observations retained per capture; completions past it are sampled.
 pub const DMA_MAX_RETAINED: usize = 65536;
 /// Most ring records one poll tick drains: a chatty
 /// channel (queue uses alone pass 10k per capture)
@@ -1203,6 +1203,10 @@ pub struct DmaCapture {
     pub invalid_records: u64,
     /// The part of `invalid_records` that was valid but past the bound.
     pub not_retained: u64,
+    /// Completions offered for retention, kept or not.
+    ops_offered: u64,
+    /// Sampler state; a fixed seed keeps replays reproducible.
+    sampler: u64,
     /// Entry points of this kernel that no hook records.
     pub unrecorded: Vec<String>,
     /// True once any loss is evidenced.
@@ -1255,6 +1259,10 @@ impl DmaCapture {
             self.invalid_records += 1;
             self.not_retained += 1;
             self.transport_loss = true;
+            if let DmaObservation::Op(mut completion) = observation {
+                completion.epoch = epoch;
+                self.sample_op(completion);
+            }
             return Consumed::Capped;
         }
         match observation {
@@ -1264,10 +1272,34 @@ impl DmaCapture {
             }
             DmaObservation::Op(mut completion) => {
                 completion.epoch = epoch;
+                self.ops_offered += 1;
                 self.ops.push(completion);
             }
         }
         Consumed::Observation
+    }
+
+    /// Past the bound each completion has an equal chance to stay, so the
+    /// kept detail spans the whole window and not only its start.
+    fn sample_op(&mut self, completion: OpCompletion) {
+        self.ops_offered += 1;
+        // splitmix64
+        self.sampler = self.sampler.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.sampler;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let slot = (z ^ (z >> 31)) % self.ops_offered;
+        if let Some(kept) = usize::try_from(slot)
+            .ok()
+            .and_then(|slot| self.ops.get_mut(slot))
+        {
+            *kept = completion;
+        }
+    }
+
+    /// Restore ring order after sampling.
+    pub(crate) fn order_ops(&mut self) {
+        self.ops.sort_unstable_by_key(|op| op.ordinal);
     }
 
     /// Fold one counter snapshot into loss evidence: any
@@ -1766,6 +1798,30 @@ mod tests {
         assert!(capture.transport_loss);
         assert_eq!(capture.consume(&[0; 4], 1), Consumed::Invalid);
         assert_eq!((capture.not_retained, capture.invalid_records), (1, 2));
+    }
+
+    #[test]
+    fn detail_past_the_bound_spans_the_whole_window() {
+        let mut capture = DmaCapture::new();
+        let raw = encode_dma(&sample_op());
+        let total = 4 * DMA_MAX_RETAINED as u64;
+        for _ in 0..total {
+            capture.consume(&raw, 1);
+        }
+        assert_eq!(capture.ops.len(), DMA_MAX_RETAINED);
+        assert_eq!(capture.not_retained, total - DMA_MAX_RETAINED as u64);
+        capture.order_ops();
+        assert!(capture.ops.windows(2).all(|w| w[0].ordinal < w[1].ordinal));
+        // Each quarter of the window keeps about a quarter of the detail.
+        for quarter in 0..4 {
+            let kept = capture
+                .ops
+                .iter()
+                .filter(|op| op.ordinal * 4 / total == quarter)
+                .count();
+            let even = DMA_MAX_RETAINED / 4;
+            assert!(kept.abs_diff(even) < even / 10, "{quarter}: {kept}");
+        }
     }
 
     #[test]

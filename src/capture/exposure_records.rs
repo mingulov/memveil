@@ -4755,12 +4755,16 @@ mod tests {
             }
             best
         }
-        let small = elapsed_for(10_000);
-        let big = elapsed_for(20_000);
-        assert!(
-            big < small * 3,
-            "doubled input must cost well under 3x, took {small:?} then {big:?}"
-        );
+        // A busy machine can slow one pair; quadratic cost fails every pair.
+        let mut pairs = Vec::new();
+        for _ in 0..10 {
+            let (small, big) = (elapsed_for(10_000), elapsed_for(20_000));
+            if big < small * 3 {
+                return;
+            }
+            pairs.push((small, big));
+        }
+        panic!("doubled input must cost well under 3x, took {pairs:?}");
     }
 
     /// One settled quality channel with measured zero loss.

@@ -2164,25 +2164,21 @@ mod tests {
             .env("MEMVEIL_QUAL_BURST_DIR", &dir)
             .spawn()
             .expect("spawn burst");
-        // Gate the reads on the first publication.
-        let mut ready = false;
-        for _ in 0..100_000 {
-            if read_host_file(&format!("{dir}/live.json"), "receipt", 1048576).is_ok() {
-                ready = true;
-                break;
-            }
-        }
-        assert!(ready);
+        // Read until the burst ends: a slow start costs time, not the test.
         let mut observed = 0;
-        for _ in 0..1000 {
+        let status = loop {
+            let ended = child.try_wait().expect("poll burst");
             if let Ok(back) = read_host_file(&format!("{dir}/live.json"), "receipt", 1048576)
                 && let Ok(seen) = String::from_utf8(back)
             {
                 assert!(seen == body_a || seen == body_b, "torn read");
                 observed += 1;
             }
-        }
-        assert!(child.wait().expect("reap").success());
+            if let Some(status) = ended {
+                break status;
+            }
+        };
+        assert!(status.success());
         assert!(observed > 0);
         assert_no_tmp_left(
             &dir,
