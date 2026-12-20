@@ -1,6 +1,20 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil support envelope (research preview 0.5.0)
 
+## Trust model
+
+MemVeil is the guest reporting on itself. It assumes an honest guest kernel that
+may have bugs. These limits apply to every result:
+
+- A hostile kernel can feed consistent data to every hook and counter, so a
+  capture can look clean and pass every policy. No tool inside the guest can
+  detect that. Sealing a capture shows that it was not changed later, not that
+  the kernel told the truth.
+- Host reads of memory that is already shared leave no trace in the guest.
+- A report of what was launched does not describe what the guest did later.
+- MemVeil records no payloads, enforces nothing and gives no overall verdict
+  on a VM.
+
 ## Capabilities by mode
 
 This preview includes the ordinary, inventory, guest-control and experimental

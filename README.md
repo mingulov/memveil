@@ -21,6 +21,35 @@ or driver update, or check a capture against your own sharing policy.
 With 0.5.0 you can [assess one capture](docs/first-run.md) without a reference
 or [compare a workload](docs/behavior-profile.md) across runs.
 
+## Why MemVeil
+
+Attestation checks what a confidential VM launched, not what it does afterwards.
+After launch, the guest kernel and its drivers decide which memory the host can
+read, and for how long. A correctly launched guest can still expose data:
+
+- **By design.** Disk and network I/O passes through shared memory. The host can
+  read it unless the guest encrypted it first, for example with dm-crypt or TLS.
+- **By a bug.** A driver can share a buffer that holds secrets, or fail to make
+  it private again.
+- **By configuration.** Swap, crash dumps and hibernation can write guest memory
+  to a disk the host can read.
+
+MemVeil is defence in depth for that gap. It helps an operator see what is
+shared, what changed after an update, what breaks their own rules, and what
+could not be checked. It is built for an honest guest kernel that may have bugs.
+
+### What MemVeil cannot tell you
+
+- **Whether the kernel is lying.** A hostile kernel can feed consistent data to
+  every hook and counter. Its captures would look clean and pass every policy.
+  No tool inside the guest can detect that.
+- **Whether the host read anything.** Reading shared memory leaves no trace in
+  the guest. MemVeil can show that data was exposed, never that it was read.
+- **Whether this VM is secure.** There is no overall verdict. An attestation
+  report would not change these limits: it does not describe runtime behaviour.
+- **What the data was.** MemVeil does not record contents, and it does not block
+  anything.
+
 ## What can I verify today?
 
 **0.5.0 is a research preview.** Start on an ordinary x86-64 Linux guest
