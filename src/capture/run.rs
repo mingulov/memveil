@@ -38,7 +38,7 @@ use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::kernel::AyaKernel;
 use super::lifetimes::NativeLifetimes;
 use super::lifetimes::{
-    LIFETIMES_PEER_TOPOLOGY_NOT_BOUND, LIFETIMES_PROFILE_NOT_ADMITTED,
+    LIFETIMES_PEER_TOPOLOGY_NOT_BOUND, LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RETAINED_SNP_ID,
     LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_preflight,
 };
 use super::live::WriterSource;
@@ -1324,19 +1324,14 @@ pub(crate) fn lifetimes_pre_decision(
             return Some(refused(gap, String::new(), LIFETIMES_PROFILE_NOT_ADMITTED));
         }
     } else {
-        // Default selection binds the lifetimes leg only
-        // through validated standing: candidate documents
-        // (including the packaged SNP document) bind by
-        // explicit selection only, so the default refusal
-        // keeps case (i) while the manifest lists them.
         let bound = profiles
             .iter()
-            .filter(|doc| covers(kernel, doc) && doc.status == "validated")
+            .filter(|doc| covers(kernel, doc) && lifetimes_default_doc(doc))
             .any(|doc| !lifetimes_gap(doc, caps));
         if !bound {
             return Some(refused(
                 format!(
-                    "capability {} unsupported by validated profiles",
+                    "capability {} has no profile whose hooks this kernel has",
                     CAP_OBJECT_LIFETIMES
                 ),
                 String::new(),
@@ -1380,13 +1375,20 @@ pub(crate) fn lifetimes_selected_required(
         let (technology, topology) = super::lifetimes::lifetimes_required_binding(&doc);
         return Some((technology, topology, doc.profile_id.clone()));
     }
-    for doc in profiles {
-        if covers(kernel, doc) && doc.status == "validated" && !lifetimes_gap(doc, caps) {
-            let (technology, topology) = super::lifetimes::lifetimes_required_binding(doc);
-            return Some((technology, topology, doc.profile_id.clone()));
-        }
-    }
-    None
+    // A validated document first, else the packaged SNP document.
+    let usable = |doc: &&Profile| covers(kernel, doc) && !lifetimes_gap(doc, caps);
+    let doc = profiles
+        .iter()
+        .filter(usable)
+        .find(|doc| doc.status == "validated")
+        .or_else(|| {
+            profiles
+                .iter()
+                .filter(usable)
+                .find(|doc| doc.profile_id == LIFETIMES_RETAINED_SNP_ID)
+        })?;
+    let (technology, topology) = super::lifetimes::lifetimes_required_binding(doc);
+    Some((technology, topology, doc.profile_id.clone()))
 }
 
 /// Lifetimes runtime-technology decision, refusing case
@@ -1417,10 +1419,21 @@ pub(crate) fn lifetimes_runtime_decision(
         // them. The parser closes the technology, so the
         // fallback arm is unreachable defense.
         let (diagnostic, fix) = match required_technology {
-            "snp" => (
-                "snp runtime evidence is not bound by the profile".to_string(),
-                "run inside an SNP guest with the SNP lifetimes profile".to_string(),
-            ),
+            "snp" => {
+                let found = match guest.tech.as_str() {
+                    "" | "unknown" => "unknown",
+                    tech => tech,
+                };
+                let fix = if found == "unknown" {
+                    "run as root (sudo) so the guest can be identified"
+                } else {
+                    "run inside an SEV-SNP guest"
+                };
+                (
+                    format!("needs an identified SEV-SNP guest (found: {found})"),
+                    fix.to_string(),
+                )
+            }
             "tdx" => (
                 "tdx runtime evidence is not bound by the profile".to_string(),
                 "run inside a TDX guest with the TDX lifetimes profile".to_string(),
@@ -1469,6 +1482,13 @@ pub(crate) fn lifetimes_runtime_decision(
         });
     }
     None
+}
+
+/// True when a default selection may bind the lifetimes leg to `doc`: a
+/// validated document, or the packaged SNP document, whose hooks the
+/// running kernel's checks then decide.
+fn lifetimes_default_doc(doc: &Profile) -> bool {
+    doc.status == "validated" || doc.profile_id == LIFETIMES_RETAINED_SNP_ID
 }
 
 /// True when the doc carries a parseable narrow note.
@@ -1787,23 +1807,22 @@ pub fn decide_record(
     // bindings all run after it.
     if ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
         // Explicit docs bind the leg on their declarations;
-        // default scans bind it only through validated
-        // standing (candidate documents select explicitly).
-        // Either way the refusal keeps the binding code,
-        // whatever the privilege.
+        // default scans bind it through a validated document or
+        // the packaged SNP document. Either way the refusal keeps
+        // the binding code, whatever the privilege.
         let bound = if want_explicit {
             candidates.iter().any(|doc| !lifetimes_gap(doc, &ask.caps))
         } else {
             candidates
                 .iter()
-                .any(|doc| doc.status == "validated" && !lifetimes_gap(doc, &ask.caps))
+                .any(|doc| lifetimes_default_doc(doc) && !lifetimes_gap(doc, &ask.caps))
         };
         if !bound {
             let reason = if want_explicit {
                 static_gap(&candidates[0], &ask.caps)
             } else {
                 format!(
-                    "capability {} unsupported by validated profiles",
+                    "capability {} has no profile whose hooks this kernel has",
                     CAP_OBJECT_LIFETIMES
                 )
             };
@@ -1891,12 +1910,9 @@ pub fn decide_record(
         order_receipt.push(false);
         order_live.push(live_doc(&candidates[0]));
     } else {
-        // Default lifetimes binding needs validated
-        // standing: under default selection with the leg
-        // requested, receipt-backed and live-candidate
-        // documents never enter the binding order, so a
-        // validated failure cannot fall through to the
-        // explicit-only candidate.
+        // Default lifetimes binding takes validated documents,
+        // then the packaged SNP document checked live; no other
+        // receipt-backed or live candidate enters the order.
         let validated_only = want_lifetimes && !want_explicit;
         for (i, candidate) in candidates.iter().enumerate() {
             if candidate.status == "validated" {
@@ -1905,10 +1921,17 @@ pub fn decide_record(
                 order_live.push(false);
             }
         }
-        // Validated order only under default lifetimes;
-        // the loops below stay skipped and the fallthrough
-        // refuses case (i).
-        if !validated_only {
+        if validated_only {
+            for (i, candidate) in candidates.iter().enumerate() {
+                if candidate.profile_id == LIFETIMES_RETAINED_SNP_ID
+                    && candidate.status != "validated"
+                {
+                    order.push(i);
+                    order_receipt.push(false);
+                    order_live.push(true);
+                }
+            }
+        } else {
             for (i, candidate) in candidates.iter().enumerate() {
                 if candidate.status == "validated" {
                     continue;
@@ -3829,7 +3852,8 @@ mod tests {
     use crate::capture::collector::{Collector, CollectorConfig, EXIT_OK, RunResult};
     use crate::capture::kernel::session_message;
     use crate::capture::lifetimes::{
-        LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
+        LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RETAINED_SNP_ID,
+        LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
     };
     use crate::capture::live::WriterSource;
     use crate::capture::loadcheck::parse_load_refusal;
@@ -4098,22 +4122,29 @@ mod tests {
     }
 
     #[test]
-    fn default_lifetimes_refuses_despite_manifest_listing() {
-        // The manifest lists the packaged SNP
-        // document, but default selection still refuses case
-        // (i) — lifetimes default-binding needs validated
-        // standing, and no shipped document carries it.
+    fn default_lifetimes_binds_the_packaged_snp_document() {
+        // With no profile named, the packaged SNP document binds the leg,
+        // and the running kernel's checks decide; without it nothing does.
         use crate::model::exposure::CAP_OBJECT_LIFETIMES;
         let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
-        assert!(
-            profiles
-                .iter()
-                .any(|doc| doc.profile_id == "linux-7.0.14-x86-lifetimes-snp"),
-            "manifest lists the packaged document"
-        );
         let caps = vec![CAP_OBJECT_LIFETIMES.to_string()];
+        assert!(lifetimes_pre_decision(&caps, &scan_kernel(), &profiles, "", false).is_none());
+        let selected = lifetimes_selected_required(&caps, &scan_kernel(), &profiles, "", false)
+            .expect("selects");
+        assert_eq!(
+            selected,
+            (
+                "snp".to_string(),
+                String::new(),
+                LIFETIMES_RETAINED_SNP_ID.to_string()
+            )
+        );
+        let others: Vec<crate::platform::profiles::Profile> = profiles
+            .into_iter()
+            .filter(|doc| doc.profile_id != LIFETIMES_RETAINED_SNP_ID)
+            .collect();
         let refusal =
-            lifetimes_pre_decision(&caps, &scan_kernel(), &profiles, "", false).expect("refuses");
+            lifetimes_pre_decision(&caps, &scan_kernel(), &others, "", false).expect("refuses");
         assert_eq!(refusal.code, LIFETIMES_PROFILE_NOT_ADMITTED);
         assert_eq!(refusal.exit_code, EXIT_REFUSAL);
     }
@@ -4288,12 +4319,14 @@ mod tests {
             assert_eq!(refusal.exit_code, EXIT_REFUSAL);
             assert_eq!(
                 refusal.diagnostic,
-                "snp runtime evidence is not bound by the profile"
+                format!("needs an identified SEV-SNP guest (found: {tech})")
             );
-            assert_eq!(
-                refusal.fix,
-                "run inside an SNP guest with the SNP lifetimes profile"
-            );
+            let fix = if tech == "unknown" {
+                "run as root (sudo) so the guest can be identified"
+            } else {
+                "run inside an SEV-SNP guest"
+            };
+            assert_eq!(refusal.fix, fix);
         }
     }
 

@@ -22,23 +22,14 @@
 
 use crate::model::journal_event::{fields, text, uint};
 use crate::model::scan::{Scanner, array_is_empty, array_next, object_is_empty};
-use crate::platform::live_hooks::LiveHook;
+use crate::platform::live_hooks::{LiveHook, SET_MEMORY_HOOKS};
 use crate::platform::reader::read_host_file;
 
 /// The built-in definition, checked against the running kernel (the default).
 pub const JOURNAL_LIVE_ID: &str = "conversion-journal-live";
 
 /// Traced functions of the journal with the signatures its probes read.
-pub const JOURNAL_LIVE_HOOKS: [LiveHook; 2] = [
-    (
-        "set_memory_decrypted",
-        "int set_memory_decrypted(unsigned long addr, int numpages)",
-    ),
-    (
-        "set_memory_encrypted",
-        "int set_memory_encrypted(unsigned long addr, int numpages)",
-    ),
-];
+pub const JOURNAL_LIVE_HOOKS: [LiveHook; 2] = SET_MEMORY_HOOKS;
 
 /// The provisional journal candidate id (explicit only).
 pub const JOURNAL_CANDIDATE_ID: &str = "linux-7.0.14-x86-journal-provisional";

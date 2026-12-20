@@ -20,6 +20,7 @@ use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGB
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::resolve_btf_member;
+use crate::platform::live_hooks::{SET_MEMORY_HOOKS, check_live_hooks};
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
 use crate::platform::profiles::read_live_btf;
@@ -469,6 +470,9 @@ pub fn lifetimes_preflight(root: &str) -> PreflightVerdict {
     };
     if !check_lifetimes_object_geometry(elf) {
         return refused("lifetimes map geometry".to_string());
+    }
+    if let Err(reason) = check_live_hooks(root, &SET_MEMORY_HOOKS) {
+        return refused(format!("lifetimes hooks not usable: {reason}"));
     }
     let reader = match open_evidence_reader(root) {
         Ok(reader) => reader,

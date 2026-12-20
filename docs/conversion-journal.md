@@ -154,7 +154,7 @@ These are separate capture selections, not interchangeable evidence.
 | Selection | What the implementation can retain | Where it is bounded |
 | --- | --- | --- |
 | `conversion-journal` | Matched wrapper requests/results, native outcomes, requested size and completeness; supports offline replay and verified-prefix recovery | No actual converted size, shared physical identity or proof of a privacy state |
-| `object-lifetimes` | Observed created/live/released/quarantined/unknown generations, with evidence links; can correlate a unique journal match | The six shipped SNP/TDX/Hyper-V references need verified hooks, exact runtime technology and peer topology. Journal-only results never create a lifetime; ambiguous matches remain unlinked |
+| `object-lifetimes` | Observed created/live/released/quarantined/unknown generations, with evidence links; can correlate a unique journal match | On SEV-SNP it needs no profile: the running kernel must have both wrappers once each, with the expected signatures. TDX and Hyper-V need a named profile with the exact runtime technology and peer topology. Journal-only results never create a lifetime; ambiguous matches remain unlinked |
 | `host-interfaces` | Standalone SNP GHCB interface-use outcomes, standalone TDX conversion requests/results (including requested share or restore) and separate VE observations, or Hyper-V VMBus channel/GPADL lifecycle facts, depending on the selected object | Select alone. All shipped host candidates lack exact runtime bindings and refuse; the adapter and offline fixtures do not establish live hardware support. Hyper-V host and paravisor are distinct bindings, not interchangeable. No host access, encryption-state or re-privatization verdict |
 
 Passive checks require no privileged workload. With an extracted bundle on
@@ -162,6 +162,7 @@ Passive checks require no privileged workload. With an extracted bundle on
 
 ```sh
 sudo memveil doctor --capability conversion-journal
+sudo memveil doctor --capability object-lifetimes
 memveil doctor --capability object-lifetimes --profile linux-7.0.14-x86-lifetimes-tdx
 memveil doctor --capability host-interfaces --host-profile linux-7.0.14-x86-host-tdx
 ```

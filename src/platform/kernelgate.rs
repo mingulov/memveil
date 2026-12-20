@@ -459,7 +459,7 @@ pub fn remedy_for(code: &str) -> String {
         return "run memveil doctor --load-check or memveil record to check the bridge".to_string();
     }
     if code == "lifetimes_profile_not_admitted" {
-        return "pass --profile with the SNP lifetimes profile; default profiles declare no lifetimes capability"
+        return "record on a kernel whose BTF and symbol table have set_memory_decrypted and set_memory_encrypted, or pass --profile with a lifetimes profile"
             .to_string();
     }
     if code == "dma_profile_not_admitted" {
