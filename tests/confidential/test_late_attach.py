@@ -54,6 +54,7 @@ ARMING = "MEMVEIL_CONFIDENTIAL_LATE_ATTACH"
 MANIFEST_VAR = "MEMVEIL_CONFIDENTIAL_RANGE_MANIFEST"
 FROZEN_MANIFEST = "late-manifest.json"
 FROZEN_CODE = "journal_profile_not_admitted"
+PROVISIONAL_ID = "linux-7.0.14-x86-journal-provisional"
 FLOOR_FIX = "needs kernel 6.11+"
 UNADMITTED_FIX = "profile is not admitted for this host"
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -490,6 +491,7 @@ def leg_admission_refusals(binary, profiles_dir):
             target = os.path.join(tmp, verb)
             proc = run_binary(binary, [verb, "--output", target,
                                        "--capability", "conversion-journal",
+                                       "--profile", PROVISIONAL_ID,
                                        "--profiles-dir", profiles_dir])
             if proc.returncode != 3 or FROZEN_CODE not in proc.stderr:
                 raise ValueError(
