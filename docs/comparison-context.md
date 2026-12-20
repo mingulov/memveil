@@ -58,5 +58,5 @@ can rewrite the files can also rewrite the digest.
 Older references remain readable. For live captures without context, keep
 the raw evidence and save a new reference using known settings. Two
 synthetic inputs with no context keep their original illustrative comparison
-under `synthetic-context-undeclared`. In that case a legacy `--vary` label
+under `synthetic-context-undeclared`. In that case a `--vary` label
 is descriptive only. No pair establishes repeatability or causality.

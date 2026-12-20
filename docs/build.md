@@ -45,13 +45,13 @@ RUSTUP_TOOLCHAIN cargo ...`).
 | `scripts/` | `package-tarball.py`, `package-deb.py`, `package-rpm.py`, `gen-man.py`, `gen-completions.py`, `gen-docs.py` |
 | `packaging/` | deb templates, rpm spec, and the pinned libgcc provider |
 | `tools/test <suite>` | Harness suite runner; `--help` lists suites |
-| `tools/validate-schemas` | Legacy-capture attempts oracle (Python standard library); optional workload-contract mode uses a native binary and development jsonschema |
+| `tools/validate-schemas` | Ordinary-capture attempts oracle (Python standard library); optional workload-contract mode uses a native binary and development jsonschema |
 | `bpf/include/memveil_events.h` | Shared wire-contract header for the C oracles |
 | `schemas/`, `profiles/` | External format contracts and kernel semantic profiles |
 | `tests/` | Rust integration suites, harness suites, fixtures, and native oracles |
 
 For current exposure captures, use the native replay reader and the installed
-schemas, not the legacy development validator. See the [independent oracle
+schemas, not the ordinary-capture validator. See the [independent oracle
 scope](oracles.md).
 
 Build, test, package, and document generation:

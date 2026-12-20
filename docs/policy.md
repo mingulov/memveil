@@ -12,40 +12,22 @@ are named without the `v` prefix until they are tagged.
 
 Each schema family versions independently; the frozen
 set in [format compatibility](format-compatibility.md)
-is the only supported input (events 0.1.1/0.1.2/0.2.0,
-profiles 0.1.1/0.1.2, session 0.1.1/0.1.2/0.1.3/0.1.4/0.1.5/0.2.0,
-report output-only 0.1.4 (0.2.0 for journal captures),
-doctor output-only 0.1.1 (0.1.0 retained),
-receipt 0.1.0). A shipped version stays accepted
-until a later release removes it; removal is
-announced in the release notes one minor version
-ahead and never lands silently. The reader never
-drops a version without that notice, and unknown
-versions keep refusing with exit 2.
+is the only supported input. Until 1.0, a release may drop a
+format version that a newer one replaces: the release notes
+name it and the last release that reads it, and the reader
+refuses it with exit 2. A version is never reinterpreted, and
+no schema number may be reused.
 
-Session/report 0.1.4 implement integrity with event 0.1.2 unchanged;
-session 0.1.5 adds the optional nameless device filter.
-Session/event/report 0.2.0 are the conversion journal line: readable,
-not produced (no admitted journal profile). See the
-[integrity/recovery contract](capture-integrity.md) for the normal/strict
-exit table and legacy quality demotion. No schema number may be reused.
+The current release reads sessions 0.1.6, 0.1.7, 0.2.0, 0.3.2,
+0.3.3 and 0.3.4, events 0.1.1, 0.1.2, 0.2.0 and 0.3.0, and
+profiles 0.1.3. Session/event/report 0.2.0 are the conversion
+journal line: readable, not produced (no admitted journal
+profile). See the [integrity/recovery contract](capture-integrity.md)
+for the normal/strict exit table.
 
-Current reader compatibility per capture generation:
-
-- 0.1.1 captures (session 0.1.1, events 0.1.1):
-  read green; relations expand
-  legacy-conservatively.
-- 0.1.2 captures (session up to 0.1.2, events up
-  to 0.1.2): read green, including the true-only
-  copy markers.
-- 0.1.3 captures (session 0.1.3): read green,
-  including the record verdict and stop keys.
-
-The adversarial CLI gate reads one fixture per
-accepted session generation plus the event
-0.1.2 marker fixture, and refuses the unknown
-major; the oracle validates every one of them
-independently.
+The adversarial CLI gate reads one fixture per accepted session
+version plus the event 0.1.2 marker fixture, and refuses the
+dropped and unknown versions.
 
 ## Qualify receipts: no expiry date, binding-bound life
 

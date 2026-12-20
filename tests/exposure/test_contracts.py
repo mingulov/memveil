@@ -418,12 +418,9 @@ SOURCE_FIELDS = ("hook", "backend", "profile_id", "measurement",
 
 EXPOSURE_CONTRACT = "exposure"
 LEGACY_CONTRACT = "legacy"
-EXPOSURE_SESSION_VERSION = "0.3.0"
-EXPOSURE_SESSION_VERSION_V3 = "0.3.2"
-COMBINED_SESSION_VERSION = "0.3.1"
-COMBINED_SESSION_VERSION_V3 = "0.3.3"
-LEGACY_SESSION_VERSIONS = ("0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5",
-                           "0.1.6", "0.1.7")
+EXPOSURE_SESSION_VERSION = "0.3.2"
+COMBINED_SESSION_VERSION = "0.3.3"
+LEGACY_SESSION_VERSIONS = ("0.1.6", "0.1.7")
 LEGACY_LINE_VERSIONS = ("0.1.1", "0.1.2")
 SOURCE_BOUNDS = (("hook", 256), ("backend", 64), ("profile_id", 128))
 
@@ -431,7 +428,7 @@ SOURCE_BOUNDS = (("hook", 256), ("backend", 64), ("profile_id", 128))
 def snapshot_contract(session):
     """The event-line contract a session selects, or None when unknown.
 
-    A 0.3.0/0.3.2 session or a combined 0.3.1/0.3.3 session
+    A 0.3.2 session or a combined 0.3.3 session
     selects the exposure contract; a 0.1.x session selects
     the legacy contract. The seal validates
     every line under the session's contract, so legacy captures
@@ -443,8 +440,7 @@ def snapshot_contract(session):
     it cannot bind.
     """
     version = session.get("schema_version")
-    if version in (EXPOSURE_SESSION_VERSION, EXPOSURE_SESSION_VERSION_V3,
-                   COMBINED_SESSION_VERSION, COMBINED_SESSION_VERSION_V3):
+    if version in (EXPOSURE_SESSION_VERSION, COMBINED_SESSION_VERSION):
         return EXPOSURE_CONTRACT
     if version in LEGACY_SESSION_VERSIONS:
         return LEGACY_CONTRACT
@@ -1761,9 +1757,7 @@ def require_exposure_version(session):
     exposure capture, however its own seal verifies.
     """
     if session.get("schema_version") not in (EXPOSURE_SESSION_VERSION,
-                                             EXPOSURE_SESSION_VERSION_V3,
-                                             COMBINED_SESSION_VERSION,
-                                             COMBINED_SESSION_VERSION_V3):
+                                             COMBINED_SESSION_VERSION):
         raise ValueError("snapshot is not the exposure session version")
 
 
@@ -3089,10 +3083,10 @@ def test_filtered_session_keeps_legacy_contract():
     assert snapshot_contract(
         load("legacy_sealed.json")["session"]) == "legacy"
     filtered = json.loads(json.dumps(load("legacy_sealed.json")))
-    filtered["session"]["schema_version"] = "0.1.5"
+    filtered["session"]["schema_version"] = "0.1.7"
     assert snapshot_contract(filtered["session"]) == "legacy"
     assert seal_verified(filtered), \
-        "0.1.5 keeps the legacy contract"
+        "0.1.7 keeps the legacy contract"
 
 
 def test_combined_session_selects_exposure_contract_and_binds():
@@ -3809,34 +3803,8 @@ def test_missing_terminal_evidence_is_partial():
         "unsettled evidence never satisfies"
 
 
-def test_legacy_fixtures_immutable():
-    pinned = {
-        "tests/fixtures/attempts/session.json":
-            "77bc1cfd5b5c474d873566a7cdb80a3adfa20bd8033c4e56ede5763a10c53b2b",
-        "tests/fixtures/attempts/events.ndjson":
-            "f1bd78555a56c88fb7180b10bf16612b1f0c5a3cdfb7d5ef15df476082543ec8",
-        "tests/fixtures/attempts/expected-report.json":
-            "fd9141a9194ec8fd9df56e1245fd422a64eafff34c8e5fd1208c504e55e01152",
-    }
-    for rel, digest in pinned.items():
-        with open(os.path.join(REPO, rel), "rb") as handle:
-            body = handle.read()
-        assert hashlib.sha256(body).hexdigest() == digest, \
-            "legacy fixture changed: %s" % rel
-    with open(os.path.join(REPO, "tests", "fixtures", "attempts",
-                            "session.json"), encoding="utf-8") as handle:
-        session = json.load(handle)
-    assert session["schema_version"] == "0.1.1"
-    assert session["session_id"] == "attempts-3-session"
-    with open(os.path.join(REPO, "tests", "fixtures", "attempts",
-                            "events.ndjson"), encoding="utf-8") as handle:
-        first = json.loads(handle.readline())
-    assert first["schema_version"] == "0.1.1"
-    assert first["kind"] == "bounce_attempt"
-
-
 def test_schema_files_wellformed():
-    names = ("session-v0.3.0.schema.json", "session-v0.3.2.schema.json",
+    names = ("session-v0.3.2.schema.json",
              "event-v0.3.0.schema.json",
              "report-v0.3.0.schema.json", "policy-v0.1.0.schema.json")
     for name in names:
@@ -3928,12 +3896,12 @@ def load_schema(name):
 def session_schema_for(session):
     """The session schema document for one session's own line."""
     version = session.get("schema_version")
-    assert version in ("0.3.0", "0.3.2"), version
+    assert version == "0.3.2", version
     return load_schema("session-v%s.schema.json" % version)
 
 
 def test_all_fixtures_validate_against_schemas():
-    session_schema_030 = load_schema("session-v0.3.0.schema.json")
+    session_schema = load_schema("session-v0.3.2.schema.json")
     event_schema = load_schema("event-v0.3.0.schema.json")
     report_schema = load_schema("report-v0.3.0.schema.json")
     policy_schema = load_schema("policy-v0.1.0.schema.json")
@@ -3950,7 +3918,7 @@ def test_all_fixtures_validate_against_schemas():
             jsonschema.validate(json.loads(line), event_schema)
     unsealed = load("unsealed_snapshot.json")
     with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(unsealed["session"], session_schema_030)
+        jsonschema.validate(unsealed["session"], session_schema)
     for line in unsealed["event_lines"]:
         jsonschema.validate(json.loads(line), event_schema)
     jsonschema.validate(load("report_valid.json"), report_schema)
@@ -3958,11 +3926,11 @@ def test_all_fixtures_validate_against_schemas():
     with open(os.path.join(REPO, "tests", "fixtures", "reader",
                            "exposure-030", "session.json"),
               encoding="utf-8") as handle:
-        jsonschema.validate(json.load(handle), session_schema_030)
+        jsonschema.validate(json.load(handle), session_schema)
     with open(os.path.join(REPO, "tests", "fixtures", "reader",
                            "mapping-030", "session.json"),
               encoding="utf-8") as handle:
-        jsonschema.validate(json.load(handle), session_schema_030)
+        jsonschema.validate(json.load(handle), session_schema)
 
 
 def test_policy_json_golden_validates_against_report_schema():
@@ -3990,7 +3958,7 @@ def test_observation_report_schema_preserves_unknown_and_policy_scope():
     jsonschema.validate(doc, schema)
     assert doc["observations"]["scope"] == "capture-wide"
     assert doc["observations"]["samples"][0]["counts"] == {"pool-used-bytes": "0"}
-    assert doc["integrity"]["commitment"] == "absent"
+    assert doc["integrity"]["commitment"] == "verified"
     assert any(x["result"] == "violates" for x in doc["policy_results"])
     bad = json.loads(json.dumps(doc))
     bad["observations"]["samples"][0]["counts"]["unreviewed-counter"] = "0"

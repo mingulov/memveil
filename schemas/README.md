@@ -20,40 +20,32 @@ only the exact reader versions listed in [format compatibility](../docs/format-c
 Schema availability alone does not imply a shipping event source or a runtime
 reader. Families version independently of the product and BPF wire version.
 
-| Family | Current output | Retained contracts | Readable, not produced | Reserved, not implemented |
-| --- | --- | --- | --- | --- |
-| Session | 0.1.4 (0.1.5 with a nameless filter; 0.3.x exposure) | 0.1.1, 0.1.2, 0.1.3 (accepted inputs) | 0.2.0 journal | None |
-| Event | 0.1.2 (0.3.0 exposure fact lines) | 0.1.1 (accepted input) | 0.2.0 journal | None |
-| Report | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (observation summaries) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 (output reference only) | None (output only) | None (raw exposure records remain in the capture) |
-| Profile | 0.1.2 | 0.1.1 (accepted input) | None | None |
-| Doctor | 0.1.1 | 0.1.0 (retained schema; no report-input reader) | None | None |
-| Receipt | 0.1.0 | None | None | None |
-| Policy | 0.3.0 (copy cap), 0.2.0 (exposure policy) | 0.1.0 (accepted exposure input) | None | None |
+| Family | Current output | Also accepted | Readable, not produced |
+| --- | --- | --- | --- |
+| Session | 0.1.6 (0.1.7 with a nameless filter; 0.3.2 exposure; 0.3.3 combined; 0.3.4 workload boundary) | None | 0.2.0 journal |
+| Event | 0.1.1 and 0.1.2 (0.3.0 exposure fact lines) | None | 0.2.0 journal |
+| Report | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (observation summaries) | None (output only) | None |
+| Profile | 0.1.3 | None | None |
+| Doctor | 0.1.1 | None (output only) | None |
+| Receipt | 0.1.0 | None | None |
+| Policy | 0.3.0 (copy cap), 0.2.0 (exposure policy) | 0.1.0 (exposure policy) | None |
 
-Never reuse a frozen schema number or modify old schemas to carry new fields.
-Session/report 0.1.4 are the current integrity outputs, adding the
-committed-byte integrity record, verification result and checkpoint contract
-in [capture integrity](../docs/capture-integrity.md); integrity keeps event
-0.1.2 unchanged. Session 0.1.5 adds the optional nameless device filter. Session 0.3.4 covers explicitly requested workload boundaries and requires a version-4 metadata commitment; it does not change event records.
+Never reuse a schema number. Every session carries the integrity record
+described in [capture integrity](../docs/capture-integrity.md). Session 0.1.7
+adds the nameless device filter. Session 0.3.4 covers explicitly requested
+workload boundaries and requires a version-4 metadata commitment; it does not
+change event records.
 The journal's session/event/report 0.2.0 line is readable but not
 produced: report/top replay journal captures (no admitted journal
-profile), and journal reports emit 0.2.0. Session/event 0.3.0 are
-current for the exposure records in
+profile), and journal reports emit 0.2.0. Session 0.3.2 and
+event 0.3.0 carry the exposure records in
 [exposure coverage](../docs/exposure-coverage.md): readers accept
 them and exposure captures emit them (fact lines only for
 events). Report 0.4.0 carries the observation summary and also the policy results
-when a policy was evaluated. Historic 0.3.0 policy report contracts
-remain available; raw records are not duplicated by either version.
+when a policy was evaluated. Raw records are not duplicated by either version.
 The [policy reader](../docs/exposure-policy.md) accepts exposure
 policies 0.2.0 and 0.1.0. Use [policy 0.3.0](policy-v0.3.0.schema.json)
 for one directional copy cap over a whole capture.
-
-Events 0.1.2 adds true-only copy `pool_private` and
-`offset_past_allocation` markers. Session 0.1.2 adds optional correlation
-relations; 0.1.3 adds an optional record verdict and optional
-`drain_completed`/`submit_after_drain` stop keys. Report 0.1.2 adds a required
-verdict; 0.1.3 adds `LONG_LIVED_NOT_EVALUATED`. Profile 0.1.2 adds
-CO-RE-derived layouts. Doctor 0.1.1 adds the typed platform findings.
 
 ## Files and integer representation
 
@@ -115,10 +107,10 @@ from the manifest.
 Quality channels are independent: `detail`, `aggregate`, `correlation`,
 `baseline`, and `terminal`. Their `loss_count` is null when unobservable,
 zero only when measured as zero. The correlation channel carries an
-aggregate rollup plus, in session `0.1.2` and report `0.1.1`, an optional
+aggregate rollup plus an optional
 `relations` object splitting that rollup into the `mapping_release`,
 `copy_attribution`, and `sync_attribution` classes. Absent relations mean
-legacy-conservative expansion: the aggregate applies to every class. The
+conservative expansion: the aggregate applies to every class. The
 device catalog preserves resolvable
 device labels and driver information behind session-local IDs. Reports copy
 that catalog; each metric has `dimensions.device_id` and
@@ -213,8 +205,7 @@ admissible from the baseline, every other record from `start_ns`.
 Enforce bounds before unbounded parsing. An NDJSON event line is limited to
 64 KiB (65536 bytes) including its newline; a session or report JSON file is
 limited to 16 MiB (16777216 bytes); JSON nesting is limited to depth 64. A
-truncated final line may be recovered only in explicit partial-capture mode;
-no guessed JSON repair.
+truncated final line is refused; there is no guessed JSON repair.
 
 ## Enforcement split
 
@@ -223,7 +214,7 @@ work, and each is tested separately:
 
 1. These schema files state the contract in standard Draft 2020-12 for any
    compliant validator and for human review.
-2. The legacy mode of `tools/validate-schemas` (Python standard library only) enforces the
+2. The ordinary mode of `tools/validate-schemas` (Python standard library only) enforces the
    critical subset - canonical integers with range checks, required fields,
    size/depth bounds, session/sequence/window/identity cross-record rules -
    and independently recomputes the fixture's expected report. It validates
@@ -258,7 +249,7 @@ python3 tools/validate-schemas --check-workload CAPTURE_DIR --memveil /path/to/m
 This checks the JSON Schema and runs native finalized replay over those
 same session bytes. A successful check confirms the event stream and
 metadata commitment verified, not that every source provided evidence or
-that the selected workload succeeded. The legacy producer arithmetic
+that the selected workload succeeded. The ordinary arithmetic
 mode intentionally refuses workload sessions. Native `memveil report`
 remains usable without Python or any schema validator installed.
 

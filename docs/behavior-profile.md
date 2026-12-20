@@ -48,7 +48,7 @@ entry label for the whole family. Its timestamp is the observation time.
 It cannot distinguish a recovered record from an entry or locate the
 instant a transfer completed. A matching partial source can establish
 a lower bound on retained work in the capture. Missing rows, device-filtered
-captures and legacy unbound descriptors cannot prove a zero. The current
+captures and unbound descriptors cannot prove a zero. The current
 live collector does not establish complete scope for strict phase deltas.
 
 For directed-copy comparisons, provide each run's own positive completed-byte

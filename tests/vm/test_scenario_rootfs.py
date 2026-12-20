@@ -26,6 +26,9 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from seal import seal
+
 import kernel_matrix as km
 import kernel_scenarios as ks
 
@@ -1394,11 +1397,10 @@ def _e2e_write_scn(root, name, pre, passive,
         base, session, events = cap
         capdir = sdir / "cap"
         capdir.mkdir(exist_ok=True)
+        raw = seal(session, events)
         (capdir / "session.json").write_text(
             json.dumps(session))
-        (capdir / "events.ndjson").write_text(
-            "\n".join(json.dumps(line)
-                      for line in events) + "\n")
+        (capdir / "events.ndjson").write_bytes(raw)
         if not base:
             (sdir / "report.json").write_text(
                 json.dumps(_E2E_REPORT_JSON))

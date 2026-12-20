@@ -221,26 +221,26 @@ READABLE_SCHEMAS = {
 }
 
 # The CLI emits different report contracts depending on capture scope:
-# legacy ordinary, journal-only, or policy without exposure observations.
+# ordinary, journal-only, or policy without exposure observations.
 # New exposure observations use the current 0.4.0 contract.
 CONDITIONAL_REPORT_SCHEMAS = {"report": ["0.1.4", "0.2.0", "0.3.0"]}
 
 # Current pins the newest emitted version; retained pins every other
-# accepted ordinary version, including 0.1.4, which remains the common
-# write format (0.1.5 emits only with a nameless device filter).
+# accepted version, including 0.1.6, the common write format (0.1.7
+# emits only with a nameless device filter).
 # The readable 0.2.0 journal line is pinned separately below.
 SCHEMA_CONTRACTS = {
     "schema_version": "0.3.4",
     "event_schema_version": "0.3.0",
     "event_retained_versions": ["0.1.2", "0.1.1"],
     "profile_schema_version": "0.1.3",
-    "profile_retained_versions": ["0.1.2", "0.1.1"],
+    "profile_retained_versions": [],
     "doctor_schema_version": "0.1.1",
-    "doctor_retained_versions": ["0.1.0"],
+    "doctor_retained_versions": [],
     "report_schema_version": "0.4.0",
-    "report_retained_versions": ["0.1.3", "0.1.2", "0.1.1", "0.1.0"],
+    "report_retained_versions": [],
     "receipt_schema_version": "0.1.0",
-    "schema_retained_versions": ["0.3.3", "0.3.2", "0.3.1", "0.3.0", "0.1.7", "0.1.6", "0.1.5", "0.1.4", "0.1.3", "0.1.2", "0.1.1"],
+    "schema_retained_versions": ["0.3.3", "0.3.2", "0.1.7", "0.1.6"],
     "policy_schema_version": "0.3.0",
     "policy_retained_versions": ["0.2.0", "0.1.0"],
 }

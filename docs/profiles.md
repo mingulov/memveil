@@ -54,7 +54,7 @@ command from the bundle alone - no source checkout, no
 hand-computed hashes. Hook definitions come from the
 covering reference (or an explicit `--profile`), identity
 bindings and tracepoint format text are measured live,
-and the minted `0.1.1` document is `reference-unvalidated`
+and the minted `0.1.3` document is `reference-unvalidated`
 with `candidate` capabilities:
 
     sudo ./bin/memveil bind-profile --output profiles/my-host.json
@@ -313,7 +313,7 @@ receipt verification refuses.
 
 ## 5. Write the document
 
-Author one JSON file per kernel, profile schema `0.1.1`,
+Author one JSON file per kernel, profile schema `0.1.3`,
 `status` always `reference-unvalidated`, capabilities
 `candidate` (or `unsupported` when the document carries
 no source for a channel). The checked-in
@@ -322,7 +322,7 @@ complete specimen of this shape. An attempt-only
 document for a new host follows the same skeleton:
 
     {
-      "schema_version": "0.1.1",
+      "schema_version": "0.1.3",
       "profile_id": "my-host",
       "status": "reference-unvalidated",
       "identity": {
