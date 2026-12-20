@@ -3659,6 +3659,7 @@ impl Collector {
         if self.dma_queues_resolved.is_some() {
             return;
         }
+        self.dma_data.order_ops();
         let (queues, ops) = self.dma_resolve_inputs();
         self.dma_queues_resolved = Some(resolve_dma_queues(&queues));
         let resolved = resolve_dma_operations(&ops);

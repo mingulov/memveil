@@ -23,6 +23,10 @@ complete will report the gap.
 A DMA capture that is still busy when it closes ends as a partial capture with
 exact totals. It used to exit 1 without a message.
 
+On a busy device, `dma-paths` now keeps an even sample of the whole recording
+when there are more than 65,536 records. It used to keep only the first ones,
+which could all come from the first second. Totals stay exact.
+
 The first-run assessment has two new rows. `block-io-protection` lists the
 mounted filesystems and swap areas and says which reach their device through
 dm-crypt, which do not, and which could not be followed. It needs no root.
