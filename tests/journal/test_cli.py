@@ -37,16 +37,21 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         for verb in ("record", "top", "qualify"):
-            base = [binary, verb, "--output", str(tmp / verb)]
+            # Without a profile the running kernel and guest are checked, so
+            # the failed check depends on the test machine.
+            live = ("journal_profile_not_admitted" if verb == "qualify" else
+                    ("journal_runtime_technology_not_bound",
+                     "journal_hooks_not_usable",
+                     "journal_peer_topology_not_bound"))
             for extra, expected, reason in [
-                (["--capability", "conversion-journal"], 3,
-                 "journal_profile_not_admitted"),
+                (["--capability", "conversion-journal"], 3, live),
                 (["--capability", "conversion-journal", "--journal-callers"],
-                 3, "journal_profile_not_admitted"),
+                 3, live),
                 (["--capability", "conversion-journal", "--journal-object",
-                  "absent.o"], 3, "journal_profile_not_admitted"),
+                  "absent.o"], 3,
+                 ("journal_profile_not_admitted", "journal_hooks_not_usable")),
                 (["--capability", "attempt-trace,conversion-journal",
-                  "--journal-callers"], 3, "journal_profile_not_admitted"),
+                  "--journal-callers"], 3, live),
                 (["--journal-callers"], 2, "requires conversion-journal"),
                 (["--journal-object", "absent.o"], 2,
                  "requires conversion-journal"),
@@ -59,7 +64,9 @@ def main():
                  "conversion-observe has no record channel"),
             ]:
                 got = run(binary, [verb, "--output", str(tmp / verb)] + extra)
-                if got.returncode != expected or reason not in got.stderr:
+                reasons = (reason,) if isinstance(reason, str) else reason
+                if got.returncode != expected or not any(
+                        each in got.stderr for each in reasons):
                     fail("%s %s: want exit %d with %r, got exit %d: %r"
                          % (verb, extra, expected, reason, got.returncode,
                             got.stderr))

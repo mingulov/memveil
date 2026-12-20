@@ -6,8 +6,8 @@ external schema family are independent. The current exact contracts are:
 
 | Family | Accepted input | Current output |
 | --- | --- | --- |
-| Session | 0.1.6, 0.1.7, 0.2.0 (journal), 0.3.2, 0.3.3, 0.3.4 | 0.1.6 (ordinary), 0.1.7 (nameless filter), 0.3.2 (exposure), 0.3.3 (combined), 0.3.4 (opt-in workload boundary) |
-| Event | 0.1.1, 0.1.2, 0.2.0 (journal), 0.3.0 | 0.1.1 and 0.1.2 (ordinary lines), 0.3.0 (exposure-fact lines) |
+| Session | 0.1.6, 0.1.7, 0.2.0 (journal), 0.3.2, 0.3.3, 0.3.4 | 0.1.6 (ordinary), 0.1.7 (nameless filter), 0.2.0 (journal), 0.3.2 (exposure), 0.3.3 (combined), 0.3.4 (opt-in workload boundary) |
+| Event | 0.1.1, 0.1.2, 0.2.0 (journal), 0.3.0 | 0.1.1 and 0.1.2 (ordinary lines), 0.2.0 (journal lines), 0.3.0 (exposure-fact lines) |
 | Profile | 0.1.3 | Authored profile documents |
 | Report | None (output only) | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (exposure observations, optionally with policy) |
 | Doctor | None (output only) | 0.1.1 |
@@ -62,7 +62,7 @@ locked `checkpoint.json`. Only its verified prefix contributes metrics; the
 report includes `unverified_bytes` for the excluded suffix. Recovery always
 returns 4. A checkpoint carries `capture.checkpoint_generation`.
 
-## Journal line (readable, not produced)
+## Journal line
 
 Session, event and report 0.2.0 are the opt-in conversion
 request/result journal line. It retains integrity and recovery
@@ -72,9 +72,9 @@ state or range lifetimes.
 `report` and `top` read journal 0.2.0 captures, and journal
 reports emit report 0.2.0; the journal suites validate the
 emitted JSON against the frozen 0.2.0 schema files, which are
-normative validation artifacts. `record` does not produce
-journal captures: no admitted journal profile ships, and
-provisional journal profiles refuse with exit 3.
+normative validation artifacts. `record` produces journal
+captures on SEV-SNP guests that pass the
+[checks on the running kernel](conversion-journal.md#which-kernels-it-runs-on).
 
 Version 0.5.0 adds workload profiles to the 0.4.0 ordinary-Linux preview. The
 journal and real-SNP qualification target stays a later,

@@ -210,9 +210,8 @@ RESERVED_SCHEMAS = {
     "confidential-range-manifest": ["1"],
 }
 
-# Readable-but-unproduced schema versions: current readers accept
-# these inputs (report/top replay the journal line) while record
-# produces only the current versions. The runtime pin below
+# The journal line: readers accept it, and record produces it on guests
+# that pass the checks on the running kernel. The runtime pin below
 # (journal-02-readable-*) proves the acceptance; without it the
 # inventory alone cannot tell readable from reserved.
 READABLE_SCHEMAS = {

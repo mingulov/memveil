@@ -391,7 +391,7 @@ impl JournalSource for JournalKernel {
             };
             if !loaded {
                 Self::detach_links(session);
-                return refused("journal attach failed");
+                return refused(&format!("journal attach failed: {}", spec.target_a));
             }
             let link = match spec.kind {
                 AttachKind::FEntry => session
@@ -424,7 +424,7 @@ impl JournalSource for JournalKernel {
                 Some(link) => session.links.push(link),
                 None => {
                     Self::detach_links(session);
-                    return refused("journal attach failed");
+                    return refused(&format!("journal attach failed: {}", spec.target_a));
                 }
             }
         }

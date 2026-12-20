@@ -16,6 +16,7 @@ pub mod host_profile;
 pub mod iterator;
 pub mod journal_profile;
 pub mod kernelgate;
+pub mod live_hooks;
 pub mod narrow;
 pub mod outcome;
 pub mod policy_reader;
