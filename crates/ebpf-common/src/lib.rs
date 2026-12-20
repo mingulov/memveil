@@ -2122,6 +2122,50 @@ pub fn decode_host(buf: &[u8]) -> Result<Host, DecodeError> {
     })
 }
 
+/// Journal caller symbols: 2 owned, 4 swiotlb, 4 direct DMA, in label order.
+pub const MV_JR_SYMBOL_COUNT: u32 = 10;
+
+/// 1 when `left < right`, else 0, without a branch. Each `black_box` keeps
+/// the compiler from turning this back into a compare and jump.
+#[inline(always)]
+pub fn mv_jr_below(left: u64, right: u64) -> u64 {
+    let difference = core::hint::black_box(left.wrapping_sub(right));
+    core::hint::black_box(((!left & right) | ((!left | right) & difference)) >> 63)
+}
+
+/// 1 when `start <= addr < end` and `start` is resolved, else 0, without a branch.
+#[inline(always)]
+pub fn mv_jr_in_range(addr: u64, start: u64, end: u64) -> u64 {
+    (mv_jr_below(addr, start) ^ 1) & mv_jr_below(addr, end) & mv_jr_below(0, start)
+}
+
+/// Journal caller (status, class, label) from the symbols seen on the
+/// stack, bit n being label n + 1. The lowest label wins; hits in two
+/// classes or on an ambiguous symbol name no caller.
+#[inline(always)]
+pub const fn mv_jr_classify(hits: u32, ambiguous: u32) -> (u16, u16, u16) {
+    if hits == 0 {
+        return (2, 0, 0);
+    }
+    let class = if hits & !0x003 == 0 {
+        1
+    } else if hits & !0x03c == 0 {
+        2
+    } else if hits & !0x3c0 == 0 {
+        3
+    } else {
+        0
+    };
+    if class == 0 || hits & ambiguous != 0 {
+        return (3, 0, 0);
+    }
+    let mut label = 1;
+    while label < MV_JR_SYMBOL_COUNT && hits & (1 << (label - 1)) == 0 {
+        label += 1;
+    }
+    (1, class, label as u16)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3152,5 +3196,56 @@ mod tests {
         assert_eq!(DM_ENC_SLOTS_1G, 262_144 * DM_ENC_SLOTS_4K);
         assert_eq!(DM_ENC_SLOTS_2M, MV_DM_SLOTS_PER_TABLE);
         assert_eq!(DM_ENC_SLOTS_1G, MV_DM_PUD_SPAN_SLOTS);
+    }
+
+    /// The rule as first written: visit every frame and symbol, keep the
+    /// lowest label, flag a class change or an ambiguous symbol.
+    fn classify_by_visiting(hits: u32, ambiguous: u32) -> (u16, u16, u16) {
+        let class_of = |label: u16| match label {
+            1..=2 => 1,
+            3..=6 => 2,
+            _ => 3,
+        };
+        let seen: Vec<u16> = (1..=10).filter(|l| hits >> (l - 1) & 1 == 1).collect();
+        let Some(&label) = seen.first() else {
+            return (2, 0, 0);
+        };
+        let class = class_of(label);
+        if seen
+            .iter()
+            .any(|&l| class_of(l) != class || ambiguous >> (l - 1) & 1 == 1)
+        {
+            return (3, 0, 0);
+        }
+        (1, class, label)
+    }
+
+    #[test]
+    fn journal_callers_classify_like_the_visiting_rule() {
+        for hits in 0..1024 {
+            for ambiguous in 0..1024 {
+                assert_eq!(
+                    mv_jr_classify(hits, ambiguous),
+                    classify_by_visiting(hits, ambiguous),
+                    "hits {hits:#x} ambiguous {ambiguous:#x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn journal_ranges_compare_like_the_operators() {
+        let edge = [0, 1, 2, 7, 1 << 63, (1 << 63) - 1, (1 << 63) + 1];
+        let high = [u64::MAX - 1, u64::MAX, 0xffff_ffff_8100_0000];
+        let values: Vec<u64> = edge.into_iter().chain(high).collect();
+        for &a in &values {
+            for &b in &values {
+                assert_eq!(mv_jr_below(a, b) == 1, a < b, "{a:#x} {b:#x}");
+                for &c in &values {
+                    let want = b != 0 && a >= b && a < c;
+                    assert_eq!(mv_jr_in_range(a, b, c) == 1, want, "{a:#x} {b:#x} {c:#x}");
+                }
+            }
+        }
     }
 }
