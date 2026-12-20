@@ -39,7 +39,6 @@ fn capture(
     end: u64,
     clock: &str,
     bounded: bool,
-    legacy: bool,
     metrics: Vec<Metric>,
 ) -> Capture {
     Capture {
@@ -56,7 +55,6 @@ fn capture(
         window_end: end,
         clock_domain: clock.to_string(),
         census_bounded: bounded,
-        legacy,
         metrics,
     }
 }
@@ -157,7 +155,6 @@ fn workload_change_refuses_all_metrics() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![
             metric(
                 "shared-bytes",
@@ -225,7 +222,6 @@ fn blank_workload_refuses_workload_unknown() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(8192),
@@ -278,7 +274,6 @@ fn epoch_reset_refuses_all_metrics() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(8192),
@@ -320,7 +315,6 @@ fn device_binding_change_refuses_all_metrics() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![metric(
             "shared-bytes",
@@ -364,7 +358,6 @@ fn two_unverified_platforms_never_compare_as_the_same_one() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(8192),
@@ -404,7 +397,6 @@ fn meaning_change_refuses_only_its_source() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![
             metric(
@@ -476,7 +468,6 @@ fn unequal_windows_delta_under_named_workload() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(8192),
@@ -521,7 +512,6 @@ fn empty_window_refuses_window_mismatch() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![metric(
             "shared-bytes",
@@ -587,7 +577,6 @@ fn clock_change_refuses_all_metrics() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(8192),
@@ -630,7 +619,6 @@ fn blank_clocks_refuse_as_unknown() {
         2000,
         "",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(1),
@@ -671,7 +659,6 @@ fn partial_census_keeps_unaffected_metrics() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![
             metric(
@@ -726,49 +713,6 @@ fn partial_census_keeps_unaffected_metrics() {
     );
 }
 
-// case: legacy-input
-#[test]
-fn legacy_side_refuses_all_metrics() {
-    let left = capture(
-        "cap-left-008",
-        "idle-snapshot",
-        41,
-        "snp-guest-01",
-        standard_meanings(),
-        1000,
-        2000,
-        "guest_monotonic_active",
-        false,
-        true,
-        vec![metric(
-            "shared-bytes",
-            Some(8192),
-            None,
-            "bytes",
-            "guest-direct-map",
-            "census-direct-map",
-            true,
-        )],
-    );
-    let mut right = left.clone();
-    right.evidence_id = "cap-right-008".to_string();
-    right.legacy = false;
-    right.metrics[0].value = Some(8192);
-    let rows = compare_captures(&left, &right).expect("valid comparison inputs");
-    assert_eq!(
-        rows,
-        vec![refused_row(
-            "shared-bytes",
-            "incompatible",
-            "legacy-input",
-            "cap-left-008",
-            "cap-right-008",
-            "bytes",
-            "guest-direct-map",
-        )]
-    );
-}
-
 // case: compatible-golden
 #[test]
 fn equal_captures_yield_exact_deltas() {
@@ -781,7 +725,6 @@ fn equal_captures_yield_exact_deltas() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![
             metric(
@@ -865,7 +808,6 @@ fn missing_unit_and_scope_shapes_refuse() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![
             metric(
@@ -978,7 +920,6 @@ fn one_sided_metrics_with_invalid_units_record_unknown() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![
             metric(
                 "left-blank",
@@ -1064,7 +1005,6 @@ fn blank_and_unlisted_units_refuse_their_metrics() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![
             metric(
@@ -1173,7 +1113,6 @@ fn unlisted_units_refuse_without_input_refusal() {
             2000,
             "guest_monotonic_active",
             false,
-            false,
             vec![metric(
                 "shared-bytes",
                 Some(1),
@@ -1232,7 +1171,6 @@ fn unit_unknown_rows_record_unknown_unit() {
             2000,
             "guest_monotonic_active",
             false,
-            false,
             vec![metric(
                 "shared-bytes",
                 Some(1),
@@ -1282,7 +1220,6 @@ fn overflowing_delta_stays_compatible_without_value() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(0),
@@ -1323,7 +1260,6 @@ fn profile_change_refuses_all_metrics() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![
             metric(
@@ -1390,7 +1326,6 @@ fn source_divergence_refuses_only_its_metric() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![
             metric(
                 "shared-bytes",
@@ -1454,7 +1389,6 @@ fn unknown_meaning_on_both_sides_refuses() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![
             metric(
@@ -1522,7 +1456,6 @@ fn blank_meanings_refuse_their_metrics() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![
             metric(
@@ -1610,7 +1543,6 @@ fn repeated_metric_id_refuses_input() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![
             metric(
                 "shared-bytes",
@@ -1642,7 +1574,6 @@ fn repeated_metric_id_refuses_input() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(9),
@@ -1670,7 +1601,6 @@ fn backward_window_refuses_input() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(1),
@@ -1690,7 +1620,6 @@ fn backward_window_refuses_input() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![metric(
             "shared-bytes",
@@ -1719,7 +1648,6 @@ fn unknown_value_without_reason_refuses_input() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             None,
@@ -1739,7 +1667,6 @@ fn unknown_value_without_reason_refuses_input() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![metric(
             "shared-bytes",
@@ -1766,7 +1693,6 @@ fn known_value_with_reason_refuses_input() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![metric(
             "shared-bytes",
@@ -1800,7 +1726,6 @@ fn blank_reason_with_unknown_value_refuses_input() {
             2000,
             "guest_monotonic_active",
             false,
-            false,
             vec![metric(
                 "shared-bytes",
                 None,
@@ -1820,7 +1745,6 @@ fn blank_reason_with_unknown_value_refuses_input() {
             1000,
             2000,
             "guest_monotonic_active",
-            false,
             false,
             vec![metric(
                 "shared-bytes",
@@ -1850,7 +1774,6 @@ fn control_meaning_refuses_input() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(1),
@@ -1872,7 +1795,6 @@ fn control_meaning_refuses_input() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![metric(
             "shared-bytes",
@@ -1901,7 +1823,6 @@ fn control_clock_refuses_input() {
         2000,
         "\u{1c}",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(1),
@@ -1921,7 +1842,6 @@ fn control_clock_refuses_input() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![metric(
             "shared-bytes",
@@ -1950,7 +1870,6 @@ fn input_validation_order_is_documented() {
         3000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![
             metric(
@@ -1983,7 +1902,6 @@ fn input_validation_order_is_documented() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(9),
@@ -2008,7 +1926,6 @@ fn input_validation_order_is_documented() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             None,
@@ -2028,7 +1945,6 @@ fn input_validation_order_is_documented() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![
             metric(
@@ -2092,7 +2008,6 @@ fn overflow_in_both_directions_stays_compatible_without_value() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![
             metric(
@@ -2159,7 +2074,6 @@ fn predicate_order_is_deterministic() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(1),
@@ -2196,7 +2110,6 @@ fn workload_unknown_beats_window() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![metric(
             "shared-bytes",
@@ -2236,7 +2149,6 @@ fn clock_still_beats_window() {
         2000,
         "guest_monotonic_active",
         false,
-        false,
         vec![metric(
             "shared-bytes",
             Some(1),
@@ -2272,7 +2184,6 @@ fn predicate_order_holds_across_new_checks() {
         1000,
         2000,
         "guest_monotonic_active",
-        false,
         false,
         vec![metric(
             "shared-bytes",
@@ -2418,7 +2329,6 @@ fn tricky_string_battery_matches_oracle() {
             1000,
             2000,
             "guest_monotonic_active",
-            false,
             false,
             vec![metric(
                 "shared-bytes",
@@ -2615,7 +2525,6 @@ fn metric_missing_with_invalid_unit_records_unknown() {
             1000,
             2000,
             "guest_monotonic_active",
-            false,
             false,
             vec![metric(
                 "one-sided",

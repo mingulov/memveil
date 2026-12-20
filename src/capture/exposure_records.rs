@@ -3,9 +3,9 @@
 //!
 //! Snapshot records share one capture protocol: canonical JSON lines,
 //! fixed field order, duplicate-key refusal, and a committed-byte seal
-//! verified against the 0.1.4 integrity rules. The seal accepts the
-//! ten legacy event kinds plus the `exposure_fact` extension kind, so
-//! a pure legacy stream verifies unchanged while exposure facts seal
+//! verified against the integrity rules. The seal accepts the
+//! ten ordinary event kinds plus the `exposure_fact` extension kind, so
+//! an ordinary stream verifies unchanged while exposure facts seal
 //! under the same digest. No unsealed sidecar can supply policy
 //! evidence: replay consumes the sealed lines only.
 //!
@@ -29,8 +29,7 @@ use crate::model::integrity::{
     integrity_kind_index,
 };
 use crate::model::session::{
-    SESSION_SCHEMA_VERSION_EXPOSURE_V3, SESSION_SCHEMA_VERSION_WORKLOAD, is_legacy_seal_version,
-    parse_session,
+    SESSION_SCHEMA_VERSION_WORKLOAD, is_sealed_snapshot_version, parse_session,
 };
 use crate::platform::hash::{Sha256, sha256_hex};
 use std::collections::HashMap;
@@ -39,24 +38,21 @@ use std::collections::hash_map::Entry;
 use std::fmt;
 use std::ops::ControlFlow;
 
-/// Exposure-fact extension kind for 0.3.0 streams.
+/// Exposure-fact extension kind for exposure streams.
 pub const EXPOSURE_FACT_KIND: &str = "exposure_fact";
 
 /// Event-line contract selected by a snapshot's session version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SealContract {
-    /// 0.1.x sessions: ten legacy kinds under legacy rules.
+    /// 0.1.x sessions: the ten ordinary kinds only.
     Legacy,
-    /// 0.3.0/0.3.2 sessions and combined 0.3.1/0.3.3
-    /// sessions: legacy kinds plus exposure facts, new
-    /// checks.
+    /// 0.3.2 and combined 0.3.3 sessions: ordinary kinds plus
+    /// exposure facts, new checks.
     Exposure,
 }
 
-// Legacy session versions selecting the legacy line contract are
-// owned by the session model (is_legacy_seal_version), not
-// repeated here: a local copy silently dropped 0.1.5 once,
-// leaving its captures with no seal contract.
+// Session versions selecting the ordinary line contract are owned by
+// the session model (is_sealed_snapshot_version), not repeated here.
 /// Legacy line versions admitted under the legacy contract.
 const LEGACY_LINE_VERSIONS: [&str; 2] = ["0.1.1", "0.1.2"];
 
@@ -68,7 +64,7 @@ const SOURCE_BOUNDS: [(&str, usize); 3] = [("hook", 256), ("backend", 64), ("pro
 
 /// The event-line contract a session selects, or `None` when unknown.
 ///
-/// A 0.3.0/0.3.2 session or a combined 0.3.1/0.3.3 session
+/// A 0.3.2 session or a combined 0.3.3 session
 /// selects the exposure contract; a 0.1.x session selects
 /// the legacy contract. The seal validates every line under
 /// the session's contract, so legacy captures verify under
@@ -94,12 +90,9 @@ fn session_contract(session: &[(String, JsonValue)]) -> Option<SealContract> {
             _ => None,
         };
     }
-    if version == EXPOSURE_LINE_VERSION
-        || version == SESSION_SCHEMA_VERSION_EXPOSURE_V3
-        || is_combined_version(version)
-    {
+    if is_exposure_version(version) || is_combined_version(version) {
         Some(SealContract::Exposure)
-    } else if is_legacy_seal_version(version) {
+    } else if is_sealed_snapshot_version(version) {
         Some(SealContract::Legacy)
     } else {
         None
@@ -1233,7 +1226,7 @@ fn seal_seq(fields: &[(String, JsonValue)], key: &str) -> Result<Option<u64>, Se
     }
 }
 
-/// Parse one integrity seal object following the 0.1.4 integrity rules.
+/// Parse one integrity seal object following the integrity rules.
 ///
 /// The kinds table carries the ten legacy kinds, plus the
 /// `exposure_fact` extension key for 0.3.0 streams; anything else is
@@ -2333,7 +2326,7 @@ pub struct SealReport {
     verified: bool,
     /// True only when a version-3 metadata commitment recomputes
     /// over the parsed session. Event-sealed-only snapshots
-    /// (legacy, journal-only, integrity-less, or version 2)
+    /// (journal-only, or without a commitment)
     /// replay for reading and presence but never prove
     /// window-wide absence.
     commitment_verified: bool,
@@ -2963,7 +2956,7 @@ fn verify_session_lines(
     // not recompute, or whose version or algorithm is
     // unsupported, is invalid input, never a fallback to v1
     // trust; only a recomputed v3 or opted-in v4 commitment
-    // verifies. Older captures without a commitment keep
+    // verifies. Captures without a commitment keep
     // event-sealed-only replay. A workload capture never does.
     let workload = sealed_str(session, "schema_version") == Some(SESSION_SCHEMA_VERSION_WORKLOAD);
     let commitment_verified = match find_field(capture, "commitment") {
@@ -5148,7 +5141,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "{{\"session\":{{\"schema_version\":\"0.3.0\",\
+            "{{\"session\":{{\"schema_version\":\"0.3.2\",\
             \"session_id\":\"{PROBE_SESSION}\",\
             \"device_catalog\":{{\"devices\":[{{\"device_id\":\"dev-1\",\"name\":\"probe\",\"identity_status\":\"resolved\"}}]}},\
             \"exposure\":{{\"sources\":[{rows}]}},\
@@ -5172,7 +5165,7 @@ mod tests {
         (literal, entries)
     }
 
-    /// One sealed 0.3.0 snapshot with explicit per-kind counts.
+    /// One sealed exposure snapshot with explicit per-kind counts.
     ///
     /// Unlisted kinds commit zero; the exposure-fact count rides in
     /// the same table. Only the shape gates can refuse the lines.
@@ -5206,7 +5199,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "{{\"session\":{{\"schema_version\":\"0.3.0\",\
+            "{{\"session\":{{\"schema_version\":\"0.3.2\",\
             \"session_id\":\"{PROBE_SESSION}\",\
             \"device_catalog\":{{\"devices\":[{{\"device_id\":\"dev-1\",\"name\":\"probe\",\"identity_status\":\"resolved\"}}]}},\
             \"capture\":{{\"window\":{{\"start_ns\":\"1000000000\",\"end_ns\":\"4000000000\"}},\"integrity\":{integrity}}}}},\
@@ -5214,7 +5207,7 @@ mod tests {
         )
     }
 
-    /// One sealed legacy snapshot: a 0.1.4 session with a ten-key
+    /// One sealed ordinary snapshot: a 0.1.6 session with a ten-key
     /// kinds table committing to exactly the given literal lines.
     fn sealed_legacy_snapshot(lines: &[String], counts: &[(&str, u64)]) -> String {
         assert!(!lines.is_empty(), "probe snapshot carries lines");
@@ -5251,7 +5244,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "{{\"session\":{{\"schema_version\":\"0.1.4\",\
+            "{{\"session\":{{\"schema_version\":\"0.1.6\",\
             \"session_id\":\"{PROBE_SESSION}\",\
             \"device_catalog\":{{\"devices\":[{{\"device_id\":\"dev-1\",\"name\":\"probe\",\"identity_status\":\"resolved\"}}]}},\
             \"capture\":{{\"window\":{{\"start_ns\":\"1000000000\",\"end_ns\":\"4000000000\"}},\"integrity\":{integrity}}}}},\
@@ -5393,12 +5386,11 @@ mod tests {
         assert!(verify(&tampered).is_err());
 
         session.workload_boundary = None;
-        session.commitment.version = "2".into();
-        session.commitment.sealed_sha256 =
-            sha256_hex(canonical_commitment(&session).unwrap().as_bytes());
-        let legacy = verify(&encode_session(&session).unwrap()).unwrap();
-        assert!(legacy.verified());
-        assert!(!legacy.commitment_verified());
+        session.commitment.version = "3".into();
+        session.has_commitment = false;
+        let uncommitted = verify(&encode_session(&session).unwrap()).unwrap();
+        assert!(uncommitted.verified());
+        assert!(!uncommitted.commitment_verified());
     }
 
     #[test]
@@ -5719,7 +5711,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         let snapshot = format!(
-            r#"{{"session":{{"schema_version":"0.3.0","session_id":"empty-1","capture":{{"window":{{"start_ns":"100","end_ns":"100"}},"integrity":{{"algorithm":"sha256","events_bytes":"0","line_count":"0","first_seq":null,"last_seq":null,"events_sha256":"{EMPTY_SHA256}","kinds":{{{kinds}}}}}}}}},"event_lines":[]}}"#,
+            r#"{{"session":{{"schema_version":"0.3.2","session_id":"empty-1","capture":{{"window":{{"start_ns":"100","end_ns":"100"}},"integrity":{{"algorithm":"sha256","events_bytes":"0","line_count":"0","first_seq":null,"last_seq":null,"events_sha256":"{EMPTY_SHA256}","kinds":{{{kinds}}}}}}}}},"event_lines":[]}}"#,
         );
         let report = verify_sealed_snapshot(&snapshot).expect("parses");
         assert!(report.verified, "empty sealed stream must verify");
@@ -6144,26 +6136,24 @@ mod tests {
         assert!(report.verified, "valid legacy lines must verify");
         // An unknown session contract refuses even with valid lines.
         let forged = snapshot.replacen(
-            "\"schema_version\":\"0.1.4\"",
+            "\"schema_version\":\"0.1.6\"",
             "\"schema_version\":\"9.9.9\"",
             1,
         );
         assert_ne!(forged, snapshot);
         let report = verify_sealed_snapshot(&forged).expect("forged parses");
         assert!(!report.verified, "unknown contract cannot verify");
-        // Every version the live encoder can emit seals: 0.1.5 was
-        // once missing from a local version list, silently
-        // unsealing its captures.
+        // A filtered session seals under the same contract.
         let filtered = snapshot.replacen(
-            "\"schema_version\":\"0.1.4\"",
-            "\"schema_version\":\"0.1.5\"",
+            "\"schema_version\":\"0.1.6\"",
+            "\"schema_version\":\"0.1.7\"",
             1,
         );
         assert_ne!(filtered, snapshot);
         let report = verify_sealed_snapshot(&filtered).expect("filtered parses");
-        assert!(report.verified, "0.1.5 keeps the legacy contract");
+        assert!(report.verified, "0.1.7 keeps the legacy contract");
         // A missing session contract refuses.
-        let missing = snapshot.replacen("\"schema_version\":\"0.1.4\",", "", 1);
+        let missing = snapshot.replacen("\"schema_version\":\"0.1.6\",", "", 1);
         assert_ne!(missing, snapshot);
         let report = verify_sealed_snapshot(&missing).expect("missing parses");
         assert!(!report.verified, "missing contract cannot verify");
@@ -6172,8 +6162,8 @@ mod tests {
         let snapshot =
             sealed_kind_snapshot(std::slice::from_ref(&fact), &[(EXPOSURE_FACT_KIND, 1)]);
         let legacy = snapshot.replacen(
-            "\"schema_version\":\"0.3.0\"",
-            "\"schema_version\":\"0.1.4\"",
+            "\"schema_version\":\"0.3.2\"",
+            "\"schema_version\":\"0.1.6\"",
             1,
         );
         assert_ne!(legacy, snapshot);
@@ -6190,8 +6180,8 @@ mod tests {
         );
         let snapshot = sealed_kind_snapshot(std::slice::from_ref(&marker), &[("marker", 1)]);
         let legacy = snapshot.replacen(
-            "\"schema_version\":\"0.3.0\"",
-            "\"schema_version\":\"0.1.4\"",
+            "\"schema_version\":\"0.3.2\"",
+            "\"schema_version\":\"0.1.6\"",
             1,
         );
         assert_ne!(legacy, snapshot);

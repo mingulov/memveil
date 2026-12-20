@@ -58,7 +58,7 @@ def _mint_profile(lc_obj=None, cp_obj=None):
     assert proc.returncode == 0, proc.stderr[-2000:]
     with open(out) as handle:
         profile = json.load(handle)
-    assert profile["schema_version"] == "0.1.2", profile
+    assert profile["schema_version"] == "0.1.3", profile
     assert {hook["function"] for hook in profile["hooks"]
             if hook["kind"] == "tracing"} == {
         "swiotlb_tbl_map_single",

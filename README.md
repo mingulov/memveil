@@ -76,7 +76,7 @@ A guest trace cannot establish what the host could read or did read.
 From the [unpacked bundle](#use), run either example without root, a
 network connection or special hardware.
 
-### Two identical snapshots, 400 copies in between
+### Two identical snapshots, 200 copies in between
 
 Linux can route device I/O through temporary buffers using
 [SWIOTLB](https://docs.kernel.org/core-api/swiotlb.html). In a CVM, this
@@ -88,15 +88,16 @@ requesting a new private-to-shared conversion each time.
 ./bin/memveil activity examples/lifecycle-copy --pool-windows
 ```
 
-In this [historical ordinary VM recording](examples/lifecycle-copy/README.md),
-two consecutive samples both show **65,536 bytes** of the default pool in
-use. Between their timestamps, MemVeil recorded **400 CPU copies** totaling
-19,600 bytes into bounce buffers and 19,600 bytes back.
+In this [recording of an ordinary VM](examples/lifecycle-copy/README.md),
+two consecutive samples both show **0 bytes** of the default pool in use.
+Between their timestamps, the guest read 100 blocks from a disk and
+MemVeil recorded **200 CPU copies**: 409,600 bytes into bounce buffers
+and 409,600 bytes back.
 
 The samples tell you how much space was in use at two instants. The copy
 events tell you that data moved in between. This capture has partial
-coverage and unverified integrity. The copies are counted across the
-capture and cannot be attributed to that pool or a particular device.
+coverage: the copies are counted across the capture and cannot be
+attributed to that pool or a particular device.
 
 ### A failed request to restore private memory (synthetic TDX)
 

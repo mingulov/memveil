@@ -129,9 +129,9 @@ def lifetime_bounds_checks():
         check("lifetime-bound-upper-is-a-gauge", metrics[keys[3]]["aggregation"] == "gauge")
         return tuple(int(metrics[key]["value"]) for key in keys)
 
-    historical = os.path.join(REPO, "examples", "lifecycle-copy")
-    check("lifetime-bound-real-second-tail", cohort(historical, "1s") == (1_000_000_000, 208, 1, 1, 0))
-    check("lifetime-bound-real-millisecond-tail", cohort(historical, "1ms") == (1_000_000, 208, 3, 3, 0))
+    recorded = os.path.join(REPO, "examples", "lifecycle-copy")
+    check("lifetime-bound-recorded-no-second-tail", cohort(recorded, "1s") == (1_000_000_000, 168, 0, 0, 0))
+    check("lifetime-bound-recorded-no-millisecond-tail", cohort(recorded, "1ms") == (1_000_000, 168, 0, 0, 0))
     check("lifetime-bound-includes-exact-threshold", cohort(NESTED, "1s") == (1_000_000_000, 1, 1, 1, 0))
     check("lifetime-bound-below-threshold", cohort(NESTED, "1001ms") == (1_001_000_000, 1, 0, 0, 0))
     check("lifetime-bound-no-assumed-open-age", cohort(OPEN, "100ms") == (100_000_000, 1, 0, 1, 1))
@@ -159,9 +159,9 @@ def lifetime_bounds_checks():
           and "mapping_lifetime_at_least_upper_count = 1" in interim
           and "mapping_lifetime_at_least_upper_count = 0" in final)
 
-    a = run(["report", "--long-lived-after=1ms", historical], timeout=6)
-    t = run(["top", "--no-wait", "--interval=25ms", "--refresh-range=22900ms:23025ms",
-             "--long-lived-after=1ms", historical], timeout=6)
+    a = run(["report", "--long-lived-after=1ms", recorded], timeout=6)
+    t = run(["top", "--no-wait", "--interval=25ms", "--refresh-range=26600ms:26725ms",
+             "--long-lived-after=1ms", recorded], timeout=6)
     check("lifetime-bound-replay-keeps-exact-final-report", a.returncode == t.returncode == 0
           and t.stdout.split("--- refresh ")[-1].split("\n", 1)[1] == a.stdout)
 
@@ -204,7 +204,7 @@ def main():
     check("nested-blocks", len(blocks) == 2, "%d blocks" % len(blocks))
     check("nested-final", "successful_allocations = 1" in blocks[-1])
     check("prefix-integrity-pending", "integrity: unverified replay prefix" in blocks[0])
-    check("final-integrity-legacy", "integrity: legacy_unverified" in blocks[-1])
+    check("final-integrity", "integrity: verified" in blocks[-1])
     # Interim refreshes are headlines now; the full per-refresh
     # rows moved behind --full.
     check("nested-interim-compact", "attempts: " in blocks[0]

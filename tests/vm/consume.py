@@ -20,10 +20,13 @@ import os
 import re
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
 
 from oracle_ledger import OracleLedger, bucket_of, bucket_upper_edge
 from oracle_ledger import nearest_rank
+from support.seal import seal
 
 LC_SIZES = (512, 1024, 2048, 4096)
 
@@ -915,15 +918,14 @@ def translate_session(lc_events, cp_events, ops_log, out_dir,
              "operation_id": "op-%d" % i})))
     staged.sort(key=lambda item: (item[0], item[1]))
     events = []
-    for seq, (_, _, event) in enumerate(staged, 1):
+    for _, _, event in staged:
         if event["kind"] == "bounce_attempt":
             event["source"]["measurement"] = "derived"
-        event["seq"] = str(seq)
         events.append(event)
     start = min(e["ktime"] for e in lc_events + cp_events) - 1
     end = max(e["ktime"] for e in lc_events + cp_events) + 1
     session = {
-        "schema_version": "0.1.1",
+        "schema_version": "0.1.6",
         "session_id": session_id,
         "synthetic": True,
         "product": {"name": "memveil", "version": "0.1.0",
@@ -998,13 +1000,12 @@ def translate_session(lc_events, cp_events, ops_log, out_dir,
             "reason": "No source in this session.",
             "hooks": [], "profile_id": None}
     os.makedirs(out_dir, exist_ok=True)
+    raw = seal(session, events)
     with open(os.path.join(out_dir, "session.json"), "w") as fh:
         json.dump(session, fh, indent=1, sort_keys=True)
         fh.write("\n")
-    with open(os.path.join(out_dir, "events.ndjson"), "w") as fh:
-        for event in events:
-            json.dump(event, fh, sort_keys=True)
-            fh.write("\n")
+    with open(os.path.join(out_dir, "events.ndjson"), "wb") as fh:
+        fh.write(raw)
     probe_lifetimes = {}
     for event in lc_events:
         op = op_of[event["size"]]
@@ -1052,8 +1053,9 @@ def author_reducer_fixture(reconstruction_dir, fixture_dir):
         events.append(event)
     target = Path(fixture_dir)
     target.mkdir(parents=True, exist_ok=False)
+    raw = seal(session, events)
     (target / "session.json").write_text(json.dumps(session,indent=1,sort_keys=True)+"\n")
-    (target / "events.ndjson").write_text("".join(json.dumps(e,sort_keys=True)+"\n" for e in events))
+    (target / "events.ndjson").write_bytes(raw)
 
 
 def compare_live(report, ledger, probe_lifetimes=None,

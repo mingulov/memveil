@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Typed capture session: session.json, formats 0.1.1 to 0.3.0.
+//! Typed capture session: session.json.
 //!
-//! The parser validates the whole document against the frozen session
-//! schemas: required fields, version membership, enum membership, string
-//! lengths, array item caps, and no unknown or duplicated keys. Format
-//! 0.1.2 adds the optional correlation relations object; 0.1.1 documents
-//! carrying relations are refused. Format 0.1.3 adds the optional record
-//! verdict object plus the optional drain_completed and submit_after_drain
-//! stop keys; older documents carrying any of them are refused. Format
-//! 0.1.4 requires committed-byte integrity metadata; structural parsing
-//! does not verify the event file. Format 0.3.0 requires the exposure
+//! The parser validates the whole document against the session schemas:
+//! required fields, version membership, enum membership, string lengths,
+//! array item caps, and no unknown or duplicated keys. Every session is
+//! sealed: it carries event integrity metadata, and all but journal-only
+//! 0.2.0 may carry a metadata commitment. Structural parsing verifies
+//! neither against the event file. The exposure versions require the exposure
 //! block with coverage, objects, and baseline samples. The observation
 //! window must satisfy start <= end; an empty window is valid and simply
 //! matches no event. Device IDs must be unique within the catalog.
@@ -42,22 +39,14 @@ pub const MAX_REGION_OBSERVATIONS: usize = 4096;
 pub const MAX_HOOKS: usize = 32;
 /// Channel evidence reference cap.
 pub const MAX_EVIDENCE_REFS: usize = 32;
-/// Session schema with committed-byte integrity.
-pub const SESSION_SCHEMA_VERSION_INTEGRITY: &str = "0.1.4";
-/// Session schema with an optional nameless device filter.
-pub const SESSION_SCHEMA_VERSION_FILTERED: &str = "0.1.5";
+/// Sealed session schema.
+pub const SESSION_SCHEMA_VERSION: &str = "0.1.6";
+/// Session schema with a nameless device filter.
+pub const SESSION_SCHEMA_VERSION_FILTERED: &str = "0.1.7";
 /// Session schema with the exposure block.
-pub const SESSION_SCHEMA_VERSION_EXPOSURE: &str = "0.3.0";
+pub const SESSION_SCHEMA_VERSION_EXPOSURE: &str = "0.3.2";
 /// Combined session schema with journal and exposure blocks.
-pub const SESSION_SCHEMA_VERSION_COMBINED: &str = "0.3.1";
-/// Session schema with committed-byte integrity (commitment v3).
-pub const SESSION_SCHEMA_VERSION_INTEGRITY_V3: &str = "0.1.6";
-/// Session schema with an optional nameless device filter (commitment v3).
-pub const SESSION_SCHEMA_VERSION_FILTERED_V3: &str = "0.1.7";
-/// Session schema with the exposure block (commitment v3).
-pub const SESSION_SCHEMA_VERSION_EXPOSURE_V3: &str = "0.3.2";
-/// Combined session schema with journal and exposure blocks (commitment v3).
-pub const SESSION_SCHEMA_VERSION_COMBINED_V3: &str = "0.3.3";
+pub const SESSION_SCHEMA_VERSION_COMBINED: &str = "0.3.3";
 /// Finalized capture with a committed, opt-in workload boundary.
 pub const SESSION_SCHEMA_VERSION_WORKLOAD: &str = "0.3.4";
 /// Exposure coverage entries per session.
@@ -70,37 +59,22 @@ pub const MAX_BASELINE_SAMPLES: usize = 1024;
 pub const MAX_SAMPLE_COUNTS: usize = 4096;
 /// State evidence handles per exposure object.
 pub const MAX_OBJECT_STATE_EVIDENCE: usize = 4096;
-/// Current session schema without integrity.
-pub const SESSION_SCHEMA_VERSION: &str = "0.1.3";
-/// Previous session schema with correlation relations.
-pub const SESSION_SCHEMA_VERSION_PREV: &str = "0.1.2";
-/// Oldest accepted session schema.
-pub const SESSION_SCHEMA_VERSION_PREV2: &str = "0.1.1";
 
 /// Every accepted session schema version, journal included: the
 /// single table behind version admission. Adding a version extends
 /// this table; no call site may list versions by hand.
-pub const ACCEPTED_SESSION_VERSIONS: [&str; 13] = [
-    SESSION_SCHEMA_VERSION_PREV2,
-    SESSION_SCHEMA_VERSION_PREV,
+pub const ACCEPTED_SESSION_VERSIONS: [&str; 6] = [
     SESSION_SCHEMA_VERSION,
-    SESSION_SCHEMA_VERSION_INTEGRITY,
     SESSION_SCHEMA_VERSION_FILTERED,
     SESSION_SCHEMA_VERSION_EXPOSURE,
     SESSION_SCHEMA_VERSION_COMBINED,
-    SESSION_SCHEMA_VERSION_INTEGRITY_V3,
-    SESSION_SCHEMA_VERSION_FILTERED_V3,
-    SESSION_SCHEMA_VERSION_EXPOSURE_V3,
-    SESSION_SCHEMA_VERSION_COMBINED_V3,
     SESSION_SCHEMA_VERSION_WORKLOAD,
     JOURNAL_SCHEMA_VERSION,
 ];
 
-/// True for the legacy 0.1.x line contract: every accepted version
-/// except the journal family. The sealed-snapshot verifier admits
-/// exactly these; a version missing here silently unseals its
-/// captures, so the table above is the only list.
-pub fn is_legacy_seal_version(version: &str) -> bool {
+/// True when the sealed-snapshot verifier admits this version:
+/// every accepted version except the journal family.
+pub fn is_sealed_snapshot_version(version: &str) -> bool {
     ACCEPTED_SESSION_VERSIONS.contains(&version) && version != JOURNAL_SCHEMA_VERSION
 }
 /// Frozen product name echoed into every session document.
@@ -181,7 +155,7 @@ pub struct Channel {
     pub evidence_refs: Vec<String>,
 }
 
-/// Session exposure block (schema 0.3.0): coverage claimed
+/// Session exposure block: coverage claimed
 /// by catalog sources, live object lifetimes, and bounded
 /// baseline samples sharing the durable capture protocol.
 /// Entries reuse the model-owned structs and validators.
@@ -321,7 +295,7 @@ pub struct Session {
     /// True when the filters object carried a matched key.
     ///
     /// Parse metadata for version gating (the key needs
-    /// schema 0.1.5); the encoder re-derives it from state.
+    /// schema 0.1.7); the encoder re-derives it from state.
     pub filter_matched_key: bool,
     /// True when the capture finalized.
     pub finalized: bool,
@@ -2597,7 +2571,10 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 }
                 let v = scan.parse_string("session")?;
                 if !ACCEPTED_SESSION_VERSIONS.contains(&v.as_str()) {
-                    return Err(ValidationError::new("schema_version", "bad const"));
+                    return Err(ValidationError::new(
+                        "schema_version",
+                        "unsupported version; older captures need memveil 0.5.0 or older",
+                    ));
                 }
                 out_version = v;
                 has_version = true;
@@ -2743,12 +2720,6 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             "contradicts capture mode",
         ));
     }
-    if out_version == SESSION_SCHEMA_VERSION_PREV2 && out.has_corr_relations {
-        return Err(ValidationError::new(
-            "quality.correlation.relations",
-            "relations need schema 0.1.2",
-        ));
-    }
     let marked = out_version == SESSION_SCHEMA_VERSION_WORKLOAD;
     if marked != out.workload_boundary.is_some()
         || marked != (out.has_commitment && out.commitment.version == WORKLOAD_COMMITMENT_VERSION)
@@ -2786,9 +2757,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 "journal or exposure admits no nameless filter",
             ));
         }
-    } else if out_version == SESSION_SCHEMA_VERSION_COMBINED
-        || out_version == SESSION_SCHEMA_VERSION_COMBINED_V3
-    {
+    } else if out_version == SESSION_SCHEMA_VERSION_COMBINED {
         // The combined envelope carries both blocks; the
         // single-block exclusivity rules below do not apply
         // to it.
@@ -2802,24 +2771,14 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         if (out_version == JOURNAL_SCHEMA_VERSION) != out.has_journal {
             return Err(ValidationError::new("journal", "requires schema 0.2.0"));
         }
-        if (out_version == SESSION_SCHEMA_VERSION_EXPOSURE
-            || out_version == SESSION_SCHEMA_VERSION_EXPOSURE_V3)
-            != out.has_exposure
-        {
-            return Err(ValidationError::new("exposure", "requires schema 0.3.0"));
+        if (out_version == SESSION_SCHEMA_VERSION_EXPOSURE) != out.has_exposure {
+            return Err(ValidationError::new("exposure", "requires schema 0.3.2"));
         }
     }
-    if out.has_integrity
-        && out.integrity.has_exposure_fact
-        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
-        && out_version != SESSION_SCHEMA_VERSION_COMBINED
-        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
-        && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
-        && !marked
-    {
+    if out.integrity.has_exposure_fact && !out.has_exposure {
         return Err(ValidationError::new(
             "capture.integrity.kinds",
-            "requires schema 0.3.0",
+            "exposure facts require an exposure block",
         ));
     }
     if out.has_journal {
@@ -2831,74 +2790,24 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             ));
         }
     }
-    if out.has_integrity
-        && out_version != SESSION_SCHEMA_VERSION_INTEGRITY
-        && out_version != SESSION_SCHEMA_VERSION_FILTERED
-        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
-        && out_version != SESSION_SCHEMA_VERSION_COMBINED
-        && out_version != SESSION_SCHEMA_VERSION_INTEGRITY_V3
-        && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
-        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
-        && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
-        && !marked
-        && out_version != JOURNAL_SCHEMA_VERSION
-    {
-        return Err(ValidationError::new(
-            "capture.integrity",
-            "required only by schema 0.1.4",
-        ));
+    if !out.has_integrity {
+        return Err(ValidationError::new("capture.integrity", "missing"));
     }
-    if (out_version == SESSION_SCHEMA_VERSION_INTEGRITY
-        || out_version == SESSION_SCHEMA_VERSION_EXPOSURE
-        || out_version == SESSION_SCHEMA_VERSION_COMBINED
-        || out_version == SESSION_SCHEMA_VERSION_INTEGRITY_V3
-        || out_version == SESSION_SCHEMA_VERSION_EXPOSURE_V3
-        || out_version == SESSION_SCHEMA_VERSION_COMBINED_V3
-        || out_version == JOURNAL_SCHEMA_VERSION)
-        && !out.has_integrity
-    {
-        return Err(ValidationError::new(
-            "capture.integrity",
-            "required only by schema 0.1.4",
-        ));
-    }
-    // The metadata commitment versions with the integrity
-    // line except journal-only, whose bytes stay v1-only by
-    // contract: v1-only documents keep replaying without it.
-    if out.has_commitment
-        && out_version != SESSION_SCHEMA_VERSION_INTEGRITY
-        && out_version != SESSION_SCHEMA_VERSION_FILTERED
-        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
-        && out_version != SESSION_SCHEMA_VERSION_COMBINED
-        && out_version != SESSION_SCHEMA_VERSION_INTEGRITY_V3
-        && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
-        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
-        && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
-        && !marked
-    {
+    // Journal-only captures chain through event integrity alone.
+    if out.has_commitment && out_version == JOURNAL_SCHEMA_VERSION {
         return Err(ValidationError::new(
             "capture.commitment",
-            "needs schema 0.1.4, 0.1.5, 0.1.6, 0.1.7, 0.3.0, 0.3.1, 0.3.2, or 0.3.3",
+            "not part of schema 0.2.0",
         ));
     }
-    if out.filter_matched_key
-        && out_version != SESSION_SCHEMA_VERSION_FILTERED
-        && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
-        && !marked
-    {
-        // The matched key needs schema 0.1.5, even when
-        // redundant alongside a literal; older documents
-        // predate the key.
+    if out.filter_matched_key && out_version != SESSION_SCHEMA_VERSION_FILTERED && !marked {
         return Err(ValidationError::new(
             "filters.matched",
-            "needs schema 0.1.5",
+            "needs schema 0.1.7",
         ));
     }
     if out.has_checkpoint_generation
-        && (!out.has_integrity
-            || out.finalized
-            || out.end_reason != "checkpoint"
-            || out.checkpoint_generation == 0)
+        && (out.finalized || out.end_reason != "checkpoint" || out.checkpoint_generation == 0)
     {
         return Err(ValidationError::new(
             "capture.checkpoint_generation",
@@ -2910,34 +2819,6 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             "capture.checkpoint_generation",
             "required for checkpoint",
         ));
-    }
-    if out.stop.has_checkpoint_failures && !out.has_integrity {
-        return Err(ValidationError::new(
-            "stop.checkpoint_failures",
-            "requires schema 0.1.4",
-        ));
-    }
-    if out_version != SESSION_SCHEMA_VERSION
-        && out_version != SESSION_SCHEMA_VERSION_INTEGRITY
-        && out_version != SESSION_SCHEMA_VERSION_FILTERED
-        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
-        && out_version != SESSION_SCHEMA_VERSION_COMBINED
-        && out_version != SESSION_SCHEMA_VERSION_INTEGRITY_V3
-        && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
-        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
-        && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
-        && !marked
-        && out_version != JOURNAL_SCHEMA_VERSION
-    {
-        if out.has_verdict {
-            return Err(ValidationError::new(
-                "verdict",
-                "verdict needs schema 0.1.3",
-            ));
-        }
-        if out.stop.has_drain_completed || out.stop.has_submit_after_drain {
-            return Err(ValidationError::new("stop", "drain keys need schema 0.1.3"));
-        }
     }
     scan.skip_ws();
     if !scan.at_end() {
@@ -2953,7 +2834,7 @@ mod tests {
     use std::path::PathBuf;
 
     const EV012: &str = include_str!("../../tests/fixtures/reader/ev012/session.json");
-    const SEL011: &str =
+    const SELECTION: &str =
         include_str!("../../tests/fixtures/reader/selection-retained/session.json");
     const COMPAT: &str = include_str!("../../tests/fixtures/reader/compat-major/session.json");
     const SEALED: &str = include_str!("../../tests/fixtures/reader/sealed-complete/session.json");
@@ -2961,7 +2842,7 @@ mod tests {
         include_str!("../../tests/fixtures/reader/sealed-empty/session.json");
     const SEALED_PARTIAL: &str =
         include_str!("../../tests/fixtures/reader/sealed-partial/session.json");
-    const F2_012: &str =
+    const SPLIT_COPY: &str =
         include_str!("../../tests/fixtures/reader/f2-dangling-split-copy-ok/session.json");
     const COMPLETE_STOP: &str =
         include_str!("../../tests/fixtures/reader/complete-stop/session.json");
@@ -3011,11 +2892,9 @@ mod tests {
     }
 
     #[test]
-    fn kinds_fact_key_needs_schema_030() {
-        // The exposure_fact kinds key exists only on
-        // 0.3.0 sessions (frozen schema): a legacy
-        // session carrying it refuses even at zero,
-        // while 0.3.0 accepts an explicit zero.
+    fn kinds_fact_key_needs_an_exposure_block() {
+        // Without an exposure block the exposure_fact kinds key
+        // refuses even at zero; with one an explicit zero parses.
         let with_key = SEALED.replacen(
             "\"counter_snapshot\": \"0\"",
             "\"counter_snapshot\": \"0\", \"exposure_fact\": \"0\"",
@@ -3025,21 +2904,22 @@ mod tests {
             err_of(&with_key),
             (
                 "capture.integrity.kinds".to_string(),
-                "requires schema 0.3.0".to_string()
+                "exposure facts require an exposure block".to_string()
             )
         );
-        let allowed = EXPOSURE_030.replacen(
+        let explicit = EXPOSURE_030.replacen(
             "\"counter_snapshot\": \"0\"",
             "\"counter_snapshot\": \"0\", \"exposure_fact\": \"0\"",
             1,
         );
-        parse_session(allowed.as_bytes()).expect("0.3.0 explicit zero parses");
+        assert_ne!(explicit, EXPOSURE_030);
+        parse(&explicit).expect("explicit zero parses");
     }
 
     #[test]
-    fn exposure_block_needs_schema_030() {
-        // 0.3.0 without the block, and the block on older
-        // versions, both refuse: version and block match
+    fn exposure_block_and_version_match() {
+        // The exposure version without the block, and the block on
+        // another version, both refuse: version and block match
         // exactly, like the journal gate.
         let cut = EXPOSURE_030
             .rfind(",\n  \"exposure\": {")
@@ -3047,12 +2927,12 @@ mod tests {
         let no_block = format!("{}\n}}\n", &EXPOSURE_030[..cut]);
         assert_eq!(
             err_of(&no_block),
-            ("exposure".to_string(), "requires schema 0.3.0".to_string())
+            ("exposure".to_string(), "requires schema 0.3.2".to_string())
         );
-        let old_version = EXPOSURE_030.replacen("\"0.3.0\"", "\"0.1.4\"", 1);
+        let old_version = EXPOSURE_030.replacen("\"0.3.2\"", "\"0.1.6\"", 1);
         assert_eq!(
             err_of(&old_version),
-            ("exposure".to_string(), "requires schema 0.3.0".to_string())
+            ("exposure".to_string(), "requires schema 0.3.2".to_string())
         );
     }
 
@@ -3103,7 +2983,7 @@ mod tests {
         assert!(!s.has_filter_device);
         assert!(s.finalized);
         assert!(!s.has_checkpoint_generation);
-        assert!(!s.has_integrity);
+        assert!(s.has_integrity && s.has_commitment);
         assert!(s.has_end_reason);
         assert_eq!(s.end_reason, "duration");
         assert_eq!(s.devices.len(), 1);
@@ -3153,8 +3033,8 @@ mod tests {
     }
 
     #[test]
-    fn fixture_selection_retained_is_011_minimal() {
-        let s = parse(SEL011).unwrap();
+    fn fixture_selection_retained_is_minimal() {
+        let s = parse(SELECTION).unwrap();
         assert_eq!(s.session_id, "selection-retained-session");
         assert_eq!(s.window_start_ns, 1000000000);
         assert_eq!(s.window_end_ns, 2500000000);
@@ -3173,7 +3053,10 @@ mod tests {
         // check could fire (this session also lacks a stop block).
         assert_eq!(
             err_of(COMPAT),
-            ("schema_version".to_string(), "bad const".to_string())
+            (
+                "schema_version".to_string(),
+                "unsupported version; older captures need memveil 0.5.0 or older".to_string()
+            )
         );
     }
 
@@ -3221,7 +3104,7 @@ mod tests {
 
     #[test]
     fn fixture_f2_012_carries_relations() {
-        let s = parse(F2_012).unwrap();
+        let s = parse(SPLIT_COPY).unwrap();
         assert_eq!(s.session_id, "lifecycle-dangling-session");
         assert!(s.has_corr_relations);
         assert_eq!(s.q_correlation.status, "partial");
@@ -3243,7 +3126,7 @@ mod tests {
         assert!(s.has_verdict);
         assert_eq!(s.verdict_name, "complete");
         assert_eq!(s.stop.outcome, "complete");
-        assert!(!s.has_integrity);
+        assert!(s.has_integrity);
     }
 
     #[test]
@@ -3305,22 +3188,32 @@ mod tests {
 
     #[test]
     fn session_versions_accept_six_and_refuse_the_rest() {
-        for bad in ["0.1.0", "0.1.8", "1.0.0", "1.0.1"] {
+        assert_eq!(
+            ACCEPTED_SESSION_VERSIONS,
+            ["0.1.6", "0.1.7", "0.3.2", "0.3.3", "0.3.4", "0.2.0"]
+        );
+        for bad in [
+            "0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.8", "0.3.0", "0.3.1",
+            "1.0.0", "1.0.1",
+        ] {
             let mutated = EV012.replacen(
-                "\"schema_version\": \"0.1.3\"",
+                "\"schema_version\": \"0.1.6\"",
                 &format!("\"schema_version\": \"{bad}\""),
                 1,
             );
             assert_eq!(
                 err_of(&mutated),
-                ("schema_version".to_string(), "bad const".to_string()),
+                (
+                    "schema_version".to_string(),
+                    "unsupported version; older captures need memveil 0.5.0 or older".to_string()
+                ),
                 "version {bad} must refuse"
             );
         }
         // A 0.2.0 session without a journal block passes the version
         // gate and refuses at the journal gate instead.
         let mutated = EV012.replacen(
-            "\"schema_version\": \"0.1.3\"",
+            "\"schema_version\": \"0.1.6\"",
             "\"schema_version\": \"0.2.0\"",
             1,
         );
@@ -3332,113 +3225,31 @@ mod tests {
     }
 
     #[test]
-    fn legacy_seal_versions_cover_every_non_journal_accept() {
-        // The sealed-snapshot legacy contract admits exactly the
-        // accepted non-journal versions: a version missing here
-        // silently unseals its captures.
+    fn sealed_snapshots_cover_every_non_journal_version() {
         for version in ACCEPTED_SESSION_VERSIONS {
             assert_eq!(
-                is_legacy_seal_version(version),
+                is_sealed_snapshot_version(version),
                 version != JOURNAL_SCHEMA_VERSION,
                 "version {version}"
             );
         }
-        assert!(is_legacy_seal_version("0.1.6"));
-        assert!(is_legacy_seal_version("0.1.7"));
-        assert!(is_legacy_seal_version("0.3.2"));
-        assert!(is_legacy_seal_version("0.3.3"));
-        assert!(!is_legacy_seal_version(""));
+        assert!(!is_sealed_snapshot_version(""));
     }
 
     #[test]
-    fn integrity_is_required_only_by_014() {
-        // A 0.1.4 session without integrity refuses ...
-        let bumped = EV012.replacen(
-            "\"schema_version\": \"0.1.3\"",
-            "\"schema_version\": \"0.1.4\"",
-            1,
+    fn every_session_needs_its_seal() {
+        // Integrity and the commitment sit next to each other.
+        let start = SEALED.find("    \"integrity\": {").expect("integrity");
+        let commitment = SEALED.find("    \"commitment\": {").expect("commitment");
+        let end = commitment + SEALED[commitment..].find('}').expect("closed") + 1;
+        let unsealed = format!(
+            "{}{}",
+            SEALED[..start].trim_end().trim_end_matches(','),
+            &SEALED[end..]
         );
         assert_eq!(
-            err_of(&bumped),
-            (
-                "capture.integrity".to_string(),
-                "required only by schema 0.1.4".to_string()
-            )
-        );
-        // ... as does a 0.1.3 session carrying integrity.
-        let downgraded = SEALED.replacen(
-            "\"schema_version\": \"0.1.4\"",
-            "\"schema_version\": \"0.1.3\"",
-            1,
-        );
-        assert_eq!(
-            err_of(&downgraded),
-            (
-                "capture.integrity".to_string(),
-                "required only by schema 0.1.4".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn relations_need_schema_012() {
-        let downgraded = F2_012.replacen(
-            "\"schema_version\": \"0.1.2\"",
-            "\"schema_version\": \"0.1.1\"",
-            1,
-        );
-        assert_eq!(
-            err_of(&downgraded),
-            (
-                "quality.correlation.relations".to_string(),
-                "relations need schema 0.1.2".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn verdict_and_drain_keys_need_schema_013() {
-        let downgraded = EV012.replacen(
-            "\"schema_version\": \"0.1.3\"",
-            "\"schema_version\": \"0.1.2\"",
-            1,
-        );
-        assert_eq!(
-            err_of(&downgraded),
-            (
-                "verdict".to_string(),
-                "verdict needs schema 0.1.3".to_string()
-            )
-        );
-        // Drain keys alone (verdict stripped) refuse on their own rule.
-        let no_verdict = EV012.replace(
-            ",\n  \"verdict\": {\n    \"name\": \"complete\",\n    \"loss_ratio_bps\": \"0\",\n    \"delivered\": \"3\"\n  }",
-            "",
-        );
-        assert!(parse(&no_verdict).is_ok());
-        let downgraded = no_verdict.replacen(
-            "\"schema_version\": \"0.1.3\"",
-            "\"schema_version\": \"0.1.2\"",
-            1,
-        );
-        assert_eq!(
-            err_of(&downgraded),
-            (
-                "stop".to_string(),
-                "drain keys need schema 0.1.3".to_string()
-            )
-        );
-        // A 0.1.2 session gains drain keys only by refusing.
-        let with_drain = F2_012.replace(
-            "\"open_mappings\": \"0\"\n  }",
-            "\"open_mappings\": \"0\",\n    \"drain_completed\": true\n  }",
-        );
-        assert_eq!(
-            err_of(&with_drain),
-            (
-                "stop".to_string(),
-                "drain keys need schema 0.1.3".to_string()
-            )
+            err_of(&unsealed),
+            ("capture.integrity".to_string(), "missing".to_string())
         );
     }
 
@@ -3528,7 +3339,7 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_rules_follow_integrity() {
+    fn checkpoint_rules() {
         // Checkpoint end without a generation refuses ...
         let ckpt = SEALED
             .replacen("\"finalized\": true", "\"finalized\": false", 1)
@@ -3553,8 +3364,8 @@ mod tests {
         let s = parse(&ckpt7).unwrap();
         assert!(s.has_checkpoint_generation);
         assert_eq!(s.checkpoint_generation, 7);
-        // ... but zero, finalization, a settled end reason, or a legacy
-        // schema each invalidate it.
+        // ... but zero, finalization, a settled end reason each
+        // invalidate it.
         let ckpt0 = ckpt.replacen(
             "\"finalized\": false",
             "\"finalized\": false,\n    \"checkpoint_generation\": \"0\"",
@@ -3577,18 +3388,6 @@ mod tests {
             (
                 "capture.checkpoint_generation".to_string(),
                 "invalid checkpoint".to_string()
-            )
-        );
-        // Checkpoint failures need integrity too.
-        let legacy_fail = EV012.replace(
-            "\"open_mappings\": \"0\"",
-            "\"open_mappings\": \"0\",\n    \"checkpoint_failures\": \"0\"",
-        );
-        assert_eq!(
-            err_of(&legacy_fail),
-            (
-                "stop.checkpoint_failures".to_string(),
-                "requires schema 0.1.4".to_string()
             )
         );
         let sealed_fail = SEALED.replace(
@@ -3670,7 +3469,7 @@ mod tests {
 
     #[test]
     fn relation_membership_is_exact() {
-        let unknown = F2_012.replace(
+        let unknown = SPLIT_COPY.replace(
             "        \"sync_attribution\": {",
             "        \"zzz\": {},\n        \"sync_attribution\": {",
         );
@@ -3681,7 +3480,7 @@ mod tests {
                 "unknown relation class".to_string()
             )
         );
-        let dropped = F2_012.replace(
+        let dropped = SPLIT_COPY.replace(
             ",\n        \"sync_attribution\": {\n          \"status\": \"complete_for_scope\",\n          \"loss_count\": \"0\",\n          \"scope\": \"sync attribution\",\n          \"reason\": \"Authored fixture: sync proof holds.\",\n          \"evidence_refs\": []\n        }",
             "",
         );
@@ -3929,7 +3728,7 @@ mod tests {
         assert_eq!(s.filter_device, "dev-9");
         assert!(s.filter_matched);
         // A redundant matched:true alongside a literal refuses
-        // below 0.1.5 like any 0.1.5 key.
+        // outside the filtered version.
         let explicit = EV012.replace(
             "\"device\": null",
             "\"device\": \"dev-9\", \"matched\": true",
@@ -3938,26 +3737,26 @@ mod tests {
             err_of(&explicit),
             (
                 "filters.matched".to_string(),
-                "needs schema 0.1.5".to_string()
+                "needs schema 0.1.7".to_string()
             )
         );
-        let v15 = EV012.replacen(
-            "\"schema_version\": \"0.1.3\"",
-            "\"schema_version\": \"0.1.5\"",
+        let filtered = EV012.replacen(
+            "\"schema_version\": \"0.1.6\"",
+            "\"schema_version\": \"0.1.7\"",
             1,
         );
-        let unmatched = v15.replace("\"device\": null", "\"matched\": false");
+        let unmatched = filtered.replace("\"device\": null", "\"matched\": false");
         let s = parse(&unmatched).unwrap();
         assert!(s.has_filter_device);
         assert!(s.filter_device.is_empty());
         assert!(!s.filter_matched);
-        let nameless = v15.replace("\"device\": null", "\"matched\": true");
+        let nameless = filtered.replace("\"device\": null", "\"matched\": true");
         let s = parse(&nameless).unwrap();
         assert!(s.has_filter_device);
         assert!(s.filter_device.is_empty());
         assert!(s.filter_matched);
         assert!(s.filter_matched_key);
-        let redundant = v15.replace(
+        let redundant = filtered.replace(
             "\"device\": null",
             "\"device\": \"dev-9\", \"matched\": true",
         );
@@ -3965,12 +3764,12 @@ mod tests {
         assert!(s.has_filter_device);
         assert_eq!(s.filter_device, "dev-9");
         assert!(s.filter_matched_key);
-        // A nameless filter refuses below 0.1.5.
+        // So does a nameless filter.
         assert_eq!(
             err_of(&EV012.replace("\"device\": null", "\"matched\": false")),
             (
                 "filters.matched".to_string(),
-                "needs schema 0.1.5".to_string()
+                "needs schema 0.1.7".to_string()
             )
         );
         assert_eq!(
@@ -4105,7 +3904,7 @@ mod tests {
             ("adv-nul", 0, "data", "control in string"),
             ("adv-unknown-field", 0, "event", "unknown event field"),
             ("badkind", 0, "kind", "unknown event kind"),
-            ("corrupt-tail", 2, "event", "expected byte 34"),
+            ("corrupt-tail", 2, "event", "want : in event"),
             ("f3-span-sync", 1, "sync_request", "span overflows"),
             (
                 "f3-span-transition",
@@ -4113,16 +3912,8 @@ mod tests {
                 "transition_result",
                 "span overflows",
             ),
-            ("f4-definitive-dupkey", 3, "seq", "duplicate"),
-            ("f4-definitive-version", 3, "schema_version", "bad const"),
-            ("f4-nocolon-dupkey", 3, "event", "unexpected end of input"),
-            ("f4-nocolon-unknown", 3, "event", "unexpected end of input"),
-            ("f4-truncated-nested", 3, "source", "expected byte 34"),
-            ("f4-truncated-primitive", 3, "event.seq", "expected byte 34"),
-            ("f4-truncated-scope-device", 5, "data", "bad boolean"),
-            ("f4-truncated-scope-profile", 5, "data", "bad boolean"),
             ("interior-corrupt", 1, "event", "expected byte 34"),
-            ("partial-tail", 2, "event", "unexpected end of input"),
+            ("open-checkpoint", 3, "source", "unexpected end of input"),
             ("size-ok", 0, "event", "expected byte 123"),
             ("size-over", 0, "event", "expected byte 123"),
             ("unsanitized-error", 0, "event", "unknown event field"),
@@ -4140,7 +3931,11 @@ mod tests {
             ("adv-int-overflow", 0, 266),
         ];
         let session_rejects: &[(&str, &str, &str)] = &[
-            ("compat-major", "schema_version", "bad const"),
+            (
+                "compat-major",
+                "schema_version",
+                "unsupported version; older captures need memveil 0.5.0 or older",
+            ),
             ("baseline-after-window", "window", "baseline after start"),
             ("f3-baseline", "region_observation", "span overflows"),
             (

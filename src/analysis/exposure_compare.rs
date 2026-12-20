@@ -52,7 +52,6 @@ pub struct Capture {
     pub window_end: u64,
     pub clock_domain: String,
     pub census_bounded: bool,
-    pub legacy: bool,
     pub metrics: Vec<Metric>,
 }
 
@@ -331,17 +330,6 @@ fn compare_metric(left: &Capture, right: &Capture, metric_id: &str) -> Compariso
             metric_id,
             "incompatible",
             "scope-mismatch",
-            left,
-            right,
-            &left_metric.unit,
-            &left_metric.scope,
-        );
-    }
-    if left.legacy || right.legacy {
-        return refused(
-            metric_id,
-            "incompatible",
-            "legacy-input",
             left,
             right,
             &left_metric.unit,
@@ -842,7 +830,6 @@ pub(crate) fn extract_side_from_open_files(
                     window_end: sample.end_time,
                     clock_domain: crate::model::exposure::WINDOW_CLOCK_DOMAIN.to_string(),
                     census_bounded: sample.bounded,
-                    legacy: false,
                     metrics: sample
                         .counts
                         .iter()
@@ -1332,7 +1319,6 @@ mod recorded_tests {
                 window_end: sample.end_time,
                 clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
                 census_bounded: sample.bounded,
-                legacy: false,
                 metrics: sample
                     .counts
                     .iter()

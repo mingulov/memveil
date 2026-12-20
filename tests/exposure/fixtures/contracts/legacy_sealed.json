@@ -1,6 +1,6 @@
 {
  "session": {
-  "schema_version": "0.1.4",
+  "schema_version": "0.1.6",
   "session_id": "attempts-3-session",
   "synthetic": true,
   "product": {

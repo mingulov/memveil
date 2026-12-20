@@ -3,7 +3,7 @@
 
 This deliberately independent model uses three individual 4 KiB pages, not
 MemVeil's interval reducer. It is not a production analyzer or a verifier.
-The paired legacy 0.1.1 fixture remains synthetic and integrity-unverified.
+The paired fixture remains synthetic.
 """
 from copy import deepcopy
 import json
@@ -49,7 +49,7 @@ def experiment(name):
         session['quality']['detail'].update(status='partial',loss_count='1',reason='Synthetic detail gap')
     for i, row in enumerate(rows,1): row['seq']=str(i)
     # This sidecar describes hypothetical model inputs only. It is NOT a
-    # marker authenticated by the legacy session's integrity contract.
+    # marker authenticated by the session's integrity contract.
     return {'session':session,'events':rows,'context':{'synthetic':True,
         'marker_bound':True, 'work_end_ns':START+10*MS,'horizon_ns':START+80*MS,
         'deadline_ns':10*MS,'completion_bounds_ns': [START+9*MS,START+11*MS] if name=='uncertain' else [START+10*MS,START+10*MS]}}

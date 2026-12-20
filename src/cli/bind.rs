@@ -21,8 +21,8 @@ use crate::platform::narrow::{
     read_live_object, tracefs_format_path,
 };
 use crate::platform::profiles::{
-    NamedProfiles, Profile, ProfileHook, load_profiles, load_profiles_named, parse_profile_bytes,
-    select_profile,
+    NamedProfiles, PROFILE_SCHEMA_VERSION, Profile, ProfileHook, load_profiles,
+    load_profiles_named, parse_profile_bytes, select_profile,
 };
 use crate::platform::reader::{open_evidence_reader, read_host_file, readlink_self};
 use crate::platform::stdout::write_stdout;
@@ -422,9 +422,7 @@ fn cap_json(cap: &str, hooks: &[String]) -> String {
     out
 }
 
-/// Render the minted document text: 0.1.3 when planned
-/// ids are present (older id sets cannot name them), else
-/// 0.1.1.
+/// Render the minted document text.
 #[allow(clippy::too_many_arguments)]
 pub fn render_bound_profile(
     profile_id: &str,
@@ -439,12 +437,7 @@ pub fn render_bound_profile(
     cap_hooks: &[Vec<String>],
 ) -> String {
     let mut out = String::from("{\n");
-    let version = if caps.iter().any(|cap| is_planned_capability(cap)) {
-        "0.1.3"
-    } else {
-        "0.1.1"
-    };
-    out += &format!("  \"schema_version\": \"{version}\",\n");
+    out += &format!("  \"schema_version\": \"{PROFILE_SCHEMA_VERSION}\",\n");
     out += &format!("  \"profile_id\": {},\n", escape_json(profile_id));
     out += "  \"status\": \"reference-unvalidated\",\n";
     out += "  \"identity\": {\n";
@@ -986,7 +979,7 @@ mod tests {
         let doc = parse_profile_bytes(minted.text.as_bytes()).expect("minted parses");
         assert_eq!(doc.profile_id, "test-bind");
         assert_eq!(doc.status, "reference-unvalidated");
-        assert_eq!(doc.schema_version, "0.1.1");
+        assert_eq!(doc.schema_version, "0.1.3");
         assert_eq!(doc.identity.min_kernel, "7.0");
         assert_eq!(doc.identity.source.note, ref_note());
         assert_eq!(doc.caps.len(), 1);
@@ -1041,8 +1034,8 @@ mod tests {
     }
 
     #[test]
-    fn mint_census_emits_013_with_empty_hooks() {
-        // A declared hookless census cap mints into a 0.1.3
+    fn mint_census_keeps_empty_hooks() {
+        // A declared hookless census cap mints into a
         // document that reparses; the attempt base still
         // carries the tracepoint binding.
         let mut base = base_doc();
@@ -1160,7 +1153,7 @@ mod tests {
     #[test]
     fn render_bound_profile_shape() {
         // The minted document round-trips through the profile parser
-        // with the 0.1.1 envelope the manifest loader expects.
+        // with the 0.1.3 envelope the manifest loader expects.
         let hooks = base_doc().hooks;
         let formats = vec!["fmt".to_string(); hooks.len()];
         let has_formats = vec![true; hooks.len()];
@@ -1176,7 +1169,7 @@ mod tests {
             &["attempt-trace".to_string()],
             &[vec!["h".to_string()]],
         );
-        assert!(text.starts_with("{\n  \"schema_version\": \"0.1.1\",\n"));
+        assert!(text.starts_with("{\n  \"schema_version\": \"0.1.3\",\n"));
         assert!(text.ends_with("}\n"));
         assert!(text.contains("\"profile_id\": \"shape-probe\""));
     }

@@ -19,19 +19,19 @@ fn existing_refresh_explicitly_names_file_order_scope() {
         "--interval",
         "25ms",
         "--refresh-range",
-        "23000ms:23025ms",
+        "26800ms:26825ms",
         "examples/lifecycle-copy",
     ]);
     assert_eq!(output.status.code(), Some(0));
     let out = String::from_utf8(output.stdout).unwrap();
     assert!(out.contains("integrity: unverified replay prefix (file order)"));
-    assert!(out.contains("copy_original_to_bounce_bytes = 19378 bytes"));
-    assert!(out.contains("copy_original_to_bounce_bytes = 35002 bytes"));
+    assert!(out.contains("copy_original_to_bounce_bytes = 184320 bytes"));
+    assert!(out.contains("copy_original_to_bounce_bytes = 688128 bytes"));
 }
 
 #[test]
 fn one_horizon_compares_prefix_and_event_time_after_checked_eof() {
-    let output = top(&["examples/lifecycle-copy", "--compare-at=23000ms"]);
+    let output = top(&["examples/lifecycle-copy", "--compare-at=26630ms"]);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -39,13 +39,13 @@ fn one_horizon_compares_prefix_and_event_time_after_checked_eof() {
         String::from_utf8_lossy(&output.stderr)
     );
     let out = String::from_utf8(output.stdout).unwrap();
-    assert!(out.contains("23000000000 ns from capture start"));
-    assert!(out.contains("bounce attempts: 207 / 207 / 0"));
-    assert!(out.contains("requested bounce bytes: 34448 / 34448 / 0"));
-    assert!(out.contains("executed copy records: 91 / 410 / 319"));
-    assert!(out.contains("original-to-bounce bytes: 19378 / 34960 / 15582"));
-    assert!(out.contains("bounce-to-original bytes: 9040 / 24720 / 15680"));
-    assert!(out.contains("legacy-unverified"));
+    assert!(out.contains("26630000000 ns from capture start"));
+    assert!(out.contains("bounce attempts: 8 / 8 / 0"));
+    assert!(out.contains("requested bounce bytes: 32768 / 32768 / 0"));
+    assert!(out.contains("executed copy records: 11 / 12 / 1"));
+    assert!(out.contains("original-to-bounce bytes: 32768 / 32768 / 0"));
+    assert!(out.contains("bounce-to-original bytes: 12288 / 16384 / 4096"));
+    assert!(out.contains("Archive: verified;"));
     assert!(!out.contains("--- refresh"));
 }
 
@@ -78,7 +78,7 @@ fn unmeasured_source_and_input_failures_are_explicit() {
 }
 
 #[test]
-fn sealed_and_recovered_sources_are_not_conflated_with_legacy_input() {
+fn sealed_and_recovered_sources_are_not_conflated() {
     let sealed = top(&["--compare-at", "0", "tests/fixtures/reader/sealed-complete"]);
     assert_eq!(
         sealed.status.code(),
@@ -95,7 +95,7 @@ fn sealed_and_recovered_sources_are_not_conflated_with_legacy_input() {
         "--compare-at",
         "0",
         "--allow-partial",
-        "tests/fixtures/reader/partial-tail",
+        "tests/fixtures/reader/open-checkpoint",
     ]);
     assert_eq!(
         recovered.status.code(),
@@ -174,8 +174,8 @@ fn compare_at_many_cuts_match_ascending_single_cut_bytes() {
     for (archive, given, ascending) in [
         (
             "examples/lifecycle-copy",
-            &["23s", "22950ms", "24s", "22925ms"][..],
-            &["22925ms", "22950ms", "23s", "24s"][..],
+            &["26630ms", "26600ms", "27s", "26500ms"][..],
+            &["26500ms", "26600ms", "26630ms", "27s"][..],
         ),
         (
             "tests/fixtures/reader/detail-gap-unknown",

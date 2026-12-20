@@ -484,8 +484,8 @@ def main():
     if base is None:
         fail(USAGE)
     doc = json.loads(base.read_text())
-    if doc.get("schema_version") not in ("0.1.1", "0.1.2", "0.1.3"):
-        fail("shipped doc is not profile 0.1.1")
+    if doc.get("schema_version") != "0.1.3":
+        fail("shipped doc is not profile 0.1.3")
     attempt = [c for c in doc["capabilities"]
                if c["id"] == "attempt-trace"]
     if len(attempt) != 1 or attempt[0]["status"] != "supported":

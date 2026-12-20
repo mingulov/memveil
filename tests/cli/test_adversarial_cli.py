@@ -69,20 +69,20 @@ def main():
     check("sess011-exit", p.returncode == 0, "exit %d" % p.returncode)
     check("sess011-stdout", p.stdout != "")
 
-    p = run(["report", os.path.join(READER, "partial-tail")])
-    check("tail-strict", p.returncode == 2, "exit %d" % p.returncode)
-    check("tail-strict-stdout", p.stdout == "")
+    p = run(["report", os.path.join(READER, "open-checkpoint")])
+    check("checkpoint-refused", p.returncode == 2, "exit %d" % p.returncode)
+    check("checkpoint-refused-stdout", p.stdout == "")
 
     p = run(["report", "--allow-partial",
-             os.path.join(READER, "partial-tail")])
-    check("tail-partial", p.returncode == 0, "exit %d" % p.returncode)
-    check("tail-partial-stdout", p.stdout != "")
+             os.path.join(READER, "open-checkpoint")])
+    check("checkpoint", p.returncode == 4, "exit %d" % p.returncode)
+    check("checkpoint-stdout", p.stdout != "")
 
     p = run(["report", "--strict", "--allow-partial",
-             os.path.join(READER, "partial-tail")])
-    check("tail-partial-strict", p.returncode == 4,
+             os.path.join(READER, "open-checkpoint")])
+    check("checkpoint-strict", p.returncode == 4,
           "exit %d" % p.returncode)
-    check("tail-partial-strict-stdout", p.stdout != "")
+    check("checkpoint-strict-stdout", p.stdout != "")
 
     p = run(["report", "--allow-partial",
              os.path.join(READER, "corrupt-tail")])

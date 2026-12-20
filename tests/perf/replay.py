@@ -68,28 +68,16 @@ def event_line(sid, seq, ts, size, forced, op):
 
 
 def generate(path, sid, count):
-    os.makedirs(path, exist_ok=True)
-    with open(os.path.join(path, "session.json"), "w") as fh:
-        json.dump(session_doc(sid), fh)
-    total = 0
-    with open(os.path.join(path, "events.ndjson"), "w") as fh:
-        for i in range(count):
-            size = SIZES[i % len(SIZES)]
-            total += size
-            ts = WINDOW_START + (i * (WINDOW_END - WINDOW_START)
-                                 // count)
-            fh.write(event_line(sid, i + 1, ts, size, i % 2 == 0,
-                                "op%06d" % i) + "\n")
-    return total
+    return generate_sealed(path, sid, count)[0]
 
 
 def generate_sealed(path, sid, count):
-    """Generate a separate zero-based integrity case using hashlib as oracle."""
-    os.mkdir(path)
+    """Generate one sealed capture using hashlib as oracle."""
+    os.makedirs(path, exist_ok=True)
     digest = hashlib.sha256()
     size = 0
     total = 0
-    with open(os.path.join(path, "events.ndjson"), "xb") as stream:
+    with open(os.path.join(path, "events.ndjson"), "wb") as stream:
         for i in range(count):
             requested = SIZES[i % len(SIZES)]
             total += requested
@@ -100,7 +88,8 @@ def generate_sealed(path, sid, count):
             digest.update(line)
             size += len(line)
     doc = session_doc(sid)
-    doc["schema_version"] = "0.1.4"
+    doc["schema_version"] = "0.1.6"
+    doc["capture"].pop("commitment", None)
     kinds = dict.fromkeys(("bounce_attempt", "map_result", "unmap", "copy",
                            "sync_request", "transition_result", "pool_sample",
                            "gap", "marker", "counter_snapshot"), "0")
@@ -109,7 +98,7 @@ def generate_sealed(path, sid, count):
         "algorithm": "sha256", "events_bytes": str(size),
         "line_count": str(count), "first_seq": "0", "last_seq": str(count - 1),
         "events_sha256": digest.hexdigest(), "kinds": kinds}
-    with open(os.path.join(path, "session.json"), "x") as stream:
+    with open(os.path.join(path, "session.json"), "w") as stream:
         json.dump(doc, stream)
     return total, size
 
@@ -214,13 +203,7 @@ def main():
 
         for n in (100000, 300000):
             sub = os.path.join(tmp, "pre-%d" % n)
-            os.makedirs(sub)
-            shutil.copy(os.path.join(tmp, "full", "session.json"),
-                        os.path.join(sub, "session.json"))
-            with open(events) as src, open(
-                    os.path.join(sub, "events.ndjson"), "w") as dst:
-                for i in range(n):
-                    dst.write(src.readline())
+            generate(sub, "perf-600k", n)
             want = sum(SIZES[i % len(SIZES)] for i in range(n))
             p, wall, _ = replay(sub)
             check("prefix-%d-exit" % n, p.returncode == 0)
@@ -237,15 +220,8 @@ def main():
         paced_lines = min(COUNT, paced_seconds * 10000)
         check("paced-positive-duration", paced_seconds > 0 and paced_lines > 0)
         paced_dir = os.path.join(tmp, "paced")
-        os.makedirs(paced_dir)
-        shutil.copy(os.path.join(tmp, "full", "session.json"), paced_dir)
+        generate(paced_dir, "perf-600k", paced_lines)
         paced_file = os.path.join(paced_dir, "events.ndjson")
-        with open(events, 'rb') as src, open(paced_file, 'xb') as dst:
-            for _ in range(paced_lines):
-                line = src.readline()
-                if not line:
-                    check("paced-source-line", False)
-                dst.write(line)
         adapter = paced_adapter()
         subprocess.run([sys.executable, os.path.join(TESTS, 'perf', 'test_paced_reads.py')], check=True)
         receipt_path = os.path.join(tmp, 'paced-reads.json')

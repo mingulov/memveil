@@ -861,7 +861,7 @@ impl AttemptAnalyzer {
             );
         }
         if partial {
-            scope += ", truncated tail dropped";
+            scope += ", checkpoint prefix only";
         }
         ch.scope = scope;
         let observed = if ran {
@@ -880,14 +880,14 @@ impl AttemptAnalyzer {
                 "Detail gap events observed; counts are lower bounds.",
             );
             if partial {
-                ch.reason += " Truncated tail dropped.";
+                ch.reason += " Read from a checkpoint.";
             }
             if !ch.has_loss_count {
                 ch.reason += " Loss total unknown.";
             }
         } else if partial {
             ch.reason = format!(
-                "Truncated tail dropped; counts exclude it. Producer detail status {}.",
+                "Read from a checkpoint; later events are not counted. Producer detail status {}.",
                 producer.status
             );
         } else if producer.status != "complete_for_scope" {
@@ -1078,12 +1078,12 @@ impl AttemptAnalyzer {
             ch.scope = self.session.q_terminal.scope.clone();
             if !self.session.finalized && partial {
                 ch.reason =
-                    "Capture not finalized; final event line dropped as truncated (--allow-partial)."
+                    "Capture not finalized; read from its last checkpoint (--allow-partial)."
                         .to_string();
             } else if !self.session.finalized {
                 ch.reason = "Capture not finalized; window may be incomplete.".to_string();
             } else if partial {
-                ch.reason = "Final event line dropped as truncated (--allow-partial).".to_string();
+                ch.reason = "Read from a checkpoint (--allow-partial).".to_string();
             } else {
                 ch.reason = String::new();
             }
@@ -1106,7 +1106,9 @@ impl AttemptAnalyzer {
             self.note_fixed("Capture not finalized; terminal loss unknown.".to_string());
         }
         if partial {
-            self.note_fixed("Dropped 1 truncated tail line; counts exclude it.".to_string());
+            self.note_fixed(
+                "Read from the last checkpoint; later events are not counted.".to_string(),
+            );
         }
         if term_gaps {
             self.note_fixed(format!(
@@ -1253,7 +1255,7 @@ impl AttemptAnalyzer {
         }
         let mut partial_frag = String::new();
         if partial {
-            partial_frag = "; truncated tail excluded.".to_string();
+            partial_frag = "; checkpoint prefix only.".to_string();
         }
         let producer_detail = self.session.q_detail.status.clone();
         let usable_detail = self.total_count > 0
@@ -1619,8 +1621,8 @@ impl AttemptAnalyzer {
     ///
     /// end_ns must equal the session window end: counts always
     /// cover the whole capture, so a narrowed horizon would label
-    /// a scope the measurements do not match. Partial reports a
-    /// dropped truncated tail. The composed engine passes
+    /// a scope the measurements do not match. Partial means
+    /// a checkpoint prefix was read. The composed engine passes
     /// has_pools/has_regions when it appends pool/region rows;
     /// lifecycle scope is detected from the consumed stream
     /// itself.
@@ -1848,8 +1850,8 @@ impl AttemptAnalyzer {
             refs.push("capture:finalized=false".to_string());
         }
         if partial {
-            causes.push("truncated tail dropped".to_string());
-            refs.push("capture:partial-tail".to_string());
+            causes.push("read from a checkpoint".to_string());
+            refs.push("capture:checkpoint-prefix".to_string());
         }
         if self.term_gaps > 0 {
             causes.push("terminal gap observed".to_string());
@@ -2652,9 +2654,9 @@ mod tests {
     }
 
     #[test]
-    fn partial_and_unfinalized() {
+    fn checkpoint_prefix_is_partial() {
         let mut r = read_capture(
-            &fixture("tests/fixtures/reader/partial-tail"),
+            &fixture("tests/fixtures/reader/open-checkpoint"),
             true,
             default_limits(),
         )
@@ -2679,9 +2681,6 @@ mod tests {
             .finish(4000000000, true, false, false)
             .expect("finish");
         assert_eq!(rep_forced.q_terminal.status, "partial");
-        let unfin = analyze("tests/fixtures/reader/unfinalized", false);
-        assert_eq!(unfin.q_terminal.status, "partial");
-        assert_eq!(unfin.findings.len(), 1);
     }
 
     #[test]
@@ -2868,13 +2867,13 @@ mod tests {
     }
 
     #[test]
-    fn f8_partial_detail() {
-        let rep = analyze("tests/fixtures/reader/partial-tail", true);
+    fn f8_checkpoint_detail() {
+        let rep = analyze("tests/fixtures/reader/open-checkpoint", true);
         assert_eq!(rep.q_detail.status, "partial");
         assert!(!rep.q_detail.has_loss_count);
         let attempts = metric_by_name(&rep, "bounce_attempts", "");
         assert_eq!(attempts.coverage, "partial");
-        assert!(attempts.notes.contains("truncated tail excluded"));
+        assert!(attempts.notes.contains("checkpoint prefix only"));
     }
 
     #[test]

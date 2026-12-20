@@ -19,31 +19,32 @@ Run both commands from the unpacked bundle.
 ./bin/memveil report examples/lifecycle-copy
 ```
 
-Look for the interval around 22 to 23 seconds. Both pool readings show
-65,536 bytes in use. The timestamps place 400 copies between them, even
-though 319 of the records arrived after the second reading. Sorting by
-arrival alone would put those copies in the wrong interval. These records
-describe activity across the capture. They do not identify a pool or device.
+Look for the interval around 26 to 27 seconds. Both pool readings show
+0 bytes in use, and 200 copies lie between them: the pool was busy and
+empty again before the next sample. These records describe activity
+across the capture. They do not identify a pool or device.
 
 For a machine-readable breakdown, run the following command and look at
-`totals` and the third entry in `bins`.
+`totals` and the eighth entry in `bins`.
 
 ```sh
 ./bin/memveil activity examples/lifecycle-copy --bins 16 --format json
 ```
 
-| Measurement | Full capture (150.18 s) | Third interval (9.39 s) |
+| Measurement | Full capture (60.20 s) | Eighth interval (3.76 s) |
 | --- | ---: | ---: |
-| Bounce attempts | 208 | 200 |
-| Bytes requested | 34,490 | 19,600 |
-| CPU copies | 412 | 401 |
-| Bytes copied into bounce buffers | 35,002 | 19,600 |
-| Bytes copied back to original buffers | 24,784 | 23,696 |
+| Bounce attempts | 168 | 100 |
+| Bytes requested | 688,128 | 409,600 |
+| CPU copies | 268 | 200 |
+| Bytes copied into bounce buffers | 688,128 | 409,600 |
+| Bytes copied back to original buffers | 409,600 | 409,600 |
 
-The CPU copied **59,786 bytes** in total. Both directions count toward
-copying work. Adding them does not tell you how many distinct bytes left
-the guest. This ordinary VM capture predates integrity verification and
-has partial coverage. It illustrates replay on historical data.
+The eighth interval holds 100 disk reads of 4 KiB. Each read cost two
+copies, one in each direction. The CPU copied **1,097,728 bytes** in
+total. Adding both directions measures copying work. It does not tell
+you how many distinct bytes left the guest. The capture is verified but
+has partial coverage; its [README](../examples/lifecycle-copy/README.md)
+lists the workload.
 
 ## What happened to a request to restore private memory?
 
@@ -61,8 +62,8 @@ state of the pages nor host access can be inferred from these records.
 
 | Try this | What you should see | What it means |
 |---|---|---|
-| `./bin/memveil report examples/real-capture` | 30 bounce attempts, 2,940 requested bytes, terminal partial | Real **historical** ordinary-guest evidence, readable by both 0.3 and 0.4. Requested bytes are not executed copies. |
-| `./bin/memveil report examples/lifecycle-copy` | 208 attempts; 35,002 copied bytes in one direction, 24,784 in the other | Another real historical recording, not the same workload or observation window. |
+| `./bin/memveil report examples/real-capture` | 30 bounce attempts, 122,880 requested bytes, verdict complete | Real ordinary-guest evidence from 30 disk requests. Requested bytes are not executed copies. |
+| `./bin/memveil report examples/lifecycle-copy` | 168 attempts; 688,128 copied bytes in one direction, 409,600 in the other | Another real recording, not the same workload or observation window. |
 | `./bin/memveil report examples/ordinary-dma-synthetic` | 3 map/allocation results (2 successful, 1 failed), 1 linked bounce and 2 covered nonmatches. 2 queue generations; one use window with 3 observed hook calls. | **Synthetic native collector replay**. Hook calls are not I/O requests, and a covered nonmatch does not establish a physical DMA path. |
 | `./bin/memveil report examples/ordinary-buffers-synthetic` | 2 generations: one released, one pre-existing. One confirmed allocation, one unresolved descriptor association, two successful mmaps, one importer map and one final release. | **Synthetic native collector replay**. An observed put is not a destruction. Missing attempt tracing is not a measured zero. |
 | `./bin/memveil report examples/tdx-interfaces` | Five synthetic facts: two conversion request/result pairs and one separate VE observation. The signed restore result is −5. | The native fixture records the **requested** direction. A wrapper outcome does not establish a host action, page state or confidentiality. |
@@ -81,7 +82,6 @@ EX=examples/observations-compare
 This **synthetic** pair gives a +4,096-byte delta. Use `reference` on
 both sides for exact zero, or `missing` on the right for unavailable
 and exit 4. Workload and epoch are your assertions, not measurements.
-An old unverified input does not acquire verified scope just by replaying it.
 
 ## Evaluate a policy
 

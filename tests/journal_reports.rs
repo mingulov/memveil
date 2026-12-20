@@ -1093,9 +1093,7 @@ fn journal_mixed_evidence_refuses() {
     let next = gap.replacen("attempts-3-session", "journal-staged-mixed", 1);
     assert_ne!(next, gap, "session edit applies");
     gap = next;
-    let next = gap.replacen("\"seq\": \"2\"", "\"seq\": \"1\"", 1);
-    assert_ne!(next, gap, "seq edit applies");
-    gap = next;
+    assert!(gap.contains("\"seq\": \"1\""), "gap follows the result");
     let next = gap.replacen("\"1150000000\"", "\"1000000200\"", 1);
     assert_ne!(next, gap, "ts edit applies");
     gap = next;

@@ -20,18 +20,17 @@ use super::exposure::{
     AGGREGATE, BASELINE, BaselineSample, CoverageSource, DETAIL, EXPOSURE_EVENT_VERSION,
     ExposureFact, ExposureObject, IDENTITY, Quality, TERMINAL,
 };
-use super::integrity::{Commitment, Integrity, WORKLOAD_COMMITMENT_VERSION, integrity_kind};
+use super::integrity::{
+    COMMITMENT_VERSION, Commitment, Integrity, WORKLOAD_COMMITMENT_VERSION, integrity_kind,
+};
 use super::journal::JOURNAL_SCHEMA_VERSION;
 use super::journal_event::encode_journal_event;
 use super::journal_session::{JournalSession, encode_journal_session, journal_counter_name};
 use super::regions::RegionObservation;
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, SESSION_SCHEMA_VERSION,
-    SESSION_SCHEMA_VERSION_COMBINED, SESSION_SCHEMA_VERSION_COMBINED_V3,
-    SESSION_SCHEMA_VERSION_EXPOSURE, SESSION_SCHEMA_VERSION_EXPOSURE_V3,
-    SESSION_SCHEMA_VERSION_FILTERED, SESSION_SCHEMA_VERSION_FILTERED_V3,
-    SESSION_SCHEMA_VERSION_INTEGRITY, SESSION_SCHEMA_VERSION_INTEGRITY_V3,
-    SESSION_SCHEMA_VERSION_WORKLOAD, Session, StopState,
+    SESSION_SCHEMA_VERSION_COMBINED, SESSION_SCHEMA_VERSION_EXPOSURE,
+    SESSION_SCHEMA_VERSION_FILTERED, SESSION_SCHEMA_VERSION_WORKLOAD, Session, StopState,
 };
 use super::workload::{
     BOUNDARY_CLOCK, BOUNDARY_SUPPLIER, BOUNDARY_VERSION, COPY_BINDING_VERSION, WorkloadBoundary,
@@ -992,17 +991,7 @@ fn put_canonical_cap_profile(buf: &mut Vec<u8>, cap: &Capability) -> Result<(), 
     put_opt_str(buf, cap.has_profile_id, &cap.profile_id)
 }
 
-/// Canonical commitment bytes for one session (version 2).
-///
-/// Fixed key order, no whitespace, u64 as quoted canonical
-/// decimals: finalization, terminal settlement, the eight
-/// capability profile bindings, the full coverage rows and
-/// baseline samples (explicit empty arrays when the exposure
-/// block is absent, never a skip), window bounds, and the v1
-/// event digest chaining event bytes to metadata. The writer
-/// and the verifier share this one function, so any
-/// committed-metadata change with fixed event bytes fails
-/// verification on both sides.
+/// One exposure object in commitment form.
 fn put_canonical_object(buf: &mut Vec<u8>, object: &ExposureObject) -> Result<(), EncodeError> {
     buf.push(b'{');
     put_key(buf, "object_token")?;
@@ -1160,46 +1149,26 @@ fn put_canonical_journal(buf: &mut Vec<u8>, journal: &JournalSession) -> Result<
     Ok(())
 }
 
-/// Canonical commitment bytes for one session, dispatched
-/// on the carried commitment version: `"2"` recomputes the
-/// frozen version-2 bytes, `"3"` the version-3 table, and
-/// anything else is an [`EncodeError`]. The writer and every
+/// Canonical commitment bytes for one session, dispatched on
+/// the carried commitment version. The writer and every
 /// verifier share this one function.
 pub fn canonical_commitment(session: &Session) -> Result<String, EncodeError> {
     match session.commitment.version.as_str() {
-        "2" => canonical_commitment_v2(session),
-        "3" => canonical_commitment_v3(session),
+        COMMITMENT_VERSION => canonical_commitment_v3(session),
         WORKLOAD_COMMITMENT_VERSION => canonical_commitment_v4(session),
         _ => Err(EncodeError::new("commitment", "unsupported version")),
     }
 }
 
-/// Canonical commitment bytes for one session (version 2).
+/// Canonical commitment bytes for one session (version 3).
 ///
 /// Fixed key order, no whitespace, u64 as quoted canonical
 /// decimals: finalization, terminal settlement, the eight
-/// capability profile bindings, the full coverage rows and
-/// baseline samples (explicit empty arrays when the exposure
-/// block is absent, never a skip), window bounds, and the v1
-/// event digest chaining event bytes to metadata. Frozen
-/// byte-for-byte: version-2 documents verify by recomputing
-/// exactly these bytes.
-pub fn canonical_commitment_v2(session: &Session) -> Result<String, EncodeError> {
-    let mut buf = Vec::new();
-    buf.extend_from_slice(b"{\"v\":\"2\",");
-    put_commitment_fields(&mut buf, session)?;
-    buf.push(b'}');
-    Ok(String::from_utf8(buf).expect("canonical commitment bytes are valid UTF-8"))
-}
-
-/// Canonical commitment bytes for one session (version 3).
-///
-/// The version-2 fields through `"events"` unchanged, then in
-/// fixed order the session detail channel body, the baseline
-/// cut (explicit null when absent), the session id, and the
-/// schema version the encoder wrote. The bound schema version
-/// comes from [`session_schema_version`], the same selection
-/// the document encoder uses, so the two can never drift.
+/// capability profile bindings, the coverage rows and baseline
+/// samples (explicit empty arrays without an exposure block),
+/// window bounds and the event digest, then the session detail
+/// channel body, the baseline cut (explicit null when absent),
+/// the session id, and the schema version the encoder wrote.
 pub fn canonical_commitment_v3(session: &Session) -> Result<String, EncodeError> {
     let mut buf = Vec::new();
     buf.extend_from_slice(b"{\"v\":\"3\",");
@@ -1225,7 +1194,7 @@ fn put_commitment_v3_fields(buf: &mut Vec<u8>, session: &Session) -> Result<(), 
 }
 
 /// Opt-in v4 extends v3 with the fields needed to interpret workload-bound
-/// decisions. It does not change canonical bytes for versions 2 and 3.
+/// decisions. It does not change canonical bytes for version 3.
 pub fn canonical_commitment_v4(session: &Session) -> Result<String, EncodeError> {
     let boundary = session
         .workload_boundary
@@ -1329,7 +1298,7 @@ fn put_workload_boundary(
     Ok(())
 }
 
-/// The version-2 commitment field sequence, shared by both
+/// The commitment field sequence, shared by both
 /// canonical versions: everything after the version tag
 /// through the `"events"` value.
 fn put_commitment_fields(buf: &mut Vec<u8>, session: &Session) -> Result<(), EncodeError> {
@@ -1665,54 +1634,31 @@ fn put_baseline_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<(),
     Ok(())
 }
 
-/// Encode one session in canonical form (no trailing newline).
 /// The schema version label one session encodes under.
 ///
 /// Shared selection behind the document encoder and the
-/// version-3 commitment: a session carrying a version-3
-/// commitment labels its v3 line, every other session its
-/// current line, so the bound version is always the version
-/// the encoder wrote. Journal-only sessions keep 0.2.0: they
-/// carry no commitment.
+/// commitment, so the bound version is always the version
+/// the encoder wrote.
 pub fn session_schema_version(s: &Session) -> &'static str {
     if s.commitment.version == WORKLOAD_COMMITMENT_VERSION {
-        return SESSION_SCHEMA_VERSION_WORKLOAD;
-    }
-    let v3 = s.commitment.version == "3";
-    if s.has_exposure && s.has_journal {
-        if v3 {
-            SESSION_SCHEMA_VERSION_COMBINED_V3
-        } else {
-            SESSION_SCHEMA_VERSION_COMBINED
-        }
+        SESSION_SCHEMA_VERSION_WORKLOAD
+    } else if s.has_exposure && s.has_journal {
+        SESSION_SCHEMA_VERSION_COMBINED
     } else if s.has_exposure {
-        if v3 {
-            SESSION_SCHEMA_VERSION_EXPOSURE_V3
-        } else {
-            SESSION_SCHEMA_VERSION_EXPOSURE
-        }
+        SESSION_SCHEMA_VERSION_EXPOSURE
     } else if s.has_journal {
         JOURNAL_SCHEMA_VERSION
     } else if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
         // Same nameless-emission condition as the filters
         // body: any state encoding a matched key labels the
         // filtered line, so output always reparses.
-        if v3 {
-            SESSION_SCHEMA_VERSION_FILTERED_V3
-        } else {
-            SESSION_SCHEMA_VERSION_FILTERED
-        }
-    } else if s.has_integrity {
-        if v3 {
-            SESSION_SCHEMA_VERSION_INTEGRITY_V3
-        } else {
-            SESSION_SCHEMA_VERSION_INTEGRITY
-        }
+        SESSION_SCHEMA_VERSION_FILTERED
     } else {
         SESSION_SCHEMA_VERSION
     }
 }
 
+/// Encode one session in canonical form (no trailing newline).
 pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     if s.copy_capability_binding && s.workload_boundary.is_none() {
         return Err(EncodeError::new(
@@ -2413,6 +2359,7 @@ mod tests {
             window_start_ns: 10,
             window_end_ns: 20,
             finalized: true,
+            has_integrity: true,
             ..Session::default()
         };
         s.cap_bounce_attempts.status = "partial".to_string();
@@ -2617,7 +2564,7 @@ mod tests {
         let text = encode_session(&s).unwrap();
         assert!(text.contains("\"name\":\"memveil\""));
         assert!(text.contains("\"loss_count\":\"0\""));
-        assert!(text.contains("\"schema_version\":\"0.1.3\""));
+        assert!(text.contains("\"schema_version\":\"0.1.6\""));
         let back = parse_session(text.as_bytes()).unwrap();
         assert_eq!(back.session_id, "s1");
         assert!(back.q_detail.has_loss_count);
@@ -2647,10 +2594,6 @@ mod tests {
         };
         let text = encode_session(&s).unwrap();
         assert!(text.contains("\"schema_version\":\"0.3.2\""));
-        // A version-2 commitment keeps the current line.
-        s.commitment.version = "2".to_string();
-        let legacy = encode_session(&s).unwrap();
-        assert!(legacy.contains("\"schema_version\":\"0.3.0\""));
         let back = parse_session(text.as_bytes()).unwrap();
         assert!(back.has_exposure);
         assert_eq!(back.exposure.sources.len(), 1);
@@ -3055,7 +2998,7 @@ mod tests {
             text.replace("\"marker\":\"0\"", "\"marker\":\"0\",\"marker\":\"0\""),
             text.replace(
                 "\"schema_version\":\"0.1.6\"",
-                "\"schema_version\":\"0.1.3\"",
+                "\"schema_version\":\"0.1.4\"",
             ),
         ];
         for bad in &corruptions {
@@ -3818,16 +3761,8 @@ mod tests {
         "f3-baseline/session.json",
         "f3-span-sync/events.ndjson",
         "f3-span-transition/events.ndjson",
-        "f4-definitive-dupkey/events.ndjson",
-        "f4-definitive-version/events.ndjson",
-        "f4-nocolon-dupkey/events.ndjson",
-        "f4-nocolon-unknown/events.ndjson",
-        "f4-truncated-nested/events.ndjson",
-        "f4-truncated-primitive/events.ndjson",
-        "f4-truncated-scope-device/events.ndjson",
-        "f4-truncated-scope-profile/events.ndjson",
         "interior-corrupt/events.ndjson",
-        "partial-tail/events.ndjson",
+        "open-checkpoint/events.ndjson",
         "size-ok/events.ndjson",
         "size-over/events.ndjson",
         "unsanitized-error/events.ndjson",

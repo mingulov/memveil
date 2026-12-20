@@ -12,11 +12,10 @@ use memveil::cli::compare::{
     exit_for_outcome, resolve_cli_selection, resolve_compare,
 };
 
-fn request(caps: Option<&str>, device: Option<&str>, legacy: bool) -> SelectionRequest {
+fn request(caps: Option<&str>, device: Option<&str>) -> SelectionRequest {
     SelectionRequest {
         capabilities: caps.map(str::to_string),
         device: device.map(str::to_string),
-        legacy,
     }
 }
 
@@ -63,23 +62,14 @@ fn expect_parse_refusal(outcome: &SelectionOutcome, reason: &str) {
 // case: default-selection
 #[test]
 fn absent_list_selects_the_default_channel() {
-    let outcome = resolve_cli_selection(&request(None, None, false));
+    let outcome = resolve_cli_selection(&request(None, None));
     expect_selected(&outcome, &["attempt-trace"], true, None);
-}
-
-// case: legacy-default
-#[test]
-fn legacy_default_keeps_the_attempt_dependency() {
-    let outcome = resolve_cli_selection(&request(None, None, true));
-    assert_eq!(outcome.exit, memveil::cli::compare::EXIT_OK);
-    assert_eq!(outcome.selected, vec!["attempt-trace".to_string()]);
-    assert!(outcome.requires_attempt_hook);
 }
 
 // case: all-channels
 #[test]
 fn all_expands_to_the_ordinary_channels_only() {
-    let outcome = resolve_cli_selection(&request(Some("all"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("all"), None));
     expect_selected(
         &outcome,
         &["attempt-trace", "mapping-lifecycle", "copy-actual"],
@@ -91,21 +81,21 @@ fn all_expands_to_the_ordinary_channels_only() {
 // case: attempt-alone
 #[test]
 fn attempt_channel_selects_alone() {
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace"), None));
     expect_selected(&outcome, &["attempt-trace"], true, None);
 }
 
 // case: lifecycle-alone
 #[test]
 fn lifecycle_without_attempt_refuses() {
-    let outcome = resolve_cli_selection(&request(Some("mapping-lifecycle"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("mapping-lifecycle"), None));
     expect_parse_refusal(&outcome, "attempt-trace-required");
 }
 
 // case: copy-alone
 #[test]
 fn copy_without_attempt_refuses() {
-    let outcome = resolve_cli_selection(&request(Some("copy-actual"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("copy-actual"), None));
     expect_parse_refusal(&outcome, "attempt-trace-required");
 }
 
@@ -115,7 +105,6 @@ fn repeated_names_collapse_to_first_order() {
     let outcome = resolve_cli_selection(&request(
         Some("attempt-trace,attempt-trace,mapping-lifecycle"),
         None,
-        false,
     ));
     expect_selected(
         &outcome,
@@ -128,25 +117,21 @@ fn repeated_names_collapse_to_first_order() {
 // case: strict-no-spaces
 #[test]
 fn spaced_items_are_unknown() {
-    let outcome = resolve_cli_selection(&request(
-        Some("attempt-trace, mapping-lifecycle"),
-        None,
-        false,
-    ));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace, mapping-lifecycle"), None));
     expect_parse_refusal(&outcome, "unknown-capability");
 }
 
 // case: journal-alone
 #[test]
 fn journal_channel_parses_without_the_hook() {
-    let outcome = resolve_cli_selection(&request(Some("conversion-journal"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("conversion-journal"), None));
     expect_channel_refusal(&outcome, &["conversion-journal"], false);
 }
 
 // case: observe-alone
 #[test]
 fn observe_channel_parses_without_the_hook() {
-    let outcome = resolve_cli_selection(&request(Some("conversion-observe"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("conversion-observe"), None));
     expect_channel_refusal(&outcome, &["conversion-observe"], false);
 }
 
@@ -156,7 +141,6 @@ fn journal_pair_parses_without_the_hook() {
     let outcome = resolve_cli_selection(&request(
         Some("conversion-journal,conversion-observe"),
         None,
-        false,
     ));
     expect_channel_refusal(
         &outcome,
@@ -168,98 +152,85 @@ fn journal_pair_parses_without_the_hook() {
 // case: mixed-ordinary-journal
 #[test]
 fn mixed_list_keeps_the_attempt_dependency() {
-    let outcome = resolve_cli_selection(&request(
-        Some("attempt-trace,conversion-journal"),
-        None,
-        false,
-    ));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,conversion-journal"), None));
     expect_channel_refusal(&outcome, &["attempt-trace", "conversion-journal"], true);
 }
 
 // case: attempt-required-beats-channel
 #[test]
 fn missing_attempt_beats_the_channel_refusal() {
-    let outcome = resolve_cli_selection(&request(
-        Some("mapping-lifecycle,conversion-journal"),
-        None,
-        false,
-    ));
+    let outcome =
+        resolve_cli_selection(&request(Some("mapping-lifecycle,conversion-journal"), None));
     expect_parse_refusal(&outcome, "attempt-trace-required");
 }
 
 // case: unknown-capability
 #[test]
 fn invented_names_refuse_as_unknown() {
-    let outcome = resolve_cli_selection(&request(Some("census-2"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("census-2"), None));
     expect_parse_refusal(&outcome, "unknown-capability");
 }
 
 // case: dma-selected
 #[test]
 fn shipped_dma_selects_cleanly() {
-    let outcome = resolve_cli_selection(&request(Some("dma-paths"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("dma-paths"), None));
     expect_selected(&outcome, &["dma-paths"], false, None);
 }
 
 // case: shared-buffers-selected
 #[test]
 fn shipped_shared_buffers_selects_cleanly() {
-    let outcome = resolve_cli_selection(&request(Some("shared-buffers"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("shared-buffers"), None));
     expect_selected(&outcome, &["shared-buffers"], false, None);
 }
 
 // case: mixed-ordinary-host
 #[test]
 fn mixed_ordinary_host_selects_with_hook() {
-    let outcome =
-        resolve_cli_selection(&request(Some("attempt-trace,host-interfaces"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,host-interfaces"), None));
     expect_selected(&outcome, &["attempt-trace", "host-interfaces"], true, None);
 }
 
 // case: census-selected
 #[test]
 fn shipped_census_selects_cleanly() {
-    let outcome = resolve_cli_selection(&request(Some("census"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("census"), None));
     expect_selected(&outcome, &["census"], false, None);
 }
 
 // case: mixed-ordinary-census
 #[test]
 fn mixed_ordinary_census_selects_with_hook() {
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace,census"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,census"), None));
     expect_selected(&outcome, &["attempt-trace", "census"], true, None);
 }
 
 // case: mixed-ordinary-dma
 #[test]
 fn mixed_ordinary_dma_selects_with_hook() {
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace,dma-paths"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,dma-paths"), None));
     expect_selected(&outcome, &["attempt-trace", "dma-paths"], true, None);
 }
 
 // case: mixed-ordinary-shared-buffers
 #[test]
 fn mixed_ordinary_shared_buffers_selects_with_hook() {
-    let outcome =
-        resolve_cli_selection(&request(Some("attempt-trace,shared-buffers"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,shared-buffers"), None));
     expect_selected(&outcome, &["attempt-trace", "shared-buffers"], true, None);
 }
 
 // case: mapping-selected
 #[test]
 fn shipped_mapping_selects_cleanly() {
-    let outcome = resolve_cli_selection(&request(Some("mapping-inventory"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("mapping-inventory"), None));
     expect_selected(&outcome, &["mapping-inventory"], false, None);
 }
 
 // case: mixed-ordinary-mapping
 #[test]
 fn mixed_ordinary_mapping_selects_with_hook() {
-    let outcome = resolve_cli_selection(&request(
-        Some("attempt-trace,mapping-inventory"),
-        None,
-        false,
-    ));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,mapping-inventory"), None));
     expect_selected(
         &outcome,
         &["attempt-trace", "mapping-inventory"],
@@ -271,18 +242,14 @@ fn mixed_ordinary_mapping_selects_with_hook() {
 // case: context-selected
 #[test]
 fn shipped_context_selects_cleanly() {
-    let outcome = resolve_cli_selection(&request(Some("exposure-context"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("exposure-context"), None));
     expect_selected(&outcome, &["exposure-context"], false, None);
 }
 
 // case: mixed-ordinary-context
 #[test]
 fn mixed_ordinary_context_selects_with_hook() {
-    let outcome = resolve_cli_selection(&request(
-        Some("attempt-trace,exposure-context"),
-        None,
-        false,
-    ));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,exposure-context"), None));
     expect_selected(&outcome, &["attempt-trace", "exposure-context"], true, None);
 }
 
@@ -292,7 +259,7 @@ fn shipped_host_selects_cleanly() {
     // host-interfaces shipped its adapter: every planned
     // id selects cleanly now, and the unwired loop it once
     // pinned retires with no unwired id left.
-    let outcome = resolve_cli_selection(&request(Some("host-interfaces"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("host-interfaces"), None));
     expect_selected(&outcome, &["host-interfaces"], false, None);
     for id in [
         "census",
@@ -303,7 +270,7 @@ fn shipped_host_selects_cleanly() {
         "mapping-inventory",
         "exposure-context",
     ] {
-        let outcome = resolve_cli_selection(&request(Some(id), None, false));
+        let outcome = resolve_cli_selection(&request(Some(id), None));
         expect_selected(&outcome, &[id], false, None);
     }
 }
@@ -311,29 +278,28 @@ fn shipped_host_selects_cleanly() {
 // case: bad-list-empty-item
 #[test]
 fn trailing_comma_refuses() {
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace,"), None, false));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,"), None));
     expect_parse_refusal(&outcome, "bad-capability-list");
 }
 
 // case: explicit-empty-list
 #[test]
 fn explicit_empty_list_refuses() {
-    let outcome = resolve_cli_selection(&request(Some(""), None, false));
+    let outcome = resolve_cli_selection(&request(Some(""), None));
     expect_parse_refusal(&outcome, "empty-capability-list");
 }
 
 // case: unknown-beats-device
 #[test]
 fn unknown_name_beats_a_bad_device() {
-    let outcome = resolve_cli_selection(&request(Some("bogus"), Some(""), false));
+    let outcome = resolve_cli_selection(&request(Some("bogus"), Some("")));
     expect_parse_refusal(&outcome, "unknown-capability");
 }
 
 // case: device-accepted
 #[test]
 fn device_filter_selects_with_ordinary_channels() {
-    let outcome =
-        resolve_cli_selection(&request(Some("attempt-trace"), Some("0000:00:1f.2"), false));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace"), Some("0000:00:1f.2")));
     expect_selected(&outcome, &["attempt-trace"], true, Some("0000:00:1f.2"));
 }
 
@@ -341,14 +307,14 @@ fn device_filter_selects_with_ordinary_channels() {
 #[test]
 fn longest_device_name_selects() {
     let name = "d".repeat(256);
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace"), Some(&name), false));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace"), Some(&name)));
     expect_selected(&outcome, &["attempt-trace"], true, Some(&name));
 }
 
 // case: device-empty
 #[test]
 fn empty_device_refuses() {
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace"), Some(""), false));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace"), Some("")));
     expect_parse_refusal(&outcome, "invalid-device");
 }
 
@@ -356,30 +322,15 @@ fn empty_device_refuses() {
 #[test]
 fn overlong_device_refuses() {
     let name = "d".repeat(257);
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace"), Some(&name), false));
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace"), Some(&name)));
     expect_parse_refusal(&outcome, "invalid-device");
 }
 
 // case: device-hides-global
 #[test]
 fn device_filter_refuses_journal_channels() {
-    let outcome = resolve_cli_selection(&request(Some("conversion-journal"), Some("eth0"), false));
+    let outcome = resolve_cli_selection(&request(Some("conversion-journal"), Some("eth0")));
     expect_parse_refusal(&outcome, "device-hides-global-evidence");
-}
-
-// case: legacy-ordinary
-#[test]
-fn legacy_input_selects_ordinary_channels() {
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace"), None, true));
-    assert_eq!(outcome.exit, memveil::cli::compare::EXIT_OK);
-    assert!(outcome.requires_attempt_hook);
-}
-
-// case: legacy-journal
-#[test]
-fn legacy_input_refuses_journal_channels() {
-    let outcome = resolve_cli_selection(&request(Some("conversion-journal"), None, true));
-    expect_parse_refusal(&outcome, "legacy-input");
 }
 
 fn valid_outcome() -> RunOutcome {
@@ -714,9 +665,9 @@ fn repeated_metric_beats_a_bad_label() {
     assert_eq!(outcome.reason.as_deref(), Some("duplicate-metric"));
 }
 
-// case: compare-legacy-pair-refused
+// case: compare-pair-refused
 #[test]
-fn legacy_pair_reports_partial_through_its_rows() {
+fn refused_pair_reports_partial_through_its_rows() {
     let request = compare_request(verdicts(&[
         ("shared-bytes", "incompatible"),
         ("queue-count", "incompatible"),

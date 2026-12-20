@@ -521,10 +521,6 @@ suite_reports() {
         tests/fixtures/reader/detail-gap 4 --strict
     expect_json "empty-json" tests/fixtures/reader/empty-events 0 \
         "capture OK: 0 events, 0 attempts, 0 requested bytes"
-    expect_json "unfinalized-json" tests/fixtures/reader/unfinalized 0 \
-        "capture OK: 3 events, 3 attempts, 9216 requested bytes"
-    expect_text_exit "unfinalized-json-strict" \
-        tests/fixtures/reader/unfinalized 4 --strict
     expect_json "unavailable-detail-json" \
         tests/fixtures/reader/unavailable-detail 0 \
         "capture OK: 0 events, 0 attempts, 0 requested bytes"
@@ -765,50 +761,10 @@ PYEOF
         report_ok "selection-long-scopes (every scope bounded, literal kept)"
     fi
 
-    expect_text_exit "partial-tail-recovered" \
-        tests/fixtures/reader/partial-tail 0 --allow-partial
-    expect_text_exit "partial-tail-recovered-strict" \
-        tests/fixtures/reader/partial-tail 4 --strict --allow-partial
-    expect_error "f4-definitive-version-strict" 2 \
-        report "$ROOT/tests/fixtures/reader/f4-definitive-version"
-    expect_error "f4-definitive-version-partial" 2 \
-        report --allow-partial \
-        "$ROOT/tests/fixtures/reader/f4-definitive-version"
-    expect_error "f4-definitive-dupkey-strict" 2 \
-        report "$ROOT/tests/fixtures/reader/f4-definitive-dupkey"
-    expect_error "f4-definitive-dupkey-partial" 2 \
-        report --allow-partial \
-        "$ROOT/tests/fixtures/reader/f4-definitive-dupkey"
-    expect_error "f4-nocolon-dupkey-strict" 2 \
-        report "$ROOT/tests/fixtures/reader/f4-nocolon-dupkey"
-    expect_error "f4-nocolon-dupkey-partial" 2 \
-        report --allow-partial \
-        "$ROOT/tests/fixtures/reader/f4-nocolon-dupkey"
-    expect_error "f4-nocolon-unknown-strict" 2 \
-        report "$ROOT/tests/fixtures/reader/f4-nocolon-unknown"
-    expect_error "f4-nocolon-unknown-partial" 2 \
-        report --allow-partial \
-        "$ROOT/tests/fixtures/reader/f4-nocolon-unknown"
-    expect_error "f4-truncated-primitive-strict" 2 \
-        report "$ROOT/tests/fixtures/reader/f4-truncated-primitive"
-    expect_error "f4-truncated-primitive-partial" 2 \
-        report --allow-partial \
-        "$ROOT/tests/fixtures/reader/f4-truncated-primitive"
-    expect_error "f4-truncated-nested-strict" 2 \
-        report "$ROOT/tests/fixtures/reader/f4-truncated-nested"
-    expect_error "f4-truncated-nested-partial" 2 \
-        report --allow-partial \
-        "$ROOT/tests/fixtures/reader/f4-truncated-nested"
-    expect_error "f4-truncated-scope-device-strict" 2 \
-        report "$ROOT/tests/fixtures/reader/f4-truncated-scope-device"
-    expect_error "f4-truncated-scope-device-partial" 2 \
-        report --allow-partial \
-        "$ROOT/tests/fixtures/reader/f4-truncated-scope-device"
-    expect_error "f4-truncated-scope-profile-strict" 2 \
-        report "$ROOT/tests/fixtures/reader/f4-truncated-scope-profile"
-    expect_error "f4-truncated-scope-profile-partial" 2 \
-        report --allow-partial \
-        "$ROOT/tests/fixtures/reader/f4-truncated-scope-profile"
+    expect_text_exit "checkpoint-recovered" \
+        tests/fixtures/reader/open-checkpoint 4 --allow-partial
+    expect_text_exit "checkpoint-recovered-strict" \
+        tests/fixtures/reader/open-checkpoint 4 --strict --allow-partial
     # F4: the Rust event parser's accepted key sets must equal
     # the current event schema in both directions; the previous
     # schema stays frozen except its lagging copy keys. (The
@@ -1098,16 +1054,14 @@ PYEOF
     fi
 
     expect_error "badkind" 2 report "$ROOT/tests/fixtures/reader/badkind"
-    expect_error "partial-tail-strict" 2 \
-        report "$ROOT/tests/fixtures/reader/partial-tail"
+    expect_error "checkpoint-refused" 2 \
+        report "$ROOT/tests/fixtures/reader/open-checkpoint"
     expect_error "corrupt-tail-allowed" 2 report --allow-partial \
         "$ROOT/tests/fixtures/reader/corrupt-tail"
     expect_error "valid-no-newline-strict" 2 \
         report "$ROOT/tests/fixtures/reader/valid-no-newline"
     expect_error "valid-no-newline-allowed" 2 report --allow-partial \
         "$ROOT/tests/fixtures/reader/valid-no-newline"
-    expect_error "tail-foreign-allowed" 2 report --allow-partial \
-        "$ROOT/tests/fixtures/reader/tail-foreign"
     expect_error "f2-unknown-device" 2 \
         report "$ROOT/tests/fixtures/reader/f2-unknown-device"
     expect_error "f2-unknown-snapshot-device" 2 \

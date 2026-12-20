@@ -195,50 +195,38 @@ Observed for the fresh capture (2026-11-29,
 report exit 0 with a partial verdict, strict report exit
 4 — incomplete evidence never conforms; the
 `exposure-context` probe exit 2 with the exact typed
-refusal and no capture directory. Match: yes. Also
-executed offline (exercise build, unprivileged build-host
-check, not a lease leg): strict reports over both held
-captures exit 4 with `partial_unknown_loss` verdicts (30
-and 208 delivered events); conversion and region rows
-render `unavailable` with reasons, never zero.
+refusal and no capture directory. Match: yes. A strict
+report over the partial `examples/lifecycle-copy` capture
+also exits 4; its conversion and region rows render
+`unavailable` with reasons, never zero.
 
-## Native-ledger comparison
+## Comparison with the kernel's own trace
 
-The guest-side ledger already kept by the held
-three-channel example is the independent side; a fresh
-render of that held capture with the exercise build is
-the operator side. Both sides below are real numbers,
-not a benchmark.
+The [three-channel example](../examples/lifecycle-copy/README.md)
+was recorded while the kernel's `swiotlb_bounced` tracepoint
+was also being read directly. Both sides are counts of the
+same scripted workload, not a benchmark.
 
-Ledger side (held oracle logs, read-only): oracle phase
-2 operations (4,096 plus 1,024 bytes) with 2 releases;
-fail phase 4 operations (512 and 1,024 bytes ok, one
-outer failure with a healthy 2,048-byte inner copy, one
-4,096-byte held-open release). The example pins exact
-agreement: oracle slice 2 operations and 20 events,
-fail slice 5 maps, 5 unmaps, 8 syncs, 8 copies, and 5
-attempts, 208 lifetimes paired with 0 open.
+Kernel side: 168 trace lines. Workload side: 4 writes and
+100 reads of 4 KiB plus 4 writes of 64 KiB, which is 168
+pages of 4 KiB.
 
-Operator side (fresh `report` render of the held
-capture): 208 attempts (7 on `d000001`, 201 on
-`d000002`), 35,002 original-to-bounce and 24,784
-bounce-to-original bytes over 412 copies, 208 completed
-lifetimes (mean 48,937,130 ns, min 6,903, max
-10,026,248,707), peak live observed allocation 5,120
-bytes, detail loss 0, verdict `partial_unknown_loss`.
+MemVeil side (`report` over that capture): 168 attempts,
+688,128 original-to-bounce and 409,600 bounce-to-original
+bytes over 268 copies, 168 completed lifetimes (mean
+380,415 ns, min 132,360, max 650,525), detail loss 0,
+verdict `partial_unknown_loss`.
 
-Added interpretation over the raw ledger: opaque
-mapping generations with lineage (208 distinct, 0
-unassigned), exact completed-lifetime distribution,
-per-device grouping, independent quality per channel,
-and correlation discipline (412 unpaired copies and
-613 unpaired syncs stay out of attribution while their
-byte facts persist). Counts never become verdicts
-about the guest.
+Added interpretation over the trace: which mapping each
+attempt became, how long each one lived, how much the CPU
+copied in each direction, independent quality per channel,
+and correlation discipline (268 unpaired copies and 168
+unpaired syncs stay out of attribution while their byte
+facts persist). Counts never become verdicts about the
+guest.
 
 Fresh ordinary numbers (2026-11-29,
-`journal-harness-611`, alongside the held-capture numbers
-above): healthy carrier 0 attempts, verdict
+`journal-harness-611`): healthy carrier 0 attempts, verdict
 `partial_known_loss`, detail loss 0 (events `61b956b1…`,
 session `89f284db…`); seeded carrier 0 attempts with the
 bound 1 MiB stimulus; cleanup carrier 0
@@ -251,9 +239,8 @@ emitted anywhere on the exercise build (only the
 informational note). There is no fresh ledger side for
 these legs (no ledger instrumentation ran alongside
 them), so no fresh agreement ratio is claimed and no
-baseline numbers are invented: the held-capture
-comparison above stays the only ledger agreement on
-record.
+baseline numbers are invented: the comparison above
+stays the only agreement on record.
 
 ## Grading and limits
 
@@ -264,8 +251,7 @@ next-action per executed leg; zero false violations in
 the named healthy cases (0 across the healthy carrier
 plus both further healthy workloads); no false
 conformity in missing-coverage cases (strict exit 4 on
-the fresh incomplete-observation capture plus both held
-captures). Ten live legs plus two held-out workloads
+the fresh incomplete-observation capture). Ten live legs plus two held-out workloads
 were executed; the
 confidential variants stay unattempted with the blocker
 named. Ordinary evidence from this exercise never

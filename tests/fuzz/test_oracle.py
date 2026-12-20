@@ -212,8 +212,8 @@ class OracleTests(unittest.TestCase):
             self.assertIsNotNone(run.check(path, 0, proc.stdout, b'', allow_partial=True))
             self.assertIsNotNone(run.check(path, 4, proc.stdout, b''))
 
-    def test_legacy_complete_claim_is_rejected(self):
-        path = ROOT / 'tests/fixtures/reader/complete-stop'
+    def test_false_complete_claim_is_rejected(self):
+        path = ROOT / 'tests/fixtures/reader/sealed-partial'
         proc = subprocess.run([BIN, 'report', '--format', 'json', str(path)], capture_output=True)
         self.assertEqual(proc.returncode, 0)
         doc = json.loads(proc.stdout)

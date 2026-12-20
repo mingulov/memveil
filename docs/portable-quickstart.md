@@ -57,12 +57,11 @@ To start with the smallest example, replay the attempt-only capture.
 Show a compact replay of the lifecycle and copy example:
 
 ```sh
-./bin/memveil top --interval 3m examples/lifecycle-copy
+./bin/memveil top --interval 20s examples/lifecycle-copy
 ```
 
-The first report replays a real, historical attempt-only capture and shows
-30 attempts with zero recorded detail loss. Its integrity is legacy
-unverified. Replay does not qualify collection on the current machine.
+The first report replays a real attempt-only capture and shows
+30 attempts with zero recorded detail loss and verified integrity. Replay does not qualify collection on the current machine.
 The authored policies in `examples/policies` can be evaluated against matching
 evidence; missing inputs are not policy passes.
 

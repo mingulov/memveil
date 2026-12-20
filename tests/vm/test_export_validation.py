@@ -424,7 +424,7 @@ def test_faults_identity_malformed_refused(name, mutation):
 
 def faults_profile_doc():
     return dict(
-        schema_version='0.1.2',
+        schema_version='0.1.3',
         profile_id='linux-x86_64-7.0-reference',
         status='reference-unvalidated',
         identity=dict(
@@ -485,19 +485,14 @@ def test_faults_profile_accepted_under_faults(tmp_path):
         {'profile.json': path}, 'faults')
 
 
-def test_faults_profile_v11_layout_shape():
+def test_faults_profile_old_shape_refused():
     doc = faults_profile_doc()
-    doc['schema_version'] = '0.1.1'
     doc['layouts'] = [dict(struct='s', field='f', bit_offset=0,
                            bit_size=8)]
-    export_validation.faults_profile(doc)
-    legacy = dict(struct='s', field='f', bit_offset=0, bit_size=8)
-    doc = faults_profile_doc()
-    doc['layouts'] = [legacy]
     with pytest.raises(ValueError):
         export_validation.faults_profile(doc)
     doc = faults_profile_doc()
-    doc['schema_version'] = '0.1.1'
+    doc['schema_version'] = '0.1.2'
     with pytest.raises(ValueError):
         export_validation.faults_profile(doc)
 
@@ -522,9 +517,9 @@ def _faults_profile_mutations():
         ('drop-hooks', lambda doc: doc.pop('hooks')),
         ('drop-capabilities', lambda doc: doc.pop('capabilities')),
         ('extra-top-key', lambda doc: doc.update(extra={})),
-        ('bad-schema', lambda doc: doc.update(schema_version='0.1.3')),
+        ('bad-schema', lambda doc: doc.update(schema_version='0.1.4')),
         ('spaced-schema',
-         lambda doc: doc.update(schema_version='0.1.2 ')),
+         lambda doc: doc.update(schema_version='0.1.3 ')),
         ('empty-profile-id', lambda doc: doc.update(profile_id='')),
         ('dot-profile-id',
          lambda doc: doc.update(profile_id='.leading-dot')),

@@ -19,7 +19,7 @@ use crate::capture::exposure_records::{
 use crate::model::encode::canonical_commitment;
 use crate::model::exposure::{DETAIL, ExposureObject, PolicyResult};
 use crate::model::report::{quiescence_only_spillover, terminal_loss_leg};
-use crate::model::session::{Session, StopState, parse_session};
+use crate::model::session::{StopState, parse_session};
 use crate::platform::hash::sha256_hex;
 use crate::platform::policy_reader::{
     Json, parse_decimal_u64, parse_json, parse_policy_text, read_policy_file,
@@ -573,97 +573,23 @@ fn strip_commitment(snapshot: &str) -> String {
     format!("{}{}", &snapshot[..cut_start], &snapshot[cut_end..])
 }
 
-/// Seal session JSON with a version-2 commitment through the
-/// product encoder. Any carried commitment strips first: the
-/// fixture re-mint carries v3, and the version-2 bytes do not
-/// bind it. The preset pins the version-2 bytes on both sides
-/// of the version-3 cutover.
-fn mint_v2_sealed(session_text: &str) -> String {
+/// Seal session JSON with a commitment through the product
+/// encoder. Any carried commitment strips first.
+fn mint_sealed(session_text: &str) -> String {
     let stripped = strip_commitment(session_text);
     let session_text = stripped.as_str();
     let mut session = parse_session(session_text.as_bytes()).expect("mint session parses");
-    session.commitment.version = "2".to_string();
-    let bytes = canonical_commitment(&session).expect("v2 bytes encode");
+    session.commitment.version = "3".to_string();
+    let bytes = canonical_commitment(&session).expect("commitment encodes");
     let digest = sha256_hex(bytes.as_bytes());
-    inject_commitment(session_text, "2", &digest)
+    inject_commitment(session_text, "3", &digest)
 }
 
-/// Test-local version-3 suffix mirroring the frozen byte table:
-/// the detail channel renders through the same channel body the
-/// product encoder uses (status, loss, scope, reason, evidence
-/// refs), and the cross-check below pins the two byte-identical.
-fn v3_suffix(session: &Session) -> String {
-    fn raw(text: &str) -> &str {
-        assert!(
-            !text.contains('"') && !text.contains('\\'),
-            "canonical bytes embed raw text"
-        );
-        text
-    }
-    let detail = &session.q_detail;
-    let loss = if detail.has_loss_count {
-        format!("\"{}\"", detail.loss_count)
-    } else {
-        "null".to_string()
-    };
-    let refs = detail
-        .evidence_refs
-        .iter()
-        .map(|item| format!("\"{}\"", raw(item)))
-        .collect::<Vec<_>>()
-        .join(",");
-    let baseline = if session.has_baseline_start_ns {
-        format!("\"{}\"", session.baseline_start_ns)
-    } else {
-        "null".to_string()
-    };
-    format!(
-        ",\"detail\":{{\"status\":\"{}\",\"loss_count\":{},\"scope\":\"{}\",\"reason\":\"{}\",\"evidence_refs\":[{}]}},\"baseline\":{},\"session_id\":\"{}\",\"schema_version\":\"0.3.2\"}}",
-        raw(&detail.status),
-        loss,
-        raw(&detail.scope),
-        raw(&detail.reason),
-        refs,
-        baseline,
-        raw(&session.session_id),
-    )
-}
-
-/// Seal snapshot bytes with a test-minted version-3 commitment:
-/// strip any carried commitment, bump the session line, compute
-/// version-2 bytes through the product encoder plus the
-/// test-local version-3 suffix, and inject the digest. The
-/// cross-check below pins this mint byte-identical to the
-/// product version-3 encoder.
-fn mint_v3_sealed(snapshot: &str) -> String {
-    let stripped = strip_commitment(snapshot);
-    let (open, end) = snapshot_session_span(&stripped);
-    let session_text = stripped[open..end].to_string();
-    // Parse before the line bump: the version-2 bytes do not
-    // bind the schema version, and the old parser admits only
-    // the old line.
-    let mut session = parse_session(session_text.as_bytes()).expect("mint session parses");
-    session.commitment.version = "2".to_string();
-    let v2 = canonical_commitment(&session).expect("v2 bytes encode");
-    assert!(v2.starts_with("{\"v\":\"2\","), "v2 prefix shape");
-    assert!(v2.ends_with('}'), "v2 object shape");
-    let mut v3 = v2.replacen("{\"v\":\"2\",", "{\"v\":\"3\",", 1);
-    v3.pop();
-    v3.push_str(&v3_suffix(&session));
-    let digest = sha256_hex(v3.as_bytes());
-    let mut sealed = session_text;
-    if sealed.contains("\"schema_version\": \"0.3.0\"") {
-        anchor_once(&sealed, "\"schema_version\": \"0.3.0\"");
-        sealed = sealed.replacen(
-            "\"schema_version\": \"0.3.0\"",
-            "\"schema_version\": \"0.3.2\"",
-            1,
-        );
-    } else {
-        anchor_once(&sealed, "\"schema_version\": \"0.3.2\"");
-    }
-    let sealed = inject_commitment(&sealed, "3", &digest);
-    replace_session(&stripped, &sealed)
+/// Seal snapshot bytes: mint over the session, keep the lines.
+fn mint_snapshot(snapshot: &str) -> String {
+    let (open, end) = snapshot_session_span(snapshot);
+    let sealed = mint_sealed(&snapshot[open..end]);
+    replace_session(snapshot, &sealed)
 }
 
 /// S9: the report's quiescence-only spillover leg and the
@@ -795,14 +721,14 @@ fn terminal_partial_text(session_text: &str) -> String {
 /// S13: flipping finalization on a sealed snapshot refuses
 /// policy binding.
 ///
-/// The control (version-2 mint over the untouched fixture)
+/// The control (a fresh mint over the untouched fixture)
 /// binds; the tampered twin (finalized only) must refuse.
 /// Kills the unbound-finalized mutant.
 #[test]
 fn policy_tamper_finalized_never_upgrades() {
     let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
     let session_text = SEALED_SNAPSHOT[open..end].to_string();
-    let sealed = mint_v2_sealed(&session_text);
+    let sealed = mint_sealed(&session_text);
     let control = replace_session(SEALED_SNAPSHOT, &sealed);
     EvalInput::from_snapshot(&control, "b8s1-tamper".to_string()).expect("control binds");
     anchor_once(&control, "\"finalized\": true,");
@@ -827,7 +753,7 @@ fn policy_tamper_terminal_never_upgrades() {
     let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
     let session_text = SEALED_SNAPSHOT[open..end].to_string();
     let partial = terminal_partial_text(&session_text);
-    let sealed = mint_v2_sealed(&partial);
+    let sealed = mint_sealed(&partial);
     let control = replace_session(SEALED_SNAPSHOT, &sealed);
     anchor_once(
         &control,
@@ -858,7 +784,7 @@ fn policy_tamper_coverage_profile_never_upgrades() {
     let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
     let session_text = SEALED_SNAPSHOT[open..end].to_string();
     let partial = terminal_partial_text(&session_text);
-    let sealed = mint_v2_sealed(&partial);
+    let sealed = mint_sealed(&partial);
     let control = replace_session(SEALED_SNAPSHOT, &sealed);
     assert_eq!(control.matches("synthetic-census-1").count(), 4);
     let rebound = control.replace("synthetic-census-1", "synthetic-census-2");
@@ -917,7 +843,7 @@ fn policy_tamper_window_never_upgrades() {
     let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
     let session_text = SEALED_SNAPSHOT[open..end].to_string();
     let partial = terminal_partial_text(&session_text);
-    let sealed = mint_v2_sealed(&partial);
+    let sealed = mint_sealed(&partial);
     let control = replace_session(SEALED_SNAPSHOT, &sealed);
     let policy = census_absence_policy("synthetic-census-1");
     // Arm 1: widen the row window end past the session end.
@@ -1003,7 +929,7 @@ fn legacy_v1_only_absence_inconclusive_violation_intact() {
 fn commitment_mismatch_refuses_policy_binding() {
     let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
     let session_text = SEALED_SNAPSHOT[open..end].to_string();
-    let sealed = mint_v2_sealed(&session_text);
+    let sealed = mint_sealed(&session_text);
     let control = replace_session(SEALED_SNAPSHOT, &sealed);
     EvalInput::from_snapshot(&control, "b8s1-tamper".to_string()).expect("control binds");
     // Arm 1: corrupt the digest, valid JSON, events fixed.
@@ -1020,7 +946,7 @@ fn commitment_mismatch_refuses_policy_binding() {
     EvalInput::from_snapshot(&tampered, "b8s1-tamper".to_string())
         .expect_err("wrong digest refuses");
     // Arm 2: bump the version past every supported line.
-    let version_anchor = "\"commitment\": {\"version\": \"2\"";
+    let version_anchor = "\"commitment\": {\"version\": \"3\"";
     anchor_once(&control, version_anchor);
     let versioned = control.replacen(version_anchor, "\"commitment\": {\"version\": \"99\"", 1);
     EvalInput::from_snapshot(&versioned, "b8s1-tamper".to_string())
@@ -1037,7 +963,7 @@ fn commitment_mismatch_refuses_policy_binding() {
 /// future wiring.
 #[test]
 fn sealed_control_fixture_commitment_verified() {
-    let control = mint_v3_sealed(SEALED_SNAPSHOT);
+    let control = mint_snapshot(SEALED_SNAPSHOT);
     let report = verify_sealed_snapshot(&control).expect("minted control verifies");
     assert!(report.verified());
     assert!(report.commitment_verified());
@@ -1055,26 +981,21 @@ fn sealed_control_fixture_commitment_verified() {
     );
 }
 
-/// Version-3 canonical bytes golden: the product encoder
-/// matches the frozen byte table exactly (the test-local
-/// version-2 bytes plus the version-3 suffix), over the
-/// stripped sealed control.
+const COMMITTED_BYTES: &str = r#"{"v":"3","finalized":true,"stop":{"outcome":"complete","admission_closed":true,"quiescence_observed":true},"terminal":{"status":"complete_for_scope","loss_count":"0","scope":"synthetic census snapshot","reason":"Synthetic control; this capture is synthetic.","evidence_refs":[]},"caps":[null,null,null,null,null,null,null,null],"sources":[{"source_id":"sharing-census","capability":"census","profile_id":"synthetic-census-1","subject_id":"guest-direct-map","platform_cell":"ordinary-linux","address_namespace":"guest_physical","phase":"pre_attach","status":"available","reason":"adapter-unimplemented","window_start_ns":"1000000000","window_end_ns":"4000000000","quality":[{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"}]}],"samples":[{"sample_id":"sample-1","source_id":"sharing-census","start_time":"1000000000","end_time":"1000500000","scope":"direct-map","counts":[["shared-pages","12"]],"units":"bytes","visited":"64","returned":"1","bounded":false,"atomicity":"interval","quality":[{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"}]}],"objects":[{"object_token":"tok-1","generation":"1","object_class":"buffer","namespace":"session_token","origin_source":"heap-dmabuf-objects","lifecycle_status":"live","state":"shared","state_evidence":["ev-1"],"expected_boundary":{"boundary_type":"revert_boundary","reference":"release"},"uncertainty":{"alias_unknown":false,"reuse_unknown":false,"loss_unknown":false,"events_missed":false}}],"journal":null,"window":["1000000000","4000000000"],"events":"5f45587cd53bc23aa0acc997647c2f844cffd5e1e940f32f44dc63931fb50349","detail":{"status":"complete_for_scope","loss_count":"0","scope":"synthetic census snapshot","reason":"Synthetic control; this capture is synthetic.","evidence_refs":[]},"baseline":null,"session_id":"exposure-sealed-1","schema_version":"0.3.2"}"#;
+
+/// Canonical commitment bytes are frozen: a capture sealed by an
+/// earlier build must recompute, so any change here needs a new
+/// commitment version.
 #[test]
 fn commitment_v3_bytes_match_frozen_table() {
-    let stripped = strip_commitment(SEALED_SNAPSHOT);
-    let (open, end) = snapshot_session_span(&stripped);
-    let session_text = stripped[open..end].to_string();
-    let mut session = parse_session(session_text.as_bytes()).expect("mint session parses");
-    session.commitment.version = "2".to_string();
-    let v2 = canonical_commitment(&session).expect("v2 bytes encode");
-    assert!(v2.starts_with("{\"v\":\"2\","), "v2 prefix shape");
-    assert!(v2.ends_with('}'), "v2 object shape");
-    let mut expected = v2.replacen("{\"v\":\"2\",", "{\"v\":\"3\",", 1);
-    expected.pop();
-    expected.push_str(&v3_suffix(&session));
-    session.commitment.version = "3".to_string();
+    let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
+    let session = parse_session(&SEALED_SNAPSHOT.as_bytes()[open..end]).expect("session parses");
     let product = canonical_commitment(&session).expect("v3 bytes encode");
-    assert_eq!(product, expected);
+    assert_eq!(product, COMMITTED_BYTES);
+    assert_eq!(
+        sha256_hex(product.as_bytes()),
+        session.commitment.sealed_sha256
+    );
 }
 
 /// Obligation policy over one source and class: the awaited
@@ -1115,7 +1036,7 @@ fn obligation_policy(
 #[test]
 fn obligation_absence_requires_commitment_verified() {
     // The settled specimen's commitment bit, runtime-minted v3.
-    let control = mint_v3_sealed(SEALED_SNAPSHOT);
+    let control = mint_snapshot(SEALED_SNAPSHOT);
     let report = verify_sealed_snapshot(&control).expect("settled specimen verifies");
     assert!(report.verified());
     assert!(report.commitment_verified());
@@ -4025,7 +3946,7 @@ const RECORDED_SYNTHETIC: &str =
 const RECORDED_LIVE: &str =
     include_str!("../../tests/fixtures/reader/exposure-030-live-a/session.json");
 
-/// Attest a scope from a recorded 0.3.0 session.
+/// Attest a scope from a recorded exposure session.
 ///
 /// The derivation mirrors the sealed-snapshot evidence
 /// rules exactly: usability follows `decode_coverage_row`

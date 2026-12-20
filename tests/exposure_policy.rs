@@ -204,8 +204,8 @@ fn strip_snapshot_commitment(snapshot: &str) -> String {
 
 /// Re-mint snapshot bytes with a version-3 commitment through
 /// the product encoder: strip any carried commitment, compute
-/// version-3 bytes over the parsed session, bump the session
-/// line, and inject the digest. Spliced variants that must stay
+/// version-3 bytes over the parsed session, and inject the
+/// digest. Spliced variants that must stay
 /// sealed re-mint here; content-refusal pins strip instead.
 fn remint_snapshot_v3(snapshot: &str) -> String {
     let stripped = strip_snapshot_commitment(snapshot);
@@ -216,26 +216,9 @@ fn remint_snapshot_v3(snapshot: &str) -> String {
     let bytes = canonical_commitment(&session).expect("v3 bytes encode");
     assert!(bytes.starts_with("{\"v\":\"3\","), "v3 prefix shape");
     let digest = sha256_hex(bytes.as_bytes());
-    let mut sealed = session_text;
-    let mut bumped = false;
-    for (old, new) in [("0.3.0", "0.3.2"), ("0.3.1", "0.3.3")] {
-        let from = format!("\"schema_version\": \"{old}\"");
-        if sealed.contains(&from) {
-            assert_eq!(sealed.matches(&from).count(), 1);
-            sealed = sealed.replacen(&from, &format!("\"schema_version\": \"{new}\""), 1);
-            bumped = true;
-        }
-    }
-    if !bumped {
-        assert!(
-            sealed.matches("\"schema_version\": \"0.3.2\"").count() == 1
-                || sealed.matches("\"schema_version\": \"0.3.3\"").count() == 1,
-            "minted line already versioned"
-        );
-    }
     let anchor = "\"capture\": {";
-    assert_eq!(sealed.matches(anchor).count(), 1);
-    let sealed = sealed.replacen(
+    assert_eq!(session_text.matches(anchor).count(), 1);
+    let sealed = session_text.replacen(
         anchor,
         &format!(
             "\"capture\": {{\"commitment\": {{\"version\": \"3\", \"algorithm\": \"sha256\", \"sealed_sha256\": \"{digest}\"}}, "

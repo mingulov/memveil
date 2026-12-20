@@ -527,36 +527,29 @@ def _profile_hook(hook):
         raise ValueError('invalid profile hook')
 
 
-def _profile_layout(layout,schema):
-    if schema=='0.1.2':
-        keys(layout,('capability','target','struct','type_kind','bit_size',
-                     'optional'),('field',))
-        if layout['capability'] not in ('attempt-trace','mapping-lifecycle',
-                                        'copy-actual'):
-            raise ValueError('invalid profile layout')
-        target=layout['target']
-        if target not in ('field','type','enumerator'):
-            raise ValueError('invalid profile layout')
-        if (target=='type')==('field' in layout):
-            raise ValueError('invalid profile layout')
-        if layout['type_kind'] not in ('int','ptr','array','struct','union',
-                                       'enum','float'):
-            raise ValueError('invalid profile layout')
-        if type(layout['struct']) is not str or not layout['struct']:
-            raise ValueError('invalid profile layout')
-        if 'field' in layout and (type(layout['field']) is not str or
-                                  not layout['field']):
-            raise ValueError('invalid profile layout')
-        if type(layout['bit_size']) is not int or layout['bit_size'] < 1:
-            raise ValueError('invalid profile layout')
-        if layout['optional'] is not True and layout['optional'] is not False:
-            raise ValueError('invalid profile layout')
-    else:
-        keys(layout,('struct','field','bit_offset','bit_size'))
-        for key in ('struct','field'):
-            if type(layout[key]) is not str or not layout[key]:
-                raise ValueError('invalid profile layout')
-        integer(layout['bit_offset']);integer(layout['bit_size'])
+def _profile_layout(layout):
+    keys(layout,('capability','target','struct','type_kind','bit_size',
+                 'optional'),('field',))
+    if layout['capability'] not in ('attempt-trace','mapping-lifecycle',
+                                    'copy-actual'):
+        raise ValueError('invalid profile layout')
+    target=layout['target']
+    if target not in ('field','type','enumerator'):
+        raise ValueError('invalid profile layout')
+    if (target=='type')==('field' in layout):
+        raise ValueError('invalid profile layout')
+    if layout['type_kind'] not in ('int','ptr','array','struct','union',
+                                   'enum','float'):
+        raise ValueError('invalid profile layout')
+    if type(layout['struct']) is not str or not layout['struct']:
+        raise ValueError('invalid profile layout')
+    if 'field' in layout and (type(layout['field']) is not str or
+                              not layout['field']):
+        raise ValueError('invalid profile layout')
+    if type(layout['bit_size']) is not int or layout['bit_size'] < 1:
+        raise ValueError('invalid profile layout')
+    if layout['optional'] is not True and layout['optional'] is not False:
+        raise ValueError('invalid profile layout')
 
 
 def faults_profile(doc):
@@ -567,8 +560,7 @@ def faults_profile(doc):
     """
     keys(doc,('schema_version','profile_id','status','identity','hooks',
               'capabilities'),('notes','layouts'))
-    schema=doc['schema_version']
-    if schema not in ('0.1.1','0.1.2'):
+    if doc['schema_version'] != '0.1.3':
         raise ValueError('invalid profile schema')
     if type(doc['profile_id']) is not str or not re.fullmatch(
             r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}',doc['profile_id']):
@@ -616,7 +608,7 @@ def faults_profile(doc):
     if 'layouts' in doc:
         for layout in _profile_items(doc['layouts'],
                                      'invalid profile layouts'):
-            _profile_layout(layout,schema)
+            _profile_layout(layout)
 
 
 def validate_lifecycle_exports(got,sub):
