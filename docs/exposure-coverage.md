@@ -177,8 +177,7 @@ authenticating them against a rewriter.
 Report 0.3.0 is produced when a policy evaluated,
 carrying policy_results verdicts over this milestone's
 records, and only then; it never embeds the records
-themselves. Session and event 0.3.0 are current instead
-of reserved: readers accept them and exposure captures
+themselves. Session and event 0.3.0 are current: readers accept them and exposure captures
 emit them. Standalone policy 0.2.0 is likewise current
 for authored files, with 0.1.0 retained. See
 [format compatibility](format-compatibility.md) for the
@@ -244,20 +243,19 @@ Checks run in order; the first failure names the reason:
 | 2 | `unit-unknown` | A side names a unit outside the frozen `bytes`/`count`/`unknown` vocabulary; a blank unit counts as no unit and the row records `unknown` |
 | 3 | `unit-mismatch` | Units differ; no delta across units |
 | 4 | `scope-mismatch` | Scopes differ; scan scopes stay distinct |
-| 5 | `legacy-input` | One side predates integrity metadata |
-| 6 | `epoch-mismatch` | Epochs differ; counters restarted |
-| 7 | `device-binding-mismatch` | Bound devices differ |
-| 8 | `profile-mismatch` | Profiles differ; every metric refuses |
-| 9 | `workload-unknown` | A side records no workload; a blank workload counts as no workload, and two blanks never agree |
-| 10 | `workload-mismatch` | Workloads differ under an equal profile |
-| 11 | `source-mismatch` | The metric names different sources per side |
-| 12 | `source-meaning-unknown` | A side records no meaning for the source; a blank meaning counts as no meaning |
-| 13 | `source-meaning-change` | The metric's source changed meaning |
-| 14 | `clock-unknown` | A side records no clock domain; a blank clock is unknown, never shared |
-| 15 | `clock-mismatch` | Clock domains differ |
-| 16 | `window-mismatch` | Either compared window is empty (start equal to end); endpoints, duration, and overlap are no longer required |
-| 17 | `partial-census` | Census-derived on either side with a bounded scan on either side |
-| 18 | `compatible` | Predicate passed; delta rules below apply |
+| 5 | `epoch-mismatch` | Epochs differ; counters restarted |
+| 6 | `device-binding-mismatch` | Bound devices differ |
+| 7 | `profile-mismatch` | Profiles differ; every metric refuses |
+| 8 | `workload-unknown` | A side records no workload; a blank workload counts as no workload, and two blanks never agree |
+| 9 | `workload-mismatch` | Workloads differ under an equal profile |
+| 10 | `source-mismatch` | The metric names different sources per side |
+| 11 | `source-meaning-unknown` | A side records no meaning for the source; a blank meaning counts as no meaning |
+| 12 | `source-meaning-change` | The metric's source changed meaning |
+| 13 | `clock-unknown` | A side records no clock domain; a blank clock is unknown, never shared |
+| 14 | `clock-mismatch` | Clock domains differ |
+| 15 | `window-mismatch` | Either compared window is empty (start equal to end); endpoints, duration, and overlap are no longer required |
+| 16 | `partial-census` | Census-derived on either side with a bounded scan on either side |
+| 17 | `compatible` | Predicate passed; delta rules below apply |
 
 Compatible rows carry `delta` except when a side is
 unknown (`value-unknown`, null delta with reason) or
@@ -301,12 +299,10 @@ differently:
 | Planned exposure | None: every planned id ships | — | — |
 
 Any selection containing an ordinary channel keeps the
-existing attempt dependency, as does legacy input on an
-ordinary selection. A literal device filter selects
+existing attempt dependency. A literal device filter selects
 alongside ordinary channels only: filtering cannot hide
 global conversion evidence, so a device filter with a
-journal selection refuses. Legacy input refuses journal
-selections, which need integrity metadata.
+journal selection refuses.
 
 Stage exits follow one precedence, earliest first:
 invalid input (2), missing collection (3), recovered
@@ -331,7 +327,6 @@ Refusal reasons:
 | `attempt-trace-required` | An ordinary channel without the attempt base |
 | `invalid-device` | An empty or overlong device filter |
 | `device-hides-global-evidence` | A device filter with a journal selection |
-| `legacy-input` | Legacy input with a journal selection |
 | `no-record-channel` | A parsed journal or planned selection with nowhere to record |
 | `invalid-capture` | A comparison side that failed validation |
 | `no-requested-metrics` | A comparison with no requested rows |

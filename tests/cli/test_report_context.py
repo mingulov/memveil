@@ -11,7 +11,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "cli"))
+sys.path.insert(0, str(ROOT / "tests" / "support"))
 from memveil_bin import resolve_memveil_bin
+from seal import integrity
 BIN = Path(resolve_memveil_bin())
 SOURCES = ("kernel.release", "profile.decision", "measurement_scope")
 
@@ -29,6 +31,12 @@ class ReportContext(unittest.TestCase):
         self.session["environment"]["evidence"] = [
             {"type": "provenance", "source": source, "interpretation": value}
             for source, value in values]
+        self.save()
+
+    def save(self):
+        raw = (self.cap / "events.ndjson").read_bytes()
+        self.session["capture"].pop("commitment", None)
+        self.session["capture"]["integrity"] = integrity(raw)
         (self.cap / "session.json").write_text(json.dumps(self.session))
 
     def report(self, fmt):
@@ -89,7 +97,7 @@ class ReportContext(unittest.TestCase):
         self.write([])
         self.session["environment"]["evidence"] = [
             {"type": "sysfs", "source": "kernel.release", "interpretation": "not-provenance"}]
-        (self.cap / "session.json").write_text(json.dumps(self.session))
+        self.save()
         for fmt in ("text", "markdown"):
             with self.subTest(fmt=fmt):
                 self.assertIn("recorded kernel.release: unavailable (no captured provenance)", self.report(fmt))

@@ -2893,7 +2893,7 @@ def run_selftest():
 def validate_workload_contract(path, binary):
     """Check 0.3.4's published structure and native-consistency contract.
 
-    This is deliberately separate from the legacy producer arithmetic oracle.
+    This is deliberately separate from the ordinary arithmetic oracle.
     It cannot establish source qualification, native measurement correctness,
     workload authenticity, or the user's policy.
     """

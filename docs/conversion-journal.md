@@ -357,16 +357,13 @@ no samples means unavailable. It is a live measurement gate, not a promise.
 
 ## External format and independent fixtures
 
-Session/event/report `0.2.0` have separate new schemas. Existing `0.1.x` schemas
-and fixtures remain unchanged and readable by the legacy reader. Current shipping
-reader integration remains a separate implementation; unknown versions must
+Session/event/report `0.2.0` have separate schemas. Unknown versions must
 refuse rather than reinterpret data. Ordinary event kinds remain in mixed `0.2.0`
 captures. The integrity `kinds` set is exactly the same ten event kind names,
 including zero counts. No extra event kind is needed for censored operations:
 those are explicit journal session counters, not fabricated native results.
 Journal-plus-lifetimes requests produce combined session 0.3.3 with a
-version-3 commitment; the reader still accepts earlier 0.3.1 combined
-sessions. Any other journal/exposure mix still refuses.
+version-3 commitment. Any other journal/exposure mix still refuses.
 
 `transition_result.data` contains direction/target, signed native requested pages,
 nullable requested pages/bytes, page size, signed native result, epoch, nullable
@@ -414,7 +411,7 @@ no ordinary-channel metrics. Neither their empty metrics nor their zero
 ordinary delivered count states that journal activity or unknown evidence is
 zero. Tests reject structurally valid arithmetic changes, stronger quality,
 invented provenance and unknown-to-zero substitutions independently of the
-fixture emitter. The legacy
+fixture emitter. The
 synthetic region tracker continues testing actual synthetic overlap/reuse/state
 rules; these fixtures do not upgrade a production state capability. Future
 lifetimes/census/exposure formats need separately versioned and admitted sources.

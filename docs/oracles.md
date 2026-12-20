@@ -8,10 +8,9 @@ proves, what it cannot prove, and how to run it. A passing oracle
 proves only its own boundary; read the scope limit before citing
 a result.
 
-## Legacy capture validator (`tools/validate-schemas`)
+## Ordinary capture validator (`tools/validate-schemas`)
 
-Validates the legacy 0.1.x capture formats represented by its
-test suite, then independently recomputes attempts counts, bytes,
+Validates ordinary captures (sessions 0.1.6 and 0.1.7), then independently recomputes attempts counts, bytes,
 window membership, and identity resolution. It is a checkout-only
 development oracle, not the validator for current exposure captures.
 It uses only the Python standard library.
@@ -24,8 +23,8 @@ Scope limits:
   inside the capture. Partial-capture recovery belongs to the
   product reader, not to this tool.
 
-Run the built-in acceptance suite with no arguments or pass a supported
-legacy capture directory. The legacy reports lane uses this oracle to
+Run the built-in acceptance suite with no arguments or pass an ordinary
+capture directory. The reports lane uses this oracle to
 recompute counts independently of the renderer.
 
 For current exposure captures use native replay. From the 0.4 portable
@@ -239,7 +238,7 @@ kernel-semantic oracle.
 
 | Claim | Oracle |
 |---|---|
-| A supported legacy capture is well formed and its attempts add up | `tools/validate-schemas` |
+| An ordinary capture is well formed and its attempts add up | `tools/validate-schemas` |
 | Matrix kernel counts and bytes match the oracle and block layer | kernel matrix oracle |
 | Scripted laboratory counts match independent module facts | owned-DMA ledger |
 | Controlled observed request tuples match independent native results | region oracle |

@@ -56,7 +56,7 @@ fn maximal_capture_dir(tag: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).expect("temp capture dir");
     let src = fixture("sealed-complete");
-    for name in ["events.ndjson", "provenance.json"] {
+    for name in ["events.ndjson"] {
         std::fs::copy(src.join(name), tmp.join(name)).expect("copy capture file");
     }
     let session = std::fs::read_to_string(src.join("session.json")).expect("read session");
@@ -542,8 +542,7 @@ stderr. Counts always cover the whole capture window.
   --require-channels CHANNELS
                     required comma-separated quality channels for source-quality.
                     Names: detail,aggregate,identity,baseline,terminal.
-  --allow-partial   recover a verified checkpoint prefix, or
-                    allow a truncated legacy final record.
+  --allow-partial   recover a verified checkpoint prefix.
   --strict          exit 4 unless the report verdict is
                     complete. Object-lifetime and TDX timing also need
                     a finalized capture with verified session commitment.

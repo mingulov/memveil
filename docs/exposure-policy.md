@@ -153,7 +153,7 @@ refusing incoherent or mixed-run snapshots. Sealed means the
 capture's local integrity digest verifies. Settlement needs
 a complete terminal with known-zero loss plus finalization,
 and the session must carry the exposure session version: a
-legacy session with a borrowed exposure section evaluates
+ordinary session with a borrowed exposure section evaluates
 nothing. Scopes attest inside the crate from genuine
 verification artifacts; the scope id stays a join key
 naming which policy evaluates the run. Scopes run on the

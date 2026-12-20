@@ -91,7 +91,7 @@ documents; the live lane compares the same frozen
 signatures against the running kernel's BTF instead
 (accepting the 7.3 map shape via `signature_alt`). The
 profile text is the auditable document side of that chain,
-pinned by profile schema 0.1.1.
+pinned by profile schema 0.1.3.
 
 ## Signatures
 
