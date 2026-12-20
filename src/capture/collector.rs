@@ -4818,8 +4818,9 @@ impl Collector {
             }
             self.attach_ns = clock.now();
             self.journal_data.capture_start = self.attach_ns;
-            if !journal.attach().ok {
-                return "journal attach failed".to_string();
+            let attached = journal.attach();
+            if !attached.ok {
+                return attached.message;
             }
             self.ready_ns = clock.now();
             let checkpoint_note = self.checkpoint(writer, self.ready_ns);
@@ -4872,8 +4873,9 @@ impl Collector {
         }
         if self.cfg.has_journal {
             self.journal_data.capture_start = self.attach_ns;
-            if !journal.attach().ok {
-                return "journal attach failed".to_string();
+            let attached = journal.attach();
+            if !attached.ok {
+                return attached.message;
             }
         }
         if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() && !lifetimes.attach().ok {

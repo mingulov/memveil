@@ -436,7 +436,7 @@ impl JournalKernel for MatrixJournal {
         OpOut {
             ok: !self.attach_fail,
             message: if self.attach_fail {
-                "scripted attach".to_string()
+                "journal attach failed: set_memory_decrypted".to_string()
             } else {
                 String::new()
             },
@@ -1522,7 +1522,10 @@ fn matrix_attach_failure_refuses_cleanly() {
     );
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert_eq!(result.outcome, "refused");
-    assert_eq!(result.diagnostic, "journal attach failed");
+    assert_eq!(
+        result.diagnostic,
+        "journal attach failed: set_memory_decrypted"
+    );
     assert!(
         journal.calls.iter().any(|call| call == "release"),
         "rollback close skipped: {:?}",
@@ -1572,7 +1575,7 @@ fn matrix_journal_only_refusal_carries_rollback_detail() {
     assert_eq!(result.outcome, "refusal-rollback-failed");
     assert_eq!(
         result.diagnostic,
-        "journal attach failed; writer residual: scripted residual; close: scripted close"
+        "journal attach failed: set_memory_decrypted; writer residual: scripted residual; close: scripted close"
     );
 }
 

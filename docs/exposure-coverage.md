@@ -100,10 +100,9 @@ between samples nor measure swap-page activity or device behavior.
 | `mapping-inventory` | MMIO, device and DAX mapping inventory | Supported mapping-class observation plus presence, absence and unsupported fixtures |
 | `exposure-context` | Egress, control and configuration facts | Independently configured swap, dump, driver and NIC-mode facts |
 
-The `conversion-journal` capability stays reserved: it
-parses but refuses without an admitted profile, and the frozen
-0.2.0 schemas ship for contract reference. Journal-sourced rows
-below depend on it and are unavailable until it ships.
+Journal-sourced rows below depend on the
+[`conversion-journal`](conversion-journal.md) capability, which
+records on SEV-SNP guests.
 
 ## Claim strength and limits
 
@@ -294,7 +293,7 @@ differently:
 | Partition | Ids | Attempt hook | Outcome |
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | Always required when selected, and `attempt-trace` is the mandatory base | Selects |
-| Journal (opt-in) | `conversion-observe`, `conversion-journal` | Never required, and never implied by the default or `all` | Parses, then refuses: no record channel exists yet |
+| Journal (opt-in) | `conversion-observe`, `conversion-journal` | Never required, and never implied by the default or `all` | `conversion-journal` records after checking the running kernel; `conversion-observe` refuses, it has no record channel |
 | Shipped exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks, `dma-paths` attaches dm-trace hooks, `shared-buffers` attaches bf-trace hooks plus a dmabuf iterator, and `host-interfaces` attaches pairing or tracepoint hooks through host admission | Selects on profiles declaring it (candidate); exposure-only runs record no attempts |
 | Planned exposure | None: every planned id ships | — | — |
 

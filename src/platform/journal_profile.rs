@@ -7,12 +7,12 @@
 //! declarations against freshly rebound runtime evidence. A
 //! profile edit alone is not admission: discovery never admits.
 //!
-//! Two profiles exist. The provisional candidate is the
-//! default (no explicit selection): unadmitted, null-bound,
-//! and forever refusing. The SNP production profile is
-//! explicit-only (by id or by path) and carries exact
-//! bindings plus a declared runtime technology. Discovery
-//! resolves either; admission decides.
+//! Without an explicit selection the built-in definition applies: it
+//! names the hooks and what they mean, no kernel build, and admission
+//! checks the running kernel instead. The documents are explicit-only
+//! (by id or by path). The provisional candidate is unadmitted,
+//! null-bound, and forever refusing; the production profiles carry
+//! exact bindings plus a declared runtime technology.
 //!
 //! The user-facing refusal keeps one documented form everywhere:
 //! the bare frozen diagnostic plus a fix line naming the
@@ -22,9 +22,25 @@
 
 use crate::model::journal_event::{fields, text, uint};
 use crate::model::scan::{Scanner, array_is_empty, array_next, object_is_empty};
+use crate::platform::live_hooks::LiveHook;
 use crate::platform::reader::read_host_file;
 
-/// The provisional journal candidate id (the default).
+/// The built-in definition, checked against the running kernel (the default).
+pub const JOURNAL_LIVE_ID: &str = "conversion-journal-live";
+
+/// Traced functions of the journal with the signatures its probes read.
+pub const JOURNAL_LIVE_HOOKS: [LiveHook; 2] = [
+    (
+        "set_memory_decrypted",
+        "int set_memory_decrypted(unsigned long addr, int numpages)",
+    ),
+    (
+        "set_memory_encrypted",
+        "int set_memory_encrypted(unsigned long addr, int numpages)",
+    ),
+];
+
+/// The provisional journal candidate id (explicit only).
 pub const JOURNAL_CANDIDATE_ID: &str = "linux-7.0.14-x86-journal-provisional";
 
 /// The SNP production journal profile id (explicit only, never the default).
@@ -174,49 +190,65 @@ pub enum JournalDiscoveryFailure {
     Invalid,
 }
 
-/// Discover the profile bindings under `profiles_dir`.
+/// The built-in binding: hooks and their meaning, no kernel build.
 ///
-/// No explicit selection resolves the provisional default; an
-/// explicit known id resolves its own candidate file. Any
-/// other explicit value resolves verbatim as a path, and
-/// anything unreadable reads as unavailable. Default and
-/// symbolic (by-id) selections check the document's id
+/// `object_sha256` is the packaged object, so only that one is admitted.
+pub fn live_journal_binding(object_sha256: String) -> JournalProfileBinding {
+    JournalProfileBinding {
+        profile_id: JOURNAL_LIVE_ID.to_string(),
+        status: "admitted".to_string(),
+        evidence_class: "admitted".to_string(),
+        required_technology: "snp".to_string(),
+        required_topology: String::new(),
+        architecture: "x86_64".to_string(),
+        page_size: 4096,
+        callers_admitted: true,
+        hooks: JOURNAL_LIVE_HOOKS
+            .iter()
+            .flat_map(|(function, _)| [format!("fentry/{function}"), format!("fexit/{function}")])
+            .collect(),
+        config_sha256: String::new(),
+        btf_sha256: String::new(),
+        object_sha256,
+    }
+}
+
+/// Discover the explicitly selected profile under `profiles_dir`.
+///
+/// A known id resolves its own candidate file. Any
+/// other value resolves verbatim as a path, and
+/// anything unreadable reads as unavailable.
+/// Symbolic (by-id) selections check the document's id
 /// against the resolved name, so a misplaced valid document
-/// fails closed instead of changing the default or resolving
+/// fails closed instead of resolving
 /// a named selection to the other profile; explicit paths
 /// keep content-based identification. The returned bindings
 /// are declarations only, never admission.
 pub fn discover_journal_binding(
     profiles_dir: &str,
     explicit: &str,
-    has_explicit: bool,
 ) -> Result<JournalProfileBinding, JournalDiscoveryFailure> {
-    let mut path = format!("{profiles_dir}/journal-candidates/{JOURNAL_CANDIDATE_ID}.json");
-    let mut expected: Option<&str> = Some(JOURNAL_CANDIDATE_ID);
-    if has_explicit {
-        if explicit == JOURNAL_CANDIDATE_ID
-            || explicit == JOURNAL_SNP_ID
-            || explicit == JOURNAL_TDX_ID
-            || explicit == JOURNAL_HYPERV_SNP_PARAVISOR_ID
-            || explicit == JOURNAL_HYPERV_SNP_HOST_ID
-            || explicit == JOURNAL_HYPERV_TDX_PARAVISOR_ID
-            || explicit == JOURNAL_HYPERV_TDX_HOST_ID
-        {
-            path = format!("{profiles_dir}/journal-candidates/{explicit}.json");
-            expected = Some(explicit);
-        } else {
-            path = explicit.to_string();
-            expected = None;
-        }
-    }
+    let known = [
+        JOURNAL_CANDIDATE_ID,
+        JOURNAL_SNP_ID,
+        JOURNAL_TDX_ID,
+        JOURNAL_HYPERV_SNP_PARAVISOR_ID,
+        JOURNAL_HYPERV_SNP_HOST_ID,
+        JOURNAL_HYPERV_TDX_PARAVISOR_ID,
+        JOURNAL_HYPERV_TDX_HOST_ID,
+    ]
+    .contains(&explicit);
+    let path = if known {
+        format!("{profiles_dir}/journal-candidates/{explicit}.json")
+    } else {
+        explicit.to_string()
+    };
     let data = match read_host_file(&path, "journal candidate profile", 1048576) {
         Ok(data) => data,
         Err(_) => return Err(JournalDiscoveryFailure::Unavailable),
     };
     let binding = parse_journal_binding(&data)?;
-    if let Some(want) = expected
-        && binding.profile_id != want
-    {
+    if known && binding.profile_id != explicit {
         return Err(JournalDiscoveryFailure::Invalid);
     }
     Ok(binding)
@@ -530,7 +562,7 @@ mod tests {
             "\"runtime_technology\": \"tdx\"",
         );
         std::fs::write(lane.join(format!("{JOURNAL_TDX_ID}.json")), &tdx).expect("tdx doc");
-        let binding = discover_journal_binding(root.to_str().expect("utf-8"), JOURNAL_TDX_ID, true)
+        let binding = discover_journal_binding(root.to_str().expect("utf-8"), JOURNAL_TDX_ID)
             .expect("TDX discovers by id");
         assert_eq!(binding.profile_id, JOURNAL_TDX_ID);
         let _ = std::fs::remove_dir_all(&root);

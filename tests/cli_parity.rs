@@ -446,7 +446,7 @@ Cleanup is synthetic-only; unqualified live state remains inconclusive.
 
 conversion-journal selects only global wrapper requests/results.
 Mixed lists also select attempts. Journal callers are off by default.
-Provisional journal profiles refuse with exit 3; no unsafe override.
+Without a journal profile the running kernel itself is checked.
 Mixed journal-plus-lifetimes requests bind the journal leg with
 --journal-profile (defaulting to --profile); each leg binds
 exactly, and either refusal aborts before attach or output.
@@ -751,7 +751,7 @@ Example:
 
 conversion-journal selects only global wrapper requests/results.
 Mixed lists also select attempts. Journal callers are off by default.
-Provisional journal profiles refuse with exit 3; no unsafe override.
+Without a journal profile the running kernel itself is checked.
 Qualify mints local receipts for ordinary channels only:
 journal requests refuse with exit 3 (judge journal admission
 with record or doctor instead). Receipts stay machine-local;

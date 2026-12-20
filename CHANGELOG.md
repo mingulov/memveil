@@ -41,6 +41,13 @@ The README and the support page explain why MemVeil exists and what it cannot
 tell you. The first-run assessment prints its trust model in one line (JSON:
 `trust_model`).
 
+`conversion-journal` now runs on any SEV-SNP guest kernel that passes checks on
+the running system: hook signatures, a single copy of each hook, the packaged
+probe, and a successful attach. It used to need a profile for one exact kernel
+build. A refusal names what is missing. TDX and Hyper-V guests still need a
+profile. See
+[which kernels it runs on](docs/conversion-journal.md#which-kernels-it-runs-on).
+
 Old format versions are gone. Sessions 0.1.1 to 0.1.5, 0.3.0 and 0.3.1 and
 profiles 0.1.1 and 0.1.2 are refused with exit 2: use memveil 0.5.0 to read
 such a capture, or record it again. Every capture now needs its integrity

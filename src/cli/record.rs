@@ -53,7 +53,7 @@ pub fn record_usage() -> String {
         "\n",
         "conversion-journal selects only global wrapper requests/results.\n",
         "Mixed lists also select attempts. Journal callers are off by default.\n",
-        "Provisional journal profiles refuse with exit 3; no unsafe override.\n",
+        "Without a journal profile the running kernel itself is checked.\n",
         "Mixed journal-plus-lifetimes requests bind the journal leg with\n",
         "--journal-profile (defaulting to --profile); each leg binds\n",
         "exactly, and either refusal aborts before attach or output.\n",

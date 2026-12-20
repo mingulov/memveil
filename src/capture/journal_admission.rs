@@ -6,7 +6,10 @@
 //! attempts verdict, one discovered profile binding, and one
 //! rebound evidence set decide attachment readiness or a typed
 //! refusal. It performs no I/O, consults no registry, and honors
-//! no override: readiness needs an eligible kernel (the 6.11
+//! no override. Without a named profile the checks on the running
+//! kernel decide: hook signatures, one symbol per hook, the packaged
+//! object and an identified guest; no version and no kernel hash. With a
+//! named profile, readiness needs an eligible kernel (the 6.11
 //! floor from the shared capability table) AND a production
 //! profile id AND an `admitted` status word AND an exact
 //! per-leg evidence match AND, for production profiles (which
@@ -36,19 +39,23 @@ use super::run::ZLIB as GUNZIP_LIB;
 use crate::bpf::attach::AttachKind;
 use crate::model::exposure::CAP_CONVERSION_JOURNAL;
 use crate::model::journal::{
-    JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_PEER_TOPOLOGY_NOT_BOUND,
-    JOURNAL_PROFILE_NOT_ADMITTED, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND, JOURNAL_STATUS_ADMITTED,
-    JournalSelection, journal_admission,
+    JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_HOOKS_NOT_USABLE,
+    JOURNAL_PEER_TOPOLOGY_NOT_BOUND, JOURNAL_PROFILE_NOT_ADMITTED,
+    JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND, JOURNAL_STATUS_ADMITTED, JournalSelection,
+    journal_admission,
 };
 use crate::platform::artifact_files::join_root;
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
 use crate::platform::evidence::{HypervInfo, detect_environment, topology_matches};
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::{
-    JOURNAL_CANDIDATE_ID, JournalDiscoveryFailure, JournalProfileBinding,
+    JOURNAL_CANDIDATE_ID, JOURNAL_LIVE_HOOKS, JOURNAL_LIVE_ID, JournalDiscoveryFailure,
+    JournalProfileBinding, discover_journal_binding, live_journal_binding,
 };
+use crate::platform::live_hooks::check_live_hooks;
 use crate::platform::narrow::{MAX_NARROW_BTF_BYTES, read_live_bytes, read_live_config};
 use crate::platform::reader::open_evidence_reader;
+use crate::platform::runtime::embedded_object;
 
 /// Runtime evidence rebound at dispatch time.
 ///
@@ -80,6 +87,8 @@ pub struct JournalRuntimeEvidence {
     pub guest_conflict: String,
     /// Observed Hyper-V topology verdict.
     pub hyperv: HypervInfo,
+    /// Hook checks on the running kernel; `None` when a profile was named.
+    pub live_hooks: Option<Result<(), String>>,
 }
 
 /// Attachment readiness: which profile admitted, on what evidence.
@@ -122,6 +131,22 @@ fn refused(reason: &str, fix: &str) -> JournalDispatch {
         reason: reason.to_string(),
         fix: fix.to_string(),
     })
+}
+
+/// The binding a request selects: the named profile, else the built-in one.
+pub fn select_journal_binding(
+    profiles_dir: &str,
+    selector: &str,
+    has_selector: bool,
+) -> Result<JournalProfileBinding, JournalDiscoveryFailure> {
+    if has_selector {
+        return discover_journal_binding(profiles_dir, selector);
+    }
+    Ok(live_journal_binding(
+        embedded_object("journal")
+            .map(sha256_hex)
+            .unwrap_or_default(),
+    ))
 }
 
 /// Fix line for a discovery failure.
@@ -179,7 +204,8 @@ pub fn admit_journal(
             "request conversion-journal to use journal admission",
         );
     }
-    if !cap_floor_ok(CAP_CONVERSION_JOURNAL, &evidence.release) {
+    let live = binding.profile_id == JOURNAL_LIVE_ID;
+    if !live && !cap_floor_ok(CAP_CONVERSION_JOURNAL, &evidence.release) {
         let fix = cap_floor_refusal(CAP_CONVERSION_JOURNAL, &evidence.release);
         return refused(JOURNAL_PROFILE_NOT_ADMITTED, &fix);
     }
@@ -211,7 +237,18 @@ pub fn admit_journal(
             "host page size is not bound by the profile",
         );
     }
-    if binding.config_sha256.is_empty()
+    if live {
+        match &evidence.live_hooks {
+            Some(Ok(())) => {}
+            Some(Err(missing)) => return refused(JOURNAL_HOOKS_NOT_USABLE, missing),
+            None => {
+                return refused(
+                    JOURNAL_HOOKS_NOT_USABLE,
+                    "the hooks were not checked on this kernel",
+                );
+            }
+        }
+    } else if binding.config_sha256.is_empty()
         || evidence.config_sha256.is_empty()
         || binding.config_sha256 != evidence.config_sha256
     {
@@ -220,9 +257,10 @@ pub fn admit_journal(
             "config binding mismatch: the profile does not bind this host",
         );
     }
-    if binding.btf_sha256.is_empty()
-        || evidence.btf_sha256.is_empty()
-        || binding.btf_sha256 != evidence.btf_sha256
+    if !live
+        && (binding.btf_sha256.is_empty()
+            || evidence.btf_sha256.is_empty()
+            || binding.btf_sha256 != evidence.btf_sha256)
     {
         return refused(
             JOURNAL_PROFILE_NOT_ADMITTED,
@@ -252,10 +290,18 @@ pub fn admit_journal(
         // The declared technology names the fix: the same
         // image booted without its runtime evidence refuses
         // here even when every binding leg matches.
-        let fix = format!(
-            "{} runtime evidence is not bound by the profile",
-            binding.required_technology
-        );
+        let fix = if live {
+            let found = match evidence.guest_tech.as_str() {
+                "" | "unknown" => "unknown; run as root (sudo) so the guest can be identified",
+                tech => tech,
+            };
+            format!("needs an identified SEV-SNP guest (found: {found})")
+        } else {
+            format!(
+                "{} runtime evidence is not bound by the profile",
+                binding.required_technology
+            )
+        };
         return refused(JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND, &fix);
     }
     // The topology leg runs after runtime on every binding,
@@ -266,7 +312,11 @@ pub fn admit_journal(
     if !topology_matches(&binding.required_topology, &evidence.hyperv) {
         return refused(
             JOURNAL_PEER_TOPOLOGY_NOT_BOUND,
-            "peer topology is not bound by the profile",
+            if live {
+                "Hyper-V guests need a named journal profile"
+            } else {
+                "peer topology is not bound by the profile"
+            },
         );
     }
     if !journal_inventory_matches(&binding.hooks) {
@@ -311,8 +361,13 @@ pub fn admit_journal(
 /// `root` ("" for the live host); machine and page size are
 /// host properties. The staged object bytes hash here;
 /// `None` leaves the object leg empty. Every read failure
-/// degrades to empty, which refuses.
-pub fn gather_journal_evidence(root: &str, object_bytes: Option<&[u8]>) -> JournalRuntimeEvidence {
+/// degrades to empty, which refuses. The hook checks run only
+/// for the built-in binding.
+pub fn gather_journal_evidence(
+    root: &str,
+    object_bytes: Option<&[u8]>,
+    binding: &JournalProfileBinding,
+) -> JournalRuntimeEvidence {
     let release = std::fs::read_to_string(join_root(root, "/proc/sys/kernel/osrelease"))
         .map(|text| text.trim().to_string())
         .unwrap_or_default();
@@ -354,6 +409,8 @@ pub fn gather_journal_evidence(root: &str, object_bytes: Option<&[u8]>) -> Journ
         guest_tech,
         guest_conflict,
         hyperv,
+        live_hooks: (binding.profile_id == JOURNAL_LIVE_ID)
+            .then(|| check_live_hooks(root, &JOURNAL_LIVE_HOOKS)),
     }
 }
 
@@ -409,8 +466,94 @@ mod tests {
             guest_tech: "snp".to_string(),
             guest_conflict: String::new(),
             hyperv: absent_hyperv(),
+            live_hooks: None,
         };
         (binding, evidence)
+    }
+
+    /// The built-in binding on a kernel no document has ever named.
+    fn live_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
+        let binding = live_journal_binding("cc".to_string());
+        let evidence = JournalRuntimeEvidence {
+            release: "5.14.0-687.el9.x86_64".to_string(),
+            config_sha256: String::new(),
+            btf_sha256: "any".to_string(),
+            live_hooks: Some(Ok(())),
+            ..bound_pair().1
+        };
+        (binding, evidence)
+    }
+
+    fn journal_alone() -> JournalSelection {
+        JournalSelection {
+            attempts: false,
+            journal: true,
+            callers: false,
+        }
+    }
+
+    fn fix_of(dispatch: JournalDispatch) -> (String, String) {
+        match dispatch {
+            JournalDispatch::Refused(refusal) => (refusal.reason, refusal.fix),
+            JournalDispatch::Ready(ready) => panic!("must refuse: {}", ready.profile_id),
+        }
+    }
+
+    #[test]
+    fn live_checks_alone_admit_an_unlisted_kernel() {
+        let (binding, evidence) = live_pair();
+        let callers = JournalSelection {
+            attempts: false,
+            journal: true,
+            callers: true,
+        };
+        for selection in [journal_alone(), callers] {
+            match admit_journal(selection, false, &binding, &evidence) {
+                JournalDispatch::Ready(ready) => assert_eq!(ready.profile_id, JOURNAL_LIVE_ID),
+                JournalDispatch::Refused(refusal) => panic!("{}", refusal.fix),
+            }
+        }
+    }
+
+    #[test]
+    fn each_failed_live_check_refuses_by_name() {
+        let (binding, good) = live_pair();
+        let admit = |evidence: &JournalRuntimeEvidence| {
+            fix_of(admit_journal(journal_alone(), false, &binding, evidence))
+        };
+        let mut evidence = good.clone();
+        evidence.live_hooks = Some(Err("set_memory_decrypted: gone".to_string()));
+        assert_eq!(
+            admit(&evidence),
+            (
+                JOURNAL_HOOKS_NOT_USABLE.to_string(),
+                "set_memory_decrypted: gone".to_string()
+            )
+        );
+        evidence.live_hooks = None;
+        assert_eq!(admit(&evidence).0, JOURNAL_HOOKS_NOT_USABLE);
+        let mut evidence = good.clone();
+        evidence.object_sha256 = "other".to_string();
+        assert!(admit(&evidence).1.contains("object"));
+        for (tech, word) in [("", "sudo"), ("unknown", "sudo"), ("ordinary", "ordinary")] {
+            let mut evidence = good.clone();
+            evidence.guest_tech = tech.to_string();
+            let (reason, fix) = admit(&evidence);
+            assert_eq!(reason, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND);
+            assert!(fix.contains("SEV-SNP") && fix.contains(word), "{fix}");
+        }
+        let mut evidence = good;
+        evidence.hyperv.present = "present".to_string();
+        assert_eq!(admit(&evidence).0, JOURNAL_PEER_TOPOLOGY_NOT_BOUND);
+    }
+
+    #[test]
+    fn built_in_binding_matches_the_packaged_object() {
+        let binding = select_journal_binding("/nonexistent", "", false).expect("built in");
+        assert_eq!(binding.profile_id, JOURNAL_LIVE_ID);
+        assert_eq!(binding.object_sha256.len(), 64);
+        assert!(journal_inventory_matches(&binding.hooks));
+        assert!(select_journal_binding("/nonexistent", JOURNAL_LIVE_ID, true).is_err());
     }
 
     fn snp_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
@@ -446,6 +589,7 @@ mod tests {
             guest_tech: "ordinary".to_string(),
             guest_conflict: String::new(),
             hyperv: absent_hyperv(),
+            live_hooks: None,
         };
         (binding, evidence)
     }
@@ -681,6 +825,7 @@ mod tests {
                 guest_tech: "snp".to_string(),
                 guest_conflict: String::new(),
                 hyperv: absent_hyperv(),
+                live_hooks: None,
             };
             match admit_journal(journal_only(), false, &binding, &evidence) {
                 JournalDispatch::Refused(refusal) => {
@@ -710,6 +855,7 @@ mod tests {
                 guest_tech: "snp".to_string(),
                 guest_conflict: String::new(),
                 hyperv: absent_hyperv(),
+                live_hooks: None,
             };
             assert!(
                 matches!(

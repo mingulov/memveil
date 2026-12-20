@@ -143,6 +143,8 @@ pub struct JournalAdmission {
 pub const JOURNAL_STATUS_ADMITTED: &str = "admitted";
 /// Frozen refusal code: the journal profile is not admitted.
 pub const JOURNAL_PROFILE_NOT_ADMITTED: &str = "journal_profile_not_admitted";
+/// Frozen refusal code: a check of the hooks on the running kernel failed.
+pub const JOURNAL_HOOKS_NOT_USABLE: &str = "journal_hooks_not_usable";
 /// Frozen refusal code: attempts are not admitted.
 pub const JOURNAL_ATTEMPTS_NOT_ADMITTED: &str = "attempts_not_admitted";
 /// Frozen refusal code: journal caller labels are not admitted.

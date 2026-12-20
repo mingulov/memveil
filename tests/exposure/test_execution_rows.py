@@ -294,7 +294,7 @@ def test_buffers_charge_counts_array_keys():
 
 def test_journal_runtime_refusal_row():
     # The ordinary journal surface has two refusal routes:
-    # the provisional default refuses binding, and an
+    # the provisional profile refuses binding, and an
     # explicit otherwise-matching production selection
     # without runtime evidence refuses at the runtime leg
     # with its own code. Both active revisions carry

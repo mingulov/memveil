@@ -21,8 +21,7 @@ no schema number may be reused.
 The current release reads sessions 0.1.6, 0.1.7, 0.2.0, 0.3.2,
 0.3.3 and 0.3.4, events 0.1.1, 0.1.2, 0.2.0 and 0.3.0, and
 profiles 0.1.3. Session/event/report 0.2.0 are the conversion
-journal line: readable, not produced (no admitted journal
-profile). See the [integrity/recovery contract](capture-integrity.md)
+journal line. See the [integrity/recovery contract](capture-integrity.md)
 for the normal/strict exit table.
 
 The adversarial CLI gate reads one fixture per accepted session

@@ -20,24 +20,22 @@ only the exact reader versions listed in [format compatibility](../docs/format-c
 Schema availability alone does not imply a shipping event source or a runtime
 reader. Families version independently of the product and BPF wire version.
 
-| Family | Current output | Also accepted | Readable, not produced |
-| --- | --- | --- | --- |
-| Session | 0.1.6 (0.1.7 with a nameless filter; 0.3.2 exposure; 0.3.3 combined; 0.3.4 workload boundary) | None | 0.2.0 journal |
-| Event | 0.1.1 and 0.1.2 (0.3.0 exposure fact lines) | None | 0.2.0 journal |
-| Report | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (observation summaries) | None (output only) | None |
-| Profile | 0.1.3 | None | None |
-| Doctor | 0.1.1 | None (output only) | None |
-| Receipt | 0.1.0 | None | None |
-| Policy | 0.3.0 (copy cap), 0.2.0 (exposure policy) | 0.1.0 (exposure policy) | None |
+| Family | Current output | Also accepted |
+| --- | --- | --- |
+| Session | 0.1.6 (0.1.7 with a nameless filter; 0.3.2 exposure; 0.3.3 combined; 0.3.4 workload boundary; 0.2.0 journal) | None |
+| Event | 0.1.1 and 0.1.2 (0.3.0 exposure fact lines; 0.2.0 journal) | None |
+| Report | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (observation summaries) | None (output only) |
+| Profile | 0.1.3 | None |
+| Doctor | 0.1.1 | None (output only) |
+| Receipt | 0.1.0 | None |
+| Policy | 0.3.0 (copy cap), 0.2.0 (exposure policy) | 0.1.0 (exposure policy) |
 
 Never reuse a schema number. Every session carries the integrity record
 described in [capture integrity](../docs/capture-integrity.md). Session 0.1.7
 adds the nameless device filter. Session 0.3.4 covers explicitly requested
 workload boundaries and requires a version-4 metadata commitment; it does not
 change event records.
-The journal's session/event/report 0.2.0 line is readable but not
-produced: report/top replay journal captures (no admitted journal
-profile), and journal reports emit 0.2.0. Session 0.3.2 and
+Session/event/report 0.2.0 are the conversion journal line. Session 0.3.2 and
 event 0.3.0 carry the exposure records in
 [exposure coverage](../docs/exposure-coverage.md): readers accept
 them and exposure captures emit them (fact lines only for

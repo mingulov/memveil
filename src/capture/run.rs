@@ -32,6 +32,7 @@ use super::host::{
 };
 use super::journal_admission::{
     JournalDispatch, JournalReadiness, admit_journal, fix_for_discovery, gather_journal_evidence,
+    select_journal_binding,
 };
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::kernel::AyaKernel;
@@ -63,7 +64,6 @@ use crate::platform::evidence::{
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::host_profile::discover_host_binding;
-use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
 use crate::platform::narrow::{
     LiveValue, MAX_NARROW_BTF_BYTES, MAX_NARROW_FORMAT_BYTES, MAX_NARROW_IMAGE_BYTES,
@@ -2554,6 +2554,13 @@ fn push_journal_evidence(
         "journal.runtime.technology".to_string(),
         technology,
     ));
+    if rebound.live_hooks == Some(Ok(())) {
+        evidence.push(value_item(
+            "journal.checks".to_string(),
+            "passed on this kernel: hook signatures, one symbol per hook, packaged object"
+                .to_string(),
+        ));
+    }
 }
 
 /// Run one admitted journal-only capture.
@@ -2634,6 +2641,10 @@ fn run_journal_only<W: WriterSource>(
         cfg.has_boot_id = true;
         cfg.boot_id = boot_id;
     }
+    cfg.evidence.push(value_item(
+        "kernel.release".to_string(),
+        ready.evidence.release.clone(),
+    ));
     push_journal_evidence(&mut cfg.evidence, &ready.profile_id, &ready.evidence);
     let mut kernel =
         AyaKernel::with_channels(Vec::new(), "", "", Vec::new(), false, Vec::new(), false);
@@ -2978,7 +2989,7 @@ pub fn run_collector_with<W: WriterSource>(
             (opts.profile.as_str(), opts.has_profile)
         };
         let binding =
-            match discover_journal_binding(profiles_dir, journal_selector, journal_has_selector) {
+            match select_journal_binding(profiles_dir, journal_selector, journal_has_selector) {
                 Ok(binding) => binding,
                 Err(failure) => {
                     return RunResult {
@@ -2994,7 +3005,7 @@ pub fn run_collector_with<W: WriterSource>(
                 }
             };
         let elf = resolve_journal_object(&opts.journal_object);
-        let evidence = gather_journal_evidence(root, elf.as_deref());
+        let evidence = gather_journal_evidence(root, elf.as_deref(), &binding);
         let sub = JournalSelection {
             attempts: false,
             journal: true,

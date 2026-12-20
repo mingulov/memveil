@@ -1568,10 +1568,10 @@
           "p10-host"
         ],
         "evidence": {
-          "workload": "record --capability conversion-journal over the provisional default, standalone and mixed with attempt-trace",
+          "workload": "record --capability conversion-journal with the provisional profile named, standalone and mixed with attempt-trace",
           "oracle": "typed exit-3 judge with the binding code, no output, no attach, and zero strace watches beside the attempt positive control"
         },
-        "note": "The provisional default refuses binding; the shipped production profile refuses at the runtime leg on ordinary hosts instead (see the refuse-runtime route). Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+        "note": "The provisional profile refuses binding; the shipped production profile refuses at the runtime leg on ordinary hosts instead (see the refuse-runtime route). Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
       },
       {
         "key": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-runtime",

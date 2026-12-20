@@ -24,6 +24,7 @@ use crate::capture::host::{
 };
 use crate::capture::journal_admission::{
     JournalDispatch, JournalRefusal, admit_journal, fix_for_discovery, gather_journal_evidence,
+    select_journal_binding,
 };
 
 use crate::capture::buffers::{BUFFERS_PROFILE_NOT_ADMITTED, BuffersScope, buffers_gate};
@@ -56,7 +57,6 @@ use crate::platform::evidence::{
     platform_cell_for_capability, unknown_cell_remedy,
 };
 use crate::platform::host_profile::discover_host_binding;
-use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
@@ -881,7 +881,7 @@ fn assess_journal_dispatch(
     journal_callers: bool,
 ) -> JournalDispatch {
     note_journal_dispatch_eval();
-    let binding = match discover_journal_binding(profiles_dir, profile, has_profile) {
+    let binding = match select_journal_binding(profiles_dir, profile, has_profile) {
         Ok(binding) => binding,
         Err(failure) => {
             return JournalDispatch::Refused(JournalRefusal {
@@ -892,7 +892,7 @@ fn assess_journal_dispatch(
         }
     };
     let elf = resolve_journal_object(journal_object);
-    let evidence = gather_journal_evidence(root, elf.as_deref());
+    let evidence = gather_journal_evidence(root, elf.as_deref(), &binding);
     let selection = JournalSelection {
         attempts: false,
         journal: true,
@@ -4073,14 +4073,9 @@ mod tests {
 
     #[test]
     fn doctor2_journal_default_refuses_through_admission() {
-        // The journal row judges the default selection through
-        // record admission (passive: no load, no attach): on
-        // controlled eligible fixture evidence the provisional
-        // default refuses at the provisional gate with the
-        // binding code and the failed gate as remedy —
-        // unavailable, never unsupported — and the verdict
-        // refuses with it. Exit 3 either way, so the
-        // live-campaign probe mapping is unchanged.
+        // Without a named profile the running kernel is checked. The
+        // fixture's BTF is garbage, so the row names the first hook it
+        // cannot read and refuses with exit 3.
         let tmp = TestDir::create("memveil-doctor-jdef").expect("scratch");
         let (root, profiles, _) = journal_scratch(&tmp, "7.2.13-test", "", true);
         let opts = doctor2_opts(
@@ -4095,11 +4090,11 @@ mod tests {
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "conversion-journal");
         assert_eq!(rep.caps[0].status, "unavailable");
-        assert_eq!(rep.caps[0].reason, "journal_profile_not_admitted");
+        assert_eq!(rep.caps[0].reason, "journal_hooks_not_usable");
         assert_eq!(rep.caps[0].reason_code, "profile");
         assert!(
-            rep.caps[0].remedy.contains("not admitted"),
-            "journal remedy names the gate: {}",
+            rep.caps[0].remedy.contains("set_memory_decrypted"),
+            "journal remedy names the hook: {}",
             rep.caps[0].remedy
         );
         assert_eq!(rep.verdict, "unavailable");
@@ -4158,6 +4153,7 @@ mod tests {
         write_tmp_bytes(&root.join(format!("boot/config-{release}")), config_bytes);
         let btf_bytes = vec![0x42u8; 256];
         write_tmp_bytes(&root.join("sys/kernel/btf/vmlinux"), &btf_bytes);
+        write_tmp_bytes(&root.join("proc/kallsyms"), b"");
         let object_bytes = vec![0xAAu8; 100];
         let object_path = tmp.path().join("garbage.bpf.o");
         write_tmp_bytes(&object_path, &object_bytes);
@@ -4409,7 +4405,7 @@ mod tests {
         assert_eq!(rep.caps[0].id, "conversion-journal");
         assert_eq!(rep.verdict, "unavailable");
         assert!(
-            rep.summary.contains("journal_profile_not_admitted"),
+            rep.summary.contains("journal_hooks_not_usable"),
             "verdict carries the journal code: {}",
             rep.summary
         );
@@ -4593,11 +4589,11 @@ mod tests {
             &repo("tests/fixtures/elf/cp-ok.o"),
         );
         // Default (unselected) journal over ordinary evidence:
-        // the provisional gate refuses.
+        // the hook check refuses.
         let rep = assess_doctor(&opts);
         assert_eq!(rep.verdict, "unavailable");
         assert!(
-            rep.summary.contains("journal_profile_not_admitted"),
+            rep.summary.contains("journal_hooks_not_usable"),
             "journal refusal wins: {}",
             rep.summary
         );
@@ -4629,12 +4625,12 @@ mod tests {
             &repo("tests/fixtures/elf/cp-ok.o"),
         );
         // Default (unselected) journal over ordinary evidence:
-        // the provisional gate refuses.
+        // the hook check refuses.
         reset_ordinary_manifest_loads();
         let rep = assess_doctor(&opts);
         assert_eq!(rep.verdict, "unavailable");
         assert!(
-            rep.summary.contains("journal_profile_not_admitted"),
+            rep.summary.contains("journal_hooks_not_usable"),
             "journal refusal wins: {}",
             rep.summary
         );

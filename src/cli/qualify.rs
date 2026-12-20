@@ -250,7 +250,7 @@ pub fn qualify_usage() -> String {
         "\n",
         "conversion-journal selects only global wrapper requests/results.\n",
         "Mixed lists also select attempts. Journal callers are off by default.\n",
-        "Provisional journal profiles refuse with exit 3; no unsafe override.\n",
+        "Without a journal profile the running kernel itself is checked.\n",
         "Qualify mints local receipts for ordinary channels only:\n",
         "journal requests refuse with exit 3 (judge journal admission\n",
         "with record or doctor instead). Receipts stay machine-local;\n",
