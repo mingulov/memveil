@@ -22,6 +22,16 @@ work=$(mktemp -d)
 "$MV" report --assessment --format json "$work/first"
 ```
 
+On a confidential guest the guest device (`/dev/sev-guest` or
+`/dev/tdx_guest`) is usually readable only by root. Without root, `doctor`
+then reports `guest: unknown` and these two sources still work, because they
+do not depend on the guest type. The capture records its platform as
+`unverified` and the assessment says so. A denied device is never treated as
+proof of SNP or TDX. To identify the platform, or to use a source that needs
+it, run the same commands with `sudo`; the refusal of such a source says this.
+An `unverified` capture cannot satisfy a policy that names a platform and
+cannot be compared with another capture.
+
 Look at the question, evidence, guest-clock bounds and next check, not just
 the exit code. For example, two valid counter readings with no increase
 can establish **zero increments in that interval**. An unreadable dump

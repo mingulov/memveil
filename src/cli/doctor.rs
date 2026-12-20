@@ -44,8 +44,8 @@ use crate::cli::report::{
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
     CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY,
-    CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, is_adapter_shipped,
-    is_planned_capability,
+    CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, UNVERIFIED_CELL,
+    is_adapter_shipped, is_planned_capability,
 };
 use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
@@ -53,7 +53,7 @@ use crate::platform::btf::read_object_map_bytes;
 use crate::platform::capabilities::attempt_loss_exact;
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, PreflightFacts, detect_environment,
-    platform_cell_for_environment,
+    platform_cell_for_capability, unknown_cell_remedy,
 };
 use crate::platform::host_profile::discover_host_binding;
 use crate::platform::journal_profile::discover_journal_binding;
@@ -1831,17 +1831,23 @@ fn assess_doctor_inner(
         // instead of claiming a cell. The two-axis mapping
         // judges every planned capability, so a Hyper-V
         // verdict maps while an unknown one still refuses.
-        if is_planned_capability(cap)
-            && platform_cell_for_environment(&env.guest, &env.hyperv).is_none()
-        {
+        let cell = platform_cell_for_capability(cap, &env.guest, &env.hyperv);
+        if is_planned_capability(cap) && cell.is_none() {
             entry.status = "unavailable".to_string();
             entry.reason = format!(
                 "platform cell unknown for {cap}: guest tech {}",
                 env.guest.tech
             );
             entry.reason_code = "profile".to_string();
+            entry.remedy = unknown_cell_remedy(&env.guest, &env.hyperv);
             out.caps.push(entry);
             continue;
+        }
+        if is_planned_capability(cap) && cell == Some(UNVERIFIED_CELL) {
+            entry.evidence.push(format!(
+                "guest type unverified; usable without it. To identify it, {}",
+                unknown_cell_remedy(&env.guest, &env.hyperv)
+            ));
         }
         // Hookless caps check alone: pairing census,
         // mapping, or context with the attempt channel
@@ -5901,6 +5907,51 @@ mod tests {
         assert_eq!(rep.caps[0].id, "mapping-inventory");
         assert_ne!(rep.caps[0].status, "unsupported");
         assert_ne!(rep.caps[0].reason_code, "unsupported");
+    }
+
+    #[test]
+    fn doctor2_denied_node_rows_match_record() {
+        // Hookless rows stay usable without the guest type and
+        // say so; a source that needs it names the remedy.
+        for cap in ["mapping-inventory", "exposure-context"] {
+            let rep = assess_doctor(&doctor2_opts(
+                fx("denied-guest-node"),
+                profiles_dir(),
+                cap,
+                &elf("ok.o"),
+                &elf("lc-ok.o"),
+                &elf("cp-ok.o"),
+            ));
+            assert_eq!(rep.guest.tech, "unknown");
+            assert_eq!(rep.caps.len(), 1);
+            assert_eq!(
+                rep.caps[0].status, "available-load-unchecked",
+                "{cap}: {}",
+                rep.caps[0].reason
+            );
+            assert!(
+                rep.caps[0]
+                    .evidence
+                    .iter()
+                    .any(|line| line.contains("guest type unverified") && line.contains("sudo")),
+                "{cap}: {:?}",
+                rep.caps[0].evidence
+            );
+        }
+        let rep = assess_doctor(&doctor2_opts(
+            fx("denied-guest-node"),
+            profiles_dir(),
+            "census",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        ));
+        assert_eq!(rep.caps[0].status, "unavailable");
+        assert!(
+            rep.caps[0].remedy.contains("sudo"),
+            "{}",
+            rep.caps[0].remedy
+        );
     }
 
     #[test]

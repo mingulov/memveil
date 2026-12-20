@@ -1,6 +1,15 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
+## Unreleased
+
+The first run works without root on confidential guests. When the attestation
+device is readable only by root, `mapping-inventory` and `exposure-context`
+record with the platform label `unverified` instead of refusing, and every
+source that needs an identified platform names `sudo` in its refusal. See
+[first run](docs/first-run.md) and
+[format compatibility](docs/format-compatibility.md).
+
 ## 0.5.0 (in development)
 
 Add [behavior profiles](docs/behavior-profile.md): portable local references,

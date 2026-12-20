@@ -18,7 +18,7 @@
 //! the whole comparison with [`InputRefusal`] before any
 //! row runs, so there is never a repaired or guessed row.
 
-use crate::model::exposure::UNITS;
+use crate::model::exposure::{UNITS, UNVERIFIED_CELL};
 use std::collections::BTreeMap;
 
 /// One observed metric inside a persisted capture.
@@ -359,7 +359,8 @@ fn compare_metric(left: &Capture, right: &Capture, metric_id: &str) -> Compariso
             &left_metric.scope,
         );
     }
-    if left.platform_cell != right.platform_cell {
+    // Two unread guest types are not one known platform.
+    if left.platform_cell != right.platform_cell || left.platform_cell == UNVERIFIED_CELL {
         return refused(
             metric_id,
             "incompatible",

@@ -51,6 +51,7 @@ use super::reader::{
     EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, file_state,
     read_evidence,
 };
+use crate::model::exposure::{UNVERIFIED_CELL, is_platform_independent};
 
 /// cpuinfo evidence path.
 pub const P_CPUINFO: &str = "/proc/cpuinfo";
@@ -411,6 +412,50 @@ pub fn platform_cell_for_environment(
         return platform_cell_for_guest(guest);
     }
     None
+}
+
+/// The unreadable guest device node behind an unknown verdict.
+///
+/// `None` when the verdict resolved, contradicts itself, or is
+/// unknown for any other reason.
+fn denied_guest_node(guest: &GuestInfo, hyperv: &HypervInfo) -> Option<&'static str> {
+    if guest.tech != "unknown" || !guest.conflict.is_empty() || !hyperv.conflict.is_empty() {
+        return None;
+    }
+    let denied = |signal: &str| guest.signals.iter().any(|s| s == signal);
+    if denied("sev-node:denied") {
+        Some(P_SEV_NODE)
+    } else if denied("tdx-node:denied") {
+        Some(P_TDX_NODE)
+    } else {
+        None
+    }
+}
+
+/// Coverage label one capability may record on this host.
+///
+/// Every capability takes the exact cell when the platform is
+/// identified. The two hookless scanners read no guest type, so a
+/// device node this user cannot read leaves them usable under
+/// [`UNVERIFIED_CELL`]: the denied node is never promoted to a
+/// technology. Anything else refuses.
+pub fn platform_cell_for_capability(
+    capability: &str,
+    guest: &GuestInfo,
+    hyperv: &HypervInfo,
+) -> Option<&'static str> {
+    platform_cell_for_environment(guest, hyperv).or_else(|| {
+        (is_platform_independent(capability) && denied_guest_node(guest, hyperv).is_some())
+            .then_some(UNVERIFIED_CELL)
+    })
+}
+
+/// How to identify the platform, or `""` when privilege is not
+/// what hides it.
+pub fn unknown_cell_remedy(guest: &GuestInfo, hyperv: &HypervInfo) -> String {
+    denied_guest_node(guest, hyperv).map_or_else(String::new, |node| {
+        format!("rerun with sudo: this user cannot read {node}, so the guest type is unverified")
+    })
 }
 
 /// True when the observed Hyper-V verdict binds one declared
@@ -2444,6 +2489,73 @@ mod tests {
         assert_eq!(env.denied.len(), 1);
         assert_eq!(env.denied[0], "/dev/sev-guest");
         assert!(has_signal(&env.guest.signals, "sev-node:denied"));
+    }
+
+    #[test]
+    fn denied_guest_node_admits_only_hookless_sources_unverified() {
+        use super::{platform_cell_for_capability, unknown_cell_remedy};
+        use crate::model::exposure::{EXPOSURE_CAPABILITIES, UNVERIFIED_CELL};
+        let r = open_evidence_reader(&fx("denied-guest-node")).expect("fixture opens");
+        let env = detect_environment(&r);
+        // The denied node is never promoted to a technology.
+        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
+        for cap in EXPOSURE_CAPABILITIES {
+            let hookless = matches!(cap, "mapping-inventory" | "exposure-context");
+            assert_eq!(
+                platform_cell_for_capability(cap, &env.guest, &env.hyperv),
+                hookless.then_some(UNVERIFIED_CELL),
+                "{cap}"
+            );
+        }
+        let remedy = unknown_cell_remedy(&env.guest, &env.hyperv);
+        assert!(remedy.contains("sudo"), "{remedy}");
+        assert!(remedy.contains("/dev/sev-guest"), "{remedy}");
+    }
+
+    #[test]
+    fn contradicted_or_unexplained_guest_never_reads_as_unverified() {
+        use super::{platform_cell_for_capability, unknown_cell_remedy};
+        let absent = hyperv("absent", "unknown", "unknown", false);
+        let guest = |signal: &str, conflict: &str| GuestInfo {
+            tech: "unknown".to_string(),
+            signals: vec![signal.to_string()],
+            asserted: false,
+            conflict: conflict.to_string(),
+        };
+        for cap in ["mapping-inventory", "exposure-context"] {
+            for bad in [
+                guest("sev-node:denied", "contradiction"),
+                guest("cpu-flags:denied", ""),
+                guest("sev-node:present", ""),
+            ] {
+                assert_eq!(platform_cell_for_capability(cap, &bad, &absent), None);
+                assert_eq!(unknown_cell_remedy(&bad, &absent), "");
+            }
+            let mut contradicted = absent.clone();
+            contradicted.conflict = "contradiction".to_string();
+            let denied = guest("sev-node:denied", "");
+            assert_eq!(
+                platform_cell_for_capability(cap, &denied, &contradicted),
+                None
+            );
+            assert_eq!(unknown_cell_remedy(&denied, &contradicted), "");
+            let tdx = guest("tdx-node:denied", "");
+            assert_eq!(
+                platform_cell_for_capability(cap, &tdx, &absent),
+                Some("unverified")
+            );
+            assert!(unknown_cell_remedy(&tdx, &absent).contains("/dev/tdx_guest"));
+        }
+        // A resolved guest keeps its exact cell.
+        let snp = GuestInfo {
+            tech: "snp".to_string(),
+            ..guest("sev-node:present", "")
+        };
+        assert_eq!(
+            platform_cell_for_capability("mapping-inventory", &snp, &absent),
+            Some("sev-snp")
+        );
     }
 
     #[test]

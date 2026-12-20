@@ -306,6 +306,9 @@ pub const EXPOSURE_SOURCES: [&str; 12] = [
 ];
 /// Exact platform cells.
 pub const PLATFORM_CELLS: [&str; 4] = ["ordinary-linux", "sev-snp", "tdx-standalone", "hyper-v"];
+/// Coverage recorded without an identified platform: the guest device
+/// node exists but this user cannot read it. Not a platform cell.
+pub const UNVERIFIED_CELL: &str = "unverified";
 /// Source reason codes.
 pub const SOURCE_REASONS: [&str; 10] = [
     "none",
@@ -495,6 +498,12 @@ pub fn split_capability_items(want: &str) -> Result<Vec<String>, CapShapeError> 
 /// True for a planned exposure source identifier.
 pub fn is_exposure_source(value: &str) -> bool {
     is_one_of(value, &EXPOSURE_SOURCES)
+}
+
+/// True for the hookless scanners whose meaning does not depend on
+/// the guest technology; only these may record [`UNVERIFIED_CELL`].
+pub fn is_platform_independent(capability: &str) -> bool {
+    matches!(capability, CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT)
 }
 
 /// True for an exact platform cell.
@@ -820,6 +829,11 @@ impl CoverageSource {
         }
     }
 
+    /// True when the guest type was unreadable at collection.
+    pub fn is_unverified(&self) -> bool {
+        self.platform_cell == UNVERIFIED_CELL
+    }
+
     /// Check every field against the frozen catalog lists.
     pub fn validate(&self) -> Result<(), ExposureError> {
         check_closed("source_id", &self.source_id, &EXPOSURE_SOURCES)?;
@@ -829,7 +843,14 @@ impl CoverageSource {
         }
         check_id("profile_id", &self.profile_id)?;
         check_closed("subject_id", &self.subject_id, &SUBJECT_CLASSES)?;
-        check_closed("platform_cell", &self.platform_cell, &PLATFORM_CELLS)?;
+        if !self.is_unverified() {
+            check_closed("platform_cell", &self.platform_cell, &PLATFORM_CELLS)?;
+        } else if !is_platform_independent(&self.capability) {
+            return Err(ExposureError::new(
+                "platform_cell",
+                "capability needs an identified platform",
+            ));
+        }
         check_closed(
             "address_namespace",
             &self.address_namespace,
@@ -1440,6 +1461,9 @@ mod tests {
             assert!(is_platform_cell(value));
         }
         assert!(!is_platform_cell("6.11.0"));
+        // Unverified is the absence of a cell, never a cell a
+        // policy or catalog can name.
+        assert!(!is_platform_cell(UNVERIFIED_CELL));
         for value in SOURCE_REASONS {
             assert!(is_source_reason(value));
         }

@@ -58,8 +58,8 @@ use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::capabilities::{attempt_loss_exact, cap_floor_ok, cap_floor_refusal};
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
-    GuestInfo, HypervInfo, KernelInfo, detect_environment, platform_cell_for_environment,
-    topology_matches,
+    GuestInfo, HypervInfo, KernelInfo, detect_environment, platform_cell_for_capability,
+    topology_matches, unknown_cell_remedy,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::host_profile::discover_host_binding;
@@ -2793,7 +2793,7 @@ fn exposure_cell(
     if !caps.iter().any(|candidate| candidate == cap) {
         return Ok(String::new());
     }
-    match platform_cell_for_environment(guest, hyperv) {
+    match platform_cell_for_capability(cap, guest, hyperv) {
         Some(cell) => Ok(cell.to_string()),
         None => Err(format!(
             "platform cell unknown for {cap}: guest tech {}",
@@ -3157,6 +3157,7 @@ pub fn run_collector_with<W: WriterSource>(
     // profiles, attach, or output. Other channels proceed;
     // a mixed request still refuses as a whole, never
     // records its wired half alone.
+    let cell_fix = unknown_cell_remedy(&env.guest, &env.hyperv);
     let census_cell = match exposure_cell(&precheck.caps, CAP_CENSUS, &env.guest, &env.hyperv) {
         Ok(cell) => cell,
         Err(diagnostic) => {
@@ -3165,7 +3166,7 @@ pub fn run_collector_with<W: WriterSource>(
                 end_reason: String::new(),
                 outcome: String::new(),
                 diagnostic,
-                fix: String::new(),
+                fix: cell_fix.clone(),
                 code: "profile".to_string(),
                 unknown: false,
                 trusted: true,
@@ -3185,7 +3186,7 @@ pub fn run_collector_with<W: WriterSource>(
                 end_reason: String::new(),
                 outcome: String::new(),
                 diagnostic,
-                fix: String::new(),
+                fix: cell_fix.clone(),
                 code: "profile".to_string(),
                 unknown: false,
                 trusted: true,
@@ -3205,7 +3206,7 @@ pub fn run_collector_with<W: WriterSource>(
                 end_reason: String::new(),
                 outcome: String::new(),
                 diagnostic,
-                fix: String::new(),
+                fix: cell_fix.clone(),
                 code: "profile".to_string(),
                 unknown: false,
                 trusted: true,
@@ -3220,7 +3221,7 @@ pub fn run_collector_with<W: WriterSource>(
                 end_reason: String::new(),
                 outcome: String::new(),
                 diagnostic,
-                fix: String::new(),
+                fix: cell_fix.clone(),
                 code: "profile".to_string(),
                 unknown: false,
                 trusted: true,
@@ -3236,7 +3237,7 @@ pub fn run_collector_with<W: WriterSource>(
                     end_reason: String::new(),
                     outcome: String::new(),
                     diagnostic,
-                    fix: String::new(),
+                    fix: cell_fix.clone(),
                     code: "profile".to_string(),
                     unknown: false,
                     trusted: true,
@@ -5312,6 +5313,73 @@ mod tests {
             out.diagnostic
         );
         assert!(out.trusted);
+    }
+
+    #[test]
+    fn service_run_denied_node_hooked_caps_name_the_remedy() {
+        // Sources that need an identified platform refuse and
+        // say how to identify it, before profiles or output.
+        for cap in ["census", "dma-paths", "shared-buffers"] {
+            let mut opts = run_opts();
+            opts.capabilities = cap.to_string();
+            let mut writer = NullWriter;
+            let out = run_collector_with(
+                &fixture("tests/fixtures/capabilities/denied-guest-node"),
+                "/nonexistent-profiles-dir-xyz",
+                opts,
+                &mut writer,
+            );
+            assert_eq!(out.exit_code, EXIT_REFUSAL, "{cap}");
+            assert!(
+                out.diagnostic.contains("platform cell unknown"),
+                "{cap}: {}",
+                out.diagnostic
+            );
+            assert!(out.fix.contains("sudo"), "{cap}: {}", out.fix);
+            assert!(out.fix.contains("/dev/sev-guest"), "{cap}: {}", out.fix);
+        }
+    }
+
+    #[test]
+    fn service_run_denied_node_hookless_caps_pass_the_cell_gate() {
+        // The hookless scanners read no guest type: they pass
+        // the cell gate and stop later, at the missing profiles.
+        for caps in [
+            "mapping-inventory",
+            "exposure-context",
+            "mapping-inventory,exposure-context",
+        ] {
+            let mut opts = run_opts();
+            opts.capabilities = caps.to_string();
+            let mut writer = NullWriter;
+            let out = run_collector_with(
+                &fixture("tests/fixtures/capabilities/denied-guest-node"),
+                "/nonexistent-profiles-dir-xyz",
+                opts,
+                &mut writer,
+            );
+            assert_eq!(out.exit_code, EXIT_REFUSAL, "{caps}");
+            assert!(
+                out.diagnostic.contains("cannot load profiles"),
+                "{caps}: {}",
+                out.diagnostic
+            );
+        }
+        // One source that needs the platform refuses the set.
+        let mut opts = run_opts();
+        opts.capabilities = "mapping-inventory,census".to_string();
+        let mut writer = NullWriter;
+        let out = run_collector_with(
+            &fixture("tests/fixtures/capabilities/denied-guest-node"),
+            "/nonexistent-profiles-dir-xyz",
+            opts,
+            &mut writer,
+        );
+        assert!(
+            out.diagnostic.contains("platform cell unknown for census"),
+            "{}",
+            out.diagnostic
+        );
     }
 
     #[test]

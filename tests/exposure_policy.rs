@@ -389,6 +389,13 @@ fn reader_refuses_malformed_policies() {
     );
     assert_eq!(
         refuse_code(&CLOSED_POLICY.replace(
+            r#""platform": "ordinary-linux""#,
+            r#""platform": "unverified""#
+        )),
+        "unknown-platform"
+    );
+    assert_eq!(
+        refuse_code(&CLOSED_POLICY.replace(
             r#""profile": "synthetic-offline""#,
             r#""profile": "not opaque!!""#
         )),

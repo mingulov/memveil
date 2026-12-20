@@ -399,6 +399,18 @@ pub struct Session {
     pub exposure: SessionExposure,
 }
 
+impl Session {
+    /// True when any source was recorded without an identified platform.
+    pub fn has_unverified_source(&self) -> bool {
+        self.has_exposure
+            && self
+                .exposure
+                .sources
+                .iter()
+                .any(CoverageSource::is_unverified)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct Capture {
     mode: String,

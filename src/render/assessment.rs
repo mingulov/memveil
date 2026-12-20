@@ -11,6 +11,8 @@ use std::fmt::Write as _;
 
 const LIMIT: &str = "Guest evidence only. No observation here can rule out a host read without a guest-visible effect.";
 
+const UNVERIFIED: &str = "Guest type unverified: the guest device node was not readable by the recording user. The observations below do not depend on it; record with sudo to identify the platform.";
+
 fn bounds(bounds: Option<(u64, u64)>) -> String {
     bounds.map_or_else(|| "null".into(), |(a, b)| format!("[\"{a}\",\"{b}\"]"))
 }
@@ -128,9 +130,10 @@ fn optional_sources_json(out: &mut String, session: &Session) {
             write!(
                 out,
                 concat!(
-                    ",\"phase\":{},\"profile\":{},\"reason\":{},\"declared_window_ns\":{},",
+                    ",\"platform_cell\":{},\"phase\":{},\"profile\":{},\"reason\":{},\"declared_window_ns\":{},",
                     "\"detail\":{},\"terminal\":{}"
                 ),
+                q(&s.platform_cell),
                 q(&s.phase),
                 q(&s.profile_id),
                 q(&s.reason),
@@ -237,6 +240,9 @@ pub(crate) fn render(
         let e = escape_text;
         writeln!(out, "MemVeil first-run assessment\nGuest declaration: {} ({}, synthetic={}; external appraisal not assessed). Report coverage: {}; event integrity: {}.\n{LIMIT}",
             e(&session.env_mode), provenance, session.synthetic, e(&rep.verdict.name), e(&rep.integrity_status)).unwrap();
+        if session.has_unverified_source() {
+            writeln!(out, "{UNVERIFIED}").unwrap();
+        }
         if let Some(b) = workload {
             match b.receipt {
                 Some(receipt) => writeln!(out, "Local controller reports completion {}..{} ns; active follow-up {}; path unconfirmed.", receipt.completion_earliest_ns, receipt.completion_latest_ns, if b.follow_up_complete() { "reached" } else { "incomplete" }).unwrap(),
