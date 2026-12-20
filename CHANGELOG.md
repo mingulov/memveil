@@ -33,6 +33,10 @@ application encrypts its traffic.
 device without a uuid: its type is readable only by root, so it is unknown. Swap
 on LVM thin volumes and on md partitions is now followed to the disk.
 
+The README and the support page explain why MemVeil exists and what it cannot
+tell you. The first-run assessment prints its trust model in one line (JSON:
+`trust_model`).
+
 ## 0.5.0 (in development)
 
 Add [behavior profiles](docs/behavior-profile.md): portable local references,

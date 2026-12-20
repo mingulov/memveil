@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 const LIMIT: &str = "Guest evidence only. No observation here can rule out a host read without a guest-visible effect.";
+const TRUST: &str = "Trust model: an honest guest kernel that may have bugs. A hostile kernel can fake every result here.";
 
 const UNVERIFIED: &str = "Guest type unverified: the guest device node was not readable by the recording user. The observations below do not depend on it; record with sudo to identify the platform.";
 
@@ -219,10 +220,10 @@ pub(crate) fn render(
             "\"capture\":{{\"integrity\":{},\"commitment\":{},\"coverage_verdict\":{},",
             "\"synthetic_declared\":{},\"provenance\":{},\"mode_declared\":{},\"detection_declared\":{},",
             "\"attestation_declared\":{},\"external_appraisal\":\"not-assessed\",\"attestation_used\":false,\"window_ns\":{}}},",
-            "\"limitation\":{},\"workload_boundary\":{},\"journal\":{},\"source_declarations\":["),
+            "\"limitation\":{},\"trust_model\":{},\"workload_boundary\":{},\"journal\":{},\"source_declarations\":["),
             empty_null(&rep.integrity_status), empty_null(&rep.commitment_status), q(&rep.verdict.name),
             session.synthetic, q(provenance), q(&session.env_mode), q(&session.env_detection),
-            q(&session.env_attestation), bounds(Some((rep.window_start_ns, rep.window_end_ns))), q(LIMIT), workload_json(workload), journal_json(session)).unwrap();
+            q(&session.env_attestation), bounds(Some((rep.window_start_ns, rep.window_end_ns))), q(LIMIT), q(TRUST), workload_json(workload), journal_json(session)).unwrap();
         optional_sources_json(&mut out, session);
         out.push_str("],\"questions\":[");
         for (i, row) in rows.iter().enumerate() {
@@ -267,7 +268,7 @@ pub(crate) fn render(
         out.push_str("}\n");
     } else {
         let e = escape_text;
-        writeln!(out, "MemVeil first-run assessment\nGuest declaration: {} ({}, synthetic={}; external appraisal not assessed). Report coverage: {}; event integrity: {}.\n{LIMIT}",
+        writeln!(out, "MemVeil first-run assessment\nGuest declaration: {} ({}, synthetic={}; external appraisal not assessed). Report coverage: {}; event integrity: {}.\n{LIMIT}\n{TRUST}",
             e(&session.env_mode), provenance, session.synthetic, e(&rep.verdict.name), e(&rep.integrity_status)).unwrap();
         if session.has_unverified_source() {
             writeln!(out, "{UNVERIFIED}").unwrap();

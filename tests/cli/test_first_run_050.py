@@ -49,6 +49,13 @@ class FirstRunAcceptance(unittest.TestCase):
                           'profile', 'next_check', 'time_ns', 'observations'):
                 self.assertIn(field, q)
 
+    def test_every_view_states_that_a_hostile_kernel_can_fake_it(self):
+        text = assess(CAPTURE)
+        self.assertEqual(text.returncode, 0, text.stderr)
+        doc = json.loads(assess(CAPTURE, '--format', 'json').stdout)
+        self.assertIn('hostile kernel', doc['trust_model'])
+        self.assertIn(doc['trust_model'], text.stdout.splitlines())
+
     def test_authored_rule_reveals_contradiction_and_unrelated_unknown(self):
         proc = assess(CAPTURE, '--format', 'json', '--strict', '--policy', str(POLICY))
         self.assertEqual(proc.returncode, 5, proc.stderr)
