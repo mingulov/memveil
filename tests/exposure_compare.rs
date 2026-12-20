@@ -351,6 +351,47 @@ fn device_binding_change_refuses_all_metrics() {
     );
 }
 
+// case: unverified-platform
+#[test]
+fn two_unverified_platforms_never_compare_as_the_same_one() {
+    let left = capture(
+        "cap-left-013",
+        "idle-snapshot",
+        41,
+        "unverified",
+        standard_meanings(),
+        1000,
+        2000,
+        "guest_monotonic_active",
+        false,
+        false,
+        vec![metric(
+            "shared-bytes",
+            Some(8192),
+            None,
+            "bytes",
+            "guest-direct-map",
+            "census-direct-map",
+            true,
+        )],
+    );
+    let mut right = left.clone();
+    right.evidence_id = "cap-right-013".to_string();
+    let rows = compare_captures(&left, &right).expect("valid comparison inputs");
+    assert_eq!(
+        rows,
+        vec![refused_row(
+            "shared-bytes",
+            "incompatible",
+            "device-binding-mismatch",
+            "cap-left-013",
+            "cap-right-013",
+            "bytes",
+            "guest-direct-map",
+        )]
+    );
+}
+
 // case: source-meaning-change
 #[test]
 fn meaning_change_refuses_only_its_source() {

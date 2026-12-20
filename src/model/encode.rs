@@ -2663,6 +2663,41 @@ mod tests {
     }
 
     #[test]
+    fn unverified_cell_round_trips_for_hookless_sources_only() {
+        use super::super::exposure::{CoverageSource, UNVERIFIED_CELL};
+        use super::super::session::SessionExposure;
+        let mut s = base_session();
+        s.has_integrity = true;
+        s.has_exposure = true;
+        s.exposure = SessionExposure {
+            sources: vec![CoverageSource {
+                source_id: "mapping-inventory-scan".to_string(),
+                capability: "mapping-inventory".to_string(),
+                platform_cell: UNVERIFIED_CELL.to_string(),
+                ..CoverageSource::example()
+            }],
+            objects: vec![],
+            samples: vec![],
+        };
+        let text = encode_session(&s).unwrap();
+        let back = parse_session(text.as_bytes()).unwrap();
+        assert!(back.has_unverified_source());
+        assert_eq!(encode_session(&back).unwrap(), text);
+        // A source that needs the platform cannot claim the label,
+        // written or read.
+        s.exposure.sources[0] = CoverageSource {
+            platform_cell: UNVERIFIED_CELL.to_string(),
+            ..CoverageSource::example()
+        };
+        assert!(encode_session(&s).is_err());
+        let forged = text
+            .replace("mapping-inventory-scan", "sharing-census")
+            .replace("\"mapping-inventory\"", "\"census\"");
+        assert_ne!(forged, text);
+        assert!(parse_session(forged.as_bytes()).is_err());
+    }
+
+    #[test]
     fn session_exposure_counts_sort_canonically() {
         use super::super::exposure::BaselineSample;
         use super::super::session::SessionExposure;

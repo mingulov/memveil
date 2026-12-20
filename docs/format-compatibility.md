@@ -44,6 +44,11 @@ Session 0.3.4 is emitted only for an explicitly requested workload boundary.
 It requires finalized event integrity and metadata commitment v4, and carries
 a versioned local-controller declaration and native timing metadata. Existing
 event versions and ordinary, unmarked capture formats do not change.
+Sessions 0.3.2 to 0.3.4 also accept the `unverified` platform label on
+`mapping-inventory` and `exposure-context` coverage: the guest device node was
+not readable by the recording user. It is not a platform cell. This widened
+those three formats in place, so the 0.5.0 binary refuses a capture that
+carries the label; captures without it are unchanged in both directions.
 Fields introduced in a later version are refused in older documents. Session
 0.1.1/0.1.2/0.1.3 can carry optional `boot_id`. Report 0.1.2 adds the required
 verdict, and 0.1.3 adds `LONG_LIVED_NOT_EVALUATED`. Reports are output only;
@@ -117,7 +122,7 @@ from these formats.
   their versions per record). The [policy reader](exposure-policy.md)
   accepts exposure policies 0.2.0 and 0.1.0. Policy 0.3.0 specifies
   a directional copy cap over a whole capture. No schema number may
-  be reused. Old schema files remain immutable.
+  be reused. Schemas of superseded versions stay as published.
 
 The [integrity and recovery contract](capture-integrity.md) specifies the
 required fields, literal-byte verification, quality demotion, durable

@@ -1062,7 +1062,8 @@
             "ordinary-linux",
             "sev-snp",
             "tdx-standalone",
-            "hyper-v"
+            "hyper-v",
+            "unverified"
           ]
         },
         "address_namespace": {
