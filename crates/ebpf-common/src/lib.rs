@@ -1268,10 +1268,13 @@ pub const MV_DMA_DIR_BIDIRECTIONAL: u16 = 0;
 pub const MV_DMA_DIR_TO_DEVICE: u16 = 1;
 pub const MV_DMA_DIR_FROM_DEVICE: u16 = 2;
 pub const MV_DMA_DIR_NONE: u16 = 3;
-/// DMA flags bit: queue num saturated at 0xFFFF. The
-/// only flag bit the wire admits; every other bit
-/// rejects.
+/// DMA flags bit: queue num saturated at 0xFFFF. Queue
+/// kinds only.
 pub const MV_DMA_FLAG_NUM_SATURATED: u16 = 1 << 1;
+/// DMA flags bit: the driver mapped or unmapped a physical
+/// range directly, without the page wrappers. Map and unmap
+/// kinds only. Every other bit rejects.
+pub const MV_DMA_FLAG_DIRECT: u16 = 1 << 2;
 /// Saturated queue num spelling.
 pub const MV_DMA_NUM_SATURATED: u16 = 0xFFFF;
 /// In-probe queue row states: active, idle, retired,
@@ -1326,7 +1329,7 @@ pub struct DmaRecord {
     pub version: u16,
     /// Kind, one of `MV_DM_*`.
     pub kind: u16,
-    /// Flags, 0 except [`MV_DMA_FLAG_NUM_SATURATED`].
+    /// Flags: `MV_DMA_FLAG_*`, else 0.
     pub flags: u16,
     /// Direction, raw 0..3 on op kinds, 0 on queue kinds.
     pub dir: u16,
@@ -1367,7 +1370,7 @@ impl DmaRecord {
 pub struct Dma {
     /// Kind, one of `MV_DM_*`.
     pub kind: u16,
-    /// Flags, 0 except [`MV_DMA_FLAG_NUM_SATURATED`].
+    /// Flags: `MV_DMA_FLAG_*`, else 0.
     pub flags: u16,
     /// Direction, raw 0..3 on op kinds, 0 on queue kinds.
     pub dir: u16,
@@ -1439,10 +1442,14 @@ pub fn decode_dma(buf: &[u8]) -> Result<Dma, DecodeError> {
         return Err(DecodeError::Kind);
     }
     let flags = read_le16(buf, MV_DMA_OFF_FLAGS);
-    if flags & !MV_DMA_FLAG_NUM_SATURATED != 0 {
-        return Err(DecodeError::Flags);
-    }
-    if flags != 0 && !dma_is_queue(kind) {
+    let admitted = if dma_is_queue(kind) {
+        MV_DMA_FLAG_NUM_SATURATED
+    } else if kind == MV_DMA_OP_MAP || kind == MV_DMA_OP_UNMAP {
+        MV_DMA_FLAG_DIRECT
+    } else {
+        0
+    };
+    if flags & !admitted != 0 {
         return Err(DecodeError::Flags);
     }
     let dir = read_le16(buf, MV_DMA_OFF_DIR);
@@ -2258,6 +2265,33 @@ mod tests {
         let record = decode_dma(&saturated).expect("saturated queue decodes");
         assert_eq!(record.flags, MV_DMA_FLAG_NUM_SATURATED);
         assert_eq!(record.num_or_nents, MV_DMA_NUM_SATURATED);
+    }
+
+    #[test]
+    fn dma_direct_flag_belongs_to_maps_and_unmaps() {
+        let flagged = |mut bytes: [u8; MV_DMA_LEN], kind: u16, token: u64| {
+            bytes[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2].copy_from_slice(&kind.to_le_bytes());
+            bytes[MV_DMA_OFF_TOKEN..MV_DMA_OFF_TOKEN + 8].copy_from_slice(&token.to_le_bytes());
+            bytes[MV_DMA_OFF_FLAGS..MV_DMA_OFF_FLAGS + 2]
+                .copy_from_slice(&MV_DMA_FLAG_DIRECT.to_le_bytes());
+            decode_dma(&bytes).map(|record| record.flags)
+        };
+        assert_eq!(
+            flagged(dma_op_bytes(), MV_DMA_OP_MAP, 9),
+            Ok(MV_DMA_FLAG_DIRECT)
+        );
+        assert_eq!(
+            flagged(dma_op_bytes(), MV_DMA_OP_UNMAP, 0),
+            Ok(MV_DMA_FLAG_DIRECT)
+        );
+        assert_eq!(
+            flagged(dma_op_bytes(), MV_DMA_OP_ALLOC, 9),
+            Err(DecodeError::Flags)
+        );
+        assert_eq!(
+            flagged(dma_queue_bytes(), MV_DMA_QUEUE_CREATE, 9),
+            Err(DecodeError::Flags)
+        );
     }
 
     #[test]

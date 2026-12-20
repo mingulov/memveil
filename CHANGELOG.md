@@ -10,6 +10,19 @@ source that needs an identified platform names `sudo` in its refusal. See
 [first run](docs/first-run.md) and
 [format compatibility](docs/format-compatibility.md).
 
+`dma-paths` records direct `dma_map_phys` and `dma_unmap_phys` calls where the
+running kernel has them. Block devices on 7.0 map this way and were missed
+while the source read `available`. Nested calls from the page wrappers count
+once.
+
+The `dma-virtio-paths` row is now `partial` (`channel-not-recorded`) when the
+kernel has DMA entry points that no hook records. `doctor` and the capture name
+them. Current kernels have at least one, so a policy that needs this source
+complete will report the gap.
+
+A DMA capture that is still busy when it closes ends as a partial capture with
+exact totals. It used to exit 1 without a message.
+
 ## 0.5.0 (in development)
 
 Add [behavior profiles](docs/behavior-profile.md): portable local references,

@@ -128,18 +128,21 @@ pub const DM_HOOK_NAMES: [&str; 16] = [
     "fentry:dma_free_attrs",
 ];
 
+/// Hook names for direct physical-range maps and unmaps.
+pub const DM_DIRECT_HOOK_NAMES: [&str; 2] = ["fexit:dma_map_phys", "fentry:dma_unmap_phys"];
+
 /// Most queue lines retained per window: the in-probe
 /// table size. Events for further identities stay
 /// unlinked unknown samples with alias_unknown instead
 /// of minting.
 pub const DMA_MAX_LINES: usize = 1024;
 
-/// Admit the sixteen dma hooks under gphys: the only
+/// Admit every dma hook name under gphys: the only
 /// registry change dma needs, since linked completions
 /// pair through the existing pending store and unlinked
 /// completions through the existing wire path.
 pub fn admit_dma_hooks(registry: &mut CorrelationRegistry) -> Result<(), CorrelationError> {
-    for hook in DM_HOOK_NAMES {
+    for hook in DM_HOOK_NAMES.into_iter().chain(DM_DIRECT_HOOK_NAMES) {
         registry.admit_hook(hook, DM_NAMESPACE_GPHYS)?;
     }
     Ok(())
@@ -162,6 +165,8 @@ pub struct OpCompletion {
     pub dir: u16,
     /// Mapped nents for op-map, else 0.
     pub nents: u16,
+    /// True for a direct physical-range map or unmap.
+    pub direct: bool,
     /// Entry nanoseconds (0 when the entry is unknown).
     pub entry_ns: u64,
     /// Exit nanoseconds.

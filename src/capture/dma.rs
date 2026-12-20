@@ -2,7 +2,8 @@
 //! DMA producer: outer completions plus virtio queue-use observations.
 //!
 //! The dma tracing transport mirrors the lifetimes one: sixteen
-//! programs over twelve kernel functions emit MVDM v1 records on
+//! programs over twelve kernel functions, plus an optional group for
+//! kernels that map physical ranges directly, emit MVDM v1 records on
 //! the `mv_dma` ring, and this module loads, attaches, polls,
 //! decodes, and closes that source. Queue identity reads through
 //! three host-resolved member offsets; outer completions resolve
@@ -12,14 +13,14 @@
 //! NO_TASK_NAMES, NO_DEVICE_NAMES.
 
 use super::dma_ledger::{OpCompletion, QueueObservation};
-use crate::bpf::attach::{AttachKind, AttachSpec};
+use crate::bpf::attach::{AttachKind, AttachSpec, dma_phys_specs};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
-use crate::platform::btf::resolve_btf_member;
+use crate::platform::btf::{btf_funcs_present, read_btf_func_sig, resolve_btf_member};
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
-use crate::platform::profiles::read_live_btf;
+use crate::platform::profiles::{frozen_sig_matches, read_live_btf};
 use crate::platform::reader::{open_evidence_reader, read_host_file};
 use crate::platform::runtime::embedded_object;
 use aya::maps::{Array, Map, MapData, RingBuf};
@@ -28,9 +29,10 @@ use aya::programs::fexit::FExitLinkId;
 use aya::programs::{FEntry, FExit};
 use aya::{Btf, Ebpf, EbpfLoader};
 use memveil_ebpf_common::{
-    Dma, MV_DMA_FLAG_NUM_SATURATED, MV_DMA_OP_ALLOC, MV_DMA_OP_FREE, MV_DMA_OP_MAP,
-    MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE, MV_DMA_QUEUE_RETIRE, MV_DMA_QUEUE_USE, MV_DMA_USE_ADD,
-    MV_DMA_USE_COMPLETE, MV_DMA_USE_KICK, MV_DMA_USE_NOTIFY, decode_dma, mv_dm_offset_usable,
+    Dma, MV_DMA_FLAG_DIRECT, MV_DMA_FLAG_NUM_SATURATED, MV_DMA_OP_ALLOC, MV_DMA_OP_FREE,
+    MV_DMA_OP_MAP, MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE, MV_DMA_QUEUE_RETIRE, MV_DMA_QUEUE_USE,
+    MV_DMA_USE_ADD, MV_DMA_USE_COMPLETE, MV_DMA_USE_KICK, MV_DMA_USE_NOTIFY, decode_dma,
+    mv_dm_offset_usable,
 };
 use std::time::{Duration, Instant};
 
@@ -82,6 +84,10 @@ impl DmaScope {
             .filter(move |spec| self.includes_target(&spec.target_a))
     }
 
+    fn wants_phys(self) -> bool {
+        self == Self::Full
+    }
+
     fn includes_record(self, observation: &DmaObservation) -> bool {
         self == Self::Full
             || matches!(observation, DmaObservation::Op(completion) if completion.nents == 0)
@@ -101,6 +107,58 @@ pub const DMA_PROFILE_NOT_ADMITTED: &str = "dma_profile_not_admitted";
 
 /// Admission control block length in bytes.
 pub const CONTROL_LEN: usize = 48;
+
+/// The direct physical-range functions, with the signatures the probe reads.
+const PHYS_SIGNATURES: [(&str, &str); 2] = [
+    (
+        "dma_map_phys",
+        "dma_addr_t dma_map_phys(struct device *dev, phys_addr_t phys, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+    ),
+    (
+        "dma_unmap_phys",
+        "void dma_unmap_phys(struct device *dev, dma_addr_t addr, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+    ),
+];
+
+/// Kernel DMA entry points that no hook records when the kernel has them.
+/// `dma_map_resource` ends in `dma_map_phys` where that exists.
+const UNRECORDED_PATHS: [&str; 7] = [
+    "dma_map_phys",
+    "dma_unmap_phys",
+    "dma_map_resource",
+    "dma_map_sgtable",
+    "dma_iova_link",
+    "dma_alloc_pages",
+    "dma_alloc_noncontiguous",
+];
+
+/// True when live BTF declares both direct functions as the probe reads them.
+pub(crate) fn phys_hooks_supported(btf: &[u8]) -> bool {
+    PHYS_SIGNATURES.iter().all(|(function, frozen)| {
+        let live = read_btf_func_sig(btf, function);
+        live.ok && frozen_sig_matches(&live, frozen, function)
+    })
+}
+
+/// DMA entry points this kernel has and the capture does not record.
+/// `phys` tells whether the direct hooks are live.
+pub(crate) fn unrecorded_paths(btf: &[u8], phys: bool) -> Vec<String> {
+    let Some(present) = btf_funcs_present(btf, &UNRECORDED_PATHS) else {
+        return vec!["unknown".to_string()];
+    };
+    UNRECORDED_PATHS
+        .iter()
+        .zip(present)
+        .filter(|(name, present)| {
+            let direct = matches!(
+                **name,
+                "dma_map_phys" | "dma_unmap_phys" | "dma_map_resource"
+            );
+            *present && !(phys && direct)
+        })
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
 
 /// Live BTF path for offset resolution.
 const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
@@ -177,7 +235,7 @@ pub const DM_CNT_DEV_EXHAUSTION: usize = 17;
 /// Saturated queue nums emitted.
 pub const DM_CNT_SATURATED_NUM: usize = 18;
 /// Reserved counter.
-pub const DM_CNT_RESERVED: usize = 19;
+pub const DM_CNT_PHYS_EXITS: usize = 19;
 
 /// Sticky overflow bit: a queue-row update took the
 /// generation-overlap fallback. Bits 0-14 keep their
@@ -236,6 +294,10 @@ pub trait DmaKernel {
     fn prepare(&mut self, control: &[u8]) -> OpOut;
     /// Attach the dma hooks.
     fn attach(&mut self) -> OpOut;
+    /// DMA entry points of this kernel that the attached hooks do not record.
+    fn unrecorded(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Write the admission control block with readback.
     fn control(&mut self, value: &[u8]) -> OpOut;
     /// Poll one ring record, waiting at most `timeout_ms`.
@@ -316,6 +378,7 @@ pub fn normalize_dma(record: &Dma, ordinal: u64) -> Option<DmaObservation> {
                 } else {
                     0
                 },
+                direct: record.flags & MV_DMA_FLAG_DIRECT != 0,
                 entry_ns: record.entry_ns,
                 exit_ns: record.exit_ns,
                 result: record.result,
@@ -419,6 +482,27 @@ enum DmaLink {
     Exit { program: String, id: FExitLinkId },
 }
 
+/// Load and attach one program; `None` on any failure.
+fn attach_spec(bpf: &mut Ebpf, spec: &AttachSpec, live_btf: &Btf) -> Option<DmaLink> {
+    let raw = bpf.program_mut(&spec.program)?;
+    let program = spec.program.clone();
+    match spec.kind {
+        AttachKind::FEntry => {
+            let typed: &mut FEntry = raw.try_into().ok()?;
+            typed.load(&spec.target_a, live_btf).ok()?;
+            let id = typed.attach().ok()?;
+            Some(DmaLink::Enter { program, id })
+        }
+        AttachKind::FExit => {
+            let typed: &mut FExit = raw.try_into().ok()?;
+            typed.load(&spec.target_a, live_btf).ok()?;
+            let id = typed.attach().ok()?;
+            Some(DmaLink::Exit { program, id })
+        }
+        AttachKind::Tracepoint => None,
+    }
+}
+
 /// One owned native dma session.
 struct NativeSession {
     /// Loaded object; dropped on close.
@@ -494,18 +578,21 @@ pub struct PreflightVerdict {
     pub unknown: bool,
     /// Resolved offsets in slot order.
     pub offsets: [u64; 3],
+    /// Entry points of this kernel that no hook will record.
+    pub unrecorded: Vec<String>,
     /// Refusal reason when not ok.
     pub reason: String,
 }
 
 /// True when the embedded-style object bytes parse with the
-/// sixteen dma programs and the nine frozen maps.
+/// sixteen dma programs, the direct-map group and the nine frozen maps.
 pub fn check_dma_object_geometry(elf: &[u8]) -> bool {
     let object = match aya_obj::Object::parse(elf) {
         Ok(object) => object,
         Err(_) => return false,
     };
-    let specs = dma_attach_specs();
+    let mut specs = dma_attach_specs();
+    specs.extend(dma_phys_specs());
     if object.programs.len() != specs.len() {
         return false;
     }
@@ -542,12 +629,14 @@ pub(crate) fn dma_preflight(root: &str, scope: DmaScope) -> PreflightVerdict {
         ok: false,
         unknown: false,
         offsets: [0; 3],
+        unrecorded: Vec::new(),
         reason,
     };
     let unknown_verdict = |reason: String| PreflightVerdict {
         ok: false,
         unknown: true,
         offsets: [0; 3],
+        unrecorded: Vec::new(),
         reason,
     };
     let Some(elf) = embedded_object("dma") else {
@@ -568,6 +657,8 @@ pub(crate) fn dma_preflight(root: &str, scope: DmaScope) -> PreflightVerdict {
         }
         return refused_verdict(format!("dma offsets unavailable: {}", bread.reason));
     }
+    let phys = scope.wants_phys() && phys_hooks_supported(&btf);
+    let unrecorded = unrecorded_paths(&btf, phys);
     // The limited program set never reads a queue or virtio member.
     // Live BTF and every remaining hook signature are still required.
     if scope == DmaScope::PageCoherent {
@@ -575,6 +666,7 @@ pub(crate) fn dma_preflight(root: &str, scope: DmaScope) -> PreflightVerdict {
             ok: true,
             unknown: false,
             offsets: [0; 3],
+            unrecorded,
             reason: String::new(),
         };
     }
@@ -618,6 +710,7 @@ pub(crate) fn dma_preflight(root: &str, scope: DmaScope) -> PreflightVerdict {
             ok: true,
             unknown: false,
             offsets,
+            unrecorded,
             reason: String::new(),
         },
         None => refused_verdict("dma offsets unavailable: member unusable".to_string()),
@@ -638,6 +731,8 @@ pub struct NativeDma {
     preflighted_offsets: Option<[u64; 3]>,
     /// The admitted program set; full is the default.
     scope: DmaScope,
+    /// Entry points left unrecorded, known once attached.
+    unrecorded: Vec<String>,
     /// Owned session while open.
     session: Option<NativeSession>,
 }
@@ -649,6 +744,7 @@ impl NativeDma {
             elf: Vec::new(),
             preflighted_offsets: None,
             scope: DmaScope::Full,
+            unrecorded: Vec::new(),
             session: None,
         }
     }
@@ -795,57 +891,7 @@ impl DmaKernel for NativeDma {
             Err(_) => return refused("dma attach failed"),
         };
         for spec in self.scope.attach_specs() {
-            let loaded = match spec.kind {
-                AttachKind::FEntry => session
-                    .bpf
-                    .program_mut(&spec.program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FEntry, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .is_some_and(|typed| typed.load(&spec.target_a, &live_btf).is_ok()),
-                AttachKind::FExit => session
-                    .bpf
-                    .program_mut(&spec.program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FExit, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .is_some_and(|typed| typed.load(&spec.target_a, &live_btf).is_ok()),
-                AttachKind::Tracepoint => false,
-            };
-            if !loaded {
-                Self::detach_links(session);
-                return refused("dma attach failed");
-            }
-            let link = match spec.kind {
-                AttachKind::FEntry => session
-                    .bpf
-                    .program_mut(&spec.program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FEntry, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .and_then(|typed| typed.attach().ok())
-                    .map(|id| DmaLink::Enter {
-                        program: spec.program.clone(),
-                        id,
-                    }),
-                AttachKind::FExit => session
-                    .bpf
-                    .program_mut(&spec.program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FExit, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .and_then(|typed| typed.attach().ok())
-                    .map(|id| DmaLink::Exit {
-                        program: spec.program.clone(),
-                        id,
-                    }),
-                AttachKind::Tracepoint => None,
-            };
-            match link {
+            match attach_spec(&mut session.bpf, &spec, &live_btf) {
                 Some(link) => session.links.push(link),
                 None => {
                     Self::detach_links(session);
@@ -853,10 +899,41 @@ impl DmaKernel for NativeDma {
                 }
             }
         }
+        // The kernel decides, not its version: distributions backport these
+        // functions. A kernel that refuses them keeps the wrappers above.
+        let btf = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES).unwrap_or_default();
+        let mut phys = self.scope.wants_phys() && phys_hooks_supported(&btf);
+        if phys {
+            let outer = session.links.len();
+            for spec in dma_phys_specs() {
+                match attach_spec(&mut session.bpf, &spec, &live_btf) {
+                    Some(link) => session.links.push(link),
+                    None => {
+                        phys = false;
+                        break;
+                    }
+                }
+            }
+            if !phys {
+                let partial = session.links.split_off(outer);
+                let kept = std::mem::replace(&mut session.links, partial);
+                let detached = Self::detach_links(session);
+                session.links = kept;
+                if !detached {
+                    Self::detach_links(session);
+                    return refused("dma attach failed");
+                }
+            }
+        }
+        self.unrecorded = unrecorded_paths(&btf, phys);
         OpOut {
             ok: true,
             message: String::new(),
         }
+    }
+
+    fn unrecorded(&self) -> Vec<String> {
+        self.unrecorded.clone()
     }
 
     fn control(&mut self, value: &[u8]) -> OpOut {
@@ -1124,6 +1201,10 @@ pub struct DmaCapture {
     pub drained: u64,
     /// Undecodable or over-retention records counted, never silent.
     pub invalid_records: u64,
+    /// The part of `invalid_records` that was valid but past the bound.
+    pub not_retained: u64,
+    /// Entry points of this kernel that no hook records.
+    pub unrecorded: Vec<String>,
     /// True once any loss is evidenced.
     pub transport_loss: bool,
 }
@@ -1172,6 +1253,7 @@ impl DmaCapture {
         }
         if self.queues.len() + self.ops.len() >= DMA_MAX_RETAINED {
             self.invalid_records += 1;
+            self.not_retained += 1;
             self.transport_loss = true;
             return Consumed::Capped;
         }
@@ -1260,16 +1342,18 @@ pub fn build_dma_coverage(
     let lossy = capture.transport_loss || !close.ok();
     let scope = DmaScope::for_profile(profile_id);
     let limited = scope == DmaScope::PageCoherent;
+    // A kernel path without a hook is a gap even when nothing was lost.
+    let gaps = limited || !capture.unrecorded.is_empty();
     let (status, reason) = if lossy {
         ("partial", "quarantined")
-    } else if limited {
+    } else if gaps {
         // This is a deliberate subset of the existing source, not a
         // new source id or a claim that the full catalog was observed.
         ("partial", "channel-not-recorded")
     } else {
         ("available", "none")
     };
-    let detail = if lossy || limited {
+    let detail = if lossy || gaps {
         "partial"
     } else {
         "complete_for_scope"
@@ -1298,8 +1382,8 @@ pub fn build_dma_coverage(
                 loss: None,
             },
             ChannelQuality {
-                status: if limited { "partial" } else { settled }.to_string(),
-                loss: if limited { None } else { settled_loss },
+                status: if gaps { "partial" } else { settled }.to_string(),
+                loss: if gaps { None } else { settled_loss },
             },
             ChannelQuality {
                 status: "complete_for_scope".to_string(),
@@ -1460,12 +1544,13 @@ mod tests {
     fn embedded_object_parses_with_frozen_inventory() {
         // Offline loadable-shape proof (no kernel needed):
         // the embedded object parses, carries the sixteen
-        // frozen programs and nine frozen maps, and keeps
+        // frozen programs, the seven optional direct-map
+        // programs and nine frozen maps, and keeps
         // BTF for the verifier.
         let bytes = crate::platform::runtime::embedded_object("dma").expect("dma object embedded");
         assert!(check_dma_object_geometry(bytes), "dma geometry gates");
         let object = aya_obj::Object::parse(bytes).expect("object parses");
-        assert_eq!(object.programs.len(), 16);
+        assert_eq!(object.programs.len(), 16 + dma_phys_specs().len());
         assert_eq!(object.maps.len(), EXPECTED_DM_MAPS.len());
         assert!(object.btf.is_some(), "object keeps BTF");
     }
@@ -1522,6 +1607,189 @@ mod tests {
         assert!(kinds.iter().skip(5).all(|kind| *kind == AttachKind::FEntry));
     }
 
+    /// Minimal BTF: the named functions, each with the prototype of one
+    /// direct-map function (`wide` selects a 64-bit or a 32-bit size_t).
+    fn phys_btf(names: &[&str], wide: bool) -> Vec<u8> {
+        let mut strings = vec![0u8];
+        let mut name = |text: &str| {
+            let at = strings.len() as u32;
+            strings.extend_from_slice(text.as_bytes());
+            strings.push(0);
+            at
+        };
+        let mut types: Vec<u32> = Vec::new();
+        let bits = if wide { 64 } else { 32 };
+        // 1 int, 2 struct device, 3 pointer, 4 phys_addr_t, 5 size_t,
+        // 6 enum, 7 long unsigned int, 8 dma_addr_t, 9 u32-sized base.
+        types.extend([name("u64"), 1 << 24, 8, 64]);
+        types.extend([name("device"), 4 << 24, 0]);
+        types.extend([0, 2 << 24, 2]);
+        types.extend([name("phys_addr_t"), 8 << 24, 1]);
+        types.extend([name("size_t"), 8 << 24, 9]);
+        types.extend([name("dma_data_direction"), 6 << 24, 4]);
+        types.extend([name("long unsigned int"), 1 << 24, 8, 64]);
+        types.extend([name("dma_addr_t"), 8 << 24, 1]);
+        types.extend([name("base"), 1 << 24, bits / 8, bits]);
+        // 10 map prototype, 11 unmap prototype.
+        types.extend([0, (13 << 24) | 5, 8]);
+        for (param, ty) in [
+            ("dev", 3),
+            ("phys", 4),
+            ("size", 5),
+            ("dir", 6),
+            ("attrs", 7),
+        ] {
+            types.extend([name(param), ty]);
+        }
+        types.extend([0, (13 << 24) | 5, 0]);
+        for (param, ty) in [
+            ("dev", 3),
+            ("addr", 8),
+            ("size", 5),
+            ("dir", 6),
+            ("attrs", 7),
+        ] {
+            types.extend([name(param), ty]);
+        }
+        for function in names {
+            let proto = if function.contains("unmap") { 11 } else { 10 };
+            types.extend([name(function), (12 << 24) | 1, proto]);
+        }
+        let type_len = (types.len() * 4) as u32;
+        let mut out = Vec::new();
+        out.extend_from_slice(&0xEB9Fu16.to_le_bytes());
+        out.extend_from_slice(&[1, 0]);
+        for word in [24, 0, type_len, type_len, strings.len() as u32] {
+            out.extend_from_slice(&u32::to_le_bytes(word));
+        }
+        for word in types {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out.extend_from_slice(&strings);
+        out
+    }
+
+    #[test]
+    fn direct_map_support_is_read_from_the_running_kernel() {
+        let both = phys_btf(&["dma_map_phys", "dma_unmap_phys"], true);
+        assert!(phys_hooks_supported(&both));
+        // One side alone would leave maps without releases.
+        assert!(!phys_hooks_supported(&phys_btf(&["dma_map_phys"], true)));
+        assert!(!phys_hooks_supported(&phys_btf(
+            &["dma_map_page_attrs"],
+            true
+        )));
+        // The same names with other types are not the functions the probe reads.
+        assert!(!phys_hooks_supported(&phys_btf(
+            &["dma_unmap_phys", "dma_map_phys_x"],
+            true
+        )));
+        let swapped = phys_btf(&["dma_map_phys", "dma_unmap_phys"], true);
+        let text = String::from_utf8_lossy(&swapped).into_owned();
+        assert!(text.contains("phys_addr_t"));
+        let mut renamed = swapped.clone();
+        let at = renamed
+            .windows(11)
+            .position(|w| w == b"phys_addr_t")
+            .expect("type name present");
+        renamed[at..at + 11].copy_from_slice(b"other_types");
+        assert!(!phys_hooks_supported(&renamed));
+        assert!(!phys_hooks_supported(&[]));
+    }
+
+    #[test]
+    fn kernel_paths_without_a_hook_are_named() {
+        let btf = phys_btf(
+            &[
+                "dma_map_phys",
+                "dma_unmap_phys",
+                "dma_map_resource",
+                "dma_map_sgtable",
+                "dma_iova_link",
+            ],
+            true,
+        );
+        assert_eq!(
+            unrecorded_paths(&btf, true),
+            ["dma_map_sgtable", "dma_iova_link"]
+        );
+        // Refused hooks put the direct functions on the list as well.
+        assert_eq!(unrecorded_paths(&btf, false).len(), 5);
+        // A kernel without any of them has no such gap.
+        let none = phys_btf(&["dma_map_page_attrs"], true);
+        assert!(unrecorded_paths(&none, false).is_empty());
+        // Unreadable BTF proves nothing, so it is not "no gap".
+        assert_eq!(unrecorded_paths(&[], false), ["unknown"]);
+    }
+
+    #[test]
+    fn an_unrecorded_path_never_reads_as_complete() {
+        let row = |capture: &DmaCapture| {
+            build_dma_coverage(
+                "matrix-dma",
+                "ordinary-linux",
+                1,
+                2,
+                capture,
+                &DmaCloseHealth::clean(),
+            )
+        };
+        let mut capture = DmaCapture::new();
+        assert_eq!(row(&capture).status, "available");
+        capture.unrecorded = vec!["dma_map_sgtable".to_string()];
+        let gap = row(&capture);
+        assert_eq!(
+            (gap.status.as_str(), gap.reason.as_str()),
+            ("partial", "channel-not-recorded")
+        );
+        assert_eq!(gap.quality[0].status, "partial");
+        assert_eq!(gap.quality[1].status, "partial");
+        assert_eq!(gap.quality[1].loss, None);
+        // Loss stays the stronger statement.
+        capture.transport_loss = true;
+        assert_eq!(row(&capture).reason, "quarantined");
+    }
+
+    #[test]
+    fn records_past_the_bound_are_counted_apart() {
+        let mut capture = DmaCapture::new();
+        capture.ops = vec![
+            match normalize_dma(&sample_op(), 0) {
+                Some(DmaObservation::Op(op)) => op,
+                _ => unreachable!("sample is an operation"),
+            };
+            DMA_MAX_RETAINED
+        ];
+        let raw = encode_dma(&sample_op());
+        assert_eq!(capture.consume(&raw, 1), Consumed::Capped);
+        assert_eq!((capture.not_retained, capture.invalid_records), (1, 1));
+        assert!(capture.transport_loss);
+        assert_eq!(capture.consume(&[0; 4], 1), Consumed::Invalid);
+        assert_eq!((capture.not_retained, capture.invalid_records), (1, 2));
+    }
+
+    #[test]
+    fn direct_map_group_marks_before_it_observes() {
+        let specs = dma_phys_specs();
+        let at = |program: &str| {
+            specs
+                .iter()
+                .position(|spec| spec.program == program)
+                .expect("program in group")
+        };
+        for (first, then) in [
+            ("mv_dm_page_clear", "mv_dm_page_mark"),
+            ("mv_dm_unpage_clear", "mv_dm_unpage_mark"),
+            ("mv_dm_page_mark", "mv_dm_map_phys_enter"),
+            ("mv_dm_unpage_mark", "mv_dm_unmap_phys"),
+            ("mv_dm_map_phys_exit", "mv_dm_map_phys_enter"),
+        ] {
+            assert!(at(first) < at(then), "{first} before {then}");
+        }
+        // The required set stays what profiles bind.
+        assert_eq!(dma_attach_specs().len(), 16);
+    }
+
     #[test]
     fn probe_source_pins() {
         // The loader contract pins probe source markers:
@@ -1551,7 +1819,7 @@ mod tests {
             ("MV_DM_UNLINKED_USE", 16),
             ("MV_DM_DEV_EXHAUSTION", 17),
             ("MV_DM_SATURATED_NUM", 18),
-            ("MV_DM_RESERVED", 19),
+            ("MV_DM_PHYS_EXITS", 19),
         ] {
             assert!(
                 probe.contains(&format!("{name}: u32 = {index}")),

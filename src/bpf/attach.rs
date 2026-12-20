@@ -293,6 +293,32 @@ pub fn dma_specs() -> Vec<AttachSpec> {
     ]
 }
 
+/// Hooks for kernels whose drivers map physical ranges directly. Attached as
+/// one group, and only where the running kernel has the functions. The page
+/// marks come before the inner hooks, so a nested call is never seen unmarked.
+pub fn dma_phys_specs() -> Vec<AttachSpec> {
+    [
+        ("mv_dm_page_clear", AttachKind::FExit, "dma_map_page_attrs"),
+        (
+            "mv_dm_unpage_clear",
+            AttachKind::FExit,
+            "dma_unmap_page_attrs",
+        ),
+        ("mv_dm_page_mark", AttachKind::FEntry, "dma_map_page_attrs"),
+        (
+            "mv_dm_unpage_mark",
+            AttachKind::FEntry,
+            "dma_unmap_page_attrs",
+        ),
+        ("mv_dm_map_phys_exit", AttachKind::FExit, "dma_map_phys"),
+        ("mv_dm_map_phys_enter", AttachKind::FEntry, "dma_map_phys"),
+        ("mv_dm_unmap_phys", AttachKind::FEntry, "dma_unmap_phys"),
+    ]
+    .into_iter()
+    .map(|(program, kind, target)| AttachSpec::new(program, kind, target, ""))
+    .collect()
+}
+
 /// Buffers-channel specs: exits before entries globally, so no entry
 /// can strand an operation its exit never sees; tracepoints after
 /// fentry/fexit. The snapshot iterator (`mv_bf_iter` on `dmabuf`)
