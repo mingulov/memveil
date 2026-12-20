@@ -60,6 +60,11 @@ the packaged object is used. A failed check refuses with
 `host_hooks_not_usable` and names what is missing. Named profiles, TDX and
 Hyper-V are unchanged.
 
+The SEV-SNP host probe could not load: its object had two map sections with
+one name, so the kernel refused its BTF, and the verifier refused its direct
+read of the task start time. It now has one map section and reads the start
+time through `bpf_probe_read_kernel`, like the TDX probe.
+
 `conversion-journal` used to take 10 to 15 seconds to start, while its window
 had already begun: conversions in that time were missed, and a short capture
 could miss all of them. Its probes now load in under a second, and a journal
