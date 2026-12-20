@@ -58,6 +58,8 @@ import journal_guest  # noqa: E402
 REPO = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FROZEN_CODE = "journal_profile_not_admitted"
+# These legs test the provisional profile's gates, so they name it.
+PROVISIONAL_ID = "linux-7.0.14-x86-journal-provisional"
 # Branch 2 (packaged profile present, below-floor host): the floor
 # gate refuses before the status gate runs.
 FLOOR_FIX = "needs kernel 6.11+"
@@ -2768,7 +2770,8 @@ def test_offline_admission_refuses_before_output():
             target = os.path.join(tmp, verb)
             proc = subprocess.run(
                 [binary, verb, "--output", target,
-                 "--capability", "conversion-journal"],
+                 "--capability", "conversion-journal",
+             "--profile", PROVISIONAL_ID],
                 capture_output=True, text=True, encoding="utf-8",
                 cwd=REPO, timeout=120)
             assert proc.returncode == 3, proc.stderr[-300:]
@@ -2796,6 +2799,7 @@ def test_offline_host_row_refusal_names_its_gate():
         proc = subprocess.run(
             [binary, "record", "--output", target,
              "--capability", "conversion-journal",
+             "--profile", PROVISIONAL_ID,
              "--profiles-dir", profiles],
             capture_output=True, text=True, encoding="utf-8",
             cwd=REPO, timeout=120)
@@ -2834,6 +2838,7 @@ def test_offline_host_row_out_of_tree_binary_matches(
     proc = subprocess.run(
         [str(copied), "record", "--output", str(target),
          "--capability", "conversion-journal",
+             "--profile", PROVISIONAL_ID,
          "--profiles-dir", profiles],
         capture_output=True, text=True, encoding="utf-8",
         cwd=REPO, timeout=120)
@@ -2861,6 +2866,7 @@ def test_offline_missing_profiles_dir_refusal_names_discovery():
         proc = subprocess.run(
             [binary, "record", "--output", target,
              "--capability", "conversion-journal",
+             "--profile", PROVISIONAL_ID,
              "--profiles-dir", empty],
             capture_output=True, text=True, encoding="utf-8",
             cwd=REPO, timeout=120)
@@ -8033,6 +8039,7 @@ def test_offline_ssh_argv_rule_admits_real_call_site_shapes(
              "%s/memveil" % remote, "record",
              "--output", "%s/refused" % remote,
              "--capability", "conversion-journal",
+             "--profile", PROVISIONAL_ID,
              "--profiles-dir", "%s/profiles" % remote],
         ])
     gate = "/tmp/memveil-journal-gate"
@@ -8517,6 +8524,7 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     proc = run_ssh(lease, ["%s/memveil" % remote, "record",
                            "--output", "%s/refused" % remote,
                            "--capability", "conversion-journal",
+             "--profile", PROVISIONAL_ID,
                            "--profiles-dir", "%s/profiles" % remote],
                    timeout=120)
     claimed_attach, claimed_shared = _refusal_stream_markers(
@@ -8703,6 +8711,7 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
                            "%s/memveil" % remote, "record",
                            "--output", "%s/refused" % remote,
                            "--capability", "conversion-journal",
+             "--profile", PROVISIONAL_ID,
                            "--profiles-dir", "%s/profiles" % remote],
                    timeout=120)
     claimed_attach, claimed_shared = _refusal_stream_markers(
