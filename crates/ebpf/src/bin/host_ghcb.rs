@@ -10,21 +10,19 @@
 //! exits emit nothing and count unmatched; the exit-only
 //! request shape never occurs here.
 //!
-//! `#VC` context forces the frozen helper allowlist: these two
+//! `#VC` context keeps a short helper allowlist: these two
 //! programs may call only `bpf_get_smp_processor_id`,
-//! `bpf_ktime_get_ns`, `bpf_get_current_task_btf`, the bounded
-//! birth-timestamp read at the host-resolved offset, map
-//! lookup/update/delete on this bin's own maps, ringbuf
-//! reserve/submit/discard, and the return-value read the
-//! exit's native-result mapping requires. In particular no
-//! `bpf_probe_read_*` spelling appears here, and no
-//! `bpf_get_func_arg_cnt` argc check either: the entry reads
-//! no arguments and the exit reads only the return value,
-//! so there is nothing to drift-check. The birth read is a
-//! direct volatile 8-byte load at the usability-checked
-//! offset. Whether the verifier accepts that load on a
-//! confidential kernel is Step-4 evidence, not a premise of
-//! this object.
+//! `bpf_ktime_get_ns`, `bpf_get_current_task_btf`, one
+//! `bpf_probe_read_kernel` of the birth timestamp at the
+//! host-resolved offset, map lookup/update/delete on this
+//! bin's own maps, ringbuf reserve/submit/discard, and the
+//! return-value read the exit's native-result mapping
+//! requires. No `bpf_get_func_arg_cnt` argc check either: the
+//! entry reads no arguments and the exit reads only the return
+//! value, so there is nothing to drift-check. The birth read
+//! cannot be a direct load: the verifier refuses a run-time
+//! offset from the task pointer. The TDX object makes the same
+//! read in `#VE` context.
 //!
 //! The per-CPU recursion guard (`mv_ht_guard`, entry 0 names
 //! this CPU's cell) drops nested entries: a nested entry
@@ -55,7 +53,7 @@
 use aya_ebpf::{
     bindings::BPF_NOEXIST,
     helpers::{
-        bpf_ktime_get_ns,
+        bpf_ktime_get_ns, bpf_probe_read_kernel,
         generated::{bpf_get_current_task_btf, bpf_get_smp_processor_id},
     },
     macros::{fentry, fexit, map},
@@ -108,8 +106,8 @@ const HT_CNT_EMITTED: u32 = 4;
 const HT_CNT_RING_DROPS: u32 = 5;
 /// Operation budget exhaustion.
 const HT_CNT_OP_EXHAUSTION: u32 = 6;
-/// Range-table budget exhaustion (never in this bin: the
-/// GHCB bin never inserts into `mv_ht_ranges`).
+/// Range-table budget exhaustion (never in this bin: it
+/// has no range table).
 const HT_CNT_RANGE_EXHAUSTION: u32 = 7;
 /// Token space exhaustion.
 const HT_CNT_TOKEN_EXHAUSTION: u32 = 8;
@@ -213,33 +211,6 @@ struct HtOp {
     seq: u64,
 }
 
-/// Range identity key. Internal map key only; this bin
-/// never inserts into `mv_ht_ranges`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct HtRangeKey {
-    /// Conversion address (unused in this bin).
-    vaddr: u64,
-    /// Capture admission epoch (unused in this bin).
-    epoch: u64,
-}
-
-/// Per-range conversion state (unused in this bin).
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct HtRange {
-    /// Operation token (unused in this bin).
-    op: u64,
-    /// Signed native page count (unused in this bin).
-    pages: i32,
-    /// Direction code (unused in this bin).
-    dir: u16,
-    /// Reserved, always zero.
-    pad: u16,
-    /// Last emission sequence (unused in this bin).
-    last_seq: u64,
-}
-
 /// Admission control block, written by the host with readback.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -265,8 +236,6 @@ const _: () = assert!(core::mem::size_of::<HtTaskKey>() == 32);
 const _: () = assert!(core::mem::size_of::<HtTask>() == 16);
 const _: () = assert!(core::mem::size_of::<HtOpKey>() == 32);
 const _: () = assert!(core::mem::size_of::<HtOp>() == 40);
-const _: () = assert!(core::mem::size_of::<HtRangeKey>() == 16);
-const _: () = assert!(core::mem::size_of::<HtRange>() == 24);
 const _: () = assert!(core::mem::size_of::<HtControl>() == 48);
 
 #[map(name = "mv_ht_tasks")]
@@ -274,14 +243,6 @@ static MV_HT_TASKS: HashMap<HtTaskKey, HtTask> = HashMap::with_max_entries(4096,
 
 #[map(name = "mv_ht_ops")]
 static MV_HT_OPS: HashMap<HtOpKey, HtOp> = HashMap::with_max_entries(4096, 0);
-
-/// Shared-geometry range table: present for the frozen nine-map
-/// geometry, never inserted into by this bin. `#[used]` keeps
-/// the definition even though no probe body references it; the
-/// host loader refuses an object without it.
-#[used]
-#[map(name = "mv_ht_ranges")]
-static MV_HT_RANGES: HashMap<HtRangeKey, HtRange> = HashMap::with_max_entries(4096, 0);
 
 #[map(name = "mv_ht_control")]
 static MV_HT_CONTROL: Array<HtControl> = Array::with_max_entries(1, 0);
@@ -384,8 +345,17 @@ fn mv_key(epoch: u64, out: &mut HtTaskKey) -> u64 {
         mv_count(HT_CNT_IDENTITY_FAILURE);
         return 0;
     }
+    // The verifier refuses a direct load at a run-time offset from
+    // the task pointer, so the birth read goes through the helper.
     let birth =
-        unsafe { core::ptr::read_volatile((task as *const u8).add(off as usize) as *const u64) };
+        match unsafe { bpf_probe_read_kernel((task as *const u8).add(off as usize) as *const u64) }
+        {
+            Ok(birth) => birth,
+            Err(_) => {
+                mv_count(HT_CNT_IDENTITY_FAILURE);
+                return 0;
+            }
+        };
     *out = HtTaskKey {
         task: task as u64,
         birth,
