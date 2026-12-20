@@ -325,6 +325,7 @@ fn unasserted_run_assembles_live_session() {
             conflict: String::new(),
         },
         hook_inventory: ok_inventory(),
+        live_hooks: None,
     };
     let readiness = match admit_host(HostSelection { host: true }, &binding, &evidence) {
         memveil::capture::host::HostDispatch::Ready(ready) => ready,

@@ -29,6 +29,7 @@ use super::dma::{DMA_PAGE_PROFILE, DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_prefl
 use super::host::{
     HostDispatch, HostReadiness, HostRuntimeEvidence, NativeHost, admit_host,
     fix_for_host_discovery, gather_host_evidence, host_loader_for_bin, host_preflight,
+    select_host_binding,
 };
 use super::journal_admission::{
     JournalDispatch, JournalReadiness, admit_journal, fix_for_discovery, gather_journal_evidence,
@@ -63,7 +64,6 @@ use crate::platform::evidence::{
     topology_matches, unknown_cell_remedy,
 };
 use crate::platform::hash::sha256_hex;
-use crate::platform::host_profile::discover_host_binding;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
 use crate::platform::narrow::{
     LiveValue, MAX_NARROW_BTF_BYTES, MAX_NARROW_FORMAT_BYTES, MAX_NARROW_IMAGE_BYTES,
@@ -2807,6 +2807,13 @@ fn push_host_evidence(
         "host.runtime.technology".to_string(),
         technology,
     ));
+    if rebound.live_hooks == Some(Ok(())) {
+        evidence.push(value_item(
+            "host.checks".to_string(),
+            "passed on this kernel: hook signature, one symbol, es_result values, packaged object"
+                .to_string(),
+        ));
+    }
 }
 
 /// Map one requested exposure capability to its platform
@@ -3064,7 +3071,7 @@ pub fn run_collector_with<W: WriterSource>(
     // Host admission precedes all native and output creation,
     // after the journal block: discover the candidate (an
     // explicit --host-profile wins, else the shared
-    // --profile, else the provisional default), stage the
+    // --profile, else the built-in SNP binding), stage the
     // bin object, rebind runtime evidence at dispatch time,
     // and admit only on an exact match. The mix arm above
     // guarantees host-interfaces stands alone here.
@@ -3074,7 +3081,7 @@ pub fn run_collector_with<W: WriterSource>(
         } else {
             (opts.profile.as_str(), opts.has_profile)
         };
-        let binding = match discover_host_binding(profiles_dir, host_selector, host_has_selector) {
+        let binding = match select_host_binding(profiles_dir, host_selector, host_has_selector) {
             Ok(binding) => binding,
             Err(failure) => {
                 return RunResult {
@@ -4840,12 +4847,12 @@ mod tests {
     #[test]
     fn service_run_host_refuses_pre_attach() {
         // The run path refuses host selections before
-        // evidence, native, or output: standalone through
-        // host discovery (the nonexistent profiles dir
-        // below refuses closed), mixed through the
-        // host-mix refusal ahead of admission.
+        // native work or output: standalone through the
+        // built-in binding's live checks (the nonexistent
+        // root has no BTF), mixed through the host-mix
+        // refusal ahead of admission.
         for (want, code, diagnostic) in [
-            ("host-interfaces", "", "host_profile_not_admitted"),
+            ("host-interfaces", "", "host_hooks_not_usable"),
             (
                 "attempt-trace,host-interfaces",
                 "mixed-envelope-unsupported",
