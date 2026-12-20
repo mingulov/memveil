@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.4",
+  "schema_version": "0.1.6",
   "session_id": "attempts-3-session",
   "synthetic": true,
   "product": {
@@ -44,6 +44,11 @@
         "marker": "0",
         "counter_snapshot": "0"
       }
+    },
+    "commitment": {
+      "version": "3",
+      "algorithm": "sha256",
+      "sealed_sha256": "fba6bc0b9bbc66e54542ca18dfcf8d9854af99b569ede535392743b59aae10b4"
     }
   },
   "device_catalog": {

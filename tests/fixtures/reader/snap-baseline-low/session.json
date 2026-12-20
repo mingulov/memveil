@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.1",
+  "schema_version": "0.1.6",
   "session_id": "attempts-3-session",
   "synthetic": true,
   "product": {
@@ -25,7 +25,32 @@
       "device": null
     },
     "finalized": true,
-    "end_reason": "duration"
+    "end_reason": "duration",
+    "integrity": {
+      "algorithm": "sha256",
+      "events_bytes": "444",
+      "line_count": "1",
+      "first_seq": "0",
+      "last_seq": "0",
+      "events_sha256": "99782b3193f7cce49dced50713ad26dc4ac9677afbc50331bb8d66125b0aac24",
+      "kinds": {
+        "bounce_attempt": "0",
+        "map_result": "0",
+        "unmap": "0",
+        "copy": "0",
+        "sync_request": "0",
+        "transition_result": "0",
+        "pool_sample": "0",
+        "gap": "0",
+        "marker": "0",
+        "counter_snapshot": "1"
+      }
+    },
+    "commitment": {
+      "version": "3",
+      "algorithm": "sha256",
+      "sealed_sha256": "516b548319602d315cc3a113419fb4cf0e28d78517215c6c5a08c247e88f884f"
+    }
   },
   "device_catalog": {
     "devices": [
@@ -45,7 +70,9 @@
     "bounce_attempts": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-      "hooks": ["swiotlb:swiotlb_bounced"],
+      "hooks": [
+        "swiotlb:swiotlb_bounced"
+      ],
       "profile_id": "synthetic-attempts-1"
     },
     "mapping_lifecycle": {
@@ -122,9 +149,8 @@
       "scope": "authored fixture finalization",
       "reason": "Authored fixture: finalized."
     }
-  }
-
-,  "stop": {
+  },
+  "stop": {
     "outcome": "partial",
     "reason": "fixture predates stop evidence",
     "budget_ms": "5000",

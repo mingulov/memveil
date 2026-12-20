@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.3.0",
+  "schema_version": "0.3.2",
   "session_id": "attempts-3-session",
   "synthetic": true,
   "product": {
@@ -42,8 +42,14 @@
         "pool_sample": "0",
         "gap": "0",
         "marker": "0",
-        "counter_snapshot": "0"
+        "counter_snapshot": "0",
+        "exposure_fact": "0"
       }
+    },
+    "commitment": {
+      "version": "3",
+      "algorithm": "sha256",
+      "sealed_sha256": "b6ca81d7d2142238cb525b35bbd98b55bc6836cc13a71eea47f2b52362a65e80"
     }
   },
   "device_catalog": {

@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.1",
+  "schema_version": "0.1.6",
   "session_id": "lifecycle-mini-session",
   "synthetic": true,
   "product": {
@@ -24,7 +24,32 @@
       "device": null
     },
     "finalized": true,
-    "end_reason": "duration"
+    "end_reason": "duration",
+    "integrity": {
+      "algorithm": "sha256",
+      "events_bytes": "1590",
+      "line_count": "4",
+      "first_seq": "0",
+      "last_seq": "3",
+      "events_sha256": "d4973c5b84133fa28d264a372051c19a9abf5d5c99b27b6ad558ab17e7feac2b",
+      "kinds": {
+        "bounce_attempt": "1",
+        "map_result": "1",
+        "unmap": "2",
+        "copy": "0",
+        "sync_request": "0",
+        "transition_result": "0",
+        "pool_sample": "0",
+        "gap": "0",
+        "marker": "0",
+        "counter_snapshot": "0"
+      }
+    },
+    "commitment": {
+      "version": "3",
+      "algorithm": "sha256",
+      "sealed_sha256": "458d02a780ac95234cb73c9e0bac57b1f4338a3fe433deba7151dfc77b8b83d5"
+    }
   },
   "device_catalog": {
     "devices": [
@@ -44,19 +69,25 @@
     "bounce_attempts": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-      "hooks": ["swiotlb:swiotlb_bounced"],
+      "hooks": [
+        "swiotlb:swiotlb_bounced"
+      ],
       "profile_id": "synthetic-lifecycle-1"
     },
     "mapping_lifecycle": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-      "hooks": ["synthetic-test-adapter:lifecycle"],
+      "hooks": [
+        "synthetic-test-adapter:lifecycle"
+      ],
       "profile_id": "synthetic-lifecycle-1"
     },
     "copy_bytes": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-      "hooks": ["synthetic-test-adapter:copy"],
+      "hooks": [
+        "synthetic-test-adapter:copy"
+      ],
       "profile_id": "synthetic-lifecycle-1"
     },
     "sync_requests": {
@@ -121,9 +152,8 @@
       "scope": "authored fixture finalization",
       "reason": "Authored fixture: finalized."
     }
-  }
-
-,  "stop": {
+  },
+  "stop": {
     "outcome": "partial",
     "reason": "fixture predates stop evidence",
     "budget_ms": "5000",

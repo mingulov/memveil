@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.1",
+  "schema_version": "0.1.6",
   "session_id": "adv-depth-64",
   "synthetic": true,
   "product": {
@@ -24,7 +24,32 @@
       "device": null
     },
     "finalized": true,
-    "end_reason": "duration"
+    "end_reason": "duration",
+    "integrity": {
+      "algorithm": "sha256",
+      "events_bytes": "130",
+      "line_count": "1",
+      "first_seq": "0",
+      "last_seq": "0",
+      "events_sha256": "c2432e799c0ab88b412925c5f47741391de6dc90bde8d0ac5f874dc15624fac4",
+      "kinds": {
+        "bounce_attempt": "0",
+        "map_result": "0",
+        "unmap": "0",
+        "copy": "0",
+        "sync_request": "0",
+        "transition_result": "0",
+        "pool_sample": "0",
+        "gap": "0",
+        "marker": "1",
+        "counter_snapshot": "0"
+      }
+    },
+    "commitment": {
+      "version": "3",
+      "algorithm": "sha256",
+      "sealed_sha256": "493f95c8822d73c8807b0a25d79f31dd605f152d1e48e89272e2b63442874358"
+    }
   },
   "device_catalog": {
     "devices": [
@@ -123,9 +148,8 @@
       "scope": "authored fixture finalization",
       "reason": "Authored fixture: finalized."
     }
-  }
-
-,  "stop": {
+  },
+  "stop": {
     "outcome": "partial",
     "reason": "fixture predates stop evidence",
     "budget_ms": "5000",
