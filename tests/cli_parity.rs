@@ -56,9 +56,7 @@ fn maximal_capture_dir(tag: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).expect("temp capture dir");
     let src = fixture("sealed-complete");
-    for name in ["events.ndjson"] {
-        std::fs::copy(src.join(name), tmp.join(name)).expect("copy capture file");
-    }
+    std::fs::copy(src.join("events.ndjson"), tmp.join("events.ndjson")).expect("copy capture file");
     let session = std::fs::read_to_string(src.join("session.json")).expect("read session");
     let key = "\"devices\": [";
     let open = session.find(key).expect("devices array") + key.len();

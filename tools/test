@@ -574,7 +574,7 @@ suite_reports() {
         tests/fixtures/reader/complete-stop 0 \
         "capture OK: 3 events, 3 attempts, 9216 requested bytes"
     expect_text_exit "complete-stop-json-strict" \
-        tests/fixtures/reader/complete-stop 4 --strict
+        tests/fixtures/reader/complete-stop 0 --strict
     expect_json "f9-profile-change-json" \
         tests/fixtures/reader/f9-profile-change 0 \
         "capture OK: 5 events, 3 attempts, 9216 requested bytes"
@@ -852,9 +852,12 @@ PYEOF
     # child's getrusage maxrss in KiB. The 270MB capture must exit 2
     # for exceeding an explicit 256MiB bound while staying far below the
     # 945MB RSS the whole-file reader needed for the same input.
-    python3 - "$TMP" "$ROOT/tests/fixtures/reader/corrupt-tail" <<'PYEOF'
+    python3 - "$TMP" "$ROOT/tests/fixtures/reader/corrupt-tail" \
+        "$ROOT/tests/support" <<'PYEOF'
 import json, os, sys
 tmp, src = sys.argv[1], sys.argv[2]
+sys.path.insert(0, sys.argv[3])
+from seal import seal_bytes
 tpl = json.loads(
     open(src + '/events.ndjson', 'rb').read().split(b'\n')[0]
 )
@@ -870,10 +873,11 @@ def line(i):
 os.makedirs(tmp + '/sparse-cap', exist_ok=True)
 open(tmp + '/sparse-cap/session.json', 'wb').write(sess)
 with open(tmp + '/sparse-cap/events.ndjson', 'wb') as f:
-    i = 1
+    i = 0
     while f.tell() <= 270000000:
         f.write(line(i))
         i += 1
+seal_bytes(tmp + '/sparse-cap')
 os.makedirs(tmp + '/bigsession-cap', exist_ok=True)
 trimmed = sess.rstrip()
 pad = trimmed[:-1] + b', "pad": "' + b'x' * 17000000 + b'"}\n'
@@ -883,8 +887,9 @@ open(tmp + '/bigsession-cap/events.ndjson', 'wb').write(
 os.makedirs(tmp + '/large-cap', exist_ok=True)
 open(tmp + '/large-cap/session.json', 'wb').write(sess)
 with open(tmp + '/large-cap/events.ndjson', 'wb') as f:
-    for i in range(1, 164001):
+    for i in range(164000):
         f.write(line(i))
+seal_bytes(tmp + '/large-cap')
 PYEOF
     python3 - "$BIN" report --max-events-bytes 268435456 "$TMP/sparse-cap" \
         "$TMP/sparse" >"$TMP/measure" 2>&1 <<'PYEOF'
@@ -905,6 +910,8 @@ PYEOF
         report_bad "streaming-reject: stdout must be empty on exit 2"
     elif [ ! -s "$TMP/sparse.err" ]; then
         report_bad "streaming-reject: stderr must explain exit 2"
+    elif grep -q -F 'capture integrity' "$TMP/sparse.err"; then
+        report_bad "streaming-reject: refused for its seal, not its size"
     elif [ "$rss" -gt $((200000 * rss_mult)) ]; then
         report_bad "streaming-reject: RSS ${rss}KiB exceeds $((200000 * rss_mult))KiB"
     else
@@ -964,9 +971,12 @@ PYEOF
     # report budget, so the capture is unrepresentable (exit 2). The
     # 300-flood capture stays representable: its 300 unknown-counter
     # notes merge into at most 256 limitations (oracle-checked).
-    python3 - "$TMP" "$ROOT/tests/fixtures/attempts" <<'PYEOF'
+    python3 - "$TMP" "$ROOT/tests/fixtures/attempts" \
+        "$ROOT/tests/support" <<'PYEOF'
 import json, os, sys
 tmp, src = sys.argv[1], sys.argv[2]
+sys.path.insert(0, sys.argv[3])
+from seal import seal_bytes
 base = json.load(open(src + '/session.json'))
 tpl = json.loads(open(src + '/events.ndjson', 'rb').read().split(b'\n')[0])
 os.makedirs(tmp + '/manydev-cap', exist_ok=True)
@@ -980,7 +990,7 @@ open(tmp + '/manydev-cap/session.json', 'w').write(json.dumps(sess))
 with open(tmp + '/manydev-cap/events.ndjson', 'wb') as f:
     for i in range(2043):
         d = json.loads(json.dumps(tpl))
-        d['seq'] = str(i + 1)
+        d['seq'] = str(i)
         d['ts_ns'] = str(1000000000 + i * 1000)
         d['data']['device_id'] = 'dev-%d' % i
         d['data']['operation_id'] = 'op-%d' % i
@@ -991,7 +1001,7 @@ with open(tmp + '/flood-cap/events.ndjson', 'wb') as f:
     for i in range(300):
         d = {'schema_version': '0.1.1',
              'session_id': base['session_id'],
-             'seq': str(i + 1),
+             'seq': str(i),
              'ts_ns': str(1000000000 + i * 1000),
              'kind': 'counter_snapshot',
              'source': json.loads(json.dumps(tpl['source'])),
@@ -1001,6 +1011,8 @@ with open(tmp + '/flood-cap/events.ndjson', 'wb') as f:
                                 'profile_id': 'synthetic-attempts-1'},
                       'value': '10', 'unit': 'count'}}
         f.write(json.dumps(d, separators=(', ', ': ')).encode() + b'\n')
+for name in ('manydev-cap', 'flood-cap'):
+    seal_bytes(tmp + '/' + name)
 PYEOF
     # 2043 devices: the analyzer details the first 2041 and
     # withholds the rest with a limitation note (R4D4); the

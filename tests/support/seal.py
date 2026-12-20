@@ -37,6 +37,15 @@ def seal(session, events):
     return raw
 
 
+def seal_bytes(path):
+    """Record the integrity of events already numbered from zero."""
+    path = Path(path)
+    session = json.loads((path / 'session.json').read_text())
+    session['capture'].pop('commitment', None)
+    session['capture']['integrity'] = integrity((path / 'events.ndjson').read_bytes())
+    (path / 'session.json').write_text(json.dumps(session))
+
+
 def seal_directory(path):
     """Renumber and seal one authored capture directory on disk."""
     path = Path(path)

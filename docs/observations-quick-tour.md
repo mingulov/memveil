@@ -43,8 +43,8 @@ The eighth interval holds 100 disk reads of 4 KiB. Each read cost two
 copies, one in each direction. The CPU copied **1,097,728 bytes** in
 total. Adding both directions measures copying work. It does not tell
 you how many distinct bytes left the guest. The capture is verified but
-has partial coverage; its [README](../examples/lifecycle-copy/README.md)
-lists the workload.
+has partial coverage; the README in the
+recording's directory lists the workload.
 
 ## What happened to a request to restore private memory?
 

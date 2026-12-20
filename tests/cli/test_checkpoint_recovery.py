@@ -34,6 +34,8 @@ class RecoveryTests(unittest.TestCase):
         doc = json.loads((FIXTURE / 'session.json').read_text())
         doc['capture'].update(finalized=False, end_reason='checkpoint',
                               checkpoint_generation='1')
+        # The optional commitment would no longer match this edited session.
+        doc['capture'].pop('commitment', None)
         doc['stop']['checkpoint_failures'] = '0'
         doc['stop']['outcome'] = 'partial'
         doc['stop']['reason'] = 'checkpoint: measurement window remains open'
