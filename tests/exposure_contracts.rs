@@ -49,7 +49,7 @@ const GUESS_MEASUREMENT: &str = include_str!("exposure/fixtures/contracts/guess_
 const SEALED_WITH_BOUNCE: &str =
     include_str!("exposure/fixtures/contracts/sealed_with_bounce.json");
 const SOURCE_SCOPE: &str = include_str!("exposure/fixtures/contracts/source_scope.json");
-const LEGACY_SEALED: &str = include_str!("exposure/fixtures/contracts/legacy_sealed.json");
+const ORDINARY_SEALED: &str = include_str!("exposure/fixtures/contracts/legacy_sealed.json");
 const INCOMPLETE_SOURCE: &str = include_str!("exposure/fixtures/contracts/incomplete_source.json");
 const BAD_GAP: &str = include_str!("exposure/fixtures/contracts/bad_gap_payload.json");
 const EMPTY_HOOK: &str = include_str!("exposure/fixtures/contracts/empty_hook.json");
@@ -69,7 +69,7 @@ const COVERAGE_EXTRA_WINDOW_FIELD: &str =
     include_str!("exposure/fixtures/contracts/coverage_extra_window_field.json");
 const UNFINALIZED_STREAM: &str =
     include_str!("exposure/fixtures/contracts/sealed_unfinalized_stream.json");
-const LEGACY_EXPOSURE: &str =
+const ORDINARY_EXPOSURE: &str =
     include_str!("exposure/fixtures/contracts/sealed_legacy_exposure.json");
 
 /// Decode a JSON string literal body (no surrounding quotes).
@@ -517,9 +517,9 @@ fn source_scoped_verdict_needs_matching_facts() {
 }
 
 #[test]
-fn legacy_snapshot_verifies_under_legacy_rules() {
-    let report = verify_sealed_snapshot(LEGACY_SEALED).expect("legacy parses");
-    assert!(report.verified(), "valid legacy lines must verify");
+fn ordinary_snapshot_verifies_under_ordinary_rules() {
+    let report = verify_sealed_snapshot(ORDINARY_SEALED).expect("ordinary parses");
+    assert!(report.verified(), "valid ordinary lines must verify");
 }
 
 #[test]
@@ -676,15 +676,15 @@ fn unfinalized_stream_seals_but_carries_open_capture() {
 }
 
 #[test]
-fn legacy_session_with_exposure_section_is_not_exposure() {
-    // The legacy seal verifies its own (empty) lines, but the
-    // session version refuses exposure treatment: a legacy
+fn ordinary_session_with_exposure_section_is_not_exposure() {
+    // The ordinary seal verifies its own (empty) lines, but the
+    // session version refuses exposure treatment: an ordinary
     // session carrying a fabricated exposure section is not an
     // exposure capture.
-    let report = verify_sealed_snapshot(LEGACY_EXPOSURE).expect("legacy parses");
-    assert!(report.verified(), "legacy seal verifies legacy lines");
-    let inputs = snapshot_scope_inputs(LEGACY_EXPOSURE).expect("batch reads legacy rows");
-    assert_eq!(inputs.session_version, "0.1.4");
+    let report = verify_sealed_snapshot(ORDINARY_EXPOSURE).expect("ordinary parses");
+    assert!(report.verified(), "ordinary seal verifies its lines");
+    let inputs = snapshot_scope_inputs(ORDINARY_EXPOSURE).expect("batch reads legacy rows");
+    assert_eq!(inputs.session_version, "0.1.6");
     assert!(!is_exposure_version(&inputs.session_version));
 }
 
@@ -1225,11 +1225,10 @@ fn tampered_bytes_fail_the_seal() {
 }
 
 #[test]
-fn legacy_versions_stay_outside_exposure() {
-    assert!(is_exposure_version("0.3.0"));
-    assert!(!is_exposure_version("0.1.1"));
-    assert!(!is_exposure_version("0.1.2"));
-    assert!(!is_exposure_version("0.1.4"));
+fn other_versions_stay_outside_exposure() {
+    assert!(is_exposure_version("0.3.2"));
+    assert!(!is_exposure_version("0.3.0"));
+    assert!(!is_exposure_version("0.1.6"));
     assert!(!is_exposure_version("0.2.0"));
     assert!(!is_exposure_version(""));
 }

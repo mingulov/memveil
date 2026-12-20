@@ -13,7 +13,7 @@ implementation.
 
 Covered legs: default and explicit capability lists with
 their attempt-hook dependency, caller opt-in for the
-journal channels, device filters, legacy input, the full
+journal channels, device filters, the full
 policy/strict/recovery exit table, and the compare-verb
 exit precedence. Stage exits only: invalid input=2,
 missing collection=3, partial=4, finalized strict proved
@@ -36,7 +36,6 @@ CATALOG = os.path.join(ROOT, "profiles", "exposure", "catalog.json")
 FAMILIES = {
     "default selection": [
         "sel_default.json",
-        "sel_legacy_default.json",
     ],
     "ordinary lists": [
         "sel_all.json",
@@ -74,10 +73,8 @@ FAMILIES = {
         "sel_device_too_long.json",
         "sel_device_hides_global.json",
     ],
-    "legacy input": [
-        "sel_legacy_ordinary.json",
-        "sel_legacy_journal.json",
-        "cmp_legacy_pair_refused.json",
+    "refused pair": [
+        "cmp_pair_refused.json",
     ],
     "policy/strict/recovery exits": [
         "out_invalid.json",
@@ -120,7 +117,6 @@ REASONS = (
     "attempt-trace-required",
     "invalid-device",
     "device-hides-global-evidence",
-    "legacy-input",
     "no-record-channel",
     "invalid-capture",
     "no-requested-metrics",
@@ -183,9 +179,8 @@ def expect_selection(sel):
     Duplicates collapse with the first occurrence winning.
     Unwired planned ids parse and refuse channel-less
     like journal ids; shipped adapters select cleanly.
-    An ordinary id without attempt-trace refuses, legacy
-    input refuses journal selections, and a device filter
-    refuses journal selections because filtering cannot
+    An ordinary id without attempt-trace refuses, and a
+    device filter refuses journal selections because filtering cannot
     hide global conversion evidence. Returns the full
     stage outcome: exit, reason, selected ids in order,
     the attempt-hook dependency, and the device filter.
@@ -221,11 +216,6 @@ def expect_selection(sel):
                       for cap in ids)
     if has_ordinary and "attempt-trace" not in ids:
         return {"exit": 2, "reason": "attempt-trace-required",
-                "selected": [], "requires_attempt_hook": False,
-                "device": None}
-    legacy = sel.get("legacy", False)
-    if legacy and has_journal:
-        return {"exit": 2, "reason": "legacy-input",
                 "selected": [], "requires_attempt_hook": False,
                 "device": None}
     device = sel.get("device")
@@ -466,9 +456,9 @@ def test_exit_precedence_order():
 
 def test_opt_in_channels_never_implied():
     default = expect_selection({"capabilities": None,
-                                "device": None, "legacy": False})
+                                "device": None})
     expanded = expect_selection({"capabilities": "all",
-                                 "device": None, "legacy": False})
+                                 "device": None})
     for name, outcome in (("default", default),
                           ("all", expanded)):
         assert outcome["exit"] == 0, "%s must select" % name

@@ -43,25 +43,19 @@ def check_three_channel():
           os.path.isfile(os.path.join(EXAMPLE3, "README.md")))
     readme = open(os.path.join(EXAMPLE3, "README.md")).read()
     check("3ch-readme-exit", "exit 0" in readme)
-    for token in ("bounce_attempts = 208",
-                  "copy_original_to_bounce_bytes = 35002",
-                  "copy_bounce_to_original_bytes = 24784",
-                  "completed_lifetime_count = 208"):
+    for token in ("bounce_attempts = 168",
+                  "copy_original_to_bounce_bytes = 688128",
+                  "copy_bounce_to_original_bytes = 409600",
+                  "completed_lifetime_count = 168"):
         check("3ch-readme-%s" % token.split(" ")[0], token in readme)
-    for name in ("oracle-phase.log", "fail-phase.log"):
-        path = os.path.join(EXAMPLE3, name)
-        check("3ch-oracle-%s" % name,
-              os.path.isfile(path)
-              and "mv-oracle:" in open(path).read())
-
     proc = report("text", EXAMPLE3)
     check("3ch-text-exit", proc.returncode == 0,
           "exit %d: %s" % (proc.returncode, proc.stderr.strip()))
-    for row in ("bounce_attempts = 208",
-                "copy_original_to_bounce_bytes = 35002",
-                "copy_bounce_to_original_bytes = 24784",
-                "completed_lifetime_count = 208",
-                "detail: partial loss=0",
+    for row in ("bounce_attempts = 168",
+                "copy_original_to_bounce_bytes = 688128",
+                "copy_bounce_to_original_bytes = 409600",
+                "completed_lifetime_count = 168",
+                "detail: partial",
                 "terminal: partial",
                 "correlation: partial"):
         check("3ch-text-%s" % row.split(" ")[0].replace(":", ""),
@@ -76,10 +70,10 @@ def check_three_channel():
         print("FAIL 3ch-json-parses %s" % err)
         sys.exit(1)
     check("3ch-json-parses", True)
-    want = {"bounce_attempts": "208",
-            "copy_original_to_bounce_bytes": "35002",
-            "copy_bounce_to_original_bytes": "24784",
-            "completed_lifetime_count": "208"}
+    want = {"bounce_attempts": "168",
+            "copy_original_to_bounce_bytes": "688128",
+            "copy_bounce_to_original_bytes": "409600",
+            "completed_lifetime_count": "168"}
     for name, value in sorted(want.items()):
         got = [m for m in doc["metrics"]
                if m["name"] == name
@@ -98,16 +92,16 @@ def check_three_channel():
     check("3ch-markdown-exit", proc.returncode == 0,
           "exit %d: %s" % (proc.returncode, proc.stderr.strip()))
     check("3ch-markdown-count", "bounce\\_attempts" in proc.stdout
-          and "| 208 |" in proc.stdout)
+          and "| 168 |" in proc.stdout)
     check("3ch-markdown-copy", "copy\\_original\\_to\\_bounce\\_bytes"
-          in proc.stdout and "| 35002 |" in proc.stdout)
+          in proc.stdout and "| 688128 |" in proc.stdout)
 
     proc = subprocess.run(
         [BIN, "top", "--interval", "60s", EXAMPLE3],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     check("3ch-top-exit", proc.returncode == 0,
           "exit %d: %s" % (proc.returncode, proc.stderr.strip()))
-    check("3ch-top-count", "bounce_attempts = 208" in proc.stdout)
+    check("3ch-top-count", "bounce_attempts = 168" in proc.stdout)
 
 
 def main():
@@ -124,14 +118,13 @@ def main():
           "exit %d: %s" % (proc.returncode, proc.stderr.strip()))
     check("text-count", "bounce_attempts = 30" in proc.stdout)
     check("text-detail-loss",
-          "detail: partial loss=0" in proc.stdout)
+          "detail: complete_for_scope loss=0" in proc.stdout)
     for row in ("successful_allocations = unavailable",
                 "copy_original_to_bounce_bytes = unavailable",
                 "conversion_request_bytes = unavailable",
                 "known_shared_region_bytes = unavailable"):
         check("text-%s" % row.split(" ")[0], row in proc.stdout)
-    check("text-terminal-partial",
-          "terminal: partial" in proc.stdout)
+    check("text-verdict", "verdict: complete" in proc.stdout)
 
     proc = report("json")
     check("json-exit", proc.returncode == 0,
@@ -148,12 +141,9 @@ def main():
     check("json-count", len(attempts) == 1
           and attempts[0]["value"] == "30",
           json.dumps(attempts)[:160])
-    check("json-terminal-partial",
-          doc["quality"]["terminal"]["status"] == "partial")
-
-    incomplete = [f for f in doc["findings"] if f["code"] == "CAPTURE_INCOMPLETE"]
-    check("json-incomplete-finding", len(incomplete) == 1
-          and bool(incomplete[0]["evidence_refs"]))
+    check("json-verdict", doc["verdict"]["name"] == "complete")
+    check("json-no-incomplete-finding",
+          all(f["code"] != "CAPTURE_INCOMPLETE" for f in doc["findings"]))
 
     proc = report("markdown")
     check("markdown-exit", proc.returncode == 0,

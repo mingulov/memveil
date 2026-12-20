@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check legacy native replay against the independent model (no new claims)."""
+"""Check native replay against the independent model (no new claims)."""
 import json
 import os
 from pathlib import Path
@@ -9,22 +9,25 @@ import unittest
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "fixtures/regions/cleanup-050"))
 from memveil_bin import resolve_memveil_bin
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from support.seal import seal
 from oracle import experiment, characterize
 
 BIN=resolve_memveil_bin()
-class NativeLegacy(unittest.TestCase):
+class NativeReplay(unittest.TestCase):
     def run_case(self, name):
         model=experiment(name)
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)
+            raw=seal(model['session'],model['events'])
             (path/'session.json').write_text(json.dumps(model['session']))
-            (path/'events.ndjson').write_text(''.join(json.dumps(row)+'\n' for row in model['events']))
+            (path/'events.ndjson').write_bytes(raw)
             proc=subprocess.run([BIN,'report','--format','json',str(path)],capture_output=True,text=True)
             self.assertEqual(proc.returncode,0,proc.stderr)
             result=json.loads(proc.stdout)
             strict=subprocess.run([BIN,'report','--strict',str(path)],capture_output=True,text=True)
             self.assertEqual(strict.returncode,4,strict.stderr)
-            self.assertEqual(result['integrity']['status'],'legacy_unverified')
+            self.assertEqual(result['integrity']['status'],'verified')
             self.assertNotEqual(result['verdict']['name'],'complete')
             rows={m['name']:m['value'] for m in result['metrics']
                   if not m['dimensions']['device_id'] and not m['dimensions']['pool_id']}

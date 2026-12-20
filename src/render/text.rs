@@ -2567,7 +2567,7 @@ mod tests {
         let done = analyze_fixture("tests/fixtures/reader/complete-stop");
         assert_eq!(
             verdict_line(&done),
-            "verdict: partial_unknown_loss (loss >=0.00%, 3 delivered)"
+            "verdict: complete (loss 0.00%, 3 delivered)"
         );
         let unset = Report::default();
         assert_eq!(verdict_line(&unset), "verdict: unavailable (not computed)");
@@ -2578,7 +2578,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         let doc = render_text(&rep, "");
         assert!(doc.starts_with(
-            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\nintegrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld; commitment=absent\nmemveil report "
+            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nmemveil report "
         ));
     }
 
@@ -2587,7 +2587,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\nintegrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld; commitment=absent\nattempts: 3  requested bytes: 9216\ndetail: partial, loss 0\nterminal: partial\nfindings: none\n"
+            "verdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\n"
         );
     }
 
@@ -2614,7 +2614,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=absent\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: sharing-census/census available, sample-1 1/7\n"
+            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: sharing-census/census available, sample-1 1/7\n"
         );
     }
 
@@ -2623,7 +2623,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2505, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=absent\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
+            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2505, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
         );
     }
 
@@ -2741,7 +2741,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/detail-gap");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss >=50.00%, 2 delivered)\nintegrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld; commitment=absent\nattempts: 2  requested bytes: 5120\ndetail: partial, loss 2\nterminal: partial\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
+            "verdict: partial_unknown_loss (loss >=50.00%, 2 delivered)\nintegrity: verified (verified bytes=1182, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 2  requested bytes: 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
         );
     }
 
@@ -2787,6 +2787,7 @@ mod tests {
     #[test]
     fn unfinalized_stream_presentation() {
         let mut rep = analyze_fixture("tests/fixtures/reader/complete-stop");
+        crate::model::report::apply_integrity(&mut rep, false, 0, 0);
         rep.integrity_context = "live stream".to_string();
         let text = render_compact(&rep);
         assert!(text.contains("integrity: unverified live stream"));
@@ -3100,14 +3101,12 @@ mod tests {
         // through the analysis pipeline. analyze_fixture only
         // takes repo-relative paths, so this runs the same
         // pipeline over an absolute scratch dir.
+        use crate::model::encode::{canonical_commitment, encode_session};
+        use crate::model::integrity::integrity_kind_index;
+        use crate::platform::hash::sha256_hex;
         let tmp = crate::platform::test_support::TestDir::create(tag).expect("mkdtemp");
         let dir = tmp.path();
         let root = crate::platform::test_support::repo_root();
-        std::fs::copy(
-            root.join("tests/fixtures/pools/pressure/session.json"),
-            dir.join("session.json"),
-        )
-        .expect("copy session");
         let raw = std::fs::read_to_string(root.join("tests/fixtures/pools/pressure/events.ndjson"))
             .expect("read events");
         let sample = raw.lines().nth(1).expect("sample line").to_string();
@@ -3115,16 +3114,32 @@ mod tests {
         let mut events = String::new();
         for i in 0..pool_count {
             let line = sample
-                .replacen("\"seq\": \"2\"", &format!("\"seq\": \"{}\"", i + 1), 1)
+                .replacen("\"seq\": \"1\"", &format!("\"seq\": \"{i}\""), 1)
                 .replacen(
                     "\"pool_id\": \"pool-0\"",
                     &format!("\"pool_id\": \"pool-{i:03}\""),
                     1,
                 );
-            assert_ne!(line, sample);
             events.push_str(&line);
             events.push('\n');
         }
+        let session = std::fs::read(root.join("tests/fixtures/pools/pressure/session.json"))
+            .expect("read session");
+        let mut session = crate::model::session::parse_session(&session).expect("session parses");
+        let seal = &mut session.integrity;
+        seal.events_bytes = events.len() as u64;
+        seal.line_count = pool_count as u64;
+        seal.last_seq = pool_count as u64 - 1;
+        seal.events_sha256 = sha256_hex(events.as_bytes());
+        seal.kinds = Default::default();
+        seal.kinds[integrity_kind_index("pool_sample").expect("known kind")] = pool_count as u64;
+        session.commitment.sealed_sha256 = sha256_hex(
+            canonical_commitment(&session)
+                .expect("commitment")
+                .as_bytes(),
+        );
+        let session = encode_session(&session).expect("session encodes");
+        std::fs::write(dir.join("session.json"), session).expect("write session");
         std::fs::write(dir.join("events.ndjson"), events).expect("write events");
         {
             use crate::analysis::diagnostics::diagnose_report;

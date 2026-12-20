@@ -49,6 +49,7 @@ TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(REPO, "tests"))
 from support.dev_input import binary
+from support.seal import seal_directory
 BIN = binary(os.path.join(REPO, "build", "memveil"))
 
 # Declared workload: doubling hole counts up to the admitted
@@ -552,6 +553,7 @@ def generate(path, sid, holes, map_ops=MAP_OPS,
     with open(os.path.join(path, "events.ndjson"), "w") as fh:
         for line in lines:
             fh.write(line + "\n")
+    seal_directory(path)
     assert open_now == 0, "benchmark: mapping leak %d" % open_now
     span = holes * HOLE_STRIDE
     closed = {

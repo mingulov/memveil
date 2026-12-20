@@ -419,7 +419,10 @@
           "$ref": "#/$defs/u64"
         },
         "commitment": {
-          "enum": ["verified", "absent"]
+          "enum": [
+            "verified",
+            "absent"
+          ]
         }
       },
       "allOf": [

@@ -2,7 +2,7 @@
 //! Semantic profiles: exact-identity collection manifests.
 //!
 //! `parse_profile_bytes` validates one profile JSON document against
-//! the profile-v0.1.1 rules (0.1.2-family documents accepted). Parsing is
+//! the profile-v0.1.3 rules. Parsing is
 //! strict: unknown keys, duplicates, overlong text, bad enums, and
 //! capability hook names that resolve to nothing are all rejected.
 //!
@@ -30,8 +30,7 @@ use crate::model::validate::{ValidationError, check_bounded_text};
 use crate::platform::artifact_files::join_root;
 use crate::platform::btf::{
     BtfFuncSig, BtfResolved, check_btf_health, classify_btf_message, read_btf_func_proto,
-    read_btf_func_sig, read_btf_member, resolve_btf_enumerator, resolve_btf_member,
-    resolve_btf_type,
+    read_btf_func_sig, resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
 };
 use crate::platform::evidence::{KernelInfo, parse_kernel_triple};
 use crate::platform::kernelgate::{
@@ -48,8 +47,8 @@ use crate::platform::reader::{
 use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
 use crate::render::json::escape_json;
 
-/// Profile schema version minted by current writers.
-pub const PROFILE_SCHEMA_VERSION: &str = "0.1.1";
+/// The one accepted profile schema version.
+pub const PROFILE_SCHEMA_VERSION: &str = "0.1.3";
 /// Most hooks one profile may declare.
 pub const MAX_PROFILE_HOOKS: usize = 32;
 /// Most capabilities one profile may declare.
@@ -60,10 +59,8 @@ pub const MAX_PROFILE_NOTES: usize = 32;
 pub const MAX_CAP_HOOKS: usize = 32;
 /// Most alternate signatures one hook may carry.
 pub const MAX_HOOK_ALT: usize = 4;
-/// Most layouts one 0.1.1 profile may record.
-pub const MAX_PROFILE_LAYOUTS: usize = 16;
-/// Most layouts one 0.1.2 profile may record.
-pub const MAX_PROFILE_LAYOUTS_V012: usize = 64;
+/// Most layouts one profile may record.
+pub const MAX_PROFILE_LAYOUTS: usize = 64;
 /// Cap for /proc/kallsyms reads during hook arbitration.
 pub const MAX_KALLSYMS_BYTES: usize = 67_108_864;
 
@@ -186,33 +183,25 @@ pub struct ProfileIdentity {
     pub note: String,
 }
 
-/// One recorded BTF member layout: struct field plus bit geometry.
+/// One recorded BTF layout item of one capability.
 ///
-/// 0.1.1 items pin an exact `bit_offset`/`bit_size` pair checked
-/// by copy-actual only. 0.1.2 items (`v012`) carry the owning
-/// `capability`, a `target` (field, type, or enumerator), the
-/// expected `type_kind`, and whether the item is `optional`;
-/// the live check compares kind and size, never offsets.
+/// The live check compares kind and size, never offsets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProfileLayout {
     /// Owning struct name.
     pub struct_name: String,
     /// Field name (empty for a `type` target).
     pub field_name: String,
-    /// Recorded bit offset (0.1.1 only).
-    pub bit_offset: i64,
     /// Recorded bit width.
     pub bit_size: i64,
-    /// Owning capability (0.1.2 only).
+    /// Owning capability.
     pub capability: String,
-    /// `field`, `type`, or `enumerator` (0.1.2 only).
+    /// `field`, `type`, or `enumerator`.
     pub target: String,
-    /// Expected kind word (0.1.2 only).
+    /// Expected kind word.
     pub type_kind: String,
-    /// True when absence passes (0.1.2 only).
+    /// True when absence passes.
     pub optional: bool,
-    /// True for 0.1.2 items.
-    pub v012: bool,
 }
 
 /// One validated profile manifest.
@@ -229,7 +218,7 @@ pub struct Profile {
     /// `hyperv-paravisor`, `hyperv-host`, or "" when the
     /// document carries no declaration).
     pub runtime_topology: String,
-    /// `0.1.1`, `0.1.2`, or `0.1.3`.
+    /// [`PROFILE_SCHEMA_VERSION`].
     pub schema_version: String,
     /// Covered kernel identity.
     pub identity: ProfileIdentity,
@@ -744,83 +733,14 @@ fn parse_hook(scan: &mut Scanner<'_>) -> Result<ProfileHook, ValidationError> {
     Ok(out)
 }
 
-/// Parse one layouts[] item: struct, field, bit_offset, bit_size.
-fn parse_layout(scan: &mut Scanner<'_>) -> Result<ProfileLayout, ValidationError> {
-    scan.begin_object("layout")?;
-    let mut out = ProfileLayout::default();
-    let mut has_struct = false;
-    let mut has_field = false;
-    let mut has_off = false;
-    let mut has_size = false;
-    if !object_is_empty(scan, "layout")? {
-        loop {
-            scan.skip_ws();
-            let key = scan.parse_string("layout")?;
-            expect_colon(scan, "layout")?;
-            if key == "struct" {
-                if has_struct {
-                    return Err(ValidationError::new("layout.struct", "duplicate"));
-                }
-                let v = scan.parse_string("layout.struct")?;
-                bounded(&v, 1, 128, "layout.struct")?;
-                out.struct_name = v;
-                has_struct = true;
-            } else if key == "field" {
-                if has_field {
-                    return Err(ValidationError::new("layout.field", "duplicate"));
-                }
-                let v = scan.parse_string("layout.field")?;
-                bounded(&v, 1, 128, "layout.field")?;
-                out.field_name = v;
-                has_field = true;
-            } else if key == "bit_offset" {
-                if has_off {
-                    return Err(ValidationError::new("layout.bit_offset", "duplicate"));
-                }
-                scan.skip_ws();
-                let v = scan.parse_int("layout.bit_offset")?;
-                if v < 0 {
-                    return Err(ValidationError::new("layout.bit_offset", "out of range"));
-                }
-                out.bit_offset = v;
-                has_off = true;
-            } else if key == "bit_size" {
-                if has_size {
-                    return Err(ValidationError::new("layout.bit_size", "duplicate"));
-                }
-                scan.skip_ws();
-                let v = scan.parse_int("layout.bit_size")?;
-                if v < 0 {
-                    return Err(ValidationError::new("layout.bit_size", "out of range"));
-                }
-                out.bit_size = v;
-                has_size = true;
-            } else {
-                return Err(ValidationError::new("layout", "unknown layout field"));
-            }
-            if !object_next(scan, "layout")? {
-                break;
-            }
-        }
-    }
-    scan.end_object("layout")?;
-    if !has_struct || !has_field || !has_off || !has_size {
-        return Err(ValidationError::new("layout", "missing field"));
-    }
-    Ok(out)
-}
-
-/// Parse one 0.1.2 layouts[] item: capability, target, kind, size.
+/// Parse one layouts[] item: capability, target, kind, size.
 ///
 /// Every key is required except `field`, which a `type`
 /// target omits. There is no `bit_offset`: offsets are
 /// evidence only, never compared.
-fn parse_layout_v012(scan: &mut Scanner<'_>) -> Result<ProfileLayout, ValidationError> {
+fn parse_layout(scan: &mut Scanner<'_>) -> Result<ProfileLayout, ValidationError> {
     scan.begin_object("layout")?;
-    let mut out = ProfileLayout {
-        v012: true,
-        ..ProfileLayout::default()
-    };
+    let mut out = ProfileLayout::default();
     let mut has_cap = false;
     let mut has_target = false;
     let mut has_struct = false;
@@ -927,10 +847,7 @@ fn parse_layout_v012(scan: &mut Scanner<'_>) -> Result<ProfileLayout, Validation
 }
 
 /// Parse one capabilities[] item: id, status, hooks, reason.
-fn parse_capability(
-    scan: &mut Scanner<'_>,
-    allow_exposure: bool,
-) -> Result<ProfileCapability, ValidationError> {
+fn parse_capability(scan: &mut Scanner<'_>) -> Result<ProfileCapability, ValidationError> {
     scan.begin_object("capability")?;
     let mut out = ProfileCapability::default();
     let mut has_id = false;
@@ -951,12 +868,12 @@ fn parse_capability(
                     && v != CAP_MAPPING_LIFECYCLE
                     && v != CAP_COPY_ACTUAL
                     && v != CAP_CONVERSION_OBSERVE
-                    && !(allow_exposure && v == CAP_CENSUS)
-                    && !(allow_exposure && v == CAP_MAPPING_INVENTORY)
-                    && !(allow_exposure && v == CAP_EXPOSURE_CONTEXT)
-                    && !(allow_exposure && v == CAP_OBJECT_LIFETIMES)
-                    && !(allow_exposure && v == CAP_DMA_PATHS)
-                    && !(allow_exposure && v == CAP_SHARED_BUFFERS)
+                    && v != CAP_CENSUS
+                    && v != CAP_MAPPING_INVENTORY
+                    && v != CAP_EXPOSURE_CONTEXT
+                    && v != CAP_OBJECT_LIFETIMES
+                    && v != CAP_DMA_PATHS
+                    && v != CAP_SHARED_BUFFERS
                 {
                     return Err(ValidationError::new("capability.id", "bad enum"));
                 }
@@ -1019,54 +936,8 @@ fn parse_capability(
     Ok(out)
 }
 
-/// True for the 0.1.2 layout family: 0.1.2 plus 0.1.3.
-///
-/// Both versions carry capability-owned layout items
-/// (field, type, and enumerator targets) checked by the
-/// enum-aware core layouts; legacy 0.1.1 documents keep
-/// the struct-only search. The single spelling of this
-/// membership: the parser, the version acceptance, and
-/// live verification all call this predicate.
-fn is_v012_family(version: &str) -> bool {
-    version == "0.1.2" || version == "0.1.3"
-}
-
-/// Best-effort top-level schema_version, else "".
-///
-/// Layouts may precede schema_version in key order, so
-/// the item shape needs the version before the main
-/// parse reaches it. Only the shape decision reads this;
-/// the main parse still validates the version itself.
-fn prescan_schema_version(data: &[u8]) -> String {
-    let found: Result<String, ValidationError> = (|| {
-        let mut scan = Scanner::new(data);
-        scan.skip_ws();
-        scan.begin_object("profile")?;
-        if !object_is_empty(&mut scan, "profile")? {
-            loop {
-                scan.skip_ws();
-                let key = scan.parse_string("profile")?;
-                expect_colon(&mut scan, "profile")?;
-                if key == "schema_version" {
-                    scan.skip_ws();
-                    return scan.parse_string("profile");
-                }
-                scan.skip_value("profile")?;
-                if !object_next(&mut scan, "profile")? {
-                    break;
-                }
-            }
-        }
-        Ok(String::new())
-    })();
-    found.unwrap_or_default()
-}
-
 /// Parse and validate one profile JSON document.
 pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
-    let prescanned = prescan_schema_version(data);
-    let is_v012 = is_v012_family(&prescanned);
-    let is_v013 = prescanned == "0.1.3";
     let mut scan = Scanner::new(data);
     scan.skip_ws();
     scan.begin_object("profile")?;
@@ -1090,7 +961,7 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
                     return Err(ValidationError::new("schema_version", "duplicate"));
                 }
                 let v = scan.parse_string("schema_version")?;
-                if v != PROFILE_SCHEMA_VERSION && !is_v012_family(&v) {
+                if v != PROFILE_SCHEMA_VERSION {
                     return Err(ValidationError::new("schema_version", "bad const"));
                 }
                 out.schema_version = v;
@@ -1158,7 +1029,7 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
                 scan.begin_array("capabilities")?;
                 if !array_is_empty(&mut scan, "capabilities")? {
                     loop {
-                        let c = parse_capability(&mut scan, is_v013)?;
+                        let c = parse_capability(&mut scan)?;
                         for prior in &out.caps {
                             if prior.id == c.id {
                                 return Err(ValidationError::new(
@@ -1206,29 +1077,18 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
                 scan.begin_array("layouts")?;
                 if !array_is_empty(&mut scan, "layouts")? {
                     loop {
-                        let l = if is_v012 {
-                            parse_layout_v012(&mut scan)?
-                        } else {
-                            parse_layout(&mut scan)?
-                        };
-                        if is_v012 {
-                            for prior in &out.layouts {
-                                if prior.capability == l.capability
-                                    && prior.target == l.target
-                                    && prior.struct_name == l.struct_name
-                                    && prior.field_name == l.field_name
-                                {
-                                    return Err(ValidationError::new("layouts", "duplicate"));
-                                }
+                        let l = parse_layout(&mut scan)?;
+                        for prior in &out.layouts {
+                            if prior.capability == l.capability
+                                && prior.target == l.target
+                                && prior.struct_name == l.struct_name
+                                && prior.field_name == l.field_name
+                            {
+                                return Err(ValidationError::new("layouts", "duplicate"));
                             }
                         }
                         out.layouts.push(l);
-                        let layout_cap = if is_v012 {
-                            MAX_PROFILE_LAYOUTS_V012
-                        } else {
-                            MAX_PROFILE_LAYOUTS
-                        };
-                        if out.layouts.len() > layout_cap {
+                        if out.layouts.len() > MAX_PROFILE_LAYOUTS {
                             return Err(ValidationError::new("layouts", "too many items"));
                         }
                         if !array_next(&mut scan, "layouts")? {
@@ -2288,7 +2148,7 @@ pub fn verify_hook_signatures(profile: &Profile, btf: &[u8]) -> Vec<SigVerdict> 
 /// other refusal carries `unknown` false. `reason` is
 /// "" exactly when `ok`. `code` names the machine
 /// reason class, "" when ok or unclassified. `evidence`
-/// carries one line per checked 0.1.2 layout item.
+/// carries one line per checked layout item.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveVerdict {
     /// True when every interface verified.
@@ -2299,7 +2159,7 @@ pub struct LiveVerdict {
     pub unknown: bool,
     /// Machine reason class; empty when ok or unclassified.
     pub code: String,
-    /// One line per checked 0.1.2 layout item.
+    /// One line per checked layout item.
     pub evidence: Vec<String>,
 }
 
@@ -2487,7 +2347,7 @@ fn core_reader_unknown(disp: String, message: &str) -> LiveVerdict {
     live_unknown(why)
 }
 
-/// Map one 0.1.2 resolution to its verdict.
+/// Map one layout resolution to its verdict.
 ///
 /// Refusals and unknowns return directly; an ok verdict
 /// means the item passed (its evidence line is already
@@ -2563,7 +2423,7 @@ fn core_apply_resolved(
     }
 }
 
-/// Check one capability's 0.1.2 layouts against raw BTF.
+/// Check one capability's layouts against raw BTF.
 ///
 /// Every item naming `cap_id` resolves through the
 /// raw BTF reader: missing, bitfield, kind, size, and
@@ -2686,11 +2546,9 @@ pub fn verify_core_layouts(
 /// best-effort, mirroring record, which never reads it),
 /// every tracing hook's
 /// frozen signature (or any recorded alternate) must
-/// spell exactly the live BTF prototype, copy-actual
-/// also checks every recorded member layout against the
-/// same BTF bytes (a 0.1.2-family doc instead checks kind and
-/// size for the items naming this capability, except a
-/// struct or union type size, which CO-RE relocates), a present
+/// spell exactly the live BTF prototype, every layout item
+/// naming this capability must match in kind and size (except
+/// a struct or union type size, which CO-RE relocates), a present
 /// kernel.ftrace_enabled
 /// must read 1 (absent draws no conclusion),
 /// and every traced function must match exactly one
@@ -2699,8 +2557,7 @@ pub fn verify_core_layouts(
 /// capability naming no tracepoint hook falls back to
 /// the doc's first tracepoint site only for
 /// attempt-trace, one with no tracing hooks skips the
-/// filter list, and only copy-actual checks member
-/// layouts, so tracing-only caps never depend on
+/// filter list, so tracing-only caps never depend on
 /// tracefs layout and tracepoint-only caps never depend
 /// on ftrace. Never fails: unreadable evidence reports
 /// unknown, everything else reports its own refusal.
@@ -2802,11 +2659,8 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
             break;
         }
     }
-    if cap_id == CAP_COPY_ACTUAL && !profile.layouts.is_empty() {
-        needs_btf = true;
-    }
     for l in &profile.layouts {
-        if l.v012 && l.capability == cap_id {
+        if l.capability == cap_id {
             needs_btf = true;
             break;
         }
@@ -2890,30 +2744,10 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
         }
     }
     let mut layout_lines: Vec<String> = Vec::new();
-    if is_v012_family(&profile.schema_version) {
-        let mut core = verify_core_layouts(&btf, &profile.layouts, cap_id, &mut layout_lines);
-        if !core.ok {
-            core.evidence = layout_lines;
-            return core;
-        }
-    } else if cap_id == CAP_COPY_ACTUAL {
-        for lay in &profile.layouts {
-            let m = read_btf_member(&btf, &lay.struct_name, &lay.field_name);
-            if !m.ok {
-                let why = format!("{}.{}: {}", lay.struct_name, lay.field_name, m.message);
-                let scode = classify_btf_message(&m.message);
-                if !scode.is_empty() {
-                    return live_unknown_code(why, &scode);
-                }
-                return live_refuse(why);
-            }
-            if m.bit_offset != lay.bit_offset || m.bit_size != lay.bit_size {
-                return live_refuse(format!(
-                    "{}.{}: layout mismatch (live offset {} size {})",
-                    lay.struct_name, lay.field_name, m.bit_offset, m.bit_size
-                ));
-            }
-        }
+    let mut core = verify_core_layouts(&btf, &profile.layouts, cap_id, &mut layout_lines);
+    if !core.ok {
+        core.evidence = layout_lines;
+        return core;
     }
     if !want_fns.is_empty() {
         let fstate = read_ftrace_enabled(reader);
@@ -4299,7 +4133,7 @@ mod tests {
     }
 
     fn minimal_doc() -> String {
-        "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+        "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
          \"status\":\"reference-unvalidated\",\"identity\":{\"arch\":\"x86_64\",\
          \"min_kernel\":\"7.0\",\"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\
          \"hooks\":[{\"name\":\"h\",\"kind\":\"tracepoint\",\"id_path\":\"/i\",\
@@ -4314,7 +4148,7 @@ mod tests {
     }
 
     fn tracing_doc() -> String {
-        "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+        "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
          \"status\":\"reference-unvalidated\",\"identity\":{\"arch\":\"x86_64\",\
          \"min_kernel\":\"7.0\",\"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\
          \"hooks\":[{\"name\":\"fexit:swiotlb_tbl_map_single\",\
@@ -4576,7 +4410,7 @@ mod tests {
     #[test]
     fn parse_bad_status() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\"status\":\"draft\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\"status\":\"draft\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\"hooks\":[],\
              \"capabilities\":[]}",
@@ -4605,7 +4439,7 @@ mod tests {
     #[test]
     fn parse_dup_key() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\"profile_id\":\"u\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\"profile_id\":\"u\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\"hooks\":[],\
@@ -4616,7 +4450,7 @@ mod tests {
     #[test]
     fn parse_bad_profile_id() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"-lead\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"-lead\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\"hooks\":[],\
@@ -4627,7 +4461,7 @@ mod tests {
     #[test]
     fn parse_bad_min_kernel() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.x\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\"hooks\":[],\
@@ -4638,7 +4472,7 @@ mod tests {
     #[test]
     fn parse_short_min_kernel() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\"hooks\":[],\
@@ -4649,7 +4483,7 @@ mod tests {
     #[test]
     fn parse_bad_kind() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\
@@ -4743,7 +4577,7 @@ mod tests {
     #[test]
     fn parse_dup_hook() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\
@@ -4756,7 +4590,7 @@ mod tests {
     #[test]
     fn parse_dangling_ref() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\"hooks\":[],\
@@ -4768,7 +4602,7 @@ mod tests {
     #[test]
     fn parse_dup_cap() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\"hooks\":[],\
@@ -4781,7 +4615,7 @@ mod tests {
     #[test]
     fn parse_bad_cap_id() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\"hooks\":[],\
@@ -4793,7 +4627,7 @@ mod tests {
     #[test]
     fn parse_bad_cap_status() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\"hooks\":[],\
@@ -4805,7 +4639,7 @@ mod tests {
     #[test]
     fn parse_missing_field() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\"hooks\":[],\
@@ -4822,7 +4656,7 @@ mod tests {
     #[test]
     fn parse_format_type() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\
@@ -4835,7 +4669,7 @@ mod tests {
     fn parse_overlong_name() {
         let name = "n".repeat(129);
         expect_reject(&format!(
-            "{{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
                  \"status\":\"reference-unvalidated\",\
                  \"identity\":{{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
                  \"source\":{{\"origin\":\"o\",\"revision\":\"r\"}}}},\
@@ -4848,7 +4682,7 @@ mod tests {
     #[test]
     fn parse_hook_path_traversal() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\
@@ -4861,7 +4695,7 @@ mod tests {
     #[test]
     fn parse_hook_path_dot() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\
@@ -4873,7 +4707,7 @@ mod tests {
     #[test]
     fn parse_hook_path_relative() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\
@@ -4886,7 +4720,7 @@ mod tests {
     #[test]
     fn parse_hook_path_nul() {
         expect_reject(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\
@@ -4909,7 +4743,7 @@ mod tests {
     #[test]
     fn parse_too_many_hooks() {
         let mut doc = String::from(
-            "{\"schema_version\":\"0.1.1\",\"profile_id\":\"t\",\
+            "{\"schema_version\":\"0.1.3\",\"profile_id\":\"t\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{\"origin\":\"o\",\"revision\":\"r\"}},\"hooks\":[",
@@ -4966,72 +4800,23 @@ mod tests {
         expect_reject(&doc);
     }
 
-    #[test]
-    fn parse_layouts_ok() {
-        let doc0 = minimal_doc();
-        let parts: Vec<&str> = doc0.split("}]}").collect();
-        assert_eq!(parts.len(), 2);
-        let doc = format!(
-            "{}}}],\"layouts\":[{{\"struct\":\"io_tlb_pool\",\"field\":\"start\",\
-             \"bit_offset\":0,\"bit_size\":64}}]}}",
-            parts[0]
-        );
-        let p = parse_profile_bytes(doc.as_bytes()).expect("parses");
-        assert_eq!(p.layouts.len(), 1);
-        assert_eq!(p.layouts[0].struct_name, "io_tlb_pool");
-        assert_eq!(p.layouts[0].field_name, "start");
-        assert_eq!(p.layouts[0].bit_offset, 0);
-        assert_eq!(p.layouts[0].bit_size, 64);
-    }
-
-    #[test]
-    fn parse_layouts_negative_rejects() {
-        let doc0 = minimal_doc();
-        let parts: Vec<&str> = doc0.split("}]}").collect();
-        assert_eq!(parts.len(), 2);
-        let doc = format!(
-            "{}}}],\"layouts\":[{{\"struct\":\"s\",\"field\":\"f\",\
-             \"bit_offset\":-1,\"bit_size\":64}}]}}",
-            parts[0]
-        );
-        expect_reject(&doc);
-    }
-
-    #[test]
-    fn parse_layouts_too_many_rejects() {
-        let doc0 = minimal_doc();
-        let parts: Vec<&str> = doc0.split("}]}").collect();
-        assert_eq!(parts.len(), 2);
-        let mut items = String::new();
-        for i in 0..17 {
-            if i > 0 {
-                items += ",";
-            }
-            items += &format!(
-                "{{\"struct\":\"s\",\"field\":\"f{i}\",\
-                 \"bit_offset\":0,\"bit_size\":8}}"
-            );
-        }
-        let doc = format!("{}}}],\"layouts\":[{items}]}}", parts[0]);
-        expect_reject(&doc);
-    }
-
     fn live_doc_with_layouts(layouts_json: &str) -> String {
         let doc0 = live_ref_doc();
         let parts: Vec<&str> = doc0.split("}]}").collect();
         format!("{}}}],\"layouts\":[{layouts_json}]}}", parts[0])
     }
 
-    fn v012_doc(layouts_json: &str) -> String {
-        live_doc_with_layouts(layouts_json).replace(
-            "\"schema_version\":\"0.1.1\"",
-            "\"schema_version\":\"0.1.2\"",
-        )
+    #[test]
+    fn parse_other_versions_reject() {
+        parse_profile_bytes(minimal_doc().as_bytes()).expect("parses");
+        for bad in ["0.1.0", "0.1.1", "0.1.2", "0.1.4", "0.2.0", ""] {
+            expect_reject(&minimal_doc().replace(PROFILE_SCHEMA_VERSION, bad));
+        }
     }
 
     #[test]
-    fn parse_v012_layouts_ok() {
-        let doc = v012_doc(
+    fn parse_layouts_ok() {
+        let doc = live_doc_with_layouts(
             "{\"capability\":\"copy-actual\",\"target\":\"field\",\
              \"struct\":\"io_tlb_pool\",\"field\":\"start\",\
              \"type_kind\":\"int\",\"bit_size\":64,\"optional\":false},\
@@ -5044,32 +4829,29 @@ mod tests {
         );
         let p = parse_profile_bytes(doc.as_bytes()).expect("parses");
         assert_eq!(p.layouts.len(), 3);
-        assert_eq!(p.schema_version, "0.1.2");
+        assert_eq!(p.schema_version, PROFILE_SCHEMA_VERSION);
         assert_eq!(p.layouts[0].capability, "copy-actual");
         assert_eq!(p.layouts[0].target, "field");
         assert_eq!(p.layouts[0].type_kind, "int");
         assert_eq!(p.layouts[0].bit_size, 64);
         assert!(!p.layouts[0].optional);
-        assert!(p.layouts[0].v012);
         assert_eq!(p.layouts[1].target, "type");
         assert_eq!(p.layouts[1].field_name, "");
         assert!(p.layouts[1].optional);
-        assert!(p.layouts[1].v012);
         assert_eq!(p.layouts[2].target, "enumerator");
         assert_eq!(p.layouts[2].field_name, "MVT_BIG");
-        assert!(p.layouts[2].v012);
     }
 
     #[test]
-    fn parse_v012_rejects() {
-        // bit_offset is not a 0.1.2 layout key.
-        expect_reject(&v012_doc(
+    fn parse_layouts_rejects() {
+        // bit_offset is not a layout key.
+        expect_reject(&live_doc_with_layouts(
             "{\"capability\":\"copy-actual\",\"target\":\"field\",\
                  \"struct\":\"s\",\"field\":\"f\",\"type_kind\":\"int\",\
                  \"bit_size\":8,\"bit_offset\":0,\"optional\":false}",
         ));
         // type_kind is required.
-        expect_reject(&v012_doc(
+        expect_reject(&live_doc_with_layouts(
             "{\"capability\":\"copy-actual\",\"target\":\"field\",\
                  \"struct\":\"s\",\"field\":\"f\",\
                  \"bit_size\":8,\"optional\":false}",
@@ -5086,27 +4868,27 @@ mod tests {
                  \"type_kind\":\"int\",\"bit_size\":8,\"optional\":false}}"
             );
         }
-        expect_reject(&v012_doc(&items));
-        // The 0.1.1 item shape is not a 0.1.2 item.
-        expect_reject(&v012_doc(
+        expect_reject(&live_doc_with_layouts(&items));
+        // An item names its capability and target.
+        expect_reject(&live_doc_with_layouts(
             "{\"struct\":\"s\",\"field\":\"f\",\
                  \"bit_offset\":0,\"bit_size\":64}",
         ));
         // A type target omits field.
-        expect_reject(&v012_doc(
+        expect_reject(&live_doc_with_layouts(
             "{\"capability\":\"copy-actual\",\"target\":\"type\",\
                  \"struct\":\"s\",\"field\":\"f\",\"type_kind\":\"struct\",\
                  \"bit_size\":64,\"optional\":false}",
         ));
         // bit_size starts at 1.
-        expect_reject(&v012_doc(
+        expect_reject(&live_doc_with_layouts(
             "{\"capability\":\"copy-actual\",\"target\":\"field\",\
                  \"struct\":\"s\",\"field\":\"f\",\"type_kind\":\"int\",\
                  \"bit_size\":0,\"optional\":false}",
         ));
         // Duplicates name layouts and duplicate.
         let err = parse_profile_bytes(
-            v012_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"field\",\
                  \"struct\":\"s\",\"field\":\"f\",\"type_kind\":\"int\",\
                  \"bit_size\":8,\"optional\":false},\
@@ -6214,7 +5996,7 @@ mod tests {
         // attachability instead. Lifecycle and copy declare
         // candidate, attempt declares supported with no hooks.
         format!(
-            "{{\"schema_version\":\"0.1.1\",\"profile_id\":\"t-live\",\
+            "{{\"schema_version\":\"0.1.3\",\"profile_id\":\"t-live\",\
              \"status\":\"reference-unvalidated\",\
              \"identity\":{{\"arch\":\"x86_64\",\"min_kernel\":\"7.0\",\
              \"source\":{{\"origin\":\"o\",\"revision\":\"r\"}}}},\
@@ -6260,21 +6042,19 @@ mod tests {
 
     fn seven_layouts_json() -> String {
         // The seven verified swiotlb member layouts as JSON.
-        "{\"struct\":\"io_tlb_pool\",\"field\":\"start\",\
-         \"bit_offset\":0,\"bit_size\":64},\
-         {\"struct\":\"io_tlb_pool\",\"field\":\"nslabs\",\
-         \"bit_offset\":192,\"bit_size\":64},\
-         {\"struct\":\"io_tlb_pool\",\"field\":\"slots\",\
-         \"bit_offset\":448,\"bit_size\":64},\
-         {\"struct\":\"io_tlb_slot\",\"field\":\"orig_addr\",\
-         \"bit_offset\":0,\"bit_size\":64},\
-         {\"struct\":\"io_tlb_slot\",\"field\":\"alloc_size\",\
-         \"bit_offset\":64,\"bit_size\":64},\
-         {\"struct\":\"device_dma_parameters\",\"field\":\"min_align_mask\",\
-         \"bit_offset\":32,\"bit_size\":32},\
-         {\"struct\":\"device\",\"field\":\"dma_parms\",\
-         \"bit_offset\":5056,\"bit_size\":64}"
-            .to_string()
+        [
+            ("io_tlb_pool", "start", "int", 64),
+            ("io_tlb_pool", "nslabs", "int", 64),
+            ("io_tlb_pool", "slots", "ptr", 64),
+            ("io_tlb_slot", "orig_addr", "int", 64),
+            ("io_tlb_slot", "alloc_size", "int", 64),
+            ("device_dma_parameters", "min_align_mask", "int", 32),
+            ("device", "dma_parms", "ptr", 64),
+        ]
+        .map(|(sname, fname, kind, size)| {
+            layout_field("copy-actual", sname, fname, kind, size, false)
+        })
+        .join(",")
     }
 
     fn caps_of(ids: &[&str]) -> Vec<String> {
@@ -6605,47 +6385,36 @@ mod tests {
 
     #[test]
     fn verify_live_layout_mismatch() {
-        // A single drifted bit offset refuses with the live
-        // geometry quoted.
-        let layouts = "{\"struct\":\"io_tlb_pool\",\"field\":\"start\",\
-         \"bit_offset\":8,\"bit_size\":64}";
-        let doc = parse_profile_bytes(live_doc_with_layouts(layouts).as_bytes()).expect("parses");
+        // A drifted member size refuses with the live size quoted.
+        let layouts = layout_field("copy-actual", "io_tlb_pool", "start", "int", 32, false);
+        let doc = parse_profile_bytes(live_doc_with_layouts(&layouts).as_bytes()).expect("parses");
         let v = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["copy-actual"]));
         assert!(!v.ok);
         assert_eq!(
             v.reason,
-            "io_tlb_pool.start: layout mismatch (live offset 0 size 64)",
+            "layout: io_tlb_pool.start size 64 bits differs from object size 32 bits",
         );
     }
 
     #[test]
     fn verify_live_layout_skipped_for_lifecycle() {
-        // Layouts bind copy-actual only; a drifted layout
-        // never refuses the lifecycle cap.
-        let layouts = "{\"struct\":\"io_tlb_pool\",\"field\":\"start\",\
-         \"bit_offset\":8,\"bit_size\":64}";
-        let doc = parse_profile_bytes(live_doc_with_layouts(layouts).as_bytes()).expect("parses");
+        // A layout binds the capability it names; a drifted
+        // copy layout never refuses the lifecycle cap.
+        let layouts = layout_field("copy-actual", "io_tlb_pool", "start", "int", 32, false);
+        let doc = parse_profile_bytes(live_doc_with_layouts(&layouts).as_bytes()).expect("parses");
         let v = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["mapping-lifecycle"]));
         assert!(v.ok);
         assert_eq!(v.reason, "");
     }
 
-    fn v013_doc(layouts_json: &str) -> String {
-        v012_doc(layouts_json).replace(
-            "\"schema_version\":\"0.1.2\"",
-            "\"schema_version\":\"0.1.3\"",
-        )
-    }
-
     #[test]
-    fn verify_live_routing_v013_copy_reaches_enum_check() {
-        // The 0.1.2 family (0.1.2 + 0.1.3) routes through the
-        // enum-aware core layouts. The fixture BTF declares
+    fn verify_live_routing_copy_reaches_enum_check() {
+        // The fixture BTF declares
         // the dma_data_direction enum with no enumerators, so
         // this profile must refuse at the enum check with a
         // layout code, never at the struct-only search.
         let doc = parse_profile_bytes(
-            v013_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"enumerator\",\
                  \"struct\":\"dma_data_direction\",\"field\":\
                  \"DMA_BIDIRECTIONAL\",\"type_kind\":\"enum\",\
@@ -6666,11 +6435,11 @@ mod tests {
     }
 
     #[test]
-    fn verify_live_routing_v013_lifecycle_layouts_checked() {
-        // 0.1.3 lifecycle layouts check like 0.1.2 ones: an
-        // absent member refuses instead of passing silently.
+    fn verify_live_routing_lifecycle_layouts_checked() {
+        // An absent lifecycle member refuses instead of passing
+        // silently.
         let doc = parse_profile_bytes(
-            v013_doc(&v012_field(
+            live_doc_with_layouts(&layout_field(
                 "mapping-lifecycle",
                 "io_tlb_pool",
                 "cc_shared",
@@ -6687,14 +6456,14 @@ mod tests {
     }
 
     #[test]
-    fn verify_live_routing_v012_copy_core_via_routing() {
-        // 0.1.2 keeps routing through core layouts end to end,
-        // not just when the checker is called directly.
+    fn verify_live_routing_copy_core_via_routing() {
+        // Layouts are checked end to end, not just when the
+        // checker is called directly.
         let doc = parse_profile_bytes(
-            v012_doc(&format!(
+            live_doc_with_layouts(&format!(
                 "{},{}",
-                v012_field("copy-actual", "io_tlb_pool", "start", "int", 64, false),
-                v012_field(
+                layout_field("copy-actual", "io_tlb_pool", "start", "int", 64, false),
+                layout_field(
                     "copy-actual",
                     "device_dma_parameters",
                     "min_align_mask",
@@ -6712,24 +6481,13 @@ mod tests {
     }
 
     #[test]
-    fn v012_family_membership() {
-        // The single version predicate behind parser,
-        // acceptance, and live verification.
-        assert!(is_v012_family("0.1.2"));
-        assert!(is_v012_family("0.1.3"));
-        assert!(!is_v012_family("0.1.1"));
-        assert!(!is_v012_family("0.1.4"));
-        assert!(!is_v012_family(""));
-    }
-
-    #[test]
     fn core_layout_missing_enum_refuses() {
         // Synthetic BTF without the enum: a genuine
         // missing-enum negative, retained after the family
         // routing fix.
         let raw = members_btf();
         let doc = parse_profile_bytes(
-            v012_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"enumerator\",\
                  \"struct\":\"mvt_none\",\"field\":\"MVT_MISSING\",\
                  \"type_kind\":\"enum\",\"bit_size\":32,\"optional\":false}",
@@ -6745,10 +6503,10 @@ mod tests {
     }
 
     #[test]
-    fn verify_live_routing_v012_lifecycle_core_via_routing() {
+    fn verify_live_routing_lifecycle_core_via_routing() {
         // Same end-to-end routing for the lifecycle cap.
         let doc = parse_profile_bytes(
-            v012_doc(&v012_field(
+            live_doc_with_layouts(&layout_field(
                 "mapping-lifecycle",
                 "io_tlb_pool",
                 "start",
@@ -6764,7 +6522,7 @@ mod tests {
         assert_eq!(v.reason, "");
     }
 
-    fn v012_field(
+    fn layout_field(
         cap: &str,
         sname: &str,
         fname: &str,
@@ -6772,7 +6530,7 @@ mod tests {
         size: i64,
         optional: bool,
     ) -> String {
-        // One 0.1.2 field-target layout item as JSON.
+        // One field-target layout item as JSON.
         format!(
             "{{\"capability\":\"{cap}\",\"target\":\"field\",\"struct\":\"{sname}\",\
              \"field\":\"{fname}\",\"type_kind\":\"{kind}\",\
@@ -6780,7 +6538,7 @@ mod tests {
         )
     }
 
-    fn v012_btf() -> Vec<u8> {
+    fn kernel_btf() -> Vec<u8> {
         // kernel-38 vmlinux BTF bytes.
         read_host_file(
             &format!("{}/sys/kernel/btf/vmlinux", fx("kernel-38")),
@@ -6801,13 +6559,13 @@ mod tests {
 
     #[test]
     fn core_layout_live_ok() {
-        let raw = v012_btf();
+        let raw = kernel_btf();
         let doc = parse_profile_bytes(
-            v012_doc(&format!(
+            live_doc_with_layouts(&format!(
                 "{},{},{}",
-                v012_field("copy-actual", "io_tlb_pool", "start", "int", 64, false),
-                v012_field("copy-actual", "io_tlb_pool", "slots", "ptr", 64, false),
-                v012_field(
+                layout_field("copy-actual", "io_tlb_pool", "start", "int", 64, false),
+                layout_field("copy-actual", "io_tlb_pool", "slots", "ptr", 64, false),
+                layout_field(
                     "copy-actual",
                     "device_dma_parameters",
                     "min_align_mask",
@@ -6829,10 +6587,10 @@ mod tests {
 
     #[test]
     fn core_layout_live_refusals() {
-        let raw = v012_btf();
+        let raw = kernel_btf();
         // An absent member refuses with its layout code.
         let doc = parse_profile_bytes(
-            v012_doc(&v012_field(
+            live_doc_with_layouts(&layout_field(
                 "copy-actual",
                 "io_tlb_pool",
                 "cc_shared",
@@ -6854,7 +6612,7 @@ mod tests {
         );
         // The same member, optional, passes with an absent note.
         let doc_opt = parse_profile_bytes(
-            v012_doc(&v012_field(
+            live_doc_with_layouts(&layout_field(
                 "copy-actual",
                 "io_tlb_pool",
                 "cc_shared",
@@ -6872,7 +6630,7 @@ mod tests {
         assert_eq!(lines_opt[0], "io_tlb_pool.cc_shared: absent (optional)");
         // A drifted size refuses with both widths quoted.
         let doc_size = parse_profile_bytes(
-            v012_doc(&v012_field(
+            live_doc_with_layouts(&layout_field(
                 "copy-actual",
                 "io_tlb_pool",
                 "start",
@@ -6894,7 +6652,7 @@ mod tests {
         );
         // A drifted kind refuses with both kinds quoted.
         let doc_kind = parse_profile_bytes(
-            v012_doc(&v012_field(
+            live_doc_with_layouts(&layout_field(
                 "copy-actual",
                 "io_tlb_pool",
                 "start",
@@ -6915,7 +6673,7 @@ mod tests {
         );
         // A lifecycle item refuses the lifecycle cap, not copy-actual.
         let doc_lc = parse_profile_bytes(
-            v012_doc(&v012_field(
+            live_doc_with_layouts(&layout_field(
                 "mapping-lifecycle",
                 "io_tlb_pool",
                 "cc_shared",
@@ -6941,7 +6699,7 @@ mod tests {
         let raw = members_btf();
         // A recorded struct matches kind and size; no offset prints.
         let doc = parse_profile_bytes(
-            v012_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"type\",\
                  \"struct\":\"mvt_dev\",\"type_kind\":\"struct\",\
                  \"bit_size\":6144,\"optional\":false}",
@@ -6956,7 +6714,7 @@ mod tests {
         assert_eq!(lines[0], "mvt_dev: size 6144 bits");
         // A typedef resolves through to its terminal kind.
         let doc_td = parse_profile_bytes(
-            v012_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"type\",\
                  \"struct\":\"mvt_phys_t\",\"type_kind\":\"int\",\
                  \"bit_size\":64,\"optional\":false}",
@@ -6971,7 +6729,7 @@ mod tests {
         assert_eq!(lines_td[0], "mvt_phys_t: size 64 bits");
         // A recorded enumerator matches the enum width.
         let doc_enum = parse_profile_bytes(
-            v012_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"enumerator\",\
                  \"struct\":\"mvt_e64\",\"field\":\"MVT_BIG\",\
                  \"type_kind\":\"enum\",\"bit_size\":64,\"optional\":false}",
@@ -6986,7 +6744,7 @@ mod tests {
         assert_eq!(lines_enum[0], "mvt_e64.MVT_BIG: size 64 bits");
         // A missing type refuses without a member suffix.
         let doc_absent = parse_profile_bytes(
-            v012_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"type\",\
                  \"struct\":\"mvt_none\",\"type_kind\":\"struct\",\
                  \"bit_size\":8,\"optional\":false}",
@@ -7002,7 +6760,7 @@ mod tests {
         assert_eq!(v_absent.reason, "layout: mvt_none absent from kernel BTF",);
         // A drifted type kind refuses with both kinds quoted.
         let doc_kind = parse_profile_bytes(
-            v012_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"type\",\
                  \"struct\":\"mvt_dev\",\"type_kind\":\"union\",\
                  \"bit_size\":6144,\"optional\":false}",
@@ -7026,7 +6784,7 @@ mod tests {
         // A struct type item smaller than live passes with
         // the live size as evidence; CO-RE relocates it.
         let doc_small = parse_profile_bytes(
-            v012_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"type\",\
                  \"struct\":\"mvt_dev\",\"type_kind\":\"struct\",\
                  \"bit_size\":128,\"optional\":false}",
@@ -7043,7 +6801,7 @@ mod tests {
         // A larger recorded struct size passes too: struct
         // sizes never compare.
         let doc_big = parse_profile_bytes(
-            v012_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"type\",\
                  \"struct\":\"mvt_dev\",\"type_kind\":\"struct\",\
                  \"bit_size\":8192,\"optional\":false}",
@@ -7058,7 +6816,7 @@ mod tests {
         assert_eq!(lines_big[0], "mvt_dev: size 6144 bits");
         // A union type item smaller than live passes likewise.
         let doc_union = parse_profile_bytes(
-            v012_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"type\",\
                  \"struct\":\"mvt_choice\",\"type_kind\":\"union\",\
                  \"bit_size\":32,\"optional\":false}",
@@ -7074,7 +6832,7 @@ mod tests {
         assert_eq!(lines_union[0], "mvt_choice: size 64 bits");
         // A scalar type item with a drifted size refuses.
         let doc_scalar = parse_profile_bytes(
-            v012_doc(
+            live_doc_with_layouts(
                 "{\"capability\":\"copy-actual\",\"target\":\"type\",\
                  \"struct\":\"mvt_phys_t\",\"type_kind\":\"int\",\
                  \"bit_size\":32,\"optional\":false}",
@@ -7093,7 +6851,15 @@ mod tests {
         );
         // A field width mismatch refuses.
         let doc_field = parse_profile_bytes(
-            v012_doc(&v012_field("copy-actual", "mvt_tag", "q", "int", 32, false)).as_bytes(),
+            live_doc_with_layouts(&layout_field(
+                "copy-actual",
+                "mvt_tag",
+                "q",
+                "int",
+                32,
+                false,
+            ))
+            .as_bytes(),
         )
         .expect("parses");
         let mut lines_field = Vec::new();
@@ -7112,7 +6878,7 @@ mod tests {
         let raw = members_btf();
         // A bitfield member refuses even with a matching width.
         let doc_bf = parse_profile_bytes(
-            v012_doc(&v012_field(
+            live_doc_with_layouts(&layout_field(
                 "copy-actual",
                 "mvt_dev",
                 "offline_disabled",
@@ -7134,7 +6900,7 @@ mod tests {
         );
         // Disagreeing definitions refuse with the resolver message.
         let doc_amb = parse_profile_bytes(
-            v012_doc(&v012_field(
+            live_doc_with_layouts(&layout_field(
                 "copy-actual",
                 "mvt_dup",
                 "flags",
@@ -7160,7 +6926,8 @@ mod tests {
         // A truncated blob is unknown with the health code, never refused.
         let raw = [0u8, 1u8];
         let doc = parse_profile_bytes(
-            v012_doc(&v012_field("copy-actual", "s", "f", "int", 8, false)).as_bytes(),
+            live_doc_with_layouts(&layout_field("copy-actual", "s", "f", "int", 8, false))
+                .as_bytes(),
         )
         .expect("parses");
         let mut lines = Vec::new();
@@ -7171,9 +6938,9 @@ mod tests {
     }
 
     #[test]
-    fn verify_live_v012_evidence() {
+    fn verify_live_layout_evidence() {
         let doc = parse_profile_bytes(
-            v012_doc(&v012_field(
+            live_doc_with_layouts(&layout_field(
                 "copy-actual",
                 "io_tlb_pool",
                 "start",
@@ -7299,9 +7066,9 @@ mod tests {
     }
 
     fn sig_doc(hooks_json: &str, cap_hooks_json: &str) -> String {
-        // One minimal 0.1.1 document with caller-supplied hooks.
+        // One minimal document with caller-supplied hooks.
         format!(
-            "{{\"schema_version\":\"0.1.1\",\"profile_id\":\"s\",\
+            "{{\"schema_version\":\"0.1.3\",\"profile_id\":\"s\",\
              \"status\":\"reference-unvalidated\",\"identity\":{{\"arch\":\"x86_64\",\
              \"min_kernel\":\"7.0\",\"source\":{{\"origin\":\"o\",\"revision\":\"r\"}}}},\
              \"hooks\":[{hooks_json}],\
@@ -7565,36 +7332,22 @@ mod tests {
     }
 
     #[test]
-    fn census_capability_needs_schema_013() {
+    fn census_capability_parses() {
         let with_census = minimal_doc().replace(
             "\"capabilities\":[{\"id\":\"attempt-trace\",",
             "\"capabilities\":[{\"id\":\"census\",\"status\":\"candidate\",\"hooks\":[],\"reason\":\"r\"},{\"id\":\"attempt-trace\",",
         );
-        let err = parse_profile_bytes(with_census.as_bytes()).expect_err("0.1.1 refuses census");
-        assert!(err.to_string().contains("capability.id"), "{err}");
-        let v013 = with_census.replacen(
-            "\"schema_version\":\"0.1.1\"",
-            "\"schema_version\":\"0.1.3\"",
-            1,
-        );
-        let doc = parse_profile_bytes(v013.as_bytes()).expect("0.1.3 accepts census");
+        let doc = parse_profile_bytes(with_census.as_bytes()).expect("parses");
         assert!(doc.caps.iter().any(|cap| cap.id == "census"));
     }
 
     #[test]
-    fn context_capability_needs_schema_013() {
+    fn context_capability_parses() {
         let with_context = minimal_doc().replace(
             "\"capabilities\":[{\"id\":\"attempt-trace\",",
             "\"capabilities\":[{\"id\":\"exposure-context\",\"status\":\"candidate\",\"hooks\":[],\"reason\":\"r\"},{\"id\":\"attempt-trace\",",
         );
-        let err = parse_profile_bytes(with_context.as_bytes()).expect_err("0.1.1 refuses context");
-        assert!(err.to_string().contains("capability.id"), "{err}");
-        let v013 = with_context.replacen(
-            "\"schema_version\":\"0.1.1\"",
-            "\"schema_version\":\"0.1.3\"",
-            1,
-        );
-        let doc = parse_profile_bytes(v013.as_bytes()).expect("0.1.3 accepts context");
+        let doc = parse_profile_bytes(with_context.as_bytes()).expect("parses");
         assert!(doc.caps.iter().any(|cap| cap.id == "exposure-context"));
     }
 

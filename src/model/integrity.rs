@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Committed event-file measurements for capture format 0.1.4.
+//! Committed event-file measurements of a capture.
 //!
 //! The integrity object snapshots the literal event-file bytes: total
 //! bytes, line count, the exact 0..N-1 sequence span, the lowercase
@@ -151,9 +151,7 @@ pub const WORKLOAD_COMMITMENT_VERSION: &str = "4";
 /// bindings, coverage rows, window bounds with the baseline
 /// cut, session identity, and the schema version, chained to
 /// the v1 event digest) under one digest over fixed-order
-/// canonical bytes. Version 2 stays verifiable for replay but
-/// never proves absence: it binds neither the session detail
-/// channel nor the baseline cut.
+/// canonical bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commitment {
     /// Commitment version, always [`COMMITMENT_VERSION`].
@@ -177,10 +175,7 @@ impl Default for Commitment {
 impl Commitment {
     /// Check structural self-consistency: version, algorithm, digest.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.version != "2"
-            && self.version != COMMITMENT_VERSION
-            && self.version != WORKLOAD_COMMITMENT_VERSION
-        {
+        if self.version != COMMITMENT_VERSION && self.version != WORKLOAD_COMMITMENT_VERSION {
             return Err(ValidationError::new(
                 "capture.commitment.version",
                 "unsupported version",
@@ -531,17 +526,17 @@ mod tests {
 
     #[test]
     fn commitment_roundtrip_and_faults() {
-        let doc = format!(r#"{{"version":"2","algorithm":"sha256","sealed_sha256":"{DIGEST}"}}"#);
+        let doc = format!(r#"{{"version":"3","algorithm":"sha256","sealed_sha256":"{DIGEST}"}}"#);
         let v = parse_commitment_doc(&doc).unwrap();
-        assert_eq!(v.version, "2");
+        assert_eq!(v.version, "3");
         assert_eq!(v.sealed_sha256, DIGEST);
         v.validate().unwrap();
-        // Version 3 validates beside version 2; anything
-        // else refuses with the same code and message.
-        let v3doc = doc.replace(r#""version":"2""#, r#""version":"3""#);
-        parse_commitment_doc(&v3doc).unwrap().validate().unwrap();
+        // Version 4 binds a workload boundary; any other refuses.
+        let v4doc = doc.replace(r#""version":"3""#, r#""version":"4""#);
+        parse_commitment_doc(&v4doc).unwrap().validate().unwrap();
         let cases = [
-            doc.replace(r#""version":"2""#, r#""version":"99""#),
+            doc.replace(r#""version":"3""#, r#""version":"2""#),
+            doc.replace(r#""version":"3""#, r#""version":"99""#),
             doc.replace(r#""algorithm":"sha256""#, r#""algorithm":"sha512""#),
             doc.replace(DIGEST, "0123"),
             doc.replace(DIGEST, &DIGEST.to_uppercase()),

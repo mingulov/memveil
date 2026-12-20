@@ -42,8 +42,7 @@
         "pool_sample": "0",
         "gap": "0",
         "marker": "0",
-        "counter_snapshot": "0",
-        "exposure_fact": "0"
+        "counter_snapshot": "0"
       }
     },
     "commitment": {

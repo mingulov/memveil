@@ -2,7 +2,7 @@
 """CO-RE layout extraction from object relocations and its equality gate.
 
 The extractor reads an object's .BTF/.BTF.ext core relocations and
-emits profile-schema 0.1.2 layout items; --check gates that a profile
+emits profile layout items; --check gates that a profile
 carries exactly the extracted set. Oracles: the committed ELF
 fixtures plus the relo_kinds.bpf.c source (the C-probe oracles
 retired with the C tree; recompile-exactness legs skip until a
@@ -197,7 +197,7 @@ def test_bitfield_record_refused(tmp_path):
 
 def test_check_gate(tmp_path):
     doc = json.loads(CORE_REF.read_text())
-    assert doc["schema_version"] == "0.1.2"
+    assert doc["schema_version"] == "0.1.3"
     assert doc["layouts"] == EXPECTED_ALL
     gate = ["--object", "attempt-trace=%s" % OK,
             "--object", "mapping-lifecycle=%s" % LC_OK,
@@ -231,7 +231,7 @@ def test_write_roundtrip(tmp_path):
     proc = _run(*gate, "--write", str(first))
     assert proc.returncode == 0, proc.stderr
     doc = json.loads(first.read_text())
-    assert doc["schema_version"] == "0.1.2"
+    assert doc["schema_version"] == "0.1.3"
     assert doc["layouts"] == EXPECTED_ALL
     before = first.read_bytes()
     assert before.endswith(b"\n")

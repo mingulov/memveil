@@ -13,8 +13,6 @@
 //! The module declares no parent items and takes no live input;
 //! parsing and transport stay with the owning reader and writer.
 
-/// Session contract version carrying exposure records.
-pub const EXPOSURE_SESSION_VERSION: &str = "0.3.0";
 /// Event contract version carrying exposure records.
 pub const EXPOSURE_EVENT_VERSION: &str = "0.3.0";
 /// Report contract version carrying exposure records.
@@ -24,19 +22,15 @@ pub const EXPOSURE_POLICY_VERSION: &str = "0.1.0";
 /// Frozen exposure catalog version these shapes follow.
 pub const EXPOSURE_CATALOG_VERSION: &str = "0.1.2";
 
-/// True for the session versions carrying exposure records:
-/// the 0.3.0 session line and its 0.3.2 commitment twin.
-/// Event and report lines keep 0.3.0 under both.
+/// True for the session version carrying exposure records.
 pub fn is_exposure_version(version: &str) -> bool {
-    version == EXPOSURE_SESSION_VERSION
-        || version == super::session::SESSION_SCHEMA_VERSION_EXPOSURE_V3
+    version == super::session::SESSION_SCHEMA_VERSION_EXPOSURE
 }
 
 /// True on the combined journal-plus-exposure session lines:
 /// these carry a journal block beside exposure rows.
 pub fn is_combined_version(version: &str) -> bool {
     version == super::session::SESSION_SCHEMA_VERSION_COMBINED
-        || version == super::session::SESSION_SCHEMA_VERSION_COMBINED_V3
 }
 
 /// Live objects per inventory scan.
@@ -1340,10 +1334,10 @@ mod tests {
 
     #[test]
     fn versions_and_bounds_match_contract() {
-        assert!(is_exposure_version("0.3.0"));
+        assert!(!is_exposure_version("0.3.0"));
         assert!(is_exposure_version("0.3.2"));
         assert!(!is_exposure_version("0.3.3"));
-        assert!(!is_exposure_version("0.1.4"));
+        assert!(!is_exposure_version("0.1.6"));
         assert_eq!(EXPOSURE_EVENT_VERSION, "0.3.0");
         assert_eq!(EXPOSURE_REPORT_VERSION, "0.3.0");
         assert_eq!(EXPOSURE_POLICY_VERSION, "0.1.0");

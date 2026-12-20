@@ -96,13 +96,13 @@ fn preview_report_flows() {
     );
     let partial = fixtures
         .join("reader")
-        .join("partial-tail")
+        .join("open-checkpoint")
         .to_str()
         .unwrap()
         .to_string();
     assert_eq!(
         run(&["report", "--allow-partial", &partial]).status.code(),
-        Some(0),
+        Some(4),
         "partial"
     );
 }

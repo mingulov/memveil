@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "session-v0.1.6.schema.json",
   "title": "MemVeil capture session",
-  "description": "Capture session with required committed-byte SHA-256 integrity. Legacy schemas remain immutable.",
+  "description": "Capture session with required committed-byte SHA-256 integrity.",
   "type": "object",
   "required": [
     "schema_version",

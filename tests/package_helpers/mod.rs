@@ -52,7 +52,7 @@ pub const BPF_OBJECTS: [&str; 11] = [
 /// mirrors, and format-only files. The single source both the .deb
 /// and the .rpm fixed-set gates consume, so the two formats cannot
 /// drift (the .rpm maps each entry to its /-rooted form).
-pub const FHS_FIXED_FILES: [&str; 66] = [
+pub const FHS_FIXED_FILES: [&str; 64] = [
     "usr/bin/memveil",
     "usr/lib/memveil/libgcc_s.so.1",
     "usr/lib/memveil/swiotlb_attempt.bpf.o",
@@ -80,8 +80,6 @@ pub const FHS_FIXED_FILES: [&str; 66] = [
     "usr/share/memveil/docs/examples/lifecycle-copy/README.md",
     "usr/share/memveil/docs/examples/lifecycle-copy/events.ndjson",
     "usr/share/memveil/docs/examples/lifecycle-copy/session.json",
-    "usr/share/memveil/docs/examples/lifecycle-copy/oracle-phase.log",
-    "usr/share/memveil/docs/examples/lifecycle-copy/fail-phase.log",
     "usr/share/memveil/docs/examples/policies/README.md",
     "usr/share/memveil/docs/examples/policies/closed-scope.json",
     "usr/share/memveil/docs/examples/policies/config-deviation.json",

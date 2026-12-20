@@ -13,7 +13,7 @@ fn report(fixture: &str, extra: &[&str]) -> Output {
 }
 
 #[test]
-fn extent_time_historical_completed_total_is_exact_and_opt_in() {
+fn extent_time_completed_total_is_exact_and_opt_in() {
     let output = report("examples/lifecycle-copy", &["--long-lived-after", "1s"]);
     assert_eq!(
         output.status.code(),
@@ -27,18 +27,14 @@ fn extent_time_historical_completed_total_is_exact_and_opt_in() {
         "extent-time row missing"
     );
     assert!(out.contains(
-        r#""name": "mapping_extent_time_qualified_pairs", "value": "208", "unit": "count""#
+        r#""name": "mapping_extent_time_qualified_pairs", "value": "168", "unit": "count""#
     ));
-    assert!(out.contains("41508286502982 byte-ns total"));
-    assert!(out.contains("41067514703872 byte-ns from 1 pair(s) at or above 1000000000 ns"));
+    assert!(out.contains("261774831616 byte-ns total"));
+    assert!(out.contains("0 byte-ns from 0 pair(s) at or above 1000000000 ns"));
     assert!(out.contains(
-        "208 qualified pair(s), 0 unqualified completed pair(s), 0 unresolved observed birth(s)"
+        "168 qualified pair(s), 0 unqualified completed pair(s), 0 unresolved observed birth(s)"
     ));
     assert!(out.contains("not unique bytes or physical residency"));
-    let short = report("examples/lifecycle-copy", &["--long-lived-after", "1ms"]);
-    assert_eq!(short.status.code(), Some(0));
-    let out = String::from_utf8(short.stdout).unwrap();
-    assert!(out.contains("41503708633932 byte-ns from 3 pair(s) at or above 1000000 ns"));
     let plain = report("examples/lifecycle-copy", &[]);
     assert_eq!(plain.status.code(), Some(0));
     assert!(

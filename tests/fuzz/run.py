@@ -26,6 +26,9 @@ import tempfile
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
+sys.path.insert(0, TESTS)
+from support.seal import KINDS
+
 SEED_DIRS = [
     os.path.join("tests", "fixtures", "attempts"),
     os.path.join("tests", "fixtures", "lifecycle", "lifecycle-nested"),
@@ -82,6 +85,27 @@ def mutate(rng, data):
     return data + b"\n{\"truncated\": "
 
 
+def reseal(session, data):
+    """Seal mutated event bytes, so the event checks run and not just the digest."""
+    doc = json.loads(session)
+    kinds = dict.fromkeys(KINDS, 0)
+    lines = data.splitlines(keepends=True) if data else []
+    for line in lines:
+        try:
+            kind = json.loads(line)["kind"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            kind = None
+        kinds[kind if isinstance(kind, str) and kind in kinds else "marker"] += 1
+    doc["capture"].pop("commitment", None)
+    doc["capture"]["integrity"].update(
+        events_bytes=str(len(data)), line_count=str(len(lines)),
+        first_seq="0" if lines else None,
+        last_seq=str(len(lines) - 1) if lines else None,
+        events_sha256=hashlib.sha256(data).hexdigest(),
+        kinds={kind: str(count) for kind, count in kinds.items()})
+    return json.dumps(doc).encode()
+
+
 def run_case(binary, path, timeout, *flags):
     try:
         p = subprocess.run([binary, "report", "--format", "json", *flags, str(path)],
@@ -116,6 +140,7 @@ def checkpoint(path):
     source = Path(path) / 'session.json'
     doc = json.loads(source.read_bytes())
     doc['capture'].update(finalized=False, end_reason='checkpoint', checkpoint_generation='1')
+    doc['capture'].pop('commitment', None)
     doc['stop'].update(outcome='partial', reason='checkpoint: measurement window remains open')
     for key in ('admission_closed', 'quiescence_observed', 'drain_completed', 'counters_valid'):
         doc['stop'][key] = False
@@ -138,7 +163,6 @@ def main():
     ap.add_argument("--timeout", type=int, default=10)
     ap.add_argument("--receipt", type=Path)
     args = ap.parse_args()
-    sys.path.insert(0, os.path.join(REPO, "tests"))
     from support.dev_input import binary
     args.binary = binary(os.path.join(REPO, "build", "memveil"), args.binary)
     if args.seeds is None or args.seeds <= 0:
@@ -202,8 +226,12 @@ def main():
                 with open(os.path.join(tmp, "events.ndjson"), "wb") as fh:
                     fh.write(data)
             else:
+                data = mutate(rng, data)
                 with open(os.path.join(tmp, "events.ndjson"), "wb") as fh:
-                    fh.write(mutate(rng, data))
+                    fh.write(data)
+                if rng.random() < 0.8:
+                    target = Path(tmp, metadata)
+                    target.write_bytes(reseal(target.read_bytes(), data))
             code, out, err = run_case(args.binary, tmp, args.timeout, *flags)
             outcomes[str(code)] += 1
             problem = check(tmp, code, out, err, strict=strict, allow_partial=recover)

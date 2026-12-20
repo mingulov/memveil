@@ -86,8 +86,8 @@ def main():
     p = run(["top", "--interval", "60s", ATTEMPTS])
     check("top", p.returncode == 0, "exit %d" % p.returncode)
     p = run(["report", "--allow-partial",
-             os.path.join(READER, "partial-tail")])
-    check("partial", p.returncode == 0, "exit %d" % p.returncode)
+             os.path.join(READER, "open-checkpoint")])
+    check("partial", p.returncode == 4, "exit %d" % p.returncode)
 
     # Boundary negatives, repeated on this optimized binary.
     for name in ("compat-major", "badkind", "size-over",

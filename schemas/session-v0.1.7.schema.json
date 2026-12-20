@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "session-v0.1.7.schema.json",
   "title": "MemVeil capture session",
-  "description": "Capture session with optional nameless device filter (filters.matched); integrity optional. Legacy schemas remain immutable.",
+  "description": "Capture session with optional nameless device filter (filters.matched).",
   "type": "object",
   "required": [
     "schema_version",
@@ -121,7 +121,8 @@
         "mode",
         "window",
         "filters",
-        "finalized"
+        "finalized",
+          "integrity"
       ],
       "additionalProperties": false,
       "properties": {

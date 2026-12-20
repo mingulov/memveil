@@ -111,7 +111,7 @@ def tracing_hook(function: str, signature: str) -> dict:
 
 def profile_doc(pid: str, note: str, hooks: list) -> dict:
     return {
-        "schema_version": "0.1.1",
+        "schema_version": "0.1.3",
         "profile_id": pid,
         "status": "reference-unvalidated",
         "identity": {

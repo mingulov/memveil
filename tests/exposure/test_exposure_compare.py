@@ -12,7 +12,7 @@ independently of the implementation.
 
 Covered families: equal-profile/different-workload,
 different-epoch/device binding, source meaning change,
-unequal window/clock, partial census, legacy input, plus
+unequal window/clock, partial census, plus
 profile mismatch, per-side source mismatch, unknown
 source meaning, refused invalid inputs, delta
 overflow in both directions, a fully compatible golden
@@ -69,9 +69,6 @@ FAMILIES = {
     "partial census": [
         "partial_census.json",
     ],
-    "legacy input": [
-        "legacy_input.json",
-    ],
     "compatible golden": [
         "compatible_golden.json",
     ],
@@ -100,7 +97,6 @@ REASONS = (
     "unit-unknown",
     "unit-mismatch",
     "scope-mismatch",
-    "legacy-input",
     "epoch-mismatch",
     "device-binding-mismatch",
     "profile-mismatch",
@@ -269,8 +265,6 @@ def expect_row(case, left, right, metric_id):
         return ("incompatible", "unit-mismatch", "absent")
     if left_metric["scope"] != right_metric["scope"]:
         return ("incompatible", "scope-mismatch", "absent")
-    if left.get("legacy", False) or right.get("legacy", False):
-        return ("incompatible", "legacy-input", "absent")
     if left["epoch"] != right["epoch"]:
         return ("incompatible", "epoch-mismatch", "absent")
     if left["platform_cell"] != right["platform_cell"]:
@@ -512,7 +506,6 @@ CHECK_ORDER = (
     "unit-unknown",
     "unit-mismatch",
     "scope-mismatch",
-    "legacy-input",
     "epoch-mismatch",
     "device-binding-mismatch",
     "profile-mismatch",
@@ -538,7 +531,6 @@ def base_pair():
             "census_bounded": False,
             "epoch": "41",
             "evidence_id": evidence,
-            "legacy": False,
             "metrics": [{
                 "census_derived": False,
                 "metric_id": "x",
@@ -572,8 +564,6 @@ def break_check(reason, left, right):
         metric["unit"] = "unknown"
     elif reason == "scope-mismatch":
         metric["scope"] = "guest-driver-virtio"
-    elif reason == "legacy-input":
-        right["legacy"] = True
     elif reason == "epoch-mismatch":
         right["epoch"] = "42"
     elif reason == "device-binding-mismatch":

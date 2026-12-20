@@ -9,7 +9,7 @@ the production, saturation, lifecycle, and copy objects
 resolves under its verified root), plus an explicit output
 path.
 Outputs:
-  the named gate doc (schema 0.1.2
+  the named gate doc (schema 0.1.3
     with the built objects' CO-RE layouts; reference-
     unvalidated until the promotion commit flips ONLY the
     status line; tracing caps supported with frozen hooks
@@ -86,7 +86,7 @@ def doc_for(
     pid: str, status: str, rev: str, note: str, fmt_text: str, attempt: str
 ) -> dict:
     return {
-        "schema_version": "0.1.1",
+        "schema_version": "0.1.3",
         "profile_id": pid,
         "status": status,
         "identity": {
@@ -172,7 +172,7 @@ def resolve_objects(objects) -> dict:
 
 
 def core_layouts(objects=None) -> list:
-    """0.1.2 layouts from the inputs' CO-RE set."""
+    """Layouts from the inputs' CO-RE set."""
     resolved = resolve_objects(objects)
     proc = subprocess.run(
         [sys.executable, str(LAYOUTS_TOOL),
@@ -237,7 +237,6 @@ def gate_docs(ident: dict, fmt_text: str, gate_id: str,
     # The gate doc carries the objects' CO-RE layouts, so a
     # re-emit reproduives the shipped narrow profile exactly.
     gate["layouts"] = core_layouts(resolved)
-    gate["schema_version"] = "0.1.2"
     sat = doc_for(
         "saturation-candidate",
         "reference-unvalidated",

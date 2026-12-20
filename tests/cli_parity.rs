@@ -92,21 +92,10 @@ fn checkpoint_capture_dir(tag: &str) -> PathBuf {
     let tmp = std::env::temp_dir().join(format!("memveil-cli-ckpt-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).expect("temp capture dir");
-    let src = fixture("sealed-complete");
-    std::fs::copy(src.join("events.ndjson"), tmp.join("events.ndjson")).expect("copy events");
-    let session = std::fs::read_to_string(src.join("session.json")).expect("read session");
-    let retired = session.replacen("\"finalized\": true", "\"finalized\": false", 1);
-    assert_ne!(retired, session, "sealed session carries finalized:true");
-    let checkpoint = retired.replacen(
-        "\"end_reason\": \"duration\"",
-        "\"end_reason\": \"checkpoint\",\n    \"checkpoint_generation\": \"1\"",
-        1,
-    );
-    assert_ne!(
-        checkpoint, retired,
-        "sealed session carries end_reason:duration"
-    );
-    std::fs::write(tmp.join("checkpoint.json"), checkpoint).expect("write checkpoint");
+    let src = fixture("open-checkpoint");
+    for name in ["checkpoint.json", "events.ndjson"] {
+        std::fs::copy(src.join(name), tmp.join(name)).expect("copy checkpoint");
+    }
     tmp
 }
 
@@ -992,7 +981,7 @@ fn top_replay_blocks_and_integrity() {
     assert_eq!(blocks.len(), 2);
     assert!(blocks[1].contains("successful_allocations = 1"));
     assert!(blocks[0].contains("integrity: unverified replay prefix"));
-    assert!(blocks[1].contains("integrity: legacy_unverified"));
+    assert!(blocks[1].contains("integrity: verified"));
     // Interim refreshes are headlines; the full per-refresh rows
     // moved behind --full.
     assert!(blocks[0].contains("attempts: "));

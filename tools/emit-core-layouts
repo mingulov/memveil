@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Extract profile-schema 0.1.2 layouts from object CO-RE relocations.
+"""Extract profile layouts from object CO-RE relocations.
 
 Reads each --object CAP=PATH ELF's .BTF and .BTF.ext (core_relo
 subsection, version 1), resolves every record's access string
@@ -12,8 +12,7 @@ enumerator items. Bitfield shift records refuse; TYPE_ID records
 are ignored with a note.
 
 Actions: --print writes the array to stdout; --write PROFILE
-replaces its layouts and sets schema_version 0.1.2; --check
-PROFILE fails when its layouts differ. --unrelocated adds a
+replaces its layouts; --check PROFILE fails when its layouts differ. --unrelocated adds a
 stderr list of named local structs no record targets.
 
 Exit 0 ok, 1 mismatch or unsupported record, 2 usage or
@@ -660,12 +659,11 @@ def main(argv):
         except InputError as exc:
             sys.stderr.write("emit-core-layouts: %s\n" % exc)
             return 2
-        if doc.get("schema_version") not in ("0.1.1", "0.1.2"):
+        if doc.get("schema_version") != "0.1.3":
             sys.stderr.write(
-                "not a 0.1.x profile: %s\n" % args.write)
+                "not a 0.1.3 profile: %s\n" % args.write)
             return 2
         doc["layouts"] = items
-        doc["schema_version"] = "0.1.2"
         try:
             Path(args.write).write_text(
                 json.dumps(doc, indent=2) + "\n", encoding="utf-8")
@@ -679,9 +677,9 @@ def main(argv):
         except InputError as exc:
             sys.stderr.write("emit-core-layouts: %s\n" % exc)
             return 2
-        if doc.get("schema_version") != "0.1.2":
+        if doc.get("schema_version") != "0.1.3":
             sys.stderr.write(
-                "not a 0.1.2 profile: %s\n" % args.check)
+                "not a 0.1.3 profile: %s\n" % args.check)
             return 1
         layouts = doc.get("layouts", [])
         if not isinstance(layouts, list):

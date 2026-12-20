@@ -175,23 +175,24 @@ def verify(bundle, image):
                 "doctor did not resolve the packaged profile and report passive evidence")
         capture = root / "examples/real-capture"
         report = json.loads(cli("report", "--format", "json", capture).stdout)
-        require(report["verdict"]["delivered"] == "30" and report["integrity"]["status"] == "legacy_unverified",
-                "historical report lost its known attempt total or integrity status")
-        cli("report", "--strict", capture, expected=(4,))
-        top = cli("top", "--interval", "3m", root / "examples/lifecycle-copy").stdout
-        require("bounce_attempts = 208 count" in top and "copy_original_to_bounce_bytes = 35002 bytes" in top,
+        require(report["verdict"]["delivered"] == "30" and report["integrity"]["status"] == "verified",
+                "example report lost its known attempt total or integrity status")
+        cli("report", "--strict", capture)
+        cli("report", "--strict", root / "examples/lifecycle-copy", expected=(4,))
+        top = cli("top", "--interval", "20s", root / "examples/lifecycle-copy").stdout
+        require("bounce_attempts = 168 count" in top and "copy_original_to_bounce_bytes = 688128 bytes" in top,
                 "top replay lost its known attempt/copy totals")
-        # A known historical capture cannot supply bound evidence for either
-        # interpreter. Verify refusal; never present this as a positive run.
+        # An attempt-only capture holds no evidence for either interpreter.
+        # Verify refusal; never present this as a positive run.
         compare = cli("compare", capture, capture, "--left-role", "original", "--right-role", "replay",
-                      "--left-workload", "historical", "--right-workload", "historical", "--left-epoch", "0",
+                      "--left-workload", "example", "--right-workload", "example", "--left-epoch", "0",
                       "--right-epoch", "0", "--format", "json", expected=(2,))
-        require(not compare.stdout and "snapshot unverified" in compare.stderr, "compare accepted unbound evidence")
+        require(not compare.stdout and "no-requested-metrics" in compare.stderr, "compare accepted a capture without its metrics")
         policy = cli("report", "--policy", root / "examples/policies/closed-scope.json", capture, expected=(2,))
-        require(not policy.stdout and "snapshot unverified" in policy.stderr, "policy accepted unbound evidence")
+        require(not policy.stdout and "snapshot exposure" in policy.stderr, "policy accepted a capture without exposure evidence")
         verify_synthetic_replays(cli, root, version)
     print(f"{image or 'local'}: {digest}; {len(files)} embedded objects; doctor={doctor['verdict']}; "
-          "report=30 attempts; top=208 attempts and 35002 copy bytes; compare/policy refuse unbound input; "
+          "report=30 attempts; top=168 attempts and 688128 copy bytes; compare/policy refuse input without evidence; "
           "sealed DMA, DMA-BUF, TDX, native policy and changed/quiet/missing controls verified")
 
 

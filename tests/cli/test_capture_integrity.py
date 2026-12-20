@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Literal-byte mutation oracle, version compatibility, and renderer contracts."""
+"""Literal-byte mutation oracle, version refusals, and renderer contracts."""
 import copy
 import hashlib
 import json
@@ -30,23 +30,6 @@ def report(path, *args):
 
 
 class IntegrityTests(unittest.TestCase):
-    def assert_unverified(self, doc):
-        self.assertEqual(doc['integrity'], {'status': 'legacy_unverified',
-                         'verified_bytes': '0', 'verified_events': '0',
-                         'commitment': 'absent'})
-        self.assertNotEqual(doc['verdict']['name'], 'complete')
-        def walk(value):
-            if isinstance(value, dict):
-                for key, item in value.items():
-                    if key in ('status', 'coverage'):
-                        self.assertNotEqual(item, 'complete_for_scope')
-                    walk(item)
-            elif isinstance(value, list):
-                for item in value:
-                    walk(item)
-        walk(doc['quality'])
-        walk(doc['metrics'])
-
     @classmethod
     def setUpClass(cls):
         (ROOT / 'build/shim').mkdir(parents=True, exist_ok=True)
@@ -139,7 +122,8 @@ class IntegrityTests(unittest.TestCase):
             path = FIXTURES / name
             session, summary = VALIDATOR['validate_capture'](path)
             raw = (path / 'events.ndjson').read_bytes()
-            sealed = json.loads((path / 'session.json').read_text())['capture']['integrity']
+            capture = json.loads((path / 'session.json').read_text())['capture']
+            sealed = capture['integrity']
             self.assertEqual(sealed['events_sha256'], hashlib.sha256(raw).hexdigest())
             for fmt in ('json', 'text', 'markdown'):
                 for flags, wanted in [((), 0), (('--strict',), strict_exit)]:
@@ -152,28 +136,43 @@ class IntegrityTests(unittest.TestCase):
                             self.assertEqual(doc['integrity'], {
                                 'status': 'verified', 'verified_bytes': str(len(raw)),
                                 'verified_events': sealed['line_count'],
-                                'commitment': 'absent'})
+                                'commitment': 'verified' if 'commitment' in capture else 'absent'})
                             VALIDATOR['compare_report_obj'](doc, session, summary)
                         else:
                             self.assertIn('integrity: verified', proc.stdout)
                             self.assertIn('no authenticity claim', proc.stdout)
 
-    def test_legacy_generations_all_renderers(self):
+    def test_ordinary_fixtures_all_renderers(self):
         for name in ('counters-single', 'f2-dangling-split-copy-ok', 'complete-stop', 'ev012'):
             path = FIXTURES / name
             session, summary = VALIDATOR['validate_capture'](path)
             for fmt in ('json', 'text', 'markdown'):
-                for flags, wanted in [((), 0), (('--strict',), 4)]:
-                    with self.subTest(name=name, fmt=fmt, flags=flags):
-                        proc = report(path, '--format', fmt, *flags)
-                        self.assertEqual(proc.returncode, wanted, proc.stderr)
-                        if fmt == 'json':
-                            doc = json.loads(proc.stdout)
-                            self.assert_unverified(doc)
-                            VALIDATOR['compare_report_obj'](doc, session, summary)
-                        else:
-                            self.assertIn('integrity: legacy_unverified', proc.stdout)
-                            self.assertIn('arithmetic is unverified', proc.stdout)
+                with self.subTest(name=name, fmt=fmt):
+                    proc = report(path, '--format', fmt)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    if fmt == 'json':
+                        doc = json.loads(proc.stdout)
+                        strict = report(path, '--strict').returncode
+                        self.assertEqual(strict, 0 if doc['verdict']['name'] == 'complete' else 4)
+                        VALIDATOR['compare_report_obj'](doc, session, summary)
+                    else:
+                        self.assertIn('integrity: verified', proc.stdout)
+
+    def test_unsealed_session_refuses_in_every_mode(self):
+        doc = json.loads((FIXTURES / 'sealed-complete/session.json').read_text())
+        del doc['capture']['integrity']
+        doc['capture'].pop('commitment', None)
+        with tempfile.TemporaryDirectory(prefix='memveil-unsealed-') as tmp:
+            path = Path(tmp)
+            shutil.copy(FIXTURES / 'sealed-complete/events.ndjson', path)
+            (path / 'session.json').write_text(json.dumps(doc))
+            with self.assertRaises(VALIDATOR['Error']):
+                VALIDATOR['validate_capture'](path)
+            for flags in ((), ('--strict',), ('--allow-partial',)):
+                proc = report(path, *flags)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stdout, '')
+                self.assertIn('integrity', proc.stderr)
 
     def test_mutations_refuse_in_every_mode(self):
         source = FIXTURES / 'sealed-complete'
@@ -240,6 +239,7 @@ class IntegrityTests(unittest.TestCase):
     def test_literal_chunk_boundaries_and_line_limit(self):
         source = FIXTURES / 'sealed-complete'
         original = json.loads((source / 'session.json').read_text())
+        original['capture'].pop('commitment', None)
         lines = (source / 'events.ndjson').read_bytes().splitlines(keepends=True)
         with tempfile.TemporaryDirectory(prefix='memveil-chunks-') as tmp:
             path = Path(tmp)
@@ -260,127 +260,39 @@ class IntegrityTests(unittest.TestCase):
                     self.assertIn('line too large', proc.stderr)
                     self.assertEqual(proc.stdout, '')
 
-    def test_verified_and_legacy_arithmetic_agree(self):
-        legacy = json.loads(report(FIXTURES / 'complete-stop', '--format', 'json').stdout)
-        sealed = json.loads(report(FIXTURES / 'sealed-complete', '--format', 'json').stdout)
-        for old, new in zip(legacy['metrics'], sealed['metrics'], strict=True):
-            old = dict(old)
-            new = dict(new)
-            old.pop('coverage')
-            new.pop('coverage')
-            self.assertEqual(old, new)
-        self.assertEqual(sealed['verdict']['name'], 'complete')
-        self.assertEqual(legacy['verdict']['name'], 'partial_unknown_loss')
-        for channel in ('detail', 'aggregate', 'correlation', 'baseline', 'terminal'):
-            self.assertEqual(legacy['quality'][channel]['loss_count'], sealed['quality'][channel]['loss_count'])
-        self.assertEqual(sealed['quality']['aggregate']['status'], 'unavailable')
-        self.assertEqual(sealed['quality']['baseline']['status'], 'not_applicable')
-
     def test_unknown_version_all_modes(self):
         with tempfile.TemporaryDirectory(prefix='memveil-version-') as tmp:
             path = Path(tmp)
             shutil.copy(FIXTURES / 'sealed-complete/events.ndjson', path)
             doc = json.loads((FIXTURES / 'sealed-complete/session.json').read_text())
-            # Stay within major 0 but beyond any supported minor.
-            doc['schema_version'] = '0.99.0'
-            (path / 'session.json').write_text(json.dumps(doc))
-            for flags in ((), ('--strict',), ('--allow-partial',)):
-                proc = report(path, *flags)
-                self.assertEqual(proc.returncode, 2)
-                self.assertEqual(proc.stdout, '')
+            # One never-released minor and the retired versions.
+            for version in ('0.99.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.3.0', '0.3.1'):
+                doc['schema_version'] = version
+                (path / 'session.json').write_text(json.dumps(doc))
+                for flags in ((), ('--strict',), ('--allow-partial',)):
+                    with self.subTest(version=version, flags=flags):
+                        proc = report(path, *flags)
+                        self.assertEqual(proc.returncode, 2)
+                        self.assertEqual(proc.stdout, '')
+                        self.assertIn('unsupported version', proc.stderr)
 
     def test_report_integrity_oracle_rejects_false_claims(self):
         path = FIXTURES / 'complete-stop'
         session, summary = VALIDATOR['validate_capture'](path)
         doc = json.loads(report(path, '--format', 'json').stdout)
         mutations = []
-        for field, value in [('status', 'verified'), ('verified_bytes', '1'),
-                             ('verified_events', '1'), ('commitment', 'verified')]:
+        for field, value in [('status', 'legacy_unverified'), ('verified_bytes', '1'),
+                             ('verified_events', '1'), ('commitment', 'absent')]:
             altered = copy.deepcopy(doc)
             altered['integrity'][field] = value
             mutations.append(altered)
         altered = copy.deepcopy(doc)
         del altered['integrity']
         mutations.append(altered)
-        for channel in ('detail', 'aggregate', 'correlation', 'baseline', 'terminal'):
-            altered = copy.deepcopy(doc)
-            altered['quality'][channel]['status'] = 'complete_for_scope'
-            mutations.append(altered)
-        altered = copy.deepcopy(doc)
-        altered['metrics'][0]['coverage'] = 'complete_for_scope'
-        mutations.append(altered)
         for index, altered in enumerate(mutations):
             with self.subTest(mutation=index):
                 with self.assertRaises(VALIDATOR['Error']):
                     VALIDATOR['compare_report_obj'](altered, session, summary)
-
-    def test_sealer_filesystem_refusals_and_concurrent_creation(self):
-        with tempfile.TemporaryDirectory(prefix='memveil-sealer-states-') as tmp:
-            root = Path(tmp)
-            (root / 'tools').mkdir()
-            tool = root / 'tools/seal-capture'
-            shutil.copy(ROOT / 'tools/seal-capture', tool)
-            fixtures = root / 'tests/fixtures/reader'
-            fixtures.mkdir(parents=True)
-            source = root / 'source'
-            source.mkdir()
-            for name in ('session.json', 'events.ndjson'):
-                shutil.copy(FIXTURES / 'complete-stop' / name, source / name)
-            def command(target):
-                return [str(tool), str(source), str(target)]
-            regular = fixtures / 'sealed-file'
-            regular.write_bytes(b'preserve')
-            fifo = fixtures / 'sealed-fifo'
-            os.mkfifo(fifo)
-            link = fixtures / 'sealed-link'
-            link.symlink_to(source, target_is_directory=True)
-            partial = fixtures / 'sealed-partial'
-            partial.mkdir()
-            (partial / 'events.ndjson').write_bytes(b'preserve')
-            for target in (regular, fifo, link, partial):
-                proc = subprocess.run(command(target), capture_output=True)
-                self.assertEqual(proc.returncode, 2)
-            self.assertEqual(regular.read_bytes(), b'preserve')
-            self.assertEqual((partial / 'events.ndjson').read_bytes(), b'preserve')
-            self.assertTrue(fifo.is_fifo())
-            self.assertTrue(link.is_symlink())
-            target = fixtures / 'sealed-concurrent'
-            first = subprocess.Popen(command(target), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            second = subprocess.Popen(command(target), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            first.communicate()
-            second.communicate()
-            self.assertEqual(sorted([first.returncode, second.returncode]), [0, 2])
-            VALIDATOR['validate_capture'](target)
-            session_path = source / 'session.json'
-            session_path.unlink()
-            session_path.symlink_to(FIXTURES / 'complete-stop/session.json')
-            refused = fixtures / 'sealed-source-link'
-            proc = subprocess.run(command(refused), capture_output=True)
-            self.assertEqual(proc.returncode, 2)
-            self.assertFalse(refused.exists())
-            session_path.unlink()
-            os.mkfifo(session_path)
-            refused = fixtures / 'sealed-source-fifo'
-            proc = subprocess.run(command(refused), capture_output=True)
-            self.assertEqual(proc.returncode, 2)
-            self.assertFalse(refused.exists())
-
-    def test_sealer_refuses_existing_and_unsafe_targets(self):
-        sealer = ROOT / 'tools/seal-capture'
-        source = FIXTURES / 'complete-stop'
-        targets = [FIXTURES / 'sealed-complete', ROOT / 'examples/sealed-unsafe',
-                   FIXTURES / 'complete-stop']
-        before = (FIXTURES / 'sealed-complete/session.json').read_bytes()
-        for target in targets:
-            proc = subprocess.run([str(sealer), str(source), str(target)], capture_output=True)
-            self.assertEqual(proc.returncode, 2)
-        self.assertEqual((FIXTURES / 'sealed-complete/session.json').read_bytes(), before)
-        with tempfile.TemporaryDirectory(prefix='memveil-sealer-') as tmp:
-            link = Path(tmp) / 'link'
-            link.symlink_to(FIXTURES, target_is_directory=True)
-            proc = subprocess.run([str(sealer), str(source), str(link / 'sealed-refuse')], capture_output=True)
-            self.assertEqual(proc.returncode, 2)
-            self.assertFalse((FIXTURES / 'sealed-refuse').exists())
 
 
 if __name__ == '__main__':

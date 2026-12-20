@@ -657,7 +657,7 @@ def run_standin(argv):
             except OSError:
                 pass
         session = {
-            "schema_version": "0.1.4",
+            "schema_version": "0.1.6",
             "capture": {
                 "integrity": {
                     "events_sha256": sha_file(events_path),

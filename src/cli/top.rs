@@ -91,7 +91,7 @@ pub struct TopOptions {
     pub has_device: bool,
     /// Display filter over per-device rows.
     pub device: String,
-    /// Recover a verified checkpoint prefix or truncated legacy tail.
+    /// Recover a verified checkpoint prefix.
     pub allow_partial: bool,
     /// Exit 4 unless the final verdict is complete.
     pub strict: bool,

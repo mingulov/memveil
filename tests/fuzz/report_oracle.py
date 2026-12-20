@@ -133,7 +133,7 @@ def canon_object(object):
 
 
 def canon_channel(channel):
-    refs = ','.join(canon_str(ref) for ref in channel['evidence_refs'])
+    refs = ','.join(canon_str(ref) for ref in channel.get('evidence_refs', []))
     return ('{"status":%s,"loss_count":%s,"scope":%s,"reason":%s,'
             '"evidence_refs":[%s]}'
             % (canon_str(channel['status']),
@@ -167,8 +167,8 @@ def canon_journal(journal):
                counters, reasons))
 
 
-def canonical_commitment_v2(session):
-    """Recompute the version-2 commitment bytes independently.
+def canonical_commitment_v3(session):
+    """Recompute the version-3 commitment bytes independently.
 
     Fixed key order, no whitespace, integers as quoted
     canonical decimals: finalization, terminal settlement,
@@ -176,7 +176,9 @@ def canonical_commitment_v2(session):
     profile bindings, full coverage rows, samples, and
     objects (explicit empty arrays when absent), the mixed
     journal block (explicit null when absent), window
-    bounds, and the v1 event digest. Frozen byte-for-byte.
+    bounds, the event digest, the session detail channel,
+    the baseline cut (explicit null when absent), the
+    session id, and the schema version the encoder wrote.
     """
     capture = session['capture']
     caps = ','.join(canon_str(session['capabilities'][name].get('profile_id'))
@@ -195,12 +197,13 @@ def canonical_commitment_v2(session):
     events = capture['integrity']['events_sha256'] if 'integrity' in capture else ''
     stop = session['stop']
     terminal = canon_channel(session['quality']['terminal'])
-    return ('{"v":"2","finalized":%s,'
+    return ('{"v":"3","finalized":%s,'
             '"stop":{"outcome":%s,"admission_closed":%s,'
             '"quiescence_observed":%s},"terminal":%s,'
             '"caps":[%s],"sources":[%s],"samples":[%s],'
             '"objects":[%s],"journal":%s,'
-            '"window":[%s,%s],"events":%s}'
+            '"window":[%s,%s],"events":%s,"detail":%s,"baseline":%s,'
+            '"session_id":%s,"schema_version":%s}'
             % ('true' if capture['finalized'] else 'false',
                canon_str(stop['outcome']),
                'true' if stop['admission_closed'] else 'false',
@@ -210,24 +213,8 @@ def canonical_commitment_v2(session):
                objects, sealed_journal,
                canon_u64(capture['window']['start_ns']),
                canon_u64(capture['window']['end_ns']),
-               canon_str(events)))
-
-
-def canonical_commitment_v3(session):
-    """Recompute the version-3 commitment bytes independently.
-
-    The version-2 fields through "events" unchanged, then in
-    fixed order the session detail channel body, the baseline
-    cut (explicit null when absent), the session id, and the
-    schema version the encoder wrote.
-    """
-    v2 = canonical_commitment_v2(session)
-    require(v2.startswith('{"v":"2",') and v2.endswith('}'),
-            'commitment v2 shape')
-    v3 = '{"v":"3",' + v2[len('{"v":"2",'):-1]
-    capture = session['capture']
-    return (v3 + ',"detail":%s,"baseline":%s,"session_id":%s,"schema_version":%s}'
-            % (canon_channel(session['quality']['detail']),
+               canon_str(events),
+               canon_channel(session['quality']['detail']),
                canon_opt_u64(capture['window'].get('baseline_start_ns')),
                canon_str(session['session_id']),
                canon_str(session['schema_version'])))
@@ -339,14 +326,12 @@ def commitment_status(session):
             'copy capability binding requires workload v4')
     if sealed is None:
         return 'absent'
-    require(sealed.get('version') in ('2', '3', '4'), 'commitment version')
+    require(sealed.get('version') in ('3', '4'), 'commitment version')
     require(sealed.get('algorithm') == 'sha256', 'commitment algorithm')
     if marked:
         canonical = canonical_commitment_v4(session)
-    elif sealed.get('version') == '3':
-        canonical = canonical_commitment_v3(session)
     else:
-        canonical = canonical_commitment_v2(session)
+        canonical = canonical_commitment_v3(session)
     digest = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
     require(digest == sealed.get('sealed_sha256'), 'commitment digest')
     return 'verified'
@@ -447,7 +432,7 @@ def source_quality(session, events_path, doc, *, checkpoint=False):
                 name + ': loss count differs from source evidence')
     if not snapshots and not gaps['aggregate']:
         status = session['quality']['aggregate']['status']
-        if status == 'complete_for_scope' and (checkpoint or session['integrity'] is None):
+        if status == 'complete_for_scope' and checkpoint:
             status = 'partial'
         require(doc['quality']['aggregate']['status'] == status,
                 'aggregate: no snapshots justify changing producer coverage')

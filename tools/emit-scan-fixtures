@@ -269,7 +269,7 @@ def profile_doc(
             },
         )
     return {
-        "schema_version": "0.1.1",
+        "schema_version": "0.1.3",
         "profile_id": pid,
         "status": status,
         "identity": {

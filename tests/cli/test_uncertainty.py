@@ -9,6 +9,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests'))
+from support.seal import seal
 sys.path.insert(0, str(ROOT / 'tests' / 'cli'))
 from memveil_bin import resolve_memveil_bin
 BIN = resolve_memveil_bin()
@@ -36,10 +38,9 @@ class Uncertainty(unittest.TestCase):
         return ev
 
     def write(self):
+        raw = seal(self.session, self.events)
         (self.cap / 'session.json').write_text(json.dumps(self.session))
-        for i, ev in enumerate(self.events, 1):
-            ev['seq'] = str(i)
-        (self.cap / 'events.ndjson').write_text(''.join(json.dumps(ev) + '\n' for ev in self.events))
+        (self.cap / 'events.ndjson').write_bytes(raw)
 
     def report(self, want=0, fmt='json'):
         self.write()
@@ -76,9 +77,7 @@ class Uncertainty(unittest.TestCase):
                 self.quality('correlation', status)
                 r = self.report()
                 self.assertIsNone(self.metric(r, 'live_observed_allocation_bytes')['value'])
-                # Capture-integrity verification withholds complete_for_scope
-                # for unverified captures (both binaries, byte-identical).
-                self.assertEqual(self.metric(r, 'bounce_attempts')['coverage'], 'partial')
+                self.assertEqual(self.metric(r, 'bounce_attempts')['coverage'], 'complete_for_scope')
                 self.incomplete(r)
 
     def test_pressure_gap_and_fresh_run(self):
@@ -183,15 +182,13 @@ class Uncertainty(unittest.TestCase):
         r = self.report()
         live = self.metric(r, 'live_observed_allocation_bytes')
         self.assertEqual(live['value'], '4096')
-        # Capture-integrity verification withholds complete_for_scope
-        # for unverified captures (both binaries, byte-identical).
-        self.assertEqual(live['coverage'], 'partial')
+        self.assertEqual(live['coverage'], 'complete_for_scope')
         cp = self.metric(r, 'copy_original_to_bounce_bytes')
         self.assertEqual(cp['value'], '5120')
         self.assertEqual(cp['coverage'], 'partial')
         rel = r['quality']['correlation']['relations']
         self.assertEqual(
-            rel['mapping_release']['status'], 'partial')
+            rel['mapping_release']['status'], 'complete_for_scope')
         self.assertEqual(rel['copy_attribution']['status'], 'partial')
         self.assertEqual(rel['copy_attribution']['loss_count'], '1')
         self.incomplete(r)
@@ -203,9 +200,7 @@ class Uncertainty(unittest.TestCase):
             self.metric(r, 'live_observed_allocation_bytes')['value'])
         cp = self.metric(r, 'copy_original_to_bounce_bytes')
         self.assertEqual(cp['value'], '5120')
-        # Capture-integrity verification withholds complete_for_scope
-        # for unverified captures (both binaries, byte-identical).
-        self.assertEqual(cp['coverage'], 'partial')
+        self.assertEqual(cp['coverage'], 'complete_for_scope')
         rel = r['quality']['correlation']['relations']
         self.assertEqual(rel['mapping_release']['status'], 'partial')
         self.assertEqual(rel['mapping_release']['loss_count'], '1')
@@ -321,9 +316,9 @@ class Uncertainty(unittest.TestCase):
                     event('pool_sample', {
                         'pool_id': pool, 'used_bytes': '100',
                         'capacity_bytes': '1000', 'unit': 'bytes'})
+        raw = seal(session, events)
         (cap / 'session.json').write_text(json.dumps(session))
-        (cap / 'events.ndjson').write_text(
-            ''.join(json.dumps(ev) + '\n' for ev in events))
+        (cap / 'events.ndjson').write_bytes(raw)
         return cap
 
     def report_json(self, cap):
@@ -436,9 +431,7 @@ class Uncertainty(unittest.TestCase):
         self.events.append(self.gap('aggregate', self.events[-1]))
         r = self.report(0)
         self.assertEqual(self.metric(r, 'known_shared_region_bytes')['value'], '8192')
-        # Capture-integrity verification withholds complete_for_scope
-        # for unverified captures (both binaries, byte-identical).
-        self.assertEqual(self.metric(r, 'known_shared_region_bytes')['coverage'], 'partial')
+        self.assertEqual(self.metric(r, 'known_shared_region_bytes')['coverage'], 'complete_for_scope')
 
     def test_combined_quality_reasons_fit_report(self):
         self.load('lifecycle/open-at-end')
@@ -450,111 +443,20 @@ class Uncertainty(unittest.TestCase):
         for finding in r['findings']:
             self.assertLessEqual(len(finding['explanation']), 1024)
 
-    def test_partial_copy_measurement_constraint(self):
-        for strength in ('estimated', 'derived', 'observed'):
-            for source_first in (False, True):
-                with self.subTest(strength=strength, source_first=source_first):
-                    self.load('lifecycle/lifecycle-nested')
-                    record = self.events[1]
-                    record['source']['measurement'] = strength
-                    keys = ['schema_version', 'session_id', 'seq', 'ts_ns']
-                    keys += ['source', 'kind'] if source_first else ['kind', 'source']
-                    prefix = json.dumps({key: record[key] for key in keys})[:-1] + ','
-                    self.events = self.events[:1]
-                    self.write()
-                    with (self.cap / 'events.ndjson').open('a') as stream:
-                        stream.write(prefix)
-                    for partial in (False, True):
-                        cmd = [BIN, 'report', '--format', 'json']
-                        if partial:
-                            cmd.append('--allow-partial')
-                        cmd.append(str(self.cap))
-                        proc = subprocess.run(cmd, capture_output=True, text=True)
-                        want = 0 if partial and strength == 'observed' else 2
-                        self.assertEqual(proc.returncode, want, proc.stderr)
-                        if want == 2:
-                            self.assertEqual(proc.stdout, '')
-                        else:
-                            self.incomplete(json.loads(proc.stdout))
-
-    def test_partial_copy_incomplete_source_constraint(self):
-        for strength in ('estimated', 'derived', 'observed'):
-            with self.subTest(strength=strength):
-                self.load('lifecycle/lifecycle-nested')
-                record = self.events[1]
-                prefix = json.dumps({key: record[key] for key in
-                                    ('schema_version', 'session_id', 'seq', 'ts_ns', 'kind')})[:-1]
-                prefix += ', "source": {"measurement": ' + json.dumps(strength) + ','
-                self.events = self.events[:1]
-                self.write()
-                with (self.cap / 'events.ndjson').open('a') as stream:
-                    stream.write(prefix)
-                proc = subprocess.run([BIN, 'report', '--format', 'json',
-                                       '--allow-partial', str(self.cap)], capture_output=True, text=True)
-                want = 0 if strength == 'observed' else 2
-                self.assertEqual(proc.returncode, want, proc.stderr)
-                if want == 2:
+    def test_cut_final_record_refuses_in_every_mode(self):
+        self.load('lifecycle/lifecycle-nested')
+        line = json.dumps(self.events[1])
+        self.events = self.events[:1]
+        for cut in (1, len(line) // 2, len(line) - 1, len(line)):
+            self.write()
+            with (self.cap / 'events.ndjson').open('a') as stream:
+                stream.write(line[:cut])
+            for flags in ((), ('--allow-partial',)):
+                with self.subTest(cut=cut, flags=flags):
+                    proc = subprocess.run([BIN, 'report', *flags, str(self.cap)],
+                                          capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
                     self.assertEqual(proc.stdout, '')
-                else:
-                    self.incomplete(json.loads(proc.stdout))
-
-    def test_partial_non_copy_estimates_remain_recoverable(self):
-        for strength in ('estimated', 'derived'):
-            with self.subTest(strength=strength):
-                self.load('attempts')
-                record = self.events[0]
-                record['source']['measurement'] = strength
-                prefix = json.dumps({key: record[key] for key in
-                                    ('schema_version', 'session_id', 'seq', 'ts_ns', 'kind', 'source')})[:-1] + ','
-                self.events = []
-                self.write()
-                (self.cap / 'events.ndjson').write_text(prefix)
-                proc = subprocess.run([BIN, 'report', '--format', 'json',
-                                       '--allow-partial', str(self.cap)], capture_output=True, text=True)
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.incomplete(json.loads(proc.stdout))
-
-    def test_partial_determined_copy_violation_refuses(self):
-        # A cut kind/measurement that already forces an estimated copy has
-        # no valid completion (executed copies require observed
-        # measurement), so the truncated prefix refuses outright.
-        self.load('lifecycle/lifecycle-nested')
-        record = self.events[1]
-        record['source']['measurement'] = 'estimated'
-        base = json.dumps({key: record[key] for key in
-                           ('schema_version', 'session_id', 'seq', 'ts_ns')})[:-1]
-        prefixes = [
-            base + ', "source": ' + json.dumps(record['source']) + ', "kind": "cop',
-            base + ', "kind": "copy", "source": {"measurement": "estim',
-        ]
-        self.events = self.events[:1]
-        for prefix in prefixes:
-            with self.subTest(prefix=prefix):
-                self.write()
-                with (self.cap / 'events.ndjson').open('a') as stream:
-                    stream.write(prefix)
-                proc = subprocess.run([BIN, 'report', '--format', 'json',
-                                       '--allow-partial', str(self.cap)], capture_output=True, text=True)
-                self.assertEqual(proc.returncode, 2, proc.stderr)
-                self.assertEqual(proc.stdout, '')
-
-    def test_partial_unknown_copy_constraint_is_inconclusive(self):
-        self.load('lifecycle/lifecycle-nested')
-        record = self.events[1]
-        record['source']['measurement'] = 'estimated'
-        base = json.dumps({key: record[key] for key in
-                           ('schema_version', 'session_id', 'seq', 'ts_ns')})[:-1]
-        # The kind is still unknown, so a non-copy completion keeps this
-        # prefix inconclusive.
-        prefix = base + ', "source": ' + json.dumps(record['source']) + ','
-        self.events = self.events[:1]
-        self.write()
-        with (self.cap / 'events.ndjson').open('a') as stream:
-            stream.write(prefix)
-        proc = subprocess.run([BIN, 'report', '--format', 'json',
-                               '--allow-partial', str(self.cap)], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.incomplete(json.loads(proc.stdout))
 
     def test_pre_window_release_keeps_live(self):
         self.load('lifecycle/pre-window-releases')
@@ -572,7 +474,7 @@ class Uncertainty(unittest.TestCase):
         self.incomplete(r)
 
     def test_real_example_terminal(self):
-        path = ROOT / 'examples/real-capture'
+        path = ROOT / 'examples/lifecycle-copy'
         self.session = json.loads((path / 'session.json').read_text())
         self.events = [json.loads(x) for x in (path / 'events.ndjson').read_text().splitlines()]
         self.incomplete(self.report())

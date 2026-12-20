@@ -79,7 +79,8 @@ def main():
     for label, cls in LABELS.items():
         caller['allOf'].append({'if': {'properties': {'label': {'const': label}}}, 'then': {'properties': {'class': {'const': cls}}}})
     emit('schemas/event-v0.2.0.schema.json', event)
-    session = schema('session', '0.1.4')
+    session = schema('session', '0.1.6')
+    del session['properties']['capture']['properties']['commitment']
     journal = obj({
         'profile_id': {'type': 'string', 'minLength': 1, 'maxLength': 128}, 'evidence_class': {'enum': ['synthetic', 'source_reviewed_provisional', 'admitted']},
         'epoch': {'allOf': [U64, {'not': {'const': '0'}}]}, 'admission_start_ns': NULL_U64, 'admission_end_ns': NULL_U64,
@@ -200,6 +201,7 @@ def main():
             (folder / 'events.ndjson').write_text(raw)
         s = copy.deepcopy(base)
         s['schema_version'] = '0.2.0'
+        s['capture'].pop('commitment', None)
         s['session_id'] = 'journal-' + name
         s['device_catalog']['devices'] = []
         s['capture']['integrity'] = dict(algorithm='sha256', events_bytes=str(len(raw.encode())), line_count=str(count),
@@ -237,6 +239,7 @@ def main():
             integrity = dict(status='verified', verified_bytes=str(len(raw.encode())), verified_events=str(count))
             if checkpoint:
                 integrity.update(status='checkpoint_prefix', unverified_bytes='0')
+            integrity['commitment'] = 'absent'
             emit(folder / 'report.json', dict(
                 schema_version='0.2.0', session_id=s['session_id'], synthetic=True, engine_version='contract-fixture',
                 environment=s['environment'], device_catalog=s['device_catalog'], quality=s['quality'],

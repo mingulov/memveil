@@ -130,9 +130,9 @@ Report reads local files only: no BPF, no BTF, no libbpf, no
 network. Copy the capture directory to another machine (or
 another user) and the same commands reproduce the same report.
 Exit 0 means the report rendered and is valid; completeness
-rides in the `verdict:` header line (the worked example exits
-0 with a partial verdict because terminal settlement is
-unproven by design). Exit 4 appears only under `--strict`,
+rides in the `verdict:` header line (`examples/lifecycle-copy` exits
+0 with a partial verdict, because the end of its trace is not proven
+quiet). Exit 4 appears only under `--strict`,
 which demands a `complete` verdict; exit 2 is invalid input.
 
 Empty is not unavailable: an idle capture reports
@@ -140,18 +140,17 @@ Empty is not unavailable: an idle capture reports
 without their event source render `unavailable` with a reason.
 For incomplete files, check the [capture integrity guide](capture-integrity.md)
 before attempting recovery. A finalized capture whose integrity check
-fails is rejected. Legacy inputs without integrity metadata can only
-provide partial evidence.
+fails is rejected.
 
 ## 5. Worked example
 
     ./bin/memveil report --format text examples/real-capture
 
-The report shows 30 bounce attempts, 2,940 requested bytes and zero
-recorded detail loss. The historical capture lacks integrity verification.
+The report shows 30 bounce attempts, 122,880 requested bytes, zero
+recorded detail loss and a complete verdict.
 Copy totals are unavailable because this run only traced attempts.
-The captured kernel/profile decision and measured scope are historical
-claims about that capture, not admission of the current reader host.
+The captured kernel/profile decision and measured scope describe that
+capture, not admission of the current reader host.
 Duration uses the recorded window with exact integer arithmetic; JSON
 retains full provenance hashes. Missing or conflicting values remain explicit.
 

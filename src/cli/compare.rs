@@ -24,11 +24,10 @@
 //! journal channel; splitting is strict, so a spaced item
 //! is unknown; duplicates collapse with the first
 //! occurrence winning; an ordinary channel without the
-//! attempt channel refuses; legacy input refuses journal
-//! selections; and a device filter refuses journal
-//! selections because filtering cannot hide global
-//! conversion evidence. Any ordinary channel, or legacy
-//! input, keeps the attempt dependency.
+//! attempt channel refuses; and a device filter refuses
+//! journal selections because filtering cannot hide global
+//! conversion evidence. Any ordinary channel keeps the
+//! attempt dependency.
 //!
 //! Exit precedence: invalid input (2) beats missing
 //! collection (3), missing beats recovery and refused
@@ -84,8 +83,6 @@ pub struct SelectionRequest {
     pub capabilities: Option<String>,
     /// Literal device name filter.
     pub device: Option<String>,
-    /// True for pre-integrity (legacy) input captures.
-    pub legacy: bool,
 }
 
 /// Resolved selection: the stage exit with its reason, the
@@ -180,7 +177,7 @@ fn parse_refusal(reason: &str) -> SelectionOutcome {
 /// Resolve a capability-list request to its stage outcome.
 ///
 /// Check order is fixed: list shape and names first, the
-/// attempt-base rule, legacy input, the device value, then
+/// attempt-base rule, the device value, then
 /// the device combination. A parsed journal or unwired
 /// planned selection reports its ids and hook dependency
 /// with the frozen channel-less refusal
@@ -222,9 +219,6 @@ pub fn resolve_cli_selection(request: &SelectionRequest) -> SelectionOutcome {
         .any(|id| is_planned_capability(id) && !is_adapter_shipped(id));
     if has_ordinary && !ids.iter().any(|id| id == DEFAULT_CAPABILITY) {
         return parse_refusal("attempt-trace-required");
-    }
-    if request.legacy && has_journal {
-        return parse_refusal("legacy-input");
     }
     if let Some(device) = request.device.as_deref() {
         if device.is_empty() || device.chars().count() > MAX_DEVICE_CHARS {
@@ -671,7 +665,7 @@ fn explanation(row: &Comparison) -> (&'static str, &'static str) {
         "profile-mismatch" | "source-meaning-change" => {
             "Check the changed profile or source meaning; preserve the old reference and establish a new baseline if incompatible."
         }
-        "session-uncommitted" | "legacy-input" => {
+        "session-uncommitted" => {
             "Use finalized captures with verified integrity; a local digest proves consistency, not authenticity."
         }
         "terminal-unsettled" => {
@@ -1209,7 +1203,6 @@ mod tests {
         let base = SelectionRequest {
             capabilities: Some(DEFAULT_CAPABILITY.to_string()),
             device: None,
-            legacy: false,
         };
         let accepted = SelectionRequest {
             device: Some(ok),

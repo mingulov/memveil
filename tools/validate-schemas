@@ -4,7 +4,7 @@
 
 Modes:
   tools/validate-schemas          run the built-in acceptance suite
-  tools/validate-schemas DIR      validate one legacy capture directory
+  tools/validate-schemas DIR      validate one ordinary capture directory
   tools/validate-schemas --check-workload DIR --memveil BIN
                                   check a finalized 0.3.4 session's JSON Schema and native seal
                                   (optional jsonschema development package)
@@ -40,35 +40,23 @@ import tempfile
 
 VERSION = "0.1.0"
 REPORT_VERSION = "0.1.4"
-SESSION_VERSION = "0.1.1"
-SESSION_VERSION_NEXT = "0.1.2"
-SESSION_VERSION_LATEST = "0.1.3"
-SESSION_VERSION_INTEGRITY = "0.1.4"
-SESSION_VERSION_FILTERED = "0.1.5"
+SESSION_VERSION = "0.1.6"
+SESSION_VERSION_FILTERED = "0.1.7"
 VERDICTS = ("complete", "partial_known_loss", "partial_unknown_loss")
 RELATIONS = ("mapping_release", "copy_attribution", "sync_attribution")
 EVENT_VERSION = "0.1.1"
 EVENT_VERSION_NEXT = "0.1.2"
-PROFILE_VERSION = "0.1.1"
-PROFILE_VERSION_NEXT = "0.1.2"
-PROFILE_VERSION_V013 = "0.1.3"
+PROFILE_VERSION = "0.1.3"
 
 # Registered schema files: the single source of truth for which
 # documents exist. The self-test pins each file's $id to its name
 # below, and the metadata-allowlist audit admits only these names
 # as schema identities (a document's own $id is never trusted).
-SCHEMA_FILES = ("session-v0.1.1.schema.json", "session-v0.1.2.schema.json",
-                "session-v0.1.3.schema.json", "session-v0.1.4.schema.json",
-                "session-v0.1.5.schema.json", "session-v0.1.6.schema.json",
-                "session-v0.1.7.schema.json",
+SCHEMA_FILES = ("session-v0.1.6.schema.json", "session-v0.1.7.schema.json",
                 "event-v0.1.1.schema.json", "event-v0.1.2.schema.json",
-                "report-v0.1.0.schema.json", "report-v0.1.1.schema.json",
-                "report-v0.1.2.schema.json", "report-v0.1.3.schema.json",
                 "report-v0.1.4.schema.json",
-                "profile-v0.1.1.schema.json",
-                "profile-v0.1.2.schema.json",
                 "profile-v0.1.3.schema.json",
-                "doctor-v0.1.0.schema.json", "doctor-v0.1.1.schema.json",
+                "doctor-v0.1.1.schema.json",
                 "receipt-v0.1.0.schema.json")
 U64MAX = 18446744073709551615
 U64RE = re.compile(r"(0|[1-9][0-9]{0,19})")
@@ -286,12 +274,12 @@ def check_channel(channel, target):
     check_channel_body(channel, target)
 
 
-def check_quality(quality, where, relations_allowed=False):
+def check_quality(quality, where):
     check_keys(quality, CHANNELS, (), where)
     for name in CHANNELS:
         channel = quality[name]
         target = "%s.%s" % (where, name)
-        if name == "correlation" and relations_allowed:
+        if name == "correlation":
             check_keys(channel, ("status", "loss_count", "scope", "reason"),
                        ("evidence_refs", "relations"), target)
             check_channel_body(channel, target)
@@ -357,12 +345,7 @@ def check_environment(environment, where):
                    allow_empty=True)
 
 
-def check_stop(stop, allow_013=False, allow_014=False):
-    optional = ()
-    if allow_013:
-        optional = ("drain_completed", "submit_after_drain")
-    if allow_014:
-        optional += ("checkpoint_failures",)
+def check_stop(stop):
     if "checkpoint_failures" in stop:
         check_u64(stop["checkpoint_failures"], "stop.checkpoint_failures")
     check_keys(stop,
@@ -371,7 +354,8 @@ def check_stop(stop, allow_013=False, allow_014=False):
                 "writers_settled", "in_flight_at_close",
                 "late_submits_drained", "drained_records",
                 "busy_at_drain", "counters_valid", "open_mappings"),
-               optional, "stop")
+               ("drain_completed", "submit_after_drain", "checkpoint_failures"),
+               "stop")
     check_enum(stop["outcome"], ("complete", "partial"), "stop.outcome")
     check_text(stop["reason"], 512, "stop.reason", allow_empty=True)
     if stop["outcome"] == "complete" and stop["reason"] != "":
@@ -494,7 +478,7 @@ def check_integrity(value):
 
 def check_commitment(value):
     check_keys(value, ("version", "algorithm", "sealed_sha256"), (), "capture.commitment")
-    if value["version"] != "2":
+    if value["version"] != "3":
         fail("bad-version", "capture.commitment.version")
     if value["algorithm"] != "sha256":
         fail("bad-algorithm", "capture.commitment.algorithm")
@@ -505,18 +489,14 @@ def check_commitment(value):
 
 def check_session(obj):
     if isinstance(obj, dict) and obj.get("schema_version") == "0.3.4":
-        fail("bad-version", "legacy producer oracle does not cover 0.3.4; "
+        fail("bad-version", "this producer oracle does not cover 0.3.4; "
              "use tools/validate-schemas --check-workload DIR --memveil BIN")
     check_keys(obj,
                ("schema_version", "session_id", "synthetic", "product",
                 "environment", "capture", "device_catalog", "baseline",
                 "capabilities", "quality", "stop"),
                ("boot_id", "verdict"), "session")
-    if obj["schema_version"] not in (SESSION_VERSION,
-                                      SESSION_VERSION_NEXT,
-                                      SESSION_VERSION_LATEST,
-                                      SESSION_VERSION_INTEGRITY,
-                                      SESSION_VERSION_FILTERED):
+    if obj["schema_version"] not in (SESSION_VERSION, SESSION_VERSION_FILTERED):
         fail("bad-version", "session schema_version %r"
              % (obj["schema_version"],))
     session_id = check_id(obj["session_id"], "session_id")
@@ -533,14 +513,9 @@ def check_session(obj):
         check_text(product["build"], 128, "product.build", allow_empty=True)
     check_environment(obj["environment"], "environment")
     capture = obj["capture"]
-    versioned = obj["schema_version"] in (SESSION_VERSION_INTEGRITY,
-                                           SESSION_VERSION_FILTERED)
-    check_keys(capture, ("mode", "window", "filters", "finalized"),
-               ("end_reason", "integrity", "commitment", "checkpoint_generation") if versioned else ("end_reason",), "capture")
-    if obj["schema_version"] == SESSION_VERSION_INTEGRITY and "integrity" not in capture:
-        fail("missing-key", "capture.integrity")
-    if "integrity" in capture:
-        check_integrity(capture["integrity"])
+    check_keys(capture, ("mode", "window", "filters", "finalized", "integrity"),
+               ("end_reason", "commitment", "checkpoint_generation"), "capture")
+    check_integrity(capture["integrity"])
     if "commitment" in capture:
         check_commitment(capture["commitment"])
     check_enum(capture["mode"], ("live", "synthetic"), "capture.mode")
@@ -572,13 +547,9 @@ def check_session(obj):
         fail("bad-type", "capture.finalized must be a boolean")
     if capture.get("end_reason") is not None:
         check_enum(capture["end_reason"],
-                   (("duration", "size_limit", "signal", "error", "unknown", "checkpoint")
-                    if versioned else
-                    ("duration", "size_limit", "signal", "error", "unknown")),
+                   ("duration", "size_limit", "signal", "error", "unknown", "checkpoint"),
                    "capture.end_reason")
     if "checkpoint_generation" in capture or capture.get("end_reason") == "checkpoint":
-        if "integrity" not in capture:
-            fail("bad-checkpoint", "checkpoint generation needs capture.integrity")
         generation = check_u64(capture.get("checkpoint_generation"), "capture.checkpoint_generation")
         if generation == 0 or capture["finalized"] or capture.get("end_reason") != "checkpoint":
             fail("bad-checkpoint", "invalid checkpoint generation or finalization")
@@ -632,29 +603,18 @@ def check_session(obj):
             check_enum(capability["grade"],
                        ("validated", "local-auto", "candidate", "partial"),
                        "capability.%s.grade" % name)
-    check_quality(obj["quality"], "quality",
-                    relations_allowed=(obj["schema_version"]
-                                        != SESSION_VERSION))
-    is_latest = obj["schema_version"] in (SESSION_VERSION_LATEST, SESSION_VERSION_INTEGRITY,
-                                           SESSION_VERSION_FILTERED)
-    check_stop(obj["stop"], allow_013=is_latest, allow_014=versioned)
-    if "checkpoint_failures" in obj["stop"] and "integrity" not in capture:
-        fail("bad-version", "stop.checkpoint_failures needs capture.integrity")
+    check_quality(obj["quality"], "quality")
+    check_stop(obj["stop"])
     if "verdict" in obj:
-        if not is_latest:
-            fail("bad-version", "session verdict needs schema 0.1.3")
         audit_session_verdict(obj)
-    stop = obj["stop"]
-    if (not is_latest and ("drain_completed" in stop
-                            or "submit_after_drain" in stop)):
-        fail("bad-version", "session drain keys need schema 0.1.3")
     return {"id": session_id, "synthetic": obj["synthetic"],
             "start": start, "end": end,
-            "integrity": capture.get("integrity"),
+            "integrity": capture["integrity"],
             "commitment": capture.get("commitment"),
             "window_baseline": window_baseline,
             "devices": devices,
             "quality": obj["quality"],
+            "stop": obj["stop"],
             "environment": obj["environment"],
             "catalog": obj["device_catalog"],
             "capabilities": obj["capabilities"],
@@ -1203,35 +1163,20 @@ def compare_report_obj(obj, session, summary):
                 "engine_version", "environment", "device_catalog",
                 "quality", "verdict", "metrics", "findings",
                 "limitations"),
-               ("capabilities", "integrity") if obj.get("schema_version") == REPORT_VERSION else ("capabilities",),
-               "report")
-    if obj["schema_version"] not in (REPORT_VERSION, "0.1.3"):
+               ("capabilities", "integrity"), "report")
+    if obj["schema_version"] != REPORT_VERSION:
         fail("bad-version", "report schema_version")
-    if obj["schema_version"] == REPORT_VERSION:
-        integrity = obj.get("integrity")
-        if not isinstance(integrity, dict):
-            fail("missing-key", "report.integrity")
-        check_keys(integrity, ("status", "verified_bytes", "verified_events"), ("commitment",), "report.integrity")
-        sealed = session.get("integrity")
-        expected = {"status": "verified" if sealed else "legacy_unverified",
-                    "verified_bytes": sealed["events_bytes"] if sealed else "0",
-                    "verified_events": sealed["line_count"] if sealed else "0",
-                    "commitment": "verified" if session.get("commitment") else "absent"}
-        if integrity != expected:
-            fail("integrity-mismatch", "report integrity differs from verified capture")
-        if not sealed:
-            def no_complete(value):
-                if isinstance(value, dict):
-                    for key, item in value.items():
-                        if key in ("status", "coverage", "name") and item in ("complete", "complete_for_scope"):
-                            fail("integrity-unverified", "unverified report claims complete evidence")
-                        no_complete(item)
-                elif isinstance(value, list):
-                    for item in value:
-                        no_complete(item)
-            no_complete(obj["quality"])
-            no_complete(obj["metrics"])
-            no_complete(obj["verdict"])
+    integrity = obj.get("integrity")
+    if not isinstance(integrity, dict):
+        fail("missing-key", "report.integrity")
+    check_keys(integrity, ("status", "verified_bytes", "verified_events"), ("commitment",), "report.integrity")
+    sealed = session["integrity"]
+    expected = {"status": "verified",
+                "verified_bytes": sealed["events_bytes"],
+                "verified_events": sealed["line_count"],
+                "commitment": "verified" if session.get("commitment") else "absent"}
+    if integrity != expected:
+        fail("integrity-mismatch", "report integrity differs from verified capture")
     if obj["session_id"] != session["id"]:
         fail("session-mismatch", "report session reference")
     if not isinstance(obj["synthetic"], bool):
@@ -1249,8 +1194,7 @@ def compare_report_obj(obj, session, summary):
              "report device catalog differs from session")
     if "capabilities" in obj:
         check_report_capabilities(obj["capabilities"], session)
-    check_quality(obj["quality"], "report.quality",
-                    relations_allowed=True)
+    check_quality(obj["quality"], "report.quality")
     name, bps, _ = check_verdict(obj["verdict"], "report.verdict")
     detail = obj["quality"]["detail"]
     terminal = obj["quality"]["terminal"]
@@ -1260,6 +1204,9 @@ def compare_report_obj(obj, session, summary):
                 or detail["loss_count"] != "0"):
             fail("bad-verdict",
                  "complete report verdict contradicts its channels")
+        if session["stop"]["outcome"] != "complete":
+            fail("bad-verdict",
+                 "complete report verdict contradicts a partial stop")
     if name == "partial_known_loss":
         if detail["loss_count"] is None:
             fail("bad-verdict",
@@ -1430,12 +1377,9 @@ def compare_report_obj(obj, session, summary):
 
 
 PROFILE_CAPABILITIES = ("attempt-trace", "mapping-lifecycle", "copy-actual",
-                            "conversion-observe")
-PROFILE_CAPABILITIES_V013 = PROFILE_CAPABILITIES + ("census",
-                                                  "mapping-inventory",
-                                                  "exposure-context")
-DOCTOR_STATUSES = ("available", "unavailable", "unknown", "unsupported")
-DOCTOR_STATUSES_V011 = ("available", "available-load-unchecked",
+                        "conversion-observe", "census",
+                        "mapping-inventory", "exposure-context")
+DOCTOR_STATUSES = ("available", "available-load-unchecked",
                         "unavailable", "unknown", "unsupported")
 DOCTOR_REASON_CODES = ("lockdown-confidentiality", "no-bpf-tracing",
                        "tracefs-not-mounted", "tracefs-hidden",
@@ -1468,15 +1412,8 @@ def check_profile(obj):
     check_keys(obj, ("schema_version", "profile_id", "status", "identity",
                      "hooks", "capabilities"), ("notes", "layouts"),
                "profile")
-    if obj["schema_version"] not in (PROFILE_VERSION,
-                                      PROFILE_VERSION_NEXT,
-                                      PROFILE_VERSION_V013):
+    if obj["schema_version"] != PROFILE_VERSION:
         fail("bad-version", "profile.schema_version")
-    is_v012 = obj["schema_version"] in (PROFILE_VERSION_NEXT,
-                                        PROFILE_VERSION_V013)
-    allowed_caps = PROFILE_CAPABILITIES_V013 \
-        if obj["schema_version"] == PROFILE_VERSION_V013 \
-        else PROFILE_CAPABILITIES
     check_id(obj["profile_id"], "profile.profile_id")
     check_enum(obj["status"], ("validated", "reference-unvalidated"),
                "profile.status")
@@ -1558,7 +1495,7 @@ def check_profile(obj):
     for cap in caps:
         check_keys(cap, ("id", "status", "hooks", "reason"), (),
                    "profile.capabilities[]")
-        check_enum(cap["id"], allowed_caps,
+        check_enum(cap["id"], PROFILE_CAPABILITIES,
                    "profile.capabilities[].id")
         if cap["id"] in seen:
             fail("duplicate-key", "profile capability %r" % cap["id"])
@@ -1580,29 +1517,13 @@ def check_profile(obj):
             check_text(note, 512, "profile.notes[]", allow_empty=True)
     if "layouts" in obj:
         layouts = obj["layouts"]
-        max_layouts = 64 if is_v012 else 16
-        if not isinstance(layouts, list) or len(layouts) > max_layouts:
+        if not isinstance(layouts, list) or len(layouts) > 64:
             fail("bad-type", "profile.layouts")
-        if is_v012:
-            check_profile_layouts_v012(layouts)
-        else:
-            for item in layouts:
-                check_keys(item, ("struct", "field", "bit_offset",
-                                  "bit_size"), (), "profile.layouts[]")
-                check_text(item["struct"], 128,
-                           "profile.layouts[].struct")
-                check_text(item["field"], 128, "profile.layouts[].field")
-                for key in ("bit_offset", "bit_size"):
-                    value = item[key]
-                    if (not isinstance(value, int)
-                            or isinstance(value, bool) or value < 0):
-                        fail("bad-type",
-                             "profile.layouts[].%s must be a non-negative"
-                             " int" % key)
+        check_profile_layouts(layouts)
     return obj
 
 
-def check_profile_layouts_v012(layouts):
+def check_profile_layouts(layouts):
     seen = set()
     for item in layouts:
         check_keys(item, ("capability", "target", "struct", "type_kind",
@@ -1643,82 +1564,6 @@ def check_profile_layouts_v012(layouts):
 
 
 def check_doctor(obj):
-    check_keys(obj, ("schema_version", "mode", "provenance", "kernel",
-                     "guest", "profile", "capabilities", "privilege",
-                     "verdict", "summary"), (), "doctor")
-    if obj["schema_version"] != VERSION:
-        fail("bad-version", "doctor.schema_version")
-    if obj["mode"] != "passive":
-        fail("bad-enum", "doctor.mode")
-    check_keys(obj["provenance"], ("origin",), (), "doctor.provenance")
-    check_enum(obj["provenance"]["origin"], ("live", "fixture"),
-               "doctor.provenance.origin")
-    kernel = obj["kernel"]
-    check_keys(kernel, ("release", "arch", "eligible_floor",
-                        "floor_reason"), (), "doctor.kernel")
-    check_text(kernel["release"], 256, "doctor.kernel.release",
-               allow_empty=True)
-    check_text(kernel["arch"], 64, "doctor.kernel.arch",
-               allow_empty=True)
-    if not isinstance(kernel["eligible_floor"], bool):
-        fail("bad-type", "doctor.kernel.eligible_floor")
-    check_text(kernel["floor_reason"], 512, "doctor.kernel.floor_reason",
-               allow_empty=True)
-    guest = obj["guest"]
-    check_keys(guest, ("tech", "signals", "asserted", "conflict"),
-               (), "doctor.guest")
-    check_enum(guest["tech"], ("ordinary", "snp", "tdx", "sev-classic",
-                               "unknown"), "doctor.guest.tech")
-    if not isinstance(guest["signals"], list) or len(guest["signals"]) > 64:
-        fail("bad-type", "doctor.guest.signals")
-    for signal in guest["signals"]:
-        check_text(signal, 256, "doctor.guest.signals[]")
-    if not isinstance(guest["asserted"], bool):
-        fail("bad-type", "doctor.guest.asserted")
-    check_text(guest["conflict"], 512, "doctor.guest.conflict",
-               allow_empty=True)
-    profile = obj["profile"]
-    check_keys(profile, ("matched", "profile_id", "status", "reason"),
-               (), "doctor.profile")
-    if not isinstance(profile["matched"], bool):
-        fail("bad-type", "doctor.profile.matched")
-    if profile["profile_id"] is not None:
-        check_text(profile["profile_id"], 128, "doctor.profile.profile_id")
-    if profile["status"] is not None:
-        check_text(profile["status"], 32, "doctor.profile.status")
-    check_text(profile["reason"], 512, "doctor.profile.reason",
-               allow_empty=True)
-    caps = obj["capabilities"]
-    if not isinstance(caps, list) or len(caps) > 16:
-        fail("bad-type", "doctor.capabilities")
-    seen = set()
-    for cap in caps:
-        check_keys(cap, ("id", "status", "reason"), ("remedy",), "doctor.cap[]")
-        check_text(cap["id"], 64, "doctor.cap[].id")
-        if cap["id"] in seen:
-            fail("duplicate-key", "doctor capability %r" % cap["id"])
-        seen.add(cap["id"])
-        check_enum(cap["status"], DOCTOR_STATUSES, "doctor.cap[].status")
-        check_text(cap["reason"], 512, "doctor.cap[].reason",
-                   allow_empty=True)
-        if "remedy" in cap:
-            check_text(cap["remedy"], 512, "doctor.cap[].remedy",
-                       allow_empty=True)
-    priv = obj["privilege"]
-    check_keys(priv, ("euid", "denied_paths"), (), "doctor.privilege")
-    if (not isinstance(priv["euid"], int)
-            or isinstance(priv["euid"], bool) or priv["euid"] < 0):
-        fail("bad-type", "doctor.privilege.euid")
-    denied = priv["denied_paths"]
-    if not isinstance(denied, list) or len(denied) > 128:
-        fail("bad-type", "doctor.privilege.denied_paths")
-    for path in denied:
-        check_text(path, 256, "doctor.privilege.denied_paths[]")
-    check_enum(obj["verdict"], ("ready", "unavailable"), "doctor.verdict")
-    check_text(obj["summary"], 1024, "doctor.summary", allow_empty=True)
-
-
-def check_doctor_v011(obj):
     check_keys(obj, ("schema_version", "mode", "provenance", "kernel",
                      "guest", "profile", "capabilities", "privilege",
                      "requested", "prechecks", "load", "notes",
@@ -1794,7 +1639,7 @@ def check_doctor_v011(obj):
         if cap["id"] in seen:
             fail("duplicate-key", "doctor capability %r" % cap["id"])
         seen.add(cap["id"])
-        check_enum(cap["status"], DOCTOR_STATUSES_V011,
+        check_enum(cap["status"], DOCTOR_STATUSES,
                    "doctor.cap[].status")
         if obj["mode"] == "passive" and cap["status"] == "available":
             fail("bad-status",
@@ -1983,22 +1828,8 @@ def run_selftest():
 
     check("schema-files", schema_files)
 
-    def retained_report_erratum():
-        old = read_json_file(repo_path("schemas", "report-v0.1.3.schema.json"), "retained report schema")
-        current = read_json_file(repo_path("schemas", "report-v0.1.4.schema.json"), "current report schema")
-        fixture = read_json_file(repo_path("tests", "fixtures", "attempts", "expected-report.json"), "retained report fixture")
-        if old["$id"] != "report-v0.1.3.schema.json" or old["properties"]["schema_version"]["const"] != "0.1.2":
-            fail("legacy-erratum", "frozen report schema artifact changed")
-        if fixture["schema_version"] != "0.1.3":
-            fail("legacy-erratum", "historical report must not be relabeled")
-        if current["properties"]["schema_version"]["const"] != REPORT_VERSION:
-            fail("bad-schema", "current report schema version constant")
-        return "known 0.1.3 artifact mismatch retained; legacy fixture checks use independent rules, not that JSON Schema"
-
-    check("retained-report-schema-erratum", retained_report_erratum)
-
     def schema_stop_outcome_reason():
-        path = repo_path("schemas", "session-v0.1.1.schema.json")
+        path = repo_path("schemas", "session-v0.1.6.schema.json")
         with open(path, "r", encoding="utf-8") as handle:
             obj = json.load(handle, object_pairs_hook=_no_dupes)
         rules = obj["$defs"]["stop_state"].get("allOf")
@@ -2135,15 +1966,10 @@ def run_selftest():
                                  profile_reject_tracing_cross,
                                  "unknown-field"))
 
-    def _v012_profile():
+    def _layout_profile():
         obj = read_json_file(
             repo_path("profiles", "linux-x86_64-7.0-reference.json"),
             "reference profile")
-        obj["schema_version"] = PROFILE_VERSION_NEXT
-        obj["capabilities"] = [
-            cap for cap in obj["capabilities"]
-            if cap["id"] not in ("census", "mapping-inventory",
-                                 "exposure-context")]
         obj["layouts"] = [
             {"capability": "copy-actual", "target": "field",
              "struct": "io_tlb_pool", "field": "start",
@@ -2157,139 +1983,59 @@ def run_selftest():
         ]
         return obj
 
-    def profile_v012_layouts():
-        check_profile(_v012_profile())
-        return "0.1.2 layouts accepted"
+    def profile_layouts():
+        check_profile(_layout_profile())
+        return "layouts accepted"
 
-    check("profile-v012-layouts", profile_v012_layouts)
+    check("profile-layouts", profile_layouts)
 
-    def profile_v013_census():
-        obj = read_json_file(
-            repo_path("profiles", "linux-x86_64-7.0-reference.json"),
-            "reference profile")
-        check_profile(obj)
-        return "0.1.3 census accepted"
-
-    check("profile-v013-census", profile_v013_census)
-
-    def profile_reject_census_v012():
-        obj = _v012_profile()
-        obj["capabilities"].append(
-            {"id": "census", "status": "candidate",
-             "hooks": [], "reason": "r"})
+    def profile_reject_old_version():
+        obj = _layout_profile()
+        obj["schema_version"] = "0.1.2"
         check_profile(obj)
 
-    results.append(expect_reject("profile-census-v012",
-                                 profile_reject_census_v012,
-                                 "bad-enum"))
+    results.append(expect_reject("profile-old-version",
+                                 profile_reject_old_version,
+                                 "bad-version"))
 
-    def profile_reject_mapping_v012():
-        obj = _v012_profile()
-        obj["capabilities"].append(
-            {"id": "mapping-inventory", "status": "candidate",
-             "hooks": [], "reason": "r"})
-        check_profile(obj)
-
-    results.append(expect_reject("profile-mapping-v012",
-                                 profile_reject_mapping_v012,
-                                 "bad-enum"))
-
-    def profile_reject_context_v012():
-        obj = _v012_profile()
-        obj["capabilities"].append(
-            {"id": "exposure-context", "status": "candidate",
-             "hooks": [], "reason": "r"})
-        check_profile(obj)
-
-    results.append(expect_reject("profile-context-v012",
-                                 profile_reject_context_v012,
-                                 "bad-enum"))
-
-    def profile_reject_v012_offset():
-        obj = _v012_profile()
+    def profile_reject_layout_offset():
+        obj = _layout_profile()
         obj["layouts"][0]["bit_offset"] = 0
         check_profile(obj)
 
-    results.append(expect_reject("profile-v012-offset",
-                                 profile_reject_v012_offset,
+    results.append(expect_reject("profile-layout-offset",
+                                 profile_reject_layout_offset,
                                  "unknown-field"))
 
-    def profile_reject_v012_dup():
-        obj = _v012_profile()
+    def profile_reject_layout_dup():
+        obj = _layout_profile()
         obj["layouts"].append(dict(obj["layouts"][0]))
         check_profile(obj)
 
-    results.append(expect_reject("profile-v012-dup",
-                                 profile_reject_v012_dup,
+    results.append(expect_reject("profile-layout-dup",
+                                 profile_reject_layout_dup,
                                  "duplicate-key"))
 
-    def profile_reject_v012_field_on_type():
-        obj = _v012_profile()
+    def profile_reject_layout_field_on_type():
+        obj = _layout_profile()
         obj["layouts"][1]["field"] = "f"
         check_profile(obj)
 
-    results.append(expect_reject("profile-v012-field-on-type",
-                                 profile_reject_v012_field_on_type,
+    results.append(expect_reject("profile-layout-field-on-type",
+                                 profile_reject_layout_field_on_type,
                                  "unknown-field"))
 
-    def profile_reject_v012_old_shape():
-        obj = _v012_profile()
+    def profile_reject_layout_old_shape():
+        obj = _layout_profile()
         obj["layouts"][0] = {"struct": "s", "field": "f",
                              "bit_offset": 0, "bit_size": 64}
         check_profile(obj)
 
-    results.append(expect_reject("profile-v012-old-shape",
-                                 profile_reject_v012_old_shape,
+    results.append(expect_reject("profile-layout-old-shape",
+                                 profile_reject_layout_old_shape,
                                  "missing-required"))
 
-    def doctor_positive():
-        obj = {
-            "schema_version": "0.1.0", "mode": "passive",
-            "provenance": {"origin": "fixture"},
-            "kernel": {"release": "7.0.0-test", "arch": "x86_64",
-                       "eligible_floor": True,
-                       "floor_reason": "7.0.0-test satisfies floor 7.0"},
-            "guest": {"tech": "ordinary",
-                      "signals": ["no sev/tdx cpu flags",
-                                  "/dev/sev-guest absent"],
-                      "asserted": False, "conflict": ""},
-            "profile": {"matched": True,
-                        "profile_id": "linux-x86_64-7.0-reference",
-                        "status": "reference-unvalidated",
-                        "reason": "exact identity match; unvalidated"},
-            "capabilities": [
-                {"id": "attempt-trace", "status": "unknown",
-                 "reason": "profile unvalidated"}],
-            "privilege": {"euid": 1001, "denied_paths": []},
-            "verdict": "unavailable",
-            "summary": "collection unavailable: no validated profile",
-        }
-        check_doctor(obj)
-        return "report shape accepted"
-
-    check("doctor-positive", doctor_positive)
-
-    def doctor_reject_status():
-        obj = {
-            "schema_version": "0.1.0", "mode": "passive",
-            "provenance": {"origin": "live"},
-            "kernel": {"release": "", "arch": "",
-                       "eligible_floor": False, "floor_reason": ""},
-            "guest": {"tech": "ordinary", "signals": [],
-                      "asserted": False, "conflict": ""},
-            "profile": {"matched": False, "profile_id": None,
-                        "status": None, "reason": ""},
-            "capabilities": [{"id": "attempt-trace", "status": "ready-ish",
-                              "reason": ""}],
-            "privilege": {"euid": 0, "denied_paths": []},
-            "verdict": "unavailable", "summary": "",
-        }
-        check_doctor(obj)
-
-    results.append(expect_reject("doctor-bad-status", doctor_reject_status,
-                                 "bad-enum"))
-
-    def _doctor_v011_ok():
+    def _doctor_ok():
         return {
             "schema_version": "0.1.1", "mode": "passive",
             "provenance": {"origin": "live"},
@@ -2322,58 +2068,58 @@ def run_selftest():
             "summary": "ready (load not checked): all available",
         }
 
-    def doctor_v011_positive():
-        check_doctor_v011(_doctor_v011_ok())
+    def doctor_positive():
+        check_doctor(_doctor_ok())
         return "report shape accepted"
 
-    check("doctor-v011-positive", doctor_v011_positive)
+    check("doctor-positive", doctor_positive)
 
-    def doctor_v011_reject_status():
-        obj = _doctor_v011_ok()
+    def doctor_reject_status():
+        obj = _doctor_ok()
         obj["capabilities"][0]["status"] = "ready-ish"
-        check_doctor_v011(obj)
+        check_doctor(obj)
 
-    results.append(expect_reject("doctor-v011-bad-status",
-                                 doctor_v011_reject_status,
+    results.append(expect_reject("doctor-bad-status",
+                                 doctor_reject_status,
                                  "bad-enum"))
 
-    def doctor_v011_reject_code():
-        obj = _doctor_v011_ok()
+    def doctor_reject_code():
+        obj = _doctor_ok()
         obj["capabilities"][0]["reason_code"] = "no-such-code"
-        check_doctor_v011(obj)
+        check_doctor(obj)
 
-    results.append(expect_reject("doctor-v011-bad-reason-code",
-                                 doctor_v011_reject_code,
+    results.append(expect_reject("doctor-bad-reason-code",
+                                 doctor_reject_code,
                                  "bad-enum"))
 
-    def doctor_v011_reject_passive_available():
-        obj = _doctor_v011_ok()
+    def doctor_reject_passive_available():
+        obj = _doctor_ok()
         obj["capabilities"][0]["status"] = "available"
-        check_doctor_v011(obj)
+        check_doctor(obj)
 
-    results.append(expect_reject("doctor-v011-passive-available",
-                                 doctor_v011_reject_passive_available,
+    results.append(expect_reject("doctor-passive-available",
+                                 doctor_reject_passive_available,
                                  "bad-status"))
 
-    def doctor_v011_reject_passive_ready():
-        obj = _doctor_v011_ok()
+    def doctor_reject_passive_ready():
+        obj = _doctor_ok()
         obj["verdict"] = "ready"
-        check_doctor_v011(obj)
+        check_doctor(obj)
 
-    results.append(expect_reject("doctor-v011-passive-ready",
-                                 doctor_v011_reject_passive_ready,
+    results.append(expect_reject("doctor-passive-ready",
+                                 doctor_reject_passive_ready,
                                  "bad-status"))
 
-    def doctor_v011_loadcheck_available():
-        obj = _doctor_v011_ok()
+    def doctor_loadcheck_available():
+        obj = _doctor_ok()
         obj["mode"] = "load-check"
         obj["capabilities"][0]["status"] = "available"
         obj["verdict"] = "ready"
-        check_doctor_v011(obj)
+        check_doctor(obj)
         return "load-check may report available/ready"
 
-    check("doctor-v011-loadcheck-available",
-          doctor_v011_loadcheck_available)
+    check("doctor-loadcheck-available",
+          doctor_loadcheck_available)
 
     def _receipt_ok():
         digest = "sha256:" + "ab" * 32
@@ -2608,6 +2354,8 @@ def run_selftest():
     try:
         life_session = check_session(read_json_file(
             os.path.join(life, "session.json"), "lifecycle session"))
+        # One session serves several streams, so its seal binds none.
+        life_session["integrity"] = None
     except Error as exc:
         results.append((False, "lifecycle-setup: %s" % exc))
         return results
@@ -2711,10 +2459,9 @@ def run_selftest():
                 "copy_attribution": channel(copy),
                 "sync_attribution": channel(sync)}
 
-    def session_012_relations_ok():
+    def session_relations_ok():
         obj = read_json_file(os.path.join(fixture, "session.json"),
                              "session.json")
-        obj["schema_version"] = "0.1.2"
         obj["quality"]["correlation"]["relations"] = _relations_selftest(
             "complete_for_scope", "partial", "complete_for_scope")
         session = check_session(obj)
@@ -2722,26 +2469,33 @@ def run_selftest():
         if set(got) != {"mapping_release", "copy_attribution",
                         "sync_attribution"}:
             fail("wrong-metric", "relations not retained")
-        return "0.1.2 relations accepted"
+        return "relations accepted"
 
-    check("session-012-relations", session_012_relations_ok)
+    check("session-relations", session_relations_ok)
 
-    def session_011_relations_denied():
+    def session_old_version_denied():
         obj = read_json_file(os.path.join(fixture, "session.json"),
                              "session.json")
-        obj["quality"]["correlation"]["relations"] = _relations_selftest(
-            "complete_for_scope", "complete_for_scope",
-            "complete_for_scope")
+        obj["schema_version"] = "0.1.4"
         check_session(obj)
 
-    results.append(expect_reject("session-011-relations",
-                                 session_011_relations_denied,
-                                 "unknown-field"))
+    results.append(expect_reject("session-old-version",
+                                 session_old_version_denied,
+                                 "bad-version"))
 
-    def session_012_relations_shape_denied():
+    def session_unsealed_denied():
         obj = read_json_file(os.path.join(fixture, "session.json"),
                              "session.json")
-        obj["schema_version"] = "0.1.2"
+        del obj["capture"]["integrity"]
+        check_session(obj)
+
+    results.append(expect_reject("session-unsealed",
+                                 session_unsealed_denied,
+                                 "missing-required"))
+
+    def session_relations_shape_denied():
+        obj = read_json_file(os.path.join(fixture, "session.json"),
+                             "session.json")
         rel = _relations_selftest("complete_for_scope",
                                   "complete_for_scope",
                                   "complete_for_scope")
@@ -2749,11 +2503,11 @@ def run_selftest():
         obj["quality"]["correlation"]["relations"] = rel
         check_session(obj)
 
-    results.append(expect_reject("session-012-relations-shape",
-                                 session_012_relations_shape_denied,
+    results.append(expect_reject("session-relations-shape",
+                                 session_relations_shape_denied,
                                  "missing-required"))
 
-    def report_012_relations_ok():
+    def report_relations_ok():
         session, summary = validate_capture(fixture)
         obj = read_json_file(
             os.path.join(fixture, "expected-report.json"),
@@ -2762,9 +2516,9 @@ def run_selftest():
             "complete_for_scope", "complete_for_scope",
             "complete_for_scope")
         compare_report_obj(obj, session, summary)
-        return "0.1.2 report relations accepted"
+        return "report relations accepted"
 
-    check("report-012-relations", report_012_relations_ok)
+    check("report-relations", report_relations_ok)
 
     def report_010_denied():
         session, summary = validate_capture(fixture)
@@ -2909,6 +2663,8 @@ def run_selftest():
     try:
         poolx_session = check_session(read_json_file(
             os.path.join(poolx, "session.json"), "pool session"))
+        # One session serves several streams, so its seal binds none.
+        poolx_session["integrity"] = None
     except Error as exc:
         results.append((False, "pool-setup: %s" % exc))
         return results
@@ -3237,14 +2993,7 @@ def main(argv):
     if len(argv) == 3 and argv[1] == "--check-doctor":
         try:
             obj = read_json_file(argv[2], argv[2])
-            version = obj.get("schema_version") if isinstance(
-                obj, dict) else None
-            if version == "0.1.1":
-                check_doctor_v011(obj)
-            elif version == "0.1.0":
-                check_doctor(obj)
-            else:
-                fail("bad-version", "doctor.schema_version")
+            check_doctor(obj)
         except Error as exc:
             print("invalid: %s" % exc)
             return 1

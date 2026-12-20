@@ -109,7 +109,7 @@ pub fn check_rendered_size(text: &str, limit: usize) -> Result<(), CliError> {
 pub struct ReportOptions {
     /// Output format: text, json, markdown, or a scoped experimental view.
     pub format: String,
-    /// Recover a verified checkpoint prefix or truncated legacy tail.
+    /// Recover a verified checkpoint prefix.
     pub allow_partial: bool,
     /// Exit 4 unless the report verdict is complete.
     pub strict: bool,
@@ -199,8 +199,7 @@ pub fn report_usage() -> String {
         "  --require-channels CHANNELS\n",
         "                    required comma-separated quality channels for source-quality.\n",
         "                    Names: detail,aggregate,identity,baseline,terminal.\n",
-        "  --allow-partial   recover a verified checkpoint prefix, or\n",
-        "                    allow a truncated legacy final record.\n",
+        "  --allow-partial   recover a verified checkpoint prefix.\n",
         "  --strict          exit 4 unless the report verdict is\n",
         "                    complete. Object-lifetime and TDX timing also need\n",
         "                    a finalized capture with verified session commitment.\n",

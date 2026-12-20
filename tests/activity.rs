@@ -12,10 +12,10 @@ fn run(capture: &str, extra: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn historical_retained_burst_and_directional_copy_are_visible() {
-    // Independent enumeration of the historical 150.175546150s capture:
-    // of 208 attempts, 200 occur in bin 3/16. Their 19,600 requested
-    // bytes are distinct from the 43,296 bytes actually copied there.
+fn recorded_burst_and_directional_copy_are_visible() {
+    // Independent enumeration of the 60.2 s recording: of 168
+    // attempts, 100 disk reads fall into bin 8/16 and cost one copy in
+    // each direction.
     let out = run(
         "examples/lifecycle-copy",
         &["--bins", "16", "--format", "json"],
@@ -27,24 +27,22 @@ fn historical_retained_burst_and_directional_copy_are_visible() {
         String::from_utf8_lossy(&out.stderr)
     );
     let json = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        json.contains(r#""integrity":"legacy-unverified""#),
-        "{json}"
-    );
+    assert!(json.contains(r#""integrity":"verified""#), "{json}");
     assert!(json.contains(r#""terminal":"partial""#));
-    assert!(json.contains(r#""attempts":208,"requested_bytes":"34490","outbound_bytes":"35002","inbound_bytes":"24784""#));
-    assert!(json.contains(r#""peak_attempt_bin":3,"peak_copy_bin":3"#));
-    assert!(json.contains(r#""attempts":200,"requested_bytes":"19600","outbound_bytes":"19600","inbound_bytes":"23696""#));
-    // Independent exact sliding-window enumeration over 208 retained
-    // attempts and 412 copy records gives 66,629,694 and 12,620,531,934 ns.
+    assert!(json.contains(r#""attempts":168,"requested_bytes":"688128","outbound_bytes":"688128","inbound_bytes":"409600""#));
+    assert!(json.contains(r#""peak_attempt_bin":8,"peak_copy_bin":8"#));
+    assert!(json.contains(r#""attempts":100,"requested_bytes":"409600","outbound_bytes":"409600","inbound_bytes":"409600""#));
+    // Independent exact sliding-window enumeration over 168 retained
+    // attempts and 268 copy records gives 15,350,288,227 and
+    // 15,355,418,984 ns.
     // These bounded-memory ranges contain both exact answers.
-    assert!(json.contains(r#""attempts":{"lower_ns":"58906369","upper_ns":"67630291""#));
+    assert!(json.contains(r#""attempts":{"lower_ns":"15327593048","upper_ns":"15355433976""#));
     assert!(
         json.contains(
-            r#""executed_copy_bytes":{"lower_ns":"12612811024","upper_ns":"12621025220""#
+            r#""executed_copy_bytes":{"lower_ns":"15327226490","upper_ns":"15355418984""#
         )
     );
-    assert!(json.contains(r#""active_attempt_bins":4"#));
+    assert!(json.contains(r#""active_attempt_bins":3"#));
 }
 
 #[test]
@@ -53,9 +51,9 @@ fn unselected_copy_never_becomes_a_measured_zero() {
     assert_eq!(a.status.code(), Some(0));
     let json = String::from_utf8(a.stdout).unwrap();
     assert!(json.contains(
-        r#""attempts":30,"requested_bytes":"2940","outbound_bytes":null,"inbound_bytes":null"#
+        r#""attempts":30,"requested_bytes":"122880","outbound_bytes":null,"inbound_bytes":null"#
     ));
-    assert!(json.contains(r#""peak_attempt_bin":2,"peak_copy_bin":null"#));
+    assert!(json.contains(r#""peak_attempt_bin":11,"peak_copy_bin":null"#));
     let b = run("examples/ordinary-buffers-synthetic", &["--format", "json"]);
     assert_eq!(b.status.code(), Some(4));
     let json = String::from_utf8(b.stdout).unwrap();
@@ -84,8 +82,8 @@ fn pool_windows_retain_cross_channel_late_copies_without_pool_attribution() {
     assert!(json.contains(
         r#""pool_windows":{"status":"available","scope":"capture-wide-copy-not-pool-attribution""#
     ));
-    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"equal","copy_status":"positive-retained","copy_records":400,"outbound_bytes":"19600","inbound_bytes":"19600","arrived_after_right_sample":319"#));
-    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"equal","copy_status":"positive-retained","copy_records":2,"outbound_bytes":"42","inbound_bytes":"64","arrived_after_right_sample":2"#));
+    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"equal","copy_status":"positive-retained","copy_records":200,"outbound_bytes":"409600","inbound_bytes":"409600","arrived_after_right_sample":0"#));
+    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"equal","copy_status":"positive-retained","copy_records":4,"outbound_bytes":"16384","inbound_bytes":"0","arrived_after_right_sample":0"#));
     assert!(json.contains(r#""right_sample_ns":null,"endpoints":"right-sample-not-observed""#));
     assert!(json.contains(r#""copy_status":"no-retained-copy-witness""#));
     assert!(
@@ -97,16 +95,6 @@ fn pool_windows_retain_cross_channel_late_copies_without_pool_attribution() {
 
 #[test]
 fn missing_pool_samples_are_not_zero_utilization_or_no_copy() {
-    let out = run(
-        "examples/real-capture",
-        &["--pool-windows", "--format", "json"],
-    );
-    assert_eq!(out.status.code(), Some(0));
-    let json = String::from_utf8(out.stdout).unwrap();
-    assert!(json.contains(
-        r#""pool_windows":{"status":"unavailable","reason":"no-supported-pool-samples"}"#
-    ));
-    assert!(!json.contains(r#""scope":"capture-wide-copy-not-pool-attribution""#));
     let sealed = run(
         "examples/ordinary-buffers-synthetic",
         &["--pool-windows", "--format", "json"],

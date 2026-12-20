@@ -893,7 +893,7 @@ def c9_fixture_session(events_text, start=10000000000,
                "loss_count": "0", "scope": "synthetic",
                "reason": "synthetic"}
     return {
-        "schema_version": "0.1.4", "session_id": session,
+        "schema_version": "0.1.6", "session_id": session,
         "synthetic": True,
         "product": {"name": "memveil", "version": "0.1.1"},
         "environment": {"mode": "none",

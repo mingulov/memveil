@@ -1735,7 +1735,7 @@ fn commitment_v3_binds_session_detail_status() {
     // The session detail channel is committed
     // independently of the terminal channel above: flipping
     // only the detail status with event bytes fixed fails
-    // verification (version 2 never bound this channel).
+    // verification.
     let out = run_mixed_capture("detail-status");
     tamper_session_struct(&out, |session| {
         session.q_detail.status = if session.q_detail.status == "complete_for_scope" {
@@ -1752,8 +1752,7 @@ fn commitment_v3_binds_session_detail_status() {
 fn commitment_v3_binds_session_detail_loss() {
     // The detail loss count is committed independently of
     // the detail status above: flipping only the loss with
-    // event bytes fixed fails verification (version 2 never
-    // bound this channel).
+    // event bytes fixed fails verification.
     let out = run_mixed_capture("detail-loss");
     tamper_session_struct(&out, |session| {
         session.q_detail.has_loss_count = true;
@@ -1783,8 +1782,8 @@ fn commitment_v3_binds_baseline_cut() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
-/// Sealed contracts control: the mint base for the S18
-/// version-2 specimen.
+/// Sealed contracts control: the base for the uncommitted
+/// specimen.
 const S18_SEALED: &str = include_str!("exposure/fixtures/contracts/sealed_snapshot.json");
 
 /// Absence rule over the specimen's covered source with a
@@ -1848,15 +1847,6 @@ fn b8s1_session_span(snapshot: &str) -> (usize, usize) {
     (open, end)
 }
 
-/// Assert an anchor matches exactly once (committed bytes).
-fn b8s1_anchor_once(haystack: &str, needle: &str) {
-    assert_eq!(
-        haystack.matches(needle).count(),
-        1,
-        "anchor matches once: {needle}"
-    );
-}
-
 /// Strip the commitment object from session JSON, if present.
 fn b8s1_strip_commitment(session_text: &str) -> String {
     let key = "\"commitment\"";
@@ -1905,32 +1895,6 @@ fn b8s1_strip_commitment(session_text: &str) -> String {
         (at, end + (session_text[end..].len() - after.len()) + 1)
     };
     format!("{}{}", &session_text[..cut_start], &session_text[cut_end..])
-}
-
-/// Seal session JSON with a version-2 commitment through the
-/// product encoder, the same function the reader dispatch
-/// uses. Any carried commitment strips first: the fixture
-/// re-mint carries v3.
-fn b8s1_mint_v2(session_text: &str) -> String {
-    let stripped = b8s1_strip_commitment(session_text);
-    let session_text = stripped.as_str();
-    let mut session = parse_session(session_text.as_bytes()).expect("mint session parses");
-    session.commitment.version = "2".to_string();
-    let bytes = canonical_commitment(&session).expect("v2 bytes encode");
-    let digest = sha256_hex(bytes.as_bytes());
-    let anchor = "\"capture\": {";
-    b8s1_anchor_once(session_text, anchor);
-    assert!(
-        !session_text.contains("\"commitment\""),
-        "no commitment to overwrite"
-    );
-    session_text.replacen(
-        anchor,
-        &format!(
-            "\"capture\": {{\"commitment\": {{\"version\": \"2\", \"algorithm\": \"sha256\", \"sealed_sha256\": \"{digest}\"}}, "
-        ),
-        1,
-    )
 }
 
 /// Decode one snapshot event line (JSON string escapes) to
@@ -2016,29 +1980,28 @@ fn b8s1_event_bytes(snapshot: &str) -> Vec<u8> {
 }
 
 #[test]
-fn v2_commitment_absence_inconclusive_report_replays() {
-    // A genuine version-2 capture replays through report
-    // (commitment verified, exit per verdict) while policy
-    // absence stays inconclusive: the two consumers part on
-    // the version line. The specimen is runtime-minted; no
-    // fixture bytes are committed for it.
+fn uncommitted_capture_replays_but_proves_no_absence() {
+    // A capture without a metadata commitment still replays
+    // through report, while policy absence stays inconclusive.
+    // The specimen is made at run time; no fixture bytes are
+    // committed for it.
     let (open, end) = b8s1_session_span(S18_SEALED);
-    let minted = b8s1_mint_v2(&S18_SEALED[open..end]);
+    let stripped = b8s1_strip_commitment(&S18_SEALED[open..end]);
     let (open, end) = b8s1_session_span(S18_SEALED);
-    let snapshot = format!("{}{}{}", &S18_SEALED[..open], minted, &S18_SEALED[end..]);
+    let snapshot = format!("{}{}{}", &S18_SEALED[..open], stripped, &S18_SEALED[end..]);
     // The seal chain runs through the same functions the
     // reader dispatch uses: the event digest recomputes over
     // the literal stream bytes.
     let (open, end) = b8s1_session_span(&snapshot);
-    let session = parse_session(&snapshot.as_bytes()[open..end]).expect("minted parses");
+    let session = parse_session(&snapshot.as_bytes()[open..end]).expect("stripped parses");
     let events = b8s1_event_bytes(&snapshot);
     assert_eq!(
         sha256_hex(&events),
         session.integrity.events_sha256,
         "event digest recomputes"
     );
-    // Report arm (pin): replay verifies the sealed v2
-    // commitment.
+    // Report arm (pin): replay verifies the events and reports
+    // the missing commitment.
     let dir = std::env::temp_dir().join(format!("memveil-b8s1-s18-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let out = dir.join("cap");
@@ -2053,11 +2016,11 @@ fn v2_commitment_absence_inconclusive_report_replays() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
-        "replay verifies"
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=absent"),
+        "replay reports no commitment"
     );
     let _ = std::fs::remove_dir_all(&dir);
-    // Policy arm: absence stays inconclusive on v2.
+    // Policy arm: absence stays inconclusive.
     let input =
         EvalInput::from_snapshot(&snapshot, "b8s1-s18".to_string()).expect("specimen binds");
     let policy = parse_policy_text(S18_ABSENCE_POLICY).expect("parse");
@@ -3184,19 +3147,6 @@ fn mixed_commitment_tamper_rejected_events_fixed() {
         String::from_utf8_lossy(&report.stderr)
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
-}
-
-#[test]
-fn legacy_v1_only_replays_without_commitment() {
-    for name in ["exposure-030", "lifetimes-combined-040-a"] {
-        let dir = repo_root().join("tests/fixtures/reader").join(name);
-        let report = report_text(&dir);
-        assert_eq!(report.status.code(), Some(0), "{name}");
-        assert!(
-            String::from_utf8_lossy(&report.stdout).contains("; commitment=absent"),
-            "{name} stays v1-only"
-        );
-    }
 }
 
 #[test]

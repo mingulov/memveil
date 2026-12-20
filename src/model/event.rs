@@ -1946,7 +1946,7 @@ mod tests {
         assert_eq!(lines.len(), 3);
         let first = parse(lines[0]).unwrap();
         assert_eq!(first.session_id, "ev012-session");
-        assert_eq!(first.seq, 1);
+        assert_eq!(first.seq, 0);
         assert_eq!(first.ts_ns, 1100000000);
         assert_eq!(first.kind, "bounce_attempt");
         assert_eq!(first.source_hook, "swiotlb:swiotlb_bounced");
@@ -1960,7 +1960,7 @@ mod tests {
         assert!(first.bounce.forced);
         assert_eq!(first.bounce.operation_id, "op-1");
         let second = parse(lines[1]).unwrap();
-        assert_eq!(second.seq, 2);
+        assert_eq!(second.seq, 1);
         assert_eq!(second.kind, "map_result");
         assert_eq!(second.map_result.operation_id, "op-1");
         assert!(second.map_result.success);
@@ -1973,7 +1973,7 @@ mod tests {
         assert!(!second.map_result.has_wire_generation);
         assert!(!second.map_result.has_wire_identity);
         let third = parse(lines[2]).unwrap();
-        assert_eq!(third.seq, 3);
+        assert_eq!(third.seq, 2);
         assert_eq!(third.kind, "copy");
         assert_eq!(third.copy.operation_id, "op-1");
         assert!(third.copy.has_mapping_id);
@@ -2044,8 +2044,8 @@ mod tests {
         assert_eq!(lines.len(), 2);
         let first = parse(lines[0]).unwrap();
         let second = parse(lines[1]).unwrap();
-        assert_eq!(first.seq, 1);
-        assert_eq!(second.seq, 1);
+        assert_eq!(first.seq, 0);
+        assert_eq!(second.seq, 0);
         assert_eq!(first.kind, "bounce_attempt");
         assert_eq!(second.kind, "bounce_attempt");
     }
@@ -2062,7 +2062,7 @@ mod tests {
 
     #[test]
     fn fixture_sealed_lines_keep_their_own_versions() {
-        // Lines under a 0.1.4 session still parse at their own 0.1.1:
+        // Lines under a 0.1.6 session still parse at their own 0.1.1:
         // the session version never upgrades lines.
         let lines = lines_of(SEALED);
         assert_eq!(lines.len(), 3);

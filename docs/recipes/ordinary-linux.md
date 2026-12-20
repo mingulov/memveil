@@ -16,9 +16,9 @@ It does not
 qualify per-device reconstruction, confidential-memory
 transitions, or sustained pool pressure; see the
 [support table](../support.md#capabilities-by-mode) and
-[oracle boundaries](../oracles.md). The worked result is
-`examples/lifecycle-copy/README.md`:
-1,804 events over 150.18 s with zero oracle mismatches.
+[oracle boundaries](../oracles.md). For a smaller recording
+with the same three channels and no oracle module, see
+`examples/lifecycle-copy/README.md`.
 
 ## Prerequisites
 
@@ -426,9 +426,8 @@ worked example's README records the full agreement table.
   5 unmaps, 8 syncs, 8 copies, 5 attempts; the failed
   outer mapping never appears as an outer map, sync, or
   release, while its inner executed copies survive.
-- 208 distinct opaque mapping generations in the worked
-  example, 0 unassigned; 35,002 original-to-bounce and
-  24,784 bounce-to-original bytes; 208 completed lifetimes.
+- Every mapping has its own opaque generation and none stays
+  unassigned.
 - `memveil report --format text DIR` and
   `memveil top DIR` replay the finished capture; the final
   live summary of a `memveil top --output DIR` run equals a

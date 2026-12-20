@@ -5,12 +5,14 @@
 //! pins: standalone lifetimes refuses with its own code, the
 //! journal+lifetimes mix routes to the journal leg first, the new
 //! `--journal-profile` flag selects the journal leg distinctly, and
-//! a 0.3.1 combined capture replays. All fail before the
+//! a combined capture replays. All fail before the
 //! object-lifetimes implementation lands.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use memveil::model::encode::canonical_commitment;
+use memveil::model::session::parse_session;
 use memveil::platform::hash::sha256_hex;
 
 fn bin() -> PathBuf {
@@ -293,11 +295,9 @@ fn combined_terminal_gap_pins_none_arm_ordinary_leg() {
     ] {
         assert!(gap.contains(payload), "gap keeps its {payload}");
     }
-    assert!(
-        gap.contains("\"seq\": \"4\""),
-        "gap seq follows the retained 0-3"
-    );
     let mut stamped = gap.to_string();
+    let seq = format!("\"seq\": \"{}\"", field_value(gap, "\"seq\""));
+    replace_once(&mut stamped, &seq, "\"seq\": \"4\"", "gap seq");
     replace_once(
         &mut stamped,
         "\"session_id\": \"attempts-3-session\"",
@@ -352,6 +352,14 @@ fn combined_terminal_gap_pins_none_arm_ordinary_leg() {
         "\"gap\": \"0\"",
         "\"gap\": \"1\"",
         "gap census",
+    );
+    let parsed = parse_session(session.as_bytes()).expect("resealed session parses");
+    let digest = sha256_hex(canonical_commitment(&parsed).expect("canonical").as_bytes());
+    replace_once(
+        &mut session,
+        &parsed.commitment.sealed_sha256,
+        &digest,
+        "sealed_sha256",
     );
     let dir = tmp_output("terminal-gap");
     std::fs::create_dir_all(&dir).expect("tmpdir");

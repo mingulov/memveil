@@ -88,7 +88,7 @@ fn replay(s: &Session, evidence: Verification, rows: &[Event]) -> CopyReadout {
 }
 
 #[test]
-fn authentic_legacy_copy_rows_supply_directional_descriptions_not_deltas() {
+fn recorded_copy_rows_supply_directional_descriptions_not_deltas() {
     let s = parse_session(include_bytes!("../../examples/lifecycle-copy/session.json")).unwrap();
     let mut r = CopyReplay::new(&s);
     for line in include_bytes!("../../examples/lifecycle-copy/events.ndjson").split(|b| *b == b'\n')
@@ -101,10 +101,10 @@ fn authentic_legacy_copy_rows_supply_directional_descriptions_not_deltas() {
     assert_eq!(
         out.capture.retained,
         Some(DirectionalCopies {
-            original_to_bounce_records: 209,
-            bounce_to_original_records: 203,
-            original_to_bounce_bytes: 35_002,
-            bounce_to_original_bytes: 24_784,
+            original_to_bounce_records: 168,
+            bounce_to_original_records: 100,
+            original_to_bounce_bytes: 688_128,
+            bounce_to_original_bytes: 409_600,
         })
     );
     assert_eq!(out.capture.refusal, Some(CopyRefusal::WindowUnverified));
