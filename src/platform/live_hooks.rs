@@ -14,6 +14,18 @@ use crate::platform::reader::read_host_file;
 /// One traced function with the signature its probe was written for.
 pub type LiveHook = (&'static str, &'static str);
 
+/// The conversion wrappers the journal and lifetimes probes trace.
+pub const SET_MEMORY_HOOKS: [LiveHook; 2] = [
+    (
+        "set_memory_decrypted",
+        "int set_memory_decrypted(unsigned long addr, int numpages)",
+    ),
+    (
+        "set_memory_encrypted",
+        "int set_memory_encrypted(unsigned long addr, int numpages)",
+    ),
+];
+
 /// Check every hook under `root`; the error names the first thing missing.
 pub fn check_live_hooks(root: &str, hooks: &[LiveHook]) -> Result<(), String> {
     let btf = read_host_file(

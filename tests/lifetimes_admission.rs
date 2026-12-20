@@ -146,6 +146,8 @@ fn packaged_routing_root(tag: &str) -> std::path::PathBuf {
     );
     std::fs::copy(model.join("id"), site.join("id")).expect("tracepoint id copies");
     std::fs::copy(model.join("format"), site.join("format")).expect("tracepoint format copies");
+    // No symbol table: the BTF verdict on the swiotlb hooks stands alone.
+    std::fs::remove_file(root.join("proc/kallsyms")).expect("kallsyms removes");
     root
 }
 
@@ -500,6 +502,14 @@ fn snp_btf_root(tag: &str, btf: Vec<u8>) -> std::path::PathBuf {
     std::fs::write(root.join("sys/kernel/btf/vmlinux"), btf).expect("fixture BTF writes");
     let tracing = root.join("sys/kernel/tracing");
     std::fs::create_dir_all(&tracing).expect("tracefs dir");
+
+    std::fs::create_dir_all(root.join("proc")).expect("proc dir");
+
+    std::fs::write(
+        root.join("proc/kallsyms"),
+        "ffffffff81000000 T set_memory_decrypted\nffffffff81001000 T set_memory_encrypted\n",
+    )
+    .expect("kallsyms");
     std::fs::write(
         tracing.join("available_filter_functions"),
         "set_memory_encrypted\nset_memory_decrypted\n",
@@ -600,6 +610,14 @@ fn ordinary_good_binding_root(tag: &str) -> std::path::PathBuf {
     .expect("fixture BTF writes");
     let tracing = guest.join("sys/kernel/tracing");
     std::fs::create_dir_all(&tracing).expect("tracefs dir");
+
+    std::fs::create_dir_all(guest.join("proc")).expect("proc dir");
+
+    std::fs::write(
+        guest.join("proc/kallsyms"),
+        "ffffffff81000000 T set_memory_decrypted\nffffffff81001000 T set_memory_encrypted\n",
+    )
+    .expect("kallsyms");
     std::fs::write(
         tracing.join("available_filter_functions"),
         "set_memory_encrypted\nset_memory_decrypted\n",
@@ -757,15 +775,11 @@ fn unusable_task_member_refuses_binding_before_loader() {
 }
 
 #[test]
-fn default_lifetimes_skips_usable_candidate_after_validated_fails() {
-    // The default lifetimes decision pool
-    // holds validated documents only. A validated document
-    // that declares the leg but fails binding refuses case
-    // (i) — selection never falls through to the usable
-    // explicit-only candidate beside it. The explicit ID
-    // and path legs on the same fixture still route to
-    // that candidate (case (ii) on this ordinary guest),
-    // proving explicit selection is preserved.
+fn default_lifetimes_falls_back_to_packaged_snp_after_validated_fails() {
+    // A validated document that declares the leg but fails binding
+    // does not end a default selection: the packaged SNP document is
+    // checked next, and on this ordinary guest it refuses on the guest
+    // type, exactly like naming it by id or path.
     let guest = ordinary_good_binding_root("ordinary-guest");
     let profiles = validated_clone_profiles_dir("validated-profiles");
     let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
@@ -786,13 +800,8 @@ fn default_lifetimes_skips_usable_candidate_after_validated_fails() {
     );
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert_eq!(
-        result.code, LIFETIMES_PROFILE_NOT_ADMITTED,
+        result.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
         "{}",
-        result.diagnostic
-    );
-    assert!(
-        result.diagnostic.contains("binding failed"),
-        "validated failure refuses: {}",
         result.diagnostic
     );
     assert!(!out.exists(), "zero output");

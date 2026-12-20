@@ -39,8 +39,23 @@ fn tmp_output(tag: &str) -> PathBuf {
 
 #[test]
 fn standalone_lifetimes_refuses_own_code() {
+    // Without the packaged SNP document no profile binds the leg.
     let outdir = tmp_output("standalone");
     let outdir = outdir.to_string_lossy().into_owned();
+    let profiles = tmp_output("standalone-profiles");
+    std::fs::create_dir_all(&profiles).expect("profiles dir");
+    let mut manifest = String::new();
+    for name in std::fs::read_to_string("profiles/manifest.txt")
+        .expect("manifest")
+        .lines()
+        .filter(|name| *name != "linux-7.0.14-x86-lifetimes-snp.json")
+    {
+        std::fs::copy(Path::new("profiles").join(name), profiles.join(name)).expect("profile");
+        manifest += name;
+        manifest += "\n";
+    }
+    std::fs::write(profiles.join("manifest.txt"), manifest).expect("manifest");
+    let profiles = profiles.to_string_lossy().into_owned();
     let out = run(
         &bin(),
         &[
@@ -50,7 +65,7 @@ fn standalone_lifetimes_refuses_own_code() {
             "--duration",
             "1",
             "--profiles-dir",
-            "profiles",
+            profiles.as_str(),
             "--capability",
             "object-lifetimes",
         ],

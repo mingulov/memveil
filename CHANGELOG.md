@@ -48,6 +48,11 @@ build. A refusal names what is missing. TDX and Hyper-V guests still need a
 profile. See
 [which kernels it runs on](docs/conversion-journal.md#which-kernels-it-runs-on).
 
+`object-lifetimes` on SEV-SNP no longer needs `--profile`: with no profile
+named, the packaged SNP profile is used when the running kernel has its hooks,
+and the conversion wrappers must each exist once in the kernel. Guests that
+are not identified as SEV-SNP refuse with `needs an identified SEV-SNP guest`.
+
 `conversion-journal` used to take 10 to 15 seconds to start, while its window
 had already begun: conversions in that time were missed, and a short capture
 could miss all of them. Its probes now load in under a second, and a journal
