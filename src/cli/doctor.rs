@@ -1968,6 +1968,16 @@ fn assess_doctor_inner(
                 continue;
             }
         }
+        if cap == CAP_DMA_PATHS {
+            let scope = DmaScope::for_profile(&pick.profile.profile_id);
+            let gaps = dma_preflight(&opts.root, scope).unrecorded;
+            if !gaps.is_empty() {
+                entry.evidence.push(clip_n(
+                    &format!("kernel DMA paths not recorded: {}", gaps.join(", ")),
+                    512,
+                ));
+            }
+        }
         if cap == CAP_DMA_PATHS
             && DmaScope::for_profile(&pick.profile.profile_id) == DmaScope::PageCoherent
         {

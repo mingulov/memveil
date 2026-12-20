@@ -121,6 +121,11 @@ const MV_DM_USE_NOTIFY: u16 = 4;
 const MV_DM_DIR_NONE: u16 = 3;
 /// Wire flags bit: queue num saturated.
 const MV_DM_FLAG_NUM_SATURATED: u16 = 1 << 1;
+/// Wire flags bit: a direct physical-range map or unmap.
+const MV_DM_FLAG_DIRECT: u16 = 1 << 2;
+/// In-probe kind bit for direct operations, so a direct frame never pairs
+/// with a page frame. Stripped into the wire flag at emission.
+const MV_DM_KIND_DIRECT: u16 = 1 << 15;
 /// Saturated queue num spelling.
 const MV_DM_NUM_SATURATED: u16 = 0xFFFF;
 /// Saturation threshold: nums above this saturate.
@@ -195,10 +200,14 @@ const MV_DM_UNLINKED_USE: u32 = 16;
 const MV_DM_DEV_EXHAUSTION: u32 = 17;
 /// Saturated queue nums emitted.
 const MV_DM_SATURATED_NUM: u32 = 18;
-/// Reserved counter.
-const MV_DM_RESERVED: u32 = 19;
+/// Direct `dma_map_phys` results observed (nested ones excluded).
+const MV_DM_PHYS_EXITS: u32 = 19;
 /// Layout check: the counter table carries the frozen twenty.
-const _: () = assert!(MV_DM_RESERVED + 1 == 20);
+const _: () = assert!(MV_DM_PHYS_EXITS + 1 == 20);
+/// Operation-table key class: a page map in progress on this task.
+const MV_DM_MARK_MAP: u32 = 0x100;
+/// Operation-table key class: a page unmap in progress on this task.
+const MV_DM_MARK_UNMAP: u32 = 0x200;
 /// Sticky overflow bit: a queue-row update took the
 /// generation-overlap fallback (bounded lock acquire
 /// failed, row untouched). Bits 0-14 keep their
@@ -245,11 +254,12 @@ struct DmKey {
     task: u64,
     /// Capture admission epoch.
     epoch: u64,
-    /// Nesting depth; zero for the task row.
+    /// Nesting depth; zero for the task row. Page marks use
+    /// `MV_DM_MARK_*` plus the direction.
     depth: u32,
-    /// Reserved, always zero.
+    /// Page marks: low size bits. Zero otherwise.
     reserved: u32,
-    /// Reserved, always zero.
+    /// Page marks: device (map) or DMA address (unmap). Zero otherwise.
     reserved_hi: u64,
 }
 
@@ -1187,6 +1197,11 @@ struct DmEmit {
 /// drop or sequence exhaustion.
 #[inline(never)]
 fn mv_submit(emit: *const DmEmit) -> u64 {
+    let kind = unsafe { (*emit).kind };
+    let mut flags = unsafe { (*emit).flags };
+    if kind & MV_DM_KIND_DIRECT != 0 {
+        flags |= MV_DM_FLAG_DIRECT;
+    }
     let slot = match MV_DM_SEQUENCE.get_ptr_mut(0) {
         Some(slot) => slot,
         None => {
@@ -1203,8 +1218,8 @@ fn mv_submit(emit: *const DmEmit) -> u64 {
     let mut payload = [0u8; MV_DM_LEN];
     put_u32(&mut payload, MV_DM_OFF_MAGIC, MV_DM_MAGIC);
     put_u16(&mut payload, MV_DM_OFF_VERSION, 1);
-    put_u16(&mut payload, MV_DM_OFF_KIND, unsafe { (*emit).kind });
-    put_u16(&mut payload, MV_DM_OFF_FLAGS, unsafe { (*emit).flags });
+    put_u16(&mut payload, MV_DM_OFF_KIND, kind & !MV_DM_KIND_DIRECT);
+    put_u16(&mut payload, MV_DM_OFF_FLAGS, flags);
     put_u16(&mut payload, MV_DM_OFF_DIR, unsafe { (*emit).dir });
     put_u64(&mut payload, MV_DM_OFF_SEQ, sequence);
     put_u64(&mut payload, MV_DM_OFF_ENTRY_NS, unsafe {
@@ -1888,6 +1903,167 @@ fn mv_release_op(kind: u16, dev: u64, size: u64, dir: u16, nents: u16) {
     mv_submit(&emit);
 }
 
+/// 1 while the host has observation on.
+#[inline(never)]
+fn mv_observing() -> u64 {
+    match MV_DM_CONTROL.get_ptr_mut(0) {
+        Some(control) => unsafe { ((*control).epoch != 0 && (*control).observe != 0) as u64 },
+        None => 0,
+    }
+}
+
+/// Build the mark key for one page operation on the current task: 1 with the
+/// key in `out`, 0 while observation is off or without a task.
+///
+/// `dma_map_page_attrs` and `dma_unmap_page_attrs` call the `phys` functions
+/// on some kernels. A mark lets the inner hook tell such a call from a direct
+/// one, so each operation counts once.
+#[inline(never)]
+fn mv_mark_key(class: u32, hi: u64, size: u64, dir: u16, out: &mut DmKey) -> u64 {
+    let control = match MV_DM_CONTROL.get_ptr_mut(0) {
+        Some(slot) => slot,
+        None => return 0,
+    };
+    let epoch = unsafe { (*control).epoch };
+    let observe = unsafe { (*control).observe };
+    if epoch == 0 || observe == 0 || mv_key(epoch, out) == 0 {
+        return 0;
+    }
+    out.depth = class | dir as u32;
+    out.reserved = size as u32;
+    out.reserved_hi = hi;
+    1
+}
+
+/// Mark one page operation as in progress. `token` counts inner calls still
+/// expected, `idem` inner calls running, `size` the page calls sharing the key.
+#[inline(never)]
+fn mv_mark_enter(class: u32, hi: u64, size: u64, dir: u16) {
+    let mut key = DmKey {
+        task: 0,
+        epoch: 0,
+        depth: 0,
+        reserved: 0,
+        reserved_hi: 0,
+    };
+    if mv_mark_key(class, hi, size, dir, &mut key) == 0 {
+        return;
+    }
+    if let Some(mark) = MV_DM_OPS.get_ptr_mut(&key) {
+        // An interrupt repeated the same request on this task.
+        unsafe {
+            (*mark).token += 1;
+            (*mark).size += 1;
+        }
+        return;
+    }
+    let mark = DmOp {
+        token: 1,
+        idem: 0,
+        size: 1,
+        entry_ns: 0,
+        kind: 0,
+        dir: 0,
+    };
+    if MV_DM_OPS.insert(&key, &mark, BPF_NOEXIST as u64).is_err() {
+        // The inner call will count again: visible as loss, never silent.
+        mv_count(MV_DM_OPERATION_EXHAUSTION);
+    }
+}
+
+/// Clear one page mark. A page call that never reached the inner function
+/// (refused, or inlined by the compiler) leaves nothing behind.
+#[inline(never)]
+fn mv_mark_exit(class: u32, hi: u64, size: u64, dir: u16) {
+    let mut key = DmKey {
+        task: 0,
+        epoch: 0,
+        depth: 0,
+        reserved: 0,
+        reserved_hi: 0,
+    };
+    if mv_mark_key(class, hi, size, dir, &mut key) == 0 {
+        return;
+    }
+    if let Some(mark) = MV_DM_OPS.get_ptr_mut(&key) {
+        let calls = unsafe { (*mark).size };
+        if calls > 1 {
+            unsafe {
+                (*mark).size = calls - 1;
+                if (*mark).token > calls - 1 {
+                    (*mark).token = calls - 1;
+                }
+            }
+            return;
+        }
+        let _ = MV_DM_OPS.remove(&key);
+    }
+}
+
+/// 1 when this inner map entry belongs to a marked page map.
+#[inline(never)]
+fn mv_nested_enter(dev: u64, size: u64, dir: u16) -> u64 {
+    let mut key = DmKey {
+        task: 0,
+        epoch: 0,
+        depth: 0,
+        reserved: 0,
+        reserved_hi: 0,
+    };
+    if mv_mark_key(MV_DM_MARK_MAP, dev, size, dir, &mut key) == 0 {
+        return 0;
+    }
+    if let Some(mark) = MV_DM_OPS.get_ptr_mut(&key) {
+        if unsafe { (*mark).token } != 0 {
+            unsafe {
+                (*mark).token -= 1;
+                (*mark).idem += 1;
+            }
+            return 1;
+        }
+    }
+    0
+}
+
+/// 1 when this inner map exit belongs to a marked page map.
+#[inline(never)]
+fn mv_nested_exit(dev: u64, size: u64, dir: u16) -> u64 {
+    let mut key = DmKey {
+        task: 0,
+        epoch: 0,
+        depth: 0,
+        reserved: 0,
+        reserved_hi: 0,
+    };
+    if mv_mark_key(MV_DM_MARK_MAP, dev, size, dir, &mut key) == 0 {
+        return 0;
+    }
+    if let Some(mark) = MV_DM_OPS.get_ptr_mut(&key) {
+        if unsafe { (*mark).idem } != 0 {
+            unsafe { (*mark).idem -= 1 };
+            return 1;
+        }
+    }
+    0
+}
+
+/// 1 when this inner unmap belongs to a marked page unmap. A live DMA address
+/// is unique per device, so the address alone identifies the page call.
+#[inline(never)]
+fn mv_nested_unmap(addr: u64, size: u64, dir: u16) -> u64 {
+    let mut key = DmKey {
+        task: 0,
+        epoch: 0,
+        depth: 0,
+        reserved: 0,
+        reserved_hi: 0,
+    };
+    if mv_mark_key(MV_DM_MARK_UNMAP, addr, size, dir, &mut key) == 0 {
+        return 0;
+    }
+    MV_DM_OPS.get_ptr_mut(&key).is_some() as u64
+}
+
 /// fentry on `vring_create_virtqueue`: retain one queue-create operation.
 #[fentry(function = "vring_create_virtqueue")]
 pub fn mv_dm_create_enter(ctx: FEntryContext) -> i32 {
@@ -2045,6 +2221,124 @@ pub fn mv_dm_unmap_page(ctx: FEntryContext) -> i32 {
     let size: u64 = ctx.arg(2);
     let dir: u16 = ctx.arg(3);
     mv_release_op(MV_DM_OP_UNMAP, dev, size, dir, 0);
+    0
+}
+
+/// fentry on `dma_map_page_attrs`: mark the page map for the inner hooks.
+#[fentry(function = "dma_map_page_attrs")]
+pub fn mv_dm_page_mark(ctx: FEntryContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_SIX {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    let dev: u64 = ctx.arg(0);
+    let size: u64 = ctx.arg(3);
+    let dir: u16 = ctx.arg(4);
+    mv_mark_enter(MV_DM_MARK_MAP, dev, size, dir);
+    0
+}
+
+/// fexit on `dma_map_page_attrs`: clear the page-map mark.
+#[fexit(function = "dma_map_page_attrs")]
+pub fn mv_dm_page_clear(ctx: FExitContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_SIX {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    let dev: u64 = ctx.arg(0);
+    let size: u64 = ctx.arg(3);
+    let dir: u16 = ctx.arg(4);
+    mv_mark_exit(MV_DM_MARK_MAP, dev, size, dir);
+    0
+}
+
+/// fentry on `dma_unmap_page_attrs`: mark the page unmap for the inner hook.
+#[fentry(function = "dma_unmap_page_attrs")]
+pub fn mv_dm_unpage_mark(ctx: FEntryContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_FIVE {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    let addr: u64 = ctx.arg(1);
+    let size: u64 = ctx.arg(2);
+    let dir: u16 = ctx.arg(3);
+    mv_mark_enter(MV_DM_MARK_UNMAP, addr, size, dir);
+    0
+}
+
+/// fexit on `dma_unmap_page_attrs`: clear the page-unmap mark.
+#[fexit(function = "dma_unmap_page_attrs")]
+pub fn mv_dm_unpage_clear(ctx: FExitContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_FIVE {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    let addr: u64 = ctx.arg(1);
+    let size: u64 = ctx.arg(2);
+    let dir: u16 = ctx.arg(3);
+    mv_mark_exit(MV_DM_MARK_UNMAP, addr, size, dir);
+    0
+}
+
+/// fentry on `dma_map_phys`: retain one direct physical-range map.
+#[fentry(function = "dma_map_phys")]
+pub fn mv_dm_map_phys_enter(ctx: FEntryContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_FIVE {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    let dev: u64 = ctx.arg(0);
+    let size: u64 = ctx.arg(2);
+    let dir: u16 = ctx.arg(3);
+    if mv_nested_enter(dev, size, dir) == 0 {
+        mv_enter_op(MV_DM_OP_MAP | MV_DM_KIND_DIRECT, dev, size, dir);
+    }
+    0
+}
+
+/// fexit on `dma_map_phys`: match and emit one direct physical-range map.
+#[fexit(function = "dma_map_phys")]
+pub fn mv_dm_map_phys_exit(ctx: FExitContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_FIVE {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    let dev: u64 = ctx.arg(0);
+    let size: u64 = ctx.arg(2);
+    let dir: u16 = ctx.arg(3);
+    if mv_nested_exit(dev, size, dir) != 0 {
+        return 0;
+    }
+    let ret: u64 = match ctx.ret() {
+        Ok(value) => value,
+        Err(_) => {
+            mv_count(MV_DM_EXITS);
+            mv_count(MV_DM_IDENTITY_FAILURE);
+            mv_count(MV_DM_UNMATCHED);
+            return 0;
+        }
+    };
+    if mv_observing() != 0 {
+        mv_count(MV_DM_PHYS_EXITS);
+    }
+    mv_exit_op(MV_DM_OP_MAP | MV_DM_KIND_DIRECT, size, dir, ret == MV_DM_MAPPING_ERROR, 0);
+    0
+}
+
+/// fentry on `dma_unmap_phys`: emit one direct physical-range release.
+#[fentry(function = "dma_unmap_phys")]
+pub fn mv_dm_unmap_phys(ctx: FEntryContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_FIVE {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    let dev: u64 = ctx.arg(0);
+    let addr: u64 = ctx.arg(1);
+    let size: u64 = ctx.arg(2);
+    let dir: u16 = ctx.arg(3);
+    if mv_nested_unmap(addr, size, dir) == 0 {
+        mv_release_op(MV_DM_OP_UNMAP | MV_DM_KIND_DIRECT, dev, size, dir, 0);
+    }
     0
 }
 

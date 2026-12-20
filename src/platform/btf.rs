@@ -2255,6 +2255,23 @@ pub fn read_btf_func_sig(data: &[u8], name: &str) -> BtfFuncSig {
     first
 }
 
+/// Which of `names` the BTF blob declares as functions, or `None` when the
+/// blob cannot be walked.
+pub fn btf_funcs_present(data: &[u8], names: &[&str]) -> Option<Vec<bool>> {
+    let walk = walk_btf(data, 0, data.len() as i64);
+    if !walk.ok {
+        return None;
+    }
+    let mut present = vec![false; names.len()];
+    for i in (0..walk.offsets.len()).filter(|i| walk.kinds[*i] == 12) {
+        let name = walk.type_name(data, i)?;
+        if let Some(slot) = names.iter().position(|want| *want == name) {
+            present[slot] = true;
+        }
+    }
+    Some(present)
+}
+
 /// One BTF struct member read (offsets valid iff ok).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BtfMember {

@@ -43,6 +43,7 @@ fn op(
         size_bytes,
         dir: 1,
         nents: 0,
+        direct: false,
         entry_ns,
         exit_ns,
         result,

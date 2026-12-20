@@ -3208,8 +3208,9 @@ impl Collector {
                 continue;
             }
             match self.dma_data.consume(&polled.data, epoch) {
-                super::dma::Consumed::Observation => {}
-                _ => {
+                // Past the bound is loss, already counted: keep draining.
+                super::dma::Consumed::Observation | super::dma::Consumed::Capped => {}
+                super::dma::Consumed::Invalid => {
                     close.drain_ok = false;
                     self.fail("error".to_string());
                     break;
@@ -3935,11 +3936,10 @@ impl Collector {
             let completion = match self
                 .dma_data
                 .ops
-                .iter()
-                .find(|completion| completion.ordinal == operation.ordinal)
+                .binary_search_by_key(&operation.ordinal, |completion| completion.ordinal)
             {
-                Some(completion) => completion.clone(),
-                None => {
+                Ok(at) => self.dma_data.ops[at].clone(),
+                Err(_) => {
                     failed = true;
                     break;
                 }
@@ -3952,6 +3952,8 @@ impl Collector {
                     ev.kind = "map_result".to_string();
                     ev.source_hook = if sg {
                         "fexit:dma_map_sg_attrs"
+                    } else if completion.direct {
+                        "fexit:dma_map_phys"
                     } else {
                         "fexit:dma_map_page_attrs"
                     }
@@ -4007,6 +4009,8 @@ impl Collector {
                     ev.kind = "unmap".to_string();
                     ev.source_hook = if sg {
                         "fentry:dma_unmap_sg_attrs"
+                    } else if completion.direct {
+                        "fentry:dma_unmap_phys"
                     } else {
                         "fentry:dma_unmap_page_attrs"
                     }
@@ -4872,6 +4876,7 @@ impl Collector {
         if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() && !dma.attach().ok {
             return "dma attach failed".to_string();
         }
+        self.dma_data.unrecorded = dma.unrecorded();
         if self.cfg.has_buffers && !self.cfg.buffers_cell.is_empty() && !buffers.attach().ok {
             return "buffers attach failed".to_string();
         }
@@ -9338,6 +9343,30 @@ impl Collector {
                     &mut out,
                     "dma-virtio-paths.observation_scope",
                     "page map/unmap and coherent alloc/free only; scatter-gather and virtio queue coverage not selected",
+                );
+            }
+            if !self.dma_data.unrecorded.is_empty() {
+                Self::provenance(
+                    &mut out,
+                    "dma-virtio-paths.not_recorded",
+                    &self.dma_data.unrecorded.join(", "),
+                );
+            }
+            if self.dma_counts.len() == DMA_NATIVE_COUNTERS {
+                // Exact even when detail overflowed the ring or the bound.
+                use super::dma as d;
+                let count = |index: usize| self.dma_counts[index];
+                Self::provenance(
+                    &mut out,
+                    "dma-virtio-paths.totals",
+                    &format!(
+                        "results={} direct_phys_results={} emitted={} ring_drops={} not_retained={}",
+                        count(d::DM_CNT_EXITS),
+                        count(d::DM_CNT_PHYS_EXITS),
+                        count(d::DM_CNT_EMITTED),
+                        count(d::DM_CNT_RING_DROPS),
+                        self.dma_data.not_retained,
+                    ),
                 );
             }
             if self.dma_emit_failed {

@@ -530,6 +530,193 @@ fn dma_coverage(
         .expect("dma coverage row persists")
 }
 
+/// A fixture source on a kernel with entry points no hook records.
+struct GapDma {
+    inner: FixtureDma,
+    gaps: Vec<String>,
+}
+
+impl memveil::capture::dma::DmaKernel for GapDma {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        self.inner.prepare(control)
+    }
+    fn attach(&mut self) -> OpOut {
+        self.inner.attach()
+    }
+    fn unrecorded(&self) -> Vec<String> {
+        self.gaps.clone()
+    }
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        self.inner.control(value)
+    }
+    fn poll(&mut self, timeout_ms: i64) -> memveil::capture::dma::DmaPoll {
+        self.inner.poll(timeout_ms)
+    }
+    fn counters(&mut self) -> memveil::capture::dma::DmaCounters {
+        self.inner.counters()
+    }
+    fn detach(&mut self) -> OpOut {
+        self.inner.detach()
+    }
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+/// Ticks slowly enough to poll past the retention bound in one window.
+struct FineClock {
+    now_ns: u64,
+}
+
+impl ClockSource for FineClock {
+    fn now(&mut self) -> u64 {
+        self.now_ns += 10_000;
+        self.now_ns
+    }
+    fn sleep_ms(&mut self, ms: i64) {
+        self.now_ns += ms.max(0) as u64 * 1_000_000;
+    }
+}
+
+/// Releases past the retention bound, with the last ones still queued when the
+/// hooks detach: a device that stays busy through the close.
+struct BusyDma {
+    total: u64,
+    served: u64,
+    held_back: u64,
+    base_ns: u64,
+    detached: bool,
+}
+
+impl memveil::capture::dma::DmaKernel for BusyDma {
+    fn prepare(&mut self, _control: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        let mut start = [0u8; 8];
+        start.copy_from_slice(&value[8..16]);
+        if u64::from_le_bytes(start) != 0 && self.base_ns == 0 {
+            self.base_ns = u64::from_le_bytes(start);
+        }
+        ok()
+    }
+    fn poll(&mut self, _timeout_ms: i64) -> memveil::capture::dma::DmaPoll {
+        let ready = if self.detached {
+            self.total
+        } else {
+            self.total - self.held_back
+        };
+        let data = if self.base_ns != 0 && self.served < ready {
+            self.served += 1;
+            memveil_ebpf_common::encode_dma(&op_unmap(4096, 1, self.base_ns + REL_SKEW_NS + 1))
+                .to_vec()
+        } else {
+            Vec::new()
+        };
+        memveil::capture::dma::DmaPoll { ok: true, data }
+    }
+    fn counters(&mut self) -> memveil::capture::dma::DmaCounters {
+        memveil::capture::dma::DmaCounters {
+            ok: true,
+            values: dma_counters(self.total),
+        }
+    }
+    fn detach(&mut self) -> OpOut {
+        self.detached = true;
+        ok()
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+#[test]
+fn a_busy_device_at_close_is_loss_not_failure() {
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-busy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let bound = memveil::capture::dma::DMA_MAX_RETAINED as u64;
+    let mut dma = BusyDma {
+        total: bound + 8,
+        served: 0,
+        held_back: 4,
+        base_ns: 0,
+        detached: false,
+    };
+    let cfg = dma_config(out.to_str().unwrap(), false);
+    // The helper asserts exit 0.
+    let mut clock = FineClock { now_ns: 1_000_000 };
+    let out = run_dma_capture_clocked(&out, &mut IdleKernel, cfg, &mut dma, &mut clock);
+    assert_eq!(dma.served, bound + 8, "the close drains every record");
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    assert_eq!(dma_coverage(&session).reason, "quarantined");
+    let totals = session
+        .evidence
+        .iter()
+        .find(|item| item.source == "dma-virtio-paths.totals")
+        .expect("totals persist");
+    assert!(
+        totals.interpretation.ends_with("not_retained=8"),
+        "{}",
+        totals.interpretation
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn direct_maps_name_their_own_hook_and_gaps_stay_visible() {
+    let direct = |record: Dma| Dma {
+        flags: memveil_ebpf_common::MV_DMA_FLAG_DIRECT,
+        ..record
+    };
+    let records = vec![
+        direct(op_map(9, 4096, 1, 100, 150)),
+        direct(op_unmap(4096, 1, 200)),
+        op_map(10, 8192, 2, 300, 350),
+    ];
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-direct-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut dma = GapDma {
+        inner: FixtureDma::new_relative(skew_all(records), dma_counters(3)),
+        gaps: vec!["dma_map_sgtable".to_string(), "dma_iova_link".to_string()],
+    };
+    let cfg = dma_config(out.to_str().unwrap(), false);
+    let out = run_dma_capture_core(&out, &mut IdleKernel, cfg, &mut dma);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    let coverage = dma_coverage(&session);
+    assert_eq!(
+        (coverage.status.as_str(), coverage.reason.as_str()),
+        ("partial", "channel-not-recorded")
+    );
+    let noted = |source: &str| {
+        session
+            .evidence
+            .iter()
+            .find(|item| item.source == source)
+            .map(|item| item.interpretation.clone())
+            .expect("provenance persists")
+    };
+    assert_eq!(
+        noted("dma-virtio-paths.not_recorded"),
+        "dma_map_sgtable, dma_iova_link"
+    );
+    assert!(noted("dma-virtio-paths.totals").contains("emitted=3 ring_drops=0 not_retained=0"));
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    let count = |text: &str| events.matches(text).count();
+    assert_eq!(count("\"hook\":\"fexit:dma_map_phys\""), 1);
+    assert_eq!(count("\"hook\":\"fentry:dma_unmap_phys\""), 1);
+    assert_eq!(count("\"hook\":\"fexit:dma_map_page_attrs\""), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn dma_only_capture_pairs_unlinked_wire() {
     // No attempt source selected: the outer map still
