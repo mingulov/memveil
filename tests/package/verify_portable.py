@@ -179,7 +179,7 @@ def verify(bundle, image):
                 "example report lost its known attempt total or integrity status")
         cli("report", "--strict", capture)
         cli("report", "--strict", root / "examples/lifecycle-copy", expected=(4,))
-        top = cli("top", "--interval", "20s", root / "examples/lifecycle-copy").stdout
+        top = cli("top", "--interval", "3m", root / "examples/lifecycle-copy").stdout
         require("bounce_attempts = 168 count" in top and "copy_original_to_bounce_bytes = 688128 bytes" in top,
                 "top replay lost its known attempt/copy totals")
         # An attempt-only capture holds no evidence for either interpreter.
