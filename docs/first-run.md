@@ -22,7 +22,7 @@ work=$(mktemp -d)
 "$MV" report --assessment --format json "$work/first"
 ```
 
-On a confidential guest the attestation device (`/dev/sev-guest` or
+On a confidential guest the guest device (`/dev/sev-guest` or
 `/dev/tdx_guest`) is usually readable only by root. Without root, `doctor`
 then reports `guest: unknown` and these two sources still work, because they
 do not depend on the guest type. The capture records its platform as
