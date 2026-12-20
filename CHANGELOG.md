@@ -48,6 +48,11 @@ build. A refusal names what is missing. TDX and Hyper-V guests still need a
 profile. See
 [which kernels it runs on](docs/conversion-journal.md#which-kernels-it-runs-on).
 
+`conversion-journal` used to take 10 to 15 seconds to start, while its window
+had already begun: conversions in that time were missed, and a short capture
+could miss all of them. Its probes now load in under a second, and a journal
+capture's window and `--duration` start once they are attached.
+
 Old format versions are gone. Sessions 0.1.1 to 0.1.5, 0.3.0 and 0.3.1 and
 profiles 0.1.1 and 0.1.2 are refused with exit 2: use memveil 0.5.0 to read
 such a capture, or record it again. Every capture now needs its integrity
