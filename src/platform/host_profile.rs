@@ -25,7 +25,9 @@ use crate::model::scan::{Scanner, array_next};
 use crate::model::validate::ValidationError;
 use crate::platform::reader::read_host_file;
 
-/// The provisional host candidate id (the default).
+/// The built-in SNP binding used when no profile is named.
+pub const HOST_LIVE_ID: &str = "host-interfaces-live";
+/// The provisional host candidate id.
 pub const HOST_CANDIDATE_ID: &str = "linux-7.0.14-x86-host-provisional";
 /// The standalone SNP host profile id (explicit only, never the default).
 pub const HOST_SNP_ID: &str = "linux-7.0.14-x86-host-snp";
@@ -96,6 +98,24 @@ fn known_host_id(explicit: &str) -> bool {
         || explicit == HOST_HYPERV_SNP_HOST_ID
         || explicit == HOST_HYPERV_TDX_PARAVISOR_ID
         || explicit == HOST_HYPERV_TDX_HOST_ID
+}
+
+/// The built-in SNP binding: live checks stand in for the config and BTF hashes.
+pub fn live_host_binding(object_sha256: String) -> HostProfileBinding {
+    HostProfileBinding {
+        profile_id: HOST_LIVE_ID.to_string(),
+        status: "admitted".to_string(),
+        evidence_class: "admitted".to_string(),
+        required_technology: "snp".to_string(),
+        required_topology: String::new(),
+        architecture: "x86_64".to_string(),
+        page_size: 4096,
+        config_sha256: String::new(),
+        btf_sha256: String::new(),
+        object_sha256,
+        host_bin: "host-ghcb".to_string(),
+        host_sources: vec!["ghcb-exceptions".to_string()],
+    }
 }
 
 /// Discover the profile bindings under `profiles_dir`.

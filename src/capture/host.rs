@@ -28,8 +28,8 @@ use crate::model::exposure::{
     Uncertainty, example_quality,
 };
 use crate::model::host::{
-    HOST_PEER_TOPOLOGY_NOT_BOUND, HOST_PROFILE_NOT_ADMITTED, HOST_RUNTIME_TECHNOLOGY_NOT_BOUND,
-    HOST_STATUS_ADMITTED, HostSelection, host_admission,
+    HOST_HOOKS_NOT_USABLE, HOST_PEER_TOPOLOGY_NOT_BOUND, HOST_PROFILE_NOT_ADMITTED,
+    HOST_RUNTIME_TECHNOLOGY_NOT_BOUND, HOST_STATUS_ADMITTED, HostSelection, host_admission,
 };
 use crate::model::session::MAX_OBJECT_STATE_EVIDENCE;
 use crate::platform::artifact_files::join_root;
@@ -39,7 +39,11 @@ use crate::platform::evidence::{
     GuestInfo, HypervInfo, detect_environment, platform_cell_for_environment, topology_matches,
 };
 use crate::platform::hash::sha256_hex;
-use crate::platform::host_profile::{HOST_CANDIDATE_ID, HostDiscoveryFailure, HostProfileBinding};
+use crate::platform::host_profile::{
+    HOST_CANDIDATE_ID, HOST_LIVE_ID, HostDiscoveryFailure, HostProfileBinding,
+    discover_host_binding, live_host_binding,
+};
+use crate::platform::live_hooks::{LiveHook, check_live_hooks};
 use crate::platform::narrow::MAX_NARROW_FORMAT_BYTES;
 use crate::platform::narrow::{MAX_NARROW_BTF_BYTES, read_live_config};
 use crate::platform::outcome::OpOut;
@@ -152,6 +156,8 @@ pub struct HostRuntimeEvidence {
     pub hyperv: HypervInfo,
     /// Per-hook inventory over the binding's bin.
     pub hook_inventory: Vec<HostHookVerdict>,
+    /// Live checks for the built-in binding; `None` when not run.
+    pub live_hooks: Option<Result<(), String>>,
 }
 
 /// Attachment readiness: which profile admitted, on what evidence.
@@ -295,6 +301,53 @@ const SIG_TDX_CHANGED: &str =
 const SIG_TDX_VE: &str = "bool tdx_handle_virt_exception(struct pt_regs *regs, struct ve_info *ve)";
 const SIG_TDX_GET_VE: &str = "void tdx_get_ve_info(struct ve_info *ve)";
 const SIG_EXC_VE: &str = "void exc_virtualization_exception(struct pt_regs *regs)";
+
+/// The hook the built-in SNP binding attaches.
+pub const HOST_LIVE_HOOKS: [LiveHook; 1] = [("sev_es_ghcb_hv_call", SIG_GHCB)];
+
+/// `es_result` values the GHCB exit reading assumes.
+const ES_RESULT_VALUES: [(&str, u32); 6] = [
+    ("ES_OK", 0),
+    ("ES_UNSUPPORTED", 1),
+    ("ES_VMM_ERROR", 2),
+    ("ES_DECODE_FAILED", 3),
+    ("ES_EXCEPTION", 4),
+    ("ES_RETRY", 5),
+];
+
+/// Check the `es_result` values in this kernel's BTF.
+pub fn check_es_result(btf: &[u8]) -> Result<(), String> {
+    let parsed = crate::bpf::btf::Btf::parse(btf)
+        .map_err(|_| "this kernel's BTF is not readable".to_string())?;
+    for (name, want) in ES_RESULT_VALUES {
+        match parsed.enum_value("es_result", name) {
+            Ok(value) if value == want => {}
+            Ok(value) => {
+                return Err(format!(
+                    "es_result {name} is {value}, the probe reads {want}"
+                ));
+            }
+            Err(_) => return Err(format!("es_result {name} is not in this kernel's BTF")),
+        }
+    }
+    Ok(())
+}
+
+/// The binding a request selects: the named profile, else the built-in one.
+pub fn select_host_binding(
+    profiles_dir: &str,
+    selector: &str,
+    has_selector: bool,
+) -> Result<HostProfileBinding, HostDiscoveryFailure> {
+    if has_selector {
+        return discover_host_binding(profiles_dir, selector, true);
+    }
+    Ok(live_host_binding(
+        embedded_object("host-ghcb")
+            .map(sha256_hex)
+            .unwrap_or_default(),
+    ))
+}
 
 /// Frozen signature for one hooked or inventoried function.
 fn frozen_sig_for(function: &str) -> Option<&'static str> {
@@ -567,6 +620,16 @@ pub fn vmbus_slots() -> Vec<(&'static str, &'static str)> {
     slots
 }
 
+/// The built-in binding's refusal when the guest is not a known SNP guest.
+fn snp_guest_fix(evidence: &HostRuntimeEvidence) -> String {
+    let found = match evidence.guest_tech.as_str() {
+        "" | "unknown" => "unknown; run as root (sudo) so the guest can be identified",
+        _ if !evidence.guest_conflict.is_empty() => "conflicting signals",
+        tech => tech,
+    };
+    format!("needs an identified SEV-SNP guest (found: {found})")
+}
+
 /// Pure admission: selection plus bindings plus rebound evidence.
 ///
 /// Gate order is fixed: not-requested, kernel eligibility
@@ -595,7 +658,8 @@ pub fn admit_host(
             "request host-interfaces to use host admission",
         );
     }
-    if !cap_floor_ok(CAP_HOST_INTERFACES, &evidence.release) {
+    let live = binding.profile_id == HOST_LIVE_ID;
+    if !live && !cap_floor_ok(CAP_HOST_INTERFACES, &evidence.release) {
         let fix = cap_floor_refusal(CAP_HOST_INTERFACES, &evidence.release);
         return refused(HOST_PROFILE_NOT_ADMITTED, &fix);
     }
@@ -621,7 +685,18 @@ pub fn admit_host(
             "host page size is not bound by the profile",
         );
     }
-    if binding.config_sha256.is_empty()
+    if live {
+        match &evidence.live_hooks {
+            Some(Ok(())) => {}
+            Some(Err(missing)) => return refused(HOST_HOOKS_NOT_USABLE, missing),
+            None => {
+                return refused(
+                    HOST_HOOKS_NOT_USABLE,
+                    "the hooks were not checked on this kernel",
+                );
+            }
+        }
+    } else if binding.config_sha256.is_empty()
         || evidence.config_sha256.is_empty()
         || binding.config_sha256 != evidence.config_sha256
     {
@@ -630,9 +705,10 @@ pub fn admit_host(
             "config binding mismatch: the profile does not bind this host",
         );
     }
-    if binding.btf_sha256.is_empty()
-        || evidence.btf_sha256.is_empty()
-        || binding.btf_sha256 != evidence.btf_sha256
+    if !live
+        && (binding.btf_sha256.is_empty()
+            || evidence.btf_sha256.is_empty()
+            || binding.btf_sha256 != evidence.btf_sha256)
     {
         return refused(
             HOST_PROFILE_NOT_ADMITTED,
@@ -716,6 +792,9 @@ pub fn admit_host(
             HOST_RUNTIME_TECHNOLOGY_NOT_BOUND,
             "no runtime technology is declared by the profile",
         );
+    }
+    if live && (evidence.guest_tech != "snp" || !evidence.guest_conflict.is_empty()) {
+        return refused(HOST_RUNTIME_TECHNOLOGY_NOT_BOUND, &snp_guest_fix(evidence));
     }
     if evidence.guest_tech != binding.required_technology || !evidence.guest_conflict.is_empty() {
         let fix = format!(
@@ -1048,6 +1127,10 @@ pub fn gather_host_evidence(
             hook_inventory.push(probe_btf_hook(btf_bytes.as_deref(), symbol));
         }
     }
+    let live_hooks = (binding.profile_id == HOST_LIVE_ID).then(|| {
+        check_live_hooks(root, &HOST_LIVE_HOOKS)?;
+        check_es_result(btf_bytes.as_deref().unwrap_or_default())
+    });
     HostRuntimeEvidence {
         release,
         architecture,
@@ -1060,6 +1143,7 @@ pub fn gather_host_evidence(
         guest_asserted,
         hyperv,
         hook_inventory,
+        live_hooks,
     }
 }
 
@@ -2940,6 +3024,56 @@ pub fn check_host_object_geometry(elf: &[u8], loader: HostLoader) -> bool {
 mod tests {
     use super::*;
     use memveil_ebpf_common::{MV_HT_FLAG_HAS_RESULT, MV_HT_FLAG_MATCHED};
+
+    /// A BTF image holding one `es_result` enum with these values.
+    fn es_result_btf(values: &[(&str, u32)]) -> Vec<u8> {
+        let mut strings = vec![0u8];
+        let mut intern = |name: &str| {
+            let offset = strings.len() as u32;
+            strings.extend_from_slice(name.as_bytes());
+            strings.push(0);
+            offset
+        };
+        let mut types = Vec::new();
+        types.extend_from_slice(&intern("es_result").to_le_bytes());
+        types.extend_from_slice(&((6u32 << 24) | values.len() as u32).to_le_bytes());
+        types.extend_from_slice(&4u32.to_le_bytes());
+        for (name, value) in values {
+            types.extend_from_slice(&intern(name).to_le_bytes());
+            types.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&0xeb9fu16.to_le_bytes());
+        out.extend_from_slice(&[1, 0]);
+        for word in [
+            24,
+            0,
+            types.len() as u32,
+            types.len() as u32,
+            strings.len() as u32,
+        ] {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out.extend_from_slice(&types);
+        out.extend_from_slice(&strings);
+        out
+    }
+
+    #[test]
+    fn es_result_check_needs_every_value_the_exit_reads() {
+        assert_eq!(check_es_result(&es_result_btf(&ES_RESULT_VALUES)), Ok(()));
+        let mut moved = ES_RESULT_VALUES;
+        moved[0].1 = 7;
+        assert_eq!(
+            check_es_result(&es_result_btf(&moved)),
+            Err("es_result ES_OK is 7, the probe reads 0".to_string())
+        );
+        assert_eq!(
+            check_es_result(&es_result_btf(&ES_RESULT_VALUES[..5])),
+            Err("es_result ES_RETRY is not in this kernel's BTF".to_string())
+        );
+        assert!(check_es_result(b"not btf").is_err());
+    }
 
     fn readiness_for(sources: &[&str]) -> HostReadiness {
         HostReadiness {

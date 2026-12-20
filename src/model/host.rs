@@ -28,6 +28,8 @@ pub struct HostAdmission {
 pub const HOST_STATUS_ADMITTED: &str = "admitted";
 /// Frozen refusal code: the host profile is not admitted.
 pub const HOST_PROFILE_NOT_ADMITTED: &str = "host_profile_not_admitted";
+/// Refusal code: the running kernel lacks what the built-in probe needs.
+pub const HOST_HOOKS_NOT_USABLE: &str = "host_hooks_not_usable";
 /// Frozen refusal code: the host shows no runtime evidence for
 /// the technology the host profile declares. Decided by the
 /// capture layer (which rebinds guest evidence live), never by

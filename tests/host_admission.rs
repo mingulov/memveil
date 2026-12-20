@@ -21,13 +21,14 @@ use memveil::capture::host::{
 use memveil::capture::live::{AppendOut, CreateOut, FinalOut, GroupOut, WriterSource};
 use memveil::capture::run::{RecordOptions, run_collector_with};
 use memveil::model::host::{
-    HOST_PEER_TOPOLOGY_NOT_BOUND, HOST_PROFILE_NOT_ADMITTED, HOST_RUNTIME_TECHNOLOGY_NOT_BOUND,
-    HostSelection,
+    HOST_HOOKS_NOT_USABLE, HOST_PEER_TOPOLOGY_NOT_BOUND, HOST_PROFILE_NOT_ADMITTED,
+    HOST_RUNTIME_TECHNOLOGY_NOT_BOUND, HostSelection,
 };
 use memveil::platform::evidence::HypervInfo;
 use memveil::platform::host_profile::{
-    HOST_CANDIDATE_ID, HOST_HYPERV_SNP_PARAVISOR_ID, HOST_SNP_ID, HOST_TDX_ID,
-    HostDiscoveryFailure, HostProfileBinding, discover_host_binding, parse_host_binding,
+    HOST_CANDIDATE_ID, HOST_HYPERV_SNP_PARAVISOR_ID, HOST_LIVE_ID, HOST_SNP_ID, HOST_TDX_ID,
+    HostDiscoveryFailure, HostProfileBinding, discover_host_binding, live_host_binding,
+    parse_host_binding,
 };
 
 /// Frozen binding refusal (spelled literally so the pin
@@ -132,8 +133,84 @@ fn bound_pair() -> (HostProfileBinding, HostRuntimeEvidence) {
         guest_asserted: false,
         hyperv: absent_hyperv(),
         hook_inventory: ok_inventory("host-ghcb"),
+        live_hooks: None,
     };
     (binding, evidence)
+}
+
+/// The built-in SNP binding with live checks passed, below the old floor.
+fn live_pair() -> (HostProfileBinding, HostRuntimeEvidence) {
+    let binding = live_host_binding("cc".to_string());
+    let mut evidence = bound_pair().1;
+    evidence.release = "5.14.0-test".to_string();
+    evidence.config_sha256 = String::new();
+    evidence.btf_sha256 = String::new();
+    evidence.live_hooks = Some(Ok(()));
+    (binding, evidence)
+}
+
+fn refusal(binding: &HostProfileBinding, evidence: &HostRuntimeEvidence) -> (String, String) {
+    match admit_host(host_only(), binding, evidence) {
+        HostDispatch::Refused(refusal) => (refusal.reason, refusal.fix),
+        HostDispatch::Ready(_) => ("ready".to_string(), String::new()),
+    }
+}
+
+#[test]
+fn built_in_binding_admits_on_live_checks_alone() {
+    // No config or BTF hash and no version floor: the live checks decide.
+    let (binding, evidence) = live_pair();
+    match admit_host(host_only(), &binding, &evidence) {
+        HostDispatch::Ready(ready) => assert_eq!(ready.profile_id, HOST_LIVE_ID),
+        HostDispatch::Refused(refusal) => panic!("refused: {}", refusal.fix),
+    }
+}
+
+#[test]
+fn built_in_binding_refuses_each_failed_live_leg() {
+    let (binding, good) = live_pair();
+    let mut evidence = good.clone();
+    evidence.live_hooks = Some(Err("sev_es_ghcb_hv_call: gone".to_string()));
+    assert_eq!(
+        refusal(&binding, &evidence),
+        (
+            HOST_HOOKS_NOT_USABLE.to_string(),
+            "sev_es_ghcb_hv_call: gone".to_string()
+        )
+    );
+    evidence.live_hooks = None;
+    assert_eq!(refusal(&binding, &evidence).0, HOST_HOOKS_NOT_USABLE);
+    let mut evidence = good.clone();
+    evidence.object_sha256 = "other".to_string();
+    assert_eq!(refusal(&binding, &evidence).0, BINDING_CODE);
+    for (tech, word) in [
+        ("", "sudo"),
+        ("unknown", "sudo"),
+        ("ordinary", "found: ordinary"),
+        ("tdx", "found: tdx"),
+    ] {
+        let mut evidence = good.clone();
+        evidence.guest_tech = tech.to_string();
+        let (code, fix) = refusal(&binding, &evidence);
+        assert_eq!(code, RUNTIME_CODE, "{tech}");
+        assert!(
+            fix.starts_with("needs an identified SEV-SNP guest"),
+            "{fix}"
+        );
+        assert!(fix.contains(word), "{fix}");
+    }
+    let mut evidence = good;
+    evidence.hyperv = present_hyperv("present");
+    assert_eq!(refusal(&binding, &evidence).0, TOPOLOGY_CODE);
+}
+
+#[test]
+fn named_snp_profile_still_needs_its_hashes() {
+    // Live checks passing does not stand in for a named profile's bindings.
+    let (binding, mut evidence) = bound_pair();
+    evidence.live_hooks = Some(Ok(()));
+    evidence.config_sha256 = "other".to_string();
+    assert_eq!(refusal(&binding, &evidence).0, BINDING_CODE);
 }
 
 #[test]
@@ -745,24 +822,32 @@ impl WriterSource for MemWriter {
 
 #[test]
 fn host_record_entry_refuses_through_host_admission() {
-    // Plain `record --capability host-interfaces` with no
-    // selector discovers the provisional and refuses with
-    // the binding code: there is no default admission, and
-    // the refusal precedes attach and output creation.
-    let root = scratch("entry");
-    let out = root.join("out.jsonl");
-    let opts = RecordOptions {
-        output: out.to_str().expect("utf-8").to_string(),
-        capabilities: "host-interfaces".to_string(),
-        ..Default::default()
-    };
-    let mut writer = MemWriter::new();
-    let result = run_collector_with(root.to_str().expect("utf-8"), "profiles", opts, &mut writer);
-    assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
-    assert_eq!(result.diagnostic, BINDING_CODE, "{}", result.fix);
-    assert!(!out.exists());
-    assert!(!writer.created);
-    assert!(writer.lines.is_empty());
-    assert!(!writer.finalized);
-    let _ = std::fs::remove_dir_all(&root);
+    // With no selector the built-in binding checks the
+    // running kernel (this root has no BTF); naming the
+    // provisional profile refuses with the binding code.
+    // Both refusals precede attach and output creation.
+    for (profile, want) in [
+        ("", "host_hooks_not_usable"),
+        (HOST_CANDIDATE_ID, BINDING_CODE),
+    ] {
+        let root = scratch("entry");
+        let out = root.join("out.jsonl");
+        let opts = RecordOptions {
+            output: out.to_str().expect("utf-8").to_string(),
+            capabilities: "host-interfaces".to_string(),
+            profile: profile.to_string(),
+            has_profile: !profile.is_empty(),
+            ..Default::default()
+        };
+        let mut writer = MemWriter::new();
+        let result =
+            run_collector_with(root.to_str().expect("utf-8"), "profiles", opts, &mut writer);
+        assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
+        assert_eq!(result.diagnostic, want, "{}", result.fix);
+        assert!(!out.exists());
+        assert!(!writer.created);
+        assert!(writer.lines.is_empty());
+        assert!(!writer.finalized);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -53,6 +53,13 @@ named, the packaged SNP profile is used when the running kernel has its hooks,
 and the conversion wrappers must each exist once in the kernel. Guests that
 are not identified as SEV-SNP refuse with `needs an identified SEV-SNP guest`.
 
+`host-interfaces` on SEV-SNP no longer needs a profile either. With none named,
+the running kernel is checked: `sev_es_ghcb_hv_call` exists once with the
+expected signature, the `es_result` values match the ones the probe reads, and
+the packaged object is used. A failed check refuses with
+`host_hooks_not_usable` and names what is missing. Named profiles, TDX and
+Hyper-V are unchanged.
+
 `conversion-journal` used to take 10 to 15 seconds to start, while its window
 had already begun: conversions in that time were missed, and a short capture
 could miss all of them. Its probes now load in under a second, and a journal

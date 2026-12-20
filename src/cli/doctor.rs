@@ -21,6 +21,7 @@ use crate::bpf::session::declares_copy_table;
 use crate::bpf::{SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
 use crate::capture::host::{
     HostDispatch, HostRefusal, admit_host, fix_for_host_discovery, gather_host_evidence,
+    select_host_binding,
 };
 use crate::capture::journal_admission::{
     JournalDispatch, JournalRefusal, admit_journal, fix_for_discovery, gather_journal_evidence,
@@ -56,7 +57,6 @@ use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, PreflightFacts, detect_environment,
     platform_cell_for_capability, unknown_cell_remedy,
 };
-use crate::platform::host_profile::discover_host_binding;
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
@@ -957,7 +957,7 @@ fn assess_host_dispatch(
     } else {
         (profile, has_profile)
     };
-    let binding = match discover_host_binding(profiles_dir, selector, has_selector) {
+    let binding = match select_host_binding(profiles_dir, selector, has_selector) {
         Ok(binding) => binding,
         Err(failure) => {
             return HostDispatch::Refused(HostRefusal {
@@ -7177,7 +7177,7 @@ mod tests {
         let rep = assess_doctor(&opts);
         assert_eq!(rep.verdict, "unavailable");
         assert!(
-            rep.summary.contains("host_profile_not_admitted"),
+            rep.summary.contains("host_hooks_not_usable"),
             "verdict names the admission refusal: {}",
             rep.summary
         );
@@ -7204,9 +7204,14 @@ mod tests {
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "host-interfaces");
         assert_eq!(rep.caps[0].status, "unavailable");
-        assert_eq!(rep.caps[0].reason, "host_profile_not_admitted");
+        // No profile named: the built-in binding's live checks refuse.
+        assert_eq!(rep.caps[0].reason, "host_hooks_not_usable");
         assert_eq!(rep.caps[0].reason_code, "profile");
-        assert_eq!(rep.caps[0].remedy, "profile is not admitted for this host",);
+        assert!(
+            rep.caps[0].remedy.starts_with("sev_es_ghcb_hv_call: "),
+            "{}",
+            rep.caps[0].remedy
+        );
         reset_journal_dispatch_evals();
         reset_host_dispatch_evals();
         reset_ordinary_manifest_loads();
@@ -7255,7 +7260,7 @@ mod tests {
         let rep = assess_doctor(&missing);
         assert_eq!(rep.verdict, "unavailable");
         assert!(
-            rep.summary.contains("host_profile_not_admitted"),
+            rep.summary.contains("host_hooks_not_usable"),
             "admission refusal wins over missing manifest: {}",
             rep.summary
         );
@@ -7264,9 +7269,10 @@ mod tests {
             "manifest must not mask the admission refusal: {}",
             rep.summary
         );
+        // No profile named, so no profile file is read: the live checks refuse.
         assert_eq!(
             rep.caps[0].remedy,
-            "candidate profile unavailable for this host"
+            "the kernel symbol table is not readable (/proc/kallsyms)"
         );
         assert_eq!(journal_dispatch_evals(), 0);
         assert_eq!(host_dispatch_evals(), 1);
