@@ -59,6 +59,7 @@ use core::ffi::c_void;
 mod common;
 
 use crate::common::{count_cas, count_fetch_add, count_or, func_arg_cnt};
+use memveil_ebpf_common::{mv_jr_below, mv_jr_classify, mv_jr_in_range, MV_JR_SYMBOL_COUNT};
 
 /// MVJR wire magic (`MVJR` in ASCII).
 const MV_JR_MAGIC: u32 = 0x524A_564D;
@@ -242,7 +243,7 @@ static MV_JR_COUNTS: Array<u64> = Array::with_max_entries(15, 0);
 static MV_JR_SEQUENCE: PerCpuArray<u64> = PerCpuArray::with_max_entries(1, 0);
 
 #[map(name = "mv_jr_symbols")]
-static MV_JR_SYMBOLS: Array<JrSymbol> = Array::with_max_entries(10, 0);
+static MV_JR_SYMBOLS: Array<JrSymbol> = Array::with_max_entries(MV_JR_SYMBOL_COUNT, 0);
 
 #[map(name = "mv_journal")]
 static MV_JOURNAL: RingBuf = RingBuf::with_byte_size(MV_JR_RING_BYTES, 0);
@@ -485,91 +486,6 @@ fn mv_enter(direction: u32, pages: i32) {
     }
 }
 
-/// Finite caller label class: 1 owned, 2 swiotlb, 3 direct_dma.
-/// Plain comparisons (not range `contains`) so this stays `const`:
-/// the class table below evaluates it at compile time, keeping one
-/// source of truth for the mapping.
-#[inline(never)]
-const fn mv_label_class(label: u16) -> u16 {
-    if label >= 1 && label <= 2 {
-        1
-    } else if label >= 3 && label <= 6 {
-        2
-    } else if label >= 7 && label <= 10 {
-        3
-    } else {
-        0
-    }
-}
-
-/// Per-symbol class table, indexed by symbol (label = index + 1).
-/// Compile-time evaluation of [`mv_label_class`]: the ambiguity
-/// scan reads classes from its stack copy instead of calling the
-/// subprogram per match (the verifier re-verifies a callee per
-/// distinct caller state, and per-match calls multiplied past the
-/// instruction limit). The cascade still calls the function for the
-/// single winner/first-class verdict.
-const JR_CLASS_TABLE: [u16; 10] = [
-    mv_label_class(1),
-    mv_label_class(2),
-    mv_label_class(3),
-    mv_label_class(4),
-    mv_label_class(5),
-    mv_label_class(6),
-    mv_label_class(7),
-    mv_label_class(8),
-    mv_label_class(9),
-    mv_label_class(10),
-];
-
-/// First-hit verdict over the ten symbols: the winner label
-/// (`want_class == 0`) or its class (`want_class != 0`), 0 when no
-/// consulted frame falls in any live range. One symbol loop with an
-/// inner frame loop that breaks on the first hit; the continue path
-/// carries nothing but precise zeros, so the verifier meets ~340
-/// states, not the product a carried minimum would fan out to.
-///
-/// # Safety
-///
-/// `frames` must point at 16 consecutive frame words (the caller's
-/// consulted-frame array) and `size` must be the stack-read byte
-/// count that bounds the scan, exactly as `mv_callers` passes them.
-#[inline(never)]
-unsafe fn mv_cascade(frames: *const u64, size: u64, want_class: u64) -> u16 {
-    let mut out = 0u16;
-    for index in 0..10u32 {
-        let symbol = match MV_JR_SYMBOLS.get_ptr(index) {
-            Some(symbol) => symbol,
-            None => continue,
-        };
-        let start = unsafe { (*symbol).start };
-        let end = unsafe { (*symbol).end };
-        if start == 0 {
-            continue;
-        }
-        let mut hit = false;
-        for frame in 0..MV_JR_CALLER_FRAMES {
-            if frame as u64 * 8 >= size {
-                break;
-            }
-            let addr = unsafe { *frames.add(frame) };
-            if addr >= start && addr < end {
-                hit = true;
-                break;
-            }
-        }
-        if hit {
-            out = if want_class != 0 {
-                mv_label_class((index + 1) as u16)
-            } else {
-                (index + 1) as u16
-            };
-            break;
-        }
-    }
-    out
-}
-
 /// Bounded caller classification: (status, class, label).
 #[inline(never)]
 fn mv_callers(ctx: *mut c_void) -> (u16, u16, u16) {
@@ -592,71 +508,26 @@ fn mv_callers(ctx: *mut c_void) -> (u16, u16, u16) {
         return (4, 0, 0);
     }
     let size = size as u64;
-    // Three verifier-small passes over the same match relation (a
-    // hit is a consulted frame in a live symbol's half-open range;
-    // consulted means frame * 8 < size). Carrying the running
-    // minimum label through one match nest fanned the verifier past
-    // its instruction limit — every in-flight (label, flag) value
-    // is a distinct state at every loop head — so the minimum is
-    // found by cascades that carry nothing but precise zeros, and
-    // the ambiguity scan carries one flag while the winner stays
-    // out of its caller state entirely (recomputed afterwards; the
-    // scan is read-only, so the second cascade agrees with the
-    // first). The outcome is identical to the retired single nest:
-    // the same minimum hit label wins, and the flag is the same
-    // condition (a flagged hit, or hits spanning two classes — the
-    // retired nest set it on a flagged match or a class change
-    // against the running minimum, which holds exactly when the
-    // match set spans two classes, regardless of visit order).
-    let class = JR_CLASS_TABLE;
-    // SAFETY: `frames` is the live 16-word consulted-frame array
-    // and `size` is the stack-read byte count bounding the scan.
-    let wclass = unsafe { mv_cascade(frames.as_ptr(), size, 1) };
-    if wclass == 0 {
-        return (2, 0, 0);
-    }
-    let mut ambiguous = false;
-    for frame in 0..MV_JR_CALLER_FRAMES {
-        if frame as u64 * 8 >= size {
-            break;
+    // The verifier follows every branch in these loops, whether or not
+    // callers are requested: branching on each frame cost 800,000 of its
+    // 1,000,000 instructions and seconds per load. So no branch on a match.
+    let mut hits = 0u32;
+    let mut ambiguous = 0u32;
+    for index in 0..MV_JR_SYMBOL_COUNT {
+        let symbol = match MV_JR_SYMBOLS.get_ptr(index) {
+            Some(symbol) => symbol,
+            None => continue,
+        };
+        let start = unsafe { (*symbol).start };
+        let end = unsafe { (*symbol).end };
+        let mut hit = 0u64;
+        for frame in 0..MV_JR_CALLER_FRAMES {
+            hit |= mv_jr_in_range(frames[frame], start, end) & mv_jr_below(frame as u64 * 8, size);
         }
-        if ambiguous {
-            break;
-        }
-        for index in 0..10u32 {
-            let symbol = match MV_JR_SYMBOLS.get_ptr(index) {
-                Some(symbol) => symbol,
-                None => continue,
-            };
-            let start = unsafe { (*symbol).start };
-            let end = unsafe { (*symbol).end };
-            if start == 0 || frames[frame] < start || frames[frame] >= end {
-                continue;
-            }
-            if class[index as usize] != wclass {
-                ambiguous = true;
-            }
-            if unsafe { (*symbol).ambiguous } != 0 {
-                ambiguous = true;
-            }
-            if ambiguous {
-                break;
-            }
-        }
+        hits |= (hit as u32) << index;
+        ambiguous |= (mv_jr_below(0, unsafe { (*symbol).ambiguous }) as u32) << index;
     }
-    if ambiguous {
-        return (3, 0, 0);
-    }
-    // SAFETY: same as the first cascade above; the scan between
-    // them is read-only, so frames, size, and symbols agree.
-    let winner = unsafe { mv_cascade(frames.as_ptr(), size, 0) };
-    if winner == 0 {
-        // Defensive only: `wclass != 0` above proves a hit exists
-        // and nothing between the cascades writes frames, size, or
-        // the symbol map, so the second cascade repeats the hit.
-        return (2, 0, 0);
-    }
-    (1, wclass, winner)
+    mv_jr_classify(hits, ambiguous)
 }
 
 /// Little-endian field writers over the wire record.
