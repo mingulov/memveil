@@ -1,149 +1,173 @@
 {
- "schema_version": "0.1.1",
- "session_id": "lifecycle-unpaired-session",
- "synthetic": true,
- "product": {
-  "name": "memveil",
-  "version": "0.1.0",
-  "build": null
- },
- "environment": {
-  "mode": "unknown",
-  "detection": "unverified",
-  "asserted_mode": null,
-  "attestation": "not_performed",
-  "evidence": []
- },
- "capture": {
-  "mode": "synthetic",
-  "window": {
-   "start_ns": "1000000000",
-   "end_ns": "2500000000"
+  "schema_version": "0.1.6",
+  "session_id": "lifecycle-unpaired-session",
+  "synthetic": true,
+  "product": {
+    "name": "memveil",
+    "version": "0.1.0",
+    "build": null
   },
-  "filters": {
-   "device": null
+  "environment": {
+    "mode": "unknown",
+    "detection": "unverified",
+    "asserted_mode": null,
+    "attestation": "not_performed",
+    "evidence": []
   },
-  "finalized": true,
-  "end_reason": "duration"
- },
- "device_catalog": {
-  "devices": [
-   {
-    "device_id": "dev-1",
-    "name": "testdev0",
-    "driver": "synthetic-test",
-    "identity_status": "resolved"
-   }
-  ]
- },
- "baseline": {
-  "complete": false,
-  "region_observations": []
- },
- "capabilities": {
-  "bounce_attempts": {
-   "status": "verified",
-   "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-   "hooks": [
-    "swiotlb:swiotlb_bounced"
-   ],
-   "profile_id": "synthetic-lifecycle-1"
+  "capture": {
+    "mode": "synthetic",
+    "window": {
+      "start_ns": "1000000000",
+      "end_ns": "2500000000"
+    },
+    "filters": {
+      "device": null
+    },
+    "finalized": true,
+    "end_reason": "duration",
+    "integrity": {
+      "algorithm": "sha256",
+      "events_bytes": "851",
+      "line_count": "2",
+      "first_seq": "0",
+      "last_seq": "1",
+      "events_sha256": "d1680f87e4d7dd6335400f8c9da2a79c4b796386d5396e77e8785db75a7e495e",
+      "kinds": {
+        "bounce_attempt": "1",
+        "map_result": "1",
+        "unmap": "0",
+        "copy": "0",
+        "sync_request": "0",
+        "transition_result": "0",
+        "pool_sample": "0",
+        "gap": "0",
+        "marker": "0",
+        "counter_snapshot": "0"
+      }
+    },
+    "commitment": {
+      "version": "3",
+      "algorithm": "sha256",
+      "sealed_sha256": "6132fdd9f22f77e312afc5f36847d56d435813992956ac5548765bdc6b54946c"
+    }
   },
-  "mapping_lifecycle": {
-   "status": "verified",
-   "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-   "hooks": [
-    "synthetic:map_result"
-   ],
-   "profile_id": "synthetic-lifecycle-1"
-  },
-  "copy_bytes": {
-   "status": "verified",
-   "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-   "hooks": [
-    "synthetic:copy"
-   ],
-   "profile_id": "synthetic-lifecycle-1"
-  },
-  "sync_requests": {
-   "status": "verified",
-   "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-   "hooks": [
-    "synthetic:sync"
-   ],
-   "profile_id": "synthetic-lifecycle-1"
-  },
-  "conversion_results": {
-   "status": "unavailable",
-   "reason": "No conversion source in this fixture.",
-   "hooks": [],
-   "profile_id": null
-  },
-  "region_state": {
-   "status": "unavailable",
-   "reason": "No region source in this fixture.",
-   "hooks": [],
-   "profile_id": null
-  },
-  "pool_stats": {
-   "status": "unavailable",
-   "reason": "No pool source in this fixture.",
-   "hooks": [],
-   "profile_id": null
-  },
-  "task_context": {
-   "status": "unavailable",
-   "reason": "No observer context in this fixture.",
-   "hooks": [],
-   "profile_id": null
-  }
- },
- "quality": {
-  "detail": {
-   "status": "complete_for_scope",
-   "loss_count": "0",
-   "scope": "2 lifecycle events",
-   "reason": "Authored fixture: no loss."
-  },
-  "aggregate": {
-   "status": "unavailable",
-   "loss_count": null,
-   "scope": "counter snapshots",
-   "reason": "No counter snapshots in this fixture."
-  },
-  "correlation": {
-   "status": "complete_for_scope",
-   "loss_count": "0",
-   "scope": "correlated lifecycle events",
-   "reason": "Authored fixture: every relationship pairs."
+  "device_catalog": {
+    "devices": [
+      {
+        "device_id": "dev-1",
+        "name": "testdev0",
+        "driver": "synthetic-test",
+        "identity_status": "resolved"
+      }
+    ]
   },
   "baseline": {
-   "status": "not_applicable",
-   "loss_count": null,
-   "scope": "lifecycle metrics",
-   "reason": "Lifecycle metrics need no baseline."
+    "complete": false,
+    "region_observations": []
   },
-  "terminal": {
-   "status": "complete_for_scope",
-   "loss_count": "0",
-   "scope": "authored fixture finalization",
-   "reason": "Authored fixture: finalized."
+  "capabilities": {
+    "bounce_attempts": {
+      "status": "verified",
+      "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
+      "hooks": [
+        "swiotlb:swiotlb_bounced"
+      ],
+      "profile_id": "synthetic-lifecycle-1"
+    },
+    "mapping_lifecycle": {
+      "status": "verified",
+      "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
+      "hooks": [
+        "synthetic:map_result"
+      ],
+      "profile_id": "synthetic-lifecycle-1"
+    },
+    "copy_bytes": {
+      "status": "verified",
+      "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
+      "hooks": [
+        "synthetic:copy"
+      ],
+      "profile_id": "synthetic-lifecycle-1"
+    },
+    "sync_requests": {
+      "status": "verified",
+      "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
+      "hooks": [
+        "synthetic:sync"
+      ],
+      "profile_id": "synthetic-lifecycle-1"
+    },
+    "conversion_results": {
+      "status": "unavailable",
+      "reason": "No conversion source in this fixture.",
+      "hooks": [],
+      "profile_id": null
+    },
+    "region_state": {
+      "status": "unavailable",
+      "reason": "No region source in this fixture.",
+      "hooks": [],
+      "profile_id": null
+    },
+    "pool_stats": {
+      "status": "unavailable",
+      "reason": "No pool source in this fixture.",
+      "hooks": [],
+      "profile_id": null
+    },
+    "task_context": {
+      "status": "unavailable",
+      "reason": "No observer context in this fixture.",
+      "hooks": [],
+      "profile_id": null
+    }
+  },
+  "quality": {
+    "detail": {
+      "status": "complete_for_scope",
+      "loss_count": "0",
+      "scope": "2 lifecycle events",
+      "reason": "Authored fixture: no loss."
+    },
+    "aggregate": {
+      "status": "unavailable",
+      "loss_count": null,
+      "scope": "counter snapshots",
+      "reason": "No counter snapshots in this fixture."
+    },
+    "correlation": {
+      "status": "complete_for_scope",
+      "loss_count": "0",
+      "scope": "correlated lifecycle events",
+      "reason": "Authored fixture: every relationship pairs."
+    },
+    "baseline": {
+      "status": "not_applicable",
+      "loss_count": null,
+      "scope": "lifecycle metrics",
+      "reason": "Lifecycle metrics need no baseline."
+    },
+    "terminal": {
+      "status": "complete_for_scope",
+      "loss_count": "0",
+      "scope": "authored fixture finalization",
+      "reason": "Authored fixture: finalized."
+    }
+  },
+  "stop": {
+    "outcome": "partial",
+    "reason": "fixture predates stop evidence",
+    "budget_ms": "5000",
+    "elapsed_ms": "0",
+    "admission_closed": false,
+    "quiescence_observed": false,
+    "writers_settled": "0",
+    "in_flight_at_close": "0",
+    "late_submits_drained": "0",
+    "drained_records": "0",
+    "busy_at_drain": false,
+    "counters_valid": false,
+    "open_mappings": "0"
   }
- }
-
-, "stop": {
-  "outcome": "partial",
-  "reason": "fixture predates stop evidence",
-  "budget_ms": "5000",
-  "elapsed_ms": "0",
-  "admission_closed": false,
-  "quiescence_observed": false,
-  "writers_settled": "0",
-  "in_flight_at_close": "0",
-  "late_submits_drained": "0",
-  "drained_records": "0",
-  "busy_at_drain": false,
-  "counters_valid": false,
-  "open_mappings": "0"
- }
 }

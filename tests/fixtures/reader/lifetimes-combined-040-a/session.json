@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.3.1",
+  "schema_version": "0.3.3",
   "session_id": "lifetimes-combined-040-a",
   "synthetic": true,
   "product": {
@@ -42,8 +42,14 @@
         "pool_sample": "0",
         "gap": "0",
         "marker": "0",
-        "counter_snapshot": "0"
+        "counter_snapshot": "0",
+        "exposure_fact": "0"
       }
+    },
+    "commitment": {
+      "version": "3",
+      "algorithm": "sha256",
+      "sealed_sha256": "9d183d2a03c3849f72ded18b29c499e7b27a366cfa3207c086cc32a8c9d1f67e"
     }
   },
   "device_catalog": {
