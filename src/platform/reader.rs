@@ -1079,6 +1079,13 @@ fn evidence_listable(path: &str) -> bool {
     if path == "/sys/bus/pci/devices" || path == "/sys/bus/dax/devices" {
         return true;
     }
+    if let Some(rest) = path.strip_prefix("/sys/fs/btrfs") {
+        // Member devices of mounted btrfs filesystems.
+        return match rest.strip_prefix('/').and_then(|t| t.split_once('/')) {
+            Some((fsid, leaf)) => preflight_device_segment(fsid) && leaf == "devices",
+            None => rest.is_empty(),
+        };
+    }
     if !preflight_path_allowed(path) {
         return false;
     }

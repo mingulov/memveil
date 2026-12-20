@@ -39,7 +39,7 @@ use super::reader::{
 /// Sysfs single-word read cap.
 const WORD_CAP: usize = 4096;
 /// `/proc/swaps` read cap.
-const SWAPS_CAP: usize = 65536;
+pub(super) const SWAPS_CAP: usize = 65536;
 /// `/proc/cmdline` read cap (matches the kernel gate).
 const CMDLINE_CAP: usize = 65536;
 /// `/sys/power/state` read cap.
@@ -546,9 +546,9 @@ fn output_label(bytes: &[u8]) -> String {
 }
 
 /// One parsed `/proc/swaps` entry: the source plus its deleted marker.
-struct SwapEntry {
-    source: Vec<u8>,
-    deleted: bool,
+pub(super) struct SwapEntry {
+    pub(super) source: Vec<u8>,
+    pub(super) deleted: bool,
 }
 
 /// Parse `/proc/swaps` bodies: entries plus the truncation flag.
@@ -557,7 +557,7 @@ struct SwapEntry {
 /// header, an overlong line): a garbled table is unknown,
 /// never partially judged. Lines past the branch cap set the
 /// truncation flag instead of growing the table.
-fn parse_swaps(raw: &[u8]) -> Option<(Vec<SwapEntry>, bool)> {
+pub(super) fn parse_swaps(raw: &[u8]) -> Option<(Vec<SwapEntry>, bool)> {
     let mut lines = raw.split(|&b| b == b'\n');
     let header = lines.next()?;
     if !header.starts_with(b"Filename") {
@@ -671,7 +671,7 @@ fn parse_source(source: &[u8]) -> ParsedSource {
 }
 
 /// True for `zram<N>` whole-device names.
-fn is_zram(name: &[u8]) -> bool {
+pub(super) fn is_zram(name: &[u8]) -> bool {
     let rest = match name.strip_prefix(b"zram") {
         Some(rest) => rest,
         None => return false,
@@ -680,7 +680,7 @@ fn is_zram(name: &[u8]) -> bool {
 }
 
 /// True for `loop<N>` device names, with or without a `p<M>` partition suffix.
-fn is_loop(name: &[u8]) -> bool {
+pub(super) fn is_loop(name: &[u8]) -> bool {
     let rest = match name.strip_prefix(b"loop") {
         Some(rest) => rest,
         None => return false,
@@ -751,16 +751,19 @@ fn branch_of(source: String, device: String, verdict: &str, reason: &str) -> Pre
 
 /// Mutable state for one topology walk.
 #[derive(Default)]
-struct WalkState {
-    /// Canonical node ids in visit order (cycle detection).
+pub(super) struct WalkState {
+    /// Canonical node ids in visit order, against the branch cap.
     visited: Vec<String>,
+    /// Nodes between the start and the current one (cycle detection).
+    /// Two layers may share a lower device without being a cycle.
+    path: Vec<String>,
     /// First failure reason, if the walk went unresolved.
-    failure: Option<String>,
+    pub(super) failure: Option<String>,
 }
 
 /// Outcome of one walked subtree, meaningful only while the walk holds no failure.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Subtree {
+pub(super) enum Subtree {
     /// A crypt layer covers every clean path below this node.
     Encrypted,
     /// Resolved with no crypt layer on any path below this node.
@@ -768,7 +771,7 @@ enum Subtree {
 }
 
 /// One slave-name resolution: the node, or the failure class.
-enum ChildNode {
+pub(super) enum ChildNode {
     Node { path: String, label: String },
     Denied,
     Truncated,
@@ -784,7 +787,7 @@ enum ChildNode {
 /// denied rather than missing. Hostile parent names skip:
 /// skipping can only miss a parent (unresolved), never a
 /// crypt layer, which the slave walk refuses to skip instead.
-fn resolve_child(reader: &EvidenceReader, slave: &str) -> ChildNode {
+pub(super) fn resolve_child(reader: &EvidenceReader, slave: &str) -> ChildNode {
     let whole = format!("/sys/block/{slave}");
     let mut denied = false;
     match preflight_state(reader, &whole) {
@@ -837,14 +840,14 @@ fn resolve_child(reader: &EvidenceReader, slave: &str) -> ChildNode {
 /// Names compare as exact bytes in memory; the name is never
 /// persisted. A denied entry never matches, and when no index
 /// matches and any probe refused, the source is denied.
-enum MapperHit {
+pub(super) enum MapperHit {
     Found(usize),
     Denied,
     Missing,
 }
 
 /// Scan `dm-0` through the index cap for one mapper name.
-fn resolve_mapper(reader: &EvidenceReader, want: &[u8]) -> MapperHit {
+pub(super) fn resolve_mapper(reader: &EvidenceReader, want: &[u8]) -> MapperHit {
     let mut denied = false;
     for n in 0..MAX_DM_INDEX {
         let path = format!("/sys/block/dm-{n}/dm/name");
@@ -888,7 +891,12 @@ fn resolve_mapper(reader: &EvidenceReader, want: &[u8]) -> MapperHit {
 /// sibling subtrees that disagree (one encrypted, one plain)
 /// make the node mixed. The return value is meaningful only
 /// while the walk holds no failure.
-fn walk_node(reader: &EvidenceReader, node: &str, depth: usize, walk: &mut WalkState) -> Subtree {
+pub(super) fn walk_node(
+    reader: &EvidenceReader,
+    node: &str,
+    depth: usize,
+    walk: &mut WalkState,
+) -> Subtree {
     if walk.failure.is_some() {
         return Subtree::Plain;
     }
@@ -896,7 +904,7 @@ fn walk_node(reader: &EvidenceReader, node: &str, depth: usize, walk: &mut WalkS
         walk.failure = Some("truncated".to_string());
         return Subtree::Plain;
     }
-    if walk.visited.iter().any(|v| v == node) {
+    if walk.path.iter().any(|v| v == node) {
         walk.failure = Some("cycle".to_string());
         return Subtree::Plain;
     }
@@ -912,6 +920,8 @@ fn walk_node(reader: &EvidenceReader, node: &str, depth: usize, walk: &mut WalkS
         }
     }
     walk.visited.push(node.to_string());
+    walk.path.push(node.to_string());
+    let here = walk.path.len();
     if node
         .rsplit('/')
         .next()
@@ -932,6 +942,11 @@ fn walk_node(reader: &EvidenceReader, node: &str, depth: usize, walk: &mut WalkS
                     // unknown evidence, never a resolved
                     // negative.
                     walk.failure = Some("unknown_crypt_type".to_string());
+                    return Subtree::Plain;
+                } else if raw.iter().all(u8::is_ascii_whitespace) {
+                    // dmsetup can build a crypt target without a uuid, and
+                    // only root can read the target type.
+                    walk.failure = Some("unknown_mapper_type".to_string());
                     return Subtree::Plain;
                 }
             }
@@ -954,10 +969,14 @@ fn walk_node(reader: &EvidenceReader, node: &str, depth: usize, walk: &mut WalkS
             return Subtree::Plain;
         }
         _ => {
-            return if node_crypt {
-                Subtree::Encrypted
-            } else {
-                Subtree::Plain
+            walk.path.pop();
+            if node_crypt {
+                return Subtree::Encrypted;
+            }
+            // A partition has no slaves of its own; its disk may (md).
+            return match partition_parent(node) {
+                Some(parent) => walk_node(reader, parent, depth + 1, walk),
+                None => Subtree::Plain,
             };
         }
     }
@@ -981,6 +1000,11 @@ fn walk_node(reader: &EvidenceReader, node: &str, depth: usize, walk: &mut WalkS
         match resolve_child(reader, slave) {
             ChildNode::Node { path, .. } => {
                 let child = walk_node(reader, &path, depth + 1, walk);
+                if node_crypt && walk.failure.as_deref() == Some("mixed") {
+                    // This layer covers both kinds of path below it.
+                    walk.failure = None;
+                    walk.path.truncate(here);
+                }
                 if walk.failure.is_some() {
                     return Subtree::Plain;
                 }
@@ -1006,6 +1030,7 @@ fn walk_node(reader: &EvidenceReader, node: &str, depth: usize, walk: &mut WalkS
     if walk.failure.is_some() {
         return Subtree::Plain;
     }
+    walk.path.pop();
     if node_crypt {
         return Subtree::Encrypted;
     }
@@ -1018,6 +1043,12 @@ fn walk_node(reader: &EvidenceReader, node: &str, depth: usize, walk: &mut WalkS
     } else {
         Subtree::Plain
     }
+}
+
+/// The disk of a `/sys/block/<disk>/<partition>` node.
+fn partition_parent(node: &str) -> Option<&str> {
+    let (disk, _) = node.strip_prefix("/sys/block/")?.split_once('/')?;
+    node.get(.."/sys/block/".len() + disk.len())
 }
 
 /// Finish one walked branch: the failure, the subtree outcome, or the leaf.
@@ -1152,7 +1183,7 @@ fn resolve_mapper_source(reader: &EvidenceReader, parsed: &ParsedSource) -> Pref
 }
 
 /// Resolve one swap entry to its branch fact.
-fn resolve_branch(reader: &EvidenceReader, entry: &SwapEntry) -> PreflightSwapBranch {
+pub(super) fn resolve_branch(reader: &EvidenceReader, entry: &SwapEntry) -> PreflightSwapBranch {
     let parsed = parse_source(&entry.source);
     if entry.deleted {
         return branch_of(parsed.label, String::new(), "unknown", "deleted");

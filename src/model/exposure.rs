@@ -322,6 +322,8 @@ pub const SOURCE_REASONS: [&str; 10] = [
     "quarantined",
     "not-applicable-platform",
 ];
+/// Caller class of the block stack facts beside the sampled controls.
+pub const BLOCK_SCANNER: &str = "block-scanner";
 /// Expected-boundary types carried by exposure objects.
 pub const BOUNDARY_TYPES: [&str; 2] = ["revert_boundary", "declared_duration"];
 /// Record quality statuses.

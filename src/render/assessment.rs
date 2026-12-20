@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! First-run view of the existing checked report and authored-policy result.
-use crate::analysis::first_run::AssessmentRow;
+use crate::analysis::first_run::{AssessmentRow, BlockDevice};
 use crate::model::exposure::{CoverageSource, DETAIL, PolicyResult, SOURCE_CAPABILITIES, TERMINAL};
 use crate::model::report::Report;
 use crate::model::session::Session;
@@ -15,6 +15,31 @@ const UNVERIFIED: &str = "Guest type unverified: the guest device node was not r
 
 fn bounds(bounds: Option<(u64, u64)>) -> String {
     bounds.map_or_else(|| "null".into(), |(a, b)| format!("[\"{a}\",\"{b}\"]"))
+}
+
+fn devices_json(devices: &[BlockDevice]) -> String {
+    let rows: Vec<String> = devices
+        .iter()
+        .map(|d| {
+            format!(
+                "{{\"role\":{},\"device\":{},\"fstype\":{},\"protection\":{},\"reason\":{}}}",
+                q(&d.role),
+                q(&d.device),
+                q(&d.fstype),
+                q(d.protection),
+                d.reason.as_deref().map_or_else(|| "null".into(), q)
+            )
+        })
+        .collect();
+    format!(",\"devices\":[{}]", rows.join(","))
+}
+
+fn device_text(d: &BlockDevice) -> String {
+    let why = d
+        .reason
+        .as_ref()
+        .map_or_else(String::new, |why| format!(", {why}"));
+    format!("{} on {} ({}{why})", d.role, d.device, d.fstype)
 }
 
 fn items(ids: &[String]) -> String {
@@ -214,7 +239,11 @@ pub(crate) fn render(
                 }
                 write!(out, "{}:\"{value}\"", q(key)).unwrap();
             }
-            out.push_str("}}");
+            out.push('}');
+            if let Some(devices) = &row.devices {
+                out.push_str(&devices_json(devices));
+            }
+            out.push('}');
         }
         out.push_str("],\"policy\":");
         if rep.has_policy_results {
@@ -309,6 +338,18 @@ pub(crate) fn render(
             }
             if let Some((a, b)) = row.time_ns {
                 write!(out, " ({a}..{b} ns, guest monotonic bounds; see scope)").unwrap();
+            }
+            for state in ["no-dm-crypt", "dm-crypt", "unknown"] {
+                let names: Vec<String> = row
+                    .devices
+                    .iter()
+                    .flatten()
+                    .filter(|d| d.protection == state)
+                    .map(|d| e(&device_text(d)))
+                    .collect();
+                if !names.is_empty() {
+                    write!(out, "\n  {state}: {}", names.join("; ")).unwrap();
+                }
             }
             writeln!(
                 out,
