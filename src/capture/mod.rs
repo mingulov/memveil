@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Capture pipeline: collector state machine over a kernel source.
 
+pub mod block_facts;
 pub mod budget;
 pub mod buffer_ledger;
 pub mod buffers;

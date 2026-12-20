@@ -63,6 +63,31 @@ remains inconclusive. The command exits 5. On a partial capture, ordinary
 rule. Choose your own rule and scope; a long-lived resource is not a
 violation just because it is long-lived.
 
+## Which disks can the host read?
+
+A confidential guest keeps its memory private, but disk blocks leave it. The
+host can read every block that the guest did not encrypt first. The
+`block-io-protection` row lists the mounted filesystems and swap areas:
+
+```text
+block-io-protection: observed [guest-view.mounts-and-swap-at-open] no-dm-crypt=1 dm-crypt=1 unknown=0
+  no-dm-crypt: root on nvme0n1p1 (ext4)
+  dm-crypt: data on dm-0 (xfs)
+```
+
+A filesystem counts as `dm-crypt` only when every path below it passes an
+encrypting layer. dm-verity and dm-integrity do not encrypt. A stack that could
+not be followed to the last device is `unknown`, with the reason.
+
+The row reports what the guest kernel says at the start of the recording. It
+does not check the cipher or who holds the key, and encryption inside a
+filesystem (fscrypt, ZFS) is not detected. Devices that are not mounted are not
+listed. The host still sees sizes, positions and timing, and can change blocks
+unnoticed unless the guest also checks integrity.
+
+`network-io-protection` is always `unknown`: the kernel cannot see whether an
+application uses TLS.
+
 ## Did anything stay shared?
 
 ```sh

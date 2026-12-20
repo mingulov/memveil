@@ -21,6 +21,7 @@
 //! which keeps the port reviewable; the split must preserve
 //! behavior and the scripted matrix exactly.
 
+use super::block_facts::BlockReading;
 use super::budget::{BudgetLoader, BudgetVerdict, enter_loader};
 use super::buffer_ledger::{
     BuffersInput as BuffersLedgerInput, resolve_buffers as resolve_buffers_ledger,
@@ -91,6 +92,7 @@ use crate::model::session::{
     Session,
 };
 use crate::model::validate::format_u64;
+use crate::platform::block_stack::read_block_stack;
 use crate::platform::clock::MonoClock;
 use crate::platform::evidence::GuestInfo;
 use crate::platform::hash::sha256_hex;
@@ -1003,6 +1005,8 @@ pub struct Collector {
     pool_has_final: bool,
     mapping: Option<MappingStored>,
     context: Option<context_scan::ContextStored>,
+    /// Block stack read with the open context sample.
+    context_block: Option<BlockReading>,
     direct_map: Option<direct_map::DirectMapStored>,
     context_records: Vec<context_scan::TickRecord>,
     context_samples: u64,
@@ -1323,6 +1327,7 @@ impl Collector {
             context: None,
             direct_map: None,
             context_records: Vec::new(),
+            context_block: None,
             context_samples: 0,
             context_next_ts: 0,
             context_outer_bounded: false,
@@ -6916,6 +6921,12 @@ impl Collector {
         }
         let now = clock.now();
         let record = self.context_tick_record(0, now);
+        self.context_block = open_evidence_reader(&self.cfg.context_root)
+            .ok()
+            .map(|reader| BlockReading {
+                ts_ns: now,
+                stack: read_block_stack(&reader),
+            });
         self.context_samples += record.samples.len() as u64;
         self.context_records.push(record);
         self.context_next_ts = checked_add(now, context_scan::RESAMPLE_INTERVAL_NS);
@@ -7083,6 +7094,18 @@ impl Collector {
         });
     }
 
+    /// Control samples, then the block stack read at open.
+    fn context_facts(&self) -> Vec<ExposureFact> {
+        let Some(stored) = self.context.as_ref() else {
+            return Vec::new();
+        };
+        let mut facts = stored.facts.clone();
+        if stored.scan.is_some() {
+            facts.extend(self.context_block.iter().flat_map(BlockReading::facts));
+        }
+        facts
+    }
+
     /// Persist stored context facts as one atomic group.
     ///
     /// All-or-none like the mapping group: a failed
@@ -7092,10 +7115,11 @@ impl Collector {
     /// unwritten facts). Only an unopenable or
     /// unabortable group is unfinalizable.
     fn context_records<W: WriterSource>(&mut self, writer: &mut W) -> String {
-        let Some(stored) = self.context.as_ref() else {
+        if self.context.is_none() {
             return String::new();
-        };
-        if stored.facts.is_empty() {
+        }
+        let facts = self.context_facts();
+        if facts.is_empty() {
             if let Some(stored) = self.context.as_mut() {
                 stored.emitted = true;
             }
@@ -7117,11 +7141,6 @@ impl Collector {
             .unwrap_or(0);
         let mut failed = false;
         let mut lines: Vec<Vec<u8>> = Vec::new();
-        let facts = self
-            .context
-            .as_ref()
-            .map(|stored| stored.facts.clone())
-            .unwrap_or_default();
         for fact in &facts {
             // Every fact line stamps the close tick: the
             // per-tick read stamps live in the fact
@@ -9107,7 +9126,7 @@ impl Collector {
                 _ => context_scan::build_unavailable_coverage(&stored.residual, &ctx),
             };
             let mut coverage = coverage;
-            if stored.emitted && !stored.facts.is_empty() {
+            if stored.emitted && !self.context_facts().is_empty() {
                 // Fact envelopes are stamped at the last measured instant,
                 // whereas source windows exclude their upper endpoint. Include
                 // that instant only; the sample retains its literal read times.
@@ -9117,6 +9136,12 @@ impl Collector {
             out.has_exposure = true;
             out.exposure.sources.push(coverage);
             out.exposure.samples.push(sample);
+            if stored.emitted
+                && stored.scan.is_some()
+                && let Some(reading) = &self.context_block
+            {
+                out.exposure.samples.push(reading.sample());
+            }
         }
         // Lifetimes resolve at close and persist facts in
         // the closing group; checkpoints assemble the prefix
@@ -13546,6 +13571,55 @@ mod tests {
         assert_eq!(stored.facts.len(), 15);
         assert_eq!(stored.facts[0].observed_start, 1_000_000_000);
         assert_eq!(stored.facts[10].observed_start, 4_000_000_000);
+    }
+
+    #[test]
+    fn context_alone_stores_the_block_stack_facts_and_count() {
+        use crate::capture::block_facts::BlockReading;
+        use crate::capture::collector::script::{ScriptClock, ScriptWriter};
+        use crate::platform::block_stack::{BlockStack, Consumer, Protection};
+        let tmp = TestDir::create("memveil-context-block").expect("mkdtemp");
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        let mut collector = Collector::new(cfg);
+        collector.session_id = "cap-1".to_string();
+        collector.attach_ns = 1;
+        collector.end_ns = 4_000_000_000;
+        let mut clock = ScriptClock::new();
+        clock.add(1_000_000_000);
+        collector.sample_context_open(&mut clock);
+        collector.context_block = Some(BlockReading {
+            ts_ns: 1_000_000_000,
+            stack: BlockStack {
+                consumers: vec![Consumer {
+                    role: "root",
+                    fstype: "ext4".to_string(),
+                    device: "sda1".to_string(),
+                    protection: Protection::Plain,
+                }],
+                ..BlockStack::default()
+            },
+        });
+        clock.add(4_000_000_000);
+        collector.run_context_close(&mut clock);
+        let mut writer = ScriptWriter::new();
+        let created = writer.create(&format!("{}/cap", tmp.as_str()), 1 << 20);
+        assert!(created.ok, "{}", created.message);
+        assert_eq!(collector.context_records(&mut writer), "");
+        let kinds = collector.context_facts();
+        assert_eq!(
+            kinds.last().expect("facts").kind,
+            "block-root-plain-ext4-sda1"
+        );
+        let session = collector.assemble().expect("assemble");
+        let sample = session
+            .exposure
+            .samples
+            .iter()
+            .find(|s| s.sample_id == "block-stack-count")
+            .expect("block sample");
+        assert!(sample.counts.contains(&("block-plain".to_string(), 1)));
     }
 
     #[test]

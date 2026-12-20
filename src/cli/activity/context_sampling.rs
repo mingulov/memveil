@@ -5,7 +5,7 @@ use crate::analysis::activity::Activity;
 use crate::analysis::exposure_context::{MAX_SAMPLES, SOURCE_ID};
 use crate::model::{
     event::Event,
-    exposure::{CoverageSource, DETAIL, WINDOW_CLOCK_DOMAIN},
+    exposure::{BLOCK_SCANNER, CoverageSource, DETAIL, WINDOW_CLOCK_DOMAIN},
 };
 use std::{collections::BTreeMap, fmt::Write};
 
@@ -50,6 +50,10 @@ impl Sampling {
     pub fn observe(&mut self, ev: &Event) {
         let f = &ev.fact;
         if self.reason.is_some() || !ev.has_fact || f.source_id != SOURCE_ID {
+            return;
+        }
+        // Read once at open, so it has no place on the sampling cadence.
+        if f.caller_class == BLOCK_SCANNER {
             return;
         }
         let tick = f

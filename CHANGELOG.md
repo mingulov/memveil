@@ -23,6 +23,16 @@ complete will report the gap.
 A DMA capture that is still busy when it closes ends as a partial capture with
 exact totals. It used to exit 1 without a message.
 
+The first-run assessment has two new rows. `block-io-protection` lists the
+mounted filesystems and swap areas and says which reach their device through
+dm-crypt, which do not, and which could not be followed. It needs no root.
+`network-io-protection` is always unknown: the kernel cannot see whether an
+application encrypts its traffic.
+
+`doctor` no longer reports "no encryption observed" for swap on a device-mapper
+device without a uuid: its type is readable only by root, so it is unknown. Swap
+on LVM thin volumes and on md partitions is now followed to the disk.
+
 ## 0.5.0 (in development)
 
 Add [behavior profiles](docs/behavior-profile.md): portable local references,

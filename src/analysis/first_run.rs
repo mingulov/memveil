@@ -2,12 +2,24 @@
 //! First-run questions over the already checked native report. These rows
 //! neither run policy nor turn local consistency into producer authenticity.
 use super::profile_copy::{CopyReadout, CopyRefusal};
-use crate::capture::buffer_ledger::BF_SOURCE;
+use crate::capture::{block_facts, buffer_ledger::BF_SOURCE};
 use crate::model::{
-    exposure::{AGGREGATE, BaselineSample, CoverageSource, SOURCE_REASONS},
+    exposure::{AGGREGATE, BLOCK_SCANNER, BaselineSample, CoverageSource, SOURCE_REASONS},
     report::Report,
     session::Session,
 };
+
+/// One named consumer behind the `block-io-protection` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BlockDevice {
+    pub role: String,
+    pub device: String,
+    pub fstype: String,
+    /// `dm-crypt`, `no-dm-crypt` or `unknown`.
+    pub protection: &'static str,
+    /// Why it is unknown.
+    pub reason: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AssessmentRow {
@@ -20,6 +32,8 @@ pub(crate) struct AssessmentRow {
     pub observations: Vec<(&'static str, u128)>,
     pub time_ns: Option<(u64, u64)>,
     pub profile: Option<String>,
+    /// Set only on the block row.
+    pub devices: Option<Vec<BlockDevice>>,
 }
 
 impl AssessmentRow {
@@ -39,6 +53,7 @@ impl AssessmentRow {
             observations: Vec::new(),
             time_ns: None,
             profile: None,
+            devices: None,
         }
     }
 
@@ -255,6 +270,80 @@ fn control(
     r
 }
 
+fn block_device(kind: &str) -> Option<BlockDevice> {
+    let mut slots = kind.strip_prefix("block-")?.splitn(4, '-');
+    let role = slots.next()?.to_string();
+    let state = slots.next()?;
+    let (protection, reason) = match state.split_once('_') {
+        Some(("unknown", why)) => ("unknown", Some(why.replace('_', "-"))),
+        None if state == "crypt" => ("dm-crypt", None),
+        None if state == "plain" => ("no-dm-crypt", None),
+        _ => return None,
+    };
+    Some(BlockDevice {
+        role,
+        fstype: slots.next()?.to_string(),
+        device: slots.next()?.to_string(),
+        protection,
+        reason,
+    })
+}
+
+/// Guest-reported storage layers: which mounts and swap areas reach a
+/// device without dm-crypt. Never a verdict on the cipher or its key.
+fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
+    let mut r = AssessmentRow::new(
+        "block-io-protection",
+        "guest-view.mounts-and-swap-at-open",
+        "egress-controls/block-stack-count",
+        "Blocks without dm-crypt are readable by the host. dm-crypt alone does not detect changed blocks.",
+    );
+    let pair = match input {
+        Ok(pair) => pair,
+        Err(why) => return r.unknown(why),
+    };
+    with_sample(&mut r, pair);
+    let get = |key| count(pair.1, key).unwrap_or(0);
+    let (plain, crypt, unknown) = (get("block-plain"), get("block-crypt"), get("block-unknown"));
+    r.add("no-dm-crypt", plain);
+    r.add("dm-crypt", crypt);
+    r.add("unknown", unknown);
+    for (key, shown) in [
+        ("block-file-backed", "file-backed"),
+        ("block-not-listed", "not-listed"),
+        ("block-tables-unread", "tables-unread"),
+    ] {
+        if get(key) > 0 {
+            r.add(shown, get(key));
+        }
+    }
+    let devices: Vec<BlockDevice> = rep
+        .exposure_facts
+        .iter()
+        .filter(|f| f.source_id == "egress-controls" && f.caller_class == BLOCK_SCANNER)
+        .filter_map(|f| block_device(&f.kind))
+        .collect();
+    let named = devices.len() as u64;
+    let listed = plain + crypt + unknown;
+    if named < listed {
+        r.add("not-named", listed - named);
+    }
+    r.devices = Some(devices);
+    let incomplete = unknown + get("block-not-listed") + get("block-tables-unread") > 0;
+    if plain > 0 {
+        r.observed("block-path-without-dm-crypt");
+    } else if crypt > 0 && !incomplete {
+        r.observed("dm-crypt-on-every-listed-path");
+    } else if crypt > 0 {
+        r.observed("dm-crypt-on-some-paths-others-unresolved");
+    } else if incomplete {
+        r.reason = "block-stack-unreadable";
+    } else {
+        r.reason = "no-block-device-mounted-in-this-view";
+    }
+    r
+}
+
 fn mapping(input: Sample<'_>, mmio: bool) -> AssessmentRow {
     let (question, keys) = if mmio {
         (
@@ -421,6 +510,10 @@ pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
         mapping(inventory, true),
         mapping(inventory, false),
         pool(rep, session),
+        block_io(rep, sample(rep, session, "egress-controls", block_facts::SAMPLE_ID)),
+        AssessmentRow::new("network-io-protection", "outside-kernel-visible-evidence", "none",
+            "Check that each application encrypts its own connections, for example with TLS.")
+            .unknown("transport-protection-unknown"),
         AssessmentRow::new("host-access", "outside-guest-visible-evidence", "none",
             "No guest-only follow-up can observe a host action that leaves no guest-visible evidence.")
             .unknown("not-observable-from-this-guest-history"),

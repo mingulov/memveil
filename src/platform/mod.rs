@@ -3,6 +3,7 @@
 
 pub mod artifact_files;
 pub mod baseline;
+pub mod block_stack;
 pub mod btf;
 pub mod capabilities;
 pub mod capturefiles;

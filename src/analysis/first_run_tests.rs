@@ -223,3 +223,84 @@ fn aggregate_loss_is_not_a_measured_quiet_pair() {
         "unknown"
     );
 }
+
+fn with_block(facts: &[&str], counts: &[(&str, u64)]) -> AssessmentRow {
+    let (mut rep, mut session) = site();
+    let mut sample = session.exposure.samples[0].clone();
+    sample.sample_id = "block-stack-count".into();
+    sample.end_time = sample.start_time;
+    sample.counts = counts.iter().map(|(k, n)| ((*k).into(), *n)).collect();
+    session.exposure.samples.push(sample);
+    rep.exposure = session.exposure.clone();
+    for kind in facts {
+        let mut fact =
+            crate::model::exposure::ExposureFact::example("block-stack-0", "egress-controls", 0);
+        fact.caller_class = "block-scanner".into();
+        fact.kind = (*kind).into();
+        rep.exposure_facts.push(fact);
+    }
+    row(&project(&rep, &session), "block-io-protection").clone()
+}
+
+#[test]
+fn block_row_names_every_open_and_unknown_path() {
+    let r = with_block(
+        &[
+            "block-root-plain-ext4-nvme0n1p1",
+            "block-data-crypt-xfs-dm-0",
+            "block-data-unknown_backing_unresolved-zfs-none",
+        ],
+        &[("block-plain", 1), ("block-crypt", 1), ("block-unknown", 1)],
+    );
+    assert_eq!(
+        (r.outcome, r.reason),
+        ("observed", "block-path-without-dm-crypt")
+    );
+    let devices = r.devices.expect("devices");
+    let shown: Vec<_> = devices
+        .iter()
+        .map(|d| (d.device.as_str(), d.protection, d.reason.as_deref()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("nvme0n1p1", "no-dm-crypt", None),
+            ("dm-0", "dm-crypt", None),
+            ("none", "unknown", Some("backing-unresolved")),
+        ]
+    );
+}
+
+#[test]
+fn block_row_never_turns_a_gap_into_encrypted() {
+    let reason = |counts: &[(&str, u64)]| {
+        let r = with_block(&[], counts);
+        (r.outcome, r.reason)
+    };
+    assert_eq!(
+        reason(&[("block-crypt", 1)]),
+        ("observed", "dm-crypt-on-every-listed-path")
+    );
+    for gap in ["block-unknown", "block-not-listed", "block-tables-unread"] {
+        assert_eq!(
+            reason(&[("block-crypt", 1), (gap, 1)]),
+            ("observed", "dm-crypt-on-some-paths-others-unresolved")
+        );
+        assert_eq!(reason(&[(gap, 1)]), ("unknown", "block-stack-unreadable"));
+    }
+    assert_eq!(
+        reason(&[("block-plain", 0)]),
+        ("unknown", "no-block-device-mounted-in-this-view")
+    );
+    // A capture without the reading says so.
+    let (rep, session) = site();
+    let rows = project(&rep, &session);
+    assert_eq!(
+        row(&rows, "block-io-protection").reason,
+        "sample-not-recorded"
+    );
+    assert_eq!(row(&rows, "network-io-protection").outcome, "unknown");
+    // Facts missing from the report are counted, not hidden.
+    let r = with_block(&[], &[("block-plain", 2)]);
+    assert!(r.observations.contains(&("not-named", 2)));
+}
