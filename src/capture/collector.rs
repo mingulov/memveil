@@ -4816,12 +4816,14 @@ impl Collector {
             if !made.ok {
                 return "journal output create failed".to_string();
             }
-            self.attach_ns = clock.now();
-            self.journal_data.capture_start = self.attach_ns;
+            // Nothing is observed before the journal opens, so the window and
+            // the duration start once the probes are attached.
             let attached = journal.attach();
             if !attached.ok {
                 return attached.message;
             }
+            self.attach_ns = clock.now();
+            self.journal_data.capture_start = self.attach_ns;
             self.ready_ns = clock.now();
             let checkpoint_note = self.checkpoint(writer, self.ready_ns);
             if !checkpoint_note.is_empty() {
