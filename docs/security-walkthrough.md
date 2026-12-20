@@ -202,7 +202,7 @@ also exits 4; its conversion and region rows render
 
 ## Comparison with the kernel's own trace
 
-The [three-channel example](../examples/lifecycle-copy/README.md)
+The three-channel example (`examples/lifecycle-copy/README.md`)
 was recorded while the kernel's `swiotlb_bounced` tracepoint
 was also being read directly. Both sides are counts of the
 same scripted workload, not a benchmark.
