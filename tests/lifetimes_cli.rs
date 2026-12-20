@@ -69,7 +69,7 @@ fn standalone_lifetimes_refuses_own_code() {
 
 #[test]
 fn mixed_lifetimes_routes_to_journal_leg_first() {
-    // Default profiles: the journal leg refuses with its preserved
+    // The provisional journal profile: the journal leg refuses with its preserved
     // case-(i) code (the mixed-envelope refusal is retired for this
     // selection only); atomic, no output created.
     let outdir = tmp_output("mixed");
@@ -86,6 +86,8 @@ fn mixed_lifetimes_routes_to_journal_leg_first() {
             "profiles",
             "--capability",
             "conversion-journal,object-lifetimes",
+            "--journal-profile",
+            "linux-7.0.14-x86-journal-provisional",
         ],
     );
     assert_eq!(out.status.code(), Some(3));
