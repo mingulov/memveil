@@ -879,6 +879,8 @@ fn dispatch_unadmitted_profile_refuses_before_resources() {
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
         capabilities: "conversion-journal".to_string(),
+        profile: JOURNAL_CANDIDATE_ID.to_string(),
+        has_profile: true,
         ..Default::default()
     };
     let mut writer = MemWriter::new();
@@ -917,6 +919,8 @@ fn dispatch_refusal_form_is_bare_code_with_fix() {
         let opts = RecordOptions {
             output: out.to_str().expect("utf-8").to_string(),
             capabilities: "conversion-journal".to_string(),
+            profile: JOURNAL_CANDIDATE_ID.to_string(),
+            has_profile: true,
             ..Default::default()
         };
         let mut writer = MemWriter::new();
@@ -986,6 +990,8 @@ fn dispatch_provisional_profile_refuses_despite_rebound_evidence() {
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
         capabilities: "conversion-journal".to_string(),
+        profile: JOURNAL_CANDIDATE_ID.to_string(),
+        has_profile: true,
         journal_object: obj_path.to_str().expect("utf-8").to_string(),
         ..Default::default()
     };
@@ -1188,6 +1194,8 @@ fn dispatch_mixed_unadmitted_journal_refuses_first() {
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
         capabilities: "attempt-trace,conversion-journal".to_string(),
+        profile: JOURNAL_CANDIDATE_ID.to_string(),
+        has_profile: true,
         ..Default::default()
     };
     let mut writer = MemWriter::new();
@@ -1236,6 +1244,8 @@ fn dispatch_floor_precedes_status_on_subfloor_fixture() {
         let mut opts = RecordOptions {
             output: out.to_str().expect("utf-8").to_string(),
             capabilities: "conversion-journal".to_string(),
+            profile: JOURNAL_CANDIDATE_ID.to_string(),
+            has_profile: true,
             ..Default::default()
         };
         // The rebound case binds every leg, including the
@@ -1281,6 +1291,8 @@ fn dispatch_profile_edit_alone_never_admits() {
         let opts = RecordOptions {
             output: out.to_str().expect("utf-8").to_string(),
             capabilities: "conversion-journal".to_string(),
+            profile: JOURNAL_CANDIDATE_ID.to_string(),
+            has_profile: true,
             ..Default::default()
         };
         let mut writer = MemWriter::new();

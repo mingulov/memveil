@@ -306,12 +306,8 @@ fn cross_shaped_documents_match_neither_arm() {
     let file = lane.join("cross-provisional.json");
     std::fs::write(&file, &provisional_plus).expect("cross body");
     assert!(
-        discover_journal_binding(
-            root.to_str().expect("utf-8"),
-            file.to_str().expect("utf-8"),
-            true
-        )
-        .is_err(),
+        discover_journal_binding(root.to_str().expect("utf-8"), file.to_str().expect("utf-8"))
+            .is_err(),
         "provisional id with a technology field must fail closed"
     );
     let snp_minus = snp_body(&config, &btf, &obj_sha, &arch, pages).replacen(
@@ -322,12 +318,8 @@ fn cross_shaped_documents_match_neither_arm() {
     let file = lane.join("cross-snp.json");
     std::fs::write(&file, &snp_minus).expect("cross body");
     assert!(
-        discover_journal_binding(
-            root.to_str().expect("utf-8"),
-            file.to_str().expect("utf-8"),
-            true
-        )
-        .is_err(),
+        discover_journal_binding(root.to_str().expect("utf-8"), file.to_str().expect("utf-8"))
+            .is_err(),
         "SNP id without the technology field must fail closed"
     );
     let _ = std::fs::remove_dir_all(&root);
@@ -344,7 +336,7 @@ fn snp_profile_discovers_by_id() {
         &format!("{SNP_ID}.json"),
         &snp_body(&config, &btf, &obj_sha, &arch, pages),
     );
-    let found = discover_journal_binding(root.to_str().expect("utf-8"), SNP_ID, true)
+    let found = discover_journal_binding(root.to_str().expect("utf-8"), SNP_ID)
         .expect("SNP profile discovers by id");
     assert_eq!(found.profile_id, SNP_ID);
     assert_eq!(found.status, "admitted");
@@ -363,21 +355,17 @@ fn snp_profile_discovers_by_explicit_path() {
     std::fs::create_dir_all(&lane).expect("candidates dir");
     let file = lane.join(format!("{SNP_ID}.json"));
     std::fs::write(&file, snp_body(&config, &btf, &obj_sha, &arch, pages)).expect("snp body");
-    let found = discover_journal_binding(
-        root.to_str().expect("utf-8"),
-        file.to_str().expect("utf-8"),
-        true,
-    )
-    .expect("SNP profile discovers by explicit path");
+    let found =
+        discover_journal_binding(root.to_str().expect("utf-8"), file.to_str().expect("utf-8"))
+            .expect("SNP profile discovers by explicit path");
     assert_eq!(found.profile_id, SNP_ID);
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
-fn provisional_default_preserved_beside_snp() {
-    // No explicit selection still resolves the carried
-    // provisional candidate, even with the SNP profile
-    // present beside it. Fixed document beside it.
+fn provisional_profile_resolves_by_id_beside_snp() {
+    // The provisional id resolves its own document with the
+    // SNP profile beside it.
     let root = scratch("default");
     let (arch, pages) = host_props();
     let (config, btf, obj_sha) = fixed_hashes();
@@ -391,31 +379,10 @@ fn provisional_default_preserved_beside_snp() {
         "linux-7.0.14-x86-journal-provisional.json",
         &candidate_body(),
     );
-    let found = discover_journal_binding(root.to_str().expect("utf-8"), "", false)
-        .expect("provisional default discovers");
+    let found = discover_journal_binding(root.to_str().expect("utf-8"), JOURNAL_CANDIDATE_ID)
+        .expect("provisional profile discovers");
     assert_eq!(found.profile_id, JOURNAL_CANDIDATE_ID);
     assert_eq!(found.status, "unadmitted");
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[test]
-fn default_discovery_rejects_swapped_document() {
-    // The default resolves the provisional file by name but
-    // checks the document's id: a misplaced SNP document at
-    // the default path fails closed instead of changing the
-    // default to the other profile. Fixed documents.
-    let root = scratch("swapdef");
-    let (arch, pages) = host_props();
-    let (config, btf, obj_sha) = fixed_hashes();
-    write_profile(
-        &root,
-        "linux-7.0.14-x86-journal-provisional.json",
-        &snp_body(&config, &btf, &obj_sha, &arch, pages),
-    );
-    assert!(
-        discover_journal_binding(root.to_str().expect("utf-8"), "", false).is_err(),
-        "swapped default document must fail closed"
-    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -430,7 +397,7 @@ fn by_id_discovery_rejects_swapped_document() {
     let (config, btf, obj_sha) = fixed_hashes();
     write_profile(&root, &format!("{SNP_ID}.json"), &candidate_body());
     assert!(
-        discover_journal_binding(root.to_str().expect("utf-8"), SNP_ID, true).is_err(),
+        discover_journal_binding(root.to_str().expect("utf-8"), SNP_ID).is_err(),
         "provisional document at the SNP path must fail closed"
     );
     write_profile(
@@ -439,8 +406,7 @@ fn by_id_discovery_rejects_swapped_document() {
         &snp_body(&config, &btf, &obj_sha, &arch, pages),
     );
     assert!(
-        discover_journal_binding(root.to_str().expect("utf-8"), JOURNAL_CANDIDATE_ID, true)
-            .is_err(),
+        discover_journal_binding(root.to_str().expect("utf-8"), JOURNAL_CANDIDATE_ID).is_err(),
         "SNP document at the provisional path must fail closed"
     );
     let _ = std::fs::remove_dir_all(&root);
@@ -449,19 +415,16 @@ fn by_id_discovery_rejects_swapped_document() {
 #[test]
 fn explicit_path_keeps_content_based_identification() {
     // Explicit paths resolve whatever valid document they
-    // name: the id check applies to default and symbolic
+    // name: the id check applies to symbolic
     // selections only. Fixed documents.
     let root = scratch("contentid");
     let lane = root.join("journal-candidates");
     std::fs::create_dir_all(&lane).expect("candidates dir");
     let file = lane.join("renamed-provisional.json");
     std::fs::write(&file, candidate_body()).expect("provisional body");
-    let found = discover_journal_binding(
-        root.to_str().expect("utf-8"),
-        file.to_str().expect("utf-8"),
-        true,
-    )
-    .expect("explicit path resolves its content");
+    let found =
+        discover_journal_binding(root.to_str().expect("utf-8"), file.to_str().expect("utf-8"))
+            .expect("explicit path resolves its content");
     assert_eq!(found.profile_id, JOURNAL_CANDIDATE_ID);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -475,8 +438,7 @@ fn unknown_journal_id_fails_closed() {
         &candidate_body(),
     );
     assert!(
-        discover_journal_binding(root.to_str().expect("utf-8"), "no-such-journal-id", true)
-            .is_err(),
+        discover_journal_binding(root.to_str().expect("utf-8"), "no-such-journal-id").is_err(),
         "unknown journal id must fail closed"
     );
     let _ = std::fs::remove_dir_all(&root);
@@ -498,12 +460,8 @@ fn snp_tampered_contract_refuses_invalid() {
     let file = lane.join(format!("{SNP_ID}.json"));
     std::fs::write(&file, forged).expect("forged body");
     assert!(
-        discover_journal_binding(
-            root.to_str().expect("utf-8"),
-            file.to_str().expect("utf-8"),
-            true
-        )
-        .is_err(),
+        discover_journal_binding(root.to_str().expect("utf-8"), file.to_str().expect("utf-8"))
+            .is_err(),
         "tampered SNP contract must fail closed"
     );
     let _ = std::fs::remove_dir_all(&root);
@@ -527,12 +485,8 @@ fn snp_candidate_class_never_valid() {
     let file = lane.join(format!("{SNP_ID}.json"));
     std::fs::write(&file, mislabeled).expect("mislabeled body");
     assert!(
-        discover_journal_binding(
-            root.to_str().expect("utf-8"),
-            file.to_str().expect("utf-8"),
-            true
-        )
-        .is_err(),
+        discover_journal_binding(root.to_str().expect("utf-8"), file.to_str().expect("utf-8"))
+            .is_err(),
         "candidate evidence class must fail closed"
     );
     let _ = std::fs::remove_dir_all(&root);
