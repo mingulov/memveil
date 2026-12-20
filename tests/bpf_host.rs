@@ -252,6 +252,58 @@ fn ghcb_programs_match_specs() {
     check_programs(&bytes, &object, "host-ghcb", &GHCB_PROGRAMS, &specs);
 }
 
+/// Every section name in one ELF image, fail-closed.
+fn section_names(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let le = |at: usize, len: usize| {
+        bytes.get(at..at + len).map(|window| {
+            window
+                .iter()
+                .rev()
+                .fold(0usize, |acc, byte| (acc << 8) | usize::from(*byte))
+        })
+    };
+    let (shoff, shnum, shstrndx) = (le(0x28, 8)?, le(0x3c, 2)?, le(0x3e, 2)?);
+    if le(0x3a, 2)? < 64 || shstrndx >= shnum {
+        return None;
+    }
+    let shstr = shoff + shstrndx * 64;
+    let (str_off, str_len) = (le(shstr + 24, 8)?, le(shstr + 32, 8)?);
+    let strtab = bytes.get(str_off..str_off.saturating_add(str_len))?;
+    let mut names = Vec::new();
+    for index in 0..shnum {
+        let tail = strtab.get(le(shoff + index * 64, 4)?..)?;
+        names.push(tail[..tail.iter().position(|byte| *byte == 0)?].to_vec());
+    }
+    Some(names)
+}
+
+#[test]
+fn every_object_names_each_section_once() {
+    // Two sections with one name (a retained map makes its own
+    // `maps` section) leave the loader one size for both, and the
+    // kernel then refuses the object's BTF.
+    for kind in [
+        "attempt",
+        "lifecycle",
+        "copy",
+        "journal",
+        "direct-map",
+        "lifetimes",
+        "dma",
+        "buffers",
+        "host-ghcb",
+        "host-tdx",
+        "host-vmbus",
+    ] {
+        let bytes = memveil::platform::runtime::embedded_object(kind).expect("embedded object");
+        let mut names = section_names(bytes).expect("section headers");
+        let total = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), total, "{kind} object repeats a section name");
+    }
+}
+
 #[test]
 fn ghcb_map_geometry_matches_expected() {
     let (_, object) = parse_object(env!("DEP_MEMVEIL_EBPF_HOST_GHCB_PATH"), "host-ghcb");
@@ -308,19 +360,22 @@ fn vmbus_map_geometry_matches_expected() {
     check_maps(&object, "host-vmbus", &EXPECTED_HT_VMBUS_MAPS);
 }
 
-/// Frozen GHCB helper allowlist as kernel helper ids: map
+/// GHCB helper allowlist as kernel helper ids: map
 /// lookup/update/delete, ktime, smp id, ringbuf
-/// reserve/submit/discard, and the BTF task read, plus the
-/// return-value read below. Every other id, including
-/// every probe-read spelling, the argument read, and the
-/// argc helper, is a review refusal.
-const GHCB_ALLOWED_HELPERS: [i32; 10] = [1, 2, 3, 5, 8, 131, 132, 133, 158, 184];
+/// reserve/submit/discard, the BTF task read, the kernel
+/// read of the task birth (113: the verifier refuses a
+/// direct load at a run-time offset), plus the return-value
+/// read below. Every other id, including the other
+/// probe-read spellings, the argument read, and the argc
+/// helper, is a review refusal.
+const GHCB_ALLOWED_HELPERS: [i32; 11] = [1, 2, 3, 5, 8, 113, 131, 132, 133, 158, 184];
 
 /// Banned ids pinned explicitly so a regression names its
-/// own cause: probe reads (4, 45, 112-115), the argument
+/// own cause: probe reads other than the kernel read
+/// (4, 45, 112, 114, 115), the argument
 /// read (the entry reads no arguments), tail calls, stack
 /// reads, spin locks, and the argc helper.
-const GHCB_BANNED_HELPERS: [i32; 12] = [4, 12, 27, 45, 67, 93, 112, 113, 114, 115, 183, 185];
+const GHCB_BANNED_HELPERS: [i32; 11] = [4, 12, 27, 45, 67, 93, 112, 114, 115, 183, 185];
 
 /// Helper ids per GHCB program: functions attribute
 /// to programs by section, and a function in no program
@@ -392,8 +447,8 @@ fn ghcb_helper_allowlist_holds() {
     // bodies need appears (discard has no emission path).
     // Id 184 is the return-value read the native-result
     // mapping requires: the exit observes the return
-    // through it and nothing else.
-    for id in [1, 2, 3, 5, 8, 131, 132, 158, 184] {
+    // through it and nothing else. Id 113 reads the task birth.
+    for id in [1, 2, 3, 5, 8, 113, 131, 132, 158, 184] {
         assert!(
             seen.contains(&id),
             "host-ghcb must call allowlisted helper {id}; seen {seen:?}"

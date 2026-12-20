@@ -2013,14 +2013,14 @@ pub const EXPECTED_HT_TDX_MAPS: [(&str, u32, u32, u32, u32); 8] = [
 ];
 
 /// Expected live geometry for the GHCB bin: the TDX set
-/// plus the per-CPU recursion guard.
-pub const EXPECTED_HT_GHCB_MAPS: [(&str, u32, u32, u32, u32); 9] = [
+/// without the range table it never uses, plus the per-CPU
+/// recursion guard.
+pub const EXPECTED_HT_GHCB_MAPS: [(&str, u32, u32, u32, u32); 8] = [
     ("mv_ht_control", BPF_MAP_TYPE_ARRAY, 4, 48, 1),
     ("mv_ht_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 16),
     ("mv_ht_sequence", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 8, 1),
     ("mv_ht_tasks", BPF_MAP_TYPE_HASH, 32, 16, 4096),
     ("mv_ht_ops", BPF_MAP_TYPE_HASH, 32, 40, 4096),
-    ("mv_ht_ranges", BPF_MAP_TYPE_HASH, 16, 24, 4096),
     ("mv_host", BPF_MAP_TYPE_RINGBUF, 0, 0, 8388608),
     ("mv_ht_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
     ("mv_ht_guard", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 8, 1),
