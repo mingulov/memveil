@@ -52,7 +52,6 @@ use crate::model::exposure::{
 use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
 use crate::platform::btf::read_object_map_bytes;
-use crate::platform::capabilities::attempt_loss_exact;
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, PreflightFacts, detect_environment,
     platform_cell_for_capability, unknown_cell_remedy,
@@ -2040,16 +2039,6 @@ fn assess_doctor_inner(
             if entry.evidence.len() < 64 {
                 entry.evidence.push(line.clone());
             }
-        }
-        if entry.id == CAP_ATTEMPT_TRACE
-            && entry.status == "available-load-unchecked"
-            && !attempt_loss_exact(&env.kernel.release)
-            && entry.evidence.len() < 64
-        {
-            entry.evidence.push(
-                "attempt loss counts are a lower bound before 6.7: trace_call_bpf skipped programs without counting them"
-                    .to_string(),
-            );
         }
         if entry.id == CAP_CENSUS && entry.evidence.len() < 64 {
             // Per-row profile attribution: the row names the

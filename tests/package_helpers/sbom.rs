@@ -314,6 +314,7 @@ fn payload_covered(name: &str) -> bool {
         || name == "bpf/host_ghcb.bpf.o"
         || name == "bpf/host_tdx.bpf.o"
         || name == "bpf/host_vmbus.bpf.o"
+        || name == "bpf/loss_check.bpf.o"
 }
 
 #[allow(clippy::too_many_arguments)]

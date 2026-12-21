@@ -44,6 +44,7 @@ use super::lifetimes::{
 };
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
+use super::loss_check::{LossCheck, check_live};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
@@ -57,7 +58,6 @@ use crate::model::session::EvidenceItem;
 use crate::model::validate::check_opaque_id;
 use crate::platform::artifact_files::{join_root, open_bridge_snapshot, restore_capture_ownership};
 use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
-use crate::platform::capabilities::attempt_loss_exact;
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
     GuestInfo, HypervInfo, KernelInfo, detect_environment, platform_cell_for_capability,
@@ -2358,17 +2358,20 @@ fn value_item(source: String, value: String) -> EvidenceItem {
     }
 }
 
-/// Attempt-loss bound item on kernels before 6.7, else empty.
-pub fn attempt_loss_evidence(release: &str) -> Vec<EvidenceItem> {
-    let mut out = Vec::new();
-    if attempt_loss_exact(release) {
-        return out;
+/// Attempt-loss items from the live check: its result, plus a bound
+/// item unless the kernel was seen to count skipped programs.
+pub fn attempt_loss_evidence(release: &str, check: &LossCheck) -> Vec<EvidenceItem> {
+    let mut out = vec![value_item(
+        "attempt.loss_check".to_string(),
+        check.provenance(),
+    )];
+    if check.lower_bound() {
+        out.push(EvidenceItem {
+            item_type: "attempt-loss-bound".to_string(),
+            source: format!("kernel {release}"),
+            interpretation: check.reason(),
+        });
     }
-    out.push(EvidenceItem {
-        item_type: "attempt-loss-bound".to_string(),
-        source: format!("kernel {release}"),
-        interpretation: "attempt loss counts are a lower bound before 6.7: trace_call_bpf skipped programs without counting them".to_string(),
-    });
     out
 }
 
@@ -3614,11 +3617,13 @@ pub fn run_collector_with<W: WriterSource>(
         "capabilities.selected".to_string(),
         decision.selected_caps.clone(),
     ));
-    let loss_bound = attempt_loss_evidence(&env.kernel.release);
-    for item in &loss_bound {
-        cfg.evidence.push(item.clone());
+    if cfg.has_attempt {
+        let check = check_live();
+        cfg.evidence
+            .extend(attempt_loss_evidence(&env.kernel.release, &check));
+        cfg.attempt_loss_lower_bound = check.lower_bound();
+        cfg.attempt_loss_reason = check.reason();
     }
-    cfg.attempt_loss_lower_bound = !attempt_loss_exact(&env.kernel.release);
     for (word, channel) in &decision.channels {
         append_channel_evidence(&mut cfg.evidence, word, channel);
     }
@@ -4774,11 +4779,19 @@ mod tests {
 
     #[test]
     fn attempt_loss_evidence_matrix() {
-        assert!(attempt_loss_evidence("7.3.0").is_empty());
-        let old = attempt_loss_evidence("6.1.0");
-        assert_eq!(old.len(), 1);
-        assert_eq!(old[0].item_type, "attempt-loss-bound");
-        assert!(old[0].interpretation.contains("lower bound before 6.7"));
+        let exact = attempt_loss_evidence("7.3.0", &crate::capture::loss_check::LossCheck::Exact);
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].source, "attempt.loss_check");
+        assert!(exact[0].interpretation.starts_with("exact: "));
+        let old =
+            attempt_loss_evidence("5.14.0", &crate::capture::loss_check::LossCheck::LowerBound);
+        assert_eq!(old.len(), 2);
+        assert_eq!(old[1].item_type, "attempt-loss-bound");
+        assert!(
+            old[1]
+                .interpretation
+                .starts_with(crate::capture::loss_check::LOWER_BOUND_PHRASE)
+        );
     }
 
     struct NullWriter;

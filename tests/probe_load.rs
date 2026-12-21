@@ -13,7 +13,7 @@
 //! refusal fails the test: the live checks would admit the hook, and
 //! then the probe could not load. No kernel version is consulted.
 
-use aya::programs::{FEntry, FExit, Iter, ProgramError, SocketFilter, TracePoint};
+use aya::programs::{FEntry, FExit, Iter, KProbe, ProgramError, SocketFilter, TracePoint};
 use aya::{Btf, EbpfLoader};
 use aya_obj::{Object, ProgramSection};
 use memveil::capture::host::frozen_sig_for;
@@ -24,7 +24,7 @@ use memveil::platform::runtime::embedded_object;
 use std::collections::BTreeMap;
 
 /// Every embedded object kind.
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 12] = [
     "attempt",
     "lifecycle",
     "copy",
@@ -36,6 +36,7 @@ const KINDS: [&str; 11] = [
     "host-ghcb",
     "host-tdx",
     "host-vmbus",
+    "loss-check",
 ];
 
 /// Section names by index, fail-closed.
@@ -218,6 +219,7 @@ fn every_probe_program_loads_on_this_kernel() {
                 ProgramSection::Iter { .. } => {
                     <&mut Iter>::try_from(raw).map(|prog| prog.load(fn_name, &btf))
                 }
+                ProgramSection::KProbe => <&mut KProbe>::try_from(raw).map(|prog| prog.load()),
                 ProgramSection::TracePoint => {
                     <&mut TracePoint>::try_from(raw).map(|prog| prog.load())
                 }
@@ -258,5 +260,18 @@ fn every_probe_program_loads_on_this_kernel() {
         "the kernel refused {} probe program(s):\n{}",
         refused.len(),
         refused.join("\n")
+    );
+}
+
+#[test]
+#[ignore = "needs root: run with --ignored in a VM or CI runner"]
+fn loss_check_decides_on_this_kernel() {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    assert_eq!(unsafe { libc::geteuid() }, 0, "loss check needs root");
+    let check = memveil::capture::loss_check::check_live();
+    println!("loss-check: {}", check.provenance());
+    assert!(
+        !matches!(check, memveil::capture::loss_check::LossCheck::Unknown(_)),
+        "the attempt-loss check could not decide: {check:?}"
     );
 }

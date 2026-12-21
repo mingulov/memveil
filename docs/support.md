@@ -313,9 +313,14 @@ Capabilities have no kernel-version floor: the live checks
 decide. On mainline 6.0 through 6.10 some lifecycle hooks are
 missing and `swiotlb_bounce` takes other arguments, so lifecycle
 and copy requests there refuse naming the hook; distribution
-kernels with the backported hooks pass. Attempt loss counts bind
-strictly from 6.7 and read a partial lower bound on 6.0
-through 6.6. 7.3 is a qualification ceiling, not a code refusal ceiling.
+kernels with the backported hooks pass. Whether attempt loss counts
+are exact is also checked live: before the window, `record` loads a
+small trial object that makes the kernel skip one probe program the
+way it skips the attempt hook, then reads whether the skip was counted
+(`attempt.loss_check`).
+Counts are exact only when it was; otherwise they are a lower bound
+and the quality rows say so. Mainline counts these skips from 6.7.
+7.3 is a qualification ceiling, not a code refusal ceiling.
 Kernels above
 it still need live semantic admission and a machine-local `local-auto`
 receipt, and never become support claims without exact-artifact booted

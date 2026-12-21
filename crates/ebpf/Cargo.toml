@@ -68,6 +68,10 @@ path = "src/bin/host_tdx.rs"
 name = "memveil-ebpf-host-vmbus"
 path = "src/bin/host_vmbus.rs"
 
+[[bin]]
+name = "memveil-ebpf-loss-check"
+path = "src/bin/loss_check.rs"
+
 [profile.release]
 panic = "abort"
 lto = true

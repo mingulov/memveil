@@ -724,6 +724,8 @@ def main():
         "bin/host_ghcb.rs": (0, 1, 0),
         "bin/host_tdx.rs": (0, 1, 0),
         "bin/host_vmbus.rs": (0, 0, 0),
+        # One byte of its own map, to make the kernel skip a kprobe.
+        "bin/loss_check.rs": (1, 0, 0),
     }
     got_files = sorted(
         os.path.relpath(p, os.path.join(RUST, "crates", "ebpf", "src"))
