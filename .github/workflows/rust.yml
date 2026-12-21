@@ -2,9 +2,11 @@
 # Rust gates: supply-chain policy (cargo-deny over the root
 # and eBPF manifests), formatting (cargo fmt --check), lints
 # (clippy with warnings denied), the full workspace test
-# suite, and the audited offline pytest selection
-# (tests/pytest-ci-selection.json).
-# Unprivileged; safe for pull requests.
+# suite, the audited offline pytest selection
+# (tests/pytest-ci-selection.json), and the probe-load lane:
+# every probe program through the kernel verifier, as root
+# on the throwaway runner and in VMs of pinned kernels.
+# Safe for pull requests: root stays on the runner.
 #
 # Toolchain pins, matching the tree: Rust 1.100.0 plus
 # nightly-2026-05-20 for the eBPF child build
@@ -261,3 +263,60 @@ jobs:
           python3 -m pytest "${FILES[@]}" -q -rs 2>&1 | tee pytest-ci.log
           test "${PIPESTATUS[0]}" -eq 0
           python3 tools/pytest_skip_gate.py tests/pytest-ci-expected-skips.json pytest-ci.log
+
+  probe-load:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            jq qemu-system-x86 virtme-ng
+          vng --version
+          # vng boots guests through KVM.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -w /dev/kvm
+      - name: Install Rust toolchains
+        run: |
+          curl -fsSL -o /tmp/rustup-init \
+            https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+          curl -fsSL -o /tmp/rustup-init.sha256 \
+            https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
+          (cd /tmp && sha256sum --check rustup-init.sha256)
+          chmod +x /tmp/rustup-init
+          /tmp/rustup-init -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install nightly-2026-05-20 --profile minimal \
+            --component rust-src
+      - name: Install bpf-linker 0.10.4
+        run: env -u RUSTUP_TOOLCHAIN cargo install bpf-linker --version 0.10.4 --locked
+      - name: Load every probe on the runner kernel
+        run: |
+          set -euo pipefail
+          export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
+          BIN=$(cargo test --locked --test probe_load --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "probe_load") | .executable')
+          test -x "$BIN"
+          sudo "$BIN" --ignored --nocapture --test-threads=1
+      - name: Load every probe on pinned kernels in VMs
+        run: |
+          export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
+          tools/vm-probe-load --log-dir probe-load-logs 6.0 6.12 7.3-rc3
+      - name: Upload guest logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: probe-load-logs
+          path: probe-load-logs/
+          if-no-files-found: warn
+          retention-days: 7

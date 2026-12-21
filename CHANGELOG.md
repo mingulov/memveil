@@ -82,6 +82,10 @@ recording when there are more than 65,536 records. It used to keep only the
 first ones, about 8 seconds of GHCB calls. Totals stay exact, and the capture
 names the sample stride.
 
+CI now loads every probe program through the kernel verifier, on the runner's
+kernel and in VMs of pinned 6.0, 6.12 and 7.3 kernels. `tools/vm-probe-load`
+runs the same check locally.
+
 `conversion-journal` used to take 10 to 15 seconds to start, while its window
 had already begun: conversions in that time were missed, and a short capture
 could miss all of them. Its probes now load in under a second, and a journal
