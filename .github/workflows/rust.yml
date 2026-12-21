@@ -286,7 +286,7 @@ jobs:
             > /tmp/vng-req.txt
           /tmp/vng/bin/pip install --no-deps --require-hashes -r /tmp/vng-req.txt
           PATH=/tmp/vng/bin:$PATH vng --version
-          PATH=/tmp/vng/bin:$PATH virtme-run --version
+          test "$(PATH=/tmp/vng/bin:$PATH command -v virtme-run)" = /tmp/vng/bin/virtme-run
           # vng boots guests through KVM.
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm.rules
