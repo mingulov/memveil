@@ -13,7 +13,7 @@
       "window_epoch",
       "nesting_depth"
     ],
-    "helper": "bpf_get_current_task_btf",
+    "helper": "bpf_get_current_task",
     "btf_field": "task_struct.start_boottime:u64",
     "read": "bounded CO-RE u64 read; error refuses pairing",
     "persistence": "none; bounded BPF memory only",

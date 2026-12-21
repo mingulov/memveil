@@ -47,7 +47,7 @@
 
 use aya_ebpf::{
     bindings::BPF_NOEXIST,
-    helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel, generated::bpf_get_current_task_btf},
+    helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel, generated::bpf_get_current_task},
     macros::{fentry, fexit, map},
     maps::{Array, HashMap, PerCpuArray, RingBuf},
     programs::{FEntryContext, FExitContext},
@@ -354,8 +354,11 @@ fn mv_release() {
 /// refuse pairing (0).
 #[inline(never)]
 fn mv_key(epoch: u64, out: &mut HtTaskKey) -> u64 {
-    let task = unsafe { bpf_get_current_task_btf() };
-    if task.is_null() {
+    // The task address as a plain number: adding a run-time
+    // offset to the typed task pointer is refused by older
+    // verifiers (6.12), so the birth read goes through the helper.
+    let task = unsafe { bpf_get_current_task() };
+    if task == 0 {
         mv_count(HT_CNT_IDENTITY_FAILURE);
         return 0;
     }
@@ -375,12 +378,11 @@ fn mv_key(epoch: u64, out: &mut HtTaskKey) -> u64 {
         mv_count(HT_CNT_IDENTITY_FAILURE);
         return 0;
     }
-    let birth =
-        unsafe { bpf_probe_read_kernel((task as *const u8).add(off as usize) as *const u64) };
+    let birth = unsafe { bpf_probe_read_kernel(task.wrapping_add(off) as *const u64) };
     match birth {
         Ok(birth) => {
             *out = HtTaskKey {
-                task: task as u64,
+                task,
                 birth,
                 epoch,
                 depth: 0,

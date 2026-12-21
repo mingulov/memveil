@@ -373,8 +373,9 @@ def audit_buffers_user_reads(code):
 # is covered. This pins source inventory, not verifier or hardware approval.
 HOST_HELPERS = {
     "bin/host_ghcb.rs": {"bpf_ktime_get_ns": 2, "bpf_get_smp_processor_id": 2,
-                         "bpf_get_current_task_btf": 1},
-    "bin/host_tdx.rs": {"bpf_ktime_get_ns": 3, "bpf_get_current_task_btf": 1,
+                         "bpf_get_current_task": 1,
+                         "bpf_probe_read_kernel": 1},
+    "bin/host_tdx.rs": {"bpf_ktime_get_ns": 3, "bpf_get_current_task": 1,
                         "bpf_probe_read_kernel": 1, "func_arg_cnt": 5},
     "bin/host_vmbus.rs": {"bpf_ktime_get_ns": 1},
 }
@@ -426,8 +427,7 @@ def host_inventory(base, code):
         return False
     if base != "bin/host_vmbus.rs":
         # Both pairing paths consult only the BTF-resolved task birth word.
-        read = "read_volatile" if base == "bin/host_ghcb.rs" else "bpf_probe_read_kernel"
-        if f"{read}((taskas*constu8).add(offasusize)as*constu64)" not in compact_code(code):
+        if "bpf_probe_read_kernel(task.wrapping_add(off)as*constu64)" not in compact_code(code):
             return False
     else:
         slots = Counter(re.findall(r"\bmv_read_([ui]32)\(ctx, SLOT_([A-Z_]+)\)", code))
@@ -703,7 +703,7 @@ def main():
     # maps and only tokens, generations, ino identities,
     # tags, sizes, counts, timestamps, and boolean results
     # cross the ring. GHCB and TDX each have one task-birth word
-    # (volatile and checked-width respectively), and VMBus uses only
+    # (a checked-width read), and VMBus uses only
     # its two typed tracepoint slot readers (separately frozen above).
     read_sites = {
         "attempt.rs": (1, 0, 0),
@@ -718,7 +718,7 @@ def main():
         "bin/lifetimes.rs": (0, 1, 0),
         "bin/dma.rs": (0, 5, 0),
         "bin/shared_buffers.rs": (2, 11, 0),
-        "bin/host_ghcb.rs": (0, 0, 1),
+        "bin/host_ghcb.rs": (0, 1, 0),
         "bin/host_tdx.rs": (0, 1, 0),
         "bin/host_vmbus.rs": (0, 0, 0),
     }

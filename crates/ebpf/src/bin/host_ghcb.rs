@@ -12,7 +12,7 @@
 //!
 //! `#VC` context keeps a short helper allowlist: these two
 //! programs may call only `bpf_get_smp_processor_id`,
-//! `bpf_ktime_get_ns`, `bpf_get_current_task_btf`, one
+//! `bpf_ktime_get_ns`, `bpf_get_current_task`, one
 //! `bpf_probe_read_kernel` of the birth timestamp at the
 //! host-resolved offset, map lookup/update/delete on this
 //! bin's own maps, ringbuf reserve/submit/discard, and the
@@ -21,8 +21,9 @@
 //! entry reads no arguments and the exit reads only the return
 //! value, so there is nothing to drift-check. The birth read
 //! cannot be a direct load: the verifier refuses a run-time
-//! offset from the task pointer. The TDX object makes the same
-//! read in `#VE` context.
+//! offset from the typed task pointer, so the task address is
+//! read as a number. The TDX object makes the same read in
+//! `#VE` context.
 //!
 //! The per-CPU recursion guard (`mv_ht_guard`, entry 0 names
 //! this CPU's cell) drops nested entries: a nested entry
@@ -54,7 +55,7 @@ use aya_ebpf::{
     bindings::BPF_NOEXIST,
     helpers::{
         bpf_ktime_get_ns, bpf_probe_read_kernel,
-        generated::{bpf_get_current_task_btf, bpf_get_smp_processor_id},
+        generated::{bpf_get_current_task, bpf_get_smp_processor_id},
     },
     macros::{fentry, fexit, map},
     maps::{Array, HashMap, PerCpuArray, RingBuf},
@@ -318,15 +319,15 @@ fn mv_release() {
 /// Build the pairing key for the current task into `out` (1), or
 /// refuse pairing (0).
 ///
-/// The birth timestamp reads through a direct volatile 8-byte
-/// load at the host-resolved offset: the frozen GHCB helper
-/// allowlist bans every `bpf_probe_read_*` spelling, so the
-/// bounded read at the usability-checked offset is the whole
-/// identity read. The shared usability rule still gates it.
+/// The birth timestamp reads through `bpf_probe_read_kernel` at
+/// the host-resolved offset; the shared usability rule gates it.
 #[inline(never)]
 fn mv_key(epoch: u64, out: &mut HtTaskKey) -> u64 {
-    let task = unsafe { bpf_get_current_task_btf() };
-    if task.is_null() {
+    // The task address as a plain number: adding a run-time
+    // offset to the typed task pointer is refused by older
+    // verifiers (6.12), so the birth read goes through the helper.
+    let task = unsafe { bpf_get_current_task() };
+    if task == 0 {
         mv_count(HT_CNT_IDENTITY_FAILURE);
         return 0;
     }
@@ -345,19 +346,15 @@ fn mv_key(epoch: u64, out: &mut HtTaskKey) -> u64 {
         mv_count(HT_CNT_IDENTITY_FAILURE);
         return 0;
     }
-    // The verifier refuses a direct load at a run-time offset from
-    // the task pointer, so the birth read goes through the helper.
-    let birth =
-        match unsafe { bpf_probe_read_kernel((task as *const u8).add(off as usize) as *const u64) }
-        {
-            Ok(birth) => birth,
-            Err(_) => {
-                mv_count(HT_CNT_IDENTITY_FAILURE);
-                return 0;
-            }
-        };
+    let birth = match unsafe { bpf_probe_read_kernel(task.wrapping_add(off) as *const u64) } {
+        Ok(birth) => birth,
+        Err(_) => {
+            mv_count(HT_CNT_IDENTITY_FAILURE);
+            return 0;
+        }
+    };
     *out = HtTaskKey {
-        task: task as u64,
+        task,
         birth,
         epoch,
         depth: 0,
