@@ -174,6 +174,9 @@ ALLOWED_FLAGS = {
     "--assessment", "--completed-bytes", "--context", "--deadline", "--epoch", "--expect", "--explain",
     "--input-class", "--observe-after-ms", "--require-channels",
     "--source", "--source-profile", "--vary", "--workload",
+    # Reloads the sev-guest module before the window under trial journal
+    # probes; records only share and restore counts, never their pages.
+    "--exercise-sev-guest",
 }
 
 # SUDO_UID/SUDO_GID reviewed 2026-10-11: read once by
