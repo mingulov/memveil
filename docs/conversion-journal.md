@@ -262,7 +262,8 @@ separate from the 72-byte exported wire; its reserved word is always zero. No co
 
 Pinned [sched.h](https://github.com/gregkh/linux/blob/458c6079fc1d41d564c37679c8ace02cd83ee817/include/linux/sched.h)
 defines `start_boottime` as u64. The provisional profile binds its source hash
-and requires `bpf_get_current_task_btf` plus an exact BTF/CO-RE bounded u64 read.
+and requires `bpf_get_current_task` plus a bounded u64 read through
+`bpf_probe_read_kernel` at the `start_boottime` offset taken from BTF.
 These are source/helper assumptions until actual load/read/attachment evidence.
 A missing helper, field, failed read, identity mismatch or exhausted map refuses
 pairing and records uncertainty. The pointer remains only in bounded BPF memory;
