@@ -9348,6 +9348,14 @@ impl Collector {
                         &format!("detail_drops={}", self.host_data.detail_drops),
                     );
                 }
+                if self.host_data.stride > 1 {
+                    // Kept detail is one in `stride`, spread over the window.
+                    Self::provenance(
+                        &mut out,
+                        "host-interfaces",
+                        &format!("detail_sample_stride={}", self.host_data.stride),
+                    );
+                }
                 if self.host_data.identity_failures > 0 {
                     Self::provenance(
                         &mut out,
