@@ -71,6 +71,12 @@ bounds check compiled: older verifiers refuse an offset added to the typed task
 pointer. They now read the task address as a number, and load on 6.11, 6.12,
 6.18 and 7.0 to 7.3.
 
+The Hyper-V VMBus host probe could not load on any kernel: 16 of its 17
+programs added a tracefs field offset with no upper bound to the tracepoint
+context, which the verifier refuses. The offset is now bounded to the 2,048-byte
+tracepoint record, and `doctor` and admission refuse a format whose fields sit
+outside it.
+
 `conversion-journal` used to take 10 to 15 seconds to start, while its window
 had already begun: conversions in that time were missed, and a short capture
 could miss all of them. Its probes now load in under a second, and a journal

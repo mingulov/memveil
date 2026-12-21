@@ -59,6 +59,7 @@ use aya::programs::fexit::FExitLinkId;
 use aya::programs::trace_point::TracePointLinkId;
 use aya::programs::{FEntry, FExit, TracePoint};
 use aya::{Btf, Ebpf, EbpfLoader};
+use memveil_ebpf_common::mv_ht_vb_field_offset_usable;
 use memveil_ebpf_common::{
     Host, MV_HT_GHCB_USE, MV_HT_SOURCE_GHCB, MV_HT_SOURCE_TDX_CONVERSIONS, MV_HT_SOURCE_TDX_VE,
     MV_HT_SOURCE_VMBUS, MV_HT_TDX_REQUEST, MV_HT_TDX_RESULT, MV_HT_VE_OBSERVE, MV_HT_VMBUS_CLOSE,
@@ -980,6 +981,25 @@ fn probe_btf_hook(btf: Option<&[u8]>, function: &str) -> HostHookVerdict {
     }
 }
 
+/// Offsets of the wanted fields in slot order, or `None` when one
+/// is missing, changed size or sign, or sits where the probe
+/// cannot read it.
+fn vmbus_field_offsets(fields: &[HostFormatField], wanted: &[VmbusReadField]) -> Option<Vec<u64>> {
+    let mut offsets = Vec::new();
+    for want in wanted {
+        let found = fields.iter().find(|field| field.name == want.name)?;
+        let offset = u64::try_from(found.offset).ok()?;
+        if found.size != want.size
+            || found.signed != want.signed
+            || !mv_ht_vb_field_offset_usable(offset)
+        {
+            return None;
+        }
+        offsets.push(offset);
+    }
+    Some(offsets)
+}
+
 /// Verdict plus probed offsets for one `hyperv:`
 /// event: the `id` and `format` files must both
 /// read, and every read field must sit at its
@@ -1025,16 +1045,9 @@ fn probe_vmbus_event(
     let Some(fields) = parse_host_format(&format_bytes) else {
         return failed(HostHookDetail::FieldDrift);
     };
-    let mut offsets = Vec::new();
-    for want in wanted {
-        let Some(found) = fields.iter().find(|field| field.name == want.name) else {
-            return failed(HostHookDetail::FieldDrift);
-        };
-        if found.size != want.size || found.signed != want.signed || found.offset < 0 {
-            return failed(HostHookDetail::FieldDrift);
-        }
-        offsets.push(found.offset as u64);
-    }
+    let Some(offsets) = vmbus_field_offsets(&fields, wanted) else {
+        return failed(HostHookDetail::FieldDrift);
+    };
     (
         HostHookVerdict {
             hook,
@@ -3173,6 +3186,31 @@ mod tests {
         assert_eq!(slots.len(), want.len());
         for (index, pair) in want.iter().enumerate() {
             assert_eq!(slots[index], *pair, "slot {index}");
+        }
+    }
+
+    #[test]
+    fn vmbus_offsets_must_be_readable_by_the_probe() {
+        let want = [VmbusReadField {
+            name: "child_relid",
+            size: 4,
+            signed: false,
+        }];
+        let field = |offset| HostFormatField {
+            name: "child_relid".to_string(),
+            offset,
+            size: 4,
+            signed: false,
+        };
+        assert_eq!(vmbus_field_offsets(&[field(8)], &want), Some(vec![8]));
+        assert_eq!(vmbus_field_offsets(&[field(2044)], &want), Some(vec![2044]));
+        // Inside the common header, past the record, or negative.
+        for offset in [-1, 0, 7, 2045, 4096] {
+            assert_eq!(
+                vmbus_field_offsets(&[field(offset)], &want),
+                None,
+                "{offset}"
+            );
         }
     }
 
