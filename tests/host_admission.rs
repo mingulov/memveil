@@ -236,40 +236,28 @@ fn host_gate_zero_refuses_unrequested() {
 }
 
 #[test]
-fn host_gate_one_enforces_floor() {
-    // Below-floor and unparseable releases refuse with the
-    // floor text; at-floor releases proceed past gate 1.
+fn host_release_alone_never_refuses() {
+    // The binding and the live checks decide; a release string,
+    // even an unparseable one, is never a gate.
     let (binding, _) = bound_pair();
-    for release in ["6.10.14", "5.15.0", "", "bogus"] {
+    for release in [
+        "5.14.0-775.el9.x86_64",
+        "5.15.0",
+        "6.10.14",
+        "6.11.0",
+        "7.2.13",
+        "",
+        "bogus",
+    ] {
         let mut evidence = bound_pair().1;
         evidence.release = release.to_string();
-        match admit_host(host_only(), &binding, &evidence) {
-            HostDispatch::Refused(refusal) => {
-                assert_eq!(refusal.reason, BINDING_CODE, "{release}");
-                if release.is_empty() || release == "bogus" {
-                    assert!(
-                        refusal.fix.contains("unparseable"),
-                        "{release}: {}",
-                        refusal.fix
-                    );
-                } else {
-                    assert!(refusal.fix.contains("6.11"), "{release}: {}", refusal.fix);
-                }
-            }
-            HostDispatch::Ready(_) => panic!("release {release:?} admitted below the floor"),
-        }
-    }
-    for release in ["6.11.0", "7.2.13", "9.9.9-test"] {
-        let mut evidence = bound_pair().1;
-        evidence.release = release.to_string();
-        match admit_host(host_only(), &binding, &evidence) {
-            HostDispatch::Refused(refusal) => assert!(
-                !refusal.fix.contains("6.11") && !refusal.fix.contains("unparseable"),
-                "release {release:?} stopped at the floor: {}",
-                refusal.fix
+        assert!(
+            matches!(
+                admit_host(host_only(), &binding, &evidence),
+                HostDispatch::Ready(_)
             ),
-            HostDispatch::Ready(_) => {}
-        }
+            "release {release:?} refused by its version"
+        );
     }
 }
 

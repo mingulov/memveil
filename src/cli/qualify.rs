@@ -33,7 +33,6 @@ use crate::model::session::parse_session;
 use crate::platform::artifact_files::{
     BridgeSnapshot, join_root, open_bridge_snapshot, open_object_snapshot, read_bound_child,
 };
-use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
 use crate::platform::clock::wall_ns;
 use crate::platform::evidence::{KernelInfo, detect_environment};
 use crate::platform::narrow::{
@@ -489,11 +488,6 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
     let env = detect_environment(&reader);
     if !env.kernel.eligible_floor {
         return refuse_plan(format!("kernel {} below floor 6.0", env.kernel.release));
-    }
-    for cap in &ask.caps {
-        if !cap_floor_ok(cap, &env.kernel.release) {
-            return refuse_plan(cap_floor_refusal(cap, &env.kernel.release));
-        }
     }
     let named = match load_profiles_named(profiles_dir) {
         Ok(named) => named,
@@ -1733,15 +1727,12 @@ mod tests {
     }
 
     #[test]
-    fn plan_lc_below_611_refuses() {
+    fn plan_lc_on_68_is_decided_by_profiles_not_a_version_floor() {
         let mut opts = base_opts();
         opts.capabilities = "attempt-trace,mapping-lifecycle".to_string();
         let plan = plan_qualification(&repo("tests/fixtures/qualify/host-68"), &pdir(), &opts);
         assert!(!plan.ok);
-        assert_eq!(
-            plan.refusal,
-            "capability mapping-lifecycle needs kernel 6.11+ (this kernel: 6.8.0-test)"
-        );
+        assert_eq!(plan.refusal, "no profile covers this kernel");
     }
 
     #[test]

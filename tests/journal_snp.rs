@@ -685,12 +685,11 @@ fn snp_unadmitted_status_refuses_despite_admitted_class() {
 }
 
 #[test]
-fn snp_subfloor_selection_refuses_floor() {
-    // A pre-6.11 release refuses at the floor leg before
-    // status, bindings, or runtime matter: the fixture
-    // root carries a 6.0 release with its own config and
-    // BTF bytes bound exactly, so only the floor can
-    // refuse.
+fn snp_old_release_passes_every_binding_leg() {
+    // A 6.0 release is no gate: the fixture root carries
+    // its own config and BTF bytes bound exactly, so the
+    // binding legs pass and the runtime leg (no SNP guest
+    // here) is the first to refuse.
     let arch = std::env::consts::ARCH.to_string();
     // SAFETY: sysconf with a valid name; -1 means unknown.
     let pages = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
@@ -740,10 +739,10 @@ fn snp_subfloor_selection_refuses_floor() {
         &mut writer,
     );
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
-    assert_eq!(result.diagnostic, BINDING_CODE);
+    assert_eq!(result.diagnostic, "journal_runtime_technology_not_bound");
     assert!(
-        result.fix.contains("6.11"),
-        "floor-leg fix names the gate: {}",
+        !result.fix.contains("6.11") && !result.fix.contains("needs kernel"),
+        "no version in the fix: {}",
         result.fix
     );
     assert!(!out.exists());

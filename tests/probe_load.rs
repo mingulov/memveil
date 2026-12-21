@@ -7,33 +7,37 @@
 //! `--ignored` in a throwaway VM or CI runner. It prints one
 //! `probe-load:` line per program. A program whose attach target is not
 //! in this kernel's BTF is `absent`, not a failure: the product refuses
-//! that hook by its live checks. Below a capability's kernel floor the
-//! product never loads the object, so results there are informational.
-//! Any other refusal fails the test.
+//! that hook by its live checks. A refused program whose target this
+//! kernel declares with other arguments than every signature the product
+//! knows is `differs`: the live checks refuse that hook too. Below the
+//! program's 6.0 floor results are informational. Any other refusal
+//! fails the test: the live checks would admit the hook, and then the
+//! probe could not load.
 
 use aya::programs::{FEntry, FExit, Iter, ProgramError, SocketFilter, TracePoint};
 use aya::{Btf, EbpfLoader};
 use aya_obj::{Object, ProgramSection};
-use memveil::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
-    CAP_HOST_INTERFACES, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS,
-};
-use memveil::platform::capabilities::cap_floor_ok;
+use memveil::capture::host::frozen_sig_for;
+use memveil::platform::btf::read_btf_func_sig;
+use memveil::platform::evidence::{parse_kernel_triple, triple_ge};
+use memveil::platform::live_hooks::SET_MEMORY_HOOKS;
+use memveil::platform::profiles::{frozen_sig_matches, parse_profile_bytes};
 use memveil::platform::runtime::embedded_object;
+use std::collections::BTreeMap;
 
-/// Every embedded object kind with the capability that loads it.
-const KINDS: [(&str, &str); 11] = [
-    ("attempt", CAP_ATTEMPT_TRACE),
-    ("lifecycle", CAP_MAPPING_LIFECYCLE),
-    ("copy", CAP_COPY_ACTUAL),
-    ("journal", CAP_CONVERSION_JOURNAL),
-    ("direct-map", CAP_CENSUS),
-    ("lifetimes", CAP_OBJECT_LIFETIMES),
-    ("dma", CAP_DMA_PATHS),
-    ("buffers", CAP_SHARED_BUFFERS),
-    ("host-ghcb", CAP_HOST_INTERFACES),
-    ("host-tdx", CAP_HOST_INTERFACES),
-    ("host-vmbus", CAP_HOST_INTERFACES),
+/// Every embedded object kind.
+const KINDS: [&str; 11] = [
+    "attempt",
+    "lifecycle",
+    "copy",
+    "journal",
+    "direct-map",
+    "lifetimes",
+    "dma",
+    "buffers",
+    "host-ghcb",
+    "host-tdx",
+    "host-vmbus",
 ];
 
 /// Section names by index, fail-closed.
@@ -97,6 +101,68 @@ fn refusal_text(error: &ProgramError) -> String {
     }
 }
 
+/// Every signature the product checks traced functions against: the
+/// packaged profiles, the host hooks, and the conversion wrappers.
+fn known_signatures() -> BTreeMap<String, Vec<String>> {
+    let mut known: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut dirs = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/profiles"
+    ))];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)
+            .expect("profiles directory")
+            .flatten()
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let Ok(profile) = parse_profile_bytes(&std::fs::read(&path).expect("profile")) else {
+                continue;
+            };
+            for hook in profile.hooks.iter().filter(|h| h.kind == "tracing") {
+                let sigs = known.entry(hook.function.clone()).or_default();
+                sigs.push(hook.signature.clone());
+                sigs.extend(hook.signature_alt.iter().cloned());
+            }
+        }
+    }
+    for (function, signature) in SET_MEMORY_HOOKS {
+        known
+            .entry(function.to_string())
+            .or_default()
+            .push(signature.to_string());
+    }
+    for function in [
+        "sev_es_ghcb_hv_call",
+        "tdx_enc_status_change_prepare",
+        "tdx_enc_status_change_finish",
+        "tdx_handle_virt_exception",
+    ] {
+        let signature = frozen_sig_for(function).expect("host hook signature");
+        known
+            .entry(function.to_string())
+            .or_default()
+            .push(signature.to_string());
+    }
+    known
+}
+
+/// True when this kernel declares `function` with other arguments than
+/// every known signature, so the live checks refuse it.
+fn declared_differently(btf: &[u8], known: &BTreeMap<String, Vec<String>>, function: &str) -> bool {
+    let Some(sigs) = known.get(function) else {
+        return false;
+    };
+    let live = read_btf_func_sig(btf, function);
+    live.ok
+        && !sigs
+            .iter()
+            .any(|sig| frozen_sig_matches(&live, sig, function))
+}
+
 /// Classify a load result: a target missing from kernel BTF is absent.
 fn outcome(result: Result<(), ProgramError>) -> Outcome {
     match result {
@@ -115,15 +181,17 @@ fn every_probe_program_loads_on_this_kernel() {
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").expect("kernel release");
     let release = release.trim();
     println!("probe-load: kernel {release}");
+    let raw_btf = std::fs::read("/sys/kernel/btf/vmlinux").expect("kernel BTF bytes");
+    let known = known_signatures();
+    // Below the program floor the product never loads any object.
+    let floor = if triple_ge(&parse_kernel_triple(release), 6, 0) {
+        ""
+    } else {
+        " (below the floor, informational)"
+    };
     let mut refused = Vec::new();
-    let (mut loaded, mut absent, mut below) = (0usize, 0usize, 0usize);
-    for (kind, cap) in KINDS {
-        // Below the floor the product never loads this object.
-        let floor = if cap_floor_ok(cap, release) {
-            ""
-        } else {
-            " (below the floor, informational)"
-        };
+    let (mut loaded, mut absent, mut differs, mut below) = (0usize, 0usize, 0usize, 0usize);
+    for kind in KINDS {
         let bytes = embedded_object(kind).expect("embedded object");
         let object = Object::parse(bytes).expect("object parses");
         let sections = section_names(bytes).expect("section headers");
@@ -181,6 +249,12 @@ fn every_probe_program_loads_on_this_kernel() {
                     absent += 1;
                     println!("{line}: absent ({why})");
                 }
+                Outcome::Refused(why)
+                    if floor.is_empty() && declared_differently(&raw_btf, &known, fn_name) =>
+                {
+                    differs += 1;
+                    println!("{line}: differs (other arguments on this kernel): {why}");
+                }
                 Outcome::Refused(why) if floor.is_empty() => {
                     println!("{line}: refused: {why}");
                     refused.push(format!("{kind} {name}: {why}"));
@@ -201,7 +275,7 @@ fn every_probe_program_loads_on_this_kernel() {
         }
     }
     println!(
-        "probe-load: total loaded {loaded} absent {absent} refused {} below-floor {below}",
+        "probe-load: total loaded {loaded} absent {absent} differs {differs} refused {} below-floor {below}",
         refused.len()
     );
     assert!(loaded > 0, "no program loaded on {release}");

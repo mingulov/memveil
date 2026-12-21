@@ -485,5 +485,5 @@ hooks, so a sync record never precedes a live bounce hook.
   admitting profile's narrow bindings (or failing the live
   interface checks for an unbound reference): refused, never
   degraded.
-- Other architectures and kernels below the 6.11 lifecycle
-  floor: no hooks are admitted there.
+- Other architectures, and kernels whose hooks are missing or take
+  other arguments (mainline before 6.11): no hooks are admitted there.

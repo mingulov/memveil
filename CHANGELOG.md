@@ -91,6 +91,16 @@ so the wakeup did nothing, but on SEV-SNP and TDX its IPI is itself a host call:
 it re-entered the probe while it ran, and the kernel skipped those nested calls.
 A 40-second SEV-SNP recording missed about 9% of GHCB calls this way.
 
+Capabilities no longer refuse by kernel version. The 6.11 floor for
+lifecycle, copy, the conversion journal, object lifetimes, dma-paths,
+shared-buffers and host-interfaces is gone: the live checks decide (hooks
+in BTF with the expected arguments, one copy of each, and the profile's
+bindings), so distribution kernels with backported hooks are no longer
+refused by their version. On mainline 6.0 to 6.10, lifecycle and copy
+still refuse, now naming the missing hook or the one with other
+arguments. The probe-load test reports such hooks as `differs` and fails
+on any other refusal.
+
 `conversion-journal` used to take 10 to 15 seconds to start, while its window
 had already begun: conversions in that time were missed, and a short capture
 could miss all of them. Its probes now load in under a second, and a journal
