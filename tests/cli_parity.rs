@@ -440,11 +440,14 @@ Cleanup is synthetic-only; unqualified live state remains inconclusive.
        [--profiles-dir DIR] [--capability IDS]
        [--lc-object PATH] [--cp-object PATH]
        [--journal-object PATH] [--journal-callers]
-       [--journal-profile ID|PATH]
+       [--journal-profile ID|PATH] [--exercise-sev-guest]
        [--host-object PATH] [--host-profile ID|PATH]
        [--device NAME] [--strict]
 
 conversion-journal selects only global wrapper requests/results.
+--exercise-sev-guest (SEV-SNP, with conversion-journal) reloads the
+sev-guest module before the window to check the hooks see its
+conversions; a miss refuses. It skips a module that is in use.
 Mixed lists also select attempts. Journal callers are off by default.
 Without a journal profile the running kernel itself is checked.
 Mixed journal-plus-lifetimes requests bind the journal leg with

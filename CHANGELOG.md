@@ -114,6 +114,14 @@ had already begun: conversions in that time were missed, and a short capture
 could miss all of them. Its probes now load in under a second, and a journal
 capture's window and `--duration` start once they are attached.
 
+`record --exercise-sev-guest` checks the journal hooks with a real
+conversion on SEV-SNP. Before the window it reloads the `sev-guest` module
+under a short trial and needs the hooks to see at least one successful share and
+one successful restore. If they miss them, `record` refuses with
+`journal_exercise_failed`. A module that is built in or in use is left alone,
+and the capture says so. The result is recorded as `journal.exercise`. See
+[checking the hooks](docs/conversion-journal.md#checking-the-hooks-with-a-real-conversion).
+
 Old format versions are gone. Sessions 0.1.1 to 0.1.5, 0.3.0 and 0.3.1 and
 profiles 0.1.1 and 0.1.2 are refused with exit 2: use memveil 0.5.0 to read
 such a capture, or record it again. Every capture now needs its integrity

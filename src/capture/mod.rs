@@ -17,6 +17,7 @@ pub mod host;
 pub mod journal_admission;
 pub mod journal_callers;
 pub mod journal_capture;
+pub mod journal_exercise;
 pub mod journal_kernel;
 pub mod kernel;
 pub mod lifecycle;
