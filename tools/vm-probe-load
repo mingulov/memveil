@@ -31,7 +31,7 @@ import kernel_matrix as km
 DEFAULT_ROWS = ("6.0", "6.6", "6.11", "6.12", "6.18", "7.0", "7.2", "7.3-rc3")
 BOOT_TIMEOUT = 900
 TOTAL = re.compile(r"^probe-load: total loaded (\d+) absent (\d+) "
-                   r"refused (\d+) below-floor (\d+)$", re.M)
+                   r"differs (\d+) refused (\d+) below-floor (\d+)$", re.M)
 
 
 def build_test():
@@ -153,7 +153,7 @@ def main(argv):
             name = re.sub(r"[^A-Za-z0-9._-]", "_", label) + ".log"
             Path(args.log_dir, name).write_text(out)
         totals = TOTAL.search(out)
-        summary = ("loaded %s absent %s refused %s below-floor %s"
+        summary = ("loaded %s absent %s differs %s refused %s below-floor %s"
                    % totals.groups() if totals
                    else "no totals; " + " / ".join(out.strip().splitlines()[-3:]))
         if not ok:

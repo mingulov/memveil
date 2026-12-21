@@ -57,7 +57,7 @@ use crate::model::session::EvidenceItem;
 use crate::model::validate::check_opaque_id;
 use crate::platform::artifact_files::{join_root, open_bridge_snapshot, restore_capture_ownership};
 use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
-use crate::platform::capabilities::{attempt_loss_exact, cap_floor_ok, cap_floor_refusal};
+use crate::platform::capabilities::attempt_loss_exact;
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
     GuestInfo, HypervInfo, KernelInfo, detect_environment, platform_cell_for_capability,
@@ -1295,13 +1295,6 @@ pub(crate) fn lifetimes_pre_decision(
         unknown: false,
         trusted: true,
     };
-    if !cap_floor_ok(CAP_OBJECT_LIFETIMES, &kernel.release) {
-        return Some(refused(
-            cap_floor_refusal(CAP_OBJECT_LIFETIMES, &kernel.release),
-            String::new(),
-            LIFETIMES_PROFILE_NOT_ADMITTED,
-        ));
-    }
     if has_explicit {
         let doc = match resolve_explicit_doc(explicit, profiles, kernel) {
             Ok(doc) => doc,
@@ -1361,9 +1354,6 @@ pub(crate) fn lifetimes_selected_required(
     has_explicit: bool,
 ) -> Option<(String, String, String)> {
     if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
-        return None;
-    }
-    if !cap_floor_ok(CAP_OBJECT_LIFETIMES, &kernel.release) {
         return None;
     }
     if has_explicit {
@@ -1661,29 +1651,6 @@ pub fn decide_record(
         // code instead of judging half a row.
         if cap == CAP_HOST_INTERFACES {
             return refuse_scan(HOST_PROFILE_NOT_ADMITTED.to_string());
-        }
-    }
-    for cap in &ask.caps {
-        if !cap_floor_ok(cap, &kernel.release) {
-            if cap == CAP_OBJECT_LIFETIMES {
-                return refuse_scan_code(
-                    cap_floor_refusal(cap, &kernel.release),
-                    LIFETIMES_PROFILE_NOT_ADMITTED,
-                );
-            }
-            if cap == CAP_DMA_PATHS {
-                return refuse_scan_code(
-                    cap_floor_refusal(cap, &kernel.release),
-                    DMA_PROFILE_NOT_ADMITTED,
-                );
-            }
-            if cap == CAP_SHARED_BUFFERS {
-                return refuse_scan_code(
-                    cap_floor_refusal(cap, &kernel.release),
-                    BUFFERS_PROFILE_NOT_ADMITTED,
-                );
-            }
-            return refuse_scan(cap_floor_refusal(cap, &kernel.release));
         }
     }
     // Lifetimes selections refuse live-binding failures

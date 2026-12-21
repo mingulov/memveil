@@ -811,9 +811,8 @@ pub fn triple_ge(t: &KernelTriple, major: i64, minor: i64) -> bool {
 /// Check one release/arch pair against the 6.0 floor.
 ///
 /// The program floor is the lowest kernel any capability
-/// can serve (attempt-trace via its tracepoint); each
-/// capability enforces its own higher floor where needed
-/// (see `cap_floor_ok` in capabilities).
+/// can serve (attempt-trace via its tracepoint); above it,
+/// each capability's checks on the running kernel decide.
 fn check_floor(release: &str, arch: &str) -> KernelInfo {
     let triple = parse_kernel_triple(release);
     if !triple.ok {

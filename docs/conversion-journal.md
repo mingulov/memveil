@@ -56,8 +56,7 @@ That declaration applies only to the matching image and object, not all SNP
 guests and not a new binary rebuilt from the same source. The standalone TDX
 and four Hyper-V journal candidates select their declared runtime and peer
 topology, but ship without these exact bindings and refuse live collection.
-A named profile needs kernel 6.11 or newer and does not cover another
-distribution image. Admission, actual
+A named profile does not cover another distribution image. Admission, actual
 attachment and complete observation remain separate. A profile status word
 does not qualify an artifact. Caller measurements require separate evidence.
 

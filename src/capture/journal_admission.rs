@@ -9,8 +9,7 @@
 //! no override. Without a named profile the checks on the running
 //! kernel decide: hook signatures, one symbol per hook, the packaged
 //! object and an identified guest; no version and no kernel hash. With a
-//! named profile, readiness needs an eligible kernel (the 6.11
-//! floor from the shared capability table) AND a production
+//! named profile, readiness needs a production
 //! profile id AND an `admitted` status word AND an exact
 //! per-leg evidence match AND, for production profiles (which
 //! always declare a runtime technology), matching guest
@@ -37,7 +36,6 @@ use super::collector::EXIT_REFUSAL;
 use super::journal_kernel::journal_attach_specs;
 use super::run::ZLIB as GUNZIP_LIB;
 use crate::bpf::attach::AttachKind;
-use crate::model::exposure::CAP_CONVERSION_JOURNAL;
 use crate::model::journal::{
     JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_HOOKS_NOT_USABLE,
     JOURNAL_PEER_TOPOLOGY_NOT_BOUND, JOURNAL_PROFILE_NOT_ADMITTED,
@@ -45,7 +43,6 @@ use crate::model::journal::{
     journal_admission,
 };
 use crate::platform::artifact_files::join_root;
-use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
 use crate::platform::evidence::{HypervInfo, detect_environment, topology_matches};
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::{
@@ -61,15 +58,15 @@ use crate::platform::runtime::embedded_object;
 ///
 /// Every leg is observed, never declared: empty strings and a
 /// zero page size mean unobservable, and any unobservable leg
-/// refuses. The release gates kernel eligibility (the 6.11
-/// floor) and is recorded for the oracle; the profile binds
+/// refuses. The release is recorded for the oracle and gates
+/// nothing; the profile binds
 /// no release string, so it never profile-matches. The guest
 /// verdict binds the declared runtime technology; a conflict
 /// or an empty verdict refuses whenever the profile declares
 /// one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JournalRuntimeEvidence {
-    /// Live kernel release (floor-gated, never profile-matched).
+    /// Live kernel release (recorded, never a gate).
     pub release: String,
     /// Live machine architecture.
     pub architecture: String,
@@ -179,10 +176,7 @@ fn journal_inventory_matches(hooks: &[String]) -> bool {
 
 /// Pure admission: selection plus bindings plus rebound evidence.
 ///
-/// Gate order is fixed: kernel eligibility first (the 6.11
-/// floor from the shared capability table, with its
-/// unknown-rule for unparseable releases), then the journal
-/// channel decides fully (provisional id and status, then
+/// Gate order is fixed: the journal channel decides fully (provisional id and status, then
 /// source, config, BTF, object bindings, then the declared
 /// runtime technology and peer topology, then the native hook inventory)
 /// before the frozen model check decides the declared
@@ -205,10 +199,6 @@ pub fn admit_journal(
         );
     }
     let live = binding.profile_id == JOURNAL_LIVE_ID;
-    if !live && !cap_floor_ok(CAP_CONVERSION_JOURNAL, &evidence.release) {
-        let fix = cap_floor_refusal(CAP_CONVERSION_JOURNAL, &evidence.release);
-        return refused(JOURNAL_PROFILE_NOT_ADMITTED, &fix);
-    }
     // The provisional id never admits in shipping
     // dispatch, even when the document declares an admitted
     // status word: a profile edit alone (or a misplaced
@@ -725,7 +715,7 @@ mod tests {
     fn runtime_leg_runs_after_binding_legs() {
         // A binding mismatch still reports the binding code
         // (not the runtime code) even when the runtime leg
-        // would also refuse: floor/status/bindings precede
+        // would also refuse: status and bindings precede
         // runtime in gate order.
         let (mut binding, evidence) = snp_pair();
         binding.object_sha256 = "zz".to_string();
@@ -812,39 +802,20 @@ mod tests {
     }
 
     #[test]
-    fn floor_refuses_below_611_and_unparseable() {
+    fn release_alone_never_refuses() {
+        // The binding and the live checks decide; a release string,
+        // even an unparseable one, is never a gate.
         let (binding, _) = bound_pair();
-        for release in ["6.10.14", "6.8.0-147-generic", "5.15.0", "", "bogus"] {
-            let evidence = JournalRuntimeEvidence {
-                release: release.to_string(),
-                architecture: "x86_64".to_string(),
-                page_size: 4096,
-                config_sha256: "aa".to_string(),
-                btf_sha256: "bb".to_string(),
-                object_sha256: "cc".to_string(),
-                guest_tech: "snp".to_string(),
-                guest_conflict: String::new(),
-                hyperv: absent_hyperv(),
-                live_hooks: None,
-            };
-            match admit_journal(journal_only(), false, &binding, &evidence) {
-                JournalDispatch::Refused(refusal) => {
-                    assert_eq!(refusal.exit_code, EXIT_REFUSAL, "{release}");
-                    assert_eq!(refusal.reason, "journal_profile_not_admitted", "{release}");
-                    if release.is_empty() || release == "bogus" {
-                        assert!(
-                            refusal.fix.contains("unparseable"),
-                            "{release}: {}",
-                            refusal.fix
-                        );
-                    } else {
-                        assert!(refusal.fix.contains("6.11"), "{release}: {}", refusal.fix);
-                    }
-                }
-                JournalDispatch::Ready(_) => panic!("release {release:?} admitted below the floor"),
-            }
-        }
-        for release in ["6.11.0", "7.0.0-43-generic", "9.9.9-test"] {
+        for release in [
+            "5.15.0",
+            "5.14.0-775.el9.x86_64",
+            "6.8.0-147-generic",
+            "6.10.14",
+            "6.11.0",
+            "7.0.0-43-generic",
+            "",
+            "bogus",
+        ] {
             let evidence = JournalRuntimeEvidence {
                 release: release.to_string(),
                 architecture: "x86_64".to_string(),
@@ -862,7 +833,7 @@ mod tests {
                     admit_journal(journal_only(), false, &binding, &evidence),
                     JournalDispatch::Ready(_)
                 ),
-                "release {release:?} refused at or above the floor"
+                "release {release:?} refused by its version"
             );
         }
     }

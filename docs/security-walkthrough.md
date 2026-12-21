@@ -182,6 +182,9 @@ memveil record: journal_profile_not_admitted
 memveil record: fix: capability conversion-journal needs kernel 6.11+ (this kernel: 6.8.0-147-generic)
 ```
 
+That version floor has since been removed: the release is no
+longer a gate, and a record refuses by what the live checks find.
+
 Case: `examples/exposure/incomplete-observation/README.md`.
 The carrier reports normally (exit 0, partial verdict)
 and under `--strict`:

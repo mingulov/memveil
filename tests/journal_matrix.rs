@@ -1223,12 +1223,11 @@ fn dispatch_mixed_unadmitted_journal_refuses_first() {
 }
 
 #[test]
-fn dispatch_floor_precedes_status_on_subfloor_fixture() {
+fn old_release_refuses_at_the_status_gate_not_its_version() {
     // Gate precedence is pinned, not host-dependent: over a
-    // controlled below-floor fixture root, the carried
-    // unadmitted profile refuses at the floor gate (never
-    // the status gate), even with an admitted status word
-    // and exactly rebound legs.
+    // 6.8 fixture root the release is no gate, so the
+    // unadmitted provisional profile refuses at the status
+    // gate, even with exactly rebound legs.
     for name in ["carried", "rebound"] {
         let root = scratch(name);
         let (guest, config, btf) = fixture_guest(&root, "6.8-test", "");
@@ -1249,8 +1248,7 @@ fn dispatch_floor_precedes_status_on_subfloor_fixture() {
             ..Default::default()
         };
         // The rebound case binds every leg, including the
-        // hashed object it selects: the floor must win over
-        // an otherwise fully rebound admission.
+        // hashed object it selects: the status gate still wins.
         if name == "rebound" {
             opts.journal_object = obj_path.to_str().expect("utf-8").to_string();
         }
@@ -1263,10 +1261,9 @@ fn dispatch_floor_precedes_status_on_subfloor_fixture() {
         );
         assert_eq!(result.exit_code, 3, "{name}: {}", result.diagnostic);
         assert_eq!(result.diagnostic, "journal_profile_not_admitted", "{name}");
-        assert!(
-            result.fix.contains("needs kernel") && result.fix.contains("(this kernel: "),
-            "{name}: floor gate wins: {}",
-            result.fix
+        assert_eq!(
+            result.fix, "profile is not admitted for this host",
+            "{name}: status gate wins"
         );
         assert!(!writer.created);
         let _ = std::fs::remove_dir_all(&root);
@@ -2206,12 +2203,12 @@ print("ORACLE events=%d" % len(lines))
 }
 
 #[test]
-fn guest_floor_refuses_prepare_below_611() {
-    // Lease-gated floor refusal on the below-floor harness: a
-    // journal-only record refuses with the frozen exit-3 code
-    // before any native or output creation, and the fix line
-    // names the 6.11 floor. Without a lease this self-skips
-    // with a receipt.
+fn guest_old_release_refuses_without_a_version_floor() {
+    // Lease-gated refusal on the older-kernel harness (an ordinary
+    // guest): a journal-only record refuses with exit 3 before any
+    // native or output creation, and the fix names what the live
+    // checks found, never a kernel version. Without a lease this
+    // self-skips with a receipt.
     let Some((user, host, port)) = lease_ssh_subfloor() else {
         return;
     };
@@ -2241,12 +2238,8 @@ test -e /tmp/mv-matrix-g3-cap && echo CAP_EXISTS || echo CAP_ABSENT",
         "below-floor record did not refuse with exit 3: {text}"
     );
     assert!(
-        text.contains("memveil record: journal_profile_not_admitted"),
-        "below-floor refusal lacks the frozen code: {text}"
-    );
-    assert!(
-        text.contains("memveil record: fix: capability conversion-journal needs kernel 6.11+"),
-        "below-floor refusal fix does not name the floor: {text}"
+        !text.contains("needs kernel"),
+        "older-kernel refusal names a version floor: {text}"
     );
     assert!(
         text.contains("CAP_ABSENT"),

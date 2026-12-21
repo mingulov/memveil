@@ -24,8 +24,8 @@ use crate::bpf::attach::{
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{
-    CAP_HOST_INTERFACES, ChannelQuality, CoverageSource, ExposureFact, ExposureObject, Maybe,
-    Uncertainty, example_quality,
+    ChannelQuality, CoverageSource, ExposureFact, ExposureObject, Maybe, Uncertainty,
+    example_quality,
 };
 use crate::model::host::{
     HOST_HOOKS_NOT_USABLE, HOST_PEER_TOPOLOGY_NOT_BOUND, HOST_PROFILE_NOT_ADMITTED,
@@ -34,7 +34,6 @@ use crate::model::host::{
 use crate::model::session::MAX_OBJECT_STATE_EVIDENCE;
 use crate::platform::artifact_files::join_root;
 use crate::platform::btf::{read_btf_func_sig, resolve_btf_member};
-use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
 use crate::platform::evidence::{
     GuestInfo, HypervInfo, detect_environment, platform_cell_for_environment, topology_matches,
 };
@@ -127,15 +126,15 @@ pub enum HostHookDetail {
 ///
 /// Every leg is observed, never declared: empty strings and a
 /// zero page size mean unobservable, and any unobservable leg
-/// refuses. The release gates kernel eligibility (the 6.11
-/// floor) and is recorded for the oracle; the profile binds
+/// refuses. The release is recorded for the oracle and gates
+/// nothing; the profile binds
 /// no release string, so it never profile-matches. The guest
 /// verdict binds the declared runtime technology; the
 /// Hyper-V verdict binds the declared peer topology; the
 /// hook inventory binds the bin's mandatory hooks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostRuntimeEvidence {
-    /// Live kernel release (floor-gated, never profile-matched).
+    /// Live kernel release (recorded, never a gate).
     pub release: String,
     /// Live machine architecture.
     pub architecture: String,
@@ -351,7 +350,7 @@ pub fn select_host_binding(
 }
 
 /// Frozen signature for one hooked or inventoried function.
-fn frozen_sig_for(function: &str) -> Option<&'static str> {
+pub fn frozen_sig_for(function: &str) -> Option<&'static str> {
     match function {
         "sev_es_ghcb_hv_call" => Some(SIG_GHCB),
         "tdx_enc_status_change_prepare" => Some(SIG_TDX_PREPARE),
@@ -633,9 +632,7 @@ fn snp_guest_fix(evidence: &HostRuntimeEvidence) -> String {
 
 /// Pure admission: selection plus bindings plus rebound evidence.
 ///
-/// Gate order is fixed: not-requested, kernel eligibility
-/// (the 6.11 floor from the shared capability table, with
-/// its unknown-rule for unparseable releases), provisional
+/// Gate order is fixed: not-requested, provisional
 /// id and status, architecture, page size, config, BTF,
 /// object, hook inventory, runtime technology, peer
 /// topology, then the declared check. Every binding must be
@@ -660,10 +657,6 @@ pub fn admit_host(
         );
     }
     let live = binding.profile_id == HOST_LIVE_ID;
-    if !live && !cap_floor_ok(CAP_HOST_INTERFACES, &evidence.release) {
-        let fix = cap_floor_refusal(CAP_HOST_INTERFACES, &evidence.release);
-        return refused(HOST_PROFILE_NOT_ADMITTED, &fix);
-    }
     if binding.profile_id == HOST_CANDIDATE_ID || binding.status != "admitted" {
         return refused(
             HOST_PROFILE_NOT_ADMITTED,
