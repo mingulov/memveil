@@ -383,8 +383,7 @@ HOST_CONTEXT = {
     "bin/host_ghcb.rs": {"ret()": 1},
     "bin/host_tdx.rs": {"arg(0)": 4, "arg(1)": 4, "arg(2)": 4,
                         "ret()": 3, "as_ptr()": 5},
-    "bin/host_vmbus.rs": {"read_at::<u32>(offasusize)": 1,
-                          "read_at::<i32>(offasusize)": 1},
+    "bin/host_vmbus.rs": {"read_at::<T>(offasusize)": 1},
 }
 VMBUS_U32_SLOTS = set("""
     ONOFFER_RELID RESCIND_RELID OPEN_RELID OPEN_GPADL OPEN_RESULT_RELID

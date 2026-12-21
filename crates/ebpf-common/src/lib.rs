@@ -1778,6 +1778,21 @@ pub fn decode_bf(buf: &[u8]) -> Result<Bf, DecodeError> {
     })
 }
 
+/// Lowest usable VMBus tracefs field offset: payload fields sit
+/// past the 8-byte common header.
+pub const MV_HT_VB_FIELD_OFF_MIN: u64 = 8;
+/// Highest usable VMBus tracefs field offset: a 4-byte field must
+/// end inside the 2048-byte tracepoint record the verifier allows.
+pub const MV_HT_VB_FIELD_OFF_MAX: u64 = 2044;
+
+/// True when a VMBus tracefs field offset is usable: the one rule
+/// the host preflight and the probe both enforce. The upper bound
+/// is what lets the verifier accept the context read.
+#[inline(always)]
+pub const fn mv_ht_vb_field_offset_usable(off: u64) -> bool {
+    off >= MV_HT_VB_FIELD_OFF_MIN && off <= MV_HT_VB_FIELD_OFF_MAX
+}
+
 /* Host-interface v1 wire format: 72 bytes, little-endian, packed. */
 /// Host record length in bytes.
 pub const MV_HT_LEN: usize = 72;

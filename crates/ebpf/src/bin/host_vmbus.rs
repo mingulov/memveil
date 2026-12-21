@@ -69,10 +69,11 @@ use memveil_ebpf_common::{
     MV_HT_OFF_ENTRY_NS, MV_HT_OFF_EPOCH, MV_HT_OFF_EXIT_NS, MV_HT_OFF_FLAGS,
     MV_HT_OFF_GENERATION, MV_HT_OFF_KIND, MV_HT_OFF_MAGIC, MV_HT_OFF_PAGES, MV_HT_OFF_RESULT,
     MV_HT_OFF_SEQ, MV_HT_OFF_SOURCE, MV_HT_OFF_TOKEN, MV_HT_OFF_VERSION, MV_HT_SOURCE_VMBUS,
-    MV_HT_VERSION, MV_HT_VMBUS_CLOSE, MV_HT_VMBUS_GPADL_BODY, MV_HT_VMBUS_GPADL_CREATED,
-    MV_HT_VMBUS_GPADL_HEADER, MV_HT_VMBUS_GPADL_TEARDOWN, MV_HT_VMBUS_GPADL_TORNDOWN,
-    MV_HT_VMBUS_OBSERVE, MV_HT_VMBUS_OFFER, MV_HT_VMBUS_OPEN, MV_HT_VMBUS_OPEN_RESULT,
-    MV_HT_VMBUS_RELEASE, MV_HT_VMBUS_RESCIND,
+    MV_HT_VB_FIELD_OFF_MAX, MV_HT_VERSION, MV_HT_VMBUS_CLOSE, MV_HT_VMBUS_GPADL_BODY,
+    MV_HT_VMBUS_GPADL_CREATED, MV_HT_VMBUS_GPADL_HEADER, MV_HT_VMBUS_GPADL_TEARDOWN,
+    MV_HT_VMBUS_GPADL_TORNDOWN, MV_HT_VMBUS_OBSERVE, MV_HT_VMBUS_OFFER, MV_HT_VMBUS_OPEN,
+    MV_HT_VMBUS_OPEN_RESULT, MV_HT_VMBUS_RELEASE, MV_HT_VMBUS_RESCIND,
+    mv_ht_vb_field_offset_usable,
 };
 
 /// Layout check: the trailing reserved pair ends the record.
@@ -85,9 +86,6 @@ const HT_RING_BYTES: u32 = 8388608;
 /// Retired-lineage mark in the `last_seq` word: no real
 /// per-CPU sequence can reach it.
 const VB_RETIRED: u64 = u64::MAX;
-/// Tracepoint common-header floor: payload fields always
-/// sit at or past it, so a smaller probed offset refuses.
-const VB_MIN_FIELD_OFF: u64 = 8;
 
 /// Counter indices, mirroring the `HT_VB_*` order the host
 /// folds: events seen.
@@ -401,14 +399,13 @@ fn mv_begin() -> Option<VbCtl> {
 }
 
 /// Read one probed field offset out of its slot; `None`
-/// when the slot is missing or below the common-header
-/// floor (a payload field never sits inside the header).
+/// when the slot is missing or the offset is unusable.
 #[inline(never)]
 fn mv_slot(slot: u32) -> Option<u64> {
     match MV_HT_OFFS.get_ptr(slot) {
         Some(entry) => {
             let off = unsafe { *entry };
-            if off < VB_MIN_FIELD_OFF {
+            if !mv_ht_vb_field_offset_usable(off) {
                 return None;
             }
             Some(off)
@@ -417,20 +414,30 @@ fn mv_slot(slot: u32) -> Option<u64> {
     }
 }
 
+/// Read one field at a probed offset. The bound is checked again
+/// here, behind an optimizer barrier, on the register added to the
+/// context pointer: the verifier refuses an unbounded offset there.
+#[inline(always)]
+fn mv_read_raw<T>(ctx: &TracePointContext, slot: u32) -> Option<T> {
+    let off = core::hint::black_box(mv_slot(slot)?);
+    if off > MV_HT_VB_FIELD_OFF_MAX {
+        return None;
+    }
+    unsafe { ctx.read_at::<T>(off as usize) }.ok()
+}
+
 /// Read one unsigned 32-bit tracepoint field at its slot's
 /// probed offset; `None` on a missing slot or a failed read.
 #[inline(never)]
 fn mv_read_u32(ctx: &TracePointContext, slot: u32) -> Option<u32> {
-    let off = mv_slot(slot)?;
-    unsafe { ctx.read_at::<u32>(off as usize) }.ok()
+    mv_read_raw::<u32>(ctx, slot)
 }
 
 /// Read one signed 32-bit tracepoint field at its slot's
 /// probed offset; `None` on a missing slot or a failed read.
 #[inline(never)]
 fn mv_read_i32(ctx: &TracePointContext, slot: u32) -> Option<i32> {
-    let off = mv_slot(slot)?;
-    unsafe { ctx.read_at::<i32>(off as usize) }.ok()
+    mv_read_raw::<i32>(ctx, slot)
 }
 
 /// One joined lineage identity to emit.
