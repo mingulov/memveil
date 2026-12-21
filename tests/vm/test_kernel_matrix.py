@@ -223,9 +223,8 @@ def test_verdict_admitted_matches_available():
 def test_verdict_admitted_rejects_unavailable():
     expected = _lock_entry()["expected"]
     doctor = _doctor([
-        ("attempt-trace", "unavailable", "floor",
-         "capability attempt-trace needs kernel 6.0+ "
-         "(this kernel: 1.0-test)"),
+        ("attempt-trace", "unavailable", "profile",
+         "no profile covers this kernel"),
         ("mapping-lifecycle", "available", "available",
          _verified_reason("mapping-lifecycle")),
         ("copy-actual", "available", "available",
@@ -236,59 +235,14 @@ def test_verdict_admitted_rejects_unavailable():
     assert not ok
 
 
-def test_verdict_floor_60_matches():
-    expected = {
-        "attempt-trace": {"verdict": "refused",
-                          "reason_class": "floor-6.0"},
-        "mapping-lifecycle": {"verdict": "refused",
-                              "reason_class": "no-cover"},
-        "copy-actual": {"verdict": "refused",
-                        "reason_class": "no-cover"},
-    }
-    floor = "capability attempt-trace needs kernel 6.0+ " \
-        "(this kernel: 5.15.0-test)"
-    doctor = _doctor([
-        ("attempt-trace", "unavailable", "floor", floor),
-        ("mapping-lifecycle", "unavailable", "floor", floor),
-        ("copy-actual", "unavailable", "floor", floor),
-    ])
-    ok, detail = km.compare_doctor(
-        expected, doctor, "5.15.0-test")
-    assert ok, detail
-
-
-def test_verdict_floor_611_matches():
-    expected = {
-        "attempt-trace": {"verdict": "admitted",
-                          "reason_class": "live-verified"},
-        "mapping-lifecycle": {"verdict": "refused",
-                              "reason_class": "floor-6.11"},
-        "copy-actual": {"verdict": "refused",
-                        "reason_class": "floor-6.11"},
-    }
-    doctor = _doctor([
-        ("attempt-trace", "available", "available",
-         _verified_reason("attempt-trace")),
-        ("mapping-lifecycle", "unavailable", "floor",
-         "capability mapping-lifecycle needs kernel 6.11+ "
-         "(this kernel: 6.6.0-test)"),
-        ("copy-actual", "unavailable", "floor",
-         "capability copy-actual needs kernel 6.11+ "
-         "(this kernel: 6.6.0-test)"),
-    ])
-    ok, detail = km.compare_doctor(
-        expected, doctor, "6.6.0-test")
-    assert ok, detail
-
-
 def test_verdict_refused_rejects_available():
     expected = {
         "attempt-trace": {"verdict": "admitted",
                           "reason_class": "live-verified"},
         "mapping-lifecycle": {"verdict": "refused",
-                              "reason_class": "floor-6.11"},
+                              "reason_class": "no-cover"},
         "copy-actual": {"verdict": "refused",
-                        "reason_class": "floor-6.11"},
+                        "reason_class": "no-cover"},
     }
     doctor = _doctor([
         ("attempt-trace", "available", "available",
@@ -308,19 +262,17 @@ def test_verdict_wrong_reason_class_fails():
         "attempt-trace": {"verdict": "admitted",
                           "reason_class": "live-verified"},
         "mapping-lifecycle": {"verdict": "refused",
-                              "reason_class": "floor-6.11"},
+                              "reason_class": "no-cover"},
         "copy-actual": {"verdict": "refused",
-                        "reason_class": "floor-6.11"},
+                        "reason_class": "no-cover"},
     }
     doctor = _doctor([
         ("attempt-trace", "available", "available",
          _verified_reason("attempt-trace")),
-        ("mapping-lifecycle", "unavailable", "floor",
-         "capability mapping-lifecycle needs kernel 6.0+ "
-         "(this kernel: 6.6.0-test)"),
-        ("copy-actual", "unavailable", "floor",
-         "capability copy-actual needs kernel 6.11+ "
-         "(this kernel: 6.6.0-test)"),
+        ("mapping-lifecycle", "unavailable", "layout-missing",
+         "live check failed: layout missing"),
+        ("copy-actual", "unavailable", "profile",
+         "no profile covers this kernel"),
     ])
     ok, _ = km.compare_doctor(
         expected, doctor, "6.6.160-0606160-generic")
@@ -444,49 +396,31 @@ def test_live_refused_codes():
         assert not ok
 
 
-def test_floor_codes_and_text():
-    release = "6.6.160-0606160-generic"
-    expected = {
-        "attempt-trace": {"verdict": "admitted",
-                          "reason_class": "live-verified"},
-        "mapping-lifecycle": {"verdict": "refused",
-                              "reason_class": "floor-6.11"},
-        "copy-actual": {"verdict": "refused",
-                        "reason_class": "floor-6.11"},
-    }
+def test_tp_layout_class_matches_every_cap():
+    # Mainline 5.15: the attempt tracepoint lacks a field, so every
+    # capability refuses with the layout check.
+    expected = _refused_expected("tp-layout")
     doctor = _doctor([
-        ("attempt-trace", "available", "available",
-         _verified_reason("attempt-trace")),
-        ("mapping-lifecycle", "unavailable", "floor",
-         "capability mapping-lifecycle needs kernel 6.11+ "
-         "(this kernel: %s)" % release),
-        ("copy-actual", "unavailable", "floor",
-         "capability copy-actual needs kernel 6.11+ "
-         "(this kernel: %s)" % release),
+        (cap, "unavailable", "profile", "layout: missing field force")
+        for cap in km.CAPS
     ])
-    ok, detail = km.compare_doctor(expected, doctor, release)
-    assert ok, detail
-    floor60 = "capability attempt-trace needs kernel 6.0+ " \
-        "(this kernel: 5.15.223-0515223-generic)"
-    low = _doctor([
-        ("attempt-trace", "unavailable", "floor", floor60),
-        ("mapping-lifecycle", "unavailable", "floor", floor60),
-        ("copy-actual", "unavailable", "floor", floor60),
-    ])
-    low_expected = {
-        "attempt-trace": {"verdict": "refused",
-                          "reason_class": "floor-6.0"},
-        "mapping-lifecycle": {"verdict": "refused",
-                              "reason_class": "no-cover"},
-        "copy-actual": {"verdict": "refused",
-                        "reason_class": "no-cover"},
-    }
     ok, detail = km.compare_doctor(
-        low_expected, low, "5.15.223-0515223-generic")
+        expected, doctor, "5.15.223-0515223-generic")
     assert ok, detail
+    for code, reason in (("layout-missing", "layout: missing field force"),
+                         ("profile", "no profile covers this kernel")):
+        wrong = _doctor([(cap, "unavailable", code, reason)
+                         for cap in km.CAPS])
+        ok, _ = km.compare_doctor(
+            expected, wrong, "5.15.223-0515223-generic")
+        assert not ok
+    assert "tp-layout" in km.GLOBAL_REFUSE_CLASSES
+    assert km.expected_record_code("tp-layout", "copy-actual", {}) is None
+    assert km.expected_record_refusal(
+        "5.15.223-0515223-generic", "attempt-trace", "tp-layout") == \
+        "layout: "
 
-
-def test_no_cover_above_floor_needs_code():
+def test_no_cover_needs_code():
     expected = {
         "attempt-trace": {"verdict": "admitted",
                           "reason_class": "live-verified"},
@@ -542,10 +476,10 @@ def test_refusal_code_mismatch_fails():
 
 
 def test_refusal_unexpected_code_line_fails():
-    out = "memveil record: capability copy-actual needs kernel " \
-        "6.11+\nmemveil record: code: floor\n"
+    out = "memveil record: no profile covers this kernel\n" \
+        "memveil record: code: profile\n"
     ok, _ = km.check_refusal(
-        "3", out, "no", "needs kernel 6.11+", None)
+        "3", out, "no", "no profile covers this kernel", None)
     assert not ok
 
 
@@ -557,9 +491,9 @@ def test_record_code_matches_first_refused_cap():
         "live-refused", "mapping-lifecycle", codes) == \
         "layout-missing"
     assert km.expected_record_code(
-        "floor-6.11", "copy-actual", codes) is None
+        "no-cover", "copy-actual", codes) is None
     refused = [("mapping-lifecycle", "live-refused"),
-               ("copy-actual", "floor-6.11")]
+               ("copy-actual", "no-cover")]
     assert km.expected_combined_code(refused, codes) == \
         "layout-missing"
 
@@ -4288,39 +4222,14 @@ def test_qemu_drive_opt_serial_and_mode():
     assert "cache=none" in opt
 
 
-def test_expected_record_refusal_global_floor():
-    release = "5.15.223-0515223-generic"
-    for cap, cls in (("attempt-trace", "floor-6.0"),
-                     ("mapping-lifecycle", "no-cover"),
-                     ("copy-actual", "no-cover")):
-        assert km.expected_record_refusal(release, cap, cls) == \
-            "below floor 6.0"
-
-
 def test_expected_record_refusal_per_cap():
     release = "6.6.160-0606160-generic"
-    assert km.expected_record_refusal(
-        release, "mapping-lifecycle", "floor-6.11") == \
-        "capability mapping-lifecycle needs kernel 6.11+"
     assert km.expected_record_refusal(
         release, "copy-actual", "no-cover") == \
         "no profile covers this kernel"
     assert km.expected_record_refusal(
         release, "copy-actual", "live-refused") == \
         "live check failed"
-
-
-def test_expected_record_refusal_floor_611_names_capability():
-    assert km.expected_record_refusal(
-        "6.6.160-0606160-generic", "copy-actual",
-        "floor-6.11") == \
-        "capability copy-actual needs kernel 6.11+"
-
-
-def test_expected_record_refusal_unparseable_fails():
-    with pytest.raises(ValueError):
-        km.expected_record_refusal("bogus", "attempt-trace",
-                                   "floor-6.0")
 
 
 def test_refusal_probe_caps_pair_with_attempt():
@@ -4333,27 +4242,24 @@ def test_refusal_probe_caps_pair_with_attempt():
 
 def test_expected_combined_refusal():
     assert km.expected_combined_refusal(
-        "5.15.223-0515223-generic",
-        [("attempt-trace", "floor-6.0")]) == "below floor 6.0"
-    assert km.expected_combined_refusal(
         "6.6.160-0606160-generic",
-        [("mapping-lifecycle", "floor-6.11"),
-         ("copy-actual", "floor-6.11")]) == \
-        "capability mapping-lifecycle needs kernel 6.11+"
+        [("mapping-lifecycle", "no-cover"),
+         ("copy-actual", "live-refused")]) == \
+        "no profile covers this kernel"
 
 
 def test_check_refusal_pass_and_fail_modes():
-    out = "memveil record: kernel 6.6.160-0606160-generic needs kernel 6.11+"
-    ok, _ = km.check_refusal("3", out, "no", "needs kernel 6.11+",
+    out = "memveil record: no profile covers this kernel"
+    ok, _ = km.check_refusal("3", out, "no", "no profile covers this kernel",
                              None)
     assert ok
-    ok, _ = km.check_refusal("4", out, "no", "needs kernel 6.11+",
+    ok, _ = km.check_refusal("4", out, "no", "no profile covers this kernel",
                              None)
     assert not ok
     ok, _ = km.check_refusal("3", "other reason", "no",
-                             "needs kernel 6.11+", None)
+                             "no profile covers this kernel", None)
     assert not ok
-    ok, _ = km.check_refusal("3", out, "yes", "needs kernel 6.11+",
+    ok, _ = km.check_refusal("3", out, "yes", "no profile covers this kernel",
                              None)
     assert not ok
 
@@ -4363,7 +4269,7 @@ def test_expected_doctor_exit():
         return {"expected": {
             cap: {"verdict": verdict,
                   "reason_class": "live-verified"
-                  if verdict == "admitted" else "floor-6.11"}
+                  if verdict == "admitted" else "no-cover"}
             for cap, verdict in zip(km.CAPS, verdicts)}}
     assert km.expected_doctor_exit(
         entry("admitted", "admitted", "admitted")) == "0"
@@ -5720,13 +5626,11 @@ def test_passive_doctor_code_drift_fails():
              "reason_code": "available",
              "reason": _verified_reason("attempt-trace")},
             {"id": "mapping-lifecycle", "status": "unavailable",
-             "reason_code": "floor",
-             "reason": "capability mapping-lifecycle needs kernel "
-                       "6.11+ (this kernel: 6.6-test)"},
+             "reason_code": "profile",
+             "reason": "no profile covers this kernel"},
             {"id": "copy-actual", "status": "unavailable",
-             "reason_code": "floor",
-             "reason": "capability copy-actual needs kernel 6.11+ "
-                       "(this kernel: 6.6-test)"},
+             "reason_code": "profile",
+             "reason": "no profile covers this kernel"},
         ],
     }
     passive = {
@@ -5741,14 +5645,14 @@ def test_passive_doctor_code_drift_fails():
              "reason_code": "tracefs-denied",
              "reason": "tracefs denied (privilege)"},
             {"id": "copy-actual", "status": "unavailable",
-             "reason_code": "floor",
-             "reason": "capability copy-actual needs kernel 6.11+ "
-                       "(this kernel: 6.6-test)"},
+             "reason_code": "profile",
+             "reason": "no profile covers this kernel"},
         ],
     }
     ok, _ = km.check_passive_doctor(passive, loadcheck)
     assert not ok
-    passive["capabilities"][1]["reason_code"] = "floor"
+    passive["capabilities"][1]["reason_code"] = "profile"
+    passive["capabilities"][1]["reason"] = "no profile covers this kernel"
     ok, detail = km.check_passive_doctor(passive, loadcheck)
     assert ok, detail
 
@@ -6285,11 +6189,11 @@ def test_collect_one_crash_fails_row_closed(tmp_path,
         "release": "5.15.223-0515223-generic",
         "expected": {
             "attempt-trace": {"verdict": "refused",
-                              "reason_class": "floor-6.0"},
+                              "reason_class": "lockdown"},
             "mapping-lifecycle": {"verdict": "refused",
-                                  "reason_class": "no-cover"},
+                                  "reason_class": "lockdown"},
             "copy-actual": {"verdict": "refused",
-                            "reason_class": "no-cover"},
+                            "reason_class": "lockdown"},
         },
         "oracle": {"omitted": ["unmap", "syncc", "syncd"]},
     }
@@ -6367,7 +6271,7 @@ def test_evaluate_paired_refusal_unattributable_fails():
         "attempt-trace": {"verdict": "refused",
                           "reason_class": "live-refused"},
         "mapping-lifecycle": {"verdict": "refused",
-                              "reason_class": "floor-6.11"},
+                              "reason_class": "no-cover"},
         "copy-actual": {"verdict": "admitted",
                         "reason_class": "live-verified"},
     }
@@ -6382,9 +6286,8 @@ def test_evaluate_paired_refusal_unattributable_fails():
              "reason_code": "layout-missing",
              "reason": "live check failed: layout missing"},
             {"id": "mapping-lifecycle", "status": "unavailable",
-             "reason_code": "floor",
-             "reason": "capability mapping-lifecycle needs kernel "
-                       "6.11+ (this kernel: 7.0.14-070014-generic)"},
+             "reason_code": "profile",
+             "reason": "no profile covers this kernel"},
             {"id": "copy-actual", "status": "available",
              "reason_code": "available",
              "reason": _verified_reason("copy-actual")},
@@ -6400,8 +6303,7 @@ def test_evaluate_paired_refusal_unattributable_fails():
                               "exists": "no"},
         "cap-mapping-lifecycle": {
             "exit": "3",
-            "out": "memveil record: capability mapping-lifecycle "
-                   "needs kernel 6.11+\n",
+            "out": "memveil record: no profile covers this kernel\n",
             "exists": "no"},
         "combined": {"exit": "3",
                      "out": "memveil record: live check failed\n",
@@ -6567,107 +6469,6 @@ def test_evaluate_export_redacted_passes():
     assert _check(rec, "export_redacted")["ok"]
 
 
-def test_evaluate_refused_row_passes():
-    entry = {
-        "id": "5.15",
-        "release": "5.15.223-0515223-generic",
-        "upstream": "5.15.223",
-        "expected": {
-            "attempt-trace": {"verdict": "refused",
-                              "reason_class": "floor-6.0"},
-            "mapping-lifecycle": {"verdict": "refused",
-                                  "reason_class": "no-cover"},
-            "copy-actual": {"verdict": "refused",
-                            "reason_class": "no-cover"},
-        },
-        "oracle": {"omitted": ["unmap", "syncc", "syncd"]},
-        "source": {
-            "kind": "archive",
-            "vng_version": "v5.15.223",
-            "archive_date": "2026-10-15 23:02",
-            "vmlinuz_sha256": "a" * 64,
-            "modules_manifest_sha256": "b" * 64,
-        },
-    }
-    out = "memveil record: kernel 5.15.223-0515223-generic " \
-        "below floor 6.0\n"
-    floor = "capability attempt-trace needs kernel 6.0+ " \
-        "(this kernel: 5.15.223-0515223-generic)"
-    caps = [
-        {"id": "attempt-trace", "status": "unavailable",
-         "reason_code": "floor", "reason": floor},
-        {"id": "mapping-lifecycle", "status": "unavailable",
-         "reason_code": "floor", "reason": floor},
-        {"id": "copy-actual", "status": "unavailable",
-         "reason_code": "floor", "reason": floor},
-    ]
-    ev = {
-        "entry": entry,
-        "tools": _tools(),
-        "dd_count": 128,
-        "vng_exit": "0",
-        "fail_txt": None,
-        "doctor_text": json.dumps({
-            "mode": "load-check",
-            "verdict": "unavailable",
-            "guest": {"tech": "ordinary", "signals": [],
-                      "conflict": ""},
-            "capabilities": caps}),
-        "doctor_exit": "3",
-        "doctor_passive_text": json.dumps({
-            "mode": "passive",
-            "verdict": "unavailable",
-            "capabilities": caps}),
-        "doctor_passive_exit": "3",
-        "sev_sysfs_text": "absent",
-        "uname_text": "5.15.223-0515223-generic\n"
-                      "quiet swiotlb=131072,force "
-                      "virtme_link_mods=/home/u/.cache/virtme-ng/"
-                      "v5.15.223/amd64/lib/modules/"
-                      "5.15.223-0515223-generic\n",
-        "mods_text": "5.15.223-0515223-generic\n"
-                     "/home/u/.cache/virtme-ng/v5.15.223/amd64/"
-                     "lib/modules/5.15.223-0515223-generic\n",
-        "cache_dir": "/home/u/.cache/virtme-ng/v5.15.223/amd64",
-        "hooks_text": json.dumps({
-            "present": {"tp": True, "map": True, "unmap": False,
-                        "copy": True, "syncc": False,
-                        "syncd": False},
-            "omitted": ["unmap", "syncc", "syncd"]}),
-        "artifacts_text": json.dumps(_artifacts()),
-        "refusals": {
-            "cap-attempt-trace": {"exit": "3", "out": out,
-                                  "exists": "no"},
-            "cap-mapping-lifecycle": {"exit": "3", "out": out,
-                                      "exists": "no"},
-            "cap-copy-actual": {"exit": "3", "out": out,
-                                "exists": "no"},
-            "combined": {"exit": "3", "out": out, "exists": "no"},
-        },
-        "record_exit": None,
-        "report_exit": None,
-        "report_json_exit": None,
-        "session_text": None,
-        "workload_text": None,
-        "oracle_text": None,
-        "oracle_stderr": None,
-        "miss_snaps": None,
-        "persisted": None,
-        "events_error": None,
-        "blockstat_text": None,
-        "dmesg_text": "[1.0] memveil-matrix-abc\n",
-        "dmesg_scan_text": json.dumps(
-            {"marker": "memveil-matrix-abc",
-             "marker_present": True, "suspicious": 0}),
-        "validate_rc": None,
-        "validate_out": None,
-    }
-    rec = km.evaluate_row(ev)
-    assert rec["ok"], json.dumps(rec["checks"], indent=1)
-    assert _check(rec, "refusals")["ok"]
-    assert _check(rec, "channels")["skipped"]
-
-
 def test_evaluate_attempt_row_wrong_refusal_reason_fails():
     ev = _ev_pass()
     entry = dict(_admitted_entry())
@@ -6676,14 +6477,13 @@ def test_evaluate_attempt_row_wrong_refusal_reason_fails():
         "attempt-trace": {"verdict": "admitted",
                           "reason_class": "live-verified"},
         "mapping-lifecycle": {"verdict": "refused",
-                              "reason_class": "floor-6.11"},
+                              "reason_class": "no-cover"},
         "copy-actual": {"verdict": "refused",
-                        "reason_class": "floor-6.11"},
+                        "reason_class": "no-cover"},
     }
     entry["oracle"] = {"omitted": ["unmap", "syncc", "syncd"]}
     ev["entry"] = entry
-    good = "memveil record: capability mapping-lifecycle " \
-        "needs kernel 6.11+ (this kernel: 6.6.160-0606160-generic)\n"
+    good = "memveil record: no profile covers this kernel\n"
     ev["refusals"] = {
         "cap-mapping-lifecycle": {"exit": "3", "out": good,
                                   "exists": "no"},
@@ -7859,7 +7659,7 @@ def test_row_receipt_recomputes_verdict(tmp_path):
 
 def test_row_receipt_refused_row_has_no_oracle(tmp_path):
     verdicts = {
-        cap: {"verdict": "refused", "reason_class": "floor-6.0"}
+        cap: {"verdict": "refused", "reason_class": "lockdown"}
         for cap in km.CAPS}
     entry = _lock_entry(verdicts=verdicts)
     files = {
@@ -8808,7 +8608,7 @@ def test_run_one_collect_path_writes_receipt(tmp_path,
                                              monkeypatch):
     tool = _tool_module()
     verdicts = {
-        cap: {"verdict": "refused", "reason_class": "floor-6.0"}
+        cap: {"verdict": "refused", "reason_class": "lockdown"}
         for cap in km.CAPS}
     entry = _lock_entry(verdicts=verdicts)
     monkeypatch.setattr(
@@ -8869,7 +8669,7 @@ def test_run_one_receipt_binds_row_oracle_version(tmp_path,
                                                   monkeypatch):
     tool = _tool_module()
     verdicts = {
-        cap: {"verdict": "refused", "reason_class": "floor-6.0"}
+        cap: {"verdict": "refused", "reason_class": "lockdown"}
         for cap in km.CAPS}
     entry = _lock_entry(verdicts=verdicts)
     entry["oracle"]["bpftrace"] = "bpftrace_nobtf"

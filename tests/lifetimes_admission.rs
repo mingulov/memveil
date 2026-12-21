@@ -958,8 +958,6 @@ fn decide_packaged(guest: &std::path::Path, caps: &str) -> memveil::capture::run
     let kernel = KernelInfo {
         release: "7.0.0-test".to_string(),
         arch: "x86_64".to_string(),
-        eligible_floor: true,
-        floor_reason: String::new(),
     };
     let profiles = vec![doc];
     let doc_path = repo_root()

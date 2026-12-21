@@ -9,17 +9,15 @@
 //! in this kernel's BTF is `absent`, not a failure: the product refuses
 //! that hook by its live checks. A refused program whose target this
 //! kernel declares with other arguments than every signature the product
-//! knows is `differs`: the live checks refuse that hook too. Below the
-//! program's 6.0 floor results are informational. Any other refusal
-//! fails the test: the live checks would admit the hook, and then the
-//! probe could not load.
+//! knows is `differs`: the live checks refuse that hook too. Any other
+//! refusal fails the test: the live checks would admit the hook, and
+//! then the probe could not load. No kernel version is consulted.
 
 use aya::programs::{FEntry, FExit, Iter, ProgramError, SocketFilter, TracePoint};
 use aya::{Btf, EbpfLoader};
 use aya_obj::{Object, ProgramSection};
 use memveil::capture::host::frozen_sig_for;
 use memveil::platform::btf::read_btf_func_sig;
-use memveil::platform::evidence::{parse_kernel_triple, triple_ge};
 use memveil::platform::live_hooks::SET_MEMORY_HOOKS;
 use memveil::platform::profiles::{frozen_sig_matches, parse_profile_bytes};
 use memveil::platform::runtime::embedded_object;
@@ -183,14 +181,8 @@ fn every_probe_program_loads_on_this_kernel() {
     println!("probe-load: kernel {release}");
     let raw_btf = std::fs::read("/sys/kernel/btf/vmlinux").expect("kernel BTF bytes");
     let known = known_signatures();
-    // Below the program floor the product never loads any object.
-    let floor = if triple_ge(&parse_kernel_triple(release), 6, 0) {
-        ""
-    } else {
-        " (below the floor, informational)"
-    };
     let mut refused = Vec::new();
-    let (mut loaded, mut absent, mut differs, mut below) = (0usize, 0usize, 0usize, 0usize);
+    let (mut loaded, mut absent, mut differs) = (0usize, 0usize, 0usize);
     for kind in KINDS {
         let bytes = embedded_object(kind).expect("embedded object");
         let object = Object::parse(bytes).expect("object parses");
@@ -200,12 +192,8 @@ fn every_probe_program_loads_on_this_kernel() {
         let mut bpf = match loader.load(bytes) {
             Ok(bpf) => bpf,
             Err(error) => {
-                println!("probe-load: {kind} object refused{floor}: {error}");
-                if floor.is_empty() {
-                    refused.push(format!("{kind}: object: {error}"));
-                } else {
-                    below += 1;
-                }
+                println!("probe-load: {kind} object refused: {error}");
+                refused.push(format!("{kind}: object: {error}"));
                 continue;
             }
         };
@@ -241,41 +229,27 @@ fn every_probe_program_loads_on_this_kernel() {
             .unwrap_or_else(|error| panic!("{kind} {name}: wrong program type: {error}"));
             let line = format!("probe-load: {kind} {name} {section}");
             match outcome(result) {
-                Outcome::Loaded if floor.is_empty() => {
+                Outcome::Loaded => {
                     loaded += 1;
                     println!("{line}: loaded");
                 }
-                Outcome::Absent(why) if floor.is_empty() => {
+                Outcome::Absent(why) => {
                     absent += 1;
                     println!("{line}: absent ({why})");
                 }
-                Outcome::Refused(why)
-                    if floor.is_empty() && declared_differently(&raw_btf, &known, fn_name) =>
-                {
+                Outcome::Refused(why) if declared_differently(&raw_btf, &known, fn_name) => {
                     differs += 1;
                     println!("{line}: differs (other arguments on this kernel): {why}");
                 }
-                Outcome::Refused(why) if floor.is_empty() => {
+                Outcome::Refused(why) => {
                     println!("{line}: refused: {why}");
                     refused.push(format!("{kind} {name}: {why}"));
-                }
-                Outcome::Loaded => {
-                    below += 1;
-                    println!("{line}: loaded{floor}");
-                }
-                Outcome::Absent(why) => {
-                    below += 1;
-                    println!("{line}: absent{floor} ({why})");
-                }
-                Outcome::Refused(why) => {
-                    below += 1;
-                    println!("{line}: refused{floor}: {why}");
                 }
             }
         }
     }
     println!(
-        "probe-load: total loaded {loaded} absent {absent} differs {differs} refused {} below-floor {below}",
+        "probe-load: total loaded {loaded} absent {absent} differs {differs} refused {}",
         refused.len()
     );
     assert!(loaded > 0, "no program loaded on {release}");

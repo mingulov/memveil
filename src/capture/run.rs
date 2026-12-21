@@ -3152,18 +3152,6 @@ pub fn run_collector_with<W: WriterSource>(
         }
     };
     let env = detect_environment(&reader);
-    if !env.kernel.eligible_floor {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: format!("kernel {} below floor 6.0", env.kernel.release),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: true,
-        };
-    }
     // Exposure coverage names an exact platform cell: refuse
     // requests the guest verdict cannot map before
     // profiles, attach, or output. Other channels proceed;
@@ -4027,8 +4015,6 @@ mod tests {
         KernelInfo {
             release: "7.0.0-test".to_string(),
             arch: "x86_64".to_string(),
-            eligible_floor: true,
-            floor_reason: String::new(),
         }
     }
 
@@ -4601,8 +4587,6 @@ mod tests {
         let kernel = KernelInfo {
             release: "7.0.0-test".to_string(),
             arch: "riscv64".to_string(),
-            eligible_floor: true,
-            floor_reason: String::new(),
         };
         let decision = decide_record(
             &fixture("tests/fixtures/scan/ok"),

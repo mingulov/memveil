@@ -101,6 +101,14 @@ still refuse, now naming the missing hook or the one with other
 arguments. The probe-load test reports such hooks as `differs` and fails
 on any other refusal.
 
+The 6.0 floor for the whole program is gone too, and a profile covers a
+kernel by architecture alone: `min_kernel` now only describes the
+document. RHEL 9-family kernels (5.14 with backports) load every probe
+and record attempts, lifecycle and copies; CentOS Stream 9 and Rocky 9
+were checked in a VM. On mainline 5.15 every capability refuses at the
+attempt tracepoint's layout check. `doctor` no longer reports
+`eligible_floor` or `floor_reason`, and the `floor` reason code is gone.
+
 `conversion-journal` used to take 10 to 15 seconds to start, while its window
 had already begun: conversions in that time were missed, and a short capture
 could miss all of them. Its probes now load in under a second, and a journal

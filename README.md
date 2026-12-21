@@ -149,8 +149,8 @@ Once recording finishes, read the capture as your regular user.
 
 Mapping lifetimes and executed copies require BTF and kernel hooks with
 the arguments the probes read (mainline has them from 6.11); the running
-kernel is checked, not its version. For attempt tracing alone (Linux 6.0 or
-later), omit the `--capability` option and its value. MemVeil checks the
+kernel is checked, not its version. For attempt tracing alone (mainline
+has its tracepoint layout from 6.0), omit the `--capability` option and its value. MemVeil checks the
 running kernel before attaching. See [profiles](docs/profiles.md) and
 [troubleshooting](docs/troubleshooting.md) if a channel is unavailable.
 

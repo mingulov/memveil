@@ -11,9 +11,9 @@
       "release": "5.15.223-0515223-generic",
       "upstream": "5.15.223",
       "expected": {
-        "attempt-trace": {"verdict": "refused", "reason_class": "floor-6.0"},
-        "mapping-lifecycle": {"verdict": "refused", "reason_class": "no-cover"},
-        "copy-actual": {"verdict": "refused", "reason_class": "no-cover"}
+        "attempt-trace": {"verdict": "refused", "reason_class": "tp-layout"},
+        "mapping-lifecycle": {"verdict": "refused", "reason_class": "tp-layout"},
+        "copy-actual": {"verdict": "refused", "reason_class": "tp-layout"}
       },
       "oracle": {"omitted": ["unmap", "rel", "syncc", "syncd"]},
       "source": {
@@ -30,8 +30,8 @@
       "upstream": "6.0.19",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
-        "mapping-lifecycle": {"verdict": "refused", "reason_class": "floor-6.11"},
-        "copy-actual": {"verdict": "refused", "reason_class": "floor-6.11"}
+        "mapping-lifecycle": {"verdict": "refused", "reason_class": "live-refused"},
+        "copy-actual": {"verdict": "refused", "reason_class": "live-refused"}
       },
       "oracle": {"omitted": ["unmap", "rel", "syncc", "syncd"]},
       "source": {
@@ -48,8 +48,8 @@
       "upstream": "6.6.160",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
-        "mapping-lifecycle": {"verdict": "refused", "reason_class": "floor-6.11"},
-        "copy-actual": {"verdict": "refused", "reason_class": "floor-6.11"}
+        "mapping-lifecycle": {"verdict": "refused", "reason_class": "live-refused"},
+        "copy-actual": {"verdict": "refused", "reason_class": "live-refused"}
       },
       "oracle": {"omitted": ["unmap", "syncc", "syncd"]},
       "source": {
@@ -66,8 +66,8 @@
       "upstream": "6.10.14",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
-        "mapping-lifecycle": {"verdict": "refused", "reason_class": "floor-6.11"},
-        "copy-actual": {"verdict": "refused", "reason_class": "floor-6.11"}
+        "mapping-lifecycle": {"verdict": "refused", "reason_class": "live-refused"},
+        "copy-actual": {"verdict": "refused", "reason_class": "live-refused"}
       },
       "oracle": {"omitted": ["unmap", "syncc", "syncd"]},
       "source": {

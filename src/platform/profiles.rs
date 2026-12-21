@@ -11,11 +11,10 @@
 //! in order. Only manifest-listed profiles are admitted.
 //!
 //! `select_profile` matches kernel identity against profiles in
-//! manifest order: `arch` must equal and the release triple must
-//! reach `min_kernel`. `matched` is true only for validated
-//! profiles; a covering reference-unvalidated profile yields
-//! `matched` false with a reason that says so. An unparseable
-//! release covers nothing.
+//! manifest order: `arch` must equal; the release is never a gate.
+//! `matched` is true only for validated profiles; a covering
+//! reference-unvalidated profile yields `matched` false with a reason
+//! that says so.
 
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
@@ -32,7 +31,7 @@ use crate::platform::btf::{
     BtfFuncSig, BtfResolved, check_btf_health, classify_btf_message, read_btf_func_proto,
     read_btf_func_sig, resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
 };
-use crate::platform::evidence::{KernelInfo, parse_kernel_triple};
+use crate::platform::evidence::KernelInfo;
 use crate::platform::kernelgate::{
     MAX_FILTER_FUNCS_BYTES, filter_line_counts, read_ftrace_enabled, read_ftrace_text,
 };
@@ -167,7 +166,8 @@ pub struct ProfileSource {
 pub struct ProfileIdentity {
     /// Covered architecture.
     pub arch: String,
-    /// Covered kernel floor text.
+    /// The oldest mainline release the profile was written against.
+    /// Descriptive only: the live checks decide, never the release.
     pub min_kernel: String,
     /// Floor major component.
     pub min_major: i64,
@@ -1239,24 +1239,6 @@ pub fn manifest_readable(dir: &str) -> bool {
     read_host_file(&format!("{dir}/manifest.txt"), "manifest.txt", MANIFEST_CAP).is_ok()
 }
 
-/// True when (major, minor, patch) reaches the wanted triple.
-fn triple_ge(
-    major: i64,
-    minor: i64,
-    patch: i64,
-    want_major: i64,
-    want_minor: i64,
-    want_patch: i64,
-) -> bool {
-    if major != want_major {
-        return major > want_major;
-    }
-    if minor != want_minor {
-        return minor > want_minor;
-    }
-    patch >= want_patch
-}
-
 /// Match kernel identity against profiles in manifest order.
 ///
 /// The first covering profile wins: `arch` must equal and the
@@ -1274,29 +1256,10 @@ pub fn select_profile(kernel: &KernelInfo, profiles: &[Profile]) -> ProfileDecis
             receipt_caps: Vec::new(),
         };
     }
-    let triple = parse_kernel_triple(&kernel.release);
-    if !triple.ok {
-        return ProfileDecision {
-            matched: false,
-            has_profile: false,
-            profile: Profile::default(),
-            reason: format!("release {} is unparseable; no coverage", kernel.release),
-            grade: String::new(),
-            receipt_caps: Vec::new(),
-        };
-    }
     for p in profiles {
-        let mut covered = p.identity.arch == kernel.arch;
-        if covered {
-            covered = triple_ge(
-                triple.major,
-                triple.minor,
-                triple.patch,
-                p.identity.min_major,
-                p.identity.min_minor,
-                p.identity.min_patch,
-            );
-        }
+        // The release is never a gate: `min_kernel` describes the
+        // profile, and the live checks decide.
+        let covered = p.identity.arch == kernel.arch;
         if covered {
             if p.status == "validated" {
                 return ProfileDecision {
@@ -3080,17 +3043,6 @@ pub fn select_profile_bound(
             receipt_caps: Vec::new(),
         };
     }
-    let triple = parse_kernel_triple(&kernel.release);
-    if !triple.ok {
-        return ProfileDecision {
-            matched: false,
-            has_profile: false,
-            profile: Profile::default(),
-            reason: format!("release {} is unparseable; no coverage", kernel.release),
-            grade: String::new(),
-            receipt_caps: Vec::new(),
-        };
-    }
     let mut near_id = String::new();
     let mut near_state = String::new();
     let mut near_key = String::new();
@@ -3098,17 +3050,9 @@ pub fn select_profile_bound(
         if p.status != "validated" {
             continue;
         }
-        let mut covered = p.identity.arch == kernel.arch;
-        if covered {
-            covered = triple_ge(
-                triple.major,
-                triple.minor,
-                triple.patch,
-                p.identity.min_major,
-                p.identity.min_minor,
-                p.identity.min_patch,
-            );
-        }
+        // The release is never a gate: `min_kernel` describes the
+        // profile, and the live checks decide.
+        let covered = p.identity.arch == kernel.arch;
         if !covered {
             continue;
         }
@@ -3147,17 +3091,9 @@ pub fn select_profile_bound(
     }
     let mut first_cover: Option<usize> = None;
     for (i, p) in profiles.iter().enumerate() {
-        let mut covered = p.identity.arch == kernel.arch;
-        if covered {
-            covered = triple_ge(
-                triple.major,
-                triple.minor,
-                triple.patch,
-                p.identity.min_major,
-                p.identity.min_minor,
-                p.identity.min_patch,
-            );
-        }
+        // The release is never a gate: `min_kernel` describes the
+        // profile, and the live checks decide.
+        let covered = p.identity.arch == kernel.arch;
         if !covered {
             continue;
         }
@@ -5383,19 +5319,20 @@ mod tests {
     }
 
     #[test]
-    fn select_68_covers_6plus_reference() {
-        // A 6.8 kernel misses the 7.0 docs but the 6plus
-        // reference covers it (still reference-unvalidated).
+    fn select_68_covers_by_arch_not_version() {
+        // The release is no gate: the first profile of the arch
+        // covers a 6.8 kernel (still reference-unvalidated), and
+        // the live checks decide what it can record.
         let r = open_evidence_reader(&fx("kernel-6.8")).expect("fixture opens");
         let env = detect_environment(&r);
         let ps = load_profiles(&profiles_dir()).expect("loads");
         let d = select_profile(&env.kernel, &ps);
         assert!(!d.matched);
         assert!(d.has_profile);
-        assert_eq!(d.profile.profile_id, "linux-x86_64-6plus-reference");
+        assert_eq!(d.profile.profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(
             d.reason,
-            "profile linux-x86_64-6plus-reference covers this identity \
+            "profile linux-x86_64-7.0-reference covers this identity \
              but is reference-unvalidated",
         );
     }
@@ -5411,13 +5348,13 @@ mod tests {
     }
 
     #[test]
-    fn select_unparseable() {
+    fn select_unparseable_release_still_covers_by_arch() {
         let r = open_evidence_reader(&fx("malformed-release")).expect("fixture opens");
         let env = detect_environment(&r);
         let ps = load_profiles(&profiles_dir()).expect("loads");
         let d = select_profile(&env.kernel, &ps);
-        assert!(!d.has_profile);
-        assert!(d.reason.contains("unparseable"));
+        assert!(d.has_profile);
+        assert!(!d.reason.contains("unparseable"), "{}", d.reason);
     }
 
     #[test]

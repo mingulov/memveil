@@ -1396,7 +1396,7 @@ DOCTOR_REASON_CODES = ("lockdown-confidentiality", "no-bpf-tracing",
                        "layout-bitfield", "layout-ambiguous",
                        "signature-mismatch", "signature-width",
                        "memcg-headroom", "load-enomem", "object-missing",
-                       "verifier-rejected", "profile", "floor",
+                       "verifier-rejected", "profile",
                        "available", "unsupported",
                        "lifetimes_profile_not_admitted",
                        "lifetimes_runtime_technology_not_bound")
@@ -1575,16 +1575,11 @@ def check_doctor(obj):
     check_enum(obj["provenance"]["origin"], ("live", "fixture"),
                "doctor.provenance.origin")
     kernel = obj["kernel"]
-    check_keys(kernel, ("release", "arch", "eligible_floor",
-                        "floor_reason", "btf", "lockdown"),
+    check_keys(kernel, ("release", "arch", "btf", "lockdown"),
                (), "doctor.kernel")
     check_text(kernel["release"], 256, "doctor.kernel.release",
                allow_empty=True)
     check_text(kernel["arch"], 64, "doctor.kernel.arch",
-               allow_empty=True)
-    if not isinstance(kernel["eligible_floor"], bool):
-        fail("bad-type", "doctor.kernel.eligible_floor")
-    check_text(kernel["floor_reason"], 512, "doctor.kernel.floor_reason",
                allow_empty=True)
     btf = kernel["btf"]
     check_keys(btf, ("state", "bytes", "config_btf", "config_src"),
@@ -2040,7 +2035,6 @@ def run_selftest():
             "schema_version": "0.1.1", "mode": "passive",
             "provenance": {"origin": "live"},
             "kernel": {"release": "", "arch": "",
-                       "eligible_floor": False, "floor_reason": "",
                        "btf": {"state": "present", "bytes": "1063",
                                "config_btf": "unknown",
                                "config_src": "proc"},

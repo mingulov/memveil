@@ -1183,8 +1183,6 @@ def _e2e_doctor(mode, verdict, caps):
         "schema_version": "0.1.1", "mode": mode,
         "provenance": {"origin": "fixture"},
         "kernel": {"release": "6.6.160", "arch": "x86_64",
-                   "eligible_floor": True,
-                   "floor_reason": "",
                    "btf": {"state": "present",
                            "bytes": "100",
                            "config_btf": "y",

@@ -20,13 +20,11 @@
     },
     "kernel": {
       "type": "object",
-      "required": ["release", "arch", "eligible_floor", "floor_reason", "btf", "lockdown"],
+      "required": ["release", "arch", "btf", "lockdown"],
       "additionalProperties": false,
       "properties": {
         "release": {"type": "string", "maxLength": 256},
         "arch": {"type": "string", "maxLength": 64},
-        "eligible_floor": {"type": "boolean"},
-        "floor_reason": {"type": "string", "maxLength": 512},
         "btf": {
           "type": "object",
           "required": ["state", "bytes", "config_btf", "config_src"],
@@ -88,7 +86,7 @@
           "status": {"enum": ["available", "available-load-unchecked", "unavailable", "unknown", "unsupported"]},
           "reason": {"type": "string", "maxLength": 512},
           "remedy": {"type": "string", "maxLength": 512},
-          "reason_code": {"enum": ["lockdown-confidentiality", "no-bpf-tracing", "tracefs-not-mounted", "tracefs-hidden", "tracefs-denied", "btf-denied", "no-bpf-privilege", "load-eperm", "btf-absent-config", "btf-absent-unknown", "btf-malformed", "btf-truncated", "btf-too-large", "btf-split", "btf-unreadable", "btf-hook-not-in-btf", "btf-hook-missing", "btf-not-visible", "btf-hook-absent", "hook-ambiguous", "hook-not-traceable", "ftrace-disabled", "ftrace-unknown", "layout-missing", "layout-kind", "layout-size", "layout-bitfield", "layout-ambiguous", "signature-mismatch", "signature-width", "memcg-headroom", "load-enomem", "object-missing", "verifier-rejected", "profile", "floor", "available", "unsupported", "lifetimes_profile_not_admitted", "lifetimes_runtime_technology_not_bound"]},
+          "reason_code": {"enum": ["lockdown-confidentiality", "no-bpf-tracing", "tracefs-not-mounted", "tracefs-hidden", "tracefs-denied", "btf-denied", "no-bpf-privilege", "load-eperm", "btf-absent-config", "btf-absent-unknown", "btf-malformed", "btf-truncated", "btf-too-large", "btf-split", "btf-unreadable", "btf-hook-not-in-btf", "btf-hook-missing", "btf-not-visible", "btf-hook-absent", "hook-ambiguous", "hook-not-traceable", "ftrace-disabled", "ftrace-unknown", "layout-missing", "layout-kind", "layout-size", "layout-bitfield", "layout-ambiguous", "signature-mismatch", "signature-width", "memcg-headroom", "load-enomem", "object-missing", "verifier-rejected", "profile", "available", "unsupported", "lifetimes_profile_not_admitted", "lifetimes_runtime_technology_not_bound"]},
           "evidence": {
             "type": "array",
             "maxItems": 64,

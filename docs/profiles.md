@@ -96,7 +96,7 @@ Start unprivileged and passive. On an x86-64 host running
 
 prints, in part:
 
-    kernel: 7.0.0-38-generic x86_64 (floor 6.0: yes)
+    kernel: 7.0.0-38-generic x86_64
     profile: linux-x86_64-7.0-reference (reference-unvalidated)
     profile-detail: profile linux-x86_64-7.0-reference covers this identity but is reference-unvalidated
     capabilities:
@@ -109,9 +109,8 @@ prints, in part:
     privilege: euid 1001, denied: /sys/kernel/tracing/events/swiotlb/swiotlb_bounced/id /sys/kernel/tracing/events/swiotlb/swiotlb_bounced/format
     verdict: unavailable
 
-with exit 3. Read it as: the kernel clears the 6.0 floor
-and the shipped reference covers this kernel by identity
-but is unvalidated, while tracefs plus the ftrace
+with exit 3. Read it as: the shipped reference covers
+this kernel by architecture but is unvalidated, while tracefs plus the ftrace
 function list are unreadable without privilege, so every
 capability is unknown rather than refused. Re-run
 passively as root for the full picture:
@@ -419,7 +418,7 @@ both exit 2.
 
 `memveil qualify` plans first and attaches never on a
 refused plan. Planning parses the capability request,
-checks the kernel floor, resolves the document,
+resolves the document,
 parses its note, and compares every binding and every
 tracing-hook signature against the live host. Only an
 accepted plan runs the 3-second smoke capture and
@@ -738,9 +737,11 @@ host.
   only that the bytes matched; a rendered counter
   summarizes captured events; a support claim needs
   the exact packaged artifact plus its test evidence.
-- Kernel-version matching promotes nothing. The floor
-  check is eligibility only; admission needs the full
-  binding, proven hook semantics, and a verifying
+- The kernel version is never a gate. A profile covers a
+  kernel by architecture; `identity.min_kernel` only
+  names the oldest mainline release the document was
+  written against. Admission needs the live checks, the
+  full binding, proven hook semantics, and a verifying
   receipt.
 - A wrong tracepoint layout is a precise
   unsupported-layout outcome naming the field and

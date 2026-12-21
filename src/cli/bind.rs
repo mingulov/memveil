@@ -288,7 +288,8 @@ pub fn default_profile_id(release: &str) -> String {
     out
 }
 
-/// Major.minor cover floor for a release, or "".
+/// Major.minor of a release for the bound document's descriptive
+/// `min_kernel`, or "".
 pub fn min_kernel_for(release: &str) -> String {
     let triple = parse_kernel_triple(release);
     if !triple.ok {
@@ -689,9 +690,6 @@ pub fn run_bind_with(root: &str, exe_path: &str, profiles_dir: &str, opts: &Bind
         Err(e) => return bind_failed(&format!("cannot open evidence: {e}")),
     };
     let env = detect_environment(&reader);
-    if !env.kernel.eligible_floor {
-        return bind_failed(&env.kernel.floor_reason);
-    }
     let mut pid = opts.profile_id.clone();
     if !opts.has_profile_id {
         pid = default_profile_id(&env.kernel.release);

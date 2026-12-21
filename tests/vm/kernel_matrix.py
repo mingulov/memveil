@@ -21,15 +21,15 @@ BOOT_APPEND_ALLOW = frozenset({"lockdown=confidentiality"})
 CAPS = ("attempt-trace", "mapping-lifecycle", "copy-actual")
 PROBES = ("tp", "map", "unmap", "rel", "copy", "syncc", "syncd")
 ADMIT_CLASS = "live-verified"
-REFUSE_CLASSES = ("floor-6.0", "floor-6.11", "no-cover", "live-refused",
-                "btf-absent", "lockdown")
-GLOBAL_REFUSE_CLASSES = ("floor-6.0", "lockdown")
+REFUSE_CLASSES = ("no-cover", "live-refused", "btf-absent", "lockdown",
+                  "tp-layout")
+# tp-layout: the attempt tracepoint's layout check refuses, and every
+# capability needs attempt-trace, so all of them refuse with it.
+GLOBAL_REFUSE_CLASSES = ("lockdown", "tp-layout")
 CLASS_CODES = {
     "live-verified": ("available",),
     "btf-absent": ("btf-absent-config",),
     "lockdown": ("lockdown-confidentiality",),
-    "floor-6.0": ("floor",),
-    "floor-6.11": ("floor",),
     "live-refused": (
         "layout-missing", "layout-kind", "layout-size",
         "layout-bitfield", "layout-ambiguous",
@@ -464,13 +464,6 @@ def parse_lock(path):
     return parse_lock_bytes(data)
 
 
-def _below_floor(release):
-    try:
-        return _release_triple(release) < (6, 0)
-    except ValueError:
-        return False
-
-
 def _reason_ok(reason_class, status, reason, code, release):
     """One capability matches its lock class by code and reason."""
     reason = reason or ""
@@ -485,18 +478,12 @@ def _reason_ok(reason_class, status, reason, code, release):
     if reason_class == "no-cover":
         if code is None:
             return False
-        if _below_floor(release):
-            return code == "floor" and \
-                "capability attempt-trace needs kernel 6.0+" \
-                in reason
         return code != "available" \
             and "no profile covers" in reason
+    if reason_class == "tp-layout":
+        return code == "profile" and reason.startswith("layout: ")
     if code not in CLASS_CODES.get(reason_class, ()):
         return False
-    if reason_class == "floor-6.0":
-        return "needs kernel 6.0+" in reason
-    if reason_class == "floor-6.11":
-        return "needs kernel 6.11+" in reason
     return True
 
 
@@ -2137,15 +2124,7 @@ def _release_triple(release):
 
 
 def expected_record_refusal(release, cap, reason_class):
-    """Record refusal text for one refused capability.
-
-    Below 6.0 the global floor fires before any per-cap
-    check, so every cap refuses with the floor text.
-    """
-    if _release_triple(release) < (6, 0):
-        return "below floor 6.0"
-    if reason_class == "floor-6.11":
-        return "capability %s needs kernel 6.11+" % cap
+    """Record refusal text for one refused capability."""
     if reason_class == "no-cover":
         return "no profile covers this kernel"
     if reason_class == "live-refused":
@@ -2154,8 +2133,8 @@ def expected_record_refusal(release, cap, reason_class):
         return "BTF absent (kernel built without BTF)"
     if reason_class == "lockdown":
         return "kernel lockdown is confidentiality"
-    if reason_class == "floor-6.0":
-        return "below floor 6.0"
+    if reason_class == "tp-layout":
+        return "layout: "
     raise ValueError("unknown reason class " + reason_class)
 
 
@@ -2175,8 +2154,6 @@ def expected_combined_refusal(release, refused):
     """Combined all-caps refusal follows the first refusal."""
     if not refused:
         raise ValueError("combined refusal needs a refused cap")
-    if _release_triple(release) < (6, 0):
-        return "below floor 6.0"
     cap, cls = refused[0]
     return expected_record_refusal(release, cap, cls)
 
@@ -2204,8 +2181,8 @@ def expected_record_code(reason_class, cap, doctor_codes):
     """Record code line value for one refused cap, or None.
 
     Gate classes pin their code; live-refused agrees with
-    the load-check doctor code of that capability; floors
-    and no-cover print no code line.
+    the load-check doctor code of that capability; no-cover
+    and tp-layout print no code line.
     """
     if reason_class == "btf-absent":
         return "btf-absent-config"
@@ -2215,7 +2192,7 @@ def expected_record_code(reason_class, cap, doctor_codes):
         if cap not in doctor_codes:
             raise ValueError("doctor has no %s code" % cap)
         return doctor_codes[cap]
-    if reason_class in ("floor-6.0", "floor-6.11", "no-cover"):
+    if reason_class in ("no-cover", "tp-layout"):
         return None
     raise ValueError("unknown reason class " + reason_class)
 

@@ -40,7 +40,7 @@ the evidence available for each build.
     ./bin/memveil doctor         # exit 0 ready, 3 unavailable, 2 error
 
 Doctor loads no BPF and changes nothing. It reports the kernel
-floor check, guest signals, the selected semantic profile, and
+release, guest signals, the selected semantic profile, and
 per-capability reasons, plus bounded preflight facts
 (lockdown, signature enforcement, hibernation, kdump, swap
 backing) when the host exposes them; see the support
