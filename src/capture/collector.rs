@@ -1071,6 +1071,8 @@ pub struct Collector {
     buffers_emit_failed: bool,
     host_data: HostCaptureData,
     host_counts: Vec<u64>,
+    /// Records the host probe emitted, from the final counters.
+    host_emitted: Option<u64>,
     host_close: HostCloseHealth,
     host_done: bool,
     host_emit_failed: bool,
@@ -1410,6 +1412,7 @@ impl Collector {
             buffers_emit_failed: false,
             host_data: HostCaptureData::new(),
             host_counts: Vec::new(),
+            host_emitted: None,
             host_close: HostCloseHealth::default(),
             host_done: false,
             host_emit_failed: false,
@@ -3005,6 +3008,9 @@ impl Collector {
             && first.values.len() == expected_count
             && second.values.len() == expected_count;
         self.host_counts = first.values.clone();
+        if self.host_data.final_counters_read {
+            self.host_emitted = Some(first.values[emitted_index]);
+        }
         self.host_data.fold_counters(
             &HostCounters {
                 ok: first.ok,
@@ -9462,6 +9468,10 @@ impl Collector {
                         &self.host_data.facts,
                         self.host_data.transport_loss,
                     ));
+                }
+                if let Some(emitted) = self.host_emitted {
+                    // The probe's own count: kept facts plus detail drops.
+                    Self::provenance(&mut out, "host-interfaces", &format!("emitted={emitted}"));
                 }
                 if self.host_data.detail_drops > 0 {
                     Self::provenance(
