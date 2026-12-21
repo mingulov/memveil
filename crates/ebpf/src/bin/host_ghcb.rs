@@ -52,7 +52,7 @@
 #![allow(internal_features)]
 
 use aya_ebpf::{
-    bindings::BPF_NOEXIST,
+    bindings::{BPF_NOEXIST, BPF_RB_NO_WAKEUP},
     helpers::{
         bpf_ktime_get_ns, bpf_probe_read_kernel,
         generated::{bpf_get_current_task, bpf_get_smp_processor_id},
@@ -542,7 +542,9 @@ fn mv_submit(op: u64, entry_ns: u64, exit_ns: u64, epoch: u64, result: i32) -> u
     match MV_HOST.reserve_bytes(MV_HT_LEN, 0) {
         Some(mut wire) => {
             wire.copy_from_slice(&payload);
-            wire.submit(0);
+            // No wakeup: the reader polls, and a wakeup IPI is itself a
+            // host call that would re-enter this probe while it runs.
+            wire.submit(BPF_RB_NO_WAKEUP as u64);
         }
         None => {
             mv_count(HT_CNT_RING_DROPS);
