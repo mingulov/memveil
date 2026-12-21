@@ -43,7 +43,7 @@ A probe change also needs the verifier:
 virtme-ng and loads every probe program in each,
 as root inside the guest. It needs vng, QEMU and
 `/dev/kvm`, so a container that has them works too.
-CI runs it on 6.0, 6.12 and 7.3-rc3 and on the
+CI runs it on 6.0, 6.12 and 7.2 and on the
 runner's own kernel. A parse-only test cannot see
 what the verifier refuses.
 
