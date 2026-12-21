@@ -362,13 +362,13 @@ fn vmbus_map_geometry_matches_expected() {
 
 /// GHCB helper allowlist as kernel helper ids: map
 /// lookup/update/delete, ktime, smp id, ringbuf
-/// reserve/submit/discard, the BTF task read, the kernel
+/// reserve/submit/discard, the task address (35), the kernel
 /// read of the task birth (113: the verifier refuses a
 /// direct load at a run-time offset), plus the return-value
 /// read below. Every other id, including the other
 /// probe-read spellings, the argument read, and the argc
 /// helper, is a review refusal.
-const GHCB_ALLOWED_HELPERS: [i32; 11] = [1, 2, 3, 5, 8, 113, 131, 132, 133, 158, 184];
+const GHCB_ALLOWED_HELPERS: [i32; 11] = [1, 2, 3, 5, 8, 35, 113, 131, 132, 133, 184];
 
 /// Banned ids pinned explicitly so a regression names its
 /// own cause: probe reads other than the kernel read
@@ -448,7 +448,7 @@ fn ghcb_helper_allowlist_holds() {
     // Id 184 is the return-value read the native-result
     // mapping requires: the exit observes the return
     // through it and nothing else. Id 113 reads the task birth.
-    for id in [1, 2, 3, 5, 8, 113, 131, 132, 158, 184] {
+    for id in [1, 2, 3, 5, 8, 35, 113, 131, 132, 184] {
         assert!(
             seen.contains(&id),
             "host-ghcb must call allowlisted helper {id}; seen {seen:?}"
@@ -482,4 +482,23 @@ fn ghcb_entry_never_reads_return() {
         exit.contains(&184),
         "exit must observe the return through helper 184; exit calls {exit:?}"
     );
+}
+
+#[test]
+fn birth_reads_take_the_task_address_as_a_number() {
+    // Older verifiers (6.12) refuse an offset added to the typed task
+    // pointer (158), so the start-time read uses the plain address (35).
+    for kind in ["host-ghcb", "host-tdx", "lifetimes", "buffers"] {
+        let bytes = memveil::platform::runtime::embedded_object(kind).expect("embedded object");
+        let object = Object::parse(bytes).expect("object parses");
+        let mut seen = std::collections::BTreeSet::new();
+        for helpers in ghcb_helpers_per_program(&object).values() {
+            seen.extend(helpers.iter().copied());
+        }
+        assert!(seen.contains(&35), "{kind} must read the task address");
+        assert!(
+            !seen.contains(&158),
+            "{kind} must not use the typed task pointer"
+        );
+    }
 }

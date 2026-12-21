@@ -65,6 +65,12 @@ one name, so the kernel refused its BTF, and the verifier refused its direct
 read of the task start time. It now has one map section and reads the start
 time through `bpf_probe_read_kernel`, like the TDX probe.
 
+The SEV-SNP and TDX host probes and `shared-buffers` could not load on 6.12
+kernels, and `object-lifetimes` could fail there too depending on how its
+bounds check compiled: older verifiers refuse an offset added to the typed task
+pointer. They now read the task address as a number, and load on 6.11, 6.12,
+6.18 and 7.0 to 7.3.
+
 `conversion-journal` used to take 10 to 15 seconds to start, while its window
 had already begun: conversions in that time were missed, and a short capture
 could miss all of them. Its probes now load in under a second, and a journal

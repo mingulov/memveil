@@ -42,7 +42,7 @@ use aya_ebpf::{
     bindings::BPF_NOEXIST,
     helpers::{
         bpf_get_current_pid_tgid, bpf_ktime_get_ns, bpf_probe_read_kernel,
-        bpf_probe_read_kernel_buf, bpf_probe_read_user, generated::bpf_get_current_task_btf,
+        bpf_probe_read_kernel_buf, bpf_probe_read_user, generated::bpf_get_current_task,
     },
     macros::{fentry, fexit, map, tracepoint},
     maps::{Array, HashMap, PerCpuArray, RingBuf},
@@ -469,8 +469,11 @@ unsafe fn mv_buf_unlock(row: *mut BfBuf) {
 /// refuse pairing (0).
 #[inline(never)]
 fn mv_key(epoch: u64, out: &mut BfKey) -> u64 {
-    let task = unsafe { bpf_get_current_task_btf() };
-    if task.is_null() {
+    // The task address as a plain number: adding a run-time
+    // offset to the typed task pointer is refused by older
+    // verifiers (6.12), so the birth read goes through the helper.
+    let task = unsafe { bpf_get_current_task() };
+    if task == 0 {
         mv_count(MV_BF_IDENTITY_FAILURE);
         return 0;
     }
@@ -485,12 +488,11 @@ fn mv_key(epoch: u64, out: &mut BfKey) -> u64 {
         mv_count(MV_BF_IDENTITY_FAILURE);
         return 0;
     }
-    let birth =
-        unsafe { bpf_probe_read_kernel((task as *const u8).add(off as usize) as *const u64) };
+    let birth = unsafe { bpf_probe_read_kernel(task.wrapping_add(off) as *const u64) };
     match birth {
         Ok(birth) => {
             *out = BfKey {
-                task: task as u64,
+                task,
                 birth,
                 epoch,
                 depth: 0,
