@@ -285,7 +285,8 @@ jobs:
           echo "virtme-ng==1.42 --hash=sha256:99589f1f5d74249038fe3c52aad9d3c33cb82a2d9617997511d4489fc709a707" \
             > /tmp/vng-req.txt
           /tmp/vng/bin/pip install --no-deps --require-hashes -r /tmp/vng-req.txt
-          /tmp/vng/bin/vng --version
+          PATH=/tmp/vng/bin:$PATH vng --version
+          PATH=/tmp/vng/bin:$PATH virtme-run --version
           # vng boots guests through KVM.
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -321,8 +322,9 @@ jobs:
           export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
           ACCEL=
           if [ ! -w /dev/kvm ]; then ACCEL=--no-kvm; fi
-          tools/vm-probe-load $ACCEL --vng /tmp/vng/bin/vng \
-            --log-dir probe-load-logs 6.0 6.12 7.2
+          # vng starts virtme-run from PATH: keep the pinned one first.
+          export PATH=/tmp/vng/bin:$PATH
+          tools/vm-probe-load $ACCEL --log-dir probe-load-logs 6.0 6.12 7.2
       - name: Upload guest logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
