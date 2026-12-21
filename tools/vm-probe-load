@@ -74,17 +74,20 @@ def lock_rows(ids):
 
 
 def ensure_row(vng, row):
-    """Download one archive row if needed, then check its hashes."""
+    """Download one archive row if needed, check its hashes, and
+    return the verified kernel image path (booted by path, so vng
+    never resolves the version tag again)."""
     home = os.path.expanduser("~")
-    ok, why, tag = km.verify_entry_cache(home, row)
+    ok, why, _ = km.verify_entry_cache(home, row)
     if not ok:
         subprocess.run(km.vng_download_cmd(vng, row["source"]["vng_version"]),
                        cwd=ROOT, capture_output=True, text=True,
                        timeout=BOOT_TIMEOUT)
-        ok, why, tag = km.verify_entry_cache(home, row)
+        ok, why, _ = km.verify_entry_cache(home, row)
     if not ok:
         raise RuntimeError(why)
-    return tag
+    base = km.cache_base(home, row["source"]["vng_version"])
+    return km.vmlinuz_for_release(base, row["release"])
 
 
 def boot(vng, kernel, binary, kvm=True):
@@ -101,6 +104,8 @@ def boot(vng, kernel, binary, kvm=True):
         return False, "boot timed out after %ds" % timeout
     out = proc.stdout + proc.stderr
     passed = "test result: ok. 1 passed" in out
+    if proc.returncode != 0:
+        out += "\nvm-probe-load: vng exited %d\n" % proc.returncode
     return passed and proc.returncode == 0, out
 
 
@@ -143,7 +148,8 @@ def main(argv):
             Path(args.log_dir, name).write_text(out)
         totals = TOTAL.search(out)
         summary = ("loaded %s absent %s refused %s below-floor %s"
-                   % totals.groups() if totals else "no totals")
+                   % totals.groups() if totals
+                   else "no totals; " + " / ".join(out.strip().splitlines()[-3:]))
         if not ok:
             refused = [line for line in out.splitlines()
                        if ": refused:" in line or "panicked" in line]
