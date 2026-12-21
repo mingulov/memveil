@@ -44,7 +44,7 @@ use aya_ebpf::{
     bindings::BPF_NOEXIST,
     helpers::{
         bpf_ktime_get_ns, bpf_probe_read_kernel,
-        generated::{bpf_get_current_task_btf, bpf_get_smp_processor_id, bpf_get_stack},
+        generated::{bpf_get_current_task, bpf_get_smp_processor_id, bpf_get_stack},
     },
     macros::{fentry, fexit, map},
     maps::{Array, HashMap, PerCpuArray, RingBuf},
@@ -306,8 +306,11 @@ fn mv_release() {
 /// refuse pairing (0).
 #[inline(never)]
 fn mv_key(epoch: u64, out: &mut JrKey) -> u64 {
-    let task = unsafe { bpf_get_current_task_btf() };
-    if task.is_null() {
+    // The task address as a plain number: adding a run-time offset to
+    // the typed task pointer is refused by some verifiers, so the birth
+    // read goes through the helper.
+    let task = unsafe { bpf_get_current_task() };
+    if task == 0 {
         mv_count(MV_JR_IDENTITY_FAILURE);
         return 0;
     }
@@ -318,13 +321,7 @@ fn mv_key(epoch: u64, out: &mut JrKey) -> u64 {
             return 0;
         }
     };
-    // Sequential direct compares: each early return hands the
-    // verifier a precise range fact on the fall-through path, so the
-    // birth add below carries a bounded offset. (The retired OR-chain
-    // lowered to a subtract-and-compare the 6.8 verifier could not
-    // link back to the added register.) `off & 7` is exactly
-    // `off % 8` for u64; the refusal set is unchanged: zero,
-    // misaligned, or at/past the ceiling all refuse.
+    // Zero, misaligned, or at/past the ceiling all refuse.
     if off == 0 {
         mv_count(MV_JR_IDENTITY_FAILURE);
         return 0;
@@ -337,12 +334,11 @@ fn mv_key(epoch: u64, out: &mut JrKey) -> u64 {
         mv_count(MV_JR_IDENTITY_FAILURE);
         return 0;
     }
-    let birth =
-        unsafe { bpf_probe_read_kernel((task as *const u8).add(off as usize) as *const u64) };
+    let birth = unsafe { bpf_probe_read_kernel(task.wrapping_add(off) as *const u64) };
     match birth {
         Ok(birth) => {
             *out = JrKey {
-                task: task as u64,
+                task,
                 birth,
                 epoch,
                 depth: 0,

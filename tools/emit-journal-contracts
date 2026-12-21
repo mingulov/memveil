@@ -154,8 +154,8 @@ def main():
         'linux_commit': source, 'architecture': 'x86_64', 'page_size': '4096',
         'transient_key': {
             'fields': ['current_task_pointer', 'start_boottime', 'window_epoch', 'nesting_depth'],
-            'helper': 'bpf_get_current_task_btf', 'btf_field': 'task_struct.start_boottime:u64',
-            'read': 'bounded CO-RE u64 read; error refuses pairing',
+            'helper': 'bpf_get_current_task', 'btf_field': 'task_struct.start_boottime:u64',
+            'read': 'bounded u64 read through bpf_probe_read_kernel at the BTF offset; error refuses pairing',
             'persistence': 'none; bounded BPF memory only',
             'loss_rule': 'matching tokens do not prove correlation when callback detection is unproved',
         },

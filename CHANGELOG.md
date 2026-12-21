@@ -158,6 +158,12 @@ and the version rule (exact from 6.7) is gone. `doctor` loads nothing, so it no
 longer says either way. The package ships the trial object as
 `loss_check.bpf.o`.
 
+The conversion-journal probe now reads the task address as a number, like
+the host probes. It used to add the start-time offset to the typed task
+pointer, which some verifiers refuse; it loaded on newer kernels only
+because of how its bounds check compiled. The journal profiles name the
+helper it uses.
+
 ## 0.5.0 (in development)
 
 Add [behavior profiles](docs/behavior-profile.md): portable local references,

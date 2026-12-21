@@ -330,7 +330,7 @@ def self_check_flag_audit():
 
 def journal_inventory(code):
     helpers = set(re.findall(r"\b(bpf_[a-z0-9_]+)\s*\(", code))
-    expected = {"bpf_get_current_task_btf", "bpf_probe_read_kernel",
+    expected = {"bpf_get_current_task", "bpf_probe_read_kernel",
                 "bpf_ktime_get_ns", "bpf_get_stack",
                 "bpf_get_smp_processor_id"}
     return (helpers == expected
