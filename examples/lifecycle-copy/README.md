@@ -25,13 +25,16 @@ copies.
 
 ## What the capture can and cannot say
 
-- All 168 mappings were released. They lived between 132,360 ns and
-  650,525 ns. The pool was sampled once a second and always read 0
+- All 168 mappings were released. They lived between 178,479 ns and
+  1,529,821 ns. The pool was sampled once a second and always read 0
   bytes in use: every mapping came and went between two samples.
 - The verdict is partial. Detail loss is 0, but MemVeil could not prove
   that every probe had finished when it detached.
-- Copy events carry no mapping identity, so copies are counted for the
-  whole capture and not attributed to a mapping or device.
+- Every copy and every sync names the mapping it belongs to, so
+  correlation is `complete_for_scope`: each of the 168 mappings has one
+  sync and one copy to the bounce area, and the 100 read mappings also
+  one copy back. Map records carry no device, so copies are still not
+  split by device.
 
 ## Files
 

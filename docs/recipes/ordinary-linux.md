@@ -416,9 +416,12 @@ worked example's README records the full agreement table.
 - Normal exit 0 with a partial verdict and a profile decision naming the
   shipped reference profile; `--strict` returns 4 for that verdict.
 - Detail and aggregate quality `complete_for_scope` with
-  loss 0; terminal `partial`; correlation `partial`
-  wherever copies or syncs lack mapping identity (their
-  byte facts persist as global known values).
+  loss 0; terminal `partial`; correlation
+  `complete_for_scope` when every copy and sync names its
+  mapping (provenance `copy_attribution: shared`), `partial`
+  for records whose mapping was made before the capture or
+  when the maps could not be shared (their byte facts persist
+  as global known values).
 - Oracle slice: 2 operations (4,096 + 1,024 bytes) with 10
   detail events matching exactly (2 maps, 2 unmaps,
   2 syncs, 2 copies, 2 attempts; pool samples and counter

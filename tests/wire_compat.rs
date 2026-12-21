@@ -148,8 +148,8 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 /// and record the new C identity in the commit message.
 const ORACLE_SOURCES: [(&str, u64); 3] = [
     ("tests/native/test_attempt_decode.c", 0xd9167235f239c28b),
-    ("tests/native/test_lifecycle_decode.c", 0x41eb1f84b22fda68),
-    ("bpf/include/memveil_events.h", 0xfd99b99a9957d035),
+    ("tests/native/test_lifecycle_decode.c", 0x99e50305740cad57),
+    ("bpf/include/memveil_events.h", 0x07b1199b59538630),
 ];
 
 /// Fail unless every pinned oracle source still hashes to its recorded value.
@@ -389,7 +389,7 @@ fn render_lifecycle(idx: usize, bytes: &[u8]) -> String {
 fn render_copy(idx: usize, bytes: &[u8]) -> String {
     match decode_copy(bytes) {
         Ok(got) => format!(
-            "{idx} copy OK kind={} todevice={} known={} clamped={} earlyzero={} offsetpast={} privatepool={} dir={} reason={} seq={} ktime={} requested={} effective={}",
+            "{idx} copy OK kind={} todevice={} known={} clamped={} earlyzero={} offsetpast={} privatepool={} dir={} reason={} seq={} ktime={} requested={} effective={} ident={} gen={}",
             got.kind,
             u8::from(got.to_device),
             u8::from(got.known),
@@ -403,6 +403,8 @@ fn render_copy(idx: usize, bytes: &[u8]) -> String {
             got.ktime,
             got.requested,
             got.effective,
+            got.identity,
+            got.generation,
         ),
         Err(error) => format!("{idx} copy {}", verdict_name(error)),
     }
@@ -648,7 +650,7 @@ const ATTEMPTS_CTX: u32 = 17;
 const ATTEMPTS_PAYLOAD: u32 = 13;
 const ATTEMPTS_TCTX: u32 = 15;
 const LC_LIFECYCLE: u32 = 38;
-const LC_COPY: u32 = 37;
+const LC_COPY: u32 = 52;
 const LC_EFFECTIVE: u32 = 14;
 
 #[test]

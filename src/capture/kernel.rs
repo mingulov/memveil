@@ -862,6 +862,8 @@ fn encode_copy_frame(c: &memveil_ebpf_common::Copy) -> Vec<u8> {
     put_u64(&mut out, MV_CP_OFF_REQUESTED, c.requested);
     put_u64(&mut out, MV_CP_OFF_EFFECTIVE, c.effective);
     put_u16(&mut out, MV_CP_OFF_REASON, c.reason);
+    put_u16(&mut out, memveil_ebpf_common::MV_CP_OFF_IDENT, c.identity);
+    put_u64(&mut out, memveil_ebpf_common::MV_CP_OFF_GEN, c.generation);
     out
 }
 
@@ -883,6 +885,53 @@ struct ChannelSlot {
     present: bool,
     progs: Vec<i64>,
     progs_known: bool,
+    pins: Option<std::path::PathBuf>,
+    attribution: bool,
+}
+
+/// bpffs `statfs` magic (`linux/magic.h`).
+const BPF_FS_MAGIC: i64 = 0xcafe_4a11;
+/// Where the shared identity maps are pinned while the objects load.
+const BPF_FS_ROOT: &str = "/sys/fs/bpf";
+
+/// True when the ELF declares every shared identity map (Aya family).
+fn declares_identity_maps(elf: &[u8]) -> bool {
+    declared_map_specs(elf).is_some_and(|maps| crate::bpf::maps::has_identity_maps(&maps))
+}
+
+/// A fresh private directory on bpffs for this load, or why not. The
+/// name is per process and per call, created exclusively with mode 0700.
+fn make_pin_dir() -> Result<std::path::PathBuf, &'static str> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let root = std::ffi::CString::new(BPF_FS_ROOT).expect("static path");
+    // SAFETY: zeroed statfs outlives the call; the path is a valid C string.
+    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(root.as_ptr(), &mut fs) } != 0 {
+        return Err("/sys/fs/bpf unavailable");
+    }
+    if fs.f_type as i64 != BPF_FS_MAGIC {
+        return Err("bpffs not mounted at /sys/fs/bpf");
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir =
+        std::path::Path::new(BPF_FS_ROOT).join(format!("memveil-{}-{nanos}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|_| "/sys/fs/bpf not writable")?;
+    Ok(dir)
+}
+
+/// Unlink the pins and their directory; the maps live on through the
+/// loaded objects' descriptors.
+fn remove_pin_dir(dir: &std::path::Path) {
+    for name in crate::bpf::session::SHARED_IDENTITY_MAPS {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 impl ChannelSlot {
@@ -895,6 +944,8 @@ impl ChannelSlot {
             present: false,
             progs: Vec::new(),
             progs_known: false,
+            pins: None,
+            attribution: false,
         }
     }
 
@@ -940,6 +991,11 @@ impl ChannelSlot {
         }
         // No fd diff here: Aya's loader only parses and gates,
         // so no program fds exist yet; attach records them.
+        let pins = self.pins.clone();
+        self.sess
+            .as_mut()
+            .expect("open session")
+            .set_shared_pins(pins);
         let res = self.sess.as_mut().expect("open session").load();
         if let Err(e) = res {
             // Static gate refusal: no kernel failure to diagnose,
@@ -990,10 +1046,20 @@ impl ChannelSlot {
         {
             return Ok(());
         }
-        let table = match resolve_copy_offsets() {
+        let mut table = match resolve_copy_offsets() {
             Ok(table) => table,
             Err(e) => return Err(session_message(OP_MAP_WRITE, &e)),
         };
+        // Attribution only over maps this load really shares.
+        if self.attribution
+            && self
+                .sess
+                .as_ref()
+                .expect("open session")
+                .has_identity_maps()
+        {
+            table.flags |= memveil_ebpf_common::MV_COPY_OFFS_ATTRIBUTE;
+        }
         match self
             .sess
             .as_mut()
@@ -1417,9 +1483,46 @@ pub struct AyaKernel {
     ch1: ChannelSlot,
     ch2: ChannelSlot,
     rot: PollRotation,
+    attribution: Attribution,
+}
+
+/// Whether copy and sync records can name their mapping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Attribution {
+    /// Both objects load over one pinned instance of the identity maps.
+    Shared,
+    /// Records carry no mapping identity, for the stated reason.
+    Unavailable(&'static str),
 }
 
 impl AyaKernel {
+    /// Lifecycle then copy: the lifecycle load creates the pinned maps and
+    /// the copy load reuses them.
+    fn load_shared(&mut self) -> OpOut {
+        if self.ch1.present {
+            let loaded1 = self.ch1.load();
+            if !loaded1.ok {
+                return OpOut {
+                    ok: false,
+                    message: format!("{}{}", channel_tag(1), loaded1.message),
+                };
+            }
+        }
+        if self.ch2.present {
+            let loaded2 = self.ch2.load();
+            if !loaded2.ok {
+                return OpOut {
+                    ok: false,
+                    message: format!("{}{}", channel_tag(2), loaded2.message),
+                };
+            }
+        }
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+
     /// One attempt channel over explicit bytes and sites.
     pub fn new(elf: Vec<u8>, ring: &str, program: &str, tp_system: &str, tp_event: &str) -> Self {
         let mut kernel = Self {
@@ -1430,6 +1533,7 @@ impl AyaKernel {
                 next: 0,
                 short_ch: -1,
             },
+            attribution: Attribution::Unavailable("not loaded"),
         };
         kernel.ch0.setup(
             elf,
@@ -1572,27 +1676,41 @@ impl KernelSource for AyaKernel {
                 message: format!("{}{}", channel_tag(0), loaded.message),
             };
         }
-        if self.ch1.present {
-            let loaded1 = self.ch1.load();
-            if !loaded1.ok {
-                return OpOut {
-                    ok: false,
-                    message: format!("{}{}", channel_tag(1), loaded1.message),
-                };
+        // Copy records name their mapping only when both objects declare the
+        // shared identity maps and one instance is pinned into both loads.
+        self.attribution = Attribution::Unavailable("lifecycle or copy channel not requested");
+        let mut pins = None;
+        if self.ch1.present && self.ch2.present {
+            if declares_identity_maps(&self.ch1.elf) && declares_identity_maps(&self.ch2.elf) {
+                match make_pin_dir() {
+                    Ok(dir) => pins = Some(dir),
+                    Err(why) => self.attribution = Attribution::Unavailable(why),
+                }
+            } else {
+                self.attribution =
+                    Attribution::Unavailable("objects carry no shared identity maps");
             }
         }
-        if self.ch2.present {
-            let loaded2 = self.ch2.load();
-            if !loaded2.ok {
-                return OpOut {
-                    ok: false,
-                    message: format!("{}{}", channel_tag(2), loaded2.message),
-                };
-            }
+        self.ch1.pins = pins.clone();
+        self.ch2.pins = pins.clone();
+        self.ch2.attribution = pins.is_some();
+        let result = self.load_shared();
+        // Unlink at once, also on failure: the loaded objects hold the maps.
+        if let Some(dir) = &pins {
+            remove_pin_dir(dir);
         }
-        OpOut {
-            ok: true,
-            message: String::new(),
+        self.ch1.pins = None;
+        self.ch2.pins = None;
+        if result.ok && pins.is_some() {
+            self.attribution = Attribution::Shared;
+        }
+        result
+    }
+
+    fn copy_attribution(&self) -> String {
+        match self.attribution {
+            Attribution::Shared => "shared".to_string(),
+            Attribution::Unavailable(why) => format!("unavailable: {why}"),
         }
     }
 

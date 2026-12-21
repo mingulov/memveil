@@ -1571,6 +1571,7 @@ fn assess_doctor_inner(
     let lc_path = resolve_object(&opts.lc_object);
     let cp_path = resolve_object(&opts.cp_object);
     let mut need: i64 = 0;
+    let mut identity_objects = 0;
     for cap in &ask.caps {
         let mut p = object_path.clone();
         if cap == CAP_MAPPING_LIFECYCLE {
@@ -1591,11 +1592,21 @@ fn assess_doctor_inner(
         if !mb.ok || mb.bytes <= 0 {
             continue;
         }
+        if (cap == CAP_MAPPING_LIFECYCLE || cap == CAP_COPY_ACTUAL)
+            && crate::bpf::session::declared_map_specs(&elf)
+                .is_some_and(|maps| crate::bpf::maps::has_identity_maps(&maps))
+        {
+            identity_objects += 1;
+        }
         if need <= i64::MAX - mb.bytes {
             need += mb.bytes;
         } else {
             need = i64::MAX;
         }
+    }
+    // Lifecycle and copy share one instance of the identity maps.
+    if identity_objects == 2 {
+        need = need.saturating_sub(crate::bpf::maps::shared_identity_bytes());
     }
     let privc = check_privilege(&reader);
     let mem = check_memcg(&reader, need);

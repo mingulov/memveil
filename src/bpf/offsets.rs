@@ -11,9 +11,9 @@
 use super::btf::Btf;
 use super::session::SessionError;
 use memveil_ebpf_common::{
-    CopyOffsets, MV_COPY_OFFS_HAS_PRIVATE, MV_COPY_OFFS_LEN, MV_COPY_OFFS_MAGIC,
-    MV_COPY_OFFS_VERSION, MV_FIXED_MAX, MV_OFF_TABLE_MAGIC, MV_OFF_TABLE_VERSION,
-    MV_OFFSETS_TABLE_LEN,
+    CopyOffsets, MV_COPY_OFFS_ATTRIBUTE, MV_COPY_OFFS_HAS_PRIVATE, MV_COPY_OFFS_LEN,
+    MV_COPY_OFFS_MAGIC, MV_COPY_OFFS_VERSION, MV_FIXED_MAX, MV_OFF_TABLE_MAGIC,
+    MV_OFF_TABLE_VERSION, MV_OFFSETS_TABLE_LEN,
 };
 
 /// Tracefs roots in libbpf's probe order: debugfs first, sys second.
@@ -636,7 +636,7 @@ pub fn validate_copy_offsets(table: &CopyOffsets) -> Result<(), SessionError> {
     if table.version != MV_COPY_OFFS_VERSION {
         return Err(refuse("bad version"));
     }
-    if table.flags & !MV_COPY_OFFS_HAS_PRIVATE != 0 {
+    if table.flags & !(MV_COPY_OFFS_HAS_PRIVATE | MV_COPY_OFFS_ATTRIBUTE) != 0 {
         return Err(refuse("bad flags"));
     }
     if table.reserved0 != 0 || table.reserved1 != 0 {
@@ -885,6 +885,11 @@ mod tests {
         private.mem_size = 8;
         private.cc_size = 1;
         validate_copy_offsets(&private).expect("private must validate");
+        // The loader sets attribution on either table once the maps are shared.
+        for mut table in [good_table(), private] {
+            table.flags |= MV_COPY_OFFS_ATTRIBUTE;
+            validate_copy_offsets(&table).expect("attribution must validate");
+        }
     }
 
     #[test]

@@ -57,7 +57,7 @@ def check_three_channel():
                 "completed_lifetime_count = 168",
                 "detail: partial",
                 "terminal: partial",
-                "correlation: partial"):
+                "correlation: complete_for_scope"):
         check("3ch-text-%s" % row.split(" ")[0].replace(":", ""),
               row in proc.stdout)
 

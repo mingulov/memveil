@@ -47,10 +47,10 @@ use super::host::{
 use super::journal_capture::{JournalCapture, JournalKernel, encode_journal_control};
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::lifecycle::{
-    CP_KIND_COPY, CP_LEN, CP_REASON_BOUNDS, CP_REASON_LAYOUT, CP_REASON_MASK_READ, CP_REASON_SHIFT,
-    CP_REASON_SLOT_READ, DecodedCopy, DecodedLifecycle, HOOK_BOUNCE, HOOK_MAP_OUTER,
-    HOOK_MAP_OUTER_ENTER, HOOK_MAP_RESULT, HOOK_RELEASE, HOOK_SYNC_CPU, HOOK_SYNC_DEVICE,
-    HOOK_UNMAP, LC_LEN, copy_unknown_reason_name, decode_copy, decode_lifecycle,
+    CP_KIND_COPY, CP_LEN, CP_LEN_V1, CP_REASON_BOUNDS, CP_REASON_LAYOUT, CP_REASON_MASK_READ,
+    CP_REASON_SHIFT, CP_REASON_SLOT_READ, DecodedCopy, DecodedLifecycle, HOOK_BOUNCE,
+    HOOK_MAP_OUTER, HOOK_MAP_OUTER_ENTER, HOOK_MAP_RESULT, HOOK_RELEASE, HOOK_SYNC_CPU,
+    HOOK_SYNC_DEVICE, HOOK_UNMAP, LC_LEN, copy_unknown_reason_name, decode_copy, decode_lifecycle,
     normalize_copy_event, normalize_lifecycle_event,
 };
 use super::lifetime_resolver::{
@@ -305,6 +305,11 @@ pub trait KernelSource {
     fn open_session(&mut self) -> OpOut;
     /// Load every present channel.
     fn load(&mut self) -> OpOut;
+    /// After load: `shared` when copy and sync records name their mapping,
+    /// else `unavailable: <reason>`; empty when the source does not say.
+    fn copy_attribution(&self) -> String {
+        String::new()
+    }
     /// Channel-0 geometry of one map.
     fn map_info(&mut self, name: &str) -> GeomOut;
     /// One channel's geometry of one map.
@@ -988,6 +993,12 @@ pub struct Collector {
     stats_start_cp: StatsOut,
     stats_final_cp: StatsOut,
     registry: CorrelationRegistry,
+    /// Copy-ring records whose mapping's map record is not drained yet;
+    /// released when it is, else persisted unpaired at the hold bound or
+    /// when the poll loop ends.
+    held: std::collections::VecDeque<HeldCopy>,
+    /// The kernel source's copy attribution report, for provenance.
+    copy_attribution: String,
     closing_error: bool,
     snapshots_present: bool,
     attach_ns: u64,
@@ -1308,6 +1319,8 @@ impl Collector {
             stats_start_cp: stats_out_blank(false),
             stats_final_cp: stats_out_blank(false),
             registry: CorrelationRegistry::new(),
+            held: std::collections::VecDeque::new(),
+            copy_attribution: String::new(),
             closing_error: false,
             snapshots_present: false,
             attach_ns: 0,
@@ -1917,6 +1930,9 @@ impl Collector {
         let stop = self.poll_loop_with_journal(
             kernel, journal, lifetimes, dma, buffers, clock, signal, writer,
         );
+        if stop != "unfinalizable" {
+            self.flush_held(writer);
+        }
         if self.cfg.has_journal {
             self.close_journal(journal, clock, writer);
         }
@@ -4539,6 +4555,7 @@ impl Collector {
         if !loaded.ok {
             return Err(format!("load: {}", loaded.message));
         }
+        self.copy_attribution = kernel.copy_attribution();
         let counts = kernel.map_info("mv_counts");
         if !counts.ok {
             return Err(format!("map mv_counts: {}", counts.message));
@@ -5339,7 +5356,7 @@ impl Collector {
         if payload.len() == LC_LEN {
             return self.admit_lifecycle(payload, clock, signal, writer, deadline);
         }
-        if payload.len() == CP_LEN {
+        if payload.len() == CP_LEN || payload.len() == CP_LEN_V1 {
             return self.admit_copy(payload, clock, signal, writer, deadline);
         }
         self.rejected += 1;
@@ -5629,6 +5646,8 @@ impl Collector {
         };
         let ok_map = ev.kind == "map_result" && ev.map_result.success;
         let kind = ev.kind.clone();
+        let born =
+            (ok_map && ev.map_result.has_mapping_id).then(|| ev.map_result.mapping_id.clone());
         let res = self.persist_line(writer, line, decoded.size, decoded.ktime, &kind);
         if res.is_empty() && ok_map {
             self.persisted_map_ok += 1;
@@ -5641,6 +5660,12 @@ impl Collector {
                     None => self.bounced_overflowed = true,
                 }
             }
+        }
+        if res.is_empty()
+            && let Some(mapping) = born
+        {
+            // Copies and syncs that arrived before this map record.
+            return self.release_held(writer, &mapping);
         }
         res
     }
@@ -5711,12 +5736,52 @@ impl Collector {
         if ev.kind == "copy" {
             byte_count = decoded.effective;
         }
+        self.fill_source_hook_static(&mut ev);
+        let held = HeldCopy {
+            ev,
+            byte_count,
+            ktime: decoded.ktime,
+        };
+        if !self.registry.awaits_mapping(&held.ev) {
+            return self.persist_copy(writer, held);
+        }
+        if self.held.len() >= HELD_MAX
+            && let Some(oldest) = self.held.pop_front()
+        {
+            let res = self.persist_copy(writer, oldest);
+            if !res.is_empty() {
+                return res;
+            }
+        }
+        self.held.push_back(held);
+        String::new()
+    }
+
+    /// What the copy wire says about mappings, for the capability reasons.
+    fn copy_identity_note(&self) -> String {
+        if self.copy_attribution == "shared" {
+            "records carry the mapping generation when the probe finds it".to_string()
+        } else if self.copy_attribution.is_empty() {
+            "mapping identity not reported".to_string()
+        } else {
+            format!("no mapping identity ({})", self.copy_attribution)
+        }
+    }
+
+    /// Persist one copy-ring record: seq, pairing, line.
+    fn persist_copy<W: WriterSource>(&mut self, writer: &mut W, held: HeldCopy) -> String {
+        let HeldCopy {
+            mut ev,
+            byte_count,
+            ktime,
+        } = held;
         if byte_count > u64::MAX - self.persisted_sum {
             self.latch("size_limit".to_string());
             self.omit_for_latch();
             return "closed".to_string();
         }
-        self.fill_source_hook(&mut ev);
+        ev.seq = self.next_seq;
+        self.next_seq += 1;
         ev = match self.registry.normalize(ev, "capture") {
             Ok(ev) => ev,
             Err(_) => {
@@ -5735,9 +5800,56 @@ impl Collector {
             }
         };
         let kind = ev.kind.clone();
-        self.persist_line(writer, line, byte_count, decoded.ktime, &kind)
+        self.persist_line(writer, line, byte_count, ktime, &kind)
+    }
+
+    /// Persist the held records naming `mapping`, in arrival order.
+    fn release_held<W: WriterSource>(&mut self, writer: &mut W, mapping: &str) -> String {
+        if self.held.is_empty() {
+            return String::new();
+        }
+        let names = |h: &HeldCopy| match h.ev.kind.as_str() {
+            "copy" => h.ev.copy.mapping_id == mapping,
+            _ => h.ev.sync.mapping_id == mapping,
+        };
+        let (ready, rest): (Vec<HeldCopy>, Vec<HeldCopy>) = self.held.drain(..).partition(names);
+        self.held = rest.into();
+        let mut ready = ready.into_iter();
+        while let Some(h) = ready.next() {
+            let res = self.persist_copy(writer, h);
+            if !res.is_empty() {
+                // Keep the rest for the final flush, which counts them.
+                self.held.extend(ready);
+                return res;
+            }
+        }
+        String::new()
+    }
+
+    /// Persist every held record: their mappings never arrived, so each
+    /// lands unpaired with its class cause.
+    fn flush_held<W: WriterSource>(&mut self, writer: &mut W) {
+        while let Some(h) = self.held.pop_front() {
+            let res = self.persist_copy(writer, h);
+            if res == "unfinalizable" || res == "error-path" {
+                // Records still held are lost: count them as rejected.
+                self.rejected += self.held.len() as u64;
+                self.held.clear();
+                return;
+            }
+        }
     }
 }
+
+/// One copy-ring record waiting for its mapping's map record.
+struct HeldCopy {
+    ev: Event,
+    byte_count: u64,
+    ktime: u64,
+}
+
+/// Held copy-ring records at most: past it the oldest lands unpaired.
+const HELD_MAX: usize = 4096;
 
 impl Collector {
     fn mark_detach_begin<C: ClockSource>(&mut self, clock: &mut C) {
@@ -6349,11 +6461,16 @@ impl Collector {
     /// and backend; the registry sets correlation after
     /// this stamp, so evidence refs carry real seqs.
     fn fill_source_hook(&mut self, ev: &mut Event) {
+        self.fill_source_hook_static(ev);
+        ev.seq = self.next_seq;
+        self.next_seq += 1;
+    }
+
+    /// Everything but the seq, which a held record takes when persisted.
+    fn fill_source_hook_static(&self, ev: &mut Event) {
         ev.journal_version = self.cfg.has_journal;
         ev.exposure_version = self.exposure_lines();
         ev.session_id = self.session_id.clone();
-        ev.seq = self.next_seq;
-        self.next_seq += 1;
         ev.source_profile_id = self.cfg.profile_id.clone();
         ev.source_measurement = "observed".to_string();
     }
@@ -8282,10 +8399,11 @@ impl Collector {
             let mut cp_cap = Capability {
                 status: "partial".to_string(),
                 reason: format!(
-                    "capture {}, {} copy events persisted; admitted under {}; v1 copy wire carries no mapping identity",
+                    "capture {}, {} copy events persisted; admitted under {}; {}",
                     self.result_state,
                     format_u64(self.persisted_copy),
                     self.cfg.profile_id,
+                    self.copy_identity_note(),
                 ),
                 has_profile_id: true,
                 profile_id: self.cfg.profile_id.clone(),
@@ -8300,10 +8418,11 @@ impl Collector {
             let mut sy_cap = Capability {
                 status: "partial".to_string(),
                 reason: format!(
-                    "capture {}, {} sync_request events persisted; admitted under {}; v1 copy wire carries no mapping identity",
+                    "capture {}, {} sync_request events persisted; admitted under {}; {}",
                     self.result_state,
                     format_u64(self.persisted_sync),
                     self.cfg.profile_id,
+                    self.copy_identity_note(),
                 ),
                 has_profile_id: true,
                 profile_id: self.cfg.profile_id.clone(),
@@ -8859,6 +8978,9 @@ impl Collector {
         );
         if cp_base_known {
             Self::provenance(&mut out, "liveness.cp_base_masking", &format_u64(cp_base));
+        }
+        if self.cfg.has_copy && !self.copy_attribution.is_empty() {
+            Self::provenance(&mut out, "copy_attribution", &self.copy_attribution);
         }
         if self.unknown_copy_slot_read != 0 {
             Self::provenance(
@@ -10957,7 +11079,7 @@ pub(crate) mod script {
         out
     }
 
-    /// One 48-byte copy payload.
+    /// One 56-byte copy payload without mapping identity.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn cp_raw(
         kind: u64,
@@ -10969,9 +11091,28 @@ pub(crate) mod script {
         effective: u64,
         reason: u64,
     ) -> Vec<u8> {
+        cp_raw_ident(
+            kind, flags, dir, seq, ktime, requested, effective, reason, 0, 0,
+        )
+    }
+
+    /// One 56-byte copy payload with a mapping identity class and generation.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn cp_raw_ident(
+        kind: u64,
+        flags: u64,
+        dir: u64,
+        seq: u64,
+        ktime: u64,
+        requested: u64,
+        effective: u64,
+        reason: u64,
+        ident: u64,
+        generation: u64,
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&le32(0x5043564D));
-        out.extend_from_slice(&le16(1));
+        out.extend_from_slice(&le16(2));
         out.extend_from_slice(&le16(kind));
         out.extend_from_slice(&le16(flags));
         out.extend_from_slice(&le16(dir));
@@ -10980,8 +11121,8 @@ pub(crate) mod script {
         out.extend_from_slice(&le64(requested));
         out.extend_from_slice(&le64(effective));
         out.extend_from_slice(&le16(reason));
-        out.push(0);
-        out.push(0);
+        out.extend_from_slice(&le16(ident));
+        out.extend_from_slice(&le64(generation));
         out
     }
 
@@ -11723,9 +11864,10 @@ mod tests {
     use super::script::{
         AppendFault, DropWriter, RunOpts, ScriptClock, ScriptKernel, ScriptSignal, ScriptWriter,
         attempt_payload, bad_utf8_batch, base_config, batch_poll, check_integrity,
-        count_occurrences, cp_raw, cut, cut5, cuts, err_flow, err_poll, lc_raw, mask_output_fs,
-        read_text, record_batch, run_case, short_frame_batch, snap_err, snap_ok, stats_ok,
-        std_clock, steady_flow, steady_flow_md, stop_batch, timeout_poll, zero_cut, zeros,
+        count_occurrences, cp_raw, cp_raw_ident, cut, cut5, cuts, err_flow, err_poll, lc_raw,
+        mask_output_fs, read_text, record_batch, run_case, short_frame_batch, snap_err, snap_ok,
+        stats_ok, std_clock, steady_flow, steady_flow_md, stop_batch, timeout_poll, zero_cut,
+        zeros,
     };
     use super::{
         CNT_EMITTED, CNT_FLAGS, Collector, CollectorConfig, EXIT_ERROR, EXIT_OK, EXIT_PARTIAL,
@@ -16955,6 +17097,116 @@ mod tests {
         assert!(!s.cap_task_context.has_grade);
     }
 
+    /// Correlation label of the first event line naming `needle`.
+    fn correlation_of<'a>(events: &'a str, needle: &str) -> Vec<&'a str> {
+        events
+            .lines()
+            .filter(|line| line.contains(needle))
+            .map(|line| {
+                let at = line.find("\"correlation\":\"").expect("correlation") + 15;
+                let end = line[at..].find('"').expect("quote");
+                &line[at..at + end]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn copies_pair_with_their_mapping_in_either_ring_order() {
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let opts = RunOpts {
+            channels: 3,
+            ..RunOpts::default()
+        };
+        // Copy ring first: the in-map copy reaches the collector before its
+        // map record, a sync before it too; the unmap's copy after the unmap.
+        let payloads = vec![
+            cp_raw_ident(2, 3, 1, 1, 2001, 4096, 4096, 0, 2, 41),
+            cp_raw_ident(1, 0, 2, 2, 2002, 4096, 0, 4, 1, 41),
+            lc_raw(1, 1, 1, 121, 2000, 4096, 41),
+            lc_raw(2, 1, 2, 122, 2003, 4096, 41),
+            cp_raw_ident(2, 2, 2, 3, 2004, 4096, 4096, 0, 3, 41),
+            // Never mapped in this capture: held, then persisted unpaired.
+            cp_raw_ident(2, 3, 1, 4, 2005, 1024, 1024, 0, 1, 99),
+        ];
+        let c = run_case(
+            tmp.as_str(),
+            payloads,
+            zero_cut(),
+            zero_cut(),
+            2,
+            zero_cut(),
+            4,
+            &opts,
+        );
+        assert_eq!(
+            correlation_of(&c.events, "\"mapping_id\":\"gen-41\""),
+            ["direct"; 5],
+            "{}",
+            c.events
+        );
+        assert_eq!(
+            correlation_of(&c.events, "\"mapping_id\":\"gen-99\""),
+            ["unpaired"]
+        );
+        // The held records persist after the map that released them.
+        let kinds: Vec<&str> = c
+            .events
+            .lines()
+            .filter(|l| l.contains("gen-"))
+            .map(|l| &l[l.find("\"kind\":\"").unwrap() + 8..])
+            .map(|l| &l[..l.find('"').unwrap()])
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "map_result",
+                "copy",
+                "sync_request",
+                "unmap",
+                "copy",
+                "copy"
+            ]
+        );
+        assert!(c.session.contains("copy references unknown mapping"));
+        assert!(!c.session.contains("sync references unknown mapping"));
+    }
+
+    #[test]
+    fn held_copies_past_the_bound_land_unpaired() {
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let opts = RunOpts {
+            channels: 3,
+            ..RunOpts::default()
+        };
+        let n = super::HELD_MAX as u64 + 1;
+        let mut payloads: Vec<Vec<u8>> = (0..n)
+            .map(|i| cp_raw_ident(2, 3, 1, i, 3000 + i, 64, 64, 0, 1, 1000 + i))
+            .collect();
+        // The first record's map arrives after the bound pushed it out.
+        payloads.push(lc_raw(1, 1, 1, 500, 2999, 64, 1000));
+        let c = run_case(
+            tmp.as_str(),
+            payloads,
+            zero_cut(),
+            zero_cut(),
+            1,
+            zero_cut(),
+            n,
+            &opts,
+        );
+        assert_eq!(
+            correlation_of(&c.events, "\"mapping_id\":\"gen-1000\""),
+            ["unpaired", "direct"]
+        );
+        assert_eq!(
+            c.events
+                .lines()
+                .filter(|l| l.contains("\"kind\":\"copy\""))
+                .count() as u64,
+            n
+        );
+    }
+
     #[test]
     fn clamped_copy_keeps_effective() {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
@@ -19908,7 +20160,7 @@ mod tests {
 {"schema_version":"0.1.1","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","profile_id":"test-profile-1","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{"profile_id":"test-profile-1"},"value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"algorithm":"sha256","events_bytes":"2168","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"7e4f612a4f54e91938d3e5850d243a8ab40945a88ab0deb283b82c8257d3a24e","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","marker":"0","counter_snapshot":"4"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false,"region_observations":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"region_state":{"status":"unavailable","reason":"No region source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No observer context in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without pending operation)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without pending operation","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false,"region_observations":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; mapping identity not reported","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"region_state":{"status":"unavailable","reason":"No region source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No observer context in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     // Slow identity-budget crossing (~3 min in debug builds): run explicitly with
     // -- --ignored. The boundary is proven; the cost is per-line SHA-256 + encode.
     #[test]

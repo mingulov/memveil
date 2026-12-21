@@ -106,10 +106,22 @@ fn lifecycle_map_geometries_match_c() {
             "mv_gen_table",
             "mv_lc_pending",
             "mv_lc_retired",
-            "mv_lifecycle"
+            "mv_lifecycle",
+            "mv_premap",
+            "mv_unmapping"
         ],
-        "lifecycle object must carry exactly the 6 C maps"
+        "lifecycle object must carry the 6 C maps plus the 2 shared identity maps"
     );
+    for (name, value_size) in [("mv_premap", 16), ("mv_unmapping", 8)] {
+        let map = object.maps.get(name).expect("shared identity map");
+        assert_eq!(map.map_type(), 9, "{name}: LRU hash");
+        assert_eq!(
+            (map.key_size(), map.value_size()),
+            (16, value_size),
+            "{name}"
+        );
+        assert_eq!(map.max_entries(), 4096, "{name}");
+    }
     let counts = object
         .maps
         .get("mv_counts")

@@ -18,9 +18,9 @@
  *
  * Lifecycle v2 (MVLC) records carry an opaque u64 mapping
  * generation assigned by the lifecycle BPF object; 0 means
- * unknown and 1..GEN_MAX are assignable. Copy (MVCP) v1
- * records carry no identity: pairing map/unmap across
- * events uses lifecycle generations only.
+ * unknown and 1..GEN_MAX are assignable. Copy (MVCP) v2
+ * records carry the generation of their mapping when the
+ * probe found it; v1 records carry no identity.
  */
 #ifndef MEMVEIL_EVENTS_H
 #define MEMVEIL_EVENTS_H
@@ -338,16 +338,25 @@ _Static_assert(MV_CNT_LEN == 6, "counter map length");
 #define MV_LC_OFF_SIZE 28u
 #define MV_LC_OFF_GEN 36u
 
-/* Copy v1 record: exactly 48 bytes, little-endian, packed. */
+/* Copy v2 record: exactly 56 bytes, little-endian, packed; v1 is its first 46 bytes plus 2 pad bytes (48). */
+/* v2 identity: 0 none, 1 known, 2 in-map, 3 in-unmap carry a generation 1..GEN_MAX; 0 and 4 (miss) carry 0. */
+/* In-map is a copy with dir 1 only, in-unmap a copy with dir 2 only; v1 decodes as identity 0, generation 0. */
 /* kind 1 = sync request, never executed bytes (to_device reads as for_device); kind 2 = executed copy. */
 /* effective is valid only when KNOWN; unknown names its reason, known carries NONE. */
 /* Sync records always carry NOT_COPY; copy dir is 1..2 only. */
 /* Flag 0x10: offset past the allocation (KNOWN copy, never early-zero). */
 /* Flag 0x20: private-pool copy (KNOWN copy only). */
 /* Unknown copies name one of SLOT_READ, MASK_READ, BOUNDS, LAYOUT, or SHIFT. */
-#define MV_CP_LEN 48
+#define MV_CP_LEN 56
+#define MV_CP_LEN_V1 48
 #define MV_CP_MAGIC 0x5043564Du /* "MVCP" */
-#define MV_CP_VERSION 1u
+#define MV_CP_VERSION 2u
+#define MV_CP_VERSION_V1 1u
+#define MV_CP_IDENT_NONE 0u
+#define MV_CP_IDENT_KNOWN 1u
+#define MV_CP_IDENT_IN_MAP 2u
+#define MV_CP_IDENT_IN_UNMAP 3u
+#define MV_CP_IDENT_MISS 4u
 #define MV_CP_KIND_SYNC 1u
 #define MV_CP_KIND_COPY 2u
 #define MV_CP_FLAG_TO_DEVICE 0x1u
@@ -374,6 +383,8 @@ _Static_assert(MV_CNT_LEN == 6, "counter map length");
 #define MV_CP_OFF_REQUESTED 28u
 #define MV_CP_OFF_EFFECTIVE 36u
 #define MV_CP_OFF_REASON 44u
+#define MV_CP_OFF_IDENT 46u
+#define MV_CP_OFF_GEN 48u
 
 /* Failure sentinel shared by the map hooks: (phys_addr_t)
  * DMA_MAPPING_ERROR, i.e. all bits set. */
@@ -405,6 +416,8 @@ struct mv_copy {
     __u64 ktime;
     __u64 requested;
     __u64 effective;
+    __u16 identity;
+    __u64 gen;
 };
 
 /* Slot width shared by the wire helpers and the BPF adapters: one pool slot covers 1 << 11 bytes. */
@@ -553,16 +566,25 @@ static __inline enum mv_reason mv_decode_copy(const __u8 *buf,
                                               __u32 len,
                                               struct mv_copy *out)
 {
-    __u16 kind, flags, dir, reason;
+    __u16 kind, flags, dir, reason, version, ident = MV_CP_IDENT_NONE;
+    __u32 want;
+    __u64 gen = 0;
 
-    if (len < MV_CP_LEN)
+    if (len < MV_CP_LEN_V1)
         return MV_PAY_SHORT;
-    if (len > MV_CP_LEN)
-        return MV_PAY_LONG;
     if (mv_read_le32(buf + MV_CP_OFF_MAGIC) != MV_CP_MAGIC)
         return MV_PAY_MAGIC;
-    if (mv_read_le16(buf + MV_CP_OFF_VERSION) != MV_CP_VERSION)
+    version = mv_read_le16(buf + MV_CP_OFF_VERSION);
+    if (version == MV_CP_VERSION)
+        want = MV_CP_LEN;
+    else if (version == MV_CP_VERSION_V1)
+        want = MV_CP_LEN_V1;
+    else
         return MV_PAY_VERSION;
+    if (len < want)
+        return MV_PAY_SHORT;
+    if (len > want)
+        return MV_PAY_LONG;
     kind = mv_read_le16(buf + MV_CP_OFF_KIND);
     if (kind != MV_CP_KIND_SYNC && kind != MV_CP_KIND_COPY)
         return MV_PAY_KIND;
@@ -595,6 +617,24 @@ static __inline enum mv_reason mv_decode_copy(const __u8 *buf,
                reason == MV_CP_REASON_NOT_COPY) {
         return MV_PAY_REASON;
     }
+    if (version == MV_CP_VERSION) {
+        ident = mv_read_le16(buf + MV_CP_OFF_IDENT);
+        gen = mv_read_le64(buf + MV_CP_OFF_GEN);
+        if (ident > MV_CP_IDENT_MISS)
+            return MV_PAY_FLAGS;
+        if (ident == MV_CP_IDENT_IN_MAP &&
+            (kind != MV_CP_KIND_COPY || dir != 1))
+            return MV_PAY_FLAGS;
+        if (ident == MV_CP_IDENT_IN_UNMAP &&
+            (kind != MV_CP_KIND_COPY || dir != 2))
+            return MV_PAY_FLAGS;
+        if (ident == MV_CP_IDENT_NONE || ident == MV_CP_IDENT_MISS) {
+            if (gen != 0)
+                return MV_PAY_RANGE;
+        } else if (gen == 0 || gen > MV_LC_GEN_MAX) {
+            return MV_PAY_RANGE;
+        }
+    }
     out->kind = kind;
     out->to_device = (__u8)((flags & MV_CP_FLAG_TO_DEVICE) != 0);
     out->known = (__u8)((flags & MV_CP_FLAG_KNOWN) != 0);
@@ -610,6 +650,8 @@ static __inline enum mv_reason mv_decode_copy(const __u8 *buf,
     out->ktime = mv_read_le64(buf + MV_CP_OFF_KTIME);
     out->requested = mv_read_le64(buf + MV_CP_OFF_REQUESTED);
     out->effective = mv_read_le64(buf + MV_CP_OFF_EFFECTIVE);
+    out->identity = ident;
+    out->gen = gen;
     return MV_OK;
 }
 
@@ -627,7 +669,8 @@ _Static_assert(MV_LC_OFF_GEN == 36, "lifecycle gen offset");
 _Static_assert(MV_LC_OFF_GEN + 8 == MV_LC_LEN, "lifecycle ends at gen");
 _Static_assert(MV_LC_GEN_MAX == 0xFFFFFFFFFFFFFFFEULL,
               "lifecycle gen max");
-_Static_assert(MV_CP_LEN == 48, "copy record length");
+_Static_assert(MV_CP_LEN == 56, "copy record length");
+_Static_assert(MV_CP_LEN_V1 == 48, "copy v1 record length");
 _Static_assert(MV_CP_MAGIC == 0x5043564D, "copy magic");
 _Static_assert(MV_CP_OFF_MAGIC == 0, "copy magic offset");
 _Static_assert(MV_CP_OFF_VERSION == 4, "copy version offset");
@@ -639,7 +682,10 @@ _Static_assert(MV_CP_OFF_KTIME == 20, "copy ktime offset");
 _Static_assert(MV_CP_OFF_REQUESTED == 28, "copy requested offset");
 _Static_assert(MV_CP_OFF_EFFECTIVE == 36, "copy effective offset");
 _Static_assert(MV_CP_OFF_REASON == 44, "copy reason offset");
-_Static_assert(MV_CP_OFF_REASON + 4 == MV_CP_LEN, "copy ends at pad");
+_Static_assert(MV_CP_OFF_REASON + 4 == MV_CP_LEN_V1, "copy v1 ends at pad");
+_Static_assert(MV_CP_OFF_IDENT == 46, "copy identity offset");
+_Static_assert(MV_CP_OFF_GEN == 48, "copy generation offset");
+_Static_assert(MV_CP_OFF_GEN + 8 == MV_CP_LEN, "copy ends at generation");
 _Static_assert(MV_INVALID_PHYS == 0xFFFFFFFFFFFFFFFFULL,
               "map failure sentinel");
 

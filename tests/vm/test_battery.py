@@ -403,8 +403,8 @@ def synth_session(session_id="cap-synth-1", start_ns=1000000,
             "recursion_missed=(0) size_omitted=(0) " \
             "duration_omitted=(0) signal_omitted=(0) " \
             "rejected=(0) write_failed=(0))"
-    corr_reason = "copy without pending operation; sync " \
-        "references unknown mapping"
+    corr_reason = "sync_attribution partial (sync references " \
+        "unknown mapping)"
     if correlation == "not_applicable":
         corr_reason = "attempt counting needs no " \
             "cross-event correlation"
@@ -1951,18 +1951,18 @@ def scenario1_events(session_id, start, gens=("11", "12")):
         events.append(synth_event(
             session_id, seq_v, ts_v, "map_result",
             {"mapped_bytes": size, "success": True,
-             "wire_generation": gen}))
-    for size, _ in sizes:
+             "wire_generation": gen, "mapping_id": "gen-" + gen}))
+    for size, gen in sizes:
         seq_v, ts_v = nxt()
         events.append(synth_event(
             session_id, seq_v, ts_v, "sync_request",
             {"length": size, "offset_known": False,
-             "offset": None}))
-    for size, _ in sizes:
+             "offset": None, "mapping_id": "gen-" + gen}))
+    for size, gen in sizes:
         seq_v, ts_v = nxt()
         events.append(synth_event(
             session_id, seq_v, ts_v, "copy",
-            {"bytes": size,
+            {"bytes": size, "mapping_id": "gen-" + gen,
              "direction": "original_to_bounce"}))
     for size, gen in sizes:
         seq_v, ts_v = nxt()

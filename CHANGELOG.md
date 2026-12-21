@@ -121,6 +121,19 @@ record, so `--allow-partial` only recovers a checkpoint and no longer accepts a
 cut last line. What `record` writes has not changed. See
 [format compatibility](docs/format-compatibility.md).
 
+Copies and syncs are now matched to their mapping. Before, a disk workload left
+every copy and sync event unpaired in the correlation, on any kernel. The copy
+probe now reads the mapping generations the lifecycle probe keeps, so each copy
+and sync record names its mapping, including the bounce inside a map or an unmap
+call. Records that reach the reader before their mapping are held until it
+arrives (up to 4,096). Copy records are now 56 bytes (MVCP v2).
+
+The two probes share their tables through `/sys/fs/bpf`; the entries there are
+removed as soon as both probes are loaded. Without a writable bpffs at that
+path, copies are still recorded but left unpaired, and the provenance says why
+(`copy_attribution`). See
+[lifecycle hooks](docs/lifecycle-hooks.md).
+
 ## 0.5.0 (in development)
 
 Add [behavior profiles](docs/behavior-profile.md): portable local references,

@@ -93,13 +93,28 @@ pub const MV_LC_OFF_KTIME: usize = 20;
 pub const MV_LC_OFF_SIZE: usize = 28;
 pub const MV_LC_OFF_GEN: usize = 36;
 
-/* Copy v1 wire format: 48 bytes, little-endian, packed. */
+/* Copy v2 wire format: 56 bytes, little-endian, packed. v1 (48 bytes, no
+mapping identity) is what C-family copy objects emit. */
 /// Copy record length in bytes.
-pub const MV_CP_LEN: usize = 48;
+pub const MV_CP_LEN: usize = 56;
+/// C-family copy record length in bytes (version 1).
+pub const MV_CP_LEN_V1: usize = 48;
 /// Copy magic (`"MVCP"`).
 pub const MV_CP_MAGIC: u32 = 0x5043_564D;
 /// Copy version.
-pub const MV_CP_VERSION: u16 = 1;
+pub const MV_CP_VERSION: u16 = 2;
+/// C-family copy version.
+pub const MV_CP_VERSION_V1: u16 = 1;
+/// Mapping identity classes: attribution off, then how the generation was found.
+pub const MV_CP_IDENT_NONE: u16 = 0;
+/// The generation was live in the mapping table.
+pub const MV_CP_IDENT_KNOWN: u16 = 1;
+/// Copy inside the map call: the generation is reserved for that map.
+pub const MV_CP_IDENT_IN_MAP: u16 = 2;
+/// Copy inside the unmap call: the generation being unmapped.
+pub const MV_CP_IDENT_IN_UNMAP: u16 = 3;
+/// Attribution on, no generation found.
+pub const MV_CP_IDENT_MISS: u16 = 4;
 /// Copy kinds.
 pub const MV_CP_KIND_SYNC: u16 = 1;
 pub const MV_CP_KIND_COPY: u16 = 2;
@@ -129,6 +144,8 @@ pub const MV_CP_OFF_KTIME: usize = 20;
 pub const MV_CP_OFF_REQUESTED: usize = 28;
 pub const MV_CP_OFF_EFFECTIVE: usize = 36;
 pub const MV_CP_OFF_REASON: usize = 44;
+pub const MV_CP_OFF_IDENT: usize = 46;
+pub const MV_CP_OFF_GEN: usize = 48;
 
 /// Failure sentinel shared by the map hooks: `(phys_addr_t)
 /// DMA_MAPPING_ERROR`, i.e. all bits set.
@@ -196,7 +213,7 @@ impl LifecycleRecord {
     pub const LEN: usize = MV_LC_LEN;
 }
 
-/// Wire copy record: exactly 48 bytes, packed. Fields are
+/// Wire copy record: exactly 56 bytes, packed. Fields are
 /// unaligned; read them with `addr_of!` plus `read_unaligned`.
 #[repr(C, packed)]
 pub struct CopyRecord {
@@ -220,8 +237,10 @@ pub struct CopyRecord {
     pub effective: u64,
     /// Unknown-effective reason, one of `MV_CP_REASON_*`.
     pub reason: u16,
-    /// Trailing pad to 48 bytes.
-    pub pad: [u8; 2],
+    /// Mapping identity class, one of `MV_CP_IDENT_*`.
+    pub identity: u16,
+    /// Opaque mapping generation (0 unless the class carries one).
+    pub generation: u64,
 }
 
 impl CopyRecord {
@@ -321,6 +340,10 @@ pub struct Copy {
     pub requested: u64,
     /// Executed copy length (valid only when known).
     pub effective: u64,
+    /// Mapping identity class, one of `MV_CP_IDENT_*`.
+    pub identity: u16,
+    /// Opaque mapping generation (0 unless the class carries one).
+    pub generation: u64,
 }
 
 /// Validated offsets-table fields (host struct, not wire layout).
@@ -343,6 +366,9 @@ pub const MV_COPY_OFFS_MAGIC: u32 = 0x4F46_434D;
 pub const MV_COPY_OFFS_VERSION: u16 = 1;
 /// `mv_copy_offs` flags bit: the private-pool offsets are valid.
 pub const MV_COPY_OFFS_HAS_PRIVATE: u16 = 1;
+/// `mv_copy_offs` flags bit: the mapping tables are shared with the
+/// lifecycle object, so copies and syncs look up their generation.
+pub const MV_COPY_OFFS_ATTRIBUTE: u16 = 2;
 /// `mv_copy_offs` table length in bytes.
 pub const MV_COPY_OFFS_LEN: usize = 112;
 
@@ -409,7 +435,7 @@ pub struct CopyOffsets {
     pub magic: u32,
     /// Version, must equal [`MV_COPY_OFFS_VERSION`].
     pub version: u16,
-    /// Flags, only [`MV_COPY_OFFS_HAS_PRIVATE`] is defined.
+    /// Flags: [`MV_COPY_OFFS_HAS_PRIVATE`] and [`MV_COPY_OFFS_ATTRIBUTE`].
     pub flags: u16,
     /// Offset of `start` in `io_tlb_pool`.
     pub pool_start_off: u32,
@@ -677,9 +703,10 @@ pub fn decode_lifecycle(buf: &[u8]) -> Result<Lifecycle, DecodeError> {
     })
 }
 
-/// Decode and strictly validate one 48-byte copy record.
+/// Decode and strictly validate one copy record: 56-byte v2, or the
+/// 48-byte v1 a C-family object emits (no mapping identity).
 pub fn decode_copy(buf: &[u8]) -> Result<Copy, DecodeError> {
-    if buf.len() < MV_CP_LEN {
+    if buf.len() < MV_CP_LEN_V1 {
         return Err(DecodeError::Short);
     }
     if buf.len() > MV_CP_LEN {
@@ -688,8 +715,17 @@ pub fn decode_copy(buf: &[u8]) -> Result<Copy, DecodeError> {
     if read_le32(buf, MV_CP_OFF_MAGIC) != MV_CP_MAGIC {
         return Err(DecodeError::Magic);
     }
-    if read_le16(buf, MV_CP_OFF_VERSION) != MV_CP_VERSION {
-        return Err(DecodeError::Version);
+    let version = read_le16(buf, MV_CP_OFF_VERSION);
+    let (v1, want) = match version {
+        MV_CP_VERSION => (false, MV_CP_LEN),
+        MV_CP_VERSION_V1 => (true, MV_CP_LEN_V1),
+        _ => return Err(DecodeError::Version),
+    };
+    if buf.len() < want {
+        return Err(DecodeError::Short);
+    }
+    if buf.len() > want {
+        return Err(DecodeError::Long);
     }
     let kind = read_le16(buf, MV_CP_OFF_KIND);
     if kind != MV_CP_KIND_SYNC && kind != MV_CP_KIND_COPY {
@@ -738,6 +774,15 @@ pub fn decode_copy(buf: &[u8]) -> Result<Copy, DecodeError> {
     } else if reason == MV_CP_REASON_NONE || reason == MV_CP_REASON_NOT_COPY {
         return Err(DecodeError::Reason);
     }
+    let (identity, generation) = if v1 {
+        (MV_CP_IDENT_NONE, 0)
+    } else {
+        (
+            read_le16(buf, MV_CP_OFF_IDENT),
+            read_le64(buf, MV_CP_OFF_GEN),
+        )
+    };
+    check_copy_identity(kind, dir, identity, generation)?;
     Ok(Copy {
         kind,
         to_device: flags & MV_CP_FLAG_TO_DEVICE != 0,
@@ -752,7 +797,41 @@ pub fn decode_copy(buf: &[u8]) -> Result<Copy, DecodeError> {
         ktime: read_le64(buf, MV_CP_OFF_KTIME),
         requested: read_le64(buf, MV_CP_OFF_REQUESTED),
         effective: read_le64(buf, MV_CP_OFF_EFFECTIVE),
+        identity,
+        generation,
     })
+}
+
+/// Identity rules: classes that carry a generation carry an assignable
+/// one, the others carry 0; only copies are in a map (to the device) or
+/// in an unmap (from the device).
+fn check_copy_identity(
+    kind: u16,
+    dir: u16,
+    identity: u16,
+    generation: u64,
+) -> Result<(), DecodeError> {
+    let carries = match identity {
+        MV_CP_IDENT_NONE | MV_CP_IDENT_MISS => false,
+        MV_CP_IDENT_KNOWN => true,
+        MV_CP_IDENT_IN_MAP => {
+            if kind != MV_CP_KIND_COPY || dir != 1 {
+                return Err(DecodeError::Flags);
+            }
+            true
+        }
+        MV_CP_IDENT_IN_UNMAP => {
+            if kind != MV_CP_KIND_COPY || dir != 2 {
+                return Err(DecodeError::Flags);
+            }
+            true
+        }
+        _ => return Err(DecodeError::Flags),
+    };
+    if carries != (generation != 0) || generation > MV_LC_GEN_MAX {
+        return Err(DecodeError::Range);
+    }
+    Ok(())
 }
 
 /// Decode and validate one 24-byte offsets table the way the
@@ -2213,7 +2292,7 @@ mod tests {
 
     #[test]
     fn copy_size_and_offsets() {
-        assert_eq!(core::mem::size_of::<CopyRecord>(), 48);
+        assert_eq!(core::mem::size_of::<CopyRecord>(), 56);
         assert_eq!(core::mem::offset_of!(CopyRecord, kind), 6);
         assert_eq!(core::mem::offset_of!(CopyRecord, flags), 8);
         assert_eq!(core::mem::offset_of!(CopyRecord, dir), 10);
@@ -2222,6 +2301,8 @@ mod tests {
         assert_eq!(core::mem::offset_of!(CopyRecord, requested), 28);
         assert_eq!(core::mem::offset_of!(CopyRecord, effective), 36);
         assert_eq!(core::mem::offset_of!(CopyRecord, reason), 44);
+        assert_eq!(core::mem::offset_of!(CopyRecord, identity), MV_CP_OFF_IDENT);
+        assert_eq!(core::mem::offset_of!(CopyRecord, generation), MV_CP_OFF_GEN);
     }
 
     #[test]
@@ -2421,8 +2502,8 @@ mod tests {
         buf
     }
 
-    fn copy_bytes() -> [u8; 48] {
-        let mut buf = [0u8; 48];
+    fn copy_bytes() -> [u8; 56] {
+        let mut buf = [0u8; 56];
         buf[0..4].copy_from_slice(&MV_CP_MAGIC.to_le_bytes());
         buf[4..6].copy_from_slice(&MV_CP_VERSION.to_le_bytes());
         buf[6..8].copy_from_slice(&MV_CP_KIND_COPY.to_le_bytes());
@@ -2466,6 +2547,82 @@ mod tests {
         assert_eq!(decode_lifecycle(&buf[..43]), Err(DecodeError::Short));
         let buf = copy_bytes();
         assert_eq!(decode_copy(&buf[..47]), Err(DecodeError::Short));
+        assert_eq!(decode_copy(&buf[..55]), Err(DecodeError::Short));
+        assert_eq!(decode_copy(&buf[..48]), Err(DecodeError::Short));
+    }
+
+    /// v1 bytes: the 48-byte record a C-family copy object emits.
+    fn copy_bytes_v1() -> [u8; 48] {
+        let mut buf = [0u8; 48];
+        buf.copy_from_slice(&copy_bytes()[..48]);
+        buf[4..6].copy_from_slice(&MV_CP_VERSION_V1.to_le_bytes());
+        buf
+    }
+
+    #[test]
+    fn copy_v1_decodes_without_identity() {
+        let copy = decode_copy(&copy_bytes_v1()).expect("v1 decodes");
+        assert_eq!((copy.identity, copy.generation), (MV_CP_IDENT_NONE, 0));
+        let mut long = [0u8; 56];
+        long[..48].copy_from_slice(&copy_bytes_v1());
+        assert_eq!(decode_copy(&long), Err(DecodeError::Long));
+    }
+
+    #[test]
+    fn copy_identity_rules() {
+        let with = |kind: u16, flags: u16, dir: u16, reason: u16, ident: u16, generation: u64| {
+            let mut b = copy_bytes();
+            b[6..8].copy_from_slice(&kind.to_le_bytes());
+            b[8..10].copy_from_slice(&flags.to_le_bytes());
+            b[10..12].copy_from_slice(&dir.to_le_bytes());
+            b[44..46].copy_from_slice(&reason.to_le_bytes());
+            b[46..48].copy_from_slice(&ident.to_le_bytes());
+            b[48..56].copy_from_slice(&generation.to_le_bytes());
+            decode_copy(&b)
+        };
+        let to = MV_CP_FLAG_TO_DEVICE | MV_CP_FLAG_KNOWN;
+        let from = MV_CP_FLAG_KNOWN;
+        let c = MV_CP_KIND_COPY;
+        let s = MV_CP_KIND_SYNC;
+        let nc = MV_CP_REASON_NOT_COPY;
+        let ok = |r: Result<Copy, DecodeError>| r.map(|c| (c.identity, c.generation));
+        assert_eq!(ok(with(c, to, 1, 0, MV_CP_IDENT_KNOWN, 7)), Ok((1, 7)));
+        assert_eq!(ok(with(c, to, 1, 0, MV_CP_IDENT_IN_MAP, 7)), Ok((2, 7)));
+        assert_eq!(ok(with(c, from, 2, 0, MV_CP_IDENT_IN_UNMAP, 7)), Ok((3, 7)));
+        assert_eq!(ok(with(c, to, 1, 0, MV_CP_IDENT_MISS, 0)), Ok((4, 0)));
+        assert_eq!(ok(with(s, 0, 2, nc, MV_CP_IDENT_KNOWN, 9)), Ok((1, 9)));
+        assert_eq!(ok(with(s, 0, 2, nc, MV_CP_IDENT_NONE, 0)), Ok((0, 0)));
+        // Classes and generations must agree.
+        assert_eq!(
+            with(c, to, 1, 0, MV_CP_IDENT_KNOWN, 0).err(),
+            Some(DecodeError::Range)
+        );
+        assert_eq!(
+            with(c, to, 1, 0, MV_CP_IDENT_MISS, 3).err(),
+            Some(DecodeError::Range)
+        );
+        assert_eq!(
+            with(c, to, 1, 0, MV_CP_IDENT_NONE, 3).err(),
+            Some(DecodeError::Range)
+        );
+        assert_eq!(
+            with(c, to, 1, 0, MV_CP_IDENT_KNOWN, u64::MAX).err(),
+            Some(DecodeError::Range)
+        );
+        // In-map copies go to the device, in-unmap copies come back; syncs are neither.
+        assert_eq!(
+            with(c, from, 2, 0, MV_CP_IDENT_IN_MAP, 7).err(),
+            Some(DecodeError::Flags)
+        );
+        assert_eq!(
+            with(c, to, 1, 0, MV_CP_IDENT_IN_UNMAP, 7).err(),
+            Some(DecodeError::Flags)
+        );
+        assert_eq!(
+            with(s, 0, 2, nc, MV_CP_IDENT_IN_UNMAP, 7).err(),
+            Some(DecodeError::Flags)
+        );
+        assert_eq!(with(c, to, 1, 0, 5, 0).err(), Some(DecodeError::Flags));
     }
 
     #[test]
@@ -2714,9 +2871,10 @@ mod tests {
                 (2, "copy") => match verdict_error(verdict) {
                     None => {
                         assert_eq!(read_le32(bytes, 0), MV_CP_MAGIC, "line {idx}: copy magic");
-                        assert_eq!(
-                            u16::from_le_bytes(bytes[4..6].try_into().expect("ver")),
-                            MV_CP_VERSION,
+                        assert!(
+                            [MV_CP_VERSION, MV_CP_VERSION_V1].contains(&u16::from_le_bytes(
+                                bytes[4..6].try_into().expect("ver")
+                            )),
                             "line {idx}: copy version"
                         );
                         let got = decode_copy(bytes).expect("line decodes");
@@ -2765,6 +2923,12 @@ mod tests {
                             parse_u64(field(&tail, "effective")),
                             "line {idx}"
                         );
+                        assert_eq!(
+                            got.identity,
+                            field(&tail, "ident").parse::<u16>().expect("ident"),
+                            "line {idx}"
+                        );
+                        assert_eq!(got.generation, parse_u64(field(&tail, "gen")), "line {idx}");
                     }
                     Some(want) => {
                         assert_eq!(decode_copy(bytes), Err(want), "line {idx}");

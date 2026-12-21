@@ -25,13 +25,13 @@ fn existing_refresh_explicitly_names_file_order_scope() {
     assert_eq!(output.status.code(), Some(0));
     let out = String::from_utf8(output.stdout).unwrap();
     assert!(out.contains("integrity: unverified replay prefix (file order)"));
-    assert!(out.contains("copy_original_to_bounce_bytes = 184320 bytes"));
+    assert!(out.contains("copy_original_to_bounce_bytes = 425984 bytes"));
     assert!(out.contains("copy_original_to_bounce_bytes = 688128 bytes"));
 }
 
 #[test]
 fn one_horizon_compares_prefix_and_event_time_after_checked_eof() {
-    let output = top(&["examples/lifecycle-copy", "--compare-at=26630ms"]);
+    let output = top(&["examples/lifecycle-copy", "--compare-at=26300ms"]);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -39,12 +39,12 @@ fn one_horizon_compares_prefix_and_event_time_after_checked_eof() {
         String::from_utf8_lossy(&output.stderr)
     );
     let out = String::from_utf8(output.stdout).unwrap();
-    assert!(out.contains("26630000000 ns from capture start"));
-    assert!(out.contains("bounce attempts: 8 / 8 / 0"));
-    assert!(out.contains("requested bounce bytes: 32768 / 32768 / 0"));
-    assert!(out.contains("executed copy records: 11 / 12 / 1"));
-    assert!(out.contains("original-to-bounce bytes: 32768 / 32768 / 0"));
-    assert!(out.contains("bounce-to-original bytes: 12288 / 16384 / 4096"));
+    assert!(out.contains("26300000000 ns from capture start"));
+    assert!(out.contains("bounce attempts: 13 / 13 / 0"));
+    assert!(out.contains("requested bounce bytes: 53248 / 53248 / 0"));
+    assert!(out.contains("executed copy records: 20 / 22 / 2"));
+    assert!(out.contains("original-to-bounce bytes: 49152 / 53248 / 4096"));
+    assert!(out.contains("bounce-to-original bytes: 32768 / 36864 / 4096"));
     assert!(out.contains("Archive: verified;"));
     assert!(!out.contains("--- refresh"));
 }

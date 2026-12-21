@@ -11,7 +11,8 @@ lifecycle OK fields: kind=N ok=N skip=N dir=N seq=N ktime=N size=N
     gen=N (MVLC v2, 44 bytes; experimental v1 wire discontinued)
 copy OK fields: kind=N todevice=N known=N clamped=N earlyzero=N
     offsetpast=N privatepool=N dir=N reason=N seq=N ktime=N
-    requested=N effective=N (MVCP stays v1, 48 bytes)
+    requested=N effective=N ident=N gen=N (MVCP v2, 56 bytes; the
+    48-byte v1 a C-family object emits decodes with ident=0 gen=0)
 effective vectors always carry verdict OK with fields:
     effective=N clamped=N earlyzero=N offsetpast=N
 
@@ -59,11 +60,19 @@ def lc_raw_v1(kind=1, flags=1, dir=1, seq=7, ktime=9, size=4096):
 
 
 def cp_raw(kind=2, flags=3, dir=1, seq=3, ktime=4, requested=4096,
-           effective=1024, reason=0, magic=CP_MAGIC, version=1):
-    """48-byte MVCP record (reason u16 plus 2 pad bytes)."""
-    raw = struct.pack("<IHHHHQQQQH", magic, version, kind, flags,
+           effective=1024, reason=0, magic=CP_MAGIC, version=2,
+           ident=0, gen=0):
+    """56-byte MVCP v2 record (identity u16, generation u64)."""
+    raw = struct.pack("<IHHHHQQQQHHQ", magic, version, kind, flags,
                       dir, seq, ktime, requested, effective,
-                      reason) + b"\0\0"
+                      reason, ident, gen)
+    assert len(raw) == 56, len(raw)
+    return raw
+
+
+def cp_raw_v1(**kw):
+    """48-byte MVCP v1 record a C-family object emits (no identity)."""
+    raw = cp_raw(version=1, **kw)[:46] + b"\0\0"
     assert len(raw) == 48, len(raw)
     return raw
 
@@ -200,7 +209,7 @@ def build_vectors():
     bad[0] = 0
     cp_vec(bytes(bad), "PAY_MAGIC")
     bad = bytearray(cp_raw())
-    bad[4] = 2
+    bad[4] = 3
     cp_vec(bytes(bad), "PAY_VERSION")
     cp_vec(cp_raw(kind=9), "PAY_KIND")
     cp_vec(cp_raw(flags=16), "PAY_FLAGS")
@@ -293,6 +302,48 @@ def build_vectors():
            size=4096, gen=42)
 
     # --- effective-rule vectors: (size, off, alloc, valid) -> out ---
+    # --- copy v1 (C family) and mapping identity ---
+    cp_vec(cp_raw_v1(), "OK",
+           kind=2, todevice=1, known=1, clamped=0, earlyzero=0,
+           offsetpast=0, privatepool=0,
+           dir=1, reason=0, seq=3, ktime=4, requested=4096,
+           effective=1024, ident=0, gen=0)
+    cp_vec(cp_raw_v1()[:47], "PAY_SHORT")
+    cp_vec(cp_raw_v1() + b"\0", "PAY_LONG")
+    cp_vec(cp_raw(ident=1, gen=7), "OK",
+           kind=2, todevice=1, known=1, clamped=0, earlyzero=0,
+           offsetpast=0, privatepool=0,
+           dir=1, reason=0, seq=3, ktime=4, requested=4096,
+           effective=1024, ident=1, gen=7)
+    cp_vec(cp_raw(ident=2, gen=8), "OK",
+           kind=2, todevice=1, known=1, clamped=0, earlyzero=0,
+           offsetpast=0, privatepool=0,
+           dir=1, reason=0, seq=3, ktime=4, requested=4096,
+           effective=1024, ident=2, gen=8)
+    cp_vec(cp_raw(kind=2, flags=2, dir=2, ident=3, gen=9), "OK",
+           kind=2, todevice=0, known=1, clamped=0, earlyzero=0,
+           offsetpast=0, privatepool=0,
+           dir=2, reason=0, seq=3, ktime=4, requested=4096,
+           effective=1024, ident=3, gen=9)
+    cp_vec(cp_raw(ident=4), "OK",
+           kind=2, todevice=1, known=1, clamped=0, earlyzero=0,
+           offsetpast=0, privatepool=0,
+           dir=1, reason=0, seq=3, ktime=4, requested=4096,
+           effective=1024, ident=4, gen=0)
+    cp_vec(cp_raw(kind=1, flags=0, dir=2, effective=0, reason=4,
+                  ident=1, gen=10), "OK",
+           kind=1, todevice=0, known=0, clamped=0, earlyzero=0,
+           offsetpast=0, privatepool=0,
+           dir=2, reason=4, seq=3, ktime=4, requested=4096,
+           effective=0, ident=1, gen=10)
+    cp_vec(cp_raw(ident=1, gen=0), "PAY_RANGE")
+    cp_vec(cp_raw(ident=4, gen=5), "PAY_RANGE")
+    cp_vec(cp_raw(ident=1, gen=U64MAX), "PAY_RANGE")
+    cp_vec(cp_raw(ident=5), "PAY_FLAGS")
+    cp_vec(cp_raw(kind=2, flags=2, dir=2, ident=2, gen=8), "PAY_FLAGS")
+    cp_vec(cp_raw(ident=3, gen=9), "PAY_FLAGS")
+    cp_vec(cp_raw(kind=1, flags=0, dir=2, effective=0, reason=4,
+                  ident=2, gen=8), "PAY_FLAGS")
     eff_vec(eff_raw(4096, 0, 4096, 0),
             effective=0, clamped=0, earlyzero=1, offsetpast=0)
     eff_vec(eff_raw(4096, 3072, 4096, 1),
@@ -328,7 +379,7 @@ LC_FIELDS = ("kind", "ok", "skip", "dir", "seq", "ktime", "size",
              "gen")
 CP_FIELDS = ("kind", "todevice", "known", "clamped", "earlyzero",
              "offsetpast", "privatepool", "dir", "reason", "seq",
-             "ktime", "requested", "effective")
+             "ktime", "requested", "effective", "ident", "gen")
 EFF_FIELDS = ("effective", "clamped", "earlyzero", "offsetpast")
 
 
@@ -342,7 +393,9 @@ def render_txt(vecs):
             continue
         order = {KIND_LIFECYCLE: LC_FIELDS, KIND_COPY: CP_FIELDS,
                  KIND_EFFECTIVE: EFF_FIELDS}[kind]
-        tail = " ".join("%s=%s" % (k, fields[k]) for k in order)
+        tail = " ".join("%s=%s" % (k, fields.get(k, 0)
+                                    if k in ("ident", "gen") else fields[k])
+                        for k in order)
         lines.append("%d %s %s %s" % (idx, name, verdict, tail))
     return "\n".join(lines) + "\n"
 

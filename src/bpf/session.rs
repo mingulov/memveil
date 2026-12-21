@@ -655,7 +655,12 @@ pub struct Session {
     delivered: u64,
     malformed: u64,
     closed: bool,
+    pin_dir: Option<std::path::PathBuf>,
 }
+
+/// Names of the identity maps the lifecycle and copy objects share.
+pub const SHARED_IDENTITY_MAPS: [&str; 4] =
+    ["mv_gen_table", "mv_gen_next", "mv_premap", "mv_unmapping"];
 
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -691,7 +696,20 @@ impl Session {
             delivered: 0,
             malformed: 0,
             closed: false,
+            pin_dir: None,
         })
+    }
+
+    /// Pin the shared identity maps under `dir` at load: the first object
+    /// loaded creates them, the next one reuses them. `None` keeps every
+    /// map private to this object.
+    pub fn set_shared_pins(&mut self, dir: Option<std::path::PathBuf>) {
+        self.pin_dir = dir;
+    }
+
+    /// True when the loaded object carries every shared identity map.
+    pub fn has_identity_maps(&self) -> bool {
+        SHARED_IDENTITY_MAPS.iter().all(|name| self.has_map(name))
     }
 
     /// This session's channel.
@@ -744,6 +762,11 @@ impl Session {
         }
         let mut loader = EbpfLoader::new();
         loader.btf(pre.btf.as_ref());
+        if let Some(dir) = &self.pin_dir {
+            for name in SHARED_IDENTITY_MAPS {
+                loader.map_pin_path(name, dir.join(name));
+            }
+        }
         // Bounded rendering, shared with program loads: the loader
         // Display carries the full verifier log on BTF failures
         // (`BPF_BTF_LOAD ... Verifier output: ...`), which must
@@ -2035,6 +2058,52 @@ mod tests {
             ring.max_entries = 4096;
             check_declared_maps(Channel::Copy, &maps).expect("test ring size must pre-pass");
         }
+    }
+
+    #[test]
+    fn lifecycle_gate_admits_both_families_and_no_mix() {
+        let aya = expected_maps(Channel::Lifecycle);
+        check_declared_maps(Channel::Lifecycle, &aya).expect("aya shape");
+        let c = crate::bpf::maps::expected_lifecycle_maps_c();
+        check_declared_maps(Channel::Lifecycle, &c).expect("C shape");
+        // Half the shared maps, or a shared map with other geometry, is neither.
+        let half: Vec<_> = aya
+            .iter()
+            .filter(|m| m.name != "mv_unmapping")
+            .cloned()
+            .collect();
+        assert!(check_declared_maps(Channel::Lifecycle, &half).is_err());
+        let mut wrong = aya.clone();
+        wrong
+            .iter_mut()
+            .find(|m| m.name == "mv_premap")
+            .expect("premap")
+            .max_entries = 1024;
+        let err = check_declared_maps(Channel::Lifecycle, &wrong).expect_err("geometry");
+        assert!(
+            err.to_string().contains("neither lifecycle family"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn shared_identity_maps_agree_across_objects() {
+        // One pinned instance serves both objects: identical geometry.
+        let lc = expected_maps(Channel::Lifecycle);
+        let cp = expected_maps(Channel::Copy);
+        for shared in crate::bpf::maps::shared_identity_maps() {
+            assert!(lc.contains(&shared), "{}", shared.name);
+            assert!(cp.contains(&shared), "{}", shared.name);
+        }
+        assert_eq!(
+            crate::bpf::maps::shared_identity_bytes(),
+            32768 * 24 + 8 + 4096 * 32 + 4096 * 24
+        );
+        let names: Vec<String> = crate::bpf::maps::shared_identity_maps()
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(names, SHARED_IDENTITY_MAPS);
     }
 
     #[test]

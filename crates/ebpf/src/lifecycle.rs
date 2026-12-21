@@ -52,7 +52,10 @@ use memveil_ebpf_common::{
     MV_LC_OFF_VERSION, MV_LC_VERSION,
 };
 
-use crate::common::{count_cas, count_fetch_add, count_or, func_arg_cnt};
+use crate::common::{
+    count_cas, count_fetch_add, count_or, func_arg_cnt, GenKey, PremapVal, MV_GEN_TABLE_ENTRIES,
+    MV_PREMAP_ENTRIES, MV_UNMAPPING_ENTRIES,
+};
 
 /// Expected `swiotlb_tbl_map_single` argument count (verified live, not assumed).
 const MV_ARGS_MAP_SINGLE: i64 = 6;
@@ -92,22 +95,25 @@ static MV_COUNTS: Array<u64> = Array::with_max_entries(MV_CNT_LEN as u32, 0);
 #[map(name = "mv_lifecycle")]
 static MV_LIFECYCLE: RingBuf = RingBuf::with_byte_size(MV_RING_BYTES, 0);
 
-/// Mapping identity key: device pointer plus mapped TLB address. The key
-/// stays in the kernel; only the generation crosses the ring.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct GenKey {
-    dev: u64,
-    tlb: u64,
-}
-
-const _: () = assert!(size_of::<GenKey>() == 16);
+// Mapping identity key: see `crate::common::GenKey`.
 
 #[map(name = "mv_gen_table")]
-static MV_GEN_TABLE: HashMap<GenKey, u64> = HashMap::with_max_entries(32768, 0);
+static MV_GEN_TABLE: HashMap<GenKey, u64> = HashMap::with_max_entries(MV_GEN_TABLE_ENTRIES, 0);
 
 #[map(name = "mv_gen_next")]
 static MV_GEN_NEXT: Array<u64> = Array::with_max_entries(1, 0);
+
+/// Generations the copy probe reserved inside a map call (shared with the
+/// copy object). The map exit adopts its own task's entry; unmap and
+/// release drop the slot's entry, so a stale one never reaches a later map.
+#[map(name = "mv_premap")]
+static MV_PREMAP: LruHashMap<GenKey, PremapVal> = LruHashMap::with_max_entries(MV_PREMAP_ENTRIES, 0);
+
+/// Generations being unmapped (shared with the copy object): written at
+/// unmap entry before the generation leaves the table, dropped at release,
+/// so the copy inside the unmap call still finds its mapping.
+#[map(name = "mv_unmapping")]
+static MV_UNMAPPING: LruHashMap<GenKey, u64> = LruHashMap::with_max_entries(MV_UNMAPPING_ENTRIES, 0);
 
 /// Outer-map correlation key: the caller-visible arguments shared by the
 /// outer `swiotlb_map` entry, the inner allocator exit, and the outer
@@ -384,8 +390,22 @@ fn try_mv_map_result(ctx: &FExitContext) {
         return;
     }
     let key = GenKey { dev, tlb: ret };
+    // A copy inside this call reserved the generation: adopt our own task's
+    // reservation. Any entry for this slot is spent either way, and the slot
+    // is ours now, so an unmapping entry for it is stale too.
+    let reserved = match MV_PREMAP.get_ptr(&key) {
+        Some(slot) if unsafe { (*slot).pid } == me => unsafe { (*slot).gen },
+        _ => 0,
+    };
+    let _ = MV_PREMAP.remove(&key);
+    let _ = MV_UNMAPPING.remove(&key);
+    let candidate = if reserved != 0 {
+        Some(reserved)
+    } else {
+        mv_alloc_gen()
+    };
     // Divert without claiming when allocation or insert fails.
-    let (gen, flags) = match mv_alloc_gen() {
+    let (gen, flags) = match candidate {
         Some(assigned) if mv_claim_gen(&key, assigned) => (assigned, MV_LC_FLAG_OK),
         _ => (0, MV_LC_FLAG_OK | MV_LC_FLAG_GEN_UNASSIGNED),
     };
@@ -465,7 +485,9 @@ fn try_mv_unmap(ctx: &FEntryContext) {
                 gen = 0;
                 flags |= MV_LC_FLAG_GEN_MISS;
             } else {
-                // Owned: a failed delete leaves a functional tombstone the next map reclaims.
+                // Owned: the copy inside this call finds the generation here until release.
+                let _ = MV_UNMAPPING.insert(&key, &gen, BPF_ANY as u64);
+                // A failed delete leaves a functional tombstone the next map reclaims.
                 let _ = MV_GEN_TABLE.remove(key);
             }
         } else {
@@ -504,6 +526,9 @@ fn try_mv_release(ctx: &FEntryContext) {
     let dev: u64 = ctx.arg(0);
     let tlb_addr: u64 = ctx.arg(1);
     let key = GenKey { dev, tlb: tlb_addr };
+    // The slot is free: its unmap copy is done and no map is in flight on it.
+    let _ = MV_UNMAPPING.remove(&key);
+    let _ = MV_PREMAP.remove(&key);
     if let Some(slot) = MV_GEN_TABLE.get_ptr_mut(key) {
         let current = unsafe { *slot };
         if current != 0 && unsafe { count_cas(slot, current, 0) } == current {

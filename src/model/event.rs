@@ -105,6 +105,9 @@ pub struct CopyPayload {
     pub pool_private: bool,
     /// True only for a proven past-allocation 0.1.2 copy.
     pub offset_past_allocation: bool,
+    /// True for a record from the copy wire: it pairs by mapping
+    /// generation alone. Capture-internal; never serialized.
+    pub wire: bool,
 }
 
 /// One synchronization request.
@@ -122,6 +125,9 @@ pub struct SyncRequest {
     pub offset: u64,
     /// The sync length in bytes.
     pub length: u64,
+    /// True for a record from the copy wire: it pairs by mapping
+    /// generation alone. Capture-internal; never serialized.
+    pub wire: bool,
 }
 
 /// One region-transition result.
