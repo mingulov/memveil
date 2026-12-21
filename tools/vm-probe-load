@@ -90,9 +90,10 @@ def ensure_row(vng, row):
     return km.vmlinuz_for_release(base, row["release"])
 
 
-def boot(vng, kernel, binary, kvm=True):
+def boot(vng, kernel, binary, kvm=True, verbose=False):
     """Run the test as root in one guest; return (ok, output)."""
     accel = [] if kvm else ["--disable-kvm"]
+    accel += ["--verbose"] if verbose else []
     timeout = BOOT_TIMEOUT if kvm else 4 * BOOT_TIMEOUT
     cmd = [vng, "-r", kernel, "--disable-microvm", "--memory", "2G",
            *accel, "--user", "root", "--",
@@ -142,6 +143,11 @@ def main(argv):
                 continue
             kernel = label
         ok, out = boot(args.vng, kernel, binary, kvm=not args.no_kvm)
+        if not ok and not TOTAL.search(out):
+            # No result at all: keep a verbose boot for the log.
+            _, again = boot(args.vng, kernel, binary,
+                            kvm=not args.no_kvm, verbose=True)
+            out += "\n--- verbose retry (diagnostic only) ---\n" + again
         if args.log_dir:
             os.makedirs(args.log_dir, exist_ok=True)
             name = re.sub(r"[^A-Za-z0-9._-]", "_", label) + ".log"

@@ -314,7 +314,7 @@ jobs:
           export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
           ACCEL=
           if [ ! -w /dev/kvm ]; then ACCEL=--no-kvm; fi
-          tools/vm-probe-load $ACCEL --log-dir probe-load-logs 6.0 6.12 7.2 \
+          tools/vm-probe-load $ACCEL --log-dir probe-load-logs 7.2 6.12 6.0 \
             || { df -h / "$HOME"; vng --version; exit 1; }
       - name: Upload guest logs
         if: ${{ !cancelled() }}
