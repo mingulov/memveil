@@ -2,7 +2,7 @@
 //! Host identity and guest-technology evidence for the passive doctor.
 //!
 //! [`detect_environment`] gathers every profile-independent fact the
-//! doctor needs: kernel release/arch and floor eligibility, the
+//! doctor needs: kernel release/arch, the
 //! guest-technology verdict, BTF/config states, and the
 //! privilege-denied path list. Scanning is byte-level over capped reads.
 //!
@@ -97,17 +97,13 @@ pub struct KernelTriple {
     pub patch: i64,
 }
 
-/// Kernel identity plus the 6.0 eligibility floor check.
+/// Kernel identity. The release is recorded, never a gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelInfo {
     /// The release string.
     pub release: String,
     /// The architecture string.
     pub arch: String,
-    /// True when the release meets the floor.
-    pub eligible_floor: bool,
-    /// Why the floor passed or failed.
-    pub floor_reason: String,
 }
 
 /// Guest-technology verdict.
@@ -480,7 +476,7 @@ pub fn topology_matches(required_topology: &str, hyperv: &HypervInfo) -> bool {
 /// All profile-independent doctor evidence for one reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentEvidence {
-    /// Kernel identity and floor.
+    /// Kernel identity.
     pub kernel: KernelInfo,
     /// Guest-technology verdict.
     pub guest: GuestInfo,
@@ -808,34 +804,12 @@ pub fn triple_ge(t: &KernelTriple, major: i64, minor: i64) -> bool {
     t.minor >= minor
 }
 
-/// Check one release/arch pair against the 6.0 floor.
-///
-/// The program floor is the lowest kernel any capability
-/// can serve (attempt-trace via its tracepoint); above it,
-/// each capability's checks on the running kernel decide.
-fn check_floor(release: &str, arch: &str) -> KernelInfo {
-    let triple = parse_kernel_triple(release);
-    if !triple.ok {
-        return KernelInfo {
-            release: release.to_string(),
-            arch: arch.to_string(),
-            eligible_floor: false,
-            floor_reason: format!("release {release} is unparseable; floor unknown"),
-        };
-    }
-    if triple_ge(&triple, 6, 0) {
-        return KernelInfo {
-            release: release.to_string(),
-            arch: arch.to_string(),
-            eligible_floor: true,
-            floor_reason: format!("release {release} meets the 6.0 floor"),
-        };
-    }
+/// The running kernel's identity. The release is recorded and never
+/// a gate: checks on the running kernel decide what it can do.
+fn kernel_info(release: &str, arch: &str) -> KernelInfo {
     KernelInfo {
         release: release.to_string(),
         arch: arch.to_string(),
-        eligible_floor: false,
-        floor_reason: format!("release {release} is below the 6.0 floor"),
     }
 }
 
@@ -1250,7 +1224,7 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
 
 /// Gather all profile-independent doctor evidence. Never fails.
 pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
-    let kernel = check_floor(&reader.release, &reader.arch);
+    let kernel = kernel_info(&reader.release, &reader.arch);
     let scan = scan_cpu(reader);
     let mut guest = detect_guest(reader, &scan);
     let (hyperv, hyperv_signals) = detect_hyperv(reader, &guest, &scan);
@@ -2252,80 +2226,16 @@ mod tests {
     }
 
     #[test]
-    fn floor_pass() {
-        let r = open_evidence_reader(&fx("ordinary-7.0")).expect("fixture opens");
-        let env = detect_environment(&r);
-        assert!(env.kernel.eligible_floor);
-        assert_eq!(
-            env.kernel.floor_reason,
-            "release 7.0.0-34-generic meets the 6.0 floor"
-        );
-    }
-
-    #[test]
-    fn floor_68_pass() {
-        let r = open_evidence_reader(&fx("kernel-6.8")).expect("fixture opens");
-        let env = detect_environment(&r);
-        assert!(env.kernel.eligible_floor);
-        assert_eq!(
-            env.kernel.floor_reason,
-            "release 6.8.0-41-generic meets the 6.0 floor"
-        );
-    }
-
-    #[test]
-    fn floor_515_fail() {
-        let r = open_evidence_reader(&fx("kernel-5.15")).expect("fixture opens");
-        let env = detect_environment(&r);
-        assert!(!env.kernel.eligible_floor);
-        assert_eq!(
-            env.kernel.floor_reason,
-            "release 5.15.0-test is below the 6.0 floor"
-        );
-    }
-
-    #[test]
-    fn floor_unparseable() {
-        let r = open_evidence_reader(&fx("malformed-release")).expect("fixture opens");
-        let env = detect_environment(&r);
-        assert!(!env.kernel.eligible_floor);
-        assert_eq!(
-            env.kernel.floor_reason,
-            "release not-a-kernel-release is unparseable; floor unknown"
-        );
-    }
-
-    #[test]
-    fn floor_exact_60_pass() {
-        let r = open_evidence_reader(&fx("kernel-6.0")).expect("fixture opens");
-        let env = detect_environment(&r);
-        assert!(env.kernel.eligible_floor);
-        assert_eq!(
-            env.kernel.floor_reason,
-            "release 6.0.19-060019-generic meets the 6.0 floor"
-        );
-    }
-
-    #[test]
-    fn floor_611_pass() {
-        let r = open_evidence_reader(&fx("kernel-6.11")).expect("fixture opens");
-        let env = detect_environment(&r);
-        assert!(env.kernel.eligible_floor);
-        assert_eq!(
-            env.kernel.floor_reason,
-            "release 6.11.11-061111-generic meets the 6.0 floor"
-        );
-    }
-
-    #[test]
-    fn floor_73_pass() {
-        let r = open_evidence_reader(&fx("kernel-7.3")).expect("fixture opens");
-        let env = detect_environment(&r);
-        assert!(env.kernel.eligible_floor);
-        assert_eq!(
-            env.kernel.floor_reason,
-            "release 7.3.0-mv-7.3 meets the 6.0 floor"
-        );
+    fn release_is_recorded_and_never_a_gate() {
+        for (fixture, release) in [
+            ("ordinary-7.0", "7.0.0-34-generic"),
+            ("kernel-6.8", "6.8.0-41-generic"),
+            ("kernel-5.15", "5.15.0-test"),
+        ] {
+            let r = open_evidence_reader(&fx(fixture)).expect("fixture opens");
+            let env = detect_environment(&r);
+            assert_eq!(env.kernel.release, release, "{fixture}");
+        }
     }
 
     #[test]
@@ -2573,7 +2483,6 @@ mod tests {
     fn hostile_release() {
         let r = open_evidence_reader(&fx("meta-release-hostile")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert!(env.kernel.eligible_floor);
         assert!(has_signal(
             &env.guest.signals,
             "info:boot-config:skipped-unsafe-release"

@@ -113,8 +113,7 @@ replay needs neither a trace mount nor a recording profile. For tracing,
 
 Known out of reach: Kata, CoCo, Contrast, and AKS
 kernel-uvm guests (no BTF; some also lack `FTRACE` or
-`KPROBES`), RHEL 9 (kernel 5.14, below the 6.0 floor),
-and, for the GNU distribution, userlands below its
+`KPROBES`), and, for the GNU distribution, userlands below its
 applicable glibc floor. Portable replay is independent of that glibc floor;
 its success does not qualify a host for live BPF. External BTF files and a kprobe
 fallback are not provided.
@@ -209,8 +208,8 @@ preflight notes.
 
 ## Configuration and artifact admission
 
-- Two reference profiles (x86-64, kernel floors 7.0 and
-  6.0). Recording admission checks the live interfaces
+- Two reference profiles (x86-64, written against 7.0 and
+  6.0; the release is never a gate). Recording admission checks the live interfaces
   (BTF signatures, tracepoint format, ftrace
   attachability), not just the release string, and refuses
   when a time-namespace offset is present. A bound document
@@ -290,10 +289,12 @@ preflight notes.
 
 ## Kernel generations
 
-Supported collection (ratified 2026-10-31):
-attempt-trace from Linux 6.0, mapping-lifecycle and
-copy-actual from 6.11, qualification ceiling 7.3, BTF
-required. Admission is by live interface checks (BTF
+Supported collection: the live checks decide, never the
+release; qualification ceiling 7.3, BTF required. Mainline
+passes attempt-trace from 6.0 and mapping-lifecycle and
+copy-actual from 6.11; kernels with backported interfaces
+pass earlier (RHEL 9-family 5.14 kernels record all three
+in a VM). Admission is by live interface checks (BTF
 signatures, tracepoint format, ftrace attachability),
 never by trusting the release string. One prebuilt probe
 set covers every row; no rebuild on the device.
@@ -345,7 +346,12 @@ receipts, byte-identical in the T8 export) plus
 `SHORT-COVERED` means memveil persisted fewer events
 than the oracle saw and declared the difference as loss;
 the row fails if the declared loss does not cover the
-gap.
+gap. The `floor` refusals below came from kernel-version
+floors that no longer exist; the live checks now refuse
+the same capabilities on these rows (5.15: the attempt
+tracepoint layout, so every capability; 6.0 through 6.10:
+a lifecycle or copy hook is absent or takes other
+arguments).
 
 | Lock id | Booted release | attempt-trace | mapping-lifecycle | copy-actual | Row | Receipt |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -620,7 +626,7 @@ diagnostic.
 
 ## Unsupported (explicitly out of scope)
 
-Older kernels (< 6.0, see the generations matrix);
+Kernels whose live checks refuse (see the generations matrix);
 shipping region (laboratory probes
 and offline reducers do not supply this shipping capability);
 sharing transitions and

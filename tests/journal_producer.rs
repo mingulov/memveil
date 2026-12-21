@@ -1671,8 +1671,6 @@ fn scan_kernel() -> KernelInfo {
     KernelInfo {
         release: "7.0.0-test".to_string(),
         arch: "x86_64".to_string(),
-        eligible_floor: true,
-        floor_reason: String::new(),
     }
 }
 

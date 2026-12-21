@@ -328,8 +328,6 @@ impl Default for QualPlan {
             kernel: KernelInfo {
                 release: String::new(),
                 arch: String::new(),
-                eligible_floor: false,
-                floor_reason: String::new(),
             },
             bindings: NarrowBindings::new(),
             caps: Vec::new(),
@@ -449,8 +447,7 @@ fn plan_live(
 /// Select one doc and prove it; never fails.
 ///
 /// The capability request must parse and name a record channel, the
-/// evidence root must open above the 6.0 floor with every requested
-/// capability above its own floor, and one covering doc must exist
+/// evidence root must open, and one covering doc must exist
 /// (explicit or first in manifest order). A doc with a parseable
 /// narrow note must hold its identity bindings against the live tree;
 /// a non-validated doc with no usable note (absent, or outside the
@@ -486,9 +483,6 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
         Err(e) => return refuse_plan(format!("cannot open evidence: {e}")),
     };
     let env = detect_environment(&reader);
-    if !env.kernel.eligible_floor {
-        return refuse_plan(format!("kernel {} below floor 6.0", env.kernel.release));
-    }
     let named = match load_profiles_named(profiles_dir) {
         Ok(named) => named,
         Err(e) => return refuse_plan(format!("cannot load profiles: {e}")),
@@ -1716,23 +1710,25 @@ mod tests {
     }
 
     #[test]
-    fn plan_below_floor_refuses() {
+    fn plan_on_515_is_not_refused_by_version() {
+        // The release is no gate; this fixture has no boot image,
+        // so the image binding is what refuses.
         let plan = plan_qualification(
             &repo("tests/fixtures/qualify/host-old"),
             &pdir(),
             &base_opts(),
         );
         assert!(!plan.ok);
-        assert_eq!(plan.refusal, "kernel 5.15.0-test below floor 6.0");
+        assert_eq!(plan.refusal, "binding failed: image uncheckable");
     }
 
     #[test]
-    fn plan_lc_on_68_is_decided_by_profiles_not_a_version_floor() {
+    fn plan_lc_on_68_is_not_refused_by_version() {
         let mut opts = base_opts();
         opts.capabilities = "attempt-trace,mapping-lifecycle".to_string();
         let plan = plan_qualification(&repo("tests/fixtures/qualify/host-68"), &pdir(), &opts);
         assert!(!plan.ok);
-        assert_eq!(plan.refusal, "no profile covers this kernel");
+        assert_eq!(plan.refusal, "binding failed: image uncheckable");
     }
 
     #[test]
@@ -2210,8 +2206,6 @@ mod tests {
         KernelInfo {
             release: "7.0.0-test".to_string(),
             arch: "x86_64".to_string(),
-            eligible_floor: true,
-            floor_reason: String::new(),
         }
     }
 

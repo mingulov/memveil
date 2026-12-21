@@ -392,7 +392,7 @@ impl Default for DoctorOptions {
 pub struct DoctorReport2 {
     /// `live` or `fixture`.
     pub origin: String,
-    /// Kernel identity and floor.
+    /// Kernel identity.
     pub kernel: KernelInfo,
     /// Guest-technology verdict.
     pub guest: GuestInfo,
@@ -441,8 +441,6 @@ impl Default for DoctorReport2 {
             kernel: KernelInfo {
                 release: String::new(),
                 arch: String::new(),
-                eligible_floor: false,
-                floor_reason: String::new(),
             },
             guest: GuestInfo {
                 tech: "unknown".to_string(),
@@ -570,14 +568,6 @@ fn is_object_refusal(refusal: &str) -> bool {
     refusal.contains(" object ring too large")
 }
 
-/// True when record refused over the kernel floor.
-fn is_floor_refusal(refusal: &str) -> bool {
-    if refusal.contains(" is unparseable; floor unknown") {
-        return true;
-    }
-    refusal.contains(" needs kernel ") && refusal.contains("(this kernel: ")
-}
-
 /// True for 'capability <cap> unsupported by <doc>'.
 fn is_unsupported_declaration(refusal: &str, cap: &str) -> bool {
     let head = format!("capability {cap} unsupported by ");
@@ -586,17 +576,14 @@ fn is_unsupported_declaration(refusal: &str, cap: &str) -> bool {
 
 /// One machine code for a record refusal.
 ///
-/// Gate codes pass through; selection refusals decode to the object,
-/// floor, or profile code from their text.
+/// Gate codes pass through; selection refusals decode to the object
+/// or profile code from their text.
 fn reason_code_for(refusal: &str, code: &str) -> String {
     if code != "profile" {
         return code.to_string();
     }
     if is_object_refusal(refusal) {
         return "object-missing".to_string();
-    }
-    if is_floor_refusal(refusal) {
-        return "floor".to_string();
     }
     "profile".to_string()
 }
@@ -923,19 +910,12 @@ fn journal_dispatch_for(opts: &DoctorOptions, journal_selected: bool) -> Option<
     ))
 }
 
-/// Reason code for one journal dispatch: floor refusals read
-/// `floor`, every other refusal reads `profile` (the schema's
-/// selection-refusal code), and readiness reads `available`.
+/// Reason code for one journal dispatch: a refusal reads `profile`
+/// (the schema's selection-refusal code), readiness `available`.
 fn journal_reason_code(dispatch: &JournalDispatch) -> String {
     match dispatch {
         JournalDispatch::Ready(_) => "available".to_string(),
-        JournalDispatch::Refused(refusal) => {
-            if refusal.reason == JOURNAL_PROFILE_NOT_ADMITTED && is_floor_refusal(&refusal.fix) {
-                "floor".to_string()
-            } else {
-                "profile".to_string()
-            }
-        }
+        JournalDispatch::Refused(_) => "profile".to_string(),
     }
 }
 
@@ -996,19 +976,12 @@ fn host_dispatch_for(opts: &DoctorOptions, host_selected: bool) -> Option<HostDi
     ))
 }
 
-/// Reason code for one host dispatch: floor refusals read
-/// `floor`, every other refusal reads `profile` (the schema's
-/// selection-refusal code), and readiness reads `available`.
+/// Reason code for one host dispatch: a refusal reads `profile`
+/// (the schema's selection-refusal code), readiness `available`.
 fn host_reason_code(dispatch: &HostDispatch) -> String {
     match dispatch {
         HostDispatch::Ready(_) => "available".to_string(),
-        HostDispatch::Refused(refusal) => {
-            if refusal.reason == HOST_PROFILE_NOT_ADMITTED && is_floor_refusal(&refusal.fix) {
-                "floor".to_string()
-            } else {
-                "profile".to_string()
-            }
-        }
+        HostDispatch::Refused(_) => "profile".to_string(),
     }
 }
 
@@ -2425,15 +2398,6 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
     out += "  \"kernel\": {\n";
     out += &format!("    \"release\": {},\n", escape_json(&rep.kernel.release));
     out += &format!("    \"arch\": {},\n", escape_json(&rep.kernel.arch));
-    if rep.kernel.eligible_floor {
-        out += "    \"eligible_floor\": true,\n";
-    } else {
-        out += "    \"eligible_floor\": false,\n";
-    }
-    out += &format!(
-        "    \"floor_reason\": {},\n",
-        escape_json(&rep.kernel.floor_reason)
-    );
     out += &format!("    \"btf\": {{\"state\": {}", escape_json(&rep.btf.state));
     out += ", \"bytes\": ";
     if rep.btf.has_bytes {
@@ -2664,8 +2628,7 @@ fn translate_signal(code: &str) -> Option<String> {
 
 /// The next command for an unavailable doctor report, if any.
 ///
-/// Recording is impossible when the kernel misses the floor, no
-/// profile covers the host, or a capability admission fails hard
+/// Recording is impossible when no profile covers the host, or a capability admission fails hard
 /// (tracefs, BTF, lockdown, memory); then the offline replay
 /// replaces the record command. An unknown row with
 /// root-collected evidence blocks the same way: elevation cannot
@@ -2677,7 +2640,7 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<&'static str> {
     if rep.verdict != "unavailable" {
         return None;
     }
-    if !rep.kernel.eligible_floor || !rep.has_profile {
+    if !rep.has_profile {
         return Some("next: memveil report examples/real-capture\n");
     }
     // Admission failures surface per capability with their own
@@ -2707,17 +2670,10 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<&'static str> {
 pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
     let mut out = format!("memveil doctor ({}, {} evidence)\n", rep.mode, rep.origin);
     out += &format!(
-        "kernel: {} {} (floor 6.0: ",
+        "kernel: {} {}\n",
         sanitize_diagnostic(&rep.kernel.release),
         sanitize_diagnostic(&rep.kernel.arch)
     );
-    if rep.kernel.eligible_floor {
-        out += "yes";
-    } else {
-        out += "no";
-    }
-    out += ")\n";
-    out += &format!("floor: {}\n", sanitize_diagnostic(&rep.kernel.floor_reason));
     out += &format!("guest: {}", sanitize_diagnostic(&rep.guest.tech));
     if rep.guest.asserted {
         out += " (user-asserted)";
@@ -3483,8 +3439,6 @@ mod tests {
             "  \"kernel\": {\n",
             "    \"release\": \"7.0.0-34-generic\",\n",
             "    \"arch\": \"x86_64\",\n",
-            "    \"eligible_floor\": true,\n",
-            "    \"floor_reason\": \"release 7.0.0-34-generic meets the 6.0 floor\",\n",
             "    \"btf\": {\"state\": \"malformed\", \"bytes\": \"24\",",
             " \"config_btf\": \"unknown\", \"config_src\": \"none\"},\n",
             "    \"lockdown\": {\"mode\": \"unknown\", \"src\": \"none\"}\n",
@@ -3648,7 +3602,6 @@ mod tests {
             verdict: "unavailable".to_string(),
             ..Default::default()
         };
-        rep.kernel.eligible_floor = true;
         rep.has_profile = true;
         let text = render_doctor_text2(&rep);
         assert_eq!(text.matches("next: ").count(), 1, "{text}");
@@ -3656,13 +3609,6 @@ mod tests {
             text.ends_with("next: sudo memveil record --output /tmp/cap1 --duration 10\n"),
             "{text}"
         );
-        rep.kernel.eligible_floor = false;
-        let text = render_doctor_text2(&rep);
-        assert!(
-            text.ends_with("next: memveil report examples/real-capture\n"),
-            "{text}"
-        );
-        rep.kernel.eligible_floor = true;
         rep.has_profile = false;
         let text = render_doctor_text2(&rep);
         assert!(
@@ -3681,14 +3627,12 @@ mod tests {
     #[test]
     fn doctor2_text_next_considers_admission() {
         // A hard admission failure replaces the record command
-        // with the offline replay even when the floor holds
-        // and a profile covers: recording is impossible until
+        // with the offline replay even when a profile covers: recording is impossible until
         // the environment is fixed.
         let mut rep = DoctorReport2 {
             verdict: "unavailable".to_string(),
             ..Default::default()
         };
-        rep.kernel.eligible_floor = true;
         rep.has_profile = true;
         rep.caps.push(DoctorCap {
             id: "attempt-trace".to_string(),
@@ -3713,8 +3657,7 @@ mod tests {
 
     #[test]
     fn doctor2_tracefs_hidden_next_is_replay() {
-        // End to end over the shipped fixture: the floor holds
-        // and a profile covers, but the attempt-trace row is
+        // End to end over the shipped fixture: a profile covers, but the attempt-trace row is
         // unknown with root-collected evidence, so the next step
         // is the offline replay, not sudo record: elevation
         // cannot reveal what root could not observe.
@@ -3728,7 +3671,6 @@ mod tests {
         );
         let rep = assess_doctor(&opts);
         assert_eq!(rep.verdict, "unavailable");
-        assert!(rep.kernel.eligible_floor);
         assert!(rep.has_profile);
         assert_eq!(rep.euid, 0);
         assert_eq!(rep.caps.len(), 1);
@@ -3752,7 +3694,6 @@ mod tests {
             verdict: "unavailable".to_string(),
             ..Default::default()
         };
-        rep.kernel.eligible_floor = true;
         rep.has_profile = true;
         rep.caps.push(DoctorCap {
             id: "attempt-trace".to_string(),
@@ -3776,8 +3717,7 @@ mod tests {
 
     #[test]
     fn doctor2_tracefs_unmounted_next_is_replay() {
-        // End to end over the shipped fixture: the floor holds
-        // and a profile covers, but tracefs refuses admission,
+        // End to end over the shipped fixture: a profile covers, but tracefs refuses admission,
         // so the next step is the offline replay, not record.
         let opts = doctor2_opts(
             gate_fixture("tracefs-unmounted"),
@@ -3789,7 +3729,6 @@ mod tests {
         );
         let rep = assess_doctor(&opts);
         assert_eq!(rep.verdict, "unavailable");
-        assert!(rep.kernel.eligible_floor);
         assert!(rep.has_profile);
         let text = render_doctor_text2(&rep);
         assert_eq!(text.matches("next: ").count(), 1, "{text}");
@@ -4824,7 +4763,7 @@ mod tests {
         // refusing default.
         let tmp = TestDir::create("memveil-doctor-expass").expect("scratch");
         // Profiles dir whose only listed profile cannot cover
-        // the fixture kernel (min_kernel above it), so the
+        // the fixture kernel (another architecture), so the
         // default decision refuses...
         let raw =
             std::fs::read(repo("tests/fixtures/scan/profiles/valid.json")).expect("valid reads");
@@ -4834,8 +4773,8 @@ mod tests {
             "\"profile_id\": \"scan-future\"",
             1,
         );
-        text = text.replacen("\"min_kernel\": \"7.0\"", "\"min_kernel\": \"9.9\"", 1);
-        assert!(text.contains("scan-future") && text.contains("\"9.9\""));
+        text = text.replacen("\"arch\": \"x86_64\"", "\"arch\": \"aarch64\"", 1);
+        assert!(text.contains("scan-future") && text.contains("\"aarch64\""));
         write_tmp_bytes(&tmp.path().join("future.json"), text.as_bytes());
         write_tmp_bytes(&tmp.path().join("manifest.txt"), b"future.json\n");
         let pdir = tmp.as_str().to_string();
@@ -4928,7 +4867,7 @@ mod tests {
     fn doctor2_journal_row_and_whole_agree_matrix() {
         // The journal row and the whole-set verdict share one
         // passive dispatch: across admitted, refused, and
-        // subfloor fixtures they never disagree (the row is
+        // old-release fixtures they never disagree (the row is
         // available exactly when the verdict admits; refusals
         // carry the same frozen code).
         let tmp = TestDir::create("memveil-doctor-jagree").expect("scratch");
@@ -6779,7 +6718,6 @@ mod tests {
         let ceiling = drep2_for("preflight-kdump-73", &profiles_dir());
         assert_eq!(ceiling.preflight.kdump.image, "not_loaded");
         assert_eq!(ceiling.preflight.kdump.reservation, "0");
-        assert!(ceiling.kernel.eligible_floor);
     }
 
     #[test]

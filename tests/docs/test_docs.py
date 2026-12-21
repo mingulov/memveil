@@ -53,10 +53,8 @@ STALE_PROXIMITY_RE = re.compile(
 # normalize): support.md and AGENTS.md must carry the
 # identical statement so the two audiences cannot drift.
 FLOOR_SENTENCE = (
-    "supported collection (ratified 2026-10-31): "
-    "attempt-trace from linux 6.0, mapping-lifecycle "
-    "and copy-actual from 6.11, qualification ceiling "
-    "7.3, btf required."
+    "supported collection: the live checks decide, never "
+    "the release; qualification ceiling 7.3, btf required."
 )
 
 
