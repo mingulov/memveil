@@ -450,7 +450,8 @@ def host_inventory(base, code):
                 != ["MV_HT_MAGIC", "MV_HT_VERSION", *values.split()]):
             return False
         if not re.search(r"MV_HOST\.reserve_bytes\(MV_HT_LEN, 0\).*?"
-                         r"wire\.copy_from_slice\(&payload\);\s*wire\.submit\(0\);",
+                         r"wire\.copy_from_slice\(&payload\);\s*(?://[^\n]*\n\s*)*"
+                         r"wire\.submit\(BPF_RB_NO_WAKEUP as u64\);",
                          writer, re.S):
             return False
     return True

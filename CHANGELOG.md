@@ -86,6 +86,11 @@ CI now loads every probe program through the kernel verifier, on the runner's
 kernel and in VMs of pinned 6.0, 6.12 and 7.2 kernels. `tools/vm-probe-load`
 runs the same check locally.
 
+The host probes no longer wake the reader on each record. The reader polls,
+so the wakeup did nothing, but on SEV-SNP and TDX its IPI is itself a host call:
+it re-entered the probe while it ran, and the kernel skipped those nested calls.
+A 40-second SEV-SNP recording missed about 9% of GHCB calls this way.
+
 `conversion-journal` used to take 10 to 15 seconds to start, while its window
 had already begun: conversions in that time were missed, and a short capture
 could miss all of them. Its probes now load in under a second, and a journal

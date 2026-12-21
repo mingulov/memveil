@@ -502,3 +502,48 @@ fn birth_reads_take_the_task_address_as_a_number() {
         );
     }
 }
+
+/// Every ring submit in the host probes passes `BPF_RB_NO_WAKEUP`.
+/// The reader polls on a timer, and on SEV-SNP and TDX a wakeup
+/// IPI is itself a host call: it re-enters the probe while it runs,
+/// and the kernel skips that nested call as a recursion miss.
+#[test]
+fn host_ring_submits_do_not_wake_the_reader() {
+    // BPF_JMP | BPF_CALL, BPF_ALU64 | BPF_MOV | BPF_K, BPF_LD | BPF_IMM | BPF_DW.
+    const CALL: u8 = 0x85;
+    const MOV64_IMM: u8 = 0xb7;
+    const LD_IMM64: u8 = 0x18;
+    const RINGBUF_SUBMIT: i32 = 132;
+    const BPF_RB_NO_WAKEUP: i32 = 1;
+    for (path, kind) in [
+        (env!("DEP_MEMVEIL_EBPF_HOST_GHCB_PATH"), "host-ghcb"),
+        (env!("DEP_MEMVEIL_EBPF_HOST_TDX_PATH"), "host-tdx"),
+        (env!("DEP_MEMVEIL_EBPF_HOST_VMBUS_PATH"), "host-vmbus"),
+    ] {
+        let (_, object) = parse_object(path, kind);
+        let mut submits = 0;
+        for function in object.functions.values() {
+            let insns = &function.instructions;
+            for (at, insn) in insns.iter().enumerate() {
+                if insn.code != CALL || insn.src_reg() != 0 || insn.imm != RINGBUF_SUBMIT {
+                    continue;
+                }
+                submits += 1;
+                // The last write to r2 (LD, LDX, ALU, ALU64) sets the flags.
+                let flags = insns[..at]
+                    .iter()
+                    .rev()
+                    .find(|w| w.dst_reg() == 2 && matches!(w.code & 0x07, 0 | 1 | 4 | 7));
+                let flags = flags.unwrap_or_else(|| panic!("{kind}: no flags before submit {at}"));
+                assert!(
+                    flags.code == MOV64_IMM && flags.imm == BPF_RB_NO_WAKEUP
+                        || flags.code == LD_IMM64 && flags.imm == BPF_RB_NO_WAKEUP,
+                    "{kind}: submit {at} flags are not BPF_RB_NO_WAKEUP (code {:#x} imm {})",
+                    flags.code,
+                    flags.imm
+                );
+            }
+        }
+        assert!(submits > 0, "{kind}: no ring submit found");
+    }
+}
