@@ -284,7 +284,8 @@ jobs:
             | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          test -w /dev/kvm
+          sudo udevadm settle
+          ls -l /dev/kvm || echo "no /dev/kvm: guests run emulated"
       - name: Install Rust toolchains
         run: |
           curl -fsSL -o /tmp/rustup-init \
@@ -311,7 +312,9 @@ jobs:
       - name: Load every probe on pinned kernels in VMs
         run: |
           export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
-          tools/vm-probe-load --log-dir probe-load-logs 6.0 6.12 7.3-rc3
+          ACCEL=
+          if [ ! -w /dev/kvm ]; then ACCEL=--no-kvm; fi
+          tools/vm-probe-load $ACCEL --log-dir probe-load-logs 6.0 6.12 7.3-rc3
       - name: Upload guest logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

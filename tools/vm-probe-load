@@ -9,6 +9,8 @@ the lock hashes are checked before boot); --kernel adds any other
 kernel image, labelled unverified. Needs vng, qemu and /dev/kvm, so it
 also runs from a container that has them and the device.
 
+Without /dev/kvm, --no-kvm emulates the guests (much slower).
+
 Exit 0 when every kernel passes, 1 on any failure, 2 on bad usage.
 """
 
@@ -85,16 +87,18 @@ def ensure_row(vng, row):
     return tag
 
 
-def boot(vng, kernel, binary):
+def boot(vng, kernel, binary, kvm=True):
     """Run the test as root in one guest; return (ok, output)."""
+    accel = [] if kvm else ["--disable-kvm"]
+    timeout = BOOT_TIMEOUT if kvm else 4 * BOOT_TIMEOUT
     cmd = [vng, "-r", kernel, "--disable-microvm", "--memory", "2G",
-           "--user", "root", "--",
+           *accel, "--user", "root", "--",
            "%s --ignored --nocapture --test-threads=1" % binary]
     try:
         proc = subprocess.run(cmd, cwd=ROOT, capture_output=True,
-                              text=True, timeout=BOOT_TIMEOUT)
+                              text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return False, "boot timed out after %ds" % BOOT_TIMEOUT
+        return False, "boot timed out after %ds" % timeout
     out = proc.stdout + proc.stderr
     passed = "test result: ok. 1 passed" in out
     return passed and proc.returncode == 0, out
@@ -109,6 +113,8 @@ def main(argv):
     ap.add_argument("--kernel", action="append", default=[],
                     help="extra kernel image to boot (unverified)")
     ap.add_argument("--vng", default="vng", help="virtme-ng launcher")
+    ap.add_argument("--no-kvm", action="store_true",
+                    help="emulate the guests (no /dev/kvm; much slower)")
     ap.add_argument("--log-dir", help="keep each guest's output here")
     args = ap.parse_args(argv)
     ids = args.rows or ([] if args.kernel else list(DEFAULT_ROWS))
@@ -130,7 +136,7 @@ def main(argv):
                 results.append((label, False, "no such kernel image"))
                 continue
             kernel = label
-        ok, out = boot(args.vng, kernel, binary)
+        ok, out = boot(args.vng, kernel, binary, kvm=not args.no_kvm)
         if args.log_dir:
             os.makedirs(args.log_dir, exist_ok=True)
             name = re.sub(r"[^A-Za-z0-9._-]", "_", label) + ".log"
