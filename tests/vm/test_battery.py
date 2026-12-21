@@ -1215,6 +1215,7 @@ def self_test_staging_inputs(tmp):
         "journal": "d" * 64, "direct-map": "e" * 64, "lifetimes": "f" * 64,
         "dma": "1" * 64, "buffers": "2" * 64, "host-ghcb": "3" * 64,
         "host-tdx": "4" * 64, "host-vmbus": "5" * 64,
+        "loss-check": "6" * 64,
     }
     manifest_text = "".join(f"{channel} {digest}\n"
                             for channel, digest in expected.items())

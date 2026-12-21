@@ -247,7 +247,7 @@ def guest_binding(repo):
 # --embedded-manifest, in manifest order.
 RELEASE_CHANNELS = (
     "attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes",
-    "dma", "buffers", "host-ghcb", "host-tdx", "host-vmbus",
+    "dma", "buffers", "host-ghcb", "host-tdx", "host-vmbus", "loss-check",
 )
 
 

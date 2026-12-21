@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Load every probe program through the verifier of several kernels.
 
-Builds the root-only tests/probe_load.rs test, then boots each kernel
-with virtme-ng and runs it as root in the guest. Rows come from
+Builds the root-only tests/probe_load.rs tests, then boots each kernel
+with virtme-ng and runs them as root in the guest. They also run the
+attempt-loss check; on lock rows its verdict must match mainline, which
+counts skipped tracepoint programs from 6.7. Rows come from
 tests/vm/kernels.lock.json (archive rows only: vng downloads them and
 the lock hashes are checked before boot); --kernel adds any other
 kernel image, labelled unverified. Needs vng, qemu and /dev/kvm, so it
@@ -32,6 +34,16 @@ DEFAULT_ROWS = ("6.0", "6.6", "6.11", "6.12", "6.18", "7.0", "7.2", "7.3-rc3")
 BOOT_TIMEOUT = 900
 TOTAL = re.compile(r"^probe-load: total loaded (\d+) absent (\d+) "
                    r"differs (\d+) refused (\d+)$", re.M)
+LOSS = re.compile(r"\bloss-check: (exact|lower bound)\b")
+TESTS = 2
+
+
+def expected_loss(release):
+    """Mainline verdict for a release: exact from 6.7."""
+    m = re.match(r"(\d+)\.(\d+)", release or "")
+    if not m:
+        return None
+    return "exact" if (int(m[1]), int(m[2])) >= (6, 7) else "lower bound"
 
 
 def build_test():
@@ -104,7 +116,7 @@ def boot(vng, kernel, binary, kvm=True, verbose=False):
     except subprocess.TimeoutExpired:
         return False, "boot timed out after %ds" % timeout
     out = proc.stdout + proc.stderr
-    passed = "test result: ok. 1 passed" in out
+    passed = "test result: ok. %d passed" % TESTS in out
     if proc.returncode != 0:
         out += "\nvm-probe-load: vng exited %d\n" % proc.returncode
     return passed and proc.returncode == 0, out
@@ -156,6 +168,12 @@ def main(argv):
         summary = ("loaded %s absent %s differs %s refused %s"
                    % totals.groups() if totals
                    else "no totals; " + " / ".join(out.strip().splitlines()[-3:]))
+        loss = LOSS.search(out)
+        summary += "; loss check %s" % (loss[1] if loss else "missing")
+        want = expected_loss(row["release"]) if row is not None else None
+        if want and (not loss or loss[1] != want):
+            ok = False
+            summary += " (mainline %s expects %s)" % (row["release"], want)
         if not ok:
             refused = [line for line in out.splitlines()
                        if ": refused:" in line or "panicked" in line]

@@ -101,6 +101,7 @@ BPF_OBJECTS = (
     "host_ghcb.bpf.o",
     "host_tdx.bpf.o",
     "host_vmbus.bpf.o",
+    "loss_check.bpf.o",
 )
 
 CLOSURE_LIB = "libgcc_s.so.1"

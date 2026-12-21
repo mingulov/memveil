@@ -513,6 +513,7 @@ fn bpf_objects_match_build() {
         ("host-ghcb", h::BPF_OBJECTS[8]),
         ("host-tdx", h::BPF_OBJECTS[9]),
         ("host-vmbus", h::BPF_OBJECTS[10]),
+        ("loss-check", h::BPF_OBJECTS[11]),
     ] {
         let staged = extracted.join("usr").join("lib").join("memveil").join(name);
         assert_eq!(

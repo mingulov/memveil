@@ -26,6 +26,7 @@ pub mod lifetimes;
 pub mod live;
 pub mod liveness;
 pub mod loadcheck;
+pub mod loss_check;
 pub mod mapping_scan;
 pub mod normalize;
 pub mod pools;

@@ -29,6 +29,7 @@ CONFIDENTIAL_OBJECTS = {
     "host-ghcb": "host_ghcb.bpf.o",
     "host-tdx": "host_tdx.bpf.o",
     "host-vmbus": "host_vmbus.bpf.o",
+    "loss-check": "loss_check.bpf.o",
 }
 
 

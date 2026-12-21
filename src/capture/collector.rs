@@ -438,8 +438,10 @@ pub struct CollectorConfig {
     /// Device selector.
     pub device_filter: String,
     /// True when attempt loss counts are a lower bound
-    /// (kernels before 6.7 skip uncounted programs).
+    /// (the live check saw skipped programs go uncounted).
     pub attempt_loss_lower_bound: bool,
+    /// Reason suffix for that bound, from the live check.
+    pub attempt_loss_reason: String,
     /// True when the run must exit 4 unless the record
     /// verdict is complete (--strict).
     pub strict: bool,
@@ -572,6 +574,7 @@ impl Default for CollectorConfig {
             has_device_filter: false,
             device_filter: String::new(),
             attempt_loss_lower_bound: false,
+            attempt_loss_reason: String::new(),
             strict: false,
             census_cell: String::new(),
             mapping_cell: String::new(),
@@ -6659,6 +6662,15 @@ impl Collector {
     }
 
     /// First failing gate, for the aggregate reason.
+    /// Lower-bound reason: the live check's, else the bare phrase.
+    fn loss_bound_reason(&self) -> String {
+        if self.cfg.attempt_loss_reason.is_empty() {
+            crate::capture::loss_check::LOWER_BOUND_PHRASE.to_string()
+        } else {
+            self.cfg.attempt_loss_reason.clone()
+        }
+    }
+
     fn snapshot_gate_cause(&self) -> String {
         if !self.has_end_cut {
             return "no stable cut".to_string();
@@ -8657,11 +8669,10 @@ impl Collector {
             }
         }
         if self.cfg.attempt_loss_lower_bound {
-            // A claimed count below 6.7 is a lower bound:
-            // trace_call_bpf skipped programs uncounted, so
-            // detail never claims complete there either.
+            // The kernel skips tracepoint programs uncounted (or the
+            // live check could not tell), so detail never claims complete.
             out.q_detail.status = "partial".to_string();
-            out.q_detail.reason += "; attempt loss counts are a lower bound before 6.7";
+            out.q_detail.reason += &format!("; {}", self.loss_bound_reason());
         }
         if known_loss.is_some() && out.q_detail.has_loss_count && self.cfg.has_lifecycle {
             // A measured lifecycle total is always a lower
@@ -8749,11 +8760,9 @@ impl Collector {
             out.q_aggregate.reason = aggregate_reason(false, &self.snapshot_gate_cause());
         }
         if self.cfg.attempt_loss_lower_bound && out.q_aggregate.has_loss_count {
-            // A claimed count below 6.7 is a lower bound:
-            // trace_call_bpf skipped programs uncounted, so
-            // the aggregate never claims complete there.
+            // Same bound for the aggregate.
             out.q_aggregate.status = "partial".to_string();
-            out.q_aggregate.reason += "; attempt loss counts are a lower bound before 6.7";
+            out.q_aggregate.reason += &format!("; {}", self.loss_bound_reason());
         }
         // Lifecycle/copy counter cuts are verified at
         // close and feed q_detail loss, but only the
@@ -11311,7 +11320,7 @@ pub(crate) mod script {
         pub(crate) confirm_poll_err: bool,
         /// True to break the confirm final stats.
         pub(crate) fail_confirm_stats: bool,
-        /// True for the pre-6.7 lower bound.
+        /// True for a live-checked lower bound.
         pub(crate) lower_bound: bool,
         /// Lifecycle malformed/dropped deltas.
         pub(crate) ch1mal: u64,
@@ -17538,7 +17547,7 @@ mod tests {
 
     #[test]
     fn attempt_loss_lower_bound_labels_aggregate() {
-        // Kernels before 6.7 skip programs in trace_call_bpf
+        // Kernels that skip programs in trace_call_bpf
         // without counting them: a claimed aggregate count is
         // a lower bound there and the reason says so.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
@@ -17563,7 +17572,7 @@ mod tests {
         );
         assert!(
             c.session
-                .contains("attempt loss counts are a lower bound before 6.7")
+                .contains(crate::capture::loss_check::LOWER_BOUND_PHRASE)
         );
         let tmp2 = TestDir::create("memveil-lc").expect("mkdtemp");
         let zero = run_case(
@@ -17586,14 +17595,14 @@ mod tests {
         );
         assert!(
             zero.session
-                .contains("attempt loss counts are a lower bound before 6.7")
+                .contains(crate::capture::loss_check::LOWER_BOUND_PHRASE)
         );
         let tmp3 = TestDir::create("memveil-lc").expect("mkdtemp");
         let plain = one_copy_run(&tmp3, misses_of(5, 3));
         assert!(
             !plain
                 .session
-                .contains("attempt loss counts are a lower bound before 6.7")
+                .contains(crate::capture::loss_check::LOWER_BOUND_PHRASE)
         );
     }
 
@@ -20036,7 +20045,7 @@ mod tests {
 
     #[test]
     fn attempt_loss_lower_bound_caps_detail_partial() {
-        // On a pre-6.7 kernel the detail claim is capped at
+        // On a lower-bound kernel the detail claim is capped at
         // partial with the lower-bound label; the known count
         // stays as the lower bound, and the aggregate matches.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
@@ -20062,7 +20071,7 @@ mod tests {
         assert!(
             s.q_detail
                 .reason
-                .contains("attempt loss counts are a lower bound before 6.7")
+                .contains(crate::capture::loss_check::LOWER_BOUND_PHRASE)
         );
         assert_eq!(s.q_aggregate.status, "partial");
         assert!(s.q_aggregate.has_loss_count);
@@ -20070,7 +20079,7 @@ mod tests {
         assert!(
             s.q_aggregate
                 .reason
-                .contains("attempt loss counts are a lower bound before 6.7")
+                .contains(crate::capture::loss_check::LOWER_BOUND_PHRASE)
         );
     }
 

@@ -367,7 +367,7 @@ fn fd_number(name: &str) -> i64 {
     v
 }
 
-fn fdinfo_text(fd: i64) -> Result<String, String> {
+pub(crate) fn fdinfo_text(fd: i64) -> Result<String, String> {
     let path = format!("{FDINFO_DIR}/{fd}");
     read_host_file(&path, "fdinfo", FDINFO_CAP)
         .map(|raw| bytes_to_text(&raw))

@@ -148,6 +148,16 @@ counters at close. Kept records plus detail drops equal it when the close
 is clean, so a capture's total can be checked against the kernel. It is
 absent when the final counters could not be read.
 
+Whether attempt loss counts are exact is now checked on the running kernel,
+not read from its version. Before the window, `record` loads a small trial
+object that makes the kernel skip one probe program the way it skips the
+attempt hook, then reads whether the skip was counted. The result is
+recorded as `attempt.loss_check`. Counts are exact only when it was;
+otherwise the quality rows say they are a lower bound. Distribution kernels that backported the counting now get exact counts,
+and the version rule (exact from 6.7) is gone. `doctor` loads nothing, so it no
+longer says either way. The package ships the trial object as
+`loss_check.bpf.o`.
+
 ## 0.5.0 (in development)
 
 Add [behavior profiles](docs/behavior-profile.md): portable local references,

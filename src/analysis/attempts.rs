@@ -270,8 +270,8 @@ fn coverage_of(status: &str) -> String {
 }
 
 fn attempt_lower_bound(session: &Session) -> bool {
-    // True when the producer claims a pre-6.7 lower bound.
-    let label = "attempt loss counts are a lower bound before 6.7";
+    // True when the producer's live check found a lower bound.
+    let label = crate::capture::loss_check::LOWER_BOUND_PHRASE;
     if session.q_detail.reason.contains(label) {
         return true;
     }
@@ -916,12 +916,12 @@ impl AttemptAnalyzer {
             ch.reason = "No detail loss observed.".to_string();
         }
         if attempt_lower_bound(&self.session) {
-            // Pre-6.7 counts are a lower bound: the report
+            // Lower-bound counts (live check): the report
             // never claims complete or silent loss there.
             if ch.status == "complete_for_scope" {
                 ch.status = "partial".to_string();
             }
-            ch.reason += "; attempt loss counts are a lower bound before 6.7";
+            ch.reason += &format!("; {}", crate::capture::loss_check::LOWER_BOUND_PHRASE);
         }
         if lifecycle_lower_bound(&self.session) {
             // A lower bound is not a known loss: the verdict
@@ -1062,7 +1062,7 @@ impl AttemptAnalyzer {
             if ch.status == "complete_for_scope" {
                 ch.status = "partial".to_string();
             }
-            ch.reason += "; attempt loss counts are a lower bound before 6.7";
+            ch.reason += &format!("; {}", crate::capture::loss_check::LOWER_BOUND_PHRASE);
         }
         ch
     }
@@ -3541,7 +3541,7 @@ mod tests {
     }
 
     fn lower_bound_session() -> Session {
-        // Live session whose producer claims a pre-6.7 lower bound.
+        // Live session whose producer claims a lower bound.
         Session {
             session_id: "lower-bound".to_string(),
             synthetic: false,
@@ -3558,7 +3558,7 @@ mod tests {
                 has_loss_count: true,
                 loss_count: 0,
                 scope: "sc".to_string(),
-                reason: "Detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); attempt loss counts are a lower bound before 6.7"
+                reason: "Detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); attempt loss counts are a lower bound on this kernel"
                     .to_string(),
                 ..Default::default()
             },
@@ -3567,7 +3567,7 @@ mod tests {
                 has_loss_count: true,
                 loss_count: 0,
                 scope: "counter snapshots attached [1,2)".to_string(),
-                reason: "counter snapshots present (valid cut, identity holds, coverage valid); attempt loss counts are a lower bound before 6.7"
+                reason: "counter snapshots present (valid cut, identity holds, coverage valid); attempt loss counts are a lower bound on this kernel"
                     .to_string(),
                 ..Default::default()
             },
@@ -3584,7 +3584,7 @@ mod tests {
 
     #[test]
     fn lower_bound_drops_confidence_and_labels_loss() {
-        // A pre-6.7 lower-bound producer caps the report at
+        // A lower-bound producer caps the report at
         // partial with the label in both channels, and attempt
         // metrics drop below high confidence.
         let mut a = AttemptAnalyzer::new(lower_bound_session());
