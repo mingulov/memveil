@@ -1938,8 +1938,10 @@ const HOST_POLL_STEP: Duration = Duration::from_millis(2);
 const BPF_MAP_TYPE_PERCPU_ARRAY: u32 = 6;
 
 /// Retained host facts per capture (lifetimes bound).
-/// Overflow drops counted with transport loss; detail
-/// past the bound is unresolvable, never merged.
+/// GHCB and TDX facts past it are thinned to an even
+/// sample of the whole window; VMBus keeps its prefix,
+/// since lineage joins need every earlier offer. Either
+/// way each record not kept is one counted detail drop.
 pub const HOST_MAX_RETAINED: usize = 65536;
 
 /// Pairing-bin native counter count.
@@ -2277,6 +2279,10 @@ pub struct HostCaptureData {
     pub ingest: HostIngest,
     /// True when the close's final counters read.
     pub final_counters_read: bool,
+    /// GHCB and TDX facts rendered so far, kept or not.
+    pub rendered: u64,
+    /// One kept fact per this many rendered (0 reads as 1).
+    pub stride: u64,
 }
 
 impl HostCaptureData {
@@ -2291,18 +2297,15 @@ impl HostCaptureData {
         self.transport_loss = true;
     }
 
-    /// Consume one raw ring record. Only the retained prefix can
-    /// update lineage state. Once full, every subsequent row is
-    /// a counted detail drop, not new identity evidence.
-    /// Before the bound, decode failures, normalization drops and
-    /// markers count as detail loss; attach-without-offer counts
-    /// as an identity failure.
+    /// Consume one raw ring record. Decode failures,
+    /// normalization drops and markers count as detail loss;
+    /// attach-without-offer counts as an identity failure.
+    /// VMBus: only the retained prefix updates lineage state,
+    /// and once full every row is a counted detail drop. GHCB
+    /// and TDX facts stand alone, so past the bound they are
+    /// thinned to an even sample of the whole window.
     pub fn consume(&mut self, raw: &[u8], readiness: &HostReadiness) {
         self.next_ordinal = self.next_ordinal.saturating_add(1);
-        if self.facts.len() >= HOST_MAX_RETAINED {
-            self.count_drop();
-            return;
-        }
         let record = match decode_host(raw) {
             Ok(record) => record,
             Err(_) => {
@@ -2310,13 +2313,48 @@ impl HostCaptureData {
                 return;
             }
         };
+        let vmbus = record.source == MV_HT_SOURCE_VMBUS;
+        if vmbus && self.facts.len() >= HOST_MAX_RETAINED {
+            self.count_drop();
+            return;
+        }
         match self.ingest.ingest(&record, readiness, self.next_ordinal) {
-            HostIngestOut::Fact(fact) => self.facts.push(fact),
+            HostIngestOut::Fact(fact) if vmbus => self.facts.push(fact),
+            HostIngestOut::Fact(fact) => self.keep_even(fact),
             HostIngestOut::Drop => self.count_drop(),
             HostIngestOut::IdentityFailure => {
                 self.identity_failures = self.identity_failures.saturating_add(1);
             }
         }
+    }
+
+    /// Keep every `stride`-th rendered fact. When full, drop every
+    /// other kept fact and double the stride, so the kept facts stay
+    /// evenly spread over the window and in ring order.
+    fn keep_even(&mut self, fact: ExposureFact) {
+        let index = self.rendered;
+        self.rendered = self.rendered.saturating_add(1);
+        if !index.is_multiple_of(self.stride.max(1)) {
+            self.count_drop();
+            return;
+        }
+        if self.facts.len() >= HOST_MAX_RETAINED {
+            let before = self.facts.len();
+            let mut position = 0usize;
+            self.facts.retain(|_| {
+                position += 1;
+                position % 2 == 1
+            });
+            let evicted = (before - self.facts.len()) as u64;
+            self.detail_drops = self.detail_drops.saturating_add(evicted);
+            self.transport_loss = true;
+            self.stride = self.stride.max(1).saturating_mul(2);
+            if !index.is_multiple_of(self.stride) {
+                self.count_drop();
+                return;
+            }
+        }
+        self.facts.push(fact);
     }
 
     /// Fold one native counter snapshot into the loss

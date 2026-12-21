@@ -77,6 +77,11 @@ context, which the verifier refuses. The offset is now bounded to the 2,048-byte
 tracepoint record, and `doctor` and admission refuse a format whose fields sit
 outside it.
 
+`host-interfaces` on SEV-SNP and TDX now keeps an even sample of the whole
+recording when there are more than 65,536 records. It used to keep only the
+first ones, about 8 seconds of GHCB calls. Totals stay exact, and the capture
+names the sample stride.
+
 `conversion-journal` used to take 10 to 15 seconds to start, while its window
 had already begun: conversions in that time were missed, and a short capture
 could miss all of them. Its probes now load in under a second, and a journal
