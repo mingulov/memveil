@@ -3,7 +3,8 @@
 # and eBPF manifests), formatting (cargo fmt --check), lints
 # (clippy with warnings denied), the full workspace test
 # suite, the audited offline pytest selection
-# (tests/pytest-ci-selection.json), and the probe-load lane:
+# (tests/pytest-ci-selection.json), the privacy suite
+# (tools/test privacy), and the probe-load lane:
 # every probe program through the kernel verifier, as root
 # on the throwaway runner and in VMs of pinned kernels.
 # Safe for pull requests: root stays on the runner.
@@ -252,6 +253,10 @@ jobs:
           test -x target/release/memveil
           mkdir -p build
           ln -sfn "$GITHUB_WORKSPACE/target/release/memveil" build/memveil
+      # The privacy suite runs as scripts, so the pytest selection
+      # collects none of it: run it here against the same binary.
+      - name: Run the privacy suite
+        run: tools/test privacy
       - name: Build the dev bundle tarball the runtime suites need
         run: |
           env -u RUSTUP_TOOLCHAIN cargo test --locked --test package_tarball
