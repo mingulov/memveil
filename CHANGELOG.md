@@ -142,6 +142,12 @@ path, copies are still recorded but left unpaired, and the provenance says why
 (`copy_attribution`). See
 [lifecycle hooks](docs/lifecycle-hooks.md).
 
+A `host-interfaces` capture now records how many records the probe sent
+(`emitted` in the `host-interfaces` provenance), read from the probe's
+counters at close. Kept records plus detail drops equal it when the close
+is clean, so a capture's total can be checked against the kernel. It is
+absent when the final counters could not be read.
+
 ## 0.5.0 (in development)
 
 Add [behavior profiles](docs/behavior-profile.md): portable local references,

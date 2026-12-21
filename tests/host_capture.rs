@@ -214,6 +214,16 @@ fn run_host_for<H: HostKernel>(
     out
 }
 
+/// The `host-interfaces` provenance values, in order.
+fn host_provenance(session: &memveil::model::session::Session) -> Vec<&str> {
+    session
+        .evidence
+        .iter()
+        .filter(|item| item.item_type == "provenance" && item.source == "host-interfaces")
+        .map(|item| item.interpretation.as_str())
+        .collect()
+}
+
 fn row<'a>(
     session: &'a memveil::model::session::Session,
     source: &str,
@@ -294,6 +304,8 @@ fn guest_asserted_root_assembles_synthetic_session() {
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     assert!(events.contains("ghcb-exceptions"), "the fact persists");
     assert!(events.contains("htop-"), "the operation persists");
+    // The probe's own count is recorded beside the kept facts.
+    assert_eq!(host_provenance(&session), ["emitted=1"]);
 }
 
 #[test]
@@ -691,6 +703,14 @@ fn host_unread_counters_render_detail_none() {
     assert_eq!(admitted.quality[0].loss, None);
     assert_eq!(admitted.quality[4].status, "partial");
     assert_eq!(admitted.quality[4].loss, None);
+    // Unread counters give no emitted count, never a zero.
+    assert!(
+        host_provenance(&session)
+            .iter()
+            .all(|value| !value.starts_with("emitted=")),
+        "{:?}",
+        host_provenance(&session)
+    );
 }
 
 use std::{cell::Cell, rc::Rc};
