@@ -85,22 +85,64 @@ pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
             MapSpec::named("mv_attempts", BPF_MAP_TYPE_RINGBUF, 0, 0, 8_388_608),
             MapSpec::named("mv_offsets", BPF_MAP_TYPE_ARRAY, 4, 24, 1),
         ],
-        Channel::Lifecycle => vec![
-            counts(),
-            MapSpec::named("mv_lifecycle", BPF_MAP_TYPE_RINGBUF, 0, 0, 33_554_432),
-            MapSpec::named("mv_gen_table", BPF_MAP_TYPE_HASH, 16, 8, 32768),
-            MapSpec::named("mv_gen_next", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
-            MapSpec::named("mv_lc_pending", BPF_MAP_TYPE_HASH, 32, 32, 1024),
-            MapSpec::named("mv_lc_retired", BPF_MAP_TYPE_LRU_HASH, 16, 8, 1024),
-        ],
-        Channel::Copy => vec![
-            counts(),
-            MapSpec::named("mv_claims", BPF_MAP_TYPE_ARRAY, 4, 16, 4096),
-            MapSpec::named("mv_copy_fb", BPF_MAP_TYPE_ARRAY, 4, 8, 4),
-            MapSpec::named("mv_copies", BPF_MAP_TYPE_RINGBUF, 0, 0, 33_554_432),
-            MapSpec::named("mv_copy_offs", BPF_MAP_TYPE_ARRAY, 4, 112, 1),
-        ],
+        Channel::Lifecycle => {
+            let mut maps = expected_lifecycle_maps_c();
+            maps.extend(shared_identity_maps().into_iter().skip(2));
+            maps
+        }
+        Channel::Copy => {
+            let mut maps = vec![
+                counts(),
+                MapSpec::named("mv_claims", BPF_MAP_TYPE_ARRAY, 4, 16, 4096),
+                MapSpec::named("mv_copy_fb", BPF_MAP_TYPE_ARRAY, 4, 8, 4),
+                MapSpec::named("mv_copies", BPF_MAP_TYPE_RINGBUF, 0, 0, 33_554_432),
+                MapSpec::named("mv_copy_offs", BPF_MAP_TYPE_ARRAY, 4, 112, 1),
+            ];
+            maps.extend(shared_identity_maps());
+            maps
+        }
     }
+}
+
+/// Mapping-identity maps the Aya lifecycle and copy objects share: the
+/// loader pins one instance of each into both, so the copy probe finds the
+/// generation the lifecycle probe assigned.
+pub fn shared_identity_maps() -> Vec<MapSpec> {
+    vec![
+        MapSpec::named("mv_gen_table", BPF_MAP_TYPE_HASH, 16, 8, 32768),
+        MapSpec::named("mv_gen_next", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
+        MapSpec::named("mv_premap", BPF_MAP_TYPE_LRU_HASH, 16, 16, 4096),
+        MapSpec::named("mv_unmapping", BPF_MAP_TYPE_LRU_HASH, 16, 8, 4096),
+    ]
+}
+
+/// Bytes of the shared identity maps, by the lower-bound rule the map
+/// budget uses: a run loading both objects allocates them once.
+pub fn shared_identity_bytes() -> i64 {
+    let round8 = |n: u32| (i64::from(n) + 7) / 8 * 8;
+    shared_identity_maps()
+        .iter()
+        .map(|m| {
+            let entry = match m.map_type {
+                BPF_MAP_TYPE_ARRAY => round8(m.value_size),
+                _ => round8(m.key_size) + round8(m.value_size),
+            };
+            i64::from(m.max_entries) * entry
+        })
+        .sum()
+}
+
+/// Frozen C-family Lifecycle map set: no shared identity maps, so its
+/// generations never reach copy records.
+pub fn expected_lifecycle_maps_c() -> Vec<MapSpec> {
+    vec![
+        MapSpec::named("mv_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 6),
+        MapSpec::named("mv_lifecycle", BPF_MAP_TYPE_RINGBUF, 0, 0, 33_554_432),
+        MapSpec::named("mv_gen_table", BPF_MAP_TYPE_HASH, 16, 8, 32768),
+        MapSpec::named("mv_gen_next", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
+        MapSpec::named("mv_lc_pending", BPF_MAP_TYPE_HASH, 32, 32, 1024),
+        MapSpec::named("mv_lc_retired", BPF_MAP_TYPE_LRU_HASH, 16, 8, 1024),
+    ]
 }
 
 /// Frozen C-family Copy map set: the clang-built object resolves field
@@ -208,16 +250,37 @@ fn check_loaded_against(expected: &[MapSpec], actual: &[MapSpec]) -> Result<(), 
 /// near-miss against either family stays diagnosable.
 fn check_copy_maps_loaded(actual: &[MapSpec]) -> Result<(), SessionError> {
     let channel = Channel::Copy;
-    let aya = expected_maps(channel);
-    let c = expected_copy_maps_c();
-    let aya_err = check_loaded_against(&aya, actual).err();
-    let c_err = check_loaded_against(&c, actual).err();
+    check_two_families(
+        channel,
+        &expected_maps(channel),
+        &expected_copy_maps_c(),
+        actual,
+    )
+}
+
+/// Load-time check against two exact families (Aya, C). A set matching
+/// neither refuses naming both reasons, so a near-miss stays diagnosable.
+fn check_two_families(
+    channel: Channel,
+    aya: &[MapSpec],
+    c: &[MapSpec],
+    actual: &[MapSpec],
+) -> Result<(), SessionError> {
+    let aya_err = check_loaded_against(aya, actual).err();
+    let c_err = check_loaded_against(c, actual).err();
     match (aya_err, c_err) {
         (None, _) | (_, None) => Ok(()),
         (Some(aya_why), Some(c_why)) => Err(SessionError::Geometry(format!(
-            "{channel} channel: maps match neither copy family (Aya: {aya_why}; C: {c_why})"
+            "{channel} channel: maps match neither {channel} family (Aya: {aya_why}; C: {c_why})"
         ))),
     }
+}
+
+/// True when both loaded objects carry the shared identity maps.
+pub fn has_identity_maps(actual: &[MapSpec]) -> bool {
+    shared_identity_maps()
+        .iter()
+        .all(|want| actual.iter().any(|got| got.name == want.name))
 }
 
 /// Load-time map gate: every expected map present, no unexpected maps,
@@ -241,6 +304,14 @@ fn check_copy_maps_loaded(actual: &[MapSpec]) -> Result<(), SessionError> {
 pub fn check_maps_loaded(channel: Channel, actual: &[MapSpec]) -> Result<(), SessionError> {
     if channel == Channel::Copy {
         return check_copy_maps_loaded(actual);
+    }
+    if channel == Channel::Lifecycle {
+        return check_two_families(
+            channel,
+            &expected_maps(channel),
+            &expected_lifecycle_maps_c(),
+            actual,
+        );
     }
     let expected = expected_maps(channel);
     check_loaded_against(&expected, actual)

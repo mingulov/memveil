@@ -1,7 +1,15 @@
 //! SPDX-License-Identifier: GPL-2.0-only
 //! MemVeil swiotlb copy probe: fentry on both sync hooks (requests: direction
 //! and length, never executed bytes) plus fentry and fexit on swiotlb_bounce
-//! (executed copies). Emits 48-byte MVCP v1 records on `mv_copies`.
+//! (executed copies). Emits 56-byte MVCP v2 records on `mv_copies`.
+//!
+//! Mapping identity: when the loader shares the lifecycle object's mapping
+//! maps with this object and sets `MV_COPY_OFFS_ATTRIBUTE`, each record
+//! carries the generation of the mapping it belongs to. A live mapping is
+//! found in `mv_gen_table`; the copy inside an unmap call finds it in
+//! `mv_unmapping`; the copy inside a map call runs before the map exit
+//! assigns one, so it reserves the generation in `mv_premap` for that exit
+//! to adopt. Without sharing, records carry no identity.
 //!
 //! Line-for-line logic port of `bpf/programs/swiotlb_copy.bpf.c`, except the
 //! CO-RE mechanism: aya emits no field relocations, so the probe reads every
@@ -12,15 +20,18 @@
 //! deferred/recovered/fallback flags, and loss accounting unchanged.
 
 use aya_ebpf::{
-    helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel},
+    bindings::BPF_ANY,
+    helpers::{bpf_get_current_pid_tgid, bpf_ktime_get_ns, bpf_probe_read_kernel},
     macros::{fentry, fexit, map},
-    maps::{Array, RingBuf},
+    maps::{Array, HashMap, LruHashMap, RingBuf},
     programs::{FEntryContext, FExitContext},
     EbpfContext as _,
 };
 use core::ffi::c_void;
 use memveil_ebpf_common::{
-    CopyOffsets, MV_CNT_EMITTED, MV_CNT_EMITTED_BYTES, MV_CNT_FLAGS, MV_CNT_LEN, MV_CNT_OBSERVED,
+    CopyOffsets, MV_CNT_EMITTED, MV_COPY_OFFS_ATTRIBUTE, MV_CP_IDENT_IN_MAP, MV_CP_IDENT_IN_UNMAP,
+    MV_CP_IDENT_KNOWN, MV_CP_IDENT_MISS, MV_CP_IDENT_NONE, MV_CP_OFF_GEN, MV_CP_OFF_IDENT,
+    MV_LC_GEN_MAX, MV_CNT_EMITTED_BYTES, MV_CNT_FLAGS, MV_CNT_LEN, MV_CNT_OBSERVED,
     MV_CNT_OBSERVED_BYTES, MV_CNT_SUBMIT_FAIL, MV_COPY_OFFS_HAS_PRIVATE, MV_COPY_OFFS_MAGIC,
     MV_COPY_OFFS_VERSION, MV_CP_FLAG_CLAMPED, MV_CP_FLAG_EARLY_ZERO, MV_CP_FLAG_KNOWN,
     MV_CP_FLAG_OFFSET_PAST_ALLOC, MV_CP_FLAG_PRIVATE_POOL, MV_CP_FLAG_TO_DEVICE, MV_CP_KIND_COPY,
@@ -100,6 +111,93 @@ static MV_COPIES: RingBuf = RingBuf::with_byte_size(MV_RING_BYTES, 0);
 
 #[map(name = "mv_copy_offs")]
 static MV_COPY_OFFS: Array<CopyOffsets> = Array::with_max_entries(1, 0);
+
+// Shared with the lifecycle object (the loader pins one instance into
+// both); the geometry must match the lifecycle declarations exactly.
+#[map(name = "mv_gen_table")]
+static MV_GEN_TABLE: HashMap<GenKey, u64> = HashMap::with_max_entries(MV_GEN_TABLE_ENTRIES, 0);
+
+#[map(name = "mv_gen_next")]
+static MV_GEN_NEXT: Array<u64> = Array::with_max_entries(1, 0);
+
+#[map(name = "mv_premap")]
+static MV_PREMAP: LruHashMap<GenKey, PremapVal> = LruHashMap::with_max_entries(MV_PREMAP_ENTRIES, 0);
+
+#[map(name = "mv_unmapping")]
+static MV_UNMAPPING: LruHashMap<GenKey, u64> = LruHashMap::with_max_entries(MV_UNMAPPING_ENTRIES, 0);
+
+/// Compare-and-swap retries for one generation reservation.
+const MV_CAS_RETRIES: u32 = 8;
+
+use crate::common::{GenKey, PremapVal, MV_GEN_TABLE_ENTRIES, MV_PREMAP_ENTRIES, MV_UNMAPPING_ENTRIES};
+
+/// True when the loader shared the mapping maps and switched attribution on.
+#[inline(always)]
+fn attribution_on() -> bool {
+    trusted_table().is_some_and(|tab| tab.flags & MV_COPY_OFFS_ATTRIBUTE != 0)
+}
+
+/// Reserve one generation from the shared counter, never wrapping (the same
+/// allocator rule as the lifecycle object, on the same counter).
+#[inline(always)]
+fn reserve_gen() -> u64 {
+    let Some(counter) = MV_GEN_NEXT.get_ptr_mut(0) else {
+        return 0;
+    };
+    let mut current = unsafe { *counter };
+    for _ in 0..MV_CAS_RETRIES {
+        if current >= MV_LC_GEN_MAX {
+            return 0;
+        }
+        let previous = unsafe { crate::common::count_cas(counter, current, current + 1) };
+        if previous == current {
+            return current + 1;
+        }
+        current = previous;
+    }
+    0
+}
+
+/// Mapping identity of one sync or copy: `(class, generation)`. A live
+/// mapping wins; then a copy back from the device is the unmap's copy and
+/// a copy toward it is the map's copy. Syncs only ever find live mappings.
+#[inline(always)]
+fn identity(kind: u16, wdir: u16, dev: u64, tlb_addr: u64) -> (u16, u64) {
+    if !attribution_on() {
+        return (MV_CP_IDENT_NONE, 0);
+    }
+    let key = GenKey { dev, tlb: tlb_addr };
+    if let Some(gen) = unsafe { MV_GEN_TABLE.get(&key) } {
+        if *gen != 0 && *gen <= MV_LC_GEN_MAX {
+            return (MV_CP_IDENT_KNOWN, *gen);
+        }
+    }
+    if kind != MV_CP_KIND_COPY {
+        return (MV_CP_IDENT_MISS, 0);
+    }
+    if wdir == 2 {
+        if let Some(gen) = unsafe { MV_UNMAPPING.get(&key) } {
+            if *gen != 0 && *gen <= MV_LC_GEN_MAX {
+                return (MV_CP_IDENT_IN_UNMAP, *gen);
+            }
+        }
+        return (MV_CP_IDENT_MISS, 0);
+    }
+    if wdir == 1 {
+        let gen = reserve_gen();
+        if gen == 0 {
+            return (MV_CP_IDENT_MISS, 0);
+        }
+        let held = PremapVal {
+            gen,
+            pid: unsafe { bpf_get_current_pid_tgid() },
+        };
+        if MV_PREMAP.insert(&key, &held, BPF_ANY as u64).is_ok() {
+            return (MV_CP_IDENT_IN_MAP, gen);
+        }
+    }
+    (MV_CP_IDENT_MISS, 0)
+}
 
 /// Atomically OR one sticky flag bit.
 #[inline(always)]
@@ -284,6 +382,7 @@ fn emit_cp(
     requested: u64,
     effective: u64,
     reason: u16,
+    ident: (u16, u64),
 ) -> u32 {
     let Some(observed) = MV_COUNTS.get_ptr_mut(MV_CNT_OBSERVED as u32) else {
         return 0;
@@ -334,6 +433,8 @@ fn emit_cp(
     payload[MV_CP_OFF_REQUESTED..MV_CP_OFF_REQUESTED + 8].copy_from_slice(&requested.to_le_bytes());
     payload[MV_CP_OFF_EFFECTIVE..MV_CP_OFF_EFFECTIVE + 8].copy_from_slice(&effective.to_le_bytes());
     payload[MV_CP_OFF_REASON..MV_CP_OFF_REASON + 2].copy_from_slice(&reason.to_le_bytes());
+    payload[MV_CP_OFF_IDENT..MV_CP_OFF_IDENT + 2].copy_from_slice(&ident.0.to_le_bytes());
+    payload[MV_CP_OFF_GEN..MV_CP_OFF_GEN + 8].copy_from_slice(&ident.1.to_le_bytes());
     if MV_COPIES.output::<[u8; MV_CP_LEN]>(&payload, 0).is_err() {
         submit_fail();
         return 0;
@@ -373,7 +474,7 @@ fn bounce_unknown(
     // below would misinterpret memory. The stride must additionally be
     // nonzero and fit both slot field extents; CO-RE supplied a sane stride
     // implicitly, the table value is checked explicitly.
-    if tab.flags & !MV_COPY_OFFS_HAS_PRIVATE != 0
+    if tab.flags & !(MV_COPY_OFFS_HAS_PRIVATE | MV_COPY_OFFS_ATTRIBUTE) != 0
         || tab.reserved0 != 0
         || tab.reserved1 != 0
         || tab.pool_start_size != 8
@@ -482,6 +583,12 @@ fn emit_bounce(dev: u64, tlb_addr: u64, size: u64, kdir: i32, pool: u64) -> u32 
         }
         reason = bounce_unknown(&tab, dev, tlb_addr, size, pool, &mut flags, &mut effective);
     }
+    // A malformed direction is refused by the emitter; reserve nothing for it.
+    let ident = if wdir <= 2 {
+        identity(MV_CP_KIND_COPY, wdir, dev, tlb_addr)
+    } else {
+        (MV_CP_IDENT_NONE, 0)
+    };
     emit_cp(
         MV_CP_KIND_COPY,
         flags,
@@ -489,6 +596,7 @@ fn emit_bounce(dev: u64, tlb_addr: u64, size: u64, kdir: i32, pool: u64) -> u32 
         size,
         effective,
         reason,
+        ident,
     )
 }
 
@@ -598,6 +706,8 @@ pub fn mv_sync_device(ctx: FEntryContext) -> u32 {
         raise(MV_FLAG_ARGCNT);
         return 0;
     }
+    let dev: u64 = ctx.arg(0);
+    let tlb_addr: u64 = ctx.arg(1);
     let size: u64 = ctx.arg(2);
     let kdir: i32 = ctx.arg(3);
     // A sync request is not a copy: KNOWN stays clear and the reason says so
@@ -612,6 +722,7 @@ pub fn mv_sync_device(ctx: FEntryContext) -> u32 {
         size,
         0,
         MV_CP_REASON_NOT_COPY,
+        identity(MV_CP_KIND_SYNC, wdir, dev, tlb_addr),
     )
 }
 
@@ -621,6 +732,8 @@ pub fn mv_sync_cpu(ctx: FEntryContext) -> u32 {
         raise(MV_FLAG_ARGCNT);
         return 0;
     }
+    let dev: u64 = ctx.arg(0);
+    let tlb_addr: u64 = ctx.arg(1);
     let size: u64 = ctx.arg(2);
     let kdir: i32 = ctx.arg(3);
     let wdir = trusted_table()
@@ -633,6 +746,7 @@ pub fn mv_sync_cpu(ctx: FEntryContext) -> u32 {
         size,
         0,
         MV_CP_REASON_NOT_COPY,
+        identity(MV_CP_KIND_SYNC, wdir, dev, tlb_addr),
     )
 }
 

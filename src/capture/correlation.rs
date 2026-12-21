@@ -635,9 +635,57 @@ impl CorrelationRegistry {
         Ok(ev)
     }
 
+    /// True when a wire copy or sync names a mapping this registry has not
+    /// seen yet: its map record may still be undrained on the other ring.
+    pub fn awaits_mapping(&self, ev: &Event) -> bool {
+        let (wire, has, mapping) = match ev.kind.as_str() {
+            "copy" => (ev.copy.wire, ev.copy.has_mapping_id, &ev.copy.mapping_id),
+            "sync_request" => (ev.sync.wire, ev.sync.has_mapping_id, &ev.sync.mapping_id),
+            _ => return false,
+        };
+        if !wire || !has {
+            return false;
+        }
+        let Some(namespace) = self._hooks.get(&ev.source_hook) else {
+            return false;
+        };
+        self.wire_mapping_seen(namespace, mapping).is_none()
+    }
+
+    /// A wire token's mapping, live or retired: `Some(true)` live.
+    fn wire_mapping_seen(&self, namespace: &str, mapping: &str) -> Option<bool> {
+        let key = format!("{namespace}|{mapping}");
+        if let Some(m) = self._active.get(&key) {
+            return m.wire.then_some(true);
+        }
+        let generation = *self._retired.get(&key)?;
+        (wire_gen_token(generation) == mapping).then_some(false)
+    }
+
+    /// Pair one wire copy or sync by its mapping generation. Live and
+    /// retired mappings both pair: the copy inside an unmap call, and any
+    /// record its ring delivered after the unmap's, follow the release.
+    fn pair_wire(&mut self, mut ev: Event, namespace: &str, source: &str, cls: u8) -> Event {
+        let (has, mapping, what) = if cls == CLS_COPY {
+            (ev.copy.has_mapping_id, ev.copy.mapping_id.clone(), "copy")
+        } else {
+            (ev.sync.has_mapping_id, ev.sync.mapping_id.clone(), "sync")
+        };
+        if !has {
+            let code = format!("{what} without mapping identity");
+            return self.unpaired_event(ev, &code, "", source, cls);
+        }
+        if self.wire_mapping_seen(namespace, &mapping).is_none() {
+            let code = format!("{what} references unknown mapping");
+            return self.unpaired_event(ev, &code, "", source, cls);
+        }
+        ev.source_correlation = "direct".to_string();
+        ev
+    }
+
     fn apply_copy(
         &mut self,
-        mut ev: Event,
+        ev: Event,
         namespace: &str,
         source: &str,
     ) -> Result<Event, CorrelationError> {
@@ -645,6 +693,10 @@ impl CorrelationRegistry {
         if op.is_empty() {
             return Err(CorrelationError::new("malformed copy"));
         }
+        if ev.copy.wire {
+            return Ok(self.pair_wire(ev, namespace, source, CLS_COPY));
+        }
+        let mut ev = ev;
         if ev.copy.has_mapping_id {
             let key = format!("{namespace}|{}", ev.copy.mapping_id);
             let Some(m) = self._active.get(&key) else {
@@ -714,7 +766,13 @@ impl CorrelationRegistry {
         source: &str,
     ) -> Result<Event, CorrelationError> {
         let op = ev.sync.operation_id.clone();
-        if op.is_empty() || !ev.sync.has_mapping_id {
+        if op.is_empty() {
+            return Err(CorrelationError::new("malformed sync_request"));
+        }
+        if ev.sync.wire {
+            return Ok(self.pair_wire(ev, namespace, source, CLS_SYNC));
+        }
+        if !ev.sync.has_mapping_id {
             return Err(CorrelationError::new("malformed sync_request"));
         }
         let key = format!("{namespace}|{}", ev.sync.mapping_id);
@@ -1587,6 +1645,112 @@ mod tests {
         let out = reg.normalize(wire_unmap(7, "hu", 3), "ring").unwrap();
         assert!(!paired(&out));
         assert!(reg.health().reason.contains("release of retired mapping"));
+    }
+
+    fn wire_copy(mapping: &str, seq: u64) -> Event {
+        let mut ev = copy(&format!("lc-{seq}"), mapping, "hc", seq);
+        ev.copy.wire = true;
+        ev
+    }
+
+    fn wire_sync(mapping: &str, seq: u64) -> Event {
+        let mut ev = sync(&format!("lc-{seq}"), mapping, "hs", seq);
+        ev.sync.wire = true;
+        ev.sync.has_offset = false;
+        ev
+    }
+
+    fn wire_reg() -> CorrelationRegistry {
+        let mut reg = CorrelationRegistry::new();
+        for hook in ["hm", "hu", "hc", "hs"] {
+            reg.admit_hook(hook, "tlb-phys").unwrap();
+        }
+        reg
+    }
+
+    #[test]
+    fn wire_copy_and_sync_pair_by_generation_alone() {
+        let mut reg = wire_reg();
+        reg.normalize(wire_map("lc-1", 7, "hm", 1), "ring").unwrap();
+        // Operation ids differ across rings: only the generation pairs.
+        assert!(paired(
+            &reg.normalize(wire_sync("gen-7", 2), "ring").unwrap()
+        ));
+        assert!(paired(
+            &reg.normalize(wire_copy("gen-7", 3), "ring").unwrap()
+        ));
+        reg.normalize(wire_unmap(7, "hu", 4), "ring").unwrap();
+        // The copy inside the unmap call, or a record its ring delivered late.
+        assert!(paired(
+            &reg.normalize(wire_copy("gen-7", 5), "ring").unwrap()
+        ));
+        assert!(paired(
+            &reg.normalize(wire_sync("gen-7", 6), "ring").unwrap()
+        ));
+        let h = reg.health_full();
+        assert_eq!(h.copy_attribution.status, "complete_for_scope");
+        assert_eq!(h.sync_attribution.status, "complete_for_scope");
+    }
+
+    #[test]
+    fn wire_copy_without_identity_or_mapping_is_unpaired() {
+        let mut reg = wire_reg();
+        assert!(!paired(&reg.normalize(wire_copy("", 1), "ring").unwrap()));
+        assert!(!paired(&reg.normalize(wire_sync("", 2), "ring").unwrap()));
+        assert!(!paired(
+            &reg.normalize(wire_copy("gen-9", 3), "ring").unwrap()
+        ));
+        assert!(!paired(
+            &reg.normalize(wire_sync("gen-9", 4), "ring").unwrap()
+        ));
+        let h = reg.health_full();
+        assert!(
+            h.copy_attribution
+                .reason
+                .contains("copy without mapping identity")
+        );
+        assert!(
+            h.copy_attribution
+                .reason
+                .contains("copy references unknown mapping")
+        );
+        assert!(
+            h.sync_attribution
+                .reason
+                .contains("sync without mapping identity")
+        );
+        assert!(
+            h.sync_attribution
+                .reason
+                .contains("sync references unknown mapping")
+        );
+    }
+
+    #[test]
+    fn wire_copy_never_pairs_a_minted_mapping() {
+        // A legacy mapping token that happens to look like a generation.
+        let mut reg = wire_reg();
+        reg.admit_hook("ha", "tlb-phys").unwrap();
+        reg.normalize(attempt("op1", "d0", "ha", 1), "ring")
+            .unwrap();
+        reg.normalize(map("op1", true, "gen-3", "hm", 2), "ring")
+            .unwrap();
+        assert!(!paired(
+            &reg.normalize(wire_copy("gen-3", 3), "ring").unwrap()
+        ));
+    }
+
+    #[test]
+    fn awaits_mapping_only_for_unseen_wire_tokens() {
+        let mut reg = wire_reg();
+        assert!(reg.awaits_mapping(&wire_copy("gen-7", 1)));
+        assert!(reg.awaits_mapping(&wire_sync("gen-7", 2)));
+        assert!(!reg.awaits_mapping(&wire_copy("", 3)));
+        assert!(!reg.awaits_mapping(&copy("op1", "gen-7", "hc", 4)));
+        reg.normalize(wire_map("lc-1", 7, "hm", 5), "ring").unwrap();
+        assert!(!reg.awaits_mapping(&wire_copy("gen-7", 6)));
+        reg.normalize(wire_unmap(7, "hu", 7), "ring").unwrap();
+        assert!(!reg.awaits_mapping(&wire_copy("gen-7", 8)));
     }
 
     #[test]

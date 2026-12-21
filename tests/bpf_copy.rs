@@ -15,6 +15,10 @@ const EM_BPF: u16 = 247;
 const BPF_MAP_TYPE_ARRAY: u32 = 2;
 /// `BPF_MAP_TYPE_RINGBUF`.
 const BPF_MAP_TYPE_RINGBUF: u32 = 27;
+/// `BPF_MAP_TYPE_HASH`.
+const BPF_MAP_TYPE_HASH: u32 = 1;
+/// `BPF_MAP_TYPE_LRU_HASH`.
+const BPF_MAP_TYPE_LRU_HASH: u32 = 9;
 
 /// Expected programs in ELF section order: `(symbol, section)`.
 ///
@@ -34,7 +38,7 @@ const EXPECTED_PROGRAMS: [(&str, &str); 4] = [
 /// Expected maps: `(name, type, key_size, value_size, max_entries)`.
 /// The ring buffer carries no key/value sizes, so its row checks type and
 /// entry count only.
-const EXPECTED_MAPS: [(&str, u32, u32, u32, u32); 5] = [
+const EXPECTED_MAPS: [(&str, u32, u32, u32, u32); 9] = [
     ("mv_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 6),
     ("mv_claims", BPF_MAP_TYPE_ARRAY, 4, 16, 4096),
     ("mv_copy_fb", BPF_MAP_TYPE_ARRAY, 4, 8, 4),
@@ -43,6 +47,11 @@ const EXPECTED_MAPS: [(&str, u32, u32, u32, u32); 5] = [
     // `CopyOffsets` (magic/version/flags, 8 (offset,size) pairs, slot
     // stride, private-pool offsets, 3 enum values; see copy.rs).
     ("mv_copy_offs", BPF_MAP_TYPE_ARRAY, 4, 112, 1),
+    // Mapping identity, shared with the lifecycle object (identical geometry).
+    ("mv_gen_table", BPF_MAP_TYPE_HASH, 16, 8, 32768),
+    ("mv_gen_next", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
+    ("mv_premap", BPF_MAP_TYPE_LRU_HASH, 16, 16, 4096),
+    ("mv_unmapping", BPF_MAP_TYPE_LRU_HASH, 16, 8, 4096),
 ];
 
 fn copy_elf_bytes() -> Vec<u8> {
@@ -203,7 +212,7 @@ fn copy_maps_match_c_geometry() {
     expected.sort_unstable();
     assert_eq!(
         names, expected,
-        "copy object must carry exactly the 4 C maps plus mv_copy_offs"
+        "copy object must carry the 4 C maps, mv_copy_offs and the 4 shared identity maps"
     );
     for (name, map_type, key_size, value_size, max_entries) in EXPECTED_MAPS {
         let map = object

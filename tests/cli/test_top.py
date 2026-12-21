@@ -131,7 +131,8 @@ def lifetime_bounds_checks():
 
     recorded = os.path.join(REPO, "examples", "lifecycle-copy")
     check("lifetime-bound-recorded-no-second-tail", cohort(recorded, "1s") == (1_000_000_000, 168, 0, 0, 0))
-    check("lifetime-bound-recorded-no-millisecond-tail", cohort(recorded, "1ms") == (1_000_000, 168, 0, 0, 0))
+    # 16 of the recorded mappings lived between 1.0 and 1.53 ms.
+    check("lifetime-bound-recorded-millisecond-tail", cohort(recorded, "1ms") == (1_000_000, 168, 16, 16, 0))
     check("lifetime-bound-includes-exact-threshold", cohort(NESTED, "1s") == (1_000_000_000, 1, 1, 1, 0))
     check("lifetime-bound-below-threshold", cohort(NESTED, "1001ms") == (1_001_000_000, 1, 0, 0, 0))
     check("lifetime-bound-no-assumed-open-age", cohort(OPEN, "100ms") == (100_000_000, 1, 0, 1, 1))

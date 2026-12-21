@@ -82,8 +82,10 @@ def check_capture_session(events, session, record, tag,
                           expect_decision=None):
     """Session-wide record admission, quality, and ordering.
 
-    paired=True expects the designed v2 split (correlation
-    honestly partial); single-channel captures without
+    paired=True expects copies and syncs to carry their
+    mapping generation (no "without mapping identity"
+    cause); correlation stays partial only for records whose
+    mapping lies outside the capture. Single-channel captures without
     lifecycle refs pass paired=False (correlation not
     applicable: attempt counting has nothing to correlate).
     expect_decision overrides the admitted profile
@@ -139,11 +141,11 @@ def check_capture_session(events, session, record, tag,
                        % (tag, channel, quality))
     corr = session["quality"]["correlation"]
     if paired:
-        if corr["status"] != "partial":
+        if corr["status"] not in ("complete_for_scope", "partial"):
             bad.append("%s: correlation quality %r" % (tag, corr))
-        for phrase in ("copy without pending operation",
-                       "sync references unknown mapping"):
-            if phrase not in corr["reason"]:
+        for phrase in ("copy without mapping identity",
+                       "sync without mapping identity"):
+            if phrase in corr["reason"]:
                 bad.append("%s: correlation reason %r"
                            % (tag, corr["reason"]))
     elif corr["status"] != "not_applicable":
@@ -238,6 +240,17 @@ def check_oracle_slice(events, tag):
     for e in copies:
         if e["data"]["direction"] != "original_to_bounce":
             bad.append("%s: copy dir %r" % (tag, e))
+    # Each sync and copy names the same-sized map's mapping.
+    by_size = {e["data"]["mapped_bytes"]: e["data"].get("mapping_id")
+               for e in maps}
+    if None in by_size.values():
+        bad.append("%s: map without mapping id %r" % (tag, maps))
+    for e, size in ([(e, e["data"]["length"]) for e in syncs]
+                    + [(e, e["data"]["bytes"]) for e in copies]):
+        if e["data"].get("mapping_id") != by_size.get(size):
+            bad.append("%s: %s mapping %r" % (tag, e["kind"], e))
+        if e.get("source", {}).get("correlation") == "unpaired":
+            bad.append("%s: %s unpaired %r" % (tag, e["kind"], e))
     return bad
 
 

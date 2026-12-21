@@ -21,8 +21,10 @@ use crate::model::validate::{ValidationError, checked_add, format_u64};
 
 /// MVLC v2 record length in bytes.
 pub const LC_LEN: usize = 44;
-/// MVCP v1 record length in bytes.
-pub const CP_LEN: usize = 48;
+/// MVCP v2 record length in bytes.
+pub const CP_LEN: usize = 56;
+/// MVCP v1 record length: what a C-family copy object emits.
+pub const CP_LEN_V1: usize = 48;
 
 /// Frozen probe hook identities shared by normalization,
 /// registry admission, and session capabilities: one definition
@@ -111,6 +113,10 @@ pub struct DecodedCopy {
     pub ktime: u64,
     /// Requested length.
     pub requested: u64,
+    /// Mapping identity class (`MV_CP_IDENT_*`).
+    pub identity: u16,
+    /// Mapping generation; zero unless the class names one.
+    pub generation: u64,
     /// Executed length.
     pub effective: u64,
 }
@@ -216,6 +222,8 @@ pub fn decode_copy(raw: &[u8]) -> Result<DecodedCopy, DecodeError> {
         ktime: wire.ktime,
         requested: wire.requested,
         effective: wire.effective,
+        identity: wire.identity,
+        generation: wire.generation,
     })
 }
 
@@ -503,13 +511,25 @@ pub fn normalize_lifecycle_event(d: &DecodedLifecycle) -> Event {
     ev
 }
 
+/// The mapping a copy or sync belongs to, when the probe found one: the
+/// lifecycle generation it carries, in the map records' token namespace.
+fn copy_mapping(d: &DecodedCopy) -> Option<String> {
+    use memveil_ebpf_common::{MV_CP_IDENT_IN_MAP, MV_CP_IDENT_IN_UNMAP, MV_CP_IDENT_KNOWN};
+    matches!(
+        d.identity,
+        MV_CP_IDENT_KNOWN | MV_CP_IDENT_IN_MAP | MV_CP_IDENT_IN_UNMAP
+    )
+    .then(|| wire_gen_token(d.generation))
+}
+
 /// Map one decoded MVCP record onto a normalized Event.
 ///
 /// Sync requests become sync_request events with unobserved
 /// offset; KNOWN copies become copy events with executed (never
 /// requested) bytes; an unknown copy raises non-fatal
 /// UNKNOWN_COPY so the collector drops exactly that record
-/// instead of persisting an invented length.
+/// instead of persisting an invented length. Both carry the
+/// mapping generation when the probe found their mapping.
 pub fn normalize_copy_event(d: &DecodedCopy) -> Result<Event, NormalizeError> {
     let mut ev = Event {
         ts_ns: d.ktime,
@@ -524,8 +544,11 @@ pub fn normalize_copy_event(d: &DecodedCopy) -> Result<Event, NormalizeError> {
         }
         ev.source_backend = "tracing".to_string();
         ev.sync.operation_id = record_id(d.seq);
-        ev.sync.has_mapping_id = true;
-        ev.sync.mapping_id = record_id(d.seq);
+        ev.sync.wire = true;
+        if let Some(mapping) = copy_mapping(d) {
+            ev.sync.has_mapping_id = true;
+            ev.sync.mapping_id = mapping;
+        }
         ev.sync.has_offset = false;
         ev.sync.length = d.requested;
         return Ok(ev);
@@ -540,6 +563,11 @@ pub fn normalize_copy_event(d: &DecodedCopy) -> Result<Event, NormalizeError> {
     ev.source_hook = HOOK_BOUNCE.to_string();
     ev.source_backend = "tracing".to_string();
     ev.copy.operation_id = record_id(d.seq);
+    ev.copy.wire = true;
+    if let Some(mapping) = copy_mapping(d) {
+        ev.copy.has_mapping_id = true;
+        ev.copy.mapping_id = mapping;
+    }
     if d.to_device {
         ev.copy.direction = "original_to_bounce".to_string();
     } else {
@@ -602,6 +630,31 @@ mod tests {
         effective: u64,
         reason: u16,
     ) -> Vec<u8> {
+        let mut out = cp_raw_v1(kind, flags, dir, seq, ktime, requested, effective, reason);
+        out[4..6].copy_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&[0u8; 8]);
+        out
+    }
+
+    /// The same record with a mapping identity class and generation.
+    fn with_ident(mut raw: Vec<u8>, ident: u16, generation: u64) -> Vec<u8> {
+        raw[46..48].copy_from_slice(&ident.to_le_bytes());
+        raw[48..56].copy_from_slice(&generation.to_le_bytes());
+        raw
+    }
+
+    /// The 48-byte v1 record a C-family copy object emits.
+    #[allow(clippy::too_many_arguments)]
+    fn cp_raw_v1(
+        kind: u16,
+        flags: u16,
+        dir: u16,
+        seq: u64,
+        ktime: u64,
+        requested: u64,
+        effective: u64,
+        reason: u16,
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&0x5043_564Du32.to_le_bytes());
         out.extend_from_slice(&1u16.to_le_bytes());
@@ -632,7 +685,8 @@ mod tests {
     #[test]
     fn wire_lengths() {
         assert_eq!(LC_LEN, 44);
-        assert_eq!(CP_LEN, 48);
+        assert_eq!(CP_LEN, 56);
+        assert_eq!(CP_LEN_V1, 48);
     }
 
     #[test]
@@ -722,8 +776,20 @@ mod tests {
         bad[0] = 0;
         expect_cp(&bad, "PAY_MAGIC");
         let mut bad = good.clone();
-        bad[4] = 2;
+        bad[4] = 3;
         expect_cp(&bad, "PAY_VERSION");
+        expect_cp(&good[..55], "PAY_SHORT");
+        let v1 = cp_raw_v1(2, 2, 1, 1, 1, 8, 8, 0);
+        expect_cp(&v1[..47], "PAY_SHORT");
+        let mut long = v1.clone();
+        long.push(0);
+        expect_cp(&long, "PAY_LONG");
+        expect_cp(&with_ident(good.clone(), 1, 0), "PAY_RANGE");
+        // In-map copies go toward the device: a direction-2 one is malformed.
+        expect_cp(
+            &with_ident(cp_raw(2, 2, 2, 1, 1, 8, 8, 0), 2, 5),
+            "PAY_FLAGS",
+        );
         expect_cp(&cp_raw(9, 2, 1, 1, 1, 8, 8, 0), "PAY_KIND");
         expect_cp(&cp_raw(2, 16, 1, 1, 1, 8, 8, 0), "PAY_FLAGS");
         expect_cp(&cp_raw(2, 2, 0, 1, 1, 8, 8, 0), "PAY_DIR");
@@ -1259,10 +1325,32 @@ mod tests {
         assert_eq!(ev.source_hook, "fentry:__swiotlb_sync_single_for_device");
         assert_eq!(ev.source_backend, "tracing");
         assert_eq!(ev.sync.operation_id, "lc-5");
-        assert!(ev.sync.has_mapping_id);
-        assert_eq!(ev.sync.mapping_id, "lc-5");
+        assert!(ev.sync.wire);
+        // No identity on the record: no mapping, never an invented one.
+        assert!(!ev.sync.has_mapping_id);
         assert!(!ev.sync.has_offset);
         assert_eq!(ev.sync.length, 512);
+    }
+
+    #[test]
+    fn copy_and_sync_carry_their_mapping_generation() {
+        let sync = with_ident(cp_raw(1, 1, 2, 5, 6, 512, 0, 4), 1, 41);
+        let ev = normalize_copy_event(&decode_copy(&sync).unwrap()).unwrap();
+        assert!(ev.sync.has_mapping_id);
+        assert_eq!(ev.sync.mapping_id, "gen-41");
+        for (ident, flags, dir) in [(1u16, 3u16, 1u16), (2, 3, 1), (3, 2, 2)] {
+            let raw = with_ident(cp_raw(2, flags, dir, 7, 8, 4096, 4096, 0), ident, 42);
+            let ev = normalize_copy_event(&decode_copy(&raw).unwrap()).unwrap();
+            assert!(ev.copy.wire);
+            assert!(ev.copy.has_mapping_id, "ident {ident}");
+            assert_eq!(ev.copy.mapping_id, "gen-42");
+        }
+        let miss = with_ident(cp_raw(2, 3, 1, 7, 8, 4096, 4096, 0), 4, 0);
+        let ev = normalize_copy_event(&decode_copy(&miss).unwrap()).unwrap();
+        assert!(!ev.copy.has_mapping_id);
+        let v1 = cp_raw_v1(2, 3, 1, 7, 8, 4096, 4096, 0);
+        let ev = normalize_copy_event(&decode_copy(&v1).unwrap()).unwrap();
+        assert!(ev.copy.wire && !ev.copy.has_mapping_id);
     }
 
     #[test]
@@ -1407,7 +1495,17 @@ mod tests {
                     match decode_copy(inp) {
                         Ok(d) => {
                             assert_eq!(verdict, "OK", "line {idx}");
-                            assert_eq!(tail.len(), 13, "line {idx}: field count");
+                            assert_eq!(tail.len(), 15, "line {idx}: field count");
+                            assert_eq!(
+                                d.identity,
+                                corpus_field(&tail, "ident=").parse::<u16>().unwrap(),
+                                "line {idx}"
+                            );
+                            assert_eq!(
+                                d.generation,
+                                corpus_field(&tail, "gen=").parse::<u64>().unwrap(),
+                                "line {idx}"
+                            );
                             assert_eq!(
                                 d.kind,
                                 corpus_field(&tail, "kind=").parse::<u16>().unwrap(),

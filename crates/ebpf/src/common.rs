@@ -129,3 +129,34 @@ pub unsafe fn func_arg_cnt(ctx: *mut c_void) -> i64 {
     // truncating, on any platform where `c_long` is 32 bits).
     unsafe { aya_ebpf::helpers::generated::bpf_get_func_arg_cnt(ctx) as i64 }
 }
+
+/// Mapping identity key the lifecycle and copy objects share: device
+/// pointer plus TLB address. It stays in the kernel; only generations
+/// cross a ring. All fields are 64-bit, so the key has no padding.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GenKey {
+    pub dev: u64,
+    pub tlb: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<GenKey>() == 16);
+
+/// A generation the copy probe reserved inside a map call, for that
+/// map's exit to adopt. `pid` is the reserving task's pid_tgid.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PremapVal {
+    pub gen: u64,
+    pub pid: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<PremapVal>() == 16);
+
+/// Shared map geometry: both objects declare these maps identically, and
+/// the loader pins one instance into both.
+pub const MV_GEN_TABLE_ENTRIES: u32 = 32768;
+/// In-map reservations: live only between a copy and its map's exit.
+pub const MV_PREMAP_ENTRIES: u32 = 4096;
+/// Generations being unmapped: live only between unmap entry and release.
+pub const MV_UNMAPPING_ENTRIES: u32 = 4096;

@@ -98,9 +98,9 @@ LC_FLAG_OK = 0x1
 LC_FLAG_SKIP_SYNC = 0x2
 LC_FLAG_GEN_MISS = 0x4
 LC_FLAG_GEN_UNASSIGNED = 0x8
-CP_LEN = 48
+CP_LEN = 56
 CP_MAGIC = 0x5043564D
-CP_VERSION = 1
+CP_VERSION = 2
 CP_KIND_SYNC = 1
 CP_KIND_COPY = 2
 CP_FLAG_TO_DEVICE = 0x1
@@ -758,8 +758,8 @@ def encode_lc(kind, ok, skip, dirc, seq, ktime, size, gen,
 
 
 def encode_cp(kind, todev, known, clamp, ezero, dirc, reason,
-              seq, ktime, req, eff):
-    """Encode one 48-byte copy record."""
+              seq, ktime, req, eff, ident=0, gen=0):
+    """Encode one 56-byte copy record (mapping identity class, generation)."""
     import struct
     flags = (CP_FLAG_TO_DEVICE if todev else 0)
     flags |= CP_FLAG_KNOWN if known else 0
@@ -767,7 +767,7 @@ def encode_cp(kind, todev, known, clamp, ezero, dirc, reason,
     flags |= CP_FLAG_EARLY_ZERO if ezero else 0
     return (struct.pack("<IHHHHQQQQ", CP_MAGIC, CP_VERSION, kind,
                         flags, dirc, seq, ktime, req, eff)
-            + struct.pack("<H", reason) + b"\0\0")
+            + struct.pack("<HHQ", reason, ident, gen))
 
 
 # -- Judges (pure; assertion shapes of the identity-races gate) --

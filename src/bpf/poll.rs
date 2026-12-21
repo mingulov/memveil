@@ -21,7 +21,7 @@ pub enum Frame {
     Attempt(Attempt),
     /// Decoded 44-byte lifecycle record.
     Lifecycle(Lifecycle),
-    /// Decoded 48-byte copy record.
+    /// Decoded copy record.
     Copy(Copy),
 }
 
@@ -140,7 +140,7 @@ mod tests {
         buf
     }
 
-    /// Minimal valid 48-byte copy record: known device-bound copy of 512
+    /// Minimal valid copy record: known device-bound copy of 512
     /// requested / 512 effective bytes.
     fn valid_copy() -> [u8; MV_CP_LEN] {
         let mut buf = [0u8; MV_CP_LEN];

@@ -14,8 +14,8 @@ fn run(capture: &str, extra: &[&str]) -> std::process::Output {
 #[test]
 fn recorded_burst_and_directional_copy_are_visible() {
     // Independent enumeration of the 60.2 s recording: of 168
-    // attempts, 100 disk reads fall into bin 8/16 and cost one copy in
-    // each direction.
+    // attempts, the 100 disk reads straddle bins 7 and 8 (15 and 85)
+    // and cost one copy in each direction.
     let out = run(
         "examples/lifecycle-copy",
         &["--bins", "16", "--format", "json"],
@@ -31,18 +31,19 @@ fn recorded_burst_and_directional_copy_are_visible() {
     assert!(json.contains(r#""terminal":"partial""#));
     assert!(json.contains(r#""attempts":168,"requested_bytes":"688128","outbound_bytes":"688128","inbound_bytes":"409600""#));
     assert!(json.contains(r#""peak_attempt_bin":8,"peak_copy_bin":8"#));
-    assert!(json.contains(r#""attempts":100,"requested_bytes":"409600","outbound_bytes":"409600","inbound_bytes":"409600""#));
+    assert!(json.contains(r#""attempts":15,"requested_bytes":"61440","outbound_bytes":"61440","inbound_bytes":"61440""#));
+    assert!(json.contains(r#""attempts":85,"requested_bytes":"348160","outbound_bytes":"348160","inbound_bytes":"348160""#));
     // Independent exact sliding-window enumeration over 168 retained
-    // attempts and 268 copy records gives 15,350,288,227 and
-    // 15,355,418,984 ns.
+    // attempts and 268 copy records gives 15,376,445,484 and
+    // 15,380,654,215 ns.
     // These bounded-memory ranges contain both exact answers.
-    assert!(json.contains(r#""attempts":{"lower_ns":"15327593048","upper_ns":"15355433976""#));
+    assert!(json.contains(r#""attempts":{"lower_ns":"15376442875","upper_ns":"15376445484""#));
     assert!(
         json.contains(
-            r#""executed_copy_bytes":{"lower_ns":"15327226490","upper_ns":"15355418984""#
+            r#""executed_copy_bytes":{"lower_ns":"15380354678","upper_ns":"15380654215""#
         )
     );
-    assert!(json.contains(r#""active_attempt_bins":3"#));
+    assert!(json.contains(r#""active_attempt_bins":4"#));
 }
 
 #[test]
@@ -82,7 +83,10 @@ fn pool_windows_retain_cross_channel_late_copies_without_pool_attribution() {
     assert!(json.contains(
         r#""pool_windows":{"status":"available","scope":"capture-wide-copy-not-pool-attribution""#
     ));
-    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"equal","copy_status":"positive-retained","copy_records":200,"outbound_bytes":"409600","inbound_bytes":"409600","arrived_after_right_sample":0"#));
+    // The read burst spans two sample windows; 2 of its copies reach the
+    // file after the right sample.
+    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"equal","copy_status":"positive-retained","copy_records":18,"outbound_bytes":"36864","inbound_bytes":"36864","arrived_after_right_sample":2"#));
+    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"equal","copy_status":"positive-retained","copy_records":182,"outbound_bytes":"372736","inbound_bytes":"372736","arrived_after_right_sample":0"#));
     assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"equal","copy_status":"positive-retained","copy_records":4,"outbound_bytes":"16384","inbound_bytes":"0","arrived_after_right_sample":0"#));
     assert!(json.contains(r#""right_sample_ns":null,"endpoints":"right-sample-not-observed""#));
     assert!(json.contains(r#""copy_status":"no-retained-copy-witness""#));

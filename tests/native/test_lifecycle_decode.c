@@ -114,6 +114,8 @@ struct cp_expectation {
     unsigned long long ktime;
     unsigned long long requested;
     unsigned long long effective;
+    unsigned ident;
+    unsigned long long gen;
 };
 
 struct eff_expectation {
@@ -302,6 +304,12 @@ static int parse_cp_line(char *line, struct cp_expectation *exp)
     if (parse_u64_tok(strtok_r(NULL, " \t\r\n", &save), "effective=",
                       &exp->effective) != 0)
         return -1;
+    if (parse_u_tok(strtok_r(NULL, " \t\r\n", &save), "ident=",
+                    &exp->ident) != 0)
+        return -1;
+    if (parse_u64_tok(strtok_r(NULL, " \t\r\n", &save), "gen=",
+                      &exp->gen) != 0)
+        return -1;
     if (strtok_r(NULL, " \t\r\n", &save) != NULL)
         return -1;
     return 0;
@@ -371,14 +379,15 @@ static void dump_cp_ok(FILE *dump, unsigned idx,
             "%u copy OK kind=%u todevice=%u known=%u clamped=%u "
             "earlyzero=%u offsetpast=%u privatepool=%u dir=%u "
             "reason=%u seq=%llu ktime=%llu requested=%llu "
-            "effective=%llu\n",
+            "effective=%llu ident=%u gen=%llu\n",
             idx, got->kind, got->to_device, got->known,
             got->clamped, got->early_zero, got->offset_past,
             got->private_pool, got->dir, got->reason,
             (unsigned long long)got->seq,
             (unsigned long long)got->ktime,
             (unsigned long long)got->requested,
-            (unsigned long long)got->effective);
+            (unsigned long long)got->effective, got->identity,
+            (unsigned long long)got->gen);
 }
 
 static int check_lc_vector(uint32_t idx, const uint8_t *input,
@@ -423,7 +432,7 @@ static int check_cp_vector(uint32_t idx, const uint8_t *input,
                            uint32_t len, char *line, FILE *dump)
 {
     struct cp_expectation exp;
-    struct mv_copy got;
+    struct mv_copy got = {0};
     enum mv_reason reason;
 
     if (parse_cp_line(line, &exp) != 0)
@@ -452,7 +461,9 @@ static int check_cp_vector(uint32_t idx, const uint8_t *input,
         (unsigned long long)got.seq != exp.seq ||
         (unsigned long long)got.ktime != exp.ktime ||
         (unsigned long long)got.requested != exp.requested ||
-        (unsigned long long)got.effective != exp.effective) {
+        (unsigned long long)got.effective != exp.effective ||
+        got.identity != exp.ident ||
+        (unsigned long long)got.gen != exp.gen) {
         fprintf(stderr, "lifecycle-decode: copy %u field mismatch\n",
                 idx);
         return 1;
@@ -644,10 +655,14 @@ static int check_slot_index(void)
  * failure sentinel. */
 static int check_wire_vocab(void)
 {
-    if (MV_LC_LEN != 44 || MV_CP_LEN != 48)
+    if (MV_LC_LEN != 44 || MV_CP_LEN != 56 || MV_CP_LEN_V1 != 48)
         return fail("record length drift");
-    if (MV_LC_VERSION != 2 || MV_CP_VERSION != 1)
+    if (MV_LC_VERSION != 2 || MV_CP_VERSION != 2 ||
+        MV_CP_VERSION_V1 != 1)
         return fail("version drift");
+    if (MV_CP_IDENT_KNOWN != 1u || MV_CP_IDENT_IN_MAP != 2u ||
+        MV_CP_IDENT_IN_UNMAP != 3u || MV_CP_IDENT_MISS != 4u)
+        return fail("copy identity drift");
     if (MV_LC_MAGIC != 0x434C564Du || MV_CP_MAGIC != 0x5043564Du)
         return fail("magic drift");
     if (MV_LC_KIND_MAP != 1 || MV_LC_KIND_UNMAP != 2 ||

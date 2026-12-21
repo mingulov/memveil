@@ -32,14 +32,14 @@
 30 lifecycle PAY_KIND
 31 lifecycle PAY_FLAGS
 32 lifecycle PAY_DIR
-33 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=3 ktime=4 requested=4096 effective=1024
-34 copy OK kind=1 todevice=1 known=0 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=2 reason=4 seq=5 ktime=6 requested=512 effective=0
-35 copy OK kind=2 todevice=1 known=1 clamped=1 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=21 ktime=22 requested=4096 effective=1024
-36 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=1 offsetpast=0 privatepool=0 dir=2 reason=0 seq=23 ktime=24 requested=512 effective=0
-37 copy OK kind=2 todevice=0 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=2 reason=0 seq=25 ktime=26 requested=2048 effective=2048
-38 copy OK kind=2 todevice=0 known=0 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=1 seq=27 ktime=28 requested=4096 effective=0
-39 copy OK kind=1 todevice=0 known=0 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=0 reason=4 seq=29 ktime=30 requested=0 effective=0
-40 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=18446744073709551615 ktime=18446744073709551615 requested=18446744073709551615 effective=18446744073709551615
+33 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=3 ktime=4 requested=4096 effective=1024 ident=0 gen=0
+34 copy OK kind=1 todevice=1 known=0 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=2 reason=4 seq=5 ktime=6 requested=512 effective=0 ident=0 gen=0
+35 copy OK kind=2 todevice=1 known=1 clamped=1 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=21 ktime=22 requested=4096 effective=1024 ident=0 gen=0
+36 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=1 offsetpast=0 privatepool=0 dir=2 reason=0 seq=23 ktime=24 requested=512 effective=0 ident=0 gen=0
+37 copy OK kind=2 todevice=0 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=2 reason=0 seq=25 ktime=26 requested=2048 effective=2048 ident=0 gen=0
+38 copy OK kind=2 todevice=0 known=0 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=1 seq=27 ktime=28 requested=4096 effective=0 ident=0 gen=0
+39 copy OK kind=1 todevice=0 known=0 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=0 reason=4 seq=29 ktime=30 requested=0 effective=0 ident=0 gen=0
+40 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=18446744073709551615 ktime=18446744073709551615 requested=18446744073709551615 effective=18446744073709551615 ident=0 gen=0
 41 copy PAY_SHORT
 42 copy PAY_LONG
 43 copy PAY_MAGIC
@@ -56,35 +56,50 @@
 54 copy PAY_KIND
 55 copy PAY_FLAGS
 56 copy PAY_DIR
-57 copy OK kind=2 todevice=0 known=1 clamped=0 earlyzero=0 offsetpast=1 privatepool=0 dir=1 reason=0 seq=31 ktime=32 requested=4096 effective=4096
+57 copy OK kind=2 todevice=0 known=1 clamped=0 earlyzero=0 offsetpast=1 privatepool=0 dir=1 reason=0 seq=31 ktime=32 requested=4096 effective=4096 ident=0 gen=0
 58 copy PAY_FLAGS
 59 copy PAY_FLAGS
-60 copy OK kind=2 todevice=0 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=1 dir=1 reason=0 seq=37 ktime=38 requested=4096 effective=4096
+60 copy OK kind=2 todevice=0 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=1 dir=1 reason=0 seq=37 ktime=38 requested=4096 effective=4096 ident=0 gen=0
 61 copy PAY_FLAGS
-62 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=1 dir=1 reason=0 seq=49 ktime=50 requested=2048 effective=2048
-63 copy OK kind=2 todevice=0 known=0 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=5 seq=41 ktime=42 requested=4096 effective=0
-64 copy OK kind=2 todevice=0 known=0 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=2 reason=6 seq=43 ktime=44 requested=4096 effective=0
+62 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=1 dir=1 reason=0 seq=49 ktime=50 requested=2048 effective=2048 ident=0 gen=0
+63 copy OK kind=2 todevice=0 known=0 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=5 seq=41 ktime=42 requested=4096 effective=0 ident=0 gen=0
+64 copy OK kind=2 todevice=0 known=0 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=2 reason=6 seq=43 ktime=44 requested=4096 effective=0 ident=0 gen=0
 65 copy PAY_REASON
 66 copy PAY_FLAGS
-67 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=101 ktime=1001 requested=4096 effective=4096
-68 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=102 ktime=1002 requested=1024 effective=1024
-69 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=111 ktime=1011 requested=4096 effective=4096
+67 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=101 ktime=1001 requested=4096 effective=4096 ident=0 gen=0
+68 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=102 ktime=1002 requested=1024 effective=1024 ident=0 gen=0
+69 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=111 ktime=1011 requested=4096 effective=4096 ident=0 gen=0
 70 lifecycle OK kind=1 ok=0 skip=0 dir=1 seq=112 ktime=1012 size=4096 gen=0
 71 lifecycle OK kind=1 ok=1 skip=0 dir=1 seq=121 ktime=1021 size=4096 gen=41
 72 lifecycle OK kind=2 ok=1 skip=0 dir=1 seq=122 ktime=1022 size=4096 gen=41
 73 lifecycle OK kind=1 ok=1 skip=0 dir=1 seq=123 ktime=1023 size=4096 gen=42
 74 lifecycle OK kind=2 ok=1 skip=0 dir=1 seq=124 ktime=1024 size=4096 gen=42
-75 effective OK effective=0 clamped=0 earlyzero=1 offsetpast=0
-76 effective OK effective=1024 clamped=1 earlyzero=0 offsetpast=0
-77 effective OK effective=1024 clamped=0 earlyzero=0 offsetpast=0
-78 effective OK effective=100 clamped=0 earlyzero=0 offsetpast=0
-79 effective OK effective=0 clamped=1 earlyzero=0 offsetpast=0
-80 effective OK effective=1 clamped=0 earlyzero=0 offsetpast=0
-81 effective OK effective=0 clamped=1 earlyzero=0 offsetpast=0
-82 effective OK effective=8 clamped=0 earlyzero=0 offsetpast=1
-83 effective OK effective=0 clamped=0 earlyzero=0 offsetpast=0
-84 effective OK effective=0 clamped=1 earlyzero=0 offsetpast=0
-85 effective OK effective=80 clamped=1 earlyzero=0 offsetpast=0
-86 effective OK effective=64 clamped=1 earlyzero=0 offsetpast=0
-87 effective OK effective=0 clamped=1 earlyzero=0 offsetpast=0
-88 effective OK effective=1024 clamped=1 earlyzero=0 offsetpast=0
+75 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=3 ktime=4 requested=4096 effective=1024 ident=0 gen=0
+76 copy PAY_SHORT
+77 copy PAY_LONG
+78 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=3 ktime=4 requested=4096 effective=1024 ident=1 gen=7
+79 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=3 ktime=4 requested=4096 effective=1024 ident=2 gen=8
+80 copy OK kind=2 todevice=0 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=2 reason=0 seq=3 ktime=4 requested=4096 effective=1024 ident=3 gen=9
+81 copy OK kind=2 todevice=1 known=1 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=1 reason=0 seq=3 ktime=4 requested=4096 effective=1024 ident=4 gen=0
+82 copy OK kind=1 todevice=0 known=0 clamped=0 earlyzero=0 offsetpast=0 privatepool=0 dir=2 reason=4 seq=3 ktime=4 requested=4096 effective=0 ident=1 gen=10
+83 copy PAY_RANGE
+84 copy PAY_RANGE
+85 copy PAY_RANGE
+86 copy PAY_FLAGS
+87 copy PAY_FLAGS
+88 copy PAY_FLAGS
+89 copy PAY_FLAGS
+90 effective OK effective=0 clamped=0 earlyzero=1 offsetpast=0
+91 effective OK effective=1024 clamped=1 earlyzero=0 offsetpast=0
+92 effective OK effective=1024 clamped=0 earlyzero=0 offsetpast=0
+93 effective OK effective=100 clamped=0 earlyzero=0 offsetpast=0
+94 effective OK effective=0 clamped=1 earlyzero=0 offsetpast=0
+95 effective OK effective=1 clamped=0 earlyzero=0 offsetpast=0
+96 effective OK effective=0 clamped=1 earlyzero=0 offsetpast=0
+97 effective OK effective=8 clamped=0 earlyzero=0 offsetpast=1
+98 effective OK effective=0 clamped=0 earlyzero=0 offsetpast=0
+99 effective OK effective=0 clamped=1 earlyzero=0 offsetpast=0
+100 effective OK effective=80 clamped=1 earlyzero=0 offsetpast=0
+101 effective OK effective=64 clamped=1 earlyzero=0 offsetpast=0
+102 effective OK effective=0 clamped=1 earlyzero=0 offsetpast=0
+103 effective OK effective=1024 clamped=1 earlyzero=0 offsetpast=0

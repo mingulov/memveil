@@ -148,14 +148,16 @@ narrow binding, which refuses admission on any BTF change
 before load; CO-RE success alone never establishes it.
 
 Argument lists are the kernel function signatures as the probes
-read them. Map and unmap probes use the (device, tlb address)
-pair only as a kernel-private table key; sync probes ignore
-address arguments; `mv_bounce` reads address metadata (pool
-slot fields and `tlb_addr`) internally to replicate the
-copied length. No addresses or device names are emitted:
-MVLC v2 records carry sizes, directions, flags, and an
-opaque mapping generation; MVCP v1 records carry sizes,
-directions, flags, and reasons only.
+read them. Map, unmap, sync and bounce probes use the (device,
+tlb address) pair only as a kernel-private table key;
+`mv_bounce` also reads address metadata (pool slot fields and
+`tlb_addr`) internally to replicate the copied length. No
+addresses or device names are emitted: MVLC v2 records carry
+sizes, directions, flags, and an opaque mapping generation;
+MVCP v2 records carry sizes, directions, flags, reasons, and
+the opaque generation of the mapping they belong to when the
+probe finds it. A C-family copy object emits the 48-byte MVCP
+v1 record, which carries no generation.
 
 - `swiotlb_tbl_map_single(dev, orig_addr, mapping_size,
   alloc_align_mask, dir, attrs)` returns the bounce address or the
@@ -341,9 +343,29 @@ detail unreadable: ...` without a copy channel).
   generation, so same numeric address reuse yields distinct
   generations. An unmap pairs to its map only on a nonzero
   generation; missed or unassigned identities never pair and
-  are counted explicitly. Map-time bounces precede the
-  assignment and unmap-time copy-backs follow the release
-  lookup, so copy records carry no generation by design.
+  are counted explicitly.
+- Copy and sync identity: the lifecycle and copy objects share
+  four maps (`mv_gen_table`, `mv_gen_next`, `mv_premap`,
+  `mv_unmapping`). The loader pins one instance of each in a
+  fresh private directory under `/sys/fs/bpf` while both
+  objects load, then removes the pins. A sync or copy on a live
+  mapping finds its generation in `mv_gen_table`. The copy
+  inside a map call runs before the map's exit assigns a
+  generation, so it reserves one from the shared counter in
+  `mv_premap`, and that map's exit adopts it (same task only).
+  The copy inside an unmap call runs after the generation left
+  the table, so the unmap entry leaves it in `mv_unmapping`
+  until release. Release clears both entries for the slot.
+  Records whose mapping was made before the capture carry no
+  generation (class `miss`). Without bpffs at `/sys/fs/bpf`,
+  or with a C-family object, nothing is shared: copy and sync
+  records carry no generation, and provenance
+  `copy_attribution` says why.
+- Pairing across rings: copy records and map records arrive on
+  separate rings, so a copy can reach the collector before its
+  map. The collector holds such a record (at most 4,096) until
+  its map arrives, then persists it; one still held when the
+  bound is reached or the capture ends is persisted unpaired.
 - Lifetimes: pairing is eligible once wire generations are
   observed; misses, ring loss, and invalid epochs still
   caveat completeness.

@@ -217,15 +217,14 @@ pages of 4 KiB.
 MemVeil side (`report` over that capture): 168 attempts,
 688,128 original-to-bounce and 409,600 bounce-to-original
 bytes over 268 copies, 168 completed lifetimes (mean
-380,415 ns, min 132,360, max 650,525), detail loss 0,
+497,425 ns, min 178,479, max 1,529,821), detail loss 0,
 verdict `partial_unknown_loss`.
 
 Added interpretation over the trace: which mapping each
 attempt became, how long each one lived, how much the CPU
 copied in each direction, independent quality per channel,
-and correlation discipline (268 unpaired copies and 168
-unpaired syncs stay out of attribution while their byte
-facts persist). Counts never become verdicts about the
+and correlation: all 268 copies and 168 syncs name the
+mapping they belong to (correlation `complete_for_scope`). Counts never become verdicts about the
 guest.
 
 Fresh ordinary numbers (2026-11-29,
