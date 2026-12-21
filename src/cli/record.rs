@@ -47,11 +47,14 @@ pub fn record_usage() -> String {
         "       [--profiles-dir DIR] [--capability IDS]\n",
         "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--journal-object PATH] [--journal-callers]\n",
-        "       [--journal-profile ID|PATH]\n",
+        "       [--journal-profile ID|PATH] [--exercise-sev-guest]\n",
         "       [--host-object PATH] [--host-profile ID|PATH]\n",
         "       [--device NAME] [--strict]\n",
         "\n",
         "conversion-journal selects only global wrapper requests/results.\n",
+        "--exercise-sev-guest (SEV-SNP, with conversion-journal) reloads the\n",
+        "sev-guest module before the window to check the hooks see its\n",
+        "conversions; a miss refuses. It skips a module that is in use.\n",
         "Mixed lists also select attempts. Journal callers are off by default.\n",
         "Without a journal profile the running kernel itself is checked.\n",
         "Mixed journal-plus-lifetimes requests bind the journal leg with\n",
@@ -347,6 +350,9 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
         } else if tok == "--journal-callers" {
             opts.journal_callers = true;
             i += 1;
+        } else if tok == "--exercise-sev-guest" {
+            opts.exercise_sev_guest = true;
+            i += 1;
         } else if tok == "--journal-profile" {
             if i + 1 >= args.len() {
                 return Err(CliError {
@@ -463,6 +469,16 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
     if !ask.ok {
         return Err(CliError {
             message: invalid_capability_message(&ask.err),
+        });
+    }
+    if opts.exercise_sev_guest
+        && !opts
+            .capabilities
+            .split(',')
+            .any(|cap| cap == "conversion-journal")
+    {
+        return Err(CliError {
+            message: "--exercise-sev-guest requires conversion-journal".to_string(),
         });
     }
     if let Err(e) = collection_selection(
@@ -906,6 +922,19 @@ mod tests {
             err.message.contains("requires conversion-journal"),
             "{}",
             err.message
+        );
+        let opts = parse_record_args(&base(&[
+            "--capability",
+            "attempt-trace,conversion-journal",
+            "--exercise-sev-guest",
+        ]))
+        .expect("exercise with the journal parses");
+        assert!(opts.exercise_sev_guest);
+        let err = parse_record_args(&base(&["--exercise-sev-guest"]))
+            .expect_err("exercise alone rejects");
+        assert_eq!(
+            err.message,
+            "--exercise-sev-guest requires conversion-journal"
         );
         let err = parse_record_args(&base(&["--journal-object", "jr.o"]))
             .expect_err("object alone rejects");

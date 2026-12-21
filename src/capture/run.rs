@@ -143,6 +143,8 @@ pub struct RecordOptions {
     pub has_journal_profile: bool,
     /// True when bounded journal caller processing is requested.
     pub journal_callers: bool,
+    /// True when the sev-guest reload exercise runs before the window.
+    pub exercise_sev_guest: bool,
     /// Explicit host object path.
     pub host_object: String,
     /// Explicit host-leg profile id or path.
@@ -179,6 +181,7 @@ impl Default for RecordOptions {
             journal_profile: String::new(),
             has_journal_profile: false,
             journal_callers: false,
+            exercise_sev_guest: false,
             host_object: String::new(),
             host_profile: String::new(),
             has_host_profile: false,
@@ -2436,6 +2439,8 @@ struct JournalArmed {
     elf: Vec<u8>,
     /// Rebound evidence the decision matched.
     evidence: crate::capture::journal_admission::JournalRuntimeEvidence,
+    /// `journal.exercise` provenance when the exercise was asked for.
+    exercise: Option<String>,
 }
 
 /// Budget bounds shared by the ordinary and journal-only paths.
@@ -2499,6 +2504,53 @@ fn strip_journal_caps(capabilities: &str) -> String {
         .filter(|item| *item != CAP_CONVERSION_JOURNAL)
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// Refusal code when the hooks miss what the sev-guest reload causes.
+pub const JOURNAL_EXERCISE_FAILED: &str = "journal_exercise_failed";
+
+/// Run the opt-in sev-guest exercise; Ok carries the provenance text.
+///
+/// Only on an identified SEV-SNP guest. A failed exercise refuses before
+/// any output; one that cannot run here is recorded and the capture goes on.
+fn run_sev_guest_exercise(
+    root: &str,
+    ready: &JournalReadiness,
+    elf: &[u8],
+) -> Result<String, Box<RunResult>> {
+    use crate::capture::journal_exercise::{Exercise, SysModules, exercise_sev_guest};
+    let refuse = |code: &str, diagnostic: String, fix: &str| {
+        Box::new(RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic,
+            fix: fix.to_string(),
+            code: code.to_string(),
+            unknown: false,
+            trusted: true,
+        })
+    };
+    if ready.evidence.guest_tech != "snp" || !ready.evidence.guest_conflict.is_empty() {
+        return Err(refuse(
+            JOURNAL_EXERCISE_FAILED,
+            "--exercise-sev-guest needs an identified SEV-SNP guest".to_string(),
+            "drop --exercise-sev-guest on this guest",
+        ));
+    }
+    let mut journal = NativeJournalKernel::new();
+    journal.setup(elf.to_vec(), journal_owned_module_stable());
+    let mut modules = SysModules::new(root);
+    let mut clock = MonoClock::new();
+    let outcome = exercise_sev_guest(&mut journal, &mut modules, &mut clock);
+    if let Exercise::Failed(why) = &outcome {
+        return Err(refuse(
+            JOURNAL_EXERCISE_FAILED,
+            format!("sev-guest exercise failed: {why}"),
+            "the journal hooks may not see conversions on this kernel; record without the exercise only if you accept that",
+        ));
+    }
+    Ok(outcome.provenance())
 }
 
 /// Record the rebound journal evidence on the run.
@@ -2583,6 +2635,7 @@ fn run_journal_only<W: WriterSource>(
     writer: &mut W,
     ready: JournalReadiness,
     elf: Vec<u8>,
+    exercise: Option<String>,
 ) -> RunResult {
     if let Some(refusal) = check_record_budget(opts.max_events_bytes) {
         return refusal;
@@ -2636,6 +2689,10 @@ fn run_journal_only<W: WriterSource>(
         ready.evidence.release.clone(),
     ));
     push_journal_evidence(&mut cfg.evidence, &ready.profile_id, &ready.evidence);
+    if let Some(text) = exercise {
+        cfg.evidence
+            .push(value_item("journal.exercise".to_string(), text));
+    }
     let mut kernel =
         AyaKernel::with_channels(Vec::new(), "", "", Vec::new(), false, Vec::new(), false);
     let mut journal = NativeJournalKernel::new();
@@ -3026,8 +3083,23 @@ pub fn run_collector_with<W: WriterSource>(
                 };
             }
             JournalDispatch::Ready(ready) => {
+                let exercise = if opts.exercise_sev_guest {
+                    match run_sev_guest_exercise(root, &ready, elf.as_deref().unwrap_or_default()) {
+                        Ok(text) => Some(text),
+                        Err(refusal) => return *refusal,
+                    }
+                } else {
+                    None
+                };
                 if !journal_takes_ordinary_path(selection.attempts, &precheck.caps) {
-                    return run_journal_only(root, &opts, writer, ready, elf.unwrap_or_default());
+                    return run_journal_only(
+                        root,
+                        &opts,
+                        writer,
+                        ready,
+                        elf.unwrap_or_default(),
+                        exercise,
+                    );
                 }
                 ordinary_caps = strip_journal_caps(&opts.capabilities);
                 journal_armed = Some(JournalArmed {
@@ -3035,6 +3107,7 @@ pub fn run_collector_with<W: WriterSource>(
                     evidence_class: ready.evidence_class.clone(),
                     elf: elf.unwrap_or_default(),
                     evidence: ready.evidence.clone(),
+                    exercise,
                 });
             }
         }
@@ -3596,6 +3669,10 @@ pub fn run_collector_with<W: WriterSource>(
     ));
     if let Some(armed) = &journal_armed {
         push_journal_evidence(&mut cfg.evidence, &armed.profile_id, &armed.evidence);
+        if let Some(text) = &armed.exercise {
+            cfg.evidence
+                .push(value_item("journal.exercise".to_string(), text.clone()));
+        }
     }
     let mut kernel = AyaKernel::with_channels(
         decision.elf.clone(),

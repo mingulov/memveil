@@ -37,7 +37,7 @@ FROZEN_VERBS = ("record", "report", "compare", "profile", "activity", "top",
 FROZEN_TOP_FLAGS = ("--help", "--version", "-h")
 FROZEN_FLAGS = {
     "record": ("--bridge", "--capability", "--cp-object",
-               "--device", "--duration", "--help", "--host-object",
+               "--device", "--duration", "--exercise-sev-guest", "--help", "--host-object",
                "--host-profile", "--journal-callers",
                "--journal-object", "--journal-profile", "--lc-object",
                "--max-events-bytes", "--object", "--observe-after-ms", "--output",
@@ -84,7 +84,7 @@ FROZEN_FORMAT_VALUES = {
 }
 FROZEN_NOVALUE_FLAGS = ("--assessment", "--explain", "--help", "--allow-partial", "--compact", "--full",
                           "--json", "--load-check", "--strict",
-                          "--journal-callers", "--show-samples",
+                          "--journal-callers", "--exercise-sev-guest", "--show-samples",
                           "--no-wait", "--pool-windows", "-h")
 
 # One-line zsh descriptions; flag presence (not these words)
@@ -107,6 +107,7 @@ _ZSH_DESC = {
     "--duration": "capture seconds",
     "--epoch": "caller-asserted epoch",
     "--explain": "explain comparison and next checks",
+    "--exercise-sev-guest": "check the journal hooks by reloading sev-guest",
     "--format": "output format",
     "--full": "full report per refresh",
     "--help": "show help",

@@ -48,6 +48,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 9] = [
             "--cp-object",
             "--device",
             "--duration",
+            "--exercise-sev-guest",
             "--help",
             "--host-object",
             "--host-profile",
@@ -234,7 +235,8 @@ const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 4] = [
     ("profile", &["text", "json"]),
     ("activity", &["text", "json"]),
 ];
-const FROZEN_NOVALUE_FLAGS: [&str; 14] = [
+const FROZEN_NOVALUE_FLAGS: [&str; 15] = [
+    "--exercise-sev-guest",
     "--assessment",
     "--explain",
     "--help",

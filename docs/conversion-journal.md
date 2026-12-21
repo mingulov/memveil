@@ -27,6 +27,31 @@ The capture names the kernel and says that these checks passed. They show that
 the probe reads the right arguments. They do not show that a vendor kept the
 meaning of the functions, and no capture can prove that the kernel is honest.
 
+### Checking the hooks with a real conversion
+
+```sh
+sudo memveil record --capability conversion-journal --exercise-sev-guest --output /tmp/journal --duration 60
+```
+
+With `--exercise-sev-guest`, before the window opens MemVeil attaches a second,
+short-lived set of journal probes and reloads the `sev-guest` module. Its driver
+shares its message pages when it starts and restores them when it stops. The
+check passes when the probes see at least one successful share and one
+successful restore. The module is left as it was found: unloaded and loaded
+again, or loaded and unloaded again. These conversions are not part of the
+capture.
+
+- **Passes:** the capture records `journal.exercise` with the counts it saw.
+- **Fails:** nothing is recorded, and `record` exits 3 with code
+  `journal_exercise_failed`. A failure means the probes did not see the
+  conversions, a conversion failed, or the reload itself failed.
+- **Cannot run:** the module is built in, in use (for example `/dev/sev-guest`
+  is open) or its state cannot be read. The capture goes on and says why.
+
+The flag is off by default, because it briefly removes `/dev/sev-guest`. It
+needs `modprobe` in `/usr/sbin`, `/sbin`, `/usr/bin` or `/bin`. On guests not
+identified as SEV-SNP it refuses.
+
 TDX and Hyper-V guests are not covered by these checks yet and need a named
 profile, as described below.
 
