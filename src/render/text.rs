@@ -1514,7 +1514,7 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
     out
 }
 
-/// A journal open this much shorter than the recording is remarked on.
+/// A journal time or opening delay past this is remarked on.
 const JOURNAL_SHORT_NS: u64 = 100_000_000;
 
 /// How long the journal itself was open, or why that is unknown.
@@ -1546,11 +1546,15 @@ pub(super) fn journal_open_time(
     let length = end - start;
     let mut out = human_seconds(length);
     if recording.saturating_sub(length) > JOURNAL_SHORT_NS {
-        out += &format!(
-            " (journal opened {} after the start of the {} recording)",
-            human_seconds(delay),
-            human_seconds(recording)
-        );
+        let recording = human_seconds(recording);
+        out += &if delay > JOURNAL_SHORT_NS {
+            format!(
+                " (journal opened {} after the start of the {recording} recording)",
+                human_seconds(delay)
+            )
+        } else {
+            format!(" (of the {recording} recording)")
+        };
     }
     Ok(out)
 }

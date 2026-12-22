@@ -28,7 +28,8 @@ but the reader refused:
   recording of the conversion journal alone, or of host interfaces, printed
   none.
 - The journal summary gives the time the journal itself was open instead of the
-  recording's length, and names a late opening. See
+  recording's length. It adds the recording's length when the two differ, and
+  names a late opening. See
   [conversion journal](conversion-journal.md#when-the-journal-listens).
 - A report of a capture that recorded no attempts no longer opens with an
   attempts line; it shows the window.

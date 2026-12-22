@@ -65,8 +65,9 @@ sources both start earlier, so a slow attach leaves the journal less of
 `--duration`.
 
 The report's journal summary gives the time the journal itself was open. When
-that is more than 100 ms shorter than the recording, it also says how long after
-the start the journal opened and how long the recording was. Without a recorded
+that is more than 100 ms shorter than the recording, it also gives the
+recording's length. If the journal opened more than 100 ms after the start, it
+says how long after. Without a recorded
 opening or closing time it says that the open time is unavailable, and why. A
 checkpoint taken while the journal was open counts up to its end.
 
