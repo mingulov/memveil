@@ -5,11 +5,16 @@
 
 use memveil::capture::collector::ClockSource;
 use memveil::capture::direct_map::{
-    NativeTraversal, TraversalBackend, capture_traversal, plan_traversal, resolve_inputs,
+    NativeTraversal, SweepControl, TRAVERSAL_BUDGET, TraversalBackend, capture_traversal,
+    plan_traversal, resolve_inputs,
 };
 use memveil::platform::reader::open_evidence_reader;
 use memveil::platform::runtime::embedded_object;
 
+/// Pages one unequal sweep may be away from the walks around it. Loading or
+/// unloading one BPF program was seen to change up to 4; this is twice that. A
+/// wrong step would miss whole blocks of 512 pages or more.
+const NEAR: u64 = 8;
 const WITNESS: &str = "/sys/module/memveil_shared_witness/parameters";
 
 struct Uptime(std::time::Instant);
@@ -23,7 +28,7 @@ impl ClockSource for Uptime {
 
 /// Mapped and shared pages of one witness walk; shared is `None` without
 /// memory encryption.
-fn witness_walk() -> (u64, Option<u64>) {
+fn witness_walk() -> Pages {
     std::fs::write(format!("{WITNESS}/command"), "walk").expect("witness walks");
     let ledger = std::fs::read_to_string(format!("{WITNESS}/ledger")).expect("ledger");
     let line = ledger.lines().rfind(|line| line.starts_with("walk "));
@@ -34,6 +39,35 @@ fn witness_walk() -> (u64, Option<u64>) {
             .and_then(|value| value.parse().ok())
     };
     (field("mapped=").expect("mapped"), field("shared="))
+}
+
+/// Mapped and shared pages; shared is `None` without memory encryption.
+type Pages = (u64, Option<u64>);
+
+/// True when each number of the sweep lies between the walks around it, give
+/// or take [`NEAR`].
+fn near(before: Pages, swept: Pages, after: Pages) -> bool {
+    let fits = |a: u64, n: u64, b: u64| n + NEAR >= a.min(b) && n <= a.max(b) + NEAR;
+    let shared = match (before.1, swept.1, after.1) {
+        (Some(a), Some(n), Some(b)) => fits(a, n, b),
+        (None, _, None) => true,
+        _ => false,
+    };
+    fits(before.0, swept.0, after.0) && shared
+}
+
+#[test]
+fn a_mismatch_of_one_block_is_not_near() {
+    let at = |mapped, shared| (mapped, Some(shared));
+    assert!(near(at(1000, 90), at(1000, 90), at(1000, 90)));
+    assert!(near(at(1004, 90), at(1002, 91), at(1000, 92)));
+    assert!(near(at(1000, 90), at(992, 98), at(1000, 90)));
+    assert!(near((1000, None), (1001, Some(1001)), (1000, None)));
+    assert!(!near(at(1000, 90), at(991, 90), at(1000, 90)));
+    assert!(!near(at(1000, 90), at(1009, 90), at(1000, 90)));
+    assert!(!near(at(1000, 90), at(1000, 99), at(1000, 90)));
+    assert!(!near(at(1000, 90), at(1000 - 512, 90), at(1000, 90)));
+    assert!(!near(at(1000, 90), at(1000, 90), (1000, None)));
 }
 
 #[test]
@@ -50,8 +84,18 @@ fn live_sweep_is_complete_and_matches_the_witness() {
     for _ in 0..5 {
         let before = witness.then(witness_walk);
         let mut clock = Uptime(std::time::Instant::now());
-        let (record, notes) =
-            capture_traversal(&reader, &mut backend, "live", "live", "live", &mut clock);
+        let (record, notes) = capture_traversal(
+            &reader,
+            &mut backend,
+            "live",
+            "live",
+            "live",
+            &mut clock,
+            &mut SweepControl {
+                budget: TRAVERSAL_BUDGET,
+                stopped: &mut || false,
+            },
+        );
         let after = witness.then(witness_walk);
         let at = &record.outcome;
         let mapped = at.counts.slots_4k + at.counts.leaves_2m * 512 + at.counts.leaves_1g * 262_144;
@@ -65,11 +109,16 @@ fn live_sweep_is_complete_and_matches_the_witness() {
             at.wall_ms,
         );
         assert!(at.complete, "{notes:?}");
-        equal += u32::from(after.is_none_or(|(want, shared)| {
-            mapped == want && shared.is_none_or(|n| n == mapped - at.counts.enc_marked)
-        }));
+        if let (Some(before), Some(after)) = (before, after) {
+            let swept = (mapped, Some(mapped - at.counts.enc_marked));
+            assert!(near(before, swept, after), "sweep and walks disagree");
+            equal += u32::from(mapped == after.0 && (after.1.is_none() || swept.1 == after.1));
+        }
     }
-    assert!(equal >= 3, "{equal} of 5 sweeps equal the witness");
+    if witness {
+        println!("vm-sweep: {equal} of 5 equal");
+        assert!(equal >= 3, "too few sweeps equal the witness");
+    }
 }
 
 #[test]
@@ -83,7 +132,7 @@ fn live_sweep_of_wrong_tables_is_never_complete() {
         plan.base = inputs.base;
         plan.mask = inputs.mask;
         plan.levels = levels;
-        let got = NativeTraversal::new(embedded_object("direct-map")).sweep(&plan);
+        let got = NativeTraversal::new(embedded_object("direct-map")).sweep(&plan, &mut || false);
         assert!(!got.complete);
         got.gaps[0].reason.clone()
     };

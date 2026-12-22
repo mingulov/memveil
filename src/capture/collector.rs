@@ -1022,6 +1022,8 @@ pub struct Collector {
     /// Block stack read with the open context sample.
     context_block: Option<BlockReading>,
     direct_map: Option<direct_map::DirectMapStored>,
+    /// Stop signal read during the opening sweep, for the poll loop.
+    early_stop: Option<SignalOut>,
     context_records: Vec<context_scan::TickRecord>,
     context_samples: u64,
     context_next_ts: u64,
@@ -1344,6 +1346,7 @@ impl Collector {
             mapping: None,
             context: None,
             direct_map: None,
+            early_stop: None,
             context_records: Vec::new(),
             context_block: None,
             context_samples: 0,
@@ -1979,9 +1982,9 @@ impl Collector {
             if self.cfg.has_buffers && !self.cfg.buffers_cell.is_empty() {
                 self.resolve_emit_buffers(writer);
             }
-            return self.error_close(kernel, clock, writer);
+            return self.error_close(kernel, clock, signal, writer);
         }
-        self.normal_close(kernel, clock, writer);
+        self.normal_close(kernel, clock, signal, writer);
         if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
             self.resolve_emit_dma(writer);
         }
@@ -4919,7 +4922,7 @@ impl Collector {
         // The attach baseline anchors the late-attach census
         // before readiness is declared: no workload precedes
         // it, and the readiness checkpoint already carries it.
-        self.run_direct_map_baseline(clock);
+        self.run_direct_map_baseline(clock, signal);
         // Ready means firing is live; R starts a guard later, past in-flight maps.
         // Readiness declares once the baseline window closed, so the
         // readiness checkpoint horizon covers the baseline it carries.
@@ -5256,7 +5259,7 @@ impl Collector {
         let mut gated = false;
         loop {
             if !gated {
-                let sig = signal.check();
+                let sig = self.early_stop.take().unwrap_or_else(|| signal.check());
                 if sig.state == "pending" {
                     self.latch("signal".to_string());
                     return "closed".to_string();
@@ -5850,6 +5853,40 @@ impl Collector {
     }
 }
 
+/// Stop signals in the first part of the closing sweep belong to the stop that
+/// led to it: `timeout`, for one, sends its signal twice.
+const CLOSING_SWEEP_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Watches for a stop signal during one direct-map sweep.
+struct SweepStop<'a, G: SignalSource> {
+    signal: &'a mut G,
+    /// Signals before this are read and dropped.
+    from: std::time::Instant,
+    /// The signal that ended the sweep.
+    seen: Option<SignalOut>,
+}
+
+impl<'a, G: SignalSource> SweepStop<'a, G> {
+    fn new(signal: &'a mut G, grace: std::time::Duration) -> Self {
+        Self {
+            signal,
+            from: std::time::Instant::now() + grace,
+            seen: None,
+        }
+    }
+
+    /// True from the first counted signal on. A broken signal source counts.
+    fn asked(&mut self) -> bool {
+        if self.seen.is_none() {
+            let out = self.signal.check();
+            if out.state != "none" && std::time::Instant::now() >= self.from {
+                self.seen = Some(out);
+            }
+        }
+        self.seen.is_some()
+    }
+}
+
 /// One copy-ring record waiting for its mapping's map record.
 struct HeldCopy {
     ev: Event,
@@ -5870,10 +5907,11 @@ impl Collector {
     }
 
     /// DETACHING -> SETTLE -> DRAINING -> STATS -> CONFIRM.
-    pub fn normal_close<K: KernelSource, C: ClockSource, W: WriterSource>(
+    pub fn normal_close<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
         &mut self,
         kernel: &mut K,
         clock: &mut C,
+        signal: &mut G,
         _writer: &mut W,
     ) {
         self.mark_detach_begin(clock);
@@ -5970,7 +6008,7 @@ impl Collector {
         self.run_context_close(clock);
         // Close direct-map re-measurement, closing the
         // baseline-to-close reconcile window.
-        self.run_direct_map_close(clock);
+        self.run_direct_map_close(clock, signal);
     }
 
     /// Bounded consume-and-count; every record omitted.
@@ -6344,10 +6382,11 @@ impl Collector {
     }
 
     /// ERROR_DETACH -> ERROR_STATS -> FINALIZING; no drain.
-    pub fn error_close<K: KernelSource, C: ClockSource, W: WriterSource>(
+    pub fn error_close<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
         &mut self,
         kernel: &mut K,
         clock: &mut C,
+        signal: &mut G,
         writer: &mut W,
     ) -> RunResult {
         self.mark_detach_begin(clock);
@@ -6410,7 +6449,7 @@ impl Collector {
         // Same close resample as the success path.
         self.run_context_close(clock);
         // Same close re-measurement as the success path.
-        self.run_direct_map_close(clock);
+        self.run_direct_map_close(clock, signal);
         let valid = self.stop_counters_valid();
         self.stop_ctl.sample_counters(valid);
         let t1 = clock.now();
@@ -6902,7 +6941,12 @@ impl Collector {
     /// Gated on the census admission token like the sweep (the
     /// traversal rides census capture); refused outcomes store
     /// as unavailable rows, never as skips.
-    fn run_direct_map_point<C: ClockSource>(&mut self, clock: &mut C, baseline: bool) {
+    fn run_direct_map_point<C: ClockSource, G: SignalSource>(
+        &mut self,
+        clock: &mut C,
+        stop: &mut SweepStop<G>,
+        baseline: bool,
+    ) {
         if self.cfg.census_cell.is_empty() || self.cfg.journal_only {
             return;
         }
@@ -6939,6 +6983,14 @@ impl Collector {
             &self.cfg.census_cell,
             handle,
             clock,
+            &mut direct_map::SweepControl {
+                budget: if baseline {
+                    self.opening_sweep_budget()
+                } else {
+                    direct_map::TRAVERSAL_BUDGET
+                },
+                stopped: &mut || stop.asked(),
+            },
         );
         self.store_direct_map(record, baseline);
     }
@@ -6957,14 +7009,37 @@ impl Collector {
     /// Attach-time interval baseline, ahead of the readiness
     /// checkpoint and the ready line, so no workload precedes it
     /// and the earliest recovery already carries it.
-    fn run_direct_map_baseline<C: ClockSource>(&mut self, clock: &mut C) {
-        self.run_direct_map_point(clock, true);
+    fn run_direct_map_baseline<C: ClockSource, G: SignalSource>(
+        &mut self,
+        clock: &mut C,
+        signal: &mut G,
+    ) {
+        let mut stop = SweepStop::new(signal, std::time::Duration::ZERO);
+        self.run_direct_map_point(clock, &mut stop, true);
+        self.early_stop = stop.seen;
+    }
+
+    /// Time for the opening sweep. With hooks attached their events wait in
+    /// buffers that nobody reads until it ends.
+    fn opening_sweep_budget(&self) -> std::time::Duration {
+        let cfg = &self.cfg;
+        if cfg.has_attempt || cfg.has_journal || cfg.has_lifetimes || cfg.has_dma || cfg.has_buffers
+        {
+            direct_map::TRAVERSAL_COMBINED_BUDGET
+        } else {
+            direct_map::TRAVERSAL_BUDGET
+        }
     }
 
     /// Close-time re-measurement, beside the mapping scan and
     /// context close sample, on success and error paths alike.
-    fn run_direct_map_close<C: ClockSource>(&mut self, clock: &mut C) {
-        self.run_direct_map_point(clock, false);
+    fn run_direct_map_close<C: ClockSource, G: SignalSource>(
+        &mut self,
+        clock: &mut C,
+        signal: &mut G,
+    ) {
+        let mut stop = SweepStop::new(signal, CLOSING_SWEEP_GRACE);
+        self.run_direct_map_point(clock, &mut stop, false);
     }
 
     fn run_mapping_scan<C: ClockSource>(&mut self, clock: &mut C) {
@@ -12359,7 +12434,12 @@ mod tests {
         assert!(made.ok);
         let mut collector = Collector::new(cfg);
         collector.stop_ctl.mark_ready();
-        let result = collector.error_close(&mut kernel, &mut clock, &mut writer);
+        let result = collector.error_close(
+            &mut kernel,
+            &mut clock,
+            &mut ScriptSignal::new(),
+            &mut writer,
+        );
         assert!(collector.detach_begin_ns <= collector.detach_ns);
         assert_eq!(collector.detach_begin_ns, 1000);
         assert_eq!(collector.detach_ns, 2000);
@@ -14918,6 +14998,96 @@ mod tests {
         );
     }
 
+    /// Evidence tree with resolvable traversal inputs.
+    fn traversal_tree(tmp: &TestDir) -> String {
+        let root = format!("{}/tree", tmp.as_str());
+        std::fs::create_dir_all(format!("{root}/proc")).expect("tree");
+        for (name, text) in [
+            ("meta.txt", "arch=x86_64\nrelease=7.2.13\neuid=0\n"),
+            ("proc/iomem", "00100000-3fffffff : System RAM\n"),
+            ("proc/cpuinfo", "flags\t\t: fpu pse\n"),
+            (
+                "proc/kallsyms",
+                "ffffffff9a01b000 t init_top_pgt\n\
+                 ffffffff9c234000 d page_offset_base\n\
+                 ffffffff9d345000 d sme_me_mask\n",
+            ),
+        ] {
+            std::fs::write(format!("{root}/{name}"), text).expect(name);
+        }
+        root
+    }
+
+    #[test]
+    fn stop_during_the_opening_sweep_ends_sweep_and_recording() {
+        // The stop comes while the sweep prepares, so no probe is loaded.
+        let tmp = TestDir::create("memveil-sweep-stop").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/cap", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.direct_map_root = traversal_tree(&tmp);
+        let mut kernel = ScriptKernel::new();
+        zero_snaps(&mut kernel, 0);
+        zero_stats(&mut kernel);
+        let mut clock = ScriptClock::new();
+        clock.step = 1000;
+        clock.add(1000);
+        let mut signal = ScriptSignal::new();
+        signal.add("pending");
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        let refusal = collector.startup(&mut kernel, &mut clock, &mut signal, &mut writer);
+        assert_eq!(refusal, "");
+        let baseline = collector
+            .direct_map
+            .as_ref()
+            .and_then(|stored| stored.baseline.clone())
+            .expect("baseline stored");
+        assert!(!baseline.outcome.complete);
+        assert_eq!(baseline.outcome.gaps[0].reason, "stopped");
+        let checks = signal.checks;
+        let end = collector.poll_loop(&mut kernel, &mut clock, &mut signal, &mut writer);
+        assert_eq!(end, "closed");
+        assert_eq!(collector.stop_reason, "signal");
+        assert_eq!(signal.checks, checks, "the read signal is not lost");
+    }
+
+    #[test]
+    fn closing_sweep_ignores_the_echo_of_its_own_stop() {
+        let mut signal = ScriptSignal::new();
+        signal.add("pending");
+        signal.add("pending");
+        let mut early = super::SweepStop::new(&mut signal, std::time::Duration::from_secs(3600));
+        assert!(!early.asked());
+        let mut late = super::SweepStop::new(&mut signal, std::time::Duration::ZERO);
+        assert!(late.asked());
+        assert!(late.asked(), "one signal is enough");
+        assert_eq!(signal.checks, 2);
+    }
+
+    #[test]
+    fn opening_sweep_is_short_when_events_wait() {
+        use crate::capture::direct_map::{TRAVERSAL_BUDGET, TRAVERSAL_COMBINED_BUDGET};
+        let budget = |edit: fn(&mut CollectorConfig)| {
+            let mut cfg = CollectorConfig {
+                has_attempt: false,
+                ..Default::default()
+            };
+            edit(&mut cfg);
+            Collector::new(cfg).opening_sweep_budget()
+        };
+        assert_eq!(budget(|_| {}), TRAVERSAL_BUDGET);
+        let combined: [fn(&mut CollectorConfig); 5] = [
+            |cfg| cfg.has_attempt = true,
+            |cfg| cfg.has_journal = true,
+            |cfg| cfg.has_lifetimes = true,
+            |cfg| cfg.has_dma = true,
+            |cfg| cfg.has_buffers = true,
+        ];
+        for edit in combined {
+            assert_eq!(budget(edit), TRAVERSAL_COMBINED_BUDGET);
+        }
+    }
+
     #[test]
     fn assemble_two_gap_heavy_sweeps_replay_within_evidence_cap() {
         // Two gap-heavy sweeps budget their traversal diagnostics
@@ -14927,7 +15097,7 @@ mod tests {
         // the reader's session-evidence limit.
         use crate::capture::direct_map::{
             ClassCounts, DirectMapStored, TRAVERSAL_BASELINE_HANDLE, TRAVERSAL_CLOSE_HANDLE,
-            TRAVERSAL_MAX_GAPS, TraversalGap, TraversalOutcome, TraversalRecord, gap_evidence_line,
+            TRAVERSAL_MAX_GAPS, TraversalGap, TraversalOutcome, TraversalRecord, chunk_fault_note,
         };
         use crate::model::encode::encode_session;
         fn heavy(handle: &str) -> TraversalRecord {
@@ -14938,12 +15108,7 @@ mod tests {
                     reason: "chunk-read-failed".to_string(),
                 })
                 .collect();
-            let gap_evidence: Vec<String> = gaps
-                .iter()
-                .map(|gap| {
-                    gap_evidence_line(gap.end_slot.saturating_sub(gap.start_slot), &gap.reason)
-                })
-                .collect();
+            let gap_evidence = vec![chunk_fault_note(u32::MAX); gaps.len()];
             TraversalRecord {
                 outcome: TraversalOutcome {
                     counts: ClassCounts {
@@ -21259,7 +21424,12 @@ mod tests {
         assert!(made.ok);
         let mut collector = Collector::new(cfg);
         collector.stop_ctl.mark_ready();
-        let result = collector.error_close(&mut kernel, &mut clock, &mut writer);
+        let result = collector.error_close(
+            &mut kernel,
+            &mut clock,
+            &mut ScriptSignal::new(),
+            &mut writer,
+        );
         assert_eq!(result.exit_code, 0);
         let s = collector.assemble().expect("assemble");
         assert_unsettled("error-close", &s);
@@ -21335,7 +21505,12 @@ mod tests {
         assert!(made.ok);
         let mut collector = Collector::new(cfg);
         collector.stop_ctl.mark_ready();
-        let result = collector.error_close(&mut kernel, &mut clock, &mut writer);
+        let result = collector.error_close(
+            &mut kernel,
+            &mut clock,
+            &mut ScriptSignal::new(),
+            &mut writer,
+        );
         assert_eq!(result.exit_code, 0);
         let s = collector.assemble().expect("assemble");
         assert_eq!(s.q_terminal.status, "partial", "drain");
@@ -21378,7 +21553,12 @@ mod tests {
         let mut clock = misuse.clock();
         let mut writer = ScriptWriter::new();
         let mut collector = Collector::new(cfg);
-        collector.normal_close(&mut kernel, &mut clock, &mut writer);
+        collector.normal_close(
+            &mut kernel,
+            &mut clock,
+            &mut ScriptSignal::new(),
+            &mut writer,
+        );
         let s = collector.assemble().expect("assemble");
         assert_eq!(s.q_terminal.status, "partial", "misuse");
         assert!(!s.q_terminal.has_loss_count, "misuse");

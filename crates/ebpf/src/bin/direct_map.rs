@@ -18,7 +18,8 @@
 //! userspace gaps the range and restores its counter snapshot), or
 //! -2 (config refused, including unreadable base/mask values).
 //! Frame contents are never read; only table-entry words.
-//! Every class counts base pages; the walk rules are `dm_advance`.
+//! Every class counts base pages; the walk rules are `dm_advance` and
+//! `dm_call_step`, which host tests run too.
 #![no_std]
 #![no_main]
 #![feature(core_intrinsics)]
@@ -32,8 +33,8 @@ use aya_ebpf::{
 };
 use core::ffi::c_void;
 use memveil_ebpf_common::{
-    dm_advance, dm_levels_known, DmConfig, DmWalk, MV_DM_CHUNK_SLOTS, MV_DM_CNT_CALLS,
-    MV_DM_CNT_ENC, MV_DM_CNT_LEN, MV_DM_CONFIG_LEN, MV_DM_ENTRY_TRIES, MV_DM_MAGIC, MV_DM_VERSION,
+    dm_call_end, dm_call_start, dm_call_step, dm_levels_known, DmCall, DmConfig, DmEnv,
+    MV_DM_CHUNK_SLOTS, MV_DM_CNT_LEN, MV_DM_CONFIG_LEN, MV_DM_MAGIC, MV_DM_VERSION,
 };
 
 // The shared wire const must resolve with the expected type; dependency or
@@ -66,70 +67,41 @@ static MV_DM_COUNTS: Array<u64> = Array::with_max_entries(MV_DM_CNT_LEN as u32, 
 /// Assert the config value width the loader geometry check pins.
 const _: usize = MV_DM_CONFIG_LEN;
 
-/// Per-call walk context on the entry stack; the callback moves `slot`.
-struct WalkCtx {
-    /// Next slot to classify.
-    slot: u64,
-    /// Sweep end slot, exclusive.
-    end: u64,
-    /// Table values of this call.
-    walk: DmWalk,
-    /// Set when the entry for `slot` was given up.
-    failed: bool,
-}
-
 /// Read one table-entry word; `None` on a probe fault.
 #[inline(always)]
 fn read_word(addr: u64) -> Option<u64> {
     unsafe { bpf_probe_read_kernel(addr as *const u64).ok() }
 }
 
-/// Add `n` to one total. Keys are below the map length, so a missing
-/// slot is verifier appeasement. Wrapping needs 2^64 pages.
-#[inline(always)]
-fn add(idx: u32, n: u64) {
-    let Some(slot) = MV_DM_COUNTS.get_ptr_mut(idx) else {
-        return;
-    };
-    unsafe {
-        *slot = (*slot).wrapping_add(n);
+/// The walk's view of this probe: kernel memory and the two maps.
+struct Maps;
+
+impl DmEnv for Maps {
+    #[inline(always)]
+    fn read(&self, addr: u64) -> Option<u64> {
+        read_word(addr)
+    }
+    /// Keys are below the map length, so a missing slot is verifier
+    /// appeasement. Wrapping needs 2^64 pages.
+    #[inline(always)]
+    fn add(&mut self, idx: usize, n: u64) {
+        let Some(slot) = MV_DM_COUNTS.get_ptr_mut(idx as u32) else {
+            return;
+        };
+        unsafe {
+            *slot = (*slot).wrapping_add(n);
+        }
+    }
+    #[inline(always)]
+    fn config(&mut self) -> Option<&mut DmConfig> {
+        MV_DM_CONFIG.get_ptr_mut(0).map(|cfg| unsafe { &mut *cfg })
     }
 }
 
-/// Note an entry that settled nothing; true when it is time to give up. The
-/// count is in the map: on the stack the verifier would follow each value.
-#[inline(always)]
-fn in_doubt(slot: u64) -> bool {
-    let Some(cfg) = MV_DM_CONFIG.get_ptr_mut(0) else {
-        return true;
-    };
-    let cfg = unsafe { &mut *cfg };
-    if cfg.fail_slot != slot {
-        cfg.fail_slot = slot;
-        cfg.tries = 0;
-    }
-    cfg.tries += 1;
-    cfg.tries >= MV_DM_ENTRY_TRIES
-}
-
-/// Take one entry. Returns 0 to continue the loop, 1 to stop at the end or
-/// at an entry that settled nothing `MV_DM_ENTRY_TRIES` times.
+/// One step of [`dm_call_step`]; 1 stops the loop.
 #[inline(never)]
 unsafe extern "C" fn walk_one(_index: u32, ctx: *mut c_void) -> u64 {
-    let at = unsafe { &mut *(ctx as *mut WalkCtx) };
-    if at.slot >= at.end {
-        return 1;
-    }
-    let Some(step) = dm_advance(&at.walk, at.slot, at.end, read_word) else {
-        at.failed = in_doubt(at.slot);
-        return at.failed as u64;
-    };
-    add(step.class as u32, step.pages);
-    if step.marked {
-        add(MV_DM_CNT_ENC as u32, step.pages);
-    }
-    at.slot += step.pages;
-    0
+    dm_call_step(unsafe { &mut *(ctx as *mut DmCall) }, &mut Maps) as u64
 }
 
 /// Sweep one call: validate the config, run up to 4096 steps through
@@ -156,9 +128,6 @@ pub fn mv_dm_traverse(_ctx: SkBuffContext) -> i64 {
     if cfg.cursor >= cfg.end {
         return 1;
     }
-    cfg.status = 0;
-    cfg.fail_slot = u64::MAX;
-    cfg.tries = 0;
     // Dereference the live base/mask values through the probe:
     // userspace cannot read kernel memory, so the config
     // carries variable addresses, never values.
@@ -176,39 +145,17 @@ pub fn mv_dm_traverse(_ctx: SkBuffContext) -> i64 {
             return -2;
         }
     };
-    let mut at = WalkCtx {
-        slot: cfg.cursor,
-        end: cfg.end,
-        walk: DmWalk {
-            root: cfg.root,
-            base,
-            mask,
-            levels: cfg.levels,
-        },
-        failed: false,
-    };
+    let mut call = dm_call_start(cfg, base, mask);
     let cb: unsafe extern "C" fn(u32, *mut c_void) -> u64 = walk_one;
     let rc = unsafe {
         bpf_loop(
             MV_DM_CHUNK_SLOTS as u32,
             cb as *mut c_void,
-            &mut at as *mut WalkCtx as *mut c_void,
+            &mut call as *mut DmCall as *mut c_void,
             0,
         )
     };
-    // An entry still in doubt when the steps ran out is not a fault yet.
-    if rc < 0 || at.failed {
-        cfg.status = 1;
-        cfg.fail_slot = at.slot;
-        return -1;
-    }
-    cfg.cursor = at.slot;
-    add(MV_DM_CNT_CALLS as u32, 1);
-    if at.slot >= cfg.end {
-        1
-    } else {
-        0
-    }
+    dm_call_end(&call, rc >= 0, &mut Maps)
 }
 
 /// Required panic handler for the freestanding binary. Probe code must never

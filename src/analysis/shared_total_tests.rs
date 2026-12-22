@@ -2,8 +2,8 @@
 use super::*;
 use crate::analysis::first_run::project;
 use crate::capture::direct_map::{
-    ClassCounts, SweepPlan, TraversalBackend, TraversalOutcome, build_traversal_coverage,
-    build_traversal_sample, capture_traversal,
+    ClassCounts, SweepControl, SweepPlan, TRAVERSAL_BUDGET, TraversalBackend, TraversalOutcome,
+    build_traversal_coverage, build_traversal_sample, capture_traversal,
 };
 use crate::model::{
     exposure::{BaselineSample, CoverageSource},
@@ -386,6 +386,53 @@ fn next_step_fits_the_recorded_evidence() {
 }
 
 #[test]
+fn next_step_names_the_fault_of_the_closing_sweep() {
+    let with = |line: &str, bounded: bool| {
+        let (rep, mut session) = edited(|e| {
+            e.sources[1].status = "partial".into();
+            e.sources[1].reason = "quarantined".into();
+            e.samples[1].bounded = bounded;
+        });
+        session.evidence.push(crate::model::session::EvidenceItem {
+            item_type: "provenance".into(),
+            source: "direct-map-census".into(),
+            interpretation: line.into(),
+        });
+        next(&(rep, session))
+    };
+    for (line, want) in [
+        (
+            "direct-map-close: sweep retries: 2 (chunk-read-failed, coverage-mismatch)",
+            "page tables",
+        ),
+        (
+            "direct-map-close: sweep retries: 1 (coverage-mismatch)",
+            "did not add up",
+        ),
+        (
+            "direct-map-close: gaps: 1 (memory-changed), up to 4 GiB",
+            "added to or removed",
+        ),
+        (
+            "direct-map-close: gaps: 1 (stopped), up to 4 GiB",
+            "stop signal",
+        ),
+    ] {
+        assert!(with(line, false).contains(want), "{line}");
+        assert!(!with(line, false).contains("limit"), "{line}");
+        assert!(with(line, true).contains(want), "{line}");
+        assert!(with(line, true).contains("limit"), "{line}");
+    }
+    // The opening sweep and a plain limit change nothing.
+    for line in [
+        "direct-map-baseline: sweep retries: 1 (chunk-read-failed)",
+        "direct-map-close: gaps: 1 (over-budget), up to 4 GiB",
+    ] {
+        assert!(with(line, true).starts_with("The sweep reached its limit"));
+    }
+}
+
+#[test]
 fn next_step_of_every_other_refusal() {
     let platform = |mode: &str, detection: &str| {
         let (rep, mut session) = guest();
@@ -439,7 +486,7 @@ fn next_step_of_every_other_refusal() {
 struct Eager;
 
 impl TraversalBackend for Eager {
-    fn sweep(&mut self, plan: &SweepPlan) -> TraversalOutcome {
+    fn sweep(&mut self, plan: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
         let span = plan.end_slot - plan.start_slot;
         TraversalOutcome {
             counts: ClassCounts {
@@ -487,6 +534,10 @@ fn recorded_with_iomem(iomem: &str) -> Pair {
         "sev-snp",
         "direct-map-close",
         &mut clock,
+        &mut SweepControl {
+            budget: TRAVERSAL_BUDGET,
+            stopped: &mut || false,
+        },
     );
     edited(|e| {
         e.sources[1] = build_traversal_coverage(

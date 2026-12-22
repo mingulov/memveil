@@ -4,10 +4,10 @@
 
 Boots one kernel image with virtme-ng and runs the root-only tests
 tests/direct_map_live.rs there: every sweep must be complete, a sweep of
-wrong tables must not be, and with --witness the counts must equal the
-walk of memveil_shared_witness.ko, built for that kernel. --la57
-emulates a CPU with 5-level page tables (slow, no /dev/kvm needed).
-Needs vng and qemu.
+wrong tables must not be. With --witness the counts of 3 of 5 sweeps must
+equal the walk of memveil_shared_witness.ko, built for that kernel, and
+the others must be within a few pages of it. --la57 emulates a CPU
+with 5-level page tables (slow, no /dev/kvm needed). Needs vng and qemu.
 
 Exit 0 when the tests pass with the asked page-table levels, 1 when
 not, 2 on bad usage.
@@ -79,13 +79,16 @@ def main(argv):
     levels = 5 if args.la57 and "no5lvl" not in args.append else 4
     lines = [line for line in proc.stdout.splitlines()
              if "vm-sweep: levels=" in line]
+    equal = [line.split("vm-sweep: ")[1] for line in proc.stdout.splitlines()
+             if line.endswith(" of 5 equal")]
     ok = (proc.returncode == 0 and "test result: ok. 2 passed" in proc.stdout
           and lines
           and all("levels=%d " % levels in line for line in lines)
-          and not (args.witness and any("witness=None.." in x for x in lines)))
+          and len(equal) == (1 if args.witness else 0))
     print("vm-sweep: %s: %d-level page tables, %s"
           % ("PASS" if ok else "FAIL", levels,
-             "compared with the witness" if args.witness else "no witness"))
+             "witness: %s" % (equal or ["no comparison"])[0]
+             if args.witness else "no witness"))
     return 0 if ok else 1
 
 

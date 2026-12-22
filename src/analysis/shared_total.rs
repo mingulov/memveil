@@ -181,15 +181,78 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
         "no-encrypted-pages-seen" => {
             "No page carries the encryption mark, so the sweep cannot tell shared from private."
         }
-        "sweep-incomplete" => sweep_step(&session.exposure),
+        "sweep-incomplete" => sweep_step(session),
         _ => "Record again and let the recording finish.",
     }
 }
 
-fn sweep_step(exposure: &SessionExposure) -> &'static str {
-    let Some((row, close)) = closing_row(exposure) else {
+/// Why the closing sweep, or a try before it, failed: the first known fault in
+/// the lines the recorder wrote about it.
+fn sweep_fault(session: &Session) -> Option<&'static str> {
+    const FAULTS: [&str; 4] = [
+        "stopped",
+        "memory-changed",
+        "chunk-read-failed",
+        "coverage-mismatch",
+    ];
+    session
+        .evidence
+        .iter()
+        .filter(|item| item.source == TRAVERSAL_SOURCE_ID)
+        .find_map(|item| {
+            let line = item.interpretation.strip_prefix(TRAVERSAL_CLOSE_HANDLE)?;
+            line.split(['(', ')', ',', ' '])
+                .find_map(|word| FAULTS.into_iter().find(|fault| *fault == word))
+        })
+}
+
+/// The text, with the limit named too when the sweep also reached it.
+macro_rules! also_limit {
+    ($bounded:expr, $text:literal) => {
+        if $bounded {
+            concat!(
+                $text,
+                " The sweep also reached its limit, 16 TiB or 30 seconds."
+            )
+        } else {
+            $text
+        }
+    };
+}
+
+fn sweep_step(session: &Session) -> &'static str {
+    let Some((row, close)) = closing_row(&session.exposure) else {
         return "The recording has no usable closing sweep. Record again and let it finish.";
     };
+    let hidden = matches!(row.reason.as_str(), "access-denied" | "no-safe-source");
+    match sweep_fault(session) {
+        _ if hidden => {}
+        Some("stopped") => {
+            return also_limit!(
+                close.bounded,
+                "A second stop signal ended the closing sweep. Record again and let it finish after the first one."
+            );
+        }
+        Some("memory-changed") => {
+            return also_limit!(
+                close.bounded,
+                "Memory was added to or removed from this guest during the sweep. Record again when that is over."
+            );
+        }
+        Some("chunk-read-failed") => {
+            return also_limit!(
+                close.bounded,
+                "The sweep could not read some page tables, or they changed while it read them. Record again when the guest is less busy; if it repeats, check doctor --capability census."
+            );
+        }
+        Some(_) => {
+            return also_limit!(
+                close.bounded,
+                "The counts of the sweep did not add up. Record again; if it repeats, check doctor --capability census."
+            );
+        }
+        None => {}
+    }
     // A sweep that never started has a better reason than its limit.
     if close.bounded && row.status != "unavailable" {
         return "The sweep reached its limit, 16 TiB or 30 seconds, before the end of this guest's memory. Recording again under the same load will not help.";
