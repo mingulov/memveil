@@ -1607,3 +1607,28 @@ fn top_refuses_a_journal_recorded_with_other_sources() {
     assert!(out.stdout.is_empty(), "no block before the refusal");
     assert!(diagnostic.contains("memveil report"), "{diagnostic}");
 }
+
+#[test]
+fn mixed_journal_verdict_borrows_no_other_sources_loss() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(MIXED);
+    let raw = std::fs::read(dir.join("session.json")).expect("mixed session");
+    let mut session = parse_session(&raw).expect("mixed session parses");
+    // Five records known lost on the attempt channel.
+    session.q_detail.status = "partial".to_string();
+    session.q_detail.has_loss_count = true;
+    session.q_detail.loss_count = 5;
+    let end = session.window_end_ns;
+    let mut analyzer = JournalAnalyzer::new(session);
+    let events = std::fs::read_to_string(dir.join("events.ndjson")).expect("mixed events");
+    for line in events.lines() {
+        let event = parse_event(line.as_bytes()).expect("mixed line parses");
+        if event.has_journal && event.journal_version {
+            analyzer.consume(&event).expect("journal line reduces");
+        }
+    }
+    let reduced = analyzer.finish(end, false).expect("journal reduction");
+    let verdict = &reduced.report.verdict;
+    assert_eq!(verdict.name, "partial_unknown_loss");
+    assert_eq!(verdict.loss_ratio_bps, 0, "another source's loss");
+    assert_eq!(reduced.report.detail_delivered, 2);
+}
