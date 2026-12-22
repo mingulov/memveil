@@ -1544,6 +1544,16 @@ pub fn journal_summary_lines(rep: &Report, summary: &JournalSummary) -> Vec<Stri
     lines
 }
 
+/// The nonzero journal loss counters as `name=count`, or empty.
+pub(super) fn journal_losses_text(summary: &JournalSummary) -> String {
+    let rows: Vec<String> = summary
+        .losses
+        .iter()
+        .map(|(name, count)| format!("{name}={}", format_u64(*count)))
+        .collect();
+    rows.join(", ")
+}
+
 fn journal_censored_text(summary: &JournalSummary) -> String {
     match summary.censored {
         Some(n) => format_u64(n),
@@ -1670,6 +1680,10 @@ pub fn render_journal_text(
     out.push_str(&format_u64(summary.unmatched_exits));
     out.push_str("\n  censored: ");
     out.push_str(&journal_censored_text(summary));
+    if !summary.losses.is_empty() {
+        out.push_str("\n  loss counters: ");
+        out.push_str(&journal_losses_text(summary));
+    }
     out.push_str("\n  requested bytes: ");
     out.push_str(&journal_bytes_text(summary));
     out.push_str("\n  shared bytes: unavailable (");
@@ -1740,6 +1754,11 @@ pub fn render_journal_compact(rep: &Report, summary: &JournalSummary) -> String 
         None => out.push_str("unavailable"),
     }
     out.push('\n');
+    if !summary.losses.is_empty() {
+        out.push_str("loss counters: ");
+        out.push_str(&journal_losses_text(summary));
+        out.push('\n');
+    }
     out.push_str("detail: ");
     out.push_str(&rep.q_detail.status);
     if rep.q_detail.has_loss_count {

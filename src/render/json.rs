@@ -734,9 +734,22 @@ pub fn render_journal_json(rep: &Report, summary: &JournalSummary, device_filter
     ));
     out.push_str("    \"shared_bytes\": null,\n");
     out.push_str("    \"unreverted_ranges\": null,\n");
-    out.push_str(&format!(
-        "    \"state_reason\": \"{JOURNAL_STATE_REASON}\"\n"
-    ));
+    out.push_str(&format!("    \"state_reason\": \"{JOURNAL_STATE_REASON}\""));
+    // Present only when a counter is nonzero.
+    if !summary.losses.is_empty() {
+        let rows: Vec<String> = summary
+            .losses
+            .iter()
+            .map(|(name, count)| {
+                format!(
+                    "{{\"counter\": \"{name}\", \"count\": \"{}\"}}",
+                    format_u64(*count)
+                )
+            })
+            .collect();
+        out.push_str(&format!(",\n    \"losses\": [{}]", rows.join(", ")));
+    }
+    out.push('\n');
     out.push_str("  }\n");
     out.push_str("}\n");
     out

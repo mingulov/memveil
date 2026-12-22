@@ -36,7 +36,7 @@
 
 | channel | status | loss | scope | reason |
 | --- | --- | --- | --- | --- |
-| detail | complete_for_scope | 0 | synthetic journal results | Authored metadata; never a real-platform admission. |
+| detail | partial | unknown | synthetic journal results | A journal loss counter is nonzero or unavailable |
 | aggregate | unavailable | unknown | counter snapshots | No counter snapshots in this fixture. |
 | correlation | unavailable | unknown | region lifetimes | No region lifetime source. |
 | baseline | unavailable | unknown | global journal baseline | Request-only source; pre-window state and global closure are unproved. |
@@ -51,6 +51,7 @@
 | failures | 0 |
 | unmatched exits | 0 |
 | censored | 1 |
+| loss counters | censored=1 |
 | requested bytes | 4096 |
 | shared bytes | unavailable (request_only_source) |
 | unreverted ranges | unavailable (request_only_source) |
@@ -64,7 +65,9 @@
 
 ## Findings
 
-none
+| severity | code | explanation | scope | limitations | refs |
+| --- | --- | --- | --- | --- | --- |
+| warning | CAPTURE_INCOMPLETE | Capture incomplete: Detail evidence incomplete: A journal loss counter is nonzero or unavailable. | global conversion journal | Counts exclude missing evidence. Terminal completeness requires a proven settlement protocol; repeating a capture does not by itself establish settlement. | channel:detail |
 
 ## Limitations
 

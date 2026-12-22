@@ -20,6 +20,9 @@ but the reader refused:
   other capabilities before recording, instead of failing after it; replay of
   such a capture points to `report`.
 - Journal verdicts count the delivered records instead of always saying 0.
+- The journal's loss comes from its own counters. It is zero only when all of
+  them are present and zero, and a report names any nonzero one. Beside other
+  sources, the journal block no longer shows their quality as its own.
 - `record` and `top` refuse `--device` together with the conversion journal.
   They used to finish a capture that could not be opened.
 - Help and documentation give one statement of where live collection stands,

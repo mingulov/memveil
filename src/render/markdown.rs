@@ -15,7 +15,7 @@
 use super::context::{measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use super::text::{
-    attestation_text, escape_text, exposure_operation_marker, integrity_line,
+    attestation_text, escape_text, exposure_operation_marker, integrity_line, journal_losses_text,
     journal_summary_lines, push_exposure_fact_window, summary_lines, verdict_line,
 };
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
@@ -602,6 +602,12 @@ pub fn render_journal_markdown(
                 escape_markdown(&summary.censored_reason)
             ),
         )),
+    }
+    if !summary.losses.is_empty() {
+        out.push_str(&journal_measure_row(
+            "loss counters",
+            &escape_markdown(&journal_losses_text(summary)),
+        ));
     }
     match summary.requested_bytes {
         Some(n) => out.push_str(&journal_measure_row("requested bytes", &format_u64(n))),

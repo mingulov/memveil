@@ -92,7 +92,39 @@ impl Default for JournalSession {
     }
 }
 
+/// Positions of the counters that each mean missing journal evidence:
+/// unmatched exits, censored, the exhaustions, ring drops, invalid
+/// records and missed callbacks.
+const LOSS_COUNTERS: std::ops::Range<usize> = 3..JOURNAL_COUNTER_COUNT;
+
 impl JournalSession {
+    /// True only when every loss counter is present and zero.
+    pub fn loss_free(&self) -> bool {
+        LOSS_COUNTERS
+            .into_iter()
+            .all(|i| self.counters.get(i).is_some_and(|c| c.has && c.value == 0))
+    }
+
+    /// The nonzero loss counters, in the frozen order.
+    pub fn losses(&self) -> Vec<(&'static str, u64)> {
+        LOSS_COUNTERS
+            .into_iter()
+            .filter_map(|i| match self.counters.get(i) {
+                Some(c) if c.has && c.value != 0 => Some((journal_counter_name(i), c.value)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Records known to be missing: a lower bound on journal loss.
+    /// Ring drops and invalid records never reach the stream.
+    pub fn dropped_records(&self) -> u64 {
+        self.losses()
+            .iter()
+            .filter(|(name, _)| matches!(*name, "ring_drops" | "invalid_records"))
+            .fold(0, |sum, (_, value)| sum.saturating_add(*value))
+    }
+
     /// Validate the block against the 0.2.0 session contract.
     pub fn validate(&self) -> Result<(), ValidationError> {
         check_bounded_text(&self.profile_id, 1, 128, "journal profile")?;

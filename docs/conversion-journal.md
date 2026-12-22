@@ -425,6 +425,16 @@ All u64 values are canonical decimal strings, bounded by u64. Signed native ints
 are JSON numbers. No persisted operation token is zero. Source correlation is
 `direct` for admitted entry membership and `unpaired` for unmatched exits.
 
+A report calls the journal's loss zero only when `unmatched_exits`, `censored`,
+the three exhaustion counters, `ring_drops`, `invalid_records` and
+`missed_callbacks` are all present and zero. Otherwise the loss is unknown:
+the verdict is `partial_unknown_loss`, `ring_drops` plus `invalid_records` give
+its lower bound, and the journal block names each nonzero counter (`losses` in
+JSON). Live capture does not read `missed_callbacks`, so a live journal's loss
+is never a known zero. Beside other sources, the journal block's detail,
+aggregate, correlation and baseline channels describe the journal only; the
+other sources report their own.
+
 The report's journal summary separates requests, native successes/failures,
 unmatched exits and censored calls. Nullable `censored` and `requested_bytes`
 values have matching `censored_reason` and `requested_bytes_reason`; known
