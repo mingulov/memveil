@@ -6,7 +6,8 @@ Boots one kernel image with virtme-ng and runs the root-only tests
 tests/direct_map_live.rs there: every sweep must be complete, a sweep of
 wrong tables must not be. With --witness the counts of 3 of 5 sweeps must
 equal the walk of memveil_shared_witness.ko, built for that kernel, and
-the others must be within a few pages of it. --la57 emulates a CPU
+the others must be within a few pages of it, and shares and returns of
+the module must be recorded with their pages. --la57 emulates a CPU
 with 5-level page tables (slow, no /dev/kvm needed). Needs vng and qemu.
 
 Exit 0 when the tests pass with the asked page-table levels, 1 when
@@ -81,7 +82,9 @@ def main(argv):
              if "vm-sweep: levels=" in line]
     equal = [line.split("vm-sweep: ")[1] for line in proc.stdout.splitlines()
              if line.endswith(" of 5 equal")]
-    ok = (proc.returncode == 0 and "test result: ok. 2 passed" in proc.stdout
+    named = "vm-sweep: 3 calls named their pages" in proc.stdout
+    ok = (proc.returncode == 0 and "test result: ok. 3 passed" in proc.stdout
+          and named == bool(args.witness)
           and lines
           and all("levels=%d " % levels in line for line in lines)
           and len(equal) == (1 if args.witness else 0))
