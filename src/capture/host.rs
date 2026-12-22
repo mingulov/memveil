@@ -35,8 +35,8 @@ use crate::model::session::MAX_OBJECT_STATE_EVIDENCE;
 use crate::platform::artifact_files::join_root;
 use crate::platform::btf::{read_btf_func_sig, resolve_btf_member};
 use crate::platform::evidence::{
-    GuestInfo, HypervInfo, detect_environment, platform_cell_for_environment, topology_matches,
-    unknown_guest_hint,
+    GuestInfo, HypervInfo, detect_environment, guest_conflict_detail,
+    platform_cell_for_environment, topology_matches, unknown_guest_hint,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::host_profile::{
@@ -149,7 +149,7 @@ pub struct HostRuntimeEvidence {
     pub object_sha256: String,
     /// Observed guest technology, or "" when undetectable.
     pub guest_tech: String,
-    /// Guest verdict contradiction, or "" when none.
+    /// Guest verdict contradiction as refusals show it, or "" when none.
     pub guest_conflict: String,
     /// True when a fixture-only guest assertion contributed.
     pub guest_asserted: bool,
@@ -1106,12 +1106,8 @@ pub fn gather_host_evidence(
     let (guest_tech, guest_conflict, guest_asserted, hyperv) = match &reader {
         Some(reader) => {
             let env = detect_environment(reader);
-            (
-                env.guest.tech,
-                env.guest.conflict,
-                env.guest.asserted,
-                env.hyperv,
-            )
+            let conflict = guest_conflict_detail(&env.guest);
+            (env.guest.tech, conflict, env.guest.asserted, env.hyperv)
         }
         None => (String::new(), String::new(), false, HypervInfo::default()),
     };

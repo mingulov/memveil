@@ -237,6 +237,17 @@ fn row<'a>(
 }
 
 #[test]
+fn gathered_conflict_asks_for_root_when_evidence_is_unreadable() {
+    let binding = staged_snp_binding();
+    let root = format!(
+        "{}/tests/fixtures/gate/cc-vmpl-denied-nonode",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let conflict = gather_host_evidence(&root, None, &binding).guest_conflict;
+    assert!(conflict.contains("sudo"), "{conflict}");
+}
+
+#[test]
 fn guest_asserted_root_assembles_synthetic_session() {
     // The full gather-to-admit-to-assemble chain over the
     // user-asserted-snp root: gather carries the guest

@@ -55,7 +55,7 @@ use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
 use crate::platform::btf::read_object_map_bytes;
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, PreflightFacts, detect_environment,
-    platform_cell_for_capability, unknown_cell_remedy,
+    platform_cell_for_capability, unknown_cell_reason, unknown_cell_remedy,
 };
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
@@ -1840,10 +1840,7 @@ fn assess_doctor_inner(
         let cell = platform_cell_for_capability(cap, &env.guest, &env.hyperv);
         if is_planned_capability(cap) && cell.is_none() {
             entry.status = "unavailable".to_string();
-            entry.reason = format!(
-                "platform cell unknown for {cap}: guest tech {}",
-                env.guest.tech
-            );
+            entry.reason = unknown_cell_reason(cap, &env.guest);
             entry.reason_code = "profile".to_string();
             entry.remedy = unknown_cell_remedy(&env.guest, &env.hyperv);
             out.caps.push(entry);
@@ -5869,6 +5866,35 @@ mod tests {
         assert_eq!(rep.caps[0].id, "mapping-inventory");
         assert_ne!(rep.caps[0].status, "unsupported");
         assert_ne!(rep.caps[0].reason_code, "unsupported");
+    }
+
+    #[test]
+    fn doctor2_conflict_rows_match_record() {
+        for root in ["snp-device-no-node", "snp-device-vmpl-no-node"] {
+            for cap in [
+                "census",
+                "mapping-inventory",
+                "exposure-context",
+                "dma-paths",
+                "shared-buffers",
+            ] {
+                let rep = assess_doctor(&doctor2_opts(
+                    fx(root),
+                    profiles_dir(),
+                    cap,
+                    &elf("ok.o"),
+                    &elf("lc-ok.o"),
+                    &elf("cp-ok.o"),
+                ));
+                assert_eq!(rep.caps.len(), 1, "{root}/{cap}");
+                assert_eq!(rep.caps[0].status, "unavailable", "{root}/{cap}");
+                assert!(
+                    rep.caps[0].reason.contains("load the sev-guest module"),
+                    "{root}/{cap}: {}",
+                    rep.caps[0].reason
+                );
+            }
+        }
     }
 
     #[test]

@@ -62,7 +62,8 @@ use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, detect_environment,
-    platform_cell_for_capability, topology_matches, unknown_cell_remedy, unknown_guest_hint,
+    guest_conflict_detail, platform_cell_for_capability, topology_matches, unknown_cell_reason,
+    unknown_cell_remedy, unknown_guest_hint,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
@@ -1510,7 +1511,7 @@ pub(crate) fn lifetimes_runtime_decision(
                     tech => tech,
                 };
                 let fix = if found == "unknown" {
-                    unknown_guest_hint(&guest.conflict)
+                    unknown_guest_hint(&guest_conflict_detail(guest))
                 } else {
                     "run inside an SEV-SNP guest".to_string()
                 };
@@ -3007,10 +3008,7 @@ fn exposure_cell(
     }
     match platform_cell_for_capability(cap, guest, hyperv) {
         Some(cell) => Ok(cell.to_string()),
-        None => Err(format!(
-            "platform cell unknown for {cap}: guest tech {}",
-            guest.tech
-        )),
+        None => Err(unknown_cell_reason(cap, guest)),
     }
 }
 
@@ -4561,6 +4559,14 @@ mod tests {
         };
         let refusal = lifetimes_runtime_decision(&guest, &absent, "snp", "").expect("refuses");
         assert_eq!(refusal.fix, "load the sev-guest module");
+        // Unreadable evidence beside it still needs root.
+        let guest = GuestInfo {
+            signals: vec!["sev-vmpl:denied".to_string()],
+            ..guest
+        };
+        let refusal = lifetimes_runtime_decision(&guest, &absent, "snp", "").expect("refuses");
+        assert!(refusal.fix.contains("load the sev-guest module"));
+        assert!(refusal.fix.contains("sudo"), "{}", refusal.fix);
     }
 
     #[test]
@@ -5780,6 +5786,39 @@ mod tests {
             out.diagnostic
         );
         assert!(out.trusted);
+    }
+
+    #[test]
+    fn service_run_conflict_is_named_per_capability() {
+        // A contradicted guest refuses with the contradiction, so an
+        // unloaded sev-guest module names its remedy.
+        for root in ["snp-device-no-node", "snp-device-vmpl-no-node"] {
+            for cap in [
+                "census",
+                "mapping-inventory",
+                "exposure-context",
+                "dma-paths",
+                "shared-buffers",
+            ] {
+                let mut opts = run_opts();
+                opts.capabilities = cap.to_string();
+                let mut writer = NullWriter;
+                let out = run_collector_with(
+                    &fixture(&format!("tests/fixtures/capabilities/{root}")),
+                    "/nonexistent-profiles-dir-xyz",
+                    opts,
+                    &mut writer,
+                );
+                assert_eq!(out.exit_code, EXIT_REFUSAL, "{root}/{cap}");
+                assert!(
+                    out.diagnostic
+                        .contains(&format!("platform cell unknown for {cap}"))
+                        && out.diagnostic.contains("load the sev-guest module"),
+                    "{root}/{cap}: {}",
+                    out.diagnostic
+                );
+            }
+        }
     }
 
     #[test]

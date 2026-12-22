@@ -242,6 +242,35 @@ mkdir -p "$ROOT/snp-device-vmpl/dev" \
 printf '0\n' > "$ROOT/snp-device-vmpl/sys/devices/system/cpu/sev/vmpl"
 sev_device snp-device-vmpl
 
+base_fixture snp-device-vmpl-no-node
+mkdir -p "$ROOT/snp-device-vmpl-no-node/sys/devices/system/cpu/sev"
+printf '0\n' > "$ROOT/snp-device-vmpl-no-node/sys/devices/system/cpu/sev/vmpl"
+sev_device snp-device-vmpl-no-node
+
+base_fixture snp-device-flags
+mkdir -p "$ROOT/snp-device-flags/dev"
+: > "$ROOT/snp-device-flags/dev/sev-guest"
+write_cpuinfo "$ROOT/snp-device-flags/proc/cpuinfo" " sme sev sev_snp"
+sev_device snp-device-flags
+
+base_fixture snp-device-sev-classic
+mkdir -p "$ROOT/snp-device-sev-classic/dev"
+: > "$ROOT/snp-device-sev-classic/dev/sev-guest"
+write_cpuinfo "$ROOT/snp-device-sev-classic/proc/cpuinfo" " sme sev"
+sev_device snp-device-sev-classic
+
+base_fixture snp-vmpl-tdx-node
+mkdir -p "$ROOT/snp-vmpl-tdx-node/dev" \
+  "$ROOT/snp-vmpl-tdx-node/sys/devices/system/cpu/sev"
+: > "$ROOT/snp-vmpl-tdx-node/dev/tdx_guest"
+write_cpuinfo "$ROOT/snp-vmpl-tdx-node/proc/cpuinfo" " tdx_guest"
+printf '0\n' > "$ROOT/snp-vmpl-tdx-node/sys/devices/system/cpu/sev/vmpl"
+
+base_fixture snp-vmpl-tdx-flag
+mkdir -p "$ROOT/snp-vmpl-tdx-flag/sys/devices/system/cpu/sev"
+write_cpuinfo "$ROOT/snp-vmpl-tdx-flag/proc/cpuinfo" " tdx_guest"
+printf '0\n' > "$ROOT/snp-vmpl-tdx-flag/sys/devices/system/cpu/sev/vmpl"
+
 base_fixture snp-device-hyperv
 mkdir -p "$ROOT/snp-device-hyperv/dev" \
   "$ROOT/snp-device-hyperv/sys/bus/vmbus"

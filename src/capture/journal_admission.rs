@@ -44,7 +44,7 @@ use crate::model::journal::{
 };
 use crate::platform::artifact_files::join_root;
 use crate::platform::evidence::{
-    HypervInfo, detect_environment, topology_matches, unknown_guest_hint,
+    HypervInfo, detect_environment, guest_conflict_detail, topology_matches, unknown_guest_hint,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::{
@@ -82,7 +82,7 @@ pub struct JournalRuntimeEvidence {
     pub object_sha256: String,
     /// Observed guest technology, or "" when undetectable.
     pub guest_tech: String,
-    /// Guest verdict contradiction, or "" when none.
+    /// Guest verdict contradiction as refusals show it, or "" when none.
     pub guest_conflict: String,
     /// Observed Hyper-V topology verdict.
     pub hyperv: HypervInfo,
@@ -389,7 +389,8 @@ pub fn gather_journal_evidence(
     let (guest_tech, guest_conflict, hyperv) = match open_evidence_reader(root) {
         Ok(reader) => {
             let env = detect_environment(&reader);
-            (env.guest.tech, env.guest.conflict, env.hyperv)
+            let conflict = guest_conflict_detail(&env.guest);
+            (env.guest.tech, conflict, env.hyperv)
         }
         Err(_) => (String::new(), String::new(), HypervInfo::default()),
     };
@@ -547,6 +548,23 @@ mod tests {
         let mut evidence = good;
         evidence.hyperv.present = "present".to_string();
         assert_eq!(admit(&evidence).0, JOURNAL_PEER_TOPOLOGY_NOT_BOUND);
+    }
+
+    #[test]
+    fn gathered_conflict_asks_for_root_when_evidence_is_unreadable() {
+        let (binding, _) = live_pair();
+        let gather = |root: &str| gather_journal_evidence(root, None, &binding).guest_conflict;
+        let denied = gather(&crate::platform::test_support::gate_fixture(
+            "cc-vmpl-denied-nonode",
+        ));
+        assert!(denied.contains("sudo"), "{denied}");
+        let readable = gather(&crate::platform::test_support::gate_fixture(
+            "cc-vmpl-nonode",
+        ));
+        assert!(
+            !readable.is_empty() && !readable.contains("sudo"),
+            "{readable}"
+        );
     }
 
     #[test]

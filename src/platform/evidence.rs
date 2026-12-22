@@ -35,7 +35,9 @@
 //!   vmpl content `0`..`3` affirms snp, while denied or
 //!   malformed content keeps the conflict. With no guest node at
 //!   all, a readable or denied vmpl node means unknown plus a
-//!   conflict, never ordinary.
+//!   conflict, never ordinary. A vmpl node that is not denied
+//!   contradicts a tdx-guest node, and any vmpl node contradicts a
+//!   lone `tdx_guest` flag.
 //! - The `sev-guest` platform device ([`P_SEV_DEVICE`]) is the same
 //!   kernel's proof where `sev/vmpl` does not exist (existence only):
 //!   with a sev-guest node, no technology flags and no vmpl node,
@@ -474,6 +476,37 @@ pub fn unknown_cell_remedy(guest: &GuestInfo, hyperv: &HypervInfo) -> String {
     denied_guest_node(guest, hyperv).map_or_else(String::new, |node| {
         format!("rerun with sudo: this user cannot read {node}, so the guest type is unverified")
     })
+}
+
+/// The guest contradiction as a refusal shows it, `""` when none.
+///
+/// Guest evidence this user could not read may settle it, so then it
+/// asks for `sudo` too.
+pub fn guest_conflict_detail(guest: &GuestInfo) -> String {
+    let unread = guest.signals.iter().any(|s| {
+        s.ends_with(":denied")
+            && ["sev-", "tdx-", "cpu-flags:"]
+                .iter()
+                .any(|source| s.starts_with(source))
+    });
+    if unread && !guest.conflict.is_empty() {
+        format!(
+            "{}; some guest evidence is unreadable, rerun with sudo",
+            guest.conflict
+        )
+    } else {
+        guest.conflict.clone()
+    }
+}
+
+/// Why no platform cell covers `cap`, contradiction included.
+pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo) -> String {
+    let reason = format!("platform cell unknown for {cap}: guest tech {}", guest.tech);
+    if guest.conflict.is_empty() {
+        reason
+    } else {
+        format!("{reason} ({})", guest_conflict_detail(guest))
+    }
 }
 
 /// How an SNP-only source names a guest whose type is unknown.
@@ -1138,6 +1171,7 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
         signals.push("tsm:present".to_string());
     }
     let vmpl_sig = vmpl_signal(reader);
+    let vmpl_present = !vmpl_sig.is_empty() && vmpl_sig != "sev-vmpl:denied";
     let device_sig = sev_device_signal(reader);
     let device_present = device_sig == "sev-device:present";
     let cpu = scan.cpu;
@@ -1212,6 +1246,12 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
         if device_present {
             conflict = "tdx-guest node present with sev-guest platform device".to_string();
             signals.push(device_sig.to_string());
+            if vmpl_present {
+                signals.push(vmpl_sig.clone());
+            }
+        } else if vmpl_present {
+            conflict = "tdx-guest node present with sev vmpl node".to_string();
+            signals.push(vmpl_sig.clone());
         } else if !flags_ok {
             conflict = String::new();
         } else if has_sev || has_snp {
@@ -1229,10 +1269,17 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
         }
     } else if !vmpl_sig.is_empty() {
         tech = "unknown".to_string();
-        conflict = "sev vmpl node present without sev-guest node:\
-             \u{20}SNP guest with attestation device absent"
-            .to_string();
+        conflict = if has_tdx {
+            "sev vmpl node present with tdx_guest cpu flag".to_string()
+        } else {
+            "sev vmpl node present without sev-guest node:\
+             \u{20}SNP guest with attestation device absent, load the sev-guest module"
+                .to_string()
+        };
         signals.push(vmpl_sig.clone());
+        if !device_sig.is_empty() {
+            signals.push(device_sig.to_string());
+        }
     } else if device_present {
         conflict = if has_tdx {
             "sev-guest platform device present with tdx_guest cpu flag".to_string()
@@ -2624,7 +2671,7 @@ mod tests {
         assert_eq!(
             nonode.guest.conflict,
             "sev vmpl node present without sev-guest node:\
-             \u{20}SNP guest with attestation device absent"
+             \u{20}SNP guest with attestation device absent, load the sev-guest module"
         );
         assert!(has_signal(&nonode.guest.signals, "sev-vmpl:0"));
         let denied = detect_environment(
@@ -2634,7 +2681,7 @@ mod tests {
         assert_eq!(
             denied.guest.conflict,
             "sev vmpl node present without sev-guest node:\
-             \u{20}SNP guest with attestation device absent"
+             \u{20}SNP guest with attestation device absent, load the sev-guest module"
         );
         assert!(has_signal(&denied.guest.signals, "sev-vmpl:denied"));
     }
@@ -2689,6 +2736,18 @@ mod tests {
         );
         assert!(has_signal(&env.guest.signals, "sev-device:present"));
         assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
+        // Both kernel statements are reported where both exist.
+        let both = detect_environment(
+            &open_evidence_reader(&fx("snp-device-vmpl-no-node")).expect("fixture opens"),
+        );
+        assert_eq!(both.guest.tech, "unknown");
+        assert!(
+            both.guest.conflict.contains("load the sev-guest module"),
+            "{}",
+            both.guest.conflict
+        );
+        assert!(has_signal(&both.guest.signals, "sev-vmpl:0"));
+        assert!(has_signal(&both.guest.signals, "sev-device:present"));
         // Unreadable flags do not hide it either.
         r.denied.push(super::P_CPUINFO.to_string());
         let blind = detect_environment(&r);
@@ -2739,6 +2798,25 @@ mod tests {
     }
 
     #[test]
+    fn vmpl_with_tdx_is_a_conflict() {
+        for (root, conflict) in [
+            (
+                "snp-vmpl-tdx-node",
+                "tdx-guest node present with sev vmpl node",
+            ),
+            (
+                "snp-vmpl-tdx-flag",
+                "sev vmpl node present with tdx_guest cpu flag",
+            ),
+        ] {
+            let env = detect_environment(&open_evidence_reader(&fx(root)).expect("fixture opens"));
+            assert_eq!(env.guest.tech, "unknown", "{root}");
+            assert_eq!(env.guest.conflict, conflict, "{root}");
+            assert!(has_signal(&env.guest.signals, "sev-vmpl:0"), "{root}");
+        }
+    }
+
+    #[test]
     fn malformed_or_denied_vmpl_is_not_overruled() {
         let mut r = open_evidence_reader(&fx("snp-device-vmpl-bad")).expect("fixture opens");
         let malformed = detect_environment(&r);
@@ -2760,6 +2838,15 @@ mod tests {
 
     #[test]
     fn identified_guests_ignore_the_platform_device() {
+        for (plain, with_device) in [
+            ("snp-7.0", "snp-device-flags"),
+            ("sev-classic-7.0", "snp-device-sev-classic"),
+        ] {
+            let read = |name: &str| {
+                detect_environment(&open_evidence_reader(&fx(name)).expect("fixture opens"))
+            };
+            assert_eq!(read(plain), read(with_device), "{with_device}");
+        }
         // Same verdict and signals whatever the device reads.
         for root in [
             fx("snp-7.0"),
