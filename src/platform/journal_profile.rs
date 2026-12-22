@@ -23,7 +23,9 @@
 use crate::model::journal_event::{fields, text, uint};
 use crate::model::scan::{Scanner, array_is_empty, array_next, object_is_empty};
 use crate::platform::live_hooks::{LiveHook, SET_MEMORY_HOOKS};
-use crate::platform::reader::read_host_file;
+use crate::platform::profiles::{
+    ORIGIN_DIRECTORY, ORIGIN_FILE, document_source, read_profile_file,
+};
 
 /// The built-in definition, checked against the running kernel (the default).
 pub const JOURNAL_LIVE_ID: &str = "conversion-journal-live";
@@ -146,6 +148,8 @@ const HYPERV_ID_TOPOLOGY_PAIRS: [(&str, &str, &str); 4] = [
 /// profile declares no runtime leg (provisional documents).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JournalProfileBinding {
+    /// Where the named document came from and its digest; "" when none was named.
+    pub document_source: String,
     /// Declared profile id (always a known id when parsed).
     pub profile_id: String,
     /// Declared status word; admission requires `admitted`.
@@ -186,6 +190,7 @@ pub enum JournalDiscoveryFailure {
 /// `object_sha256` is the packaged object, so only that one is admitted.
 pub fn live_journal_binding(object_sha256: String) -> JournalProfileBinding {
     JournalProfileBinding {
+        document_source: String::new(),
         profile_id: JOURNAL_LIVE_ID.to_string(),
         status: "admitted".to_string(),
         evidence_class: "admitted".to_string(),
@@ -234,11 +239,13 @@ pub fn discover_journal_binding(
     } else {
         explicit.to_string()
     };
-    let data = match read_host_file(&path, "journal candidate profile", 1048576) {
+    let data = match read_profile_file(&path, "journal candidate profile", 1048576) {
         Ok(data) => data,
         Err(_) => return Err(JournalDiscoveryFailure::Unavailable),
     };
-    let binding = parse_journal_binding(&data)?;
+    let mut binding = parse_journal_binding(&data)?;
+    let origin = if known { ORIGIN_DIRECTORY } else { ORIGIN_FILE };
+    binding.document_source = document_source(&path, &data, origin);
     if known && binding.profile_id != explicit {
         return Err(JournalDiscoveryFailure::Invalid);
     }
@@ -432,6 +439,7 @@ fn parse_shaped_binding(
         Err(_) => return Err(JournalDiscoveryFailure::Invalid),
     };
     Ok(JournalProfileBinding {
+        document_source: String::new(),
         profile_id: profile_id.clone(),
         status,
         evidence_class,
@@ -461,6 +469,22 @@ mod tests {
             "profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json",
         )
         .expect("shipped provisional doc reads")
+    }
+
+    #[test]
+    fn named_documents_say_where_they_came_from() {
+        let path = format!("profiles/journal-candidates/{JOURNAL_SNP_ID}.json");
+        let raw = std::fs::read(&path).expect("shipped document");
+        let digest = crate::platform::hash::sha256_hex(&raw);
+        let built_in = crate::platform::built_in_profiles::DIR;
+        for (dir, value, origin) in [
+            (built_in, JOURNAL_SNP_ID, "built-in"),
+            ("profiles", JOURNAL_SNP_ID, "directory"),
+            (built_in, path.as_str(), "file"),
+        ] {
+            let binding = discover_journal_binding(dir, value).expect("discovers");
+            assert_eq!(binding.document_source, format!("{origin} sha256:{digest}"));
+        }
     }
 
     #[test]

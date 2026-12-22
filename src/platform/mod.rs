@@ -5,6 +5,7 @@ pub mod artifact_files;
 pub mod baseline;
 pub mod block_stack;
 pub mod btf;
+pub mod built_in_profiles;
 pub mod capturefiles;
 pub mod clock;
 mod clock_config;

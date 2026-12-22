@@ -88,6 +88,18 @@ Every download now holds the same static program:
   x86-64-v3.
 - The RPM is in format 4 with SHA-256 digests, so Enterprise Linux 8 and
   newer read it without extra tools.
+- The single file `memveil-VERSION-linux-x86_64-musl` works on its own:
+  download it, `chmod +x`, run. `doctor`, `record`, `top` and the profile
+  verbs refused without a `profiles/` directory; now the program carries the
+  shipped profiles. A packaged directory still comes first, and a broken one
+  refuses. `doctor` and captures say which source was used, with the digest of
+  the profile. See [profiles](profiles.md#where-profiles-come-from).
+- A program outside a `bin/` directory no longer reads `../profiles`. Pass
+  `--profiles-dir` if you relied on that.
+- `--profile ID` also accepts the ids of the two profiles under
+  `profiles/explicit`.
+- The doctor JSON has two new fields, `profile.source` and
+  `profile.profile_sha256`.
 - `gh attestation verify` works on all six release files, `SHA256SUMS` and
   the SBOM included.
 

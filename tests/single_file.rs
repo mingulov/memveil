@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The program alone, with no profiles directory beside it.
+//!
+//! Every case copies the built binary into a new directory tree and
+//! runs it there. No case loads BPF unless the suite runs as root.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const FILES_ONLY: &str = "mapping-inventory,exposure-context";
+
+struct Tree(PathBuf);
+
+impl Tree {
+    fn new(tag: &str) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("memveil-single-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("temp tree");
+        Self(root)
+    }
+
+    /// Copy the program to `rel` and return its path.
+    fn program(&self, rel: &str) -> PathBuf {
+        let path = self.0.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::copy(env!("CARGO_BIN_EXE_memveil"), &path).expect("copy program");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    /// Copy the shipped profiles to `rel`.
+    fn profiles(&self, rel: &str) {
+        copy_tree(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles"),
+            &self.0.join(rel),
+        );
+    }
+
+    /// A profiles directory whose only profile is called `planted`.
+    fn planted(&self, rel: &str) {
+        let dir = self.0.join(rel);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let shipped =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles/linux-x86_64-7.0-reference.json");
+        let text = std::fs::read_to_string(shipped)
+            .expect("shipped profile")
+            .replace("linux-x86_64-7.0-reference", "planted");
+        std::fs::write(dir.join("planted.json"), text).expect("write profile");
+        std::fs::write(dir.join("manifest.txt"), "planted.json\n").expect("write manifest");
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("mkdir");
+    for entry in std::fs::read_dir(from).expect("read dir") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy");
+        }
+    }
+}
+
+/// Run in the program's own directory; retry only a busy text file.
+fn run(program: &Path, args: &[&str]) -> Output {
+    let mut tries = 0;
+    loop {
+        let out = Command::new(program)
+            .args(args)
+            .current_dir(program.parent().expect("parent"))
+            .output();
+        match out {
+            Ok(out) => return out,
+            Err(err) if err.raw_os_error() == Some(26) && tries < 600 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => panic!("run program: {err}"),
+        }
+    }
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// The value after `prefix` on the first line that starts with it.
+fn line<'a>(text: &'a str, prefix: &str) -> &'a str {
+    text.lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .unwrap_or_else(|| panic!("no line {prefix:?} in {text}"))
+}
+
+#[test]
+fn single_file_runs_doctor_and_record_admission() {
+    let tree = Tree::new("lone");
+    let program = tree.program("empty/memveil");
+    for args in [
+        vec!["doctor"],
+        vec!["doctor", "--capability", "census"],
+        vec!["doctor", "--capability", FILES_ONLY],
+    ] {
+        let out = run(&program, &args);
+        let text = stdout(&out);
+        assert!(
+            matches!(out.status.code(), Some(0 | 3)),
+            "{args:?} {}",
+            stderr(&out)
+        );
+        assert_eq!(stderr(&out), "", "{args:?}");
+        assert!(text.contains("\nverdict: "), "{args:?} {text}");
+        assert_eq!(line(&text, "profile-source: "), "built-in", "{args:?}");
+        assert!(!text.contains("examples/"), "{args:?} {text}");
+    }
+    // Every recording verb gets past the profiles, whatever this host then allows.
+    for args in [
+        vec!["record", "--capability", "census", "--duration", "1"],
+        vec!["top", "--capability", "census", "--duration", "1"],
+    ] {
+        let mut args = args.clone();
+        args.extend(["--output", "census"]);
+        let err = stderr(&run(&program, &args));
+        assert!(!err.contains("profiles"), "{args:?} {err}");
+        let _ = std::fs::remove_dir_all(program.with_file_name("census"));
+    }
+    let out = run(&program, &["bind-profile", "--output", "bound.json"]);
+    assert!(!stderr(&out).contains("profiles"), "{}", stderr(&out));
+}
+
+#[test]
+fn help_names_no_file_that_a_lone_program_lacks() {
+    let program = Path::new(env!("CARGO_BIN_EXE_memveil"));
+    for verb in [
+        "help",
+        "doctor",
+        "record",
+        "report",
+        "top",
+        "compare",
+        "activity",
+        "profile",
+        "qualify",
+        "bind-profile",
+    ] {
+        let text = stdout(&run(program, &[verb, "--help"]));
+        assert!(!text.is_empty(), "{verb}");
+        for path in ["See docs/", "examples/", "schemas/", "bin/"] {
+            assert!(!text.contains(path), "{verb} names {path}");
+        }
+    }
+}
+
+#[test]
+fn explicit_missing_directory_still_refuses() {
+    let tree = Tree::new("explicit");
+    let program = tree.program("empty/memveil");
+    for args in [
+        vec!["doctor", "--profiles-dir", "missing"],
+        vec!["record", "--profiles-dir", "missing", "--output", "out"],
+        vec!["top", "--profiles-dir", "missing", "--output", "out"],
+    ] {
+        let out = run(&program, &args);
+        assert_eq!(out.status.code(), Some(3), "{args:?} {}", stderr(&out));
+        assert_eq!(stdout(&out), "", "{args:?}");
+        assert!(
+            stderr(&out).contains("profiles"),
+            "{args:?} {}",
+            stderr(&out)
+        );
+        assert!(!program.with_file_name("out").exists(), "{args:?}");
+    }
+    let err = stderr(&run(&program, &["doctor", "--profiles-dir", "missing"]));
+    assert!(err.contains("missing/manifest.txt does not exist"), "{err}");
+    assert!(err.contains("leave out --profiles-dir"), "{err}");
+}
+
+#[test]
+fn broken_packaged_directory_never_falls_back() {
+    let tree = Tree::new("broken");
+    let program = tree.program("package/bin/memveil");
+    let profiles = tree.0.join("package/profiles");
+    // Emptied, then with a manifest that names a missing file.
+    std::fs::create_dir_all(&profiles).expect("mkdir");
+    let out = run(&program, &["doctor"]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(stderr(&out).contains("profiles/manifest.txt does not exist"));
+    std::fs::write(profiles.join("manifest.txt"), "gone.json\n").expect("manifest");
+    let out = run(&program, &["doctor"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let out = run(&program, &["record", "--output", "out"]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(stderr(&out).contains("cannot load profiles"));
+    // A dangling link is a broken directory too.
+    std::fs::remove_dir_all(&profiles).expect("remove");
+    std::os::unix::fs::symlink("nowhere", &profiles).expect("link");
+    let out = run(&program, &["doctor"]);
+    assert_eq!(out.status.code(), Some(3), "{}", stdout(&out));
+}
+
+#[test]
+fn profiles_near_a_lone_program_are_not_read() {
+    let tree = Tree::new("planted");
+    let program = tree.program("shared/empty/memveil");
+    // Beside the program's directory, and in the current directory.
+    tree.planted("shared/profiles");
+    tree.planted("shared/empty/profiles");
+    let text = stdout(&run(&program, &["doctor"]));
+    assert_eq!(line(&text, "profile-source: "), "built-in");
+    assert!(!text.contains("planted"), "{text}");
+    // The packaged layout reads its own directory.
+    let packaged = tree.program("shared/bin/memveil");
+    let text = stdout(&run(&packaged, &["doctor"]));
+    assert_eq!(line(&text, "profile-source: "), "directory");
+    assert!(text.contains("planted"), "{text}");
+}
+
+#[test]
+fn lone_program_accepts_every_packaged_profile() {
+    let tree = Tree::new("ids");
+    let lone = tree.program("empty/memveil");
+    let packaged = tree.program("package/bin/memveil");
+    tree.profiles("package/profiles");
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
+    let mut checked = 0;
+    for (sub, capability) in [
+        ("", "attempt-trace"),
+        ("explicit", ""),
+        ("journal-candidates", "conversion-journal"),
+        ("host-candidates", "host-interfaces"),
+    ] {
+        for entry in std::fs::read_dir(shipped.join(sub)).expect("shipped") {
+            let name = entry
+                .expect("entry")
+                .file_name()
+                .into_string()
+                .expect("name");
+            let Some(id) = name.strip_suffix(".json") else {
+                continue;
+            };
+            let capability = match capability {
+                "" if id.contains("dma") => "dma-paths",
+                "" => "shared-buffers",
+                other => other,
+            };
+            let args = ["doctor", "--profile", id, "--capability", capability];
+            let [one, two] = [&lone, &packaged].map(|program| run(program, &args));
+            let [a, b] = [&one, &two].map(|out| {
+                stdout(out)
+                    .lines()
+                    .filter(|l| !l.starts_with("profile-source: ") && !l.starts_with("next: "))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            assert_eq!(a, b, "{id}");
+            assert_eq!(one.status.code(), two.status.code(), "{id}");
+            for refused in ["unknown --profile", "unavailable for this host"] {
+                assert!(!a.contains(refused), "{id} {a}");
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 26, "one check per selectable profile");
+}
+
+#[test]
+fn capture_names_the_source_and_stays_the_same_profile() {
+    let tree = Tree::new("capture");
+    let lone = tree.program("empty/memveil");
+    let packaged = tree.program("package/bin/memveil");
+    tree.profiles("package/profiles");
+    let mut items = Vec::new();
+    for program in [&lone, &packaged] {
+        let out = run(
+            program,
+            &[
+                "record",
+                "--capability",
+                FILES_ONLY,
+                "--duration",
+                "1",
+                "--output",
+                "cap",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let session =
+            std::fs::read_to_string(program.with_file_name("cap/session.json")).expect("session");
+        let (_, rest) = session
+            .split_once("\"profile.source\"")
+            .expect("profile.source");
+        let (_, rest) = rest.split_once(':').expect("value");
+        items.push(rest.split('"').nth(1).expect("text").to_string());
+    }
+    let digest = items[0].strip_prefix("built-in sha256:").expect(&items[0]);
+    assert_eq!(digest.len(), 64);
+    assert_eq!(items[1], format!("directory sha256:{digest}"));
+    let doctor = stdout(&run(&packaged, &["doctor", "--capability", FILES_ONLY]));
+    assert_eq!(line(&doctor, "profile-sha256: "), digest);
+    let [left, right] = [&lone, &packaged].map(|p| {
+        p.with_file_name("cap")
+            .into_os_string()
+            .into_string()
+            .unwrap()
+    });
+    let sides = [
+        ("--left-role", "a"),
+        ("--right-role", "a"),
+        ("--left-workload", "w"),
+        ("--right-workload", "w"),
+        ("--left-epoch", "1"),
+        ("--right-epoch", "1"),
+    ];
+    let mut args = vec!["compare", &left, &right];
+    args.extend(sides.iter().flat_map(|(flag, value)| [*flag, *value]));
+    let out = run(&lone, &args);
+    let text = stdout(&out);
+    assert!(text.contains("egress-controls/"), "{text} {}", stderr(&out));
+    assert!(!text.contains("profile-mismatch"), "{text}");
+}

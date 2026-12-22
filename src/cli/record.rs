@@ -133,7 +133,8 @@ pub fn record_usage() -> String {
         "SWIOTLB attempts and executed copies are separate measurements.\n",
         "Unmapping does not imply erasure. Exit 0 can include partial\n",
         "evidence. Read `verdict:` or use `--strict`. Metadata includes boot and\n",
-        "kernel fingerprints. See docs/support.md.\n",
+        "kernel fingerprints. See\n",
+        "https://github.com/mingulov/memveil/blob/main/docs/support.md\n",
     )
     .to_string()
 }
@@ -546,9 +547,9 @@ pub fn run_record_with(root: &str, profiles_dir: &str, opts: RecordOptions) -> i
         && result.diagnostic.starts_with(PROFILES_LOAD_PREFIX)
         && profiles_manifest_missing(profiles_dir)
     {
-        // Lone install: the collector refused on the profiles load
-        // and the manifest is absent, so name the searched
-        // directory by basename and the packaged-layout fix.
+        // The collector refused on the profiles load and the
+        // manifest is absent, so name the searched directory by
+        // basename and the fix.
         // Matching on the refused load keeps every earlier gate
         // (budget, floor, evidence) ahead of this shape,
         // exactly as before.
@@ -1058,6 +1059,8 @@ mod tests {
         assert!(text.contains("--device NAME"));
         assert!(text.contains("literal"));
         assert!(text.contains("Example:"));
-        assert!(text.ends_with("fingerprints. See docs/support.md.\n"));
+        assert!(text.ends_with(
+            "fingerprints. See\nhttps://github.com/mingulov/memveil/blob/main/docs/support.md\n"
+        ));
     }
 }

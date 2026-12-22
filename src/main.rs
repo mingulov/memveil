@@ -47,7 +47,8 @@ fn top_usage() -> String {
         "SWIOTLB attempts and executed copies are separate measurements.\n",
         "Unmapping does not imply erasure. Exit 0 can include partial\n",
         "evidence. Read `verdict:` or use `--strict`. Metadata includes boot and\n",
-        "kernel fingerprints. See docs/support.md.\n",
+        "kernel fingerprints. See\n",
+        "https://github.com/mingulov/memveil/blob/main/docs/support.md\n",
     )
     .to_string()
 }

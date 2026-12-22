@@ -53,9 +53,10 @@ case $1 in
     program=/tmp/unpacked/bin/memveil
     example=/tmp/unpacked/examples/real-capture ;;
   program)
-    cp "/dist/$2" memveil
-    chmod 0755 memveil
-    program=/tmp/memveil
+    mkdir empty
+    cp "/dist/$2" empty/memveil
+    chmod 0755 empty/memveil
+    program=/tmp/empty/memveil
     mkdir unpacked
     tar -xzf "/dist/$3" -C unpacked --strip-components=1
     example=/tmp/unpacked/examples/real-capture ;;
@@ -67,6 +68,29 @@ test "$got" = "$want" || { echo "not the released program" >&2; exit 1; }
 grep '^memveil-' version.txt
 "$program" report --format text "$example" > report.txt
 grep 'bounce_attempts = 30' report.txt
+# doctor FILE SOURCE: a verdict from the profiles in SOURCE.
+doctor() {
+  rc=0
+  "$1" doctor > doctor.txt 2>&1 || rc=$?
+  grep '^verdict: ' doctor.txt || { cat doctor.txt >&2; echo "no verdict, exit $rc" >&2; exit 1; }
+  case $rc in 0|3) ;; *) echo "doctor exit $rc" >&2; exit 1 ;; esac
+  grep -x "profile-source: $2" doctor.txt
+  grep '^profile-sha256: ' doctor.txt > "$2.sha"
+}
+case $1 in
+  program)
+    # The bare file, alone in its directory; then the same file unpacked.
+    test "$(ls /tmp/empty)" = memveil
+    cd /tmp/empty
+    "$program" doctor > /tmp/lone.txt 2>&1 || true
+    test "$(ls)" = memveil || { echo "doctor wrote a file" >&2; exit 1; }
+    cd /tmp
+    doctor "$program" built-in
+    doctor /tmp/unpacked/bin/memveil directory
+    test "$(cat built-in.sha)" = "$(cat directory.sha)" \
+      || { echo "built-in and packaged profile differ" >&2; exit 1; } ;;
+  *) doctor "$program" directory ;;
+esac
 case $1 in
   upgrade-*)
     test ! -e "$library" || { echo "the old library is still there" >&2; exit 1; } ;;

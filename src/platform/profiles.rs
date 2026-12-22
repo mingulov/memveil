@@ -31,7 +31,9 @@ use crate::platform::btf::{
     BtfFuncSig, BtfResolved, check_btf_health, classify_btf_message, read_btf_func_proto,
     read_btf_func_sig, resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
 };
+use crate::platform::built_in_profiles;
 use crate::platform::evidence::KernelInfo;
+use crate::platform::hash::sha256_hex;
 use crate::platform::kernelgate::{
     MAX_FILTER_FUNCS_BYTES, filter_line_counts, read_ftrace_enabled, read_ftrace_text,
 };
@@ -40,8 +42,8 @@ use crate::platform::narrow::{
     is_sha256_value, measure_live_bindings, parse_narrow_note, probe_trace_offsets,
 };
 use crate::platform::reader::{
-    E_TOO_BIG, EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text,
-    file_state, open_evidence_reader, read_evidence, read_host_file,
+    E_TOO_BIG, EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceError, EvidenceReader,
+    bytes_to_text, file_state, open_evidence_reader, read_evidence, read_host_file,
 };
 use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
 use crate::render::json::escape_json;
@@ -69,8 +71,66 @@ pub(crate) const BUFFERS_EVENTS_ONLY_PROFILE: &str = "linux-7.0.14-x86-buffers-e
 
 const MANIFEST_CAP: usize = 65536;
 const PROFILE_CAP: usize = 1_048_576;
+/// Profile origin: inside the program.
+pub const ORIGIN_BUILT_IN: &str = "built-in";
+/// Profile origin: listed by the manifest of a profiles directory.
+pub const ORIGIN_DIRECTORY: &str = "directory";
+/// Profile origin: a file named by `--profile`.
+pub const ORIGIN_FILE: &str = "file";
 const INSTALLED_PROFILES_DIR: &str = "/usr/share/memveil/profiles";
 const INSTALLED_RECEIPTS_DIR: &str = "/var/lib/memveil/receipts";
+
+/// Read a profile document or manifest: one of the built-in set, else a file.
+pub fn read_profile_file(path: &str, what: &str, cap: usize) -> Result<Vec<u8>, EvidenceError> {
+    match built_in_profiles::read(path) {
+        Some(data) => Ok(data.to_vec()),
+        None => read_host_file(path, what, cap),
+    }
+}
+
+/// Parse one document read from `path` and note where it came from.
+///
+/// `origin` names a file outside the built-in set.
+pub fn parse_profile_from(
+    path: &str,
+    data: &[u8],
+    origin: &str,
+) -> Result<Profile, ValidationError> {
+    let mut doc = parse_profile_bytes(data)?;
+    doc.origin = origin_of(path, origin).to_string();
+    Ok(doc)
+}
+
+fn origin_of<'a>(path: &str, origin: &'a str) -> &'a str {
+    if path.starts_with(built_in_profiles::DIR) {
+        ORIGIN_BUILT_IN
+    } else {
+        origin
+    }
+}
+
+/// `ORIGIN sha256:HEX` for one document read from `path`.
+pub fn document_source(path: &str, data: &[u8], origin: &str) -> String {
+    format!("{} sha256:{}", origin_of(path, origin), sha256_hex(data))
+}
+
+/// The `--profile` value to resolve: a bare id under `explicit/` becomes
+/// its path, anything else stays as given.
+///
+/// A readable file and a manifest entry with that id both win. The
+/// shipped manifest leaves `explicit/` out, so automatic selection
+/// never takes those profiles.
+pub fn explicit_profile(dir: &str, profiles: &[Profile], value: &str) -> String {
+    let path = format!("{dir}/explicit/{value}.json");
+    let named = check_profile_id(value).is_ok()
+        && !profiles.iter().any(|doc| doc.profile_id == value)
+        && read_host_file(value, "profile", PROFILE_CAP).is_err()
+        && read_profile_file(&path, "profile", PROFILE_CAP)
+            .ok()
+            .and_then(|data| parse_profile_bytes(&data).ok())
+            .is_some_and(|doc| doc.profile_id == value);
+    if named { path } else { value.to_string() }
+}
 
 /// One hook named by a profile: tracepoint paths or tracing binding.
 ///
@@ -230,6 +290,10 @@ pub struct Profile {
     pub notes: Vec<String>,
     /// Recorded layouts.
     pub layouts: Vec<ProfileLayout>,
+    /// SHA-256 of the document bytes.
+    pub sha256: String,
+    /// Where the document came from: `built-in`, `directory` or `file`.
+    pub origin: String,
 }
 
 /// The outcome of matching kernel identity against profiles.
@@ -1131,6 +1195,7 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
     if !scan.at_end() {
         return Err(ValidationError::new("profile", "trailing data"));
     }
+    out.sha256 = sha256_hex(data);
     Ok(out)
 }
 
@@ -1179,7 +1244,7 @@ pub struct NamedProfiles {
 /// duplicates. An empty manifest admits nothing, which the
 /// doctor reports as unknown coverage downstream.
 pub fn load_profiles_named(dir: &str) -> Result<NamedProfiles, ValidationError> {
-    let raw = read_host_file(&format!("{dir}/manifest.txt"), "manifest.txt", MANIFEST_CAP)
+    let raw = read_profile_file(&format!("{dir}/manifest.txt"), "manifest.txt", MANIFEST_CAP)
         .map_err(|e| ValidationError::new("manifest", e.message))?;
     let text = bytes_to_text(&raw);
     let mut names: Vec<String> = Vec::new();
@@ -1202,9 +1267,9 @@ pub fn load_profiles_named(dir: &str) -> Result<NamedProfiles, ValidationError> 
     let mut out = NamedProfiles::default();
     for name in &names {
         let path = format!("{dir}/{name}");
-        let data = read_host_file(&path, name, PROFILE_CAP)
+        let data = read_profile_file(&path, name, PROFILE_CAP)
             .map_err(|e| ValidationError::new(format!("profile {name}"), e.message))?;
-        match parse_profile_bytes(&data) {
+        match parse_profile_from(&path, &data, ORIGIN_DIRECTORY) {
             Ok(prof) => out.profiles.push(prof),
             Err(e) => {
                 return Err(ValidationError::new(
@@ -1228,15 +1293,13 @@ pub fn load_profiles(dir: &str) -> Result<Vec<Profile>, ValidationError> {
     Ok(load_profiles_named(dir)?.profiles)
 }
 
-/// True when `<dir>/manifest.txt` opens within the manifest cap.
+/// True unless `dir` is known to be absent.
 ///
-/// Presence probe for executable-relative discovery: callers use it
-/// to prefer an adjacent profiles dir before falling back to a
-/// layout-specific search. Readability, not validity, decides; the
-/// caller loads (and validates) the manifest afterwards, so a
-/// corrupt-but-present manifest still surfaces its real error.
-pub fn manifest_readable(dir: &str) -> bool {
-    read_host_file(&format!("{dir}/manifest.txt"), "manifest.txt", MANIFEST_CAP).is_ok()
+/// Presence probe for executable-relative discovery. Anything in that
+/// place decides: a broken or unreadable directory, a file or a dangling
+/// link is chosen and then refuses, so the built-in set never hides it.
+pub fn profiles_present(dir: &str) -> bool {
+    !matches!(std::fs::symlink_metadata(dir), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Match kernel identity against profiles in manifest order.
@@ -2899,9 +2962,9 @@ fn installed_profiles_key(profiles_dir: &str) -> String {
 
 /// Receipts dir for a profiles dir.
 ///
-/// The installed profiles dir keeps its receipts in
-/// the writable state dir instead of beside the
-/// read-only profiles; every other layout (bundle,
+/// The installed profiles dir and the built-in set keep
+/// their receipts in the writable state dir instead of
+/// beside the read-only profiles; every other layout (bundle,
 /// checkout, explicit override) keeps receipts under
 /// `<profiles-dir>/receipts` exactly as before. The
 /// comparison normalizes redundant separators and `.`
@@ -2909,7 +2972,9 @@ fn installed_profiles_key(profiles_dir: &str) -> String {
 /// spellings of the installed dir cannot misplace a
 /// receipt.
 pub fn default_receipts_dir(profiles_dir: &str) -> String {
-    if installed_profiles_key(profiles_dir) == INSTALLED_PROFILES_DIR {
+    if profiles_dir == built_in_profiles::DIR
+        || installed_profiles_key(profiles_dir) == INSTALLED_PROFILES_DIR
+    {
         return INSTALLED_RECEIPTS_DIR.to_string();
     }
     format!("{profiles_dir}/receipts")
@@ -4867,10 +4932,94 @@ mod tests {
         expect_manifest_reject("ordinary-7.0", "manifest.txt");
     }
 
+    /// Every shipped file as (path under `profiles/`, bytes), sorted.
+    fn shipped_files(dir: &std::path::Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).expect("shipped dir") {
+            let entry = entry.expect("entry");
+            let name = format!("{prefix}{}", entry.file_name().to_str().expect("utf-8"));
+            if !entry.file_type().expect("type").is_dir() {
+                out.push((name, std::fs::read(entry.path()).expect("shipped file")));
+            } else if name != "receipts" {
+                // Receipts are this machine's own, written by `qualify`.
+                shipped_files(&entry.path(), &format!("{name}/"), out);
+            }
+        }
+        out.sort();
+    }
+
     #[test]
-    fn manifest_readable_probes_presence() {
-        assert!(manifest_readable(&profiles_dir()));
-        assert!(!manifest_readable(&fx("ordinary-7.0")));
+    fn built_in_profiles_equal_the_shipped_files() {
+        let mut shipped = Vec::new();
+        shipped_files(std::path::Path::new(&profiles_dir()), "", &mut shipped);
+        let mut built_in: Vec<(String, Vec<u8>)> = crate::platform::built_in_profiles::FILES
+            .iter()
+            .map(|(name, data)| (name.to_string(), data.to_vec()))
+            .collect();
+        built_in.sort();
+        let names = |files: &[(String, Vec<u8>)]| -> Vec<String> {
+            files.iter().map(|(name, _)| name.clone()).collect()
+        };
+        assert_eq!(names(&built_in), names(&shipped));
+        for (ours, theirs) in built_in.iter().zip(&shipped) {
+            assert!(ours == theirs, "{} differs", ours.0);
+        }
+    }
+
+    #[test]
+    fn explicit_profile_finds_ids_the_manifest_leaves_out() {
+        let id = "linux-x86-64-dma-page-coherent";
+        let built_in = crate::platform::built_in_profiles::DIR;
+        for dir in [built_in, &profiles_dir()] {
+            let docs = load_profiles(dir).expect("loads");
+            let want = format!("{dir}/explicit/{id}.json");
+            assert_eq!(super::explicit_profile(dir, &docs, id), want);
+            // Manifest ids, files and unknown or unsafe words stay as given.
+            for value in [
+                "linux-x86_64-7.0-reference",
+                "Cargo.toml",
+                "no-such-profile",
+                "../explicit/linux-x86-64-dma-page-coherent",
+                "",
+            ] {
+                assert_eq!(super::explicit_profile(dir, &docs, value), value);
+            }
+            // A manifest entry with the same id wins.
+            let mut named = docs[0].clone();
+            named.profile_id = id.to_string();
+            assert_eq!(super::explicit_profile(dir, &[named], id), id);
+        }
+    }
+
+    #[test]
+    fn built_in_digest_equals_packaged_digest() {
+        let built_in =
+            load_profiles_named(crate::platform::built_in_profiles::DIR).expect("built-in loads");
+        let packaged = load_profiles_named(&profiles_dir()).expect("packaged loads");
+        assert_eq!(built_in.names, packaged.names);
+        for ((ours, theirs), name) in built_in
+            .profiles
+            .iter()
+            .zip(&packaged.profiles)
+            .zip(&packaged.names)
+        {
+            let raw = std::fs::read(format!("{}/{name}", profiles_dir())).expect("file");
+            assert_eq!(
+                ours.sha256,
+                crate::platform::hash::sha256_hex(&raw),
+                "{name}"
+            );
+            assert_eq!(ours.sha256, theirs.sha256, "{name}");
+            assert_eq!(ours.origin, "built-in");
+            assert_eq!(theirs.origin, "directory");
+        }
+    }
+
+    #[test]
+    fn profiles_present_probes_presence() {
+        assert!(profiles_present(&profiles_dir()));
+        // Without a manifest it is broken, not absent.
+        assert!(profiles_present(&fx("ordinary-7.0")));
+        assert!(!profiles_present(&fx("no-such-dir")));
     }
 
     #[test]
@@ -7158,6 +7307,11 @@ mod tests {
 
     #[test]
     fn default_receipts_dir() {
+        // The built-in set has no directory of its own to write to.
+        assert_eq!(
+            super::default_receipts_dir(crate::platform::built_in_profiles::DIR),
+            "/var/lib/memveil/receipts",
+        );
         assert_eq!(
             super::default_receipts_dir("/usr/share/memveil/profiles"),
             "/var/lib/memveil/receipts",

@@ -152,6 +152,7 @@ fn ok_inventory() -> Vec<HostHookVerdict> {
 /// and sources are the frozen standalone tuple.
 fn staged_snp_binding() -> HostProfileBinding {
     HostProfileBinding {
+        document_source: String::new(),
         profile_id: HOST_SNP_ID.to_string(),
         status: "admitted".to_string(),
         evidence_class: "admitted".to_string(),
@@ -332,6 +333,7 @@ fn unasserted_run_assembles_live_session() {
     binding.btf_sha256 = "bb".to_string();
     binding.object_sha256 = "cc".to_string();
     let evidence = memveil::capture::host::HostRuntimeEvidence {
+        document_source: String::new(),
         release: "9.9.9-test".to_string(),
         architecture: std::env::consts::ARCH.to_string(),
         page_size: 4096,

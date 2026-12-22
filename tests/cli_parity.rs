@@ -373,7 +373,8 @@ MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
 evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
-kernel fingerprints. See docs/support.md.
+kernel fingerprints. See
+https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const HELP_VERB: &str = r#"usage: memveil <record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]
 
@@ -397,7 +398,8 @@ MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
 evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
-kernel fingerprints. See docs/support.md.
+kernel fingerprints. See
+https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const COMPARE_HELP: &str = r#"usage: memveil compare LEFT RIGHT --left-role ROLE --right-role ROLE \
   --left-workload ID --right-workload ID --left-epoch N --right-epoch N \
@@ -525,7 +527,8 @@ MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
 evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
-kernel fingerprints. See docs/support.md.
+kernel fingerprints. See
+https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix|source-quality] [--allow-partial]
        [--strict] [--assessment] [--policy FILE] [--long-lived-after DURATION]
@@ -591,7 +594,8 @@ MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
 evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
-kernel fingerprints. See docs/support.md.
+kernel fingerprints. See
+https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const TOP_VERB_HELP: &str = r#"usage: memveil top [--interval DURATION] [--device NAME]
        [--refresh-range START:END] [--no-wait]
@@ -692,7 +696,8 @@ MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
 evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
-kernel fingerprints. See docs/support.md.
+kernel fingerprints. See
+https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const DOCTOR_HELP: &str = r#"usage: memveil doctor [--json] [--profiles-dir DIR]
        [--capability LIST] [--object PATH]
@@ -777,8 +782,9 @@ case is sudo memveil qualify --output DIR --object PATH
 and, when it proves the requested channels, publishes a
 machine-local local-auto receipt under
 <profiles-dir>/receipts (/var/lib/memveil/receipts
-for an installed package). --object and --bridge are
-required explicit files: without --object the run
+for an installed package or the program alone).
+--object and --bridge are required explicit files (the
+release archive has the objects): without --object the run
 refuses before the smoke, and the receipt binds both
 hashes. The smoke loads explicit files only, never
 embedded bytes. The smoke attaches, polls, and
@@ -797,8 +803,8 @@ those channels are wanted, else the run refuses
 before the smoke.
 
 Example:
-  sudo memveil qualify --output /tmp/q1 --object attempt.bpf.o --bridge bin/memveil
-  sudo memveil qualify --output /tmp/q1 --profile my-host.json --object attempt.bpf.o --bridge bin/memveil
+  sudo memveil qualify --output /tmp/q1 --object attempt.bpf.o --bridge ./memveil
+  sudo memveil qualify --output /tmp/q1 --profile my-host.json --object attempt.bpf.o --bridge ./memveil
 "#;
     const BIND_HELP: &str = r#"usage: memveil bind-profile --output PATH [--profile ID|PATH]
        [--profiles-dir DIR] [--object PATH] [--lc-object PATH]

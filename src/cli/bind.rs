@@ -21,8 +21,8 @@ use crate::platform::narrow::{
     read_live_object, tracefs_format_path,
 };
 use crate::platform::profiles::{
-    NamedProfiles, PROFILE_SCHEMA_VERSION, Profile, ProfileHook, load_profiles,
-    load_profiles_named, parse_profile_bytes, select_profile,
+    NamedProfiles, ORIGIN_FILE, PROFILE_SCHEMA_VERSION, Profile, ProfileHook, explicit_profile,
+    load_profiles, load_profiles_named, parse_profile_from, read_profile_file, select_profile,
 };
 use crate::platform::reader::{open_evidence_reader, read_host_file, readlink_self};
 use crate::platform::stdout::write_stdout;
@@ -312,8 +312,9 @@ fn resolve_base(
             Ok(named) => named,
             Err(e) => return Err(format!("cannot load profiles: {e}")),
         };
-        if let Ok(raw) = read_host_file(explicit, "profile", MAX_PROFILE_DOC_BYTES) {
-            match parse_profile_bytes(&raw) {
+        let path = explicit_profile(profiles_dir, &named.profiles, explicit);
+        if let Ok(raw) = read_profile_file(&path, "profile", MAX_PROFILE_DOC_BYTES) {
+            match parse_profile_from(&path, &raw, ORIGIN_FILE) {
                 Ok(base) => return Ok(base),
                 Err(e) => return Err(format!("cannot parse --profile: {e}")),
             }

@@ -3,7 +3,9 @@
 
 These experimental channels describe different things. Start in an
 existing disposable Linux x86-64 guest, not on a production host.
-Use the executable and the `profiles/` directory from the same bundle.
+Use the executable and the `profiles/` directory from the same bundle. With
+the program alone, leave out `--profiles-dir` and give `--profile` the file
+name without its directory and `.json`.
 `doctor` is passive; a supported kernel version alone is not admission.
 If `doctor` reports unavailable, keep the reason and do not interpret a
 missing capture as zero activity.

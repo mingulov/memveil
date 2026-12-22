@@ -16,6 +16,8 @@ See the [capability table](support.md#capabilities-by-mode) for each source.
 The archive below holds one static program: no host libc, compiler
 or root is needed to replay offline. The [portable
 quickstart](portable-quickstart.md) shows how to verify it.
+From 0.6.0 the program also runs [as one downloaded
+file](portable-quickstart.md#one-file), without the archive.
 See [package installation](install.md) for Debian and RPM.
 
 The first run needs no qualification: inspect the host

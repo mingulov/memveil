@@ -128,8 +128,9 @@ cd "${asset%.tar.gz}"
 ```
 
 Now [replay the examples](#try-it-offline) or record your own workload.
-See the [portable quickstart](docs/portable-quickstart.md) for other ways
-to run the bundle.
+From 0.6.0 the program is also [one file](docs/portable-quickstart.md#one-file):
+download it, `chmod +x` and run. The [portable quickstart](docs/portable-quickstart.md)
+shows other ways to run the bundle.
 
 ## Record a workload
 
