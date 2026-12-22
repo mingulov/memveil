@@ -227,7 +227,7 @@ fn rows_state_pages_and_never_a_fault() {
         [
             ("shared-pages", 6),
             ("returned-pages", 3),
-            ("returned-pages-shared-before", 3)
+            ("returned-pages-without-a-share-seen", 3)
         ]
     );
     assert_eq!(
@@ -236,7 +236,8 @@ fn rows_state_pages_and_never_a_fault() {
             ("ranges", 1),
             ("returned-pages-in-these-ranges", 1),
             ("longest-delay-lower-ns", 80),
-            ("longest-delay-upper-ns", 140)
+            ("longest-delay-upper-ns", 140),
+            ("returned-pages-without-a-share-seen-time-not-known", 3)
         ]
     );
     assert_eq!(got[3].1, "page-tables-agree-with-the-calls");
@@ -250,8 +251,28 @@ fn nothing_kept_is_a_measured_zero_only_when_complete() {
     assert_eq!(got[0].0, "measured-zero");
     assert_eq!(
         (got[2].0, &got[2].2[..]),
-        ("measured-zero", &[("ranges", 0)][..])
+        (
+            "measured-zero",
+            &[
+                ("ranges", 0),
+                ("returned-pages-without-a-share-seen-time-not-known", 3)
+            ][..]
+        )
     );
+    assert_eq!(got[0].1, "every-page-shared-while-recording-was-returned");
+    assert_eq!(
+        got[2].1,
+        "no-return-after-the-end-of-pages-shared-while-recording"
+    );
+    // Nothing shared is not everything returned.
+    let mut none = sharing(Vec::new());
+    none.returned_unseen_pages = 0;
+    let got = answers(&pair(Some(none)));
+    assert_eq!(
+        (got[0].0, got[0].1),
+        ("measured-zero", "nothing-shared-while-recording")
+    );
+    assert_eq!(got[2].2, [("ranges", 0)]);
     let mut gap = whole;
     gap.complete = false;
     gap.reason = "records-lost".into();
@@ -261,6 +282,62 @@ fn nothing_kept_is_a_measured_zero_only_when_complete() {
     for answer in answers(&pair(Some(gap))) {
         assert_eq!(answer, ("unknown", "records-lost", vec![]));
     }
+}
+
+/// `sharing` without a comparison, for `why`.
+fn uncompared(ranges: Vec<SharedRange>, why: &str) -> Sharing {
+    let mut s = sharing(ranges);
+    s.crosscheck = "unknown".into();
+    s.crosscheck_reason = why.into();
+    s.crosscheck_pages = None;
+    s.validate().expect("coherent");
+    s
+}
+
+#[test]
+fn a_failed_return_is_not_called_kept() {
+    let mut tried = range(4, 0, (100, 110), None);
+    tried.failed_pages = 4;
+    // The page tables gained something else than the calls say.
+    let s = uncompared(vec![tried.clone()], "failed-call");
+    for answer in answers(&pair(Some(s))) {
+        assert_eq!(answer, ("unknown", "failed-call", vec![]));
+    }
+    // Nothing to compare with: those pages are in no sum.
+    let mut part = range(5, 1, (120, 130), Some((300, 310)));
+    part.failed_pages = 1;
+    let s = uncompared(vec![tried.clone(), part], "sweep-missing");
+    let got = answers(&pair(Some(s)));
+    assert_eq!(
+        got[0].2,
+        [
+            ("ranges", 1),
+            ("pages", 3),
+            ("pages-with-a-failed-return-state-not-known", 5)
+        ]
+    );
+    assert_eq!(
+        got[1].2.last(),
+        Some(&("pages-with-a-failed-return-state-not-known", 5))
+    );
+    // The failed call may have been the last return.
+    assert_eq!((got[2].0, got[2].1), ("unknown", "failed-call"));
+    // No other page is open: that is no zero, and no return either.
+    let s = uncompared(vec![tried.clone()], "sweep-missing");
+    let got = answers(&pair(Some(s)));
+    assert_eq!(got[0], ("unknown", "failed-call", vec![]));
+    assert_eq!(got[1].0, "observed");
+    // Both sides agree: the return changed nothing.
+    let got = answers(&pair(Some(sharing(vec![tried]))));
+    assert_eq!(
+        got[0].2,
+        [
+            ("ranges", 1),
+            ("pages", 4),
+            ("pages-with-a-failed-return", 4)
+        ]
+    );
+    assert_eq!(got[2].0, "measured-zero");
 }
 
 #[test]

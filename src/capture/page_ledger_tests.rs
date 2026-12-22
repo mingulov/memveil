@@ -314,6 +314,50 @@ fn pages_of_other_mappings_stay_apart() {
         at(true, 0, 4, 600),
     ]);
     assert_eq!((out.complete, &*out.reason), (false, "other-mapping"));
+    // The first range may still be shared, or the second one returned: an
+    // address outside the direct map can name other memory after its first
+    // use, and a return there can belong to any other open range.
+    for calls in [
+        vec![
+            at(false, 0, 4, 400),
+            at(true, 0, 4, 500),
+            share(8, 4, 600),
+            at(true, 0, 4, 700),
+        ],
+        vec![
+            at(false, 0, 4, 400),
+            at(true, 0, 4, 500),
+            at(false, 3, 1, 600),
+        ],
+        vec![at(false, 0, 4, 400), share(8, 4, 500), at(true, 0, 4, 600)],
+        vec![
+            at(false, 0, 4, 400),
+            at(false, 90, 4, 500),
+            at(true, 0, 4, 600),
+        ],
+        vec![
+            at(false, 0, 4, 400),
+            share(8, 4, 500),
+            give(8, 4, 600),
+            at(true, 0, 4, 700),
+        ],
+        vec![share(8, 4, 400), failed(at(true, 0, 4, 500))],
+    ] {
+        let out = run(&calls);
+        assert_eq!((out.complete, &*out.reason), (false, "other-mapping"));
+    }
+    // Parts of one share come back by themselves.
+    let out = run(&[
+        at(false, 0, 4, 400),
+        at(true, 0, 2, 500),
+        at(true, 2, 2, 600),
+        share(8, 4, 700),
+        give(8, 4, 800),
+        share(8, 4, 900),
+        give(8, 4, 950),
+    ]);
+    assert!(out.complete, "{}", out.reason);
+    assert_eq!(rows(&out), [(4, 4, 0); 3]);
     // Without the direct map's base nobody can tell the two apart.
     let mut blind = PageLedger::new();
     for obs in [share(8, 4, 400), give(20, 4, 500)] {
@@ -354,6 +398,18 @@ fn failed_calls_do_not_count() {
     assert_eq!(verdict(&swept(&calls, 2)), ("agrees", "compared", Some(0)));
     // They may have changed pages all the same: never a difference.
     assert_eq!(verdict(&swept(&calls, 5)), ("unknown", "failed-call", None));
+    let calls = [share(8, 4, 400), failed(give(8, 4, 500))];
+    let out = swept(&calls, 0);
+    assert!(out.complete);
+    assert_eq!(verdict(&out), ("unknown", "failed-call", None));
+    // The sweeps cannot vouch for a return outside them.
+    for (opened, back, gained) in [(110, 150, 0), (400, 5200, 4)] {
+        let calls = [share(8, 4, opened), failed(give(8, 4, back))];
+        assert_eq!(
+            verdict(&swept(&calls, gained)),
+            ("unknown", "failed-call", None)
+        );
+    }
 }
 
 #[test]
@@ -405,6 +461,12 @@ fn other_mapping_changed_between_the_sweeps_is_unknown() {
     );
     assert_eq!(
         verdict(&swept(&[failed(elsewhere(400))], 0)),
+        ("unknown", "other-mapping", None)
+    );
+    // Also when the calls name pages that are already in that state.
+    let again = [elsewhere(150), elsewhere(400)];
+    assert_eq!(
+        verdict(&swept(&again, 0)),
         ("unknown", "other-mapping", None)
     );
     // Before the opening sweep it is in both.

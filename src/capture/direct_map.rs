@@ -500,23 +500,6 @@ pub fn reconcile_traversals(
         .collect()
 }
 
-/// Exact enc-marked-slot delta between two stored sides for the
-/// lifetimes directional cross-check: `Some` only when both sides
-/// are complete and gapless (the reconciler's exactness rule,
-/// reused rather than restated), else `None` (unknown, never
-/// netted partials).
-pub fn enc_marked_delta(baseline: &TraversalRecord, close: &TraversalRecord) -> Option<i64> {
-    reconcile_traversals(
-        &baseline.outcome,
-        &close.outcome,
-        &baseline.evidence_id,
-        &close.evidence_id,
-    )
-    .into_iter()
-    .find(|delta| delta.class_id == "direct-enc-marked-slots")
-    .and_then(|delta| delta.delta)
-}
-
 /// Match one traversal sample to its coverage row by window:
 /// coverages carry no sample handle, so the closed window
 /// bounds join the two (windows are the frozen join keys).

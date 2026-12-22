@@ -131,10 +131,10 @@ sudo "$MV" report --assessment "$work/shared"
 
 | Row | Says |
 |---|---|
-| `not-given-back` | Ranges and pages shared while recording and still shared at the end. `pages-with-a-failed-return` counts those whose return was tried and failed. |
-| `given-back` | Pages shared and returned. Pages returned that were shared before the recording are counted apart. |
-| `given-back-late` | Ranges shared before the workload ended whose last return came after it, with bounds on the longest delay. It needs a recording with a workload boundary. |
-| `page-table-check` | Whether the calls explain the change in the page tables between the first and the last sweep, or by how many pages they differ. |
+| `not-given-back` | Ranges and pages shared while recording and still shared at the end. `pages-with-a-failed-return` counts those whose return was tried and failed. Without a comparison with the page tables such pages are not counted as kept: `pages-with-a-failed-return-state-not-known` lists them apart. |
+| `given-back` | Pages shared and returned. Pages returned without a share seen are counted apart: they were shared before the recording, or never. |
+| `given-back-late` | Ranges shared while recording and before the workload ended whose last return came after it, with bounds on the longest delay. Pages returned without a share seen are listed, but nobody knows when they came back. It needs a recording with a workload boundary. |
+| `page-table-check` | Whether the calls explain the net change in the page tables between the first and the last sweep, or by how many pages they differ. |
 
 "Not given back" is a fact, not a fault: a driver keeps shared memory while it
 works. The rows do not say who shared the memory, and memory shared before the
@@ -148,8 +148,9 @@ Any gap makes a row `unknown` with the reason and no number:
 | `call-start-unknown`, `call-at-the-window-edge` | A call was running when recording started or ended. |
 | `overlapping-operations` | Two calls named the same page at the same time, so their order is unknown. |
 | `share-failed` | A share failed. The kernel may have shared some of its pages. |
+| `failed-call` | A return failed, and the kernel may have taken back some of its pages. |
 | `page-count-invalid` | A call named an impossible number of pages. |
-| `other-mapping` | A call named pages outside the direct map, which can be the same memory at another address. |
+| `other-mapping` | A call named pages outside the direct map, which can be the same memory at another address, or other memory the second time. |
 | `direct-map-unknown` | The start of the direct map could not be read, so other mappings could not be told apart. |
 | `too-many-ranges` | More than 4096 ranges were shared. |
 | `page-tables-differ` | The page tables changed in a way the calls do not explain. `page-table-check` has the number of pages. |
@@ -160,8 +161,8 @@ Any gap makes a row `unknown` with the reason and no number:
 covers other memory (`sweep-missing`, `sweep-incomplete`,
 `sweeps-differ-in-extent`, `sweep-outside-the-window`), when no page carries the
 encryption mark (`no-encrypted-pages-seen`), when a call ran during a sweep
-(`operation-during-a-sweep`), and when the two sides differ but a failed call
-could explain it (`failed-call`).
+(`operation-during-a-sweep`), and when a failed call could explain a difference
+or came before or after both sweeps (`failed-call`).
 
 ## Which disks can the host read?
 

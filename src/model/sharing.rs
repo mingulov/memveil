@@ -63,7 +63,8 @@ pub struct Sharing {
     pub shared_pages: u64,
     /// Of those, pages returned.
     pub returned_pages: u64,
-    /// Pages returned whose share was not seen: shared before the recording.
+    /// Pages returned without a share seen: shared before the recording, or
+    /// never shared.
     pub returned_unseen_pages: u64,
     /// `agrees`, `differs` or `unknown`: the calls against the page tables.
     pub crosscheck: String,

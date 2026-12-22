@@ -32,7 +32,30 @@ fn settled(s: &Sharing) -> Result<&[SharedRange], &'static str> {
     if s.crosscheck == "differs" {
         return Err("page-tables-differ");
     }
+    // A failed call changed pages, and nobody can say which.
+    if s.crosscheck_reason == FAILED_CALL {
+        return Err(FAILED_CALL);
+    }
     Ok(&s.ranges)
+}
+
+/// Pages of a range whose return failed, when no comparison says that the
+/// failed call changed nothing.
+fn doubtful(s: &Sharing, range: &SharedRange) -> u64 {
+    if s.crosscheck == "agrees" {
+        0
+    } else {
+        range.failed_pages
+    }
+}
+
+/// Pages of a range known to be still shared.
+fn kept_pages(s: &Sharing, range: &SharedRange) -> u64 {
+    range.pages - range.returned_pages - doubtful(s, range)
+}
+
+fn all_doubtful(s: &Sharing) -> u64 {
+    s.ranges.iter().map(|r| doubtful(s, r)).sum()
 }
 
 fn known(words: &[&'static str], reason: &str) -> &'static str {
@@ -43,10 +66,14 @@ fn known(words: &[&'static str], reason: &str) -> &'static str {
         .unwrap_or("reason-not-known")
 }
 
-/// Ranges with pages still shared when the recording ended.
+/// Ranges with pages known to be still shared when the recording ended.
 pub(crate) fn not_given_back(s: &Sharing) -> Result<Vec<&SharedRange>, &'static str> {
-    let open = |r: &&SharedRange| r.returned_pages < r.pages;
-    Ok(settled(s)?.iter().filter(open).collect())
+    let open = |r: &&SharedRange| kept_pages(s, r) > 0;
+    let kept: Vec<_> = settled(s)?.iter().filter(open).collect();
+    if kept.is_empty() && all_doubtful(s) > 0 {
+        return Err(FAILED_CALL);
+    }
+    Ok(kept)
 }
 
 /// What was shared before the workload ended and came back after it.
@@ -57,6 +84,10 @@ pub(crate) fn late(s: &Sharing, boundary: &WorkloadBoundary) -> Result<Late, &'s
     let end = boundary.receipt.ok_or("workload-end-not-recorded")?;
     let mut out = Late::default();
     for range in settled(s)? {
+        // The failed return may have been the last one.
+        if doubtful(s, range) > 0 && range.opened.0 <= end.completion_latest_ns {
+            return Err(FAILED_CALL);
+        }
         let Some((entry, exit)) = range.last_return else {
             continue;
         };
@@ -96,6 +127,8 @@ fn section<'a>(rep: &Report, session: &'a Session) -> Result<&'a Sharing, &'stat
     section.ok_or("sharing-not-recorded")
 }
 
+const FAILED_CALL: &str = "failed-call";
+const DOUBTFUL: &str = "pages-with-a-failed-return-state-not-known";
 const RECORDED: &str = "guest-wide.pages-shared-while-recording";
 const CALLS: &str = "object-lineage/sharing";
 
@@ -116,6 +149,9 @@ fn advice(why: &str, session: &Session) -> &'static str {
         }
         "share-failed" => {
             "A share failed, and the kernel may have shared some of its pages. Check the kernel log."
+        }
+        FAILED_CALL => {
+            "A call failed, and the kernel may have changed some of its pages. Check the kernel log."
         }
         "sweep-missing" => "Record census together with object-lifetimes to compare.",
         "sweep-incomplete" | "no-encrypted-pages-seen" => {
@@ -154,15 +190,24 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
         kept.as_ref().map(|_| ()).map_err(|why| *why),
         "A fact, not a fault: a driver keeps shared memory while it works. Memory shared before the recording is not counted.",
     );
-    if let Ok(kept) = &kept {
-        let sum = |pages: fn(&SharedRange) -> u64| kept.iter().map(|r| pages(r)).sum();
+    if let (Ok(kept), Ok(s)) = (&kept, section) {
         not_given_back.add("ranges", kept.len() as u64);
-        not_given_back.add("pages", sum(|r| r.pages - r.returned_pages));
-        not_given_back.add("pages-with-a-failed-return", sum(|r| r.failed_pages));
+        not_given_back.add("pages", kept.iter().map(|r| kept_pages(s, r)).sum());
+        match all_doubtful(s) {
+            0 => not_given_back.add(
+                "pages-with-a-failed-return",
+                kept.iter().map(|r| r.failed_pages).sum(),
+            ),
+            pages => not_given_back.add(DOUBTFUL, pages),
+        }
         not_given_back.observed("shared-while-recording-and-not-returned");
         if kept.is_empty() {
             not_given_back.outcome = "measured-zero";
-            not_given_back.reason = "every-page-shared-while-recording-was-returned";
+            not_given_back.reason = if s.shared_pages == 0 {
+                "nothing-shared-while-recording"
+            } else {
+                "every-page-shared-while-recording-was-returned"
+            };
         }
     }
 
@@ -171,14 +216,20 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
         "given-back",
         RECORDED,
         counts.map(|_| ()),
-        "Pages returned that were shared before the recording are counted apart.",
+        "Pages returned without a share seen are counted apart: they were shared before the recording, or never.",
     );
     if let Ok(s) = counts {
         given_back.add("shared-pages", s.shared_pages);
         given_back.add("returned-pages", s.returned_pages);
-        given_back.add("returned-pages-shared-before", s.returned_unseen_pages);
+        given_back.add(
+            "returned-pages-without-a-share-seen",
+            s.returned_unseen_pages,
+        );
         given_back.observed("successful-calls-counted-in-pages");
-        if s.returned_pages == 0 && s.returned_unseen_pages == 0 {
+        let doubtful = all_doubtful(s);
+        if doubtful > 0 {
+            given_back.add(DOUBTFUL, doubtful);
+        } else if s.returned_pages == 0 && s.returned_unseen_pages == 0 {
             given_back.outcome = "measured-zero";
         }
     }
@@ -189,20 +240,26 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
     });
     let mut given_back_late = row(
         "given-back-late",
-        "guest-wide.pages-shared-before-the-workload-ended",
+        "guest-wide.pages-shared-while-recording-and-before-the-workload-ended",
         delay.map(|_| ()),
         "Any part of the guest can share memory: the range need not belong to the workload. Some of its pages can have come back earlier.",
     );
-    if let Ok(late) = delay {
+    if let (Ok(late), Ok(s)) = (delay, section) {
         given_back_late.add("ranges", late.ranges);
         given_back_late.observed("last-return-after-the-workload-ended");
         if late.ranges == 0 {
             given_back_late.outcome = "measured-zero";
-            given_back_late.reason = "no-return-after-the-workload-ended";
+            given_back_late.reason = "no-return-after-the-end-of-pages-shared-while-recording";
         } else {
             given_back_late.add("returned-pages-in-these-ranges", late.pages);
             given_back_late.add("longest-delay-lower-ns", late.lower_ns);
             given_back_late.add("longest-delay-upper-ns", late.upper_ns);
+        }
+        if s.returned_unseen_pages > 0 {
+            given_back_late.add(
+                "returned-pages-without-a-share-seen-time-not-known",
+                s.returned_unseen_pages,
+            );
         }
     }
 
@@ -215,7 +272,7 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
         "guest-page-tables.between-the-two-sweeps",
         compared.map(|_| ()),
         match compared {
-            Ok(0) => "The recorded calls explain the whole change in the page tables.",
+            Ok(0) => "The recorded calls explain the net change in the page tables.",
             _ => {
                 "Something else changed the page tables, or a call named pages that were already in that state."
             }
