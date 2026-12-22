@@ -1106,6 +1106,8 @@ pub struct Collector {
 
 /// Bounded admission-close drain budget in nanoseconds.
 const JOURNAL_STOP_NS: u64 = 5000000000;
+/// Lifetimes records read in one round of the poll loop.
+const LIFETIMES_ROUND: usize = 4096;
 
 fn stats_out_blank(ok: bool) -> StatsOut {
     StatsOut {
@@ -1956,10 +1958,14 @@ impl Collector {
         if self.cfg.has_journal {
             self.close_journal(journal, clock, writer);
         }
-        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
-            if stop != "unfinalizable" {
-                self.sweep_before_lifetimes_close(clock, signal);
-            }
+        let has_lifetimes = self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty();
+        // The closing sweep belongs inside the lifetimes window, and no other
+        // channel may wait for it: it comes last, then this one closes.
+        let lifetimes_last = has_lifetimes
+            && self.sweeps_direct_map()
+            && stop != "unfinalizable"
+            && stop != "error-path";
+        if has_lifetimes && !lifetimes_last {
             self.close_lifetimes(lifetimes, clock, writer);
         }
         if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
@@ -1999,6 +2005,9 @@ impl Collector {
             return self.error_close(kernel, clock, signal, writer);
         }
         self.normal_close(kernel, clock, signal, writer);
+        if lifetimes_last {
+            self.close_lifetimes(lifetimes, clock, writer);
+        }
         if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
             self.resolve_emit_dma(writer);
         }
@@ -2284,7 +2293,7 @@ impl Collector {
         // inside the same bound; only the validated sample
         // claims completeness.
         let mut queue_drained = false;
-        for _ in 0..10000 {
+        for _ in 0..super::lifetimes::LIFETIMES_MAX_RETAINED + 10_000 {
             if clock.now() >= deadline {
                 break;
             }
@@ -2590,6 +2599,23 @@ impl Collector {
             self.lifetimes_close.drain_ok = false;
             self.fail("error".to_string());
             return "error-path".to_string();
+        }
+        String::new()
+    }
+
+    /// Read what waits, up to a limit that leaves the other channels their
+    /// turn: a round without attempts sleeps, so one record each is too few.
+    fn read_waiting_lifetimes<C: ClockSource>(
+        &mut self,
+        lifetimes: &mut dyn LifetimesKernel,
+        clock: &mut C,
+    ) -> String {
+        for _ in 0..LIFETIMES_ROUND {
+            let before = self.lifetimes_drained();
+            let stop = self.lifetimes_poll(lifetimes, clock, 0);
+            if !stop.is_empty() || self.lifetimes_drained() == before {
+                return stop;
+            }
         }
         String::new()
     }
@@ -5365,7 +5391,7 @@ impl Collector {
                 }
             }
             if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
-                let lifetimes_tick = self.lifetimes_poll(lifetimes, clock, 0);
+                let lifetimes_tick = self.read_waiting_lifetimes(lifetimes, clock);
                 if !lifetimes_tick.is_empty() {
                     return lifetimes_tick;
                 }
@@ -7077,20 +7103,6 @@ impl Collector {
         self.store_direct_map(record, baseline);
     }
 
-    /// The closing sweep, while the lifetimes admission is still open. Without
-    /// a complete opening sweep there is nothing to compare, and the closing
-    /// one waits until no events do.
-    fn sweep_before_lifetimes_close<C: ClockSource, G: SignalSource>(
-        &mut self,
-        clock: &mut C,
-        signal: &mut G,
-    ) {
-        let opening = self.direct_map.as_ref().and_then(|s| s.baseline.as_ref());
-        if opening.is_some_and(|record| record.outcome.complete) {
-            self.run_direct_map_close(clock, signal);
-        }
-    }
-
     /// Whether this capture reads the direct map at both ends.
     fn sweeps_direct_map(&self) -> bool {
         !self.cfg.census_cell.is_empty() && !self.cfg.journal_only
@@ -7139,10 +7151,6 @@ impl Collector {
         clock: &mut C,
         signal: &mut G,
     ) {
-        // Already done before the lifetimes admission closed.
-        if self.direct_map.as_ref().is_some_and(|s| s.close.is_some()) {
-            return;
-        }
         let mut stop = SweepStop::new(signal, CLOSING_SWEEP_GRACE);
         self.run_direct_map_point(clock, &mut stop, false);
     }
@@ -10081,6 +10089,9 @@ pub(crate) mod script {
         pub(crate) close_out: OpOut,
         /// First misses read.
         pub(crate) misses_out: MissOut,
+        /// A source that delivers with time: reads of the shared clock, and at
+        /// which one the ring was last read. Four reads bring one record.
+        pub(crate) arrivals: Option<(std::rc::Rc<std::cell::Cell<u64>>, u64)>,
         /// Later misses reads when armed.
         pub(crate) misses_out2: MissOut,
         /// True to serve misses_out2 past the first read.
@@ -10160,6 +10171,7 @@ pub(crate) mod script {
                 calls: Vec::new(),
                 detach_out: ok.clone(),
                 close_out: ok,
+                arrivals: None,
                 misses_out: MissOut {
                     ok: true,
                     ..Default::default()
@@ -10339,6 +10351,9 @@ pub(crate) mod script {
         }
 
         fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
+            if let Some((reads, seen)) = &mut self.arrivals {
+                *seen = reads.get();
+            }
             self.poll_timeouts.push(timeout_ms);
             self.poll_caps.push(capacity);
             self.polls_done += 1;
@@ -10477,6 +10492,17 @@ pub(crate) mod script {
 
         fn detach(&mut self) -> OpOut {
             self.calls.push("detach".to_string());
+            if let Some((reads, seen)) = self.arrivals.take() {
+                let waiting = (reads.get() - seen) / 4;
+                self.polls.insert(
+                    self.poll_idx,
+                    ScriptPollItem {
+                        out: stop_batch(),
+                        repeat: waiting as i64,
+                    },
+                );
+                self.poll_left = 0;
+            }
             self.detach_out.clone()
         }
 
@@ -10505,6 +10531,7 @@ pub(crate) mod script {
         pub(crate) sleeps: Vec<i64>,
         /// now() call count.
         pub(crate) reads: i64,
+        pub(crate) shared_reads: std::rc::Rc<std::cell::Cell<u64>>,
     }
 
     impl ScriptClock {
@@ -10517,6 +10544,7 @@ pub(crate) mod script {
                 offset: 0,
                 sleeps: Vec::new(),
                 reads: 0,
+                shared_reads: Default::default(),
             }
         }
 
@@ -10535,6 +10563,7 @@ pub(crate) mod script {
     impl ClockSource for ScriptClock {
         fn now(&mut self) -> u64 {
             self.reads += 1;
+            self.shared_reads.set(self.shared_reads.get() + 1);
             let top = u64::MAX;
             let mut base = 0u64;
             if self.idx < self.vals.len() {
@@ -13945,15 +13974,108 @@ mod tests {
         let last = &stored.close.as_ref().expect("closing").outcome;
         assert!(collector.lifetimes_open_ns != 0, "{}", result.diagnostic);
         assert!(collector.lifetimes_open_ns <= first.start_ns);
-        // This opening sweep failed: the closing one waits for the hooks to go.
-        assert!(!first.complete);
-        assert!(last.start_ns >= collector.lifetimes_close_ns);
-        // After a complete one it runs at once.
-        let mut c = swept_lifetimes(0, &[]);
-        c.cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
-        c.direct_map.as_mut().unwrap().close = None;
-        c.sweep_before_lifetimes_close(&mut twin.clock(), &mut ScriptSignal::new());
-        assert!(c.direct_map.as_ref().unwrap().close.is_some());
+        assert!(collector.detach_ns <= last.start_ns);
+        assert!(last.end_ns <= collector.lifetimes_close_ns);
+    }
+
+    #[test]
+    fn events_keep_coming_during_the_closing_sweep_and_none_is_omitted() {
+        use crate::capture::lifetimes::{FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS};
+        let mut twin = QRun::base("sweep-busy");
+        twin.polls = vec![(timeout_poll(), 300)];
+        twin.clock_step = 50_000_000;
+        let tmp = TestDir::create("memveil-sweep-busy").expect("mkdtemp");
+        let mut cfg = twin.config(&tmp);
+        cfg.duration_s = 1;
+        cfg.has_lifetimes = true;
+        cfg.lifetimes_cell = "sev-snp".to_string();
+        cfg.lifetimes_profile = "matrix-lifetimes".to_string();
+        cfg.census_cell = "sev-snp".to_string();
+        cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
+        let mut clock = twin.clock();
+        let mut kernel = twin.kernel();
+        kernel.arrivals = Some((clock.shared_reads.clone(), 0));
+        let mut collector = Collector::new(cfg);
+        collector.run_with_journal(
+            &mut kernel,
+            &mut SilentJournal,
+            &mut FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]),
+            &mut NativeDma::new(),
+            &mut NativeBuffers::new(),
+            &mut clock,
+            &mut ScriptSignal::new(),
+            &mut ScriptWriter::new(),
+        );
+        assert!(kernel.arrivals.is_none(), "detached");
+        assert_eq!(collector.stop_drained, 0);
+        assert_eq!(collector.duration_omitted, 0);
+        assert!(collector.direct_map.expect("swept").close.is_some());
+    }
+
+    #[test]
+    fn many_calls_are_read_while_recording_and_at_the_end() {
+        use crate::capture::lifetimes::{
+            FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_EMITTED, LifetimesKernel,
+        };
+        use memveil_ebpf_common::{Lifetime, MV_LT_DIR_SHARE, MV_LT_LIVE};
+        let records = |count: u64| -> Vec<Lifetime> {
+            (0..count)
+                .map(|i| Lifetime {
+                    transition: MV_LT_LIVE,
+                    dir: MV_LT_DIR_SHARE,
+                    seq: i,
+                    entry_ns: 10 + i,
+                    exit_ns: 11 + i,
+                    token: 1 + i,
+                    generation: 1,
+                    epoch: 1,
+                    pages: 1,
+                    result: 0,
+                    start_page: 0x1000 + 2 * i,
+                })
+                .collect()
+        };
+        let fixture = |count: u64| {
+            let mut counters = vec![0; LIFETIMES_NATIVE_COUNTERS];
+            counters[LT_CNT_EMITTED] = count;
+            let mut out = FixtureLifetimes::new(records(count), counters);
+            assert!(out.prepare(&[]).ok);
+            out
+        };
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.has_attempt = false;
+        cfg.has_lifetimes = true;
+        cfg.lifetimes_cell = "sev-snp".into();
+        cfg.duration_s = 1;
+        // While recording: two rounds are enough for a hundred records.
+        let mut c = Collector::new(cfg.clone());
+        c.attach_ns = 1;
+        c.checkpoint_next_ns = u64::MAX;
+        c.checkpoint_next_seq = u64::MAX;
+        let mut clock = ScriptClock::new();
+        clock.add(1000);
+        clock.step = 1000;
+        let mut signal = ScriptSignal::new();
+        signal.add("none");
+        signal.add("none");
+        signal.add("pending");
+        c.poll_loop_with_journal(
+            &mut ScriptKernel::new(),
+            &mut SilentJournal,
+            &mut fixture(100),
+            &mut NativeDma::new(),
+            &mut NativeBuffers::new(),
+            &mut clock,
+            &mut signal,
+            &mut ScriptWriter::new(),
+        );
+        assert_eq!(c.lifetimes_data.observations.len(), 100);
+        // At the end: more than ten thousand wait.
+        let mut c = Collector::new(cfg);
+        c.attach_ns = 1;
+        c.close_lifetimes(&mut fixture(12_000), &mut clock, &mut ScriptWriter::new());
+        assert_eq!(c.lifetimes_data.observations.len(), 12_000);
+        assert!(c.lifetimes_close.ok() && !c.lifetimes_data.transport_loss);
     }
 
     #[test]

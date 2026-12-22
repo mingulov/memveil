@@ -569,11 +569,22 @@ fn run_lifetimes_capture(tag: &str, records: Vec<Lifetime>) -> PathBuf {
 }
 
 fn run_lifetimes_capture_with(tag: &str, lifetimes: &mut dyn LifetimesKernel) -> (PathBuf, i64) {
+    run_lifetimes_capture_below("", tag, lifetimes)
+}
+
+/// `root` holds the evidence tree; empty is this machine.
+fn run_lifetimes_capture_below(
+    root: &str,
+    tag: &str,
+    lifetimes: &mut dyn LifetimesKernel,
+) -> (PathBuf, i64) {
     let dir = std::env::temp_dir().join(format!("memveil-ltcap-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let out = dir.join("cap");
-    let mut collector = Collector::new(lifetimes_only_config(out.to_str().unwrap()));
+    let mut config = lifetimes_only_config(out.to_str().unwrap());
+    config.direct_map_root = root.to_string();
+    let mut collector = Collector::new(config);
     let mut kernel = IdleKernel;
     let mut journal = OneJournal {
         sent: false,
@@ -3304,9 +3315,34 @@ impl LifetimesKernel for Damaged {
     fn close(&mut self) -> OpOut {
         self.inner.close()
     }
+    fn direct_map_base(&mut self) -> Option<u64> {
+        self.inner.direct_map_base()
+    }
 }
 
 const PLANTED_PAGE: u64 = 0x5EC2E7;
+/// First page of the direct map that holds it.
+const PLANTED_BASE: u64 = 0x5E1D2C;
+
+/// Evidence tree of a guest with RAM up to 1 GiB.
+fn planted_tree() -> String {
+    let root = std::env::temp_dir().join("tree");
+    std::fs::create_dir_all(root.join("proc")).expect("tree");
+    for (name, text) in [
+        ("meta.txt", "arch=x86_64\nrelease=7.2.13\neuid=0\n"),
+        ("proc/iomem", "00100000-3fffffff : System RAM\n"),
+        ("proc/cpuinfo", "flags\t\t: fpu pse\n"),
+        (
+            "proc/kallsyms",
+            "ffffffff9a01b000 t init_top_pgt\n\
+             ffffffff9c234000 d page_offset_base\n\
+             ffffffff9d345000 d sme_me_mask\n",
+        ),
+    ] {
+        std::fs::write(root.join(name), text).expect(name);
+    }
+    root.to_string_lossy().into_owned()
+}
 
 /// Every spelling of the planted page or its address, in any case.
 fn assert_no_planted_page(what: &str, bytes: &[u8]) {
@@ -3324,6 +3360,9 @@ fn assert_no_planted_page(what: &str, bytes: &[u8]) {
         address.to_string(),
         "231, 194, 94".to_string(),
         "e7c25e".to_string(),
+        PLANTED_BASE.to_string(),
+        (PLANTED_BASE << 12).to_string(),
+        format!("{:x}", PLANTED_BASE << 12),
     ] {
         assert!(!text.contains(&spelling), "{what}: {spelling}");
     }
@@ -3351,29 +3390,43 @@ fn planted_page_recorder() {
     if std::env::var_os("MEMVEIL_TEST_PLANTED").is_none() {
         return;
     }
+    let root = planted_tree();
+    let run = |tag: &str, fixture: &mut Damaged| run_lifetimes_capture_below(&root, tag, fixture);
     let damaged = |flip, keep| {
-        let records = sharing_records(PLANTED_PAGE);
+        let mut records = sharing_records(PLANTED_PAGE);
+        // Of another share, so only the base shows that both are of one map.
+        let mut other = records[1];
+        (other.start_page, other.pages) = (PLANTED_PAGE + 8, 1);
+        (other.seq, other.token) = (2, 9);
+        (other.entry_ns, other.exit_ns) = (300, 310);
+        records.push(other);
         let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
         counters[LT_CNT_EMITTED] = records.len() as u64;
         Damaged {
-            inner: FixtureLifetimes::new_relative(skew_all(records), counters),
+            inner: FixtureLifetimes::new_relative(skew_all(records), counters)
+                .with_direct_map(PLANTED_BASE << 12),
             flip,
             keep,
         }
     };
-    let (_, exit) = run_lifetimes_capture_with("planted-good", &mut damaged(None, usize::MAX));
+    let (out, exit) = run("planted-good", &mut damaged(None, usize::MAX));
     assert_eq!(exit, 0);
+    let text = std::fs::read(out.join("session.json")).expect("session reads");
+    let session = parse_session(&text).expect("session parses");
+    let sharing = session.exposure.sharing.expect("section stored");
+    assert!(sharing.complete, "{}", sharing.reason);
+    assert_eq!(sharing.returned_unseen_pages, 1);
     let mut refused = 0;
     for at in 0..80 {
         let tag = format!("planted-flip-{at}");
-        let (_, exit) = run_lifetimes_capture_with(&tag, &mut damaged(Some(at), usize::MAX));
+        let (_, exit) = run(&tag, &mut damaged(Some(at), usize::MAX));
         refused += usize::from(exit != 0);
     }
     // Magic, version, transition, flags, direction and the reserved fields.
     assert!(refused >= 14, "{refused}");
     for keep in [1, 40, 72, 79] {
         let tag = format!("planted-cut-{keep}");
-        let (_, exit) = run_lifetimes_capture_with(&tag, &mut damaged(None, keep));
+        let (_, exit) = run(&tag, &mut damaged(None, keep));
         assert_ne!(exit, 0);
     }
 }
@@ -3397,11 +3450,14 @@ fn planted_page_number_never_leaves_memory() {
     );
     assert_no_planted_page("recorder stdout", &run.stdout);
     assert_no_planted_page("recorder stderr", &run.stderr);
-    // Two files for each of the good, 80 flipped and 4 cut captures.
-    assert!(assert_no_planted_page_below(&dir) >= 2 * 85);
+    // Two files for each of the good, 80 flipped and 4 cut captures, and the tree.
+    assert!(assert_no_planted_page_below(&dir) >= 2 * 85 + 4);
     let mut read = 0;
     for entry in std::fs::read_dir(&dir).expect("captures") {
         let path = entry.expect("entry").path();
+        if path.ends_with("tree") {
+            continue;
+        }
         let good = path.to_string_lossy().contains("planted-good");
         for format in [
             &["text"][..],
