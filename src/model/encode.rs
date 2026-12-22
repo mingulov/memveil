@@ -32,6 +32,7 @@ use super::session::{
     SESSION_SCHEMA_VERSION_COMBINED, SESSION_SCHEMA_VERSION_EXPOSURE,
     SESSION_SCHEMA_VERSION_FILTERED, SESSION_SCHEMA_VERSION_WORKLOAD, Session, StopState,
 };
+use super::sharing::{SharedRange, Sharer, Sharing};
 use super::workload::{
     BOUNDARY_CLOCK, BOUNDARY_SUPPLIER, BOUNDARY_VERSION, COPY_BINDING_VERSION, WorkloadBoundary,
 };
@@ -1350,7 +1351,12 @@ fn put_commitment_fields(buf: &mut Vec<u8>, session: &Session) -> Result<(), Enc
         }
         put_canonical_object(buf, object)?;
     }
-    buf.extend_from_slice(b"],\"journal\":");
+    buf.push(b']');
+    if let Some(sharing) = &session.exposure.sharing {
+        buf.extend_from_slice(b",\"sharing\":");
+        put_sharing(buf, sharing)?;
+    }
+    buf.extend_from_slice(b",\"journal\":");
     if session.has_journal {
         put_canonical_journal(buf, &session.journal)?;
     } else {
@@ -1630,6 +1636,116 @@ fn put_baseline_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<(),
     buf.push(b',');
     put_key(buf, "quality")?;
     put_exposure_quality(buf, &sample.quality)?;
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_interval(buf: &mut Vec<u8>, interval: (u64, u64)) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    put_key(buf, "entry_ns")?;
+    put_qu64(buf, interval.0);
+    buf.push(b',');
+    put_key(buf, "exit_ns")?;
+    put_qu64(buf, interval.1);
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_shared_range(buf: &mut Vec<u8>, range: &SharedRange) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    put_key(buf, "range_id")?;
+    put_str(buf, &range.range_id)?;
+    for (key, value) in [
+        ("pages", range.pages),
+        ("returned_pages", range.returned_pages),
+        ("failed_pages", range.failed_pages),
+    ] {
+        buf.push(b',');
+        put_key(buf, key)?;
+        put_qu64(buf, value);
+    }
+    buf.push(b',');
+    put_key(buf, "opened")?;
+    put_interval(buf, range.opened)?;
+    buf.push(b',');
+    put_key(buf, "last_return")?;
+    match range.last_return {
+        Some(interval) => put_interval(buf, interval)?,
+        None => buf.extend_from_slice(b"null"),
+    }
+    buf.push(b',');
+    put_key(buf, "sharer")?;
+    match &range.sharer {
+        Some(sharer) => put_sharer(buf, sharer)?,
+        None => buf.extend_from_slice(b"null"),
+    }
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_sharer(buf: &mut Vec<u8>, sharer: &Sharer) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    put_key(buf, "function")?;
+    put_str(buf, &sharer.function)?;
+    buf.push(b',');
+    put_key(buf, "module")?;
+    let module = sharer.module.as_deref();
+    put_opt_str(buf, module.is_some(), module.unwrap_or(""))?;
+    buf.push(b',');
+    put_key(buf, "module_loaded_at_end")?;
+    match sharer.module_loaded_at_end {
+        Some(loaded) => put_bool(buf, loaded),
+        None => buf.extend_from_slice(b"null"),
+    }
+    buf.push(b',');
+    put_key(buf, "reason")?;
+    put_str(buf, &sharer.reason)?;
+    buf.push(b'}');
+    Ok(())
+}
+
+/// One sharing section, the same bytes in the document and the commitment.
+fn put_sharing(buf: &mut Vec<u8>, sharing: &Sharing) -> Result<(), EncodeError> {
+    sharing
+        .validate()
+        .map_err(|_| EncodeError::new("exposure.sharing", "invalid section"))?;
+    buf.push(b'{');
+    put_key(buf, "complete")?;
+    put_bool(buf, sharing.complete);
+    buf.push(b',');
+    put_key(buf, "reason")?;
+    put_str(buf, &sharing.reason)?;
+    buf.push(b',');
+    put_key(buf, "ranges")?;
+    buf.push(b'[');
+    for (i, range) in sharing.ranges.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_shared_range(buf, range)?;
+    }
+    buf.push(b']');
+    for (key, value) in [
+        ("shared_pages", sharing.shared_pages),
+        ("returned_pages", sharing.returned_pages),
+        ("returned_unseen_pages", sharing.returned_unseen_pages),
+    ] {
+        buf.push(b',');
+        put_key(buf, key)?;
+        put_qu64(buf, value);
+    }
+    buf.push(b',');
+    put_key(buf, "crosscheck")?;
+    put_str(buf, &sharing.crosscheck)?;
+    buf.push(b',');
+    put_key(buf, "crosscheck_reason")?;
+    put_str(buf, &sharing.crosscheck_reason)?;
+    buf.push(b',');
+    put_key(buf, "crosscheck_pages")?;
+    match sharing.crosscheck_pages {
+        Some(pages) => put_str(buf, &pages.to_string())?,
+        None => buf.extend_from_slice(b"null"),
+    }
     buf.push(b'}');
     Ok(())
 }
@@ -1974,6 +2090,11 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
             put_baseline_sample(&mut buf, sample)?;
         }
         buf.push(b']');
+        if let Some(sharing) = &s.exposure.sharing {
+            buf.push(b',');
+            put_key(&mut buf, "sharing")?;
+            put_sharing(&mut buf, sharing)?;
+        }
         buf.push(b'}');
     }
     buf.push(b'}');
@@ -2581,6 +2702,49 @@ mod tests {
     }
 
     #[test]
+    fn sharing_round_trips_and_moves_the_commitment() {
+        use super::super::exposure::CoverageSource;
+        let mut s = base_session();
+        s.has_integrity = true;
+        s.has_exposure = true;
+        s.exposure.sources = vec![CoverageSource::example()];
+        let bare = (
+            encode_session(&s).unwrap(),
+            canonical_commitment(&s).unwrap(),
+        );
+        assert!(!bare.0.contains("\"sharing\":"));
+        s.exposure.sharing = Some(Sharing::example());
+        let text = encode_session(&s).unwrap();
+        let back = parse_session(text.as_bytes()).unwrap();
+        assert_eq!(back.exposure.sharing, s.exposure.sharing);
+        assert_eq!(encode_session(&back).unwrap(), text);
+        // Every number and word of the section is part of the commitment.
+        let sealed = canonical_commitment(&s).unwrap();
+        assert_ne!(sealed, bare.1);
+        let edits: [fn(&mut Sharing); 7] = [
+            |s| s.returned_unseen_pages = 6,
+            |s| s.crosscheck_pages = Some(-4),
+            |s| s.ranges[1].failed_pages = 2,
+            |s| s.ranges[0].opened.0 = 1101,
+            |s| s.ranges[0].last_return = Some((1300, 1401)),
+            |s| s.ranges[1].sharer = None,
+            |s| {
+                s.complete = false;
+                s.reason = "share-failed".to_string();
+            },
+        ];
+        for edit in edits {
+            let mut other = s.clone();
+            edit(other.exposure.sharing.as_mut().unwrap());
+            assert_ne!(canonical_commitment(&other).unwrap(), sealed);
+        }
+        // An incoherent section never reaches a file.
+        s.exposure.sharing.as_mut().unwrap().shared_pages = 1;
+        assert!(encode_session(&s).is_err());
+        assert!(canonical_commitment(&s).is_err());
+    }
+
+    #[test]
     fn session_exposure_roundtrip() {
         use super::super::exposure::{BaselineSample, CoverageSource, ExposureObject};
         use super::super::session::SessionExposure;
@@ -2591,6 +2755,7 @@ mod tests {
             sources: vec![CoverageSource::example()],
             objects: vec![ExposureObject::example()],
             samples: vec![BaselineSample::example()],
+            sharing: None,
         };
         let text = encode_session(&s).unwrap();
         assert!(text.contains("\"schema_version\":\"0.3.2\""));
@@ -2621,6 +2786,7 @@ mod tests {
             }],
             objects: vec![],
             samples: vec![],
+            sharing: None,
         };
         let text = encode_session(&s).unwrap();
         let back = parse_session(text.as_bytes()).unwrap();
@@ -2655,6 +2821,7 @@ mod tests {
             sources: vec![],
             objects: vec![],
             samples: vec![sample],
+            sharing: None,
         };
         let text = encode_session(&s).unwrap();
         let a = text.find("\"a-first\"").expect("a-first emitted");
@@ -2688,6 +2855,7 @@ mod tests {
             sources: vec![],
             objects: vec![],
             samples: vec![sample],
+            sharing: None,
         };
         let canonical = canonical_commitment(&s).unwrap();
         s.has_commitment = true;

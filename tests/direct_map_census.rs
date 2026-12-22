@@ -442,6 +442,7 @@ fn report_pair_exposure() -> memveil::model::session::SessionExposure {
         sources: vec![baseline_cov, close_cov],
         objects: Vec::new(),
         samples: vec![baseline_sample, close_sample],
+        sharing: None,
     }
 }
 
