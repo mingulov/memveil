@@ -53,8 +53,8 @@ could not be checked. It is built for an honest guest kernel that may have bugs.
 ## What can I verify today?
 
 **0.5.0 is a research preview.** Start on an ordinary x86-64 Linux guest
-or replay the bundled captures. Live collection on AMD SEV-SNP, Intel TDX
-and Hyper-V confidential VMs is still unqualified.
+or replay the bundled captures.
+Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
 
 A [TDX quote](https://docs.kernel.org/arch/x86/tdx.html), for example,
 lets a verifier check a VM's measurements.

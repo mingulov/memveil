@@ -19,7 +19,7 @@ may have bugs. These limits apply to every result:
 
 This preview includes the ordinary, inventory, guest-control and experimental
 guest-interface sources listed below. Lifecycle qualification remains open.
-Live collection on SNP, TDX and Hyper-V confidential VMs remains unqualified.
+Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
 
 | Capability | Shipping collection | Offline/laboratory boundary |
 | --- | --- | --- |

@@ -10,8 +10,8 @@ and how to check for unexpected activity.
 
 This guide uses an ordinary x86-64 Linux guest. MemVeil studies
 runtime memory sharing for confidential computing research.
-Live collection on confidential VMs remains unqualified. See the
-[capability table](support.md#capabilities-by-mode) for each source.
+Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
+See the [capability table](support.md#capabilities-by-mode) for each source.
 
 The GNU tarball below uses the host libc and dynamic loader plus
 bundled libgcc. The [portable bundle](portable-quickstart.md) needs

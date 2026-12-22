@@ -3,18 +3,21 @@
 
 This document describes what the exposure
 capabilities cover, what each claim requires, and what
-stays unknown: census and mapping-inventory shipped in
-0.3.0, and exposure-context lands during 0.4.0
-development. Wider security families moved to the
-0.4.0 backlog when 0.3.0's scope froze. The
+stays unknown. Census and mapping-inventory shipped in
+0.3.0; exposure-context, object-lifetimes, dma-paths,
+shared-buffers and host-interfaces shipped in 0.4.0. The
 machine-readable companion is the
 [exposure catalog](../profiles/exposure/catalog.json):
 capability, source, platform, record, reason, reservation,
-exit and scenario entries. The two stay in lockstep; when
-they disagree, the catalog wins and this document is fixed.
+exit and scenario entries. The catalog is the planning
+freeze made for 0.3.0 and no reader consumes it: it still
+marks as planned some capabilities that record today. The
+[support table](support.md#capabilities-by-mode) says what
+records now.
 
-The `census`, `mapping-inventory`, and
-`exposure-context` capabilities ship:
+Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
+
+All seven exposure capabilities have a record channel.
 `record --capability census` runs a hookless
 sweep on profiles that declare it (candidate status:
 pool files and event counts are read passively,
@@ -23,13 +26,13 @@ semantics unproven) plus a direct-map traversal
 re-measurement over guest page tables, reconciled
 into exact per-class deltas; needs BPF plus readable
 kallsyms and 4-level paging, degrades per source)
-and writes a 0.3.0 session with sweep and traversal
+and writes a 0.3.2 session with sweep and traversal
 coverage rows plus byte, count, and traversal
 baseline samples,
 `record --capability mapping-inventory` runs a hookless
 mapping scan on profiles that declare it (candidate
 status: `/proc/iomem` and bus listings are read
-passively, semantics unproven) and writes a 0.3.0
+passively, semantics unproven) and writes a 0.3.2
 session with a coverage row, a count baseline sample,
 and one fact event per label-matched MMIO/DAX entry:
 classes match kernel label keywords (labels are
@@ -50,7 +53,7 @@ egress resample on profiles that declare it (candidate
 status: swap, dump, hibernation, and module control
 files are read passively at open, one-second
 resamples, and close, semantics unproven) and writes a
-0.3.0 session with a coverage row, a count baseline
+0.3.2 session with a coverage row, a count baseline
 sample, and one fact event per control sample: denied
 reads stay unknown, missed ticks read as explicit
 per-control interval gaps (gap-intervals and
@@ -65,10 +68,11 @@ for the mint gate (observed singletons whose mode
 stays unknown observe nothing usable), and
 the channel, nic, and device controls have no live
 source and stay explicit gaps.
-The other four capabilities below parse and refuse as
-having no record channel (exit 3) until their adapters
-land with test evidence on an admitted cell; the
-reserved journal names refuse the same way.
+`object-lifetimes`, `dma-paths`, `shared-buffers` and
+`host-interfaces` attach hooks and record on the profiles
+and guests the support table names; elsewhere they refuse
+(exit 3). The reserved `conversion-observe` name parses and
+refuses the same way, having no record channel.
 Ordinary-Linux evidence never qualifies a
 confidential-guest claim.
 
@@ -129,9 +133,9 @@ address. The required cells
 are one exact SNP guest, one standalone TDX guest and
 one Hyper-V guest with its paravisor topology; ordinary
 Linux is the reference cell for ordinary capabilities
-only. No confidential cell is admitted yet, so every
-confidential row below is explicitly unproven rather
-than quietly absent.
+only. None of the three confidential cells is qualified, so
+a confidential result is unproven even where a capability
+records there.
 
 ## Fail, partial and not-applicable rules
 
@@ -173,11 +177,12 @@ the session block the digest does not cover, so
 evaluation consistency-checks them without
 authenticating them against a rewriter.
 
-Report 0.3.0 is produced when a policy evaluated,
-carrying policy_results verdicts over this milestone's
-records, and only then; it never embeds the records
-themselves. Session and event 0.3.0 are current: readers accept them and exposure captures
-emit them. Standalone policy 0.2.0 is likewise current
+Report 0.3.0 is produced when a policy evaluated and
+there are no exposure observations (report 0.4.0 carries
+those, with or without policy_results); it never embeds
+the records themselves. Exposure captures emit session
+0.3.2 (0.3.3 with the conversion journal, 0.3.4 with a
+workload boundary) and 0.3.0 exposure fact lines. Standalone policy 0.2.0 is likewise current
 for authored files, with 0.1.0 retained. See
 [format compatibility](format-compatibility.md) for the
 reservation table.
@@ -341,6 +346,5 @@ exercise
 index at `examples/exposure/README.md` links every
 coverage request to its case or blocker, and the
 [security walkthrough](security-walkthrough.md) ties
-the five cases into one operator session. None of the
-capabilities ship yet; the examples change no coverage
-claim.
+the five cases into one operator session. The examples
+change no coverage claim.
