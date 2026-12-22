@@ -77,8 +77,54 @@ Incomplete or contradicting evidence is `unknown`, never a guess:
 - An evidence file this user cannot read. Run the command as root.
 
 A Hyper-V guest whose own kernel shows this SNP evidence is recorded as
-Hyper-V, not as plain SEV-SNP. An SNP guest behind a paravisor may show none of
-it: today it may be reported as `ordinary`.
+Hyper-V, not as plain SEV-SNP.
+
+### Isolated Hyper-V guests
+
+Behind a paravisor, as in Azure confidential VMs, the guest kernel may show no
+SNP or TDX device and no flag. Hyper-V states the isolation type and the
+paravisor in CPUID, in the same leaves Linux reads. `doctor` and `record` read
+them on x86-64, without privilege, when the CPU reports a hypervisor and leaf
+`0x40000000` carries Hyper-V's signature. Under any other signature they are
+not read. KVM can present Hyper-V's signature to its guests; it states no
+isolation, so nothing changes there.
+
+| Signal in `doctor` | Meaning |
+| --- | --- |
+| `hyperv-isolation:none` | No isolation stated; the guest is identified as before |
+| `hyperv-isolation:snp`, `:tdx` | SNP or TDX isolation stated |
+| `hyperv-isolation:vbs` | VBS isolation stated. It is not memory encryption |
+| `hyperv-isolation:unknown:N` | A type MemVeil does not know; `unread` when Hyper-V does not offer the type leaf |
+| `hyperv-paravisor:present`, `:absent` | Whether a paravisor is stated |
+
+The hypervisor states this. It is not the guest kernel's own evidence and it is
+not attested, so it never identifies a guest as SNP or TDX:
+
+- A guest that would otherwise be `ordinary` is `guest: unknown`, and `doctor`
+  adds a note with the stated isolation. A capture has environment mode
+  `unknown`, detection `unverified`, and the report's environment line shows
+  `hypervisor-isolation=...` with who stated it.
+- A guest its own kernel identifies keeps its type. If the hypervisor states a
+  different one, the guest is `unknown` with a conflict.
+
+What such a guest can record:
+
+- Attempts, lifecycle and copies, as on any Hyper-V guest.
+- Exposure sources, among them egress context and mapping inventory, under the
+  platform label `hyper-v`; their conditions and grades are the ones of an
+  ordinary guest. Swap page counts are recorded on ordinary guests only. The
+  census reads the page-table encryption mark, which a guest behind a paravisor
+  may not use, so a count of zero marked pages there does not mean shared
+  memory. With an unknown isolation type these sources refuse.
+- Not the conversion journal, object lifetimes or host interfaces: they need a
+  guest type the kernel shows. The stated paravisor does not satisfy a profile
+  that requires one. The conversion functions they watch may also do nothing
+  behind a paravisor.
+- MemVeil gives no total of the memory the host can read there.
+
+This was checked on ordinary Hyper-V guests and with synthetic CPUID leaves.
+It has not been run on an Azure confidential VM or any other isolated Hyper-V
+guest.
 
 ## Confidence and device scope
 

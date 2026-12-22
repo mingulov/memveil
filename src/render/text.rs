@@ -8,7 +8,7 @@
 //! U+FFFD, and printable text including multibyte characters passes
 //! through untouched.
 
-use super::context::{measured_duration, recorded_value};
+use super::context::{hypervisor_isolation, measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
 use crate::analysis::journal_regions::JournalRegions;
@@ -1384,6 +1384,7 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
         out.push_str(" asserted=");
         out.push_str(&escape_text(&rep.env.asserted_mode));
     }
+    out.push_str(&escape_text(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
     out.push('\n');
@@ -1620,6 +1621,7 @@ pub fn render_journal_text(
         out.push_str(" asserted=");
         out.push_str(&escape_text(&rep.env.asserted_mode));
     }
+    out.push_str(&escape_text(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
     out.push('\n');

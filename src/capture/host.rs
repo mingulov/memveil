@@ -623,7 +623,10 @@ pub fn vmbus_slots() -> Vec<(&'static str, &'static str)> {
 /// The built-in binding's refusal when the guest is not a known SNP guest.
 fn snp_guest_fix(evidence: &HostRuntimeEvidence) -> String {
     let found = match evidence.guest_tech.as_str() {
-        "" | "unknown" => format!("unknown; {}", unknown_guest_hint(&evidence.guest_conflict)),
+        "" | "unknown" => format!(
+            "unknown; {}",
+            unknown_guest_hint(&evidence.guest_conflict, &evidence.hyperv)
+        ),
         _ if !evidence.guest_conflict.is_empty() => "conflicting signals".to_string(),
         tech => tech.to_string(),
     };

@@ -62,8 +62,8 @@ use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, detect_environment,
-    guest_conflict_detail, platform_cell_for_capability, topology_matches, unknown_cell_reason,
-    unknown_cell_remedy, unknown_guest_hint,
+    guest_conflict_detail, platform_cell_for_capability, stated_isolation, topology_matches,
+    unknown_cell_reason, unknown_cell_remedy, unknown_guest_hint,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
@@ -1509,7 +1509,7 @@ pub(crate) fn lifetimes_runtime_decision(
                     tech => tech,
                 };
                 let fix = if found == "unknown" {
-                    unknown_guest_hint(&guest_conflict_detail(guest))
+                    unknown_guest_hint(&guest_conflict_detail(guest), hyperv)
                 } else {
                     "run inside an SEV-SNP guest".to_string()
                 };
@@ -2986,6 +2986,15 @@ fn push_host_evidence(
     }
 }
 
+/// What the hypervisor states about isolation, for the capture.
+fn stated_isolation_item(guest: &GuestInfo) -> Option<EvidenceItem> {
+    let stated = stated_isolation(guest)?;
+    Some(value_item(
+        "guest.hypervisor_isolation".to_string(),
+        format!("{stated} (stated by the hypervisor, not attested)"),
+    ))
+}
+
 /// Map one requested exposure capability to its platform
 /// cell, or refuse when the environment verdict cannot
 /// map. Proven Hyper-V isolation names the `hyper-v`
@@ -3813,6 +3822,7 @@ pub fn run_collector_with<W: WriterSource>(
             env.kernel.release.clone(),
         ));
     }
+    cfg.evidence.extend(stated_isolation_item(&env.guest));
     cfg.evidence.push(render_provenance(
         "kernel.build_id",
         &decision.measured_image_bid,
@@ -4565,6 +4575,58 @@ mod tests {
         let refusal = lifetimes_runtime_decision(&guest, &absent, "snp", "").expect("refuses");
         assert!(refusal.fix.contains("load the sev-guest module"));
         assert!(refusal.fix.contains("sudo"), "{}", refusal.fix);
+    }
+
+    #[test]
+    fn stated_hyperv_isolation_admits_no_lifetimes_profile() {
+        use crate::platform::evidence::detect_environment;
+        use crate::platform::reader::open_evidence_reader;
+        for (root, tech) in [
+            ("hyperv-isolated-snp", "snp"),
+            ("hyperv-isolated-tdx", "tdx"),
+        ] {
+            let reader =
+                open_evidence_reader(&fixture(&format!("tests/fixtures/capabilities/{root}")))
+                    .expect("fixture opens");
+            let env = detect_environment(&reader);
+            for topology in ["", "hyperv-paravisor", "hyperv-host"] {
+                let refusal = lifetimes_runtime_decision(&env.guest, &env.hyperv, tech, topology)
+                    .expect("refuses");
+                assert_eq!(refusal.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
+                // Root cannot identify this guest, so sudo is no fix.
+                assert!(!refusal.fix.contains("sudo"), "{}", refusal.fix);
+                if tech == "snp" {
+                    assert!(refusal.fix.contains("states snp isolation"));
+                }
+            }
+            // Kernel-proven technology with a stated paravisor binds none either.
+            let mut proven = env.guest.clone();
+            proven.tech = tech.to_string();
+            assert!(
+                lifetimes_runtime_decision(&proven, &env.hyperv, tech, "hyperv-paravisor")
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn stated_isolation_is_recorded_as_provenance() {
+        use crate::platform::evidence::detect_environment;
+        use crate::platform::reader::open_evidence_reader;
+        let item = |root: &str| {
+            let root = fixture(&format!("tests/fixtures/capabilities/{root}"));
+            let reader = open_evidence_reader(&root).expect("fixture opens");
+            super::stated_isolation_item(&detect_environment(&reader).guest)
+        };
+        let stated = item("hyperv-isolated-snp").expect("recorded");
+        assert_eq!(stated.item_type, "provenance");
+        assert_eq!(stated.source, "guest.hypervisor_isolation");
+        assert_eq!(
+            stated.interpretation,
+            "snp paravisor=present (stated by the hypervisor, not attested)"
+        );
+        assert_eq!(item("hyperv-ordinary-7.0"), None);
+        assert_eq!(item("snp-7.0"), None);
     }
 
     #[test]

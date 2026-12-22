@@ -48,6 +48,13 @@ but the reader refused:
   `sev-device:present`. If that device exists but `/dev/sev-guest` does not,
   the guest is no longer called `ordinary`; `doctor` and `record` say to load
   the `sev-guest` module. See [guest identification](support.md#guest-identification).
+- An isolated Hyper-V guest, such as an Azure confidential VM, is no longer
+  called `ordinary` when its kernel shows no SNP or TDX device. Hyper-V states
+  the isolation type and the paravisor in CPUID; `doctor` and the report show
+  them as the hypervisor's statement, not attested. The guest type is `unknown`
+  and exposure sources use the platform label `hyper-v`. Nothing more can be
+  recorded there than before. Tested with synthetic CPUID leaves, not on a real
+  isolated guest. See [isolated Hyper-V guests](support.md#isolated-hyper-v-guests).
 - A refusal on a guest with contradicting evidence names the contradiction. It
   asks for root only when some of the guest evidence was unreadable.
 - Help and documentation give one statement of where live collection stands,

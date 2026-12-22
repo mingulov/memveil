@@ -278,6 +278,23 @@ mkdir -p "$ROOT/snp-device-hyperv/dev" \
 : > "$ROOT/snp-device-hyperv/sys/bus/vmbus/.gitkeep"
 sev_device snp-device-hyperv
 
+# Hyper-V isolation leaves: signature and maximum, features with the
+# isolation bit, isolation configuration (paravisor, type).
+isolated_hyperv() {
+  # $1 = name, $2 = isolation type digit
+  base_fixture "$1"
+  mkdir -p "$ROOT/$1/sys/bus/vmbus"
+  : > "$ROOT/$1/sys/bus/vmbus/.gitkeep"
+  {
+    printf '40000000=4000000c,7263694d,666f736f,76482074\n'
+    printf '40000003=00002e7f,00400000,00000000,00000000\n'
+    printf '4000000c=00000001,0000000%s,00000000,00000000\n' "$2"
+  } > "$ROOT/$1/cpuid.txt"
+}
+isolated_hyperv hyperv-isolated-vbs 1
+isolated_hyperv hyperv-isolated-snp 2
+isolated_hyperv hyperv-isolated-tdx 3
+
 base_fixture ready-validated
 
 # 17-19. identity fixtures
@@ -384,6 +401,12 @@ printf 'arch=x86_64\nrelease=ab\x00cd\neuid=1001\n' \
 mkdir -p "$ROOT/meta-bad-utf8"
 printf 'arch=x86_64\nrelease=7.0\xff-beta\neuid=1001\n' \
   > "$ROOT/meta-bad-utf8/meta.txt"
+
+mkdir -p "$ROOT/meta-bad-cpuid"
+printf 'arch=x86_64\nrelease=7.0.0\neuid=1001\n' \
+  > "$ROOT/meta-bad-cpuid/meta.txt"
+printf '40000000=4000000c,7263694d,666f736f\n' \
+  > "$ROOT/meta-bad-cpuid/cpuid.txt"
 
 # Release that is unsafe to interpolate into paths and carries a
 # control byte, for the boot-config skip plus sanitizer coverage.

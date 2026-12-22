@@ -11,6 +11,7 @@
 //! ```text
 //! <fixture>/meta.txt                    key=value inventory header
 //!                                       (arch/release/euid required)
+//! <fixture>/cpuid.txt                   CPUID leaves, when stated
 //! <fixture>/sys/kernel/tracing/...     evidence trees as found
 //! <fixture>/sys/kernel/mm/...          SEV nodes, when present
 //! <fixture>/sys/devices/virtual/...    TDX node, when present
@@ -116,6 +117,8 @@ pub struct EvidenceReader {
     pub asserted_guest_tech: String,
     /// Fixture-only Hyper-V topology assertion, else `""`.
     pub asserted_hyperv_topology: String,
+    /// Fixture-only CPUID leaves as `(leaf, [eax, ebx, ecx, edx])`.
+    pub cpuid: Vec<(u32, [u32; 4])>,
 }
 
 /// Copy text into a fresh NUL-terminated byte buffer.
@@ -469,6 +472,7 @@ fn parse_meta(text: &str) -> Result<EvidenceReader, EvidenceError> {
         denied,
         asserted_guest_tech: asserted,
         asserted_hyperv_topology: asserted_topology,
+        cpuid: Vec::new(),
     })
 }
 
@@ -772,7 +776,8 @@ pub fn stream_host_lines<S: LineSink>(
 /// Open the live host (`root == ""`) or one fixture directory.
 ///
 /// Fixture mode requires `<root>/meta.txt` and rejects the
-/// fixture when it is missing or malformed.
+/// fixture when it is missing or malformed, or when an optional
+/// `<root>/cpuid.txt` is malformed.
 pub fn open_evidence_reader(root: &str) -> Result<EvidenceReader, EvidenceError> {
     if root.is_empty() {
         return Ok(EvidenceReader {
@@ -783,6 +788,7 @@ pub fn open_evidence_reader(root: &str) -> Result<EvidenceReader, EvidenceError>
             denied: Vec::new(),
             asserted_guest_tech: String::new(),
             asserted_hyperv_topology: String::new(),
+            cpuid: Vec::new(),
         });
     }
     let raw = match read_bounded_contained(root, "/meta.txt", "meta.txt", CHUNK_BYTES) {
@@ -800,7 +806,70 @@ pub fn open_evidence_reader(root: &str) -> Result<EvidenceReader, EvidenceError>
     let text = bytes_to_text(&raw);
     let mut reader = parse_meta(&text)?;
     reader.root = root.to_string();
+    match read_bounded_contained(root, "/cpuid.txt", "cpuid.txt", CHUNK_BYTES) {
+        Ok(raw) => reader.cpuid = parse_cpuid(&bytes_to_text(&raw))?,
+        Err(e) if e.code == E_ABSENT => {}
+        Err(e) => return Err(EvidenceError::new(E_META_BAD, e.to_string())),
+    }
     Ok(reader)
+}
+
+/// Parse a fixture's `cpuid.txt`.
+///
+/// One `leaf=eax,ebx,ecx,edx` per LF-terminated line, every value 8
+/// lowercase hex digits, no duplicate leaf, no other text.
+fn parse_cpuid(text: &str) -> Result<Vec<(u32, [u32; 4])>, EvidenceError> {
+    let bad = || EvidenceError::new(E_META_BAD, "cpuid.txt malformed".to_string());
+    let hex = |word: &str| {
+        let digits = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        if word.len() != 8 || !word.bytes().all(digits) {
+            return Err(bad());
+        }
+        u32::from_str_radix(word, 16).map_err(|_| bad())
+    };
+    let mut out: Vec<(u32, [u32; 4])> = Vec::new();
+    for line in text.strip_suffix('\n').ok_or_else(bad)?.split('\n') {
+        let (leaf, registers) = line.split_once('=').ok_or_else(bad)?;
+        let leaf = hex(leaf)?;
+        if out.iter().any(|(seen, _)| *seen == leaf) {
+            return Err(bad());
+        }
+        let words = registers
+            .split(',')
+            .map(hex)
+            .collect::<Result<Vec<u32>, _>>()?;
+        out.push((leaf, words.try_into().map_err(|_| bad())?));
+    }
+    Ok(out)
+}
+
+/// Run the CPUID instruction on the current CPU.
+#[cfg(target_arch = "x86_64")]
+fn live_cpuid(leaf: u32) -> Option<[u32; 4]> {
+    let r = core::arch::x86_64::__cpuid(leaf);
+    Some([r.eax, r.ebx, r.ecx, r.edx])
+}
+
+/// No CPUID on this architecture.
+#[cfg(not(target_arch = "x86_64"))]
+fn live_cpuid(_leaf: u32) -> Option<[u32; 4]> {
+    None
+}
+
+/// One CPUID leaf as `[eax, ebx, ecx, edx]`, or `None` where there is none.
+///
+/// The caller checks that the leaf exists: past the maximum, a CPU may
+/// answer with another leaf's values. A fixture answers from `cpuid.txt`
+/// only, never from the CPU the test runs on.
+pub fn cpuid(reader: &EvidenceReader, leaf: u32) -> Option<[u32; 4]> {
+    if reader.root.is_empty() {
+        return live_cpuid(leaf);
+    }
+    if reader.arch != "x86_64" {
+        return None;
+    }
+    let (_, registers) = reader.cpuid.iter().find(|(held, _)| *held == leaf)?;
+    Some(*registers)
 }
 
 /// Map a host-absolute evidence path into the reader's root.
@@ -1364,6 +1433,52 @@ mod tests {
         // Live readers never assert: the live arm carries "".
         let r = open_evidence_reader("").expect("live reader opens");
         assert_eq!(r.asserted_hyperv_topology, "");
+    }
+
+    #[test]
+    fn fixture_cpuid_comes_from_its_file_only() {
+        let r = open_evidence_reader(&fx("hyperv-isolated-snp")).expect("fixture opens");
+        assert_eq!(
+            cpuid(&r, 0x4000_0000),
+            Some([0x4000_000C, 0x7263_694D, 0x666F_736F, 0x7648_2074])
+        );
+        assert_eq!(cpuid(&r, 0x4000_000C), Some([1, 2, 0, 0]));
+        // A leaf the file does not hold is absent, never read from this CPU.
+        assert_eq!(cpuid(&r, 0), None);
+        let plain = open_evidence_reader(&fx("ordinary-7.0")).expect("fixture opens");
+        assert_eq!(cpuid(&plain, 0), None);
+        // CPUID exists on x86_64 only.
+        let mut arm = r.clone();
+        arm.arch = "aarch64".to_string();
+        assert_eq!(cpuid(&arm, 0x4000_0000), None);
+    }
+
+    #[test]
+    fn malformed_fixture_cpuid_refuses() {
+        let err = open_evidence_reader(&fx("meta-bad-cpuid")).unwrap_err();
+        assert_eq!(err.code, E_META_BAD);
+        let good = "40000000=00000001,00000002,00000003,00000004\n";
+        assert_eq!(parse_cpuid(good), Ok(vec![(0x4000_0000, [1, 2, 3, 4])]));
+        for bad in [
+            "",
+            "\n",
+            "40000000=1,2,3,4\n",
+            "40000000=00000001,00000002,00000003,00000004,00000005\n",
+            "0x400000=00000001,00000002,00000003,00000004\n",
+            "4000000A=00000001,00000002,00000003,00000004\n",
+            &format!("{good}{good}"),
+            &format!("{good}\n{good}"),
+        ] {
+            assert_eq!(parse_cpuid(bad).unwrap_err().code, E_META_BAD, "{bad:?}");
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn live_cpuid_reads_the_instruction() {
+        let r = open_evidence_reader("").expect("live reader opens");
+        // Leaf 0 names the highest basic leaf; every x86_64 CPU has leaf 1.
+        assert!(cpuid(&r, 0).expect("live leaf")[0] >= 1);
     }
 
     #[test]

@@ -5,6 +5,9 @@ Synthetic evidence trees for the profiles and doctor test lanes.
 Each evidence directory mirrors an evidence root: host path `P`
 becomes `<fixture>` + `P`, plus a `meta.txt` header with
 `arch`/`release`/`euid` and optional `denied`/`asserted_guest_tech`.
+An optional `cpuid.txt` holds the CPUID leaves the fixture CPU answers, one
+`leaf=eax,ebx,ecx,edx` per line in 8-digit lowercase hex; a fixture never reads
+the real CPU, so without the file every leaf is absent.
 Live-shaped fixtures can be seeded with
 `tools/probe-inventory --emit-fixture`; the committed trees below
 are built by `gen-fixtures.sh` for determinism. Rerunning it
@@ -48,6 +51,9 @@ flag tokens.
 | `snp-vmpl-tdx-node/` | tdx_guest node and flag plus vmpl level 0 |
 | `snp-vmpl-tdx-flag/` | `tdx_guest` flag plus vmpl level 0, no nodes |
 | `snp-device-hyperv/` | sev-guest node and platform device on a VMBus guest |
+| `hyperv-isolated-vbs/` | VMBus guest without nodes or flags; CPUID states VBS isolation and a paravisor |
+| `hyperv-isolated-snp/` | the same with SNP isolation |
+| `hyperv-isolated-tdx/` | the same with TDX isolation |
 | `ready-validated/` | format bytes match `profiles-test` |
 | `kernel-6.8/` | release 6.8.0, hooks present |
 | `arch-mismatch/` | arch aarch64, release 7.0.0 |
@@ -80,4 +86,5 @@ flag tokens.
 | `meta-bad-denied-long/` | 257-byte denied entry (bound is 256) |
 | `meta-bad-nul/` | NUL byte inside the release value |
 | `meta-bad-utf8/` | invalid UTF-8 byte inside the release value |
+| `meta-bad-cpuid/` | valid meta, `cpuid.txt` line with three registers |
 | `meta-release-hostile/` | release with `/` plus a control byte (path-skip and sanitizer coverage) |

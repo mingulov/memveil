@@ -12,7 +12,7 @@
 //! coverages, confidences, severities, codes) render verbatim;
 //! their character sets are inert in table cells.
 
-use super::context::{measured_duration, recorded_value};
+use super::context::{hypervisor_isolation, measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use super::text::{
     attestation_text, escape_text, exposure_operation_marker, integrity_line, journal_losses_text,
@@ -338,6 +338,7 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
         out.push_str(" asserted=");
         out.push_str(&escape_text(&rep.env.asserted_mode));
     }
+    out.push_str(&escape_markdown(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
     for source in ["kernel.release", "profile.decision", "measurement_scope"] {
@@ -520,6 +521,7 @@ pub fn render_journal_markdown(
         out.push_str(" asserted=");
         out.push_str(&escape_text(&rep.env.asserted_mode));
     }
+    out.push_str(&escape_markdown(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
     for source in ["kernel.release", "profile.decision", "measurement_scope"] {

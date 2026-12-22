@@ -55,7 +55,8 @@ use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
 use crate::platform::btf::read_object_map_bytes;
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, PreflightFacts, detect_environment,
-    platform_cell_for_capability, unknown_cell_reason, unknown_cell_remedy,
+    guest_source_unread, platform_cell_for_capability, stated_isolation, unknown_cell_reason,
+    unknown_cell_remedy,
 };
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
@@ -2618,6 +2619,17 @@ fn translate_signal(code: &str) -> Option<String> {
     if let Some(rest) = code.strip_prefix("asserted:") {
         return Some(format!("caller-asserted technology: {rest}"));
     }
+    if let Some(rest) = code.strip_prefix("hyperv-isolation:") {
+        let what = match rest.strip_prefix("unknown:") {
+            Some(kind) => format!("an unknown isolation type ({kind})"),
+            None if rest == "none" => "no isolation".to_string(),
+            None => format!("{rest} isolation"),
+        };
+        return Some(format!("hypervisor states {what}, not attested"));
+    }
+    if let Some(rest) = code.strip_prefix("hyperv-paravisor:") {
+        return Some(format!("hypervisor states paravisor {rest}, not attested"));
+    }
     if let Some(rest) = code.strip_prefix("asserted-hyperv:") {
         return Some(format!("caller-asserted Hyper-V topology: {rest}"));
     }
@@ -2685,6 +2697,23 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
     out += "\n";
     if rep.guest.tech != "ordinary" && rep.guest.tech != "unknown" {
         out += "note: kernel-reported guest signal; not attested, not a platform qualification.\n";
+    }
+    if rep.guest.tech == "unknown"
+        && rep.guest.conflict.is_empty()
+        && let Some(stated) = stated_isolation(&rep.guest)
+    {
+        out += &format!(
+            "note: hypervisor-stated isolation {}; not attested",
+            sanitize_diagnostic(&stated)
+        );
+        if !guest_source_unread(&rep.guest) {
+            out += ", and not shown by this guest's kernel";
+        }
+        out += ".";
+        if stated.starts_with("vbs ") {
+            out += " VBS is not memory encryption.";
+        }
+        out += "\n";
     }
     for signal in &rep.guest.signals {
         match translate_signal(signal) {
@@ -3798,6 +3827,35 @@ mod tests {
     }
 
     #[test]
+    fn doctor2_text_isolated_hyperv_says_who_states_it() {
+        for (root, isolation, vbs) in [
+            ("hyperv-isolated-snp", "snp", false),
+            ("hyperv-isolated-tdx", "tdx", false),
+            ("hyperv-isolated-vbs", "vbs", true),
+        ] {
+            let text = render_doctor_text2(&drep2_for(root, &profiles_dir()));
+            let note = format!(
+                "guest: unknown\n\
+                 note: hypervisor-stated isolation {isolation} paravisor=present; not attested, \
+                 and not shown by this guest's kernel."
+            );
+            assert!(text.contains(&note), "{text}");
+            assert_eq!(text.contains("VBS is not memory encryption"), vbs, "{text}");
+            assert!(!text.contains("ordinary"), "{text}");
+        }
+        let text = render_doctor_text2(&drep2_for("hyperv-ordinary-7.0", &profiles_dir()));
+        assert!(!text.contains("hypervisor-stated"), "{text}");
+        // An unread guest source is not a source that shows nothing.
+        let mut unread = drep2_for("hyperv-isolated-snp", &profiles_dir());
+        unread.guest.signals[0] = "sev-node:denied".to_string();
+        let text = render_doctor_text2(&unread);
+        assert!(
+            text.contains("paravisor=present; not attested.\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn doctor2_text_signal_translation() {
         // Known codes render as code plus words; unknown codes
         // render raw; JSON keeps every code raw.
@@ -3835,6 +3893,22 @@ mod tests {
             (
                 "asserted-hyperv:hyperv-snp-paravisor",
                 "caller-asserted Hyper-V topology: hyperv-snp-paravisor",
+            ),
+            (
+                "hyperv-isolation:none",
+                "hypervisor states no isolation, not attested",
+            ),
+            (
+                "hyperv-isolation:snp",
+                "hypervisor states snp isolation, not attested",
+            ),
+            (
+                "hyperv-isolation:unknown:9",
+                "hypervisor states an unknown isolation type (9), not attested",
+            ),
+            (
+                "hyperv-paravisor:absent",
+                "hypervisor states paravisor absent, not attested",
             ),
             ("info:btf:present:24B", "kernel BTF present (24B)"),
             ("info:os:ubuntu:24.04", "OS ubuntu 24.04"),

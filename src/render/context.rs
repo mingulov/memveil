@@ -5,6 +5,17 @@ use crate::model::report::Report;
 use crate::model::session::EvidenceItem;
 use crate::model::validate::format_u64;
 
+/// The environment line's isolation part, `""` when the capture holds
+/// no hypervisor statement.
+pub fn hypervisor_isolation(evidence: &[EvidenceItem]) -> String {
+    const SOURCE: &str = "guest.hypervisor_isolation";
+    if evidence.iter().any(|item| item.source == SOURCE) {
+        format!(" hypervisor-isolation={}", recorded_value(evidence, SOURCE))
+    } else {
+        String::new()
+    }
+}
+
 /// Keep conflicting captured interpretations explicit, before escaping.
 pub fn recorded_value(evidence: &[EvidenceItem], source: &str) -> String {
     let mut values: Vec<&str> = Vec::new();
@@ -107,6 +118,28 @@ mod tests {
             recorded_value(&split, "kernel.release"),
             "conflicting captured values: 6.8.0; 6.9.0"
         );
+    }
+
+    #[test]
+    fn environment_line_names_stated_isolation() {
+        use crate::render::markdown::render_markdown;
+        use crate::render::text::render_text;
+        let mut rep = Report::default();
+        assert!(!render_text(&rep, "").contains("hypervisor-isolation"));
+        let value = "snp paravisor=present (stated by the hypervisor, not attested)";
+        rep.env
+            .evidence
+            .push(provenance("guest.hypervisor_isolation", value));
+        for out in [render_text(&rep, ""), render_markdown(&rep, "")] {
+            let line = out
+                .lines()
+                .find(|line| line.contains("environment: mode="))
+                .expect("environment line");
+            assert!(
+                line.contains(&format!(" hypervisor-isolation={value} evidence=1")),
+                "{line}"
+            );
+        }
     }
 
     #[test]
