@@ -8,6 +8,9 @@ use memveil::capture::direct_map::{
     NativeTraversal, SweepControl, TRAVERSAL_BUDGET, TraversalBackend, capture_traversal,
     plan_traversal, resolve_inputs,
 };
+use memveil::capture::lifetimes::{
+    LifetimesKernel, NativeLifetimes, decode_observation, encode_lifetimes_control,
+};
 use memveil::platform::reader::open_evidence_reader;
 use memveil::platform::runtime::embedded_object;
 
@@ -140,4 +143,39 @@ fn live_sweep_of_wrong_tables_is_never_complete() {
     assert_eq!(sweep(0x1000, inputs.levels), "chunk-read-failed");
     // One level too many or too few finds no page of the direct map.
     sweep(inputs.root, 9 - inputs.levels);
+}
+
+#[test]
+#[ignore = "needs root in a throwaway VM"]
+fn live_calls_carry_pages_of_the_direct_map() {
+    if !std::path::Path::new(WITNESS).exists() {
+        return;
+    }
+    let inputs = resolve_inputs(&open_evidence_reader("").expect("live reader")).expect("inputs");
+    let mut kernel = NativeLifetimes::new();
+    assert!(kernel.setup_embedded());
+    let control = |admit| encode_lifetimes_control(1, 1, 0, admit, admit);
+    assert!(kernel.prepare(&control(false)).ok);
+    kernel.set_base_symbol(inputs.base);
+    assert!(kernel.attach().ok && kernel.control(&control(true)).ok);
+    for command in ["share 1 4", "return 1 0 2", "return 1 2 2"] {
+        std::fs::write(format!("{WITNESS}/command"), command).expect(command);
+    }
+    let base = kernel.direct_map_base().expect("base read by a call");
+    let (mut calls, mut first) = (Vec::new(), None);
+    loop {
+        let polled = kernel.poll(200);
+        assert!(polled.ok);
+        if polled.data.is_empty() {
+            break;
+        }
+        let call = decode_observation(&polled.data, calls.len() as u64).expect("decodes");
+        let slot = call.start_page.checked_sub(base >> 12).expect("direct map");
+        assert!(slot >= inputs.ram_min_slot && slot < inputs.ram_max_slot);
+        let from = *first.get_or_insert(slot);
+        calls.push((slot.wrapping_sub(from), call.pages, call.native_result));
+    }
+    assert!(kernel.detach().ok && kernel.close().ok);
+    assert!(calls == [(0, 4, 0), (0, 2, 0), (2, 2, 0)], "wrong pages");
+    println!("vm-sweep: 3 calls named their pages");
 }
