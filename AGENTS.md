@@ -67,7 +67,7 @@ Exit codes: 0 valid finalized capture or successfully rendered valid report, wit
 
 ## Privacy and scope
 
-Do not collect or persist payloads, keys, PINs, content hashes, raw addresses, full process command lines, or environment dumps. No arbitrary page reads, outbound telemetry, enforcement, or attestation/host-access verdicts. Internal identities must not leak through debug logs, errors, fixtures, or exports. Fixed test patterns may belong to an independent oracle but never enter observer output. Pseudonymous metadata is not a guarantee of anonymity.
+Do not collect or persist payloads, keys, PINs, content hashes, raw addresses, full process command lines, or environment dumps. Page numbers may be held in memory while recording and are never stored, logged or shown. No arbitrary page reads, outbound telemetry, enforcement, or attestation/host-access verdicts. Internal identities must not leak through debug logs, errors, fixtures, or exports. Fixed test patterns may belong to an independent oracle but never enter observer output. Pseudonymous metadata is not a guarantee of anonymity.
 
 ## Build, test, and evidence
 

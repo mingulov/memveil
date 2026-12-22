@@ -9,7 +9,7 @@
 //! a result record. Each requested range `(start_page, pages)`
 //! owns one opaque token; the first share mints generation 1 and
 //! every share-after-release (or share-after-quarantine) mints
-//! the next generation on the same token. Exits emit MVLT v1
+//! the next generation on the same token. Exits emit MVLT v2
 //! transition records (`created`, `live`, `released`,
 //! `quarantined`) on `mv_lifetimes`.
 //!
@@ -19,11 +19,11 @@
 //! when the table is missing or unreasonable. No caller capture:
 //! caller evidence rides the journal leg.
 //!
-//! Emission bans: NO_ADDRESSES (no pointer, address, or offset
-//! crosses the ring — the ring carries tokens, generations,
-//! counts, timestamps, and results only), NO_FRAMES (no stack
-//! reads at all), NO_TASK_NAMES (task identity stays a
-//! transient map key).
+//! Emission bans: NO_FRAMES (no stack reads at all), NO_TASK_NAMES
+//! (task identity stays a transient map key). The first page of
+//! each range and the direct map's base do reach the host: it
+//! keeps them in memory while recording and never stores, logs
+//! or shows them. No other pointer or address leaves the maps.
 //!
 //! Verifier shape: the four hooks are thin stubs over BPF
 //! subprograms (`#[inline(never)]`), mirroring the journal
@@ -58,7 +58,7 @@ use memveil_ebpf_common::mv_lt_birth_offset_usable;
 /// MVLT wire magic (`MVLT` in ASCII).
 const MV_LT_MAGIC: u32 = 0x544C_564D;
 /// Fixed MVLT wire record length in bytes.
-const MV_LT_LEN: usize = 72;
+const MV_LT_LEN: usize = 80;
 /// Wire field offsets, matching the ebpf-common table.
 const MV_LT_OFF_MAGIC: usize = 0;
 /// Wire version field offset.
@@ -85,8 +85,11 @@ const MV_LT_OFF_EPOCH: usize = 52;
 const MV_LT_OFF_PAGES: usize = 60;
 /// Wire native result field offset.
 const MV_LT_OFF_RESULT: usize = 64;
-/// Layout check: the trailing reserved pair ends the record.
-const _: () = assert!(MV_LT_OFF_RESULT + 4 + 4 == MV_LT_LEN);
+/// Wire start page field offset, after the reserved pair.
+const MV_LT_OFF_START_PAGE: usize = 72;
+/// Layout check: the start page ends the record.
+const _: () = assert!(MV_LT_OFF_RESULT + 4 + 4 == MV_LT_OFF_START_PAGE);
+const _: () = assert!(MV_LT_OFF_START_PAGE + 8 == MV_LT_LEN);
 
 /// Wire transitions.
 const MV_LT_CREATED: u16 = 1;
@@ -204,7 +207,7 @@ struct LtOp {
 }
 
 /// Range identity key: the requested `(start_page, pages)`
-/// pair. Internal map key only; never enters the wire.
+/// pair. Internal map key only.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct LtRangeKey {
@@ -271,9 +274,11 @@ static MV_LT_RANGES: HashMap<LtRangeKey, LtRange> = HashMap::with_max_entries(40
 #[map(name = "mv_lifetimes")]
 static MV_LIFETIMES: RingBuf = RingBuf::with_byte_size(MV_LT_RING_BYTES, 0);
 
-/// Host-resolved `task_struct.start_boottime` byte offset, one u64.
+/// Slot 0: host-resolved `task_struct.start_boottime` byte offset.
+/// Slot 1: address of `page_offset_base`, zero when unknown.
+/// Slot 2: its value, filled by the first admitted entry.
 #[map(name = "mv_lt_offs")]
-static MV_LT_OFFS: Array<u64> = Array::with_max_entries(1, 0);
+static MV_LT_OFFS: Array<u64> = Array::with_max_entries(3, 0);
 
 /// Set the sticky overflow bit for one counter.
 #[inline(never)]
@@ -421,6 +426,26 @@ fn mv_key(epoch: u64, out: &mut LtKey) -> u64 {
             mv_count(MV_LT_IDENTITY_FAILURE);
             0
         }
+    }
+}
+
+/// Read the direct map's base once, for the host to tell direct-map
+/// pages from other mappings. A failed read leaves it unknown.
+#[inline(never)]
+fn mv_direct_base() {
+    let address = match MV_LT_OFFS.get_ptr(1) {
+        Some(slot) => unsafe { *slot },
+        None => return,
+    };
+    let value = match MV_LT_OFFS.get_ptr_mut(2) {
+        Some(slot) => slot,
+        None => return,
+    };
+    if address == 0 || unsafe { *value } != 0 {
+        return;
+    }
+    if let Ok(base) = unsafe { bpf_probe_read_kernel(address as *const u64) } {
+        unsafe { *value = base };
     }
 }
 
@@ -595,6 +620,7 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
     let eligible = open != 0 && now >= start_ns;
     if eligible {
         mv_count(MV_LT_ENTRIES);
+        mv_direct_base();
     }
     let mut key = LtKey {
         task: 0,
@@ -860,7 +886,7 @@ fn mv_submit(work: *const LtExit) -> u64 {
     let direction = unsafe { (*work).direction };
     let mut payload = [0u8; MV_LT_LEN];
     put_u32(&mut payload, MV_LT_OFF_MAGIC, MV_LT_MAGIC);
-    put_u16(&mut payload, MV_LT_OFF_VERSION, 1);
+    put_u16(&mut payload, MV_LT_OFF_VERSION, 2);
     put_u16(&mut payload, MV_LT_OFF_TRANSITION, transition);
     put_u16(&mut payload, MV_LT_OFF_FLAGS, 0);
     put_u16(&mut payload, MV_LT_OFF_DIRECTION, direction as u16);
@@ -879,6 +905,9 @@ fn mv_submit(work: *const LtExit) -> u64 {
     put_i32(&mut payload, MV_LT_OFF_PAGES, unsafe { (*work).pages });
     put_i32(&mut payload, MV_LT_OFF_RESULT, unsafe {
         (*work).result
+    });
+    put_u64(&mut payload, MV_LT_OFF_START_PAGE, unsafe {
+        (*work).start_page
     });
     match MV_LIFETIMES.reserve_bytes(MV_LT_LEN, 0) {
         Some(mut wire) => {
