@@ -522,6 +522,34 @@
         },
         "state_reason": {
           "const": "request_only_source"
+        },
+        "losses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "counter",
+              "count"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "counter": {
+                "enum": [
+                  "unmatched_exits",
+                  "censored",
+                  "operation_exhaustion",
+                  "nesting_exhaustion",
+                  "token_exhaustion",
+                  "ring_drops",
+                  "invalid_records",
+                  "missed_callbacks"
+                ]
+              },
+              "count": {
+                "$ref": "#/$defs/u64"
+              }
+            }
+          }
         }
       },
       "allOf": [

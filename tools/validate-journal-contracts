@@ -360,6 +360,12 @@ def validate_capture(folder):
     return int(evidence['journal']['requests']), int(evidence['journal']['failures'])
 
 
+# Counters that each mean missing journal evidence.
+LOSS_COUNTERS = ('unmatched_exits', 'censored', 'operation_exhaustion', 'nesting_exhaustion',
+                 'token_exhaustion', 'ring_drops', 'invalid_records', 'missed_callbacks')
+LOSS_UNPROVED = 'A journal loss counter is nonzero or unavailable'
+
+
 def validate_report(report, evidence):
     session = evidence['session']
     for key in ('session_id', 'synthetic', 'environment', 'device_catalog'):
@@ -369,15 +375,31 @@ def validate_report(report, evidence):
         capabilities = {key: dict(status=value['status'], grade=value.get('grade'), reason=value['reason'])
                         for key, value in session['capabilities'].items()}
         need(report['capabilities'] == capabilities, 'report provenance capabilities')
-    need(report['journal'] == evidence['journal'], 'report journal measurements/reasons')
+    counters = session['journal']['counters']
+    lost = [dict(counter=key, count=counters[key]) for key in LOSS_COUNTERS if counters[key] not in (None, '0')]
+    journal = dict(evidence['journal'], **({'losses': lost} if lost else {}))
+    need(report['journal'] == journal, 'report journal measurements/reasons')
     need(report['integrity'] == evidence['integrity'], 'report integrity')
-    need(report['quality'] == session['quality'], 'report quality')
+    # A nonzero or missing loss counter voids any detail claim of no loss.
+    quality = json.loads(json.dumps(session['quality']))
+    detail = quality['detail']
+    loss_free = all(counters[key] == '0' for key in LOSS_COUNTERS)
+    if not loss_free and (detail['loss_count'] is not None or detail['status'] == 'complete_for_scope'):
+        detail.update(status='partial', loss_count=None, reason=LOSS_UNPROVED)
+    need(report['quality'] == quality, 'report quality')
     need(report['metrics'] == [], 'report metrics without ordinary-channel evidence')
     delivered = int(evidence['journal']['requests']) + int(evidence['journal']['unmatched_exits'])
-    need(report['verdict'] == dict(name='partial_unknown_loss', loss_ratio_bps='0', delivered=str(delivered)),
+    dropped = sum(int(counters[key] or 0) for key in ('ring_drops', 'invalid_records'))
+    ratio = dropped * 10000 // (dropped + delivered) if dropped + delivered else 0
+    need(report['verdict'] == dict(name='partial_unknown_loss', loss_ratio_bps=str(ratio), delivered=str(delivered)),
          'report verdict for journal-only evidence with unavailable baseline/terminal')
     findings = report['findings']
-    need(len(findings) == len(evidence['failed_refs']), 'report findings count')
+    incomplete = session['capture']['finalized'] and detail['status'] != 'complete_for_scope'
+    need(len(findings) == len(evidence['failed_refs']) + int(incomplete), 'report findings count')
+    if incomplete:
+        need(findings[-1]['code'] == 'CAPTURE_INCOMPLETE'
+             and findings[-1]['evidence_refs'] == ['channel:detail'], 'report incomplete finding')
+        findings = findings[:-1]
     for finding, ref in zip(findings, evidence['failed_refs']):
         need(finding['code'] == 'CONVERSION_FAILED' and finding['severity'] == 'warning'
              and finding['evidence_refs'] == [ref] and finding['scope'] == 'global conversion journal',

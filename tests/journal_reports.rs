@@ -137,7 +137,15 @@ for key in ("session_id", "synthetic", "environment", "device_catalog"):
     assert gen[key] == ses[key] == ora[key], "provenance " + key
 assert gen["engine_version"].startswith("memveil-"), "engine identity"
 assert ora["engine_version"] == "contract-fixture", "oracle engine"
-assert gen["quality"] == ses["quality"] == ora["quality"], "quality echo"
+assert gen["quality"] == ora["quality"], "quality"
+# Echoed, except that a loss counter voids the detail channel's claim.
+lossy = any(v != "0" for k, v in ses["journal"]["counters"].items()
+            if k not in ("entries", "exits", "matched_results"))
+for key in ses["quality"]:
+    if not (lossy and key == "detail"):
+        assert gen["quality"][key] == ses["quality"][key], "quality echo " + key
+if lossy:
+    assert gen["quality"]["detail"]["loss_count"] is None, "no loss figure"
 assert gen["verdict"] == ora["verdict"], "verdict"
 delivered = int(ora["journal"]["requests"]) + int(ora["journal"]["unmatched_exits"])
 assert gen["verdict"] == {"name": "partial_unknown_loss", "loss_ratio_bps": "0", "delivered": str(delivered)}, "verdict value"
@@ -1564,6 +1572,7 @@ def total(name):
 assert total("bounce_attempts") == ["3"], total("bounce_attempts")
 assert total("copy_original_to_bounce_bytes") == ["4096"], total("copy_original_to_bounce_bytes")
 assert total("copy_private_pool_bytes") == ["4096"], total("copy_private_pool_bytes")
+assert total("mapped_bytes_total") == ["4096"], total("mapped_bytes_total")
 "#;
     let out = Command::new("python3")
         .args(["-c", script, &json])
@@ -1631,4 +1640,208 @@ fn mixed_journal_verdict_borrows_no_other_sources_loss() {
     assert_eq!(verdict.name, "partial_unknown_loss");
     assert_eq!(verdict.loss_ratio_bps, 0, "another source's loss");
     assert_eq!(reduced.report.detail_delivered, 2);
+}
+
+/// The journal with attempts only, the attempt channel losing
+/// nothing, as the collector writes it (marked synthetic).
+const MIXED_ATTEMPTS: &str = "tests/fixtures/reader/journal-attempts-synthetic";
+
+/// Stage [`MIXED_ATTEMPTS`] with session edits.
+fn stage_mixed_attempts(tag: &str, edits: &[(&str, &str)]) -> PathBuf {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(MIXED_ATTEMPTS);
+    let mut session = std::fs::read_to_string(dir.join("session.json")).expect("mixed session");
+    for (from, to) in edits {
+        let next = session.replacen(from, to, 1);
+        assert_ne!(next, session, "session edit applies: {from}");
+        session = next;
+    }
+    parse_session(session.as_bytes()).expect("staged session parses");
+    let events = std::fs::read_to_string(dir.join("events.ndjson")).expect("mixed events");
+    write_staged(tag, &session, &events)
+}
+
+#[test]
+fn mixed_journal_loss_comes_from_its_own_counters() {
+    const DROPPED: (&str, &str) = ("\"ring_drops\":\"0\"", "\"ring_drops\":\"7\"");
+    const OBSERVED: [(&str, &str); 2] = [
+        ("\"missed_callbacks\":null", "\"missed_callbacks\":\"0\""),
+        (
+            "\"missed_callbacks\":\"not_observable\"",
+            "\"missed_callbacks\":null",
+        ),
+    ];
+    // (tag, edits, verdict, ratio, detail line, nonzero counters)
+    type Case<'a> = (
+        &'a str,
+        &'a [(&'a str, &'a str)],
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+    );
+    let cases: [Case; 3] = [
+        (
+            "unobserved",
+            &[],
+            "verdict: partial_unknown_loss (loss >=0.00%, 2 delivered)",
+            "0",
+            "detail: partial loss=unknown",
+            "",
+        ),
+        (
+            "dropped",
+            &[DROPPED],
+            "verdict: partial_unknown_loss (loss >=77.77%, 2 delivered)",
+            "7777",
+            "detail: partial loss=unknown",
+            "ring_drops=7",
+        ),
+        // Control: every counter present and zero is a known zero.
+        (
+            "observed",
+            &OBSERVED,
+            "verdict: partial_known_loss (loss 0.00%, 2 delivered)",
+            "0",
+            "detail: complete_for_scope loss=0",
+            "",
+        ),
+    ];
+    for (tag, edits, verdict, ratio, detail, counters) in cases {
+        let dir = stage_mixed_attempts(tag, edits);
+        let body = |extra: &[&str]| {
+            let out = run_report_dir(&dir, extra);
+            assert_eq!(out.status.code(), Some(0), "{tag} {extra:?}");
+            String::from_utf8(out.stdout).expect("utf-8 report")
+        };
+        let text = body(&[]);
+        let (journal, ordinary) = text
+            .split_once("summary: attempts")
+            .expect("journal block, then the ordinary one");
+        assert!(journal.contains(verdict), "{tag}: {journal}");
+        assert!(journal.contains(detail), "{tag}: {journal}");
+        assert!(
+            !journal.contains("counter snapshots"),
+            "{tag}: another source's aggregate: {journal}"
+        );
+        assert!(
+            ordinary.contains("detail: complete_for_scope loss=0"),
+            "{tag}: {ordinary}"
+        );
+        let markdown = body(&["--format", "markdown"]);
+        if counters.is_empty() {
+            assert!(!journal.contains("loss counters"), "{tag}: {journal}");
+            assert!(!markdown.contains("loss counters"), "{tag}: {markdown}");
+        } else {
+            let line = format!("loss counters: {counters}");
+            assert!(journal.contains(&line), "{tag}: {journal}");
+            let row = format!("| loss counters | {} |", counters.replace('_', "\\_"));
+            assert!(markdown.contains(&row), "{tag}: {markdown}");
+        }
+        let script = r#"
+import json, sys
+doc = json.loads(sys.argv[1])
+ratio, counters, known = sys.argv[2], sys.argv[3], sys.argv[4] == "observed"
+journal = doc["journal"]
+assert journal["verdict"]["loss_ratio_bps"] == ratio, journal["verdict"]
+detail = journal["quality"]["detail"]
+assert detail["loss_count"] == ("0" if known else None), detail
+want = [dict(zip(("counter", "count"), counters.split("=")))] if counters else None
+assert journal["journal"].get("losses") == want, journal["journal"]
+assert doc["ordinary"]["quality"]["detail"]["loss_count"] == "0"
+"#;
+        let out = Command::new("python3")
+            .args([
+                "-c",
+                script,
+                &body(&["--format", "json"]),
+                ratio,
+                counters,
+                tag,
+            ])
+            .output()
+            .expect("python3");
+        assert!(
+            out.status.success(),
+            "{tag}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn journal_complete_needs_every_loss_counter() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/reader/lifetimes-combined-040-a");
+    let raw = std::fs::read(dir.join("session.json")).expect("combined session");
+    let session = parse_session(&raw).expect("combined session parses");
+    let events = std::fs::read_to_string(dir.join("events.ndjson")).expect("combined events");
+    let verdict = |session: memveil::model::session::Session| {
+        let end = session.window_end_ns;
+        let mut analyzer = JournalAnalyzer::new(session);
+        for line in events.lines() {
+            let event = parse_event(line.as_bytes()).expect("combined line parses");
+            if event.has_journal && event.journal_version {
+                analyzer.consume(&event).expect("journal line reduces");
+            }
+        }
+        let reduced = analyzer.finish(end, false).expect("journal reduction");
+        reduced.report.verdict.name
+    };
+    assert_eq!(verdict(session.clone()), "complete");
+    // unmatched exits, censored, the exhaustions, ring drops,
+    // invalid records and missed callbacks.
+    for index in 3..11 {
+        for value in [MaybeU64::of(1), MaybeU64::absent()] {
+            let mut changed = session.clone();
+            changed.journal.counters[index] = value.clone();
+            assert_eq!(
+                verdict(changed),
+                "partial_unknown_loss",
+                "counter {index} {value:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn journal_only_dropped_records_are_shown() {
+    let session_id = "journal-dropped-staged";
+    let mut events = StagedLine::admitted(0, 1).render(session_id);
+    events.push_str(&StagedLine::admitted(1, 2).render(session_id));
+    let dir = stage_journal(
+        "dropped-only",
+        session_id,
+        &events,
+        &[("\"ring_drops\": \"0\"", "\"ring_drops\": \"7\"")],
+    );
+    for (verb, body) in every_rendering(&dir) {
+        if verb == "json" {
+            let flat: String = body.split_whitespace().collect();
+            assert!(
+                flat.contains("\"losses\":[{\"counter\":\"ring_drops\",\"count\":\"7\"}]"),
+                "{body}"
+            );
+            assert!(flat.contains("\"loss_ratio_bps\":\"7777\""), "{body}");
+            let generated = dir.join("generated.json");
+            std::fs::write(&generated, &body).expect("write report");
+            assert_schema_valid(&generated);
+        } else {
+            assert!(
+                body.contains("(loss >=77.77%, 2 delivered)"),
+                "{verb}: {body}"
+            );
+            let line = if verb == "markdown" {
+                "| loss counters | ring\\_drops=7 |"
+            } else {
+                "loss counters: ring_drops=7"
+            };
+            assert!(body.contains(line), "{verb}: {body}");
+            assert!(
+                !body.contains("complete_for_scope loss=0"),
+                "{verb}: {body}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

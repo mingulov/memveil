@@ -20,9 +20,9 @@ capabilities:
   pool_stats: unavailable - No source for this channel in this synthetic request-only fixture.
   task_context: unavailable - No source for this channel in this synthetic request-only fixture.
 quality:
-  detail: complete_for_scope loss=0
+  detail: partial loss=unknown
     scope: synthetic journal results
-    reason: Authored metadata; never a real-platform admission.
+    reason: A journal loss counter is nonzero or unavailable
   aggregate: unavailable loss=unknown
     scope: counter snapshots
     reason: No counter snapshots in this fixture.
@@ -41,13 +41,18 @@ journal:
   failures: 0
   unmatched exits: 0
   censored: 1
+  loss counters: censored=1
   requested bytes: 4 KiB (4096 bytes)
   shared bytes: unavailable (request_only_source)
   unreverted ranges: unavailable (request_only_source)
 regions:
   established: 0 (request-only source; no region identity)
   observed results: 1 (request-only; no lifetime netting)
-findings: none
+findings (1):
+  [warning] CAPTURE_INCOMPLETE: Capture incomplete: Detail evidence incomplete: A journal loss counter is nonzero or unavailable.
+    scope: global conversion journal
+    limitations: Counts exclude missing evidence. Terminal completeness requires a proven settlement protocol; repeating a capture does not by itself establish settlement.
+    refs: channel:detail
 limitations (5):
   - Synthetic request/results only; no persistent region identity, baseline or global closure.
   - Boot and pre-attach conversions are excluded.

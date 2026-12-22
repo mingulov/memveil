@@ -15,10 +15,10 @@
   },
   "quality": {
     "detail": {
-      "status": "complete_for_scope",
-      "loss_count": "0",
+      "status": "partial",
+      "loss_count": null,
       "scope": "synthetic journal results",
-      "reason": "Authored metadata; never a real-platform admission."
+      "reason": "A journal loss counter is nonzero or unavailable"
     },
     "aggregate": {
       "status": "unavailable",
@@ -51,7 +51,18 @@
     "delivered": "1"
   },
   "metrics": [],
-  "findings": [],
+  "findings": [
+    {
+      "code": "CAPTURE_INCOMPLETE",
+      "severity": "warning",
+      "explanation": "Capture incomplete: Detail evidence incomplete: A journal loss counter is nonzero or unavailable.",
+      "evidence_refs": [
+        "channel:detail"
+      ],
+      "scope": "global conversion journal",
+      "limitations": "Counts exclude missing evidence. Terminal completeness requires a proven settlement protocol; repeating a capture does not by itself establish settlement."
+    }
+  ],
   "limitations": [
     "Synthetic request/results only; no persistent region identity, baseline or global closure.",
     "Boot and pre-attach conversions are excluded.",
@@ -76,6 +87,12 @@
     "requested_bytes_reason": null,
     "shared_bytes": null,
     "unreverted_ranges": null,
-    "state_reason": "request_only_source"
+    "state_reason": "request_only_source",
+    "losses": [
+      {
+        "counter": "censored",
+        "count": "1"
+      }
+    ]
   }
 }

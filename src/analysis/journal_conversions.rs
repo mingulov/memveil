@@ -20,13 +20,15 @@ use crate::model::event::Event;
 use crate::model::report::{
     Report, ReportCap, ReportEnv, detail_loss_is_lower_bound, terminal_loss_leg, verdict_for_counts,
 };
-use crate::model::session::Session;
+use crate::model::session::{Channel, Session};
 use std::collections::BTreeMap;
 
 /// Request-only state reason: no region identity is established.
 pub const JOURNAL_STATE_REASON: &str = "request_only_source";
 /// Replay token-history budget: disjoint intervals across all epochs.
 pub const JOURNAL_REPLAY_INTERVAL_BUDGET: usize = 65536;
+/// Detail reason when the journal's loss cannot be called zero.
+const JOURNAL_LOSS_UNPROVED: &str = "A journal loss counter is nonzero or unavailable";
 /// Duplicate-token refusal reason.
 pub const JOURNAL_DUPLICATE_TOKEN: &str = "duplicate operation token";
 /// Mixed-evidence refusal reason: the journal reducer admits
@@ -99,6 +101,8 @@ pub struct JournalSummary {
     pub requested_bytes: Option<u64>,
     /// Null reason for requested bytes; empty when known.
     pub requested_bytes_reason: String,
+    /// Nonzero loss counters by name; empty when none is known lost.
+    pub losses: Vec<(&'static str, u64)>,
 }
 
 /// One finished journal reduction: report shell plus journal measurements.
@@ -298,6 +302,7 @@ impl JournalAnalyzer {
             },
             requested_bytes: self.bytes_reason.is_empty().then_some(self.bytes),
             requested_bytes_reason: self.bytes_reason.clone(),
+            losses: self.session.journal.losses(),
         }
     }
 
@@ -369,26 +374,53 @@ impl JournalAnalyzer {
         // delivered record, a request or an unmatched exit.
         out.detail_delivered = self.requests + self.unmatched;
         let term = terminal_loss_leg(&self.session.q_terminal.status, &self.session.stop);
-        // Beside other sources a nonzero loss count is theirs,
-        // not the journal's: withhold it.
-        let borrowed = !self.session.journal_only() && self.session.q_detail.loss_count > 0;
-        let detail_known = !borrowed
+        // The journal's loss comes from its own counters. Beside other
+        // sources the session channels are theirs, so none is used.
+        let own = self.session.journal_only();
+        let loss_free = self.session.journal.loss_free();
+        let stated = own
             && self.session.q_detail.has_loss_count
             && !detail_loss_is_lower_bound(&self.session);
+        let lost = self.session.journal.dropped_records().max(if stated {
+            self.session.q_detail.loss_count
+        } else {
+            0
+        });
+        if !own {
+            journal_channels(&mut out, loss_free);
+        } else if !loss_free {
+            // No loss figure stands. An unfinalized prefix keeps its
+            // status for the checkpoint demotion to word.
+            let claimed =
+                out.q_detail.has_loss_count || out.q_detail.status == "complete_for_scope";
+            out.q_detail.has_loss_count = false;
+            out.q_detail.loss_count = 0;
+            if claimed && self.session.finalized {
+                out.q_detail.status = "partial".to_string();
+                out.q_detail.reason = JOURNAL_LOSS_UNPROVED.to_string();
+            }
+        }
         out.verdict = verdict_for_counts(
             true,
-            detail_known,
-            self.session.q_detail.loss_count,
-            self.session.q_detail.status != "complete_for_scope",
+            stated || !own || !loss_free,
+            lost,
+            out.q_detail.status != "complete_for_scope",
             term.0,
             term.1,
             term.2,
             out.detail_delivered,
         );
+        // With a counter nonzero or missing, the ratio is only a floor.
+        if !loss_free {
+            out.verdict.name = "partial_unknown_loss".to_string();
+        }
+        // The finding reads the same detail channel the block shows.
+        let mut shown = self.session.clone();
+        shown.q_detail = out.q_detail.clone();
         let (findings, findings_truncated) = journal_findings(
             &self.failed_refs,
             self.failures,
-            &self.session,
+            &shown,
             &out.verdict.name,
             out.verdict.loss_ratio_bps,
         );
@@ -420,6 +452,45 @@ impl JournalAnalyzer {
             timing: self.timing.clone(),
         }
     }
+}
+
+/// Replace the other sources' channels with the journal's own,
+/// worded as a journal-only recording words them.
+fn journal_channels(out: &mut Report, loss_free: bool) {
+    let channel = |status: &str, scope: &str, reason: &str| Channel {
+        status: status.to_string(),
+        scope: scope.to_string(),
+        reason: reason.to_string(),
+        ..Channel::default()
+    };
+    out.q_detail = if loss_free {
+        Channel {
+            has_loss_count: true,
+            ..channel(
+                "complete_for_scope",
+                "conversion journal",
+                "Every journal loss counter is zero.",
+            )
+        }
+    } else {
+        channel("partial", "conversion journal", JOURNAL_LOSS_UNPROVED)
+    };
+    out.q_aggregate = channel(
+        "partial",
+        "journal counters",
+        "Non-atomic snapshots; counter and detail alternatives are separate.",
+    );
+    out.q_correlation = channel(
+        "unavailable",
+        "journal operation membership",
+        "Matching tokens do not prove callback completeness.",
+    );
+    out.q_baseline = channel(
+        "unavailable",
+        "journal baseline",
+        "Boot/pre-attach, MMIO, kexec/accept and unobserved paths excluded.",
+    );
+    out.has_corr_relations = false;
 }
 
 /// Bind a checkpoint prefix, demoting any complete claim.

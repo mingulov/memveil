@@ -20,6 +20,9 @@ LABELS = {
 CASES = ['success', 'failure', 'orphan-encrypt', 'overlap', 'duplicate',
          'pre-attach', 'unresolved', 'disabled', 'persistent', 'invalid-pages',
          'initial-checkpoint', 'open-checkpoint', 'censored']
+# Counters that each mean missing journal evidence.
+LOSS_COUNTERS = ('unmatched_exits', 'censored', 'operation_exhaustion', 'nesting_exhaustion',
+                 'token_exhaustion', 'ring_drops', 'invalid_records', 'missed_callbacks')
 U64 = {'$ref': '#/$defs/u64'}
 NULL_U64 = {'anyOf': [U64, {'type': 'null'}]}
 
@@ -139,6 +142,9 @@ def main():
         'shared_bytes': {'type': 'null'}, 'unreverted_ranges': {'type': 'null'},
         'state_reason': {'const': 'request_only_source'},
     })
+    report['properties']['journal']['properties']['losses'] = {
+        'type': 'array', 'items': obj({'counter': {'enum': list(LOSS_COUNTERS)}, 'count': U64}),
+    }
     report['properties']['journal']['allOf'] = []
     for field in ('censored', 'requested_bytes'):
         report['properties']['journal']['allOf'].append({
@@ -242,16 +248,29 @@ def main():
             if checkpoint:
                 integrity.update(status='checkpoint_prefix', unverified_bytes='0')
             integrity['commitment'] = 'absent'
+            counters = s['journal']['counters']
+            lost = [dict(counter=key, count=counters[key]) for key in LOSS_COUNTERS if counters[key] not in (None, '0')]
+            quality = copy.deepcopy(s['quality'])
+            loss_free = all(counters[key] == '0' for key in LOSS_COUNTERS)
+            if not loss_free and (quality['detail']['loss_count'] is not None
+                                  or quality['detail']['status'] == 'complete_for_scope'):
+                quality['detail'].update(status='partial', loss_count=None,
+                                         reason='A journal loss counter is nonzero or unavailable')
+                if s['capture']['finalized']:
+                    findings.append(dict(code='CAPTURE_INCOMPLETE', severity='warning',
+                                         explanation='Capture incomplete: Detail evidence incomplete: A journal loss counter is nonzero or unavailable.',
+                                         evidence_refs=['channel:detail'], scope='global conversion journal',
+                                         limitations='Counts exclude missing evidence. Terminal completeness requires a proven settlement protocol; repeating a capture does not by itself establish settlement.'))
             emit(folder / 'report.json', dict(
                 schema_version='0.2.0', session_id=s['session_id'], synthetic=True, engine_version='contract-fixture',
-                environment=s['environment'], device_catalog=s['device_catalog'], quality=s['quality'],
+                environment=s['environment'], device_catalog=s['device_catalog'], quality=quality,
                 verdict=dict(name='partial_unknown_loss', loss_ratio_bps='0', delivered=str(count)), metrics=[], findings=findings,
                 limitations=['Synthetic request/results only; no persistent region identity, baseline or global closure.',
                              'Boot and pre-attach conversions are excluded.', 'MMIO conversions are excluded.',
                              'Kexec and accept paths are excluded.', 'Unobserved conversion paths are excluded.'],
                 integrity=integrity,
                 journal=dict(requests=str(count), successes=str(count-failures), failures=str(failures), unmatched_exits='0', censored=s['journal']['counters']['censored'], censored_reason=s['journal']['counter_reasons']['censored'],
-                             requested_bytes=None if name == 'invalid-pages' else str(count * 4096), requested_bytes_reason='invalid_native_pages' if name == 'invalid-pages' else None, shared_bytes=None, unreverted_ranges=None, state_reason='request_only_source')))
+                             requested_bytes=None if name == 'invalid-pages' else str(count * 4096), requested_bytes_reason='invalid_native_pages' if name == 'invalid-pages' else None, shared_bytes=None, unreverted_ranges=None, state_reason='request_only_source', **({'losses': lost} if lost else {}))))
 
         emit(folder / 'expected.json', dict(valid=name != 'duplicate', requests=str(count), failures='1' if name == 'failure' else '0',
             shared_bytes=None, unreverted_ranges=None, baseline='unknown', terminal='unproved', report_exit=4 if checkpoint else 0,
