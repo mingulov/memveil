@@ -7,6 +7,14 @@ obj-m += memveil_dma_oracle.o
 obj-m += memveil_region_oracle.o
 obj-m += memveil_exposure_oracle.o
 obj-m += memveil_dmabuf_oracle.o
+obj-m += memveil_shared_witness.o
+
+# Ask the kernel tree, not the version: enterprise kernels backport.
+ifdef KERNELRELEASE
+ifneq ($(shell grep -sw cc_mkdec $(objtree)/Module.symvers),)
+CFLAGS_memveil_shared_witness.o += -DWITNESS_HAVE_CC_MKDEC
+endif
+endif
 
 KDIR ?= /lib/modules/$(shell uname -r)/build
 

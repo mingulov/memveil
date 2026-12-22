@@ -151,3 +151,62 @@ A stub-harness suite (`test_exposure_oracle.py`) pins the
 failure-order semantics without a kernel: restore and exit-path
 conversions stay gated on proven region state. Real KDIR build, load
 and guest behavior need a lease and stay unproven until then.
+
+# Test-only shared-memory witness module
+
+`memveil_shared_witness.c` counts, by reading the page tables, how much
+memory is mapped shared with the host, and shares and returns a known
+number of its own pages. It takes nothing from MemVeil: the counts are
+there to check the product's numbers. It never reads page contents and
+never prints an address. The product never consumes its ledger.
+
+Build only, without installing or loading:
+
+```sh
+make -C /path/to/guest/kernel/build M="$PWD/tests/kernel" memveil_shared_witness.ko
+python3 tests/kernel/test_shared_witness.py
+```
+
+The build asks the kernel tree whether modules can call `cc_mkdec()` and
+falls back to `sme_me_mask`; it does not look at the kernel version.
+
+Load it only in a disposable guest, with `arm=1`; it refuses to load
+otherwise. `leave=1` keeps pages shared after unload. Parameters are in
+`/sys/module/memveil_shared_witness/parameters/`. Write one command at a
+time to `command` (root only):
+
+- `walk` counts 4 KiB pages in the direct map, from the start of the
+  lowest System RAM range to the end of the highest. `mapped` and
+  `shared` cover that whole span, gaps included; `ram_mapped` and
+  `ram_shared` cover only whole pages inside a System RAM range.
+- `image START END` counts pages of the kernel image mapping. The two
+  hexadecimal addresses are `_text` and `_end` from `/proc/kallsyms`.
+  `pages` is the number of mapped pages, which can be below the size.
+- `share ID PAGES` allocates 1 to 1024 pages under an ID from 0 to 15 and
+  shares them. An ID is free again when all its pages are returned.
+- `return ID OFFSET PAGES` makes part of them private again. Every page
+  in the range must still be shared.
+
+`ledger` has one line per command that ran, with `ktime_get_ns()` times:
+
+```text
+walk start_ns=N end_ns=N mapped=N shared=N ram_mapped=N ram_shared=N
+image pages=N shared=N
+share id=N pages=N rc=N start_ns=N end_ns=N
+return id=N offset=N pages=N rc=N start_ns=N end_ns=N
+```
+
+A command that is refused before it does anything fails the write and has
+no line. The ledger is one page: a command whose longest line might not
+fit is refused with `ENOSPC`, so no result is cut or lost. Reload the
+module for an empty ledger. A guest without memory encryption prints
+`unsupported` instead of the shared counts.
+
+A walk is a sample, not a snapshot. Other CPUs change mappings while it
+runs, so compare it only when little changes between its two times. Do
+not remove memory from the guest during a walk.
+
+Unload returns every page still shared, unless `leave=1`. Pages that stay
+shared, and pages whose conversion failed, are never converted again and
+never freed; the kernel log says how many. Reboot the guest to get them
+back. A result on an ordinary guest proves only that the calls run.
