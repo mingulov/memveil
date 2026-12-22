@@ -9,6 +9,7 @@
 #include <linux/gfp.h>
 #include <linux/init.h>
 #include <linux/ioport.h>
+#include <linux/irqflags.h>
 #include <linux/kernel.h>
 #include <linux/ktime.h>
 #include <linux/mm.h>
@@ -123,19 +124,26 @@ static unsigned long witness_step(unsigned long addr, bool *mapped, bool *shared
 {
 	unsigned long size;
 	unsigned int level;
+	unsigned long flags;
+	u64 value = 0;
 	pte_t *pte;
-	u64 value;
 
 	*mapped = false;
 	*shared = false;
 	for (;;) {
+		/* A merge frees the page-table page after a flush IPI: hold it off.
+		 * With INVLPGB there is no IPI, and a stale read stays possible.
+		 */
+		local_irq_save(flags);
 		pte = lookup_address(addr, &level);
+		if (pte)
+			value = native_pte_val(READ_ONCE(*pte));
+		local_irq_restore(flags);
 		if (!pte) {
 			/* Any hole is at least this big; level can overstate it. */
 			size = PMD_SIZE;
 			break;
 		}
-		value = native_pte_val(READ_ONCE(*pte));
 		size = page_level_size(level);
 		if (!(value & _PAGE_PRESENT))
 			break;
@@ -299,7 +307,7 @@ static int witness_share(unsigned int id, unsigned int pages)
 	if (witness_full(sizeof(WITNESS_SHARE_LINE)))
 		return -ENOSPC;
 	slot->mem = alloc_pages_exact((size_t)pages * PAGE_SIZE,
-				      GFP_KERNEL | __GFP_ZERO);
+				      GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN);
 	if (!slot->mem)
 		return -ENOMEM;
 	slot->pages = pages;

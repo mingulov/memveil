@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / 'memveil_shared_witness.c'
 HEADERS = ('linux/bitmap.h', 'linux/cc_platform.h', 'linux/gfp.h', 'linux/init.h',
-           'linux/ioport.h', 'linux/kernel.h', 'linux/ktime.h', 'linux/mm.h',
+           'linux/ioport.h', 'linux/irqflags.h', 'linux/kernel.h', 'linux/ktime.h', 'linux/mm.h',
            'linux/module.h', 'linux/mutex.h', 'linux/pgtable.h', 'linux/sched.h',
            'linux/set_memory.h', 'linux/slab.h', 'linux/string.h',
            'asm/coco.h', 'linux/mem_encrypt.h')
@@ -42,6 +42,7 @@ typedef u64 resource_size_t;
 #define __exit
 #define GFP_KERNEL 1
 #define __GFP_ZERO 2
+#define __GFP_NOWARN 4
 #define PAGE_SHIFT 12
 #define PAGE_SIZE 4096UL
 #define PMD_SIZE (1UL << 21)
@@ -56,7 +57,7 @@ typedef u64 resource_size_t;
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
-#define READ_ONCE(x) (x)
+#define READ_ONCE(x) (*(assert(irqs_off), &(x)))
 #define THIS_MODULE NULL
 #define MODULE_LICENSE(x)
 #define MODULE_AUTHOR(x)
@@ -129,8 +130,10 @@ static void *kvcalloc(size_t n, size_t s, int g) {
     ++range_allocs; return calloc(n, s);
 }
 static void kvfree(void *p) { if (p) --range_allocs; free(p); }
-static int resched;
-static void cond_resched(void) { ++resched; }
+static int resched, irqs_off;
+#define local_irq_save(f) do { assert(!irqs_off); (f) = 1; irqs_off = 1; } while (0)
+#define local_irq_restore(f) do { assert(irqs_off && (f) == 1); irqs_off = 0; } while (0)
+static void cond_resched(void) { assert(!irqs_off); ++resched; }
 static u64 now_ns, now_step = 1;
 static u64 ktime_get_ns(void) { now_ns += now_step; return now_ns; }
 /* Memory encryption: mask set means private (mode 1) or shared (mode 2). */
@@ -155,7 +158,7 @@ static struct seg segs[512];
 static int nsegs, lookups, split_race;
 static pte_t *lookup_address(unsigned long a, unsigned *level) {
     static pte_t entry; int i;
-    assert(!(a & (PAGE_SIZE - 1)) && locked);
+    assert(!(a & (PAGE_SIZE - 1)) && locked && irqs_off);
     ++lookups;
     for (i = 0; i < nsegs; ++i)
         if (a >> 12 >= segs[i].first && a >> 12 < segs[i].last) {
@@ -186,7 +189,7 @@ static struct block blocks[512];
 static int nblocks, fail_alloc, dec_rc, enc_rc, fail_enc_at = -1, decs, encs, frees;
 static void *alloc_pages_exact(size_t n, int g) {
     struct block *b = &blocks[nblocks];
-    assert(g & __GFP_ZERO);
+    assert((g & __GFP_ZERO) && (g & __GFP_NOWARN) && !irqs_off);
     if (fail_alloc) return NULL;
     assert(nblocks < 512); ++nblocks;
     b->pages = n / PAGE_SIZE; b->mem = aligned_alloc(PAGE_SIZE, n); memset(b->mem, 0, n);
@@ -274,6 +277,33 @@ def strip_comments(text):
     return re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
 
 
+def print_calls(code):
+    """(name, argument text) of every printing call, the ledger macro's own body aside."""
+    code = re.sub(r'#define witness_log\(.*?[^\\]\n', '', code, flags=re.S)
+    found = []
+    for match in re.finditer(r'\b(witness_log|pr_\w+|\w*print[fk]\w*)\s*\(', code):
+        depth, at = 1, match.end()
+        while depth:
+            depth += {'(': 1, ')': -1}.get(code[at], 0)
+            at += 1
+        found.append((match[1], code[match.end():at - 1]))
+    return found
+
+
+def print_problems(code):
+    """Printing calls with a conversion or an argument that is not a known plain number."""
+    numbers = {'start_ns', 'end_ns', 'id', 'offset', 'pages', 'rc', 'leaked', 'tally.mapped',
+               'tally.shared', 'tally.ram_mapped', 'tally.ram_shared'}
+    problems = []
+    for name, text in print_calls(code):
+        match = re.fullmatch(r'\s*"((?:[^"\\]|\\.)*)"\s*(?:,(.*))?', text, re.S)
+        specs = re.findall(r'%[^a-zA-Z%]*(?:ll|l)?[a-zA-Z%]\w?', match[1]) if match else ['?']
+        args = [arg.strip() for arg in (match[2] or '').split(',') if arg.strip()] if match else []
+        if any(not re.match(r'%(llu|lu|u|d)$', spec) for spec in specs) or not set(args) <= numbers:
+            problems.append((name, text))
+    return problems
+
+
 class SourceRules(unittest.TestCase):
     def setUp(self):
         self.code = strip_comments(SOURCE.read_text())
@@ -283,13 +313,21 @@ class SourceRules(unittest.TestCase):
         self.assertIn('obj-m += memveil_shared_witness.o', lines)
 
     def test_formats_carry_no_pointer(self):
-        formats = re.findall(r'(?:scnprintf|pr_\w+|printk)\s*\((.*?)\);', self.code, re.S)
-        self.assertTrue(formats)
-        for text in formats:
-            self.assertNotRegex(text, r'%[-+ #0-9.]*p')
-            self.assertNotRegex(text, r'%[-+ #0-9.]*l*[xX]')
-            self.assertNotRegex(text, r'\b(addr|start|end|first|next|mem|pte|val|pfn)\b(?!_ns)(?!=)')
+        self.assertEqual([], print_problems(self.code))
+        # Every use of the ledger macro was looked at, not only some.
+        self.assertEqual(len(re.findall(r'\bwitness_log\b', self.code)) - 1,
+                         sum(name == 'witness_log' for name, _ in print_calls(self.code)))
+        self.assertEqual(6, sum(name == 'witness_log' for name, _ in print_calls(self.code)))
         self.assertNotRegex(self.code, r'\b(dump_stack|print_hex_dump|trace_printk)\b')
+
+    def test_a_printed_pointer_is_noticed(self):
+        old = 'witness_log("image pages=%lu shared=%lu\\n", tally.mapped,'
+        self.assertEqual(self.code.count(old), 1)
+        for spec, arg in (('%px', '(void *)start'), ('%p', '(void *)start'), ('%lx', 'start'),
+                          ('%lu', 'start'), ('%016llx', 'start_ns')):
+            new = f'witness_log("image at={spec} pages=%lu shared=%lu\\n", {arg}, tally.mapped,'
+            with self.subTest(spec=spec, arg=arg):
+                self.assertTrue(print_problems(self.code.replace(old, new)))
 
     def test_no_kernel_version_decides(self):
         self.assertNotRegex(self.code, r'LINUX_VERSION_CODE|KERNEL_VERSION')
