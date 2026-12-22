@@ -63,7 +63,7 @@ remains inconclusive. The command exits 5. On a partial capture, ordinary
 rule. Choose your own rule and scope; a long-lived resource is not a
 violation just because it is long-lived.
 
-## How much memory can the host read?
+## How much memory is shared with the host?
 
 On an AMD SEV-SNP guest, record the page tables and read the first row. This
 source needs root:
@@ -81,8 +81,15 @@ The total is the memory mapped in the kernel's direct map without the
 encryption mark, counted by the sweep that closes the recording. JSON carries
 the exact `shared-bytes` and `mapped-bytes`. The sweep takes some time, so
 memory shared or taken back while it runs can be missed or counted. The row
-says what the host can read, not what it did read, and does not say who shared
-the memory or whether that is a fault.
+does not say who shared the memory, whether that is a fault, or whether the
+host read it.
+
+The row does not cover everything the host can read:
+
+- Memory shared only through another mapping is not counted. An example is the
+  decrypted section of the kernel image: its pages are shared in the kernel
+  image mapping and can look private in the direct map.
+- The row reads the guest's own page tables, not the host's page state.
 
 When the evidence does not carry a total, the row is `unknown` with one of
 these reasons and no number:
@@ -94,6 +101,17 @@ these reasons and no number:
 | `census-not-recorded` | The recording did not select `census`. |
 | `sweep-incomplete` | The closing sweep is missing, has gaps, or its counts do not add up. An earlier sweep is never used instead. |
 | `no-encrypted-pages-seen` | No page carries the encryption mark, so shared and private cannot be told apart. |
+
+Recording again does not help with `sweep-incomplete` when the guest is outside
+the limits of the sweep. The next check in the row tells these cases apart:
+
+- The physical memory of the guest spans more than one sweep reads, now 32 GiB
+  including holes.
+- The CPU uses 5-level page tables, or the kernel does not list the page-table
+  symbols.
+- The kernel hides its memory map or symbol addresses. The recorder needs root
+  with `CAP_SYS_ADMIN` and `CAP_SYSLOG`, and `kernel.kptr_restrict` must not
+  be 2.
 
 ## Which disks can the host read?
 

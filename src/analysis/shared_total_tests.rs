@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::analysis::first_run::project;
+use crate::capture::direct_map::{
+    ClassCounts, SweepPlan, TraversalBackend, TraversalOutcome, build_traversal_coverage,
+    build_traversal_sample, capture_traversal,
+};
 use crate::model::{
     exposure::{BaselineSample, CoverageSource},
     integrity::Commitment,
     session::SessionExposure,
 };
+use crate::platform::{reader::open_evidence_reader, test_support::TestDir};
 use crate::render::assessment::render;
 
 type Pair = (Report, Session);
@@ -182,7 +187,7 @@ fn missing_census_is_named() {
 
 #[test]
 fn partial_close_sweep_withholds() {
-    let edits: [(&str, Edit); 17] = [
+    let edits: [(&str, Edit); 21] = [
         ("row partial", |e| {
             e.sources[1].status = "partial".into();
             e.sources[1].reason = "quarantined".into();
@@ -219,6 +224,18 @@ fn partial_close_sweep_withholds() {
             let sample = e.samples[1].clone();
             e.samples.push(sample);
         }),
+        ("missing mark count", |e| {
+            e.samples[1]
+                .counts
+                .retain(|(k, _)| k != "direct-enc-marked-slots");
+        }),
+        ("other subject", |e| {
+            e.sources[1].subject_id = "guest-kernel-memory-management".into()
+        }),
+        ("other namespace", |e| {
+            e.sources[1].address_namespace = "not_applicable".into()
+        }),
+        ("other scope", |e| e.samples[1].scope = "direct-map".into()),
         ("other units", |e| e.samples[1].units = "bytes".into()),
         ("closing sweep is not the last", |e| {
             e.samples[0].start_time = 95;
@@ -296,7 +313,12 @@ fn assessment_opens_with_the_total() {
         text.contains("257.7 MiB of 3.85 GiB mapped RAM (6.5%) at the end of the recording"),
         "{text}"
     );
+    assert_eq!(row.next_check, NOT_COUNTED);
+    assert!(NOT_COUNTED.contains("not the host's page state"));
+    assert!(NOT_COUNTED.contains("the kernel image's decrypted section"));
+    assert!(text.contains(NOT_COUNTED), "{text}");
     let json = render(&rep, &session, &rows, true, false);
+    assert!(json.contains(NOT_COUNTED), "{json}");
     assert!(json.contains("\"shared-bytes\":\"270180352\",\"mapped-bytes\":\"4133892096\""));
 }
 
@@ -310,6 +332,209 @@ fn refused_total_has_a_reason_and_no_number() {
     let text = render(&rep, &session, &rows, false, false);
     assert!(text.contains("reason: sweep-incomplete"), "{text}");
     assert!(!text.contains("mapped RAM"), "{text}");
+}
+
+fn next((rep, session): &Pair) -> &'static str {
+    project(rep, session)[0].next_check
+}
+
+#[test]
+fn next_step_fits_the_recorded_evidence() {
+    let close = |status: &'static str, reason: &'static str| {
+        edited(move |e| {
+            e.sources[1].status = status.into();
+            e.sources[1].reason = reason.into();
+            e.samples[1].returned = 0;
+            e.samples[1].counts.clear();
+        })
+    };
+    let capped = next(&edited(|e| {
+        e.sources[1].status = "partial".into();
+        e.sources[1].reason = "quarantined".into();
+        e.samples[1].bounded = true;
+    }));
+    assert!(capped.contains("limit"), "{capped}");
+    let layout = next(&close("unavailable", "no-safe-source"));
+    assert!(layout.contains("page-table layout"), "{layout}");
+    for permanent in [capped, layout] {
+        assert!(permanent.contains("will not help"), "{permanent}");
+    }
+    let hidden = next(&close("unavailable", "access-denied"));
+    assert!(hidden.contains("CAP_SYS_ADMIN"), "{hidden}");
+    assert!(hidden.contains("kptr_restrict"), "{hidden}");
+    let refused = next(&close("unavailable", "quarantined"));
+    assert!(refused.contains("doctor --capability census"), "{refused}");
+    for other in [
+        close("partial", "quarantined"),
+        edited(|e| e.samples[1].returned -= 1),
+        edited(|e| {
+            e.samples.pop();
+            e.sources.pop();
+        }),
+    ] {
+        assert!(next(&other).contains("Record again"), "{}", next(&other));
+    }
+}
+
+#[test]
+fn next_step_of_every_other_refusal() {
+    let platform = |mode: &str, detection: &str| {
+        let (rep, mut session) = guest();
+        session.env_mode = mode.into();
+        session.env_detection = detection.into();
+        next(&(rep, session))
+    };
+    let known = platform("tdx", "kernel_reported");
+    assert!(known.contains("only on"), "{known}");
+    assert!(!known.contains("sudo"), "{known}");
+    let hidden = platform("unknown", "unverified");
+    assert!(hidden.contains("sudo"), "{hidden}");
+    // Without a census nothing says whether SNP runs under Hyper-V.
+    let census = next(&edited(|e| *e = SessionExposure::default()));
+    assert!(census.contains("--capability census"), "{census}");
+    assert!(census.contains("not on Hyper-V"), "{census}");
+    let marks = next(&edited(|e| {
+        set(&mut e.samples[1], "direct-enc-marked-slots", 0)
+    }));
+    assert!(marks.contains("cannot tell shared from private"), "{marks}");
+    let (mut rep, session) = guest();
+    rep.integrity_status = "unverified".into();
+    assert!(next(&(rep, session)).contains("let the recording finish"));
+}
+
+/// A sweep that would grade itself complete over whatever it is given.
+struct Eager;
+
+impl TraversalBackend for Eager {
+    fn sweep(&mut self, plan: &SweepPlan) -> TraversalOutcome {
+        let span = plan.end_slot - plan.start_slot;
+        TraversalOutcome {
+            counts: ClassCounts {
+                slots_4k: span,
+                enc_marked: span - 1,
+                ..ClassCounts::default()
+            },
+            visited_slots: span,
+            range_slots: span,
+            gaps: Vec::new(),
+            wall_ms: 0,
+            complete: true,
+            start_ns: 0,
+            end_ns: 0,
+        }
+    }
+}
+
+fn recorded_with_iomem(iomem: &str) -> Pair {
+    let tmp = TestDir::create("memveil-shared-total").unwrap();
+    let root = tmp.as_str();
+    std::fs::create_dir_all(format!("{root}/proc")).unwrap();
+    for (name, text) in [
+        ("meta.txt", "arch=x86_64\nrelease=7.2.13\neuid=0\n"),
+        ("proc/iomem", iomem),
+        (
+            "proc/cpuinfo",
+            "processor\t: 0\nflags\t\t: fpu pse hypervisor\n\n",
+        ),
+        (
+            "proc/kallsyms",
+            "ffffffff9a01b000 t init_top_pgt\nffffffff9c234000 d page_offset_base\nffffffff9d345000 d sme_me_mask\n",
+        ),
+    ] {
+        std::fs::write(format!("{root}/{name}"), text).unwrap();
+    }
+    let reader = open_evidence_reader(root).unwrap();
+    let mut clock = crate::capture::collector::script::ScriptClock::new();
+    clock.add(90);
+    clock.step = 8;
+    let (record, _) = capture_traversal(
+        &reader,
+        &mut Eager,
+        "fixture-1",
+        "sev-snp",
+        "direct-map-close",
+        &mut clock,
+    );
+    edited(|e| {
+        e.sources[1] = build_traversal_coverage(
+            &record.outcome,
+            &record.profile_id,
+            &record.platform_cell,
+            &record.evidence_id,
+        );
+        e.samples[1] = build_traversal_sample(&record.outcome, &record.evidence_id);
+    })
+}
+
+#[test]
+fn masked_iomem_recording_has_no_total() {
+    let (rep, session) = recorded_with_iomem("00100000-3fffffff : System RAM\n");
+    assert_eq!(shared_total(&rep, &session).unwrap().mapped_pages, 262_144);
+    for masked in [
+        "00000000-00000000 : System RAM\n",
+        "00100000-3fffffff : System RAM\n00000000-00000000 : System RAM\n",
+    ] {
+        let pair = recorded_with_iomem(masked);
+        assert_eq!(why(&pair), "sweep-incomplete");
+        assert_eq!(pair.1.exposure.sources[1].reason, "access-denied");
+        assert!(next(&pair).contains("CAP_SYS_ADMIN"));
+    }
+}
+
+#[test]
+fn census_declaration_is_the_closing_sweep() {
+    let declared = |edit: Edit| {
+        let (rep, session) = edited(edit);
+        let rows = project(&rep, &session);
+        let text = render(&rep, &session, &rows, false, false);
+        let json = render(&rep, &session, &rows, true, false);
+        let from = |all: &str, key: &str, end: char| {
+            let rest = all.split_once(key).unwrap().1;
+            rest.split(end).next().unwrap().trim().to_string()
+        };
+        let text = from(&text, " direct-map-census=", ' ');
+        let json = from(
+            &json,
+            "\"id\":\"direct-map-census\",\"capability\":\"census\",\"declared_status\":\"",
+            '"',
+        );
+        assert_eq!(text, json);
+        text
+    };
+    let first_failed: Edit = |e| e.sources[0].status = "unavailable".into();
+    let last_partial: Edit = |e| {
+        e.sources[1].status = "partial".into();
+        e.sources[1].reason = "quarantined".into();
+    };
+    let no_close: Edit = |e| {
+        e.samples.pop();
+    };
+    let twice: Edit = |e| {
+        let row = e.sources[1].clone();
+        e.sources.push(row);
+    };
+    assert_eq!(declared(first_failed), "available");
+    assert_eq!(declared(last_partial), "partial");
+    assert_eq!(declared(no_close), "ambiguous-source");
+    assert_eq!(declared(twice), "ambiguous-source");
+    assert_eq!(
+        declared(|e| *e = SessionExposure::default()),
+        "not-recorded"
+    );
+}
+
+#[test]
+fn unit_is_chosen_after_rounding() {
+    // 262,136 pages are 1023.97 MiB.
+    let (rep, session) = edited(|e| {
+        set(
+            &mut e.samples[1],
+            "direct-enc-marked-slots",
+            1_009_251 - 262_136,
+        )
+    });
+    let text = render(&rep, &session, &project(&rep, &session), false, false);
+    assert!(text.contains("1.00 GiB of 3.85 GiB"), "{text}");
 }
 
 #[test]

@@ -6,13 +6,16 @@ use crate::capture::direct_map::{
     TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID, TRAVERSAL_UNIT, coverage_for,
 };
 use crate::model::{
-    exposure::Quality,
+    exposure::{BaselineSample, CoverageSource, Quality},
     report::Report,
     session::{Session, SessionExposure},
 };
 
 const PAGES_PER_2M: u64 = 512;
 const PAGES_PER_1G: u64 = 262_144;
+
+/// What the total leaves out.
+pub(crate) const NOT_COUNTED: &str = "Read from the guest's own page tables, not the host's page state. Not counted: memory shared only through another mapping, such as the kernel image's decrypted section.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SharedTotal {
@@ -82,34 +85,44 @@ struct Sweep {
     profile_id: String,
 }
 
+/// An unknown loss is normal here: a sweep reads state, so there are no events
+/// to lose, and what it could not read is a gap in the status.
 fn whole(quality: &Quality) -> bool {
     quality
         .iter()
         .all(|c| c.status == "complete_for_scope" && c.loss.unwrap_or(0) == 0)
 }
 
-/// The closing sweep when it is complete, the last one, and adds up.
-fn closing_sweep(session: &Session) -> Option<Sweep> {
-    let exposure: &SessionExposure = &session.exposure;
-    let ours = || {
+/// The closing sweep and its row, complete or not. `None` unless every other
+/// sweep came before it, which also makes the join by window unique.
+pub(crate) fn closing_row(
+    exposure: &SessionExposure,
+) -> Option<(&CoverageSource, &BaselineSample)> {
+    let samples = || {
         exposure
             .samples
             .iter()
             .filter(|s| s.source_id == TRAVERSAL_SOURCE_ID)
     };
-    let close = ours().find(|s| s.sample_id == TRAVERSAL_CLOSE_HANDLE)?;
+    let close = samples().find(|s| s.sample_id == TRAVERSAL_CLOSE_HANDLE)?;
     let row = coverage_for(exposure, close)?;
-    // Every other sweep ended before this one began, so the join is unique.
-    let samples = ours().filter(|s| s.end_time > close.start_time).count();
-    let rows = exposure
-        .sources
-        .iter()
-        .filter(|s| s.source_id == TRAVERSAL_SOURCE_ID && s.window_end_ns > close.start_time)
-        .count();
-    let last = samples == 1
-        && rows == 1
-        && close.start_time >= session.window_start_ns
-        && close.end_time <= session.window_end_ns;
+    let before = |from: u64, to: u64| from < close.start_time && to <= close.start_time;
+    let last = samples()
+        .filter(|s| !std::ptr::eq(*s, close))
+        .all(|s| before(s.start_time, s.end_time))
+        && exposure
+            .sources
+            .iter()
+            .filter(|s| s.source_id == TRAVERSAL_SOURCE_ID && !std::ptr::eq(*s, row))
+            .all(|s| before(s.window_start_ns, s.window_end_ns));
+    last.then_some((row, close))
+}
+
+/// The closing sweep when it is complete and adds up.
+fn closing_sweep(session: &Session) -> Option<Sweep> {
+    let (row, close) = closing_row(&session.exposure)?;
+    let inside =
+        close.start_time >= session.window_start_ns && close.end_time <= session.window_end_ns;
     let complete = row.status == "available"
         && row.reason == "none"
         && whole(&row.quality)
@@ -121,7 +134,7 @@ fn closing_sweep(session: &Session) -> Option<Sweep> {
         && row.address_namespace == TRAVERSAL_NAMESPACE
         && close.scope == TRAVERSAL_SCOPE
         && close.units == TRAVERSAL_UNIT;
-    if !(last && complete && expected) {
+    if !(inside && complete && expected) {
         return None;
     }
     let small = count(close, "direct-4k-slots")?;
@@ -138,6 +151,49 @@ fn closing_sweep(session: &Session) -> Option<Sweep> {
         sample: (close.start_time, close.end_time),
         profile_id: row.profile_id.clone(),
     })
+}
+
+/// What to do about a refusal, from what the recording holds.
+pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
+    match why {
+        "platform-not-supported" if session.env_detection == "unverified" => {
+            "The guest type was not identified. If the recording ran without root, record again with sudo."
+        }
+        "platform-not-supported" => {
+            "The total is supported only on an AMD SEV-SNP guest that is not on Hyper-V."
+        }
+        "census-not-recorded" => {
+            "On an SEV-SNP guest that is not on Hyper-V, record with sudo and --capability census."
+        }
+        "no-encrypted-pages-seen" => {
+            "No page carries the encryption mark, so the sweep cannot tell shared from private."
+        }
+        "sweep-incomplete" => sweep_step(&session.exposure),
+        _ => "Record again and let the recording finish.",
+    }
+}
+
+fn sweep_step(exposure: &SessionExposure) -> &'static str {
+    let Some((row, close)) = closing_row(exposure) else {
+        return "The recording has no usable closing sweep. Record again and let it finish.";
+    };
+    if close.bounded {
+        return "The sweep reached its limit before the end of this guest's memory. Recording again will not help.";
+    }
+    match (row.status.as_str(), row.reason.as_str()) {
+        (_, "access-denied") => {
+            "The kernel hid its memory map or symbol addresses. Record as root with CAP_SYS_ADMIN and CAP_SYSLOG, and check kernel.kptr_restrict; doctor --capability census names what is hidden."
+        }
+        (_, "no-safe-source") => {
+            "The sweep does not support this kernel's page-table layout or cannot find its symbols. Recording again will not help; doctor --capability census names the cause."
+        }
+        ("unavailable", _) => {
+            "The sweep could not run. Check doctor --capability census before recording again."
+        }
+        _ => {
+            "The closing sweep has gaps or counts that do not add up. Record again; if it repeats, check doctor --capability census."
+        }
+    }
 }
 
 #[cfg(test)]
