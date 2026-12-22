@@ -82,13 +82,13 @@ pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 8] = [
     ("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 40, 4096),
     ("mv_lt_ranges", BPF_MAP_TYPE_HASH, 16, 24, 4096),
     ("mv_lifetimes", BPF_MAP_TYPE_RINGBUF, 0, 0, 8388608),
-    ("mv_lt_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
+    ("mv_lt_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 3),
 ];
 
 /// Declared maximum aggregate charge, non-per-CPU bytes: control
 /// 52 + counts 180 + sequence key 4 + tasks 196608 + ops
-/// 294912 + ranges 163840 + ring 8388608 + offs 12.
-pub const LIFETIMES_MAPS_NONPERCPU: u64 = 9044216;
+/// 294912 + ranges 163840 + ring 8388608 + offs 36.
+pub const LIFETIMES_MAPS_NONPERCPU: u64 = 9044240;
 /// Declared maximum aggregate charge per possible CPU.
 pub const LIFETIMES_PERCPU_PER_CPU: u64 = 8;
 
@@ -196,12 +196,22 @@ pub fn lifetimes_required_binding(doc: &crate::platform::profiles::Profile) -> (
 }
 
 /// One ring poll outcome.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct LifetimesPoll {
     /// False on transport failure; true with empty data on timeout.
     pub ok: bool,
     /// One raw wire record, or empty on timeout.
     pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for LifetimesPoll {
+    // The raw bytes hold a page number.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LifetimesPoll")
+            .field("ok", &self.ok)
+            .field("data_len", &self.data.len())
+            .finish()
+    }
 }
 
 /// One native counter snapshot.
@@ -234,6 +244,13 @@ pub trait LifetimesKernel {
     fn detach(&mut self) -> OpOut;
     /// Close the lifetimes object.
     fn close(&mut self) -> OpOut;
+    /// Name the kernel variable that holds the direct map's base. Before attach.
+    fn set_base_symbol(&mut self, _address: u64) {}
+    /// Base address of the direct map, for memory only; `None` until an
+    /// admitted call or when it is unknown.
+    fn direct_map_base(&mut self) -> Option<u64> {
+        None
+    }
 }
 
 /// Normalize one decoded wire record into a resolver observation.
@@ -265,6 +282,7 @@ pub fn normalize_lifetime(record: &Lifetime, ordinal: u64) -> Option<LifetimeObs
         transition,
         seq: record.seq,
         ordinal,
+        start_page: record.start_page,
     })
 }
 
@@ -821,6 +839,18 @@ impl LifetimesKernel for NativeLifetimes {
         LifetimesCounters { ok: true, values }
     }
 
+    fn set_base_symbol(&mut self, address: u64) {
+        if let Some(session) = self.session.as_mut() {
+            // A refused write leaves the base unknown.
+            let _ = write_array_u64(&mut session.bpf, "mv_lt_offs", 1, address);
+        }
+    }
+
+    fn direct_map_base(&mut self) -> Option<u64> {
+        let session = self.session.as_ref()?;
+        read_array_u64(&session.bpf, "mv_lt_offs", 2).filter(|base| *base != 0)
+    }
+
     fn detach(&mut self) -> OpOut {
         let Some(session) = self.session.as_mut() else {
             return OpOut {
@@ -881,6 +911,8 @@ pub struct FixtureLifetimes {
     epoch: u64,
     /// Installed control start.
     base_ns: u64,
+    /// Scripted direct-map base.
+    direct_map: Option<u64>,
 }
 
 impl FixtureLifetimes {
@@ -893,6 +925,7 @@ impl FixtureLifetimes {
             relative: false,
             epoch: 0,
             base_ns: 0,
+            direct_map: None,
         }
     }
 
@@ -907,7 +940,14 @@ impl FixtureLifetimes {
             relative: true,
             epoch: 0,
             base_ns: 0,
+            direct_map: None,
         }
+    }
+
+    /// Script the direct map's base address.
+    pub fn with_direct_map(mut self, base: u64) -> Self {
+        self.direct_map = Some(base);
+        self
     }
 
     /// Rebase one scripted record onto the installed control.
@@ -994,6 +1034,10 @@ impl LifetimesKernel for FixtureLifetimes {
             ok: self.open,
             values: self.counters.clone(),
         }
+    }
+
+    fn direct_map_base(&mut self) -> Option<u64> {
+        self.direct_map
     }
 
     fn detach(&mut self) -> OpOut {
@@ -1290,6 +1334,7 @@ mod tests {
             epoch: 9,
             pages: 4,
             result: 0,
+            start_page: 0x47000,
         }
     }
 
@@ -1319,7 +1364,7 @@ mod tests {
         }
         assert_eq!(EXPECTED_LT_MAPS.len(), 8);
         assert_eq!(nonpercpu, LIFETIMES_MAPS_NONPERCPU);
-        assert_eq!(nonpercpu, 9044216);
+        assert_eq!(nonpercpu, 9044240);
         assert_eq!(percpu_per_cpu, LIFETIMES_PERCPU_PER_CPU);
         assert_eq!(percpu_per_cpu, 8);
     }
@@ -1589,6 +1634,47 @@ mod tests {
         assert_eq!((obs.entry_ns, obs.exit_ns), (100, 150));
         assert_eq!(obs.seq, 3);
         assert_eq!(obs.ordinal, 11);
+        assert_eq!(obs.start_page, sample_record().start_page);
+    }
+
+    /// Neither notation of the planted page 0x5EC2E7, nor its bytes.
+    fn assert_page_free(text: &str) {
+        let text = text.to_lowercase();
+        for bad in ["6210279", "5ec2e7", "231, 194, 94", "e7c25e"] {
+            assert!(!text.contains(bad), "{bad} in {text}");
+        }
+    }
+
+    #[test]
+    fn debug_text_hides_the_page() {
+        let record = Lifetime {
+            start_page: 0x5EC2E7,
+            ..sample_record()
+        };
+        let raw = encode_lifetime(&record).to_vec();
+        let obs = decode_observation(&raw, 0).expect("decodes");
+        assert_eq!(obs.start_page, 0x5EC2E7);
+        let poll = LifetimesPoll {
+            ok: true,
+            data: raw.clone(),
+        };
+        let mut capture = LifetimesCapture::new();
+        capture.consume(&raw);
+        for text in [
+            format!("{obs:?} {obs:#?}"),
+            format!("{poll:?}"),
+            format!("{capture:?}"),
+        ] {
+            assert_page_free(&text);
+        }
+        assert!(format!("{obs:?}").contains("start_page: <hidden>"));
+        // Every way the decoder refuses the same bytes.
+        for at in 0..raw.len() {
+            let mut bad = raw.clone();
+            bad[at] ^= 0xff;
+            assert_page_free(&format!("{:?}", decode_lifetime(&bad).err()));
+        }
+        assert_page_free(&format!("{:?}", decode_lifetime(&raw[..70]).err()));
     }
 
     #[test]

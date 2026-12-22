@@ -685,11 +685,13 @@ def main():
     # carries sizes and reasons only: slot numbers are
     # guest frame numbers and never persist, while
     # kallsyms addresses never persist either). The
-    # lifetimes bin reads one u64 (task birth at the
-    # host-resolved tabled offset) through one checked
-    # width reader; pairing and range keys stay in kernel
-    # maps and only tokens, generations, counts,
-    # timestamps, and results cross the ring. The dma
+    # lifetimes bin reads two u64 (task birth at the
+    # host-resolved tabled offset, and the direct map's
+    # base) through two checked width readers; the first
+    # page of each range crosses the ring with tokens,
+    # generations, counts, timestamps, and results. Page
+    # and base stay in process memory while recording:
+    # never stored, logged, or shown. The dma
     # bin reads queue-identity words (vdev/queue
     # indices at host-resolved tabled offsets) through
     # five checked width reads; pairing keys stay in
@@ -718,7 +720,7 @@ def main():
         "bin/lifecycle.rs": (0, 0, 0),
         "bin/conversion_journal.rs": (0, 1, 0),
         "bin/direct_map.rs": (0, 1, 0),
-        "bin/lifetimes.rs": (0, 1, 0),
+        "bin/lifetimes.rs": (0, 2, 0),
         "bin/dma.rs": (0, 5, 0),
         "bin/shared_buffers.rs": (2, 11, 0),
         "bin/host_ghcb.rs": (0, 1, 0),

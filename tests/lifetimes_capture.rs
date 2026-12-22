@@ -498,6 +498,7 @@ fn run_mixed_capture_with<J: JournalKernel>(tag: &str, journal: &mut J) -> PathB
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     // Control-relative offsets: the fixture journal emits
     // one share of 3 pages overlapping the skewed
@@ -632,6 +633,7 @@ fn cross_cpu_rewound_sequence_releases_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let restore = Lifetime {
         transition: MV_LT_RELEASED,
@@ -644,6 +646,7 @@ fn cross_cpu_rewound_sequence_releases_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let out = run_lifetimes_capture("rewound-sequence", vec![share, restore]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
@@ -712,6 +715,7 @@ fn verified_single_callbacks_report_distances_to_source_boundaries_through_repla
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let later_share = Lifetime {
         seq: 1,
@@ -803,6 +807,7 @@ fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let second = Lifetime {
         transition: MV_LT_LIVE,
@@ -815,6 +820,7 @@ fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let out = run_lifetimes_capture("equal-sequences", vec![first, second]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
@@ -868,6 +874,7 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let unmatched = Lifetime {
         transition: MV_LT_QUARANTINED,
@@ -880,6 +887,7 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let out = run_lifetimes_capture("unmatched-exit", vec![share, unmatched]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
@@ -973,6 +981,7 @@ fn window_drops_persist_bounded_count() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     // Absolute scripted times far below any scripted
     // attach floor: both observations drop.
@@ -1051,6 +1060,7 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let share_new = Lifetime {
         transition: MV_LT_CREATED,
@@ -1063,6 +1073,7 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let delayed = Lifetime {
         transition: MV_LT_QUARANTINED,
@@ -1075,6 +1086,7 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let out = run_lifetimes_capture("delayed-exit", vec![share_old, share_new, delayed]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
@@ -1130,6 +1142,7 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let share_new = Lifetime {
         transition: MV_LT_CREATED,
@@ -1142,6 +1155,7 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let delayed = Lifetime {
         transition: MV_LT_QUARANTINED,
@@ -1154,6 +1168,7 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     counters[LT_CNT_EMITTED] = 3;
@@ -1296,6 +1311,7 @@ fn one_share(seq: u64) -> Lifetime {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     }
 }
 
@@ -2096,6 +2112,7 @@ fn run_mixed_attempt_capture(tag: &str) -> PathBuf {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let mut collector = Collector::new(mixed_attempt_config(out.to_str().unwrap()));
     let mut kernel = IdleKernel;
@@ -2181,6 +2198,7 @@ fn run_mixed_attempt_capture_with<K: KernelSource>(tag: &str, kernel: &mut K) ->
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let mut collector = Collector::new(mixed_attempt_config(out.to_str().unwrap()));
     let mut journal = OneJournal {
@@ -2541,6 +2559,7 @@ fn run_mixed_lccp_capture(tag: &str) -> PathBuf {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let mut collector = Collector::new(mixed_lccp_config(out.to_str().unwrap()));
     let mut kernel = LcCpKernel {
@@ -2709,6 +2728,7 @@ fn mixed_capture_does_not_cite_journal_when_unknown_lifetime_may_compete() {
         epoch: 0,
         pages: 3,
         result: 0,
+        start_page: 0x47000,
     };
     let unknown = Lifetime {
         transition: MV_LT_QUARANTINED,
@@ -2761,6 +2781,7 @@ fn lifetime_bounds_exclude_blind_edges_in_mixed_capture() {
             epoch: 0,
             pages: 3,
             result: 0,
+            start_page: 0x428000,
         });
     }
     let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
@@ -2940,6 +2961,7 @@ fn delayed_control_opens_at_confirmed_boundary() {
             epoch: 0,
             pages: 3,
             result: 0,
+            start_page: 0x810000,
         });
     }
     let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];

@@ -73,10 +73,15 @@ activity on the recording machine.
   filesystem type, guest-mode signals. These identify the
   toolchain and kernel, never captured traffic.
 
+## In memory only
+
+Page numbers may be held in memory while recording and are
+never stored, logged or shown.
+
 ## Never persisted
 
 Payload bytes, encryption keys, PINs, hashes of captured
-content, raw virtual or DMA addresses, full command lines,
+content, raw virtual or DMA addresses, page numbers, full command lines,
 environment dumps, hostnames, usernames, or IP/MAC addresses.
 A `record --device` selector persists verbatim only when it
 matched an observed PCI-scope device name; an unmatched

@@ -13573,6 +13573,7 @@ mod tests {
                     transition: LT_CREATED,
                     seq: k,
                     ordinal: k,
+                    start_page: 0x47000 + 8 * k,
                 });
             }
             c.resolve_lifetimes();
@@ -13660,6 +13661,7 @@ mod tests {
                 transition: LT_CREATED,
                 seq: i as u64,
                 ordinal: i as u64,
+                start_page: 0x47000 + 8 * i as u64,
             });
         }
         c.assembling_checkpoint = true;
@@ -14757,6 +14759,7 @@ mod tests {
                 generation: 1,
                 pages: 3,
                 result: 0,
+                start_page: 0x47000,
             }));
         let mut writer = ScriptWriter::new();
         let made = writer.create(&collector.cfg.output.clone(), 1 << 20);

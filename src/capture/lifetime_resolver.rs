@@ -74,7 +74,7 @@ pub const LT_BOUNDARY_RESTORE: &str = "restore";
 pub const LT_BOUNDARY_REVERT: &str = "revert_boundary";
 
 /// One normalized lifetime transition.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LifetimeObservation {
     /// Capture admission epoch.
     pub epoch: u64,
@@ -101,6 +101,28 @@ pub struct LifetimeObservation {
     /// Capture-wide ingest ordinal in ring order: the unique
     /// observation identity and the order tiebreak.
     pub ordinal: u64,
+    /// First page of the range, `addr >> 12`: a page of the mapping the
+    /// caller named. For memory only: never stored, logged or shown.
+    pub start_page: u64,
+}
+
+impl std::fmt::Debug for LifetimeObservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LifetimeObservation")
+            .field("epoch", &self.epoch)
+            .field("direction", &self.direction)
+            .field("pages", &self.pages)
+            .field("entry_ns", &self.entry_ns)
+            .field("exit_ns", &self.exit_ns)
+            .field("native_result", &self.native_result)
+            .field("token", &self.token)
+            .field("generation", &self.generation)
+            .field("transition", &self.transition)
+            .field("seq", &self.seq)
+            .field("ordinal", &self.ordinal)
+            .field("start_page", &format_args!("<hidden>"))
+            .finish()
+    }
 }
 
 /// One journal result for corroboration.
@@ -558,6 +580,7 @@ mod tests {
             transition,
             seq,
             ordinal: seq,
+            start_page: 0x47000,
         }
     }
 
