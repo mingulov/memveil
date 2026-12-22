@@ -715,6 +715,12 @@ fn real_guest_split() {
             ("other-bytes", 42 * 4096),
         ]
     );
+    assert_eq!(
+        row.reason,
+        "mapped-pages-without-encryption-mark-and-kernel-image-section"
+    );
+    let plain = &project(&rep, &session)[0];
+    assert_eq!(plain.reason, "mapped-pages-without-encryption-mark");
     // The total no longer leaves the section out, so the text must not say so.
     assert!(!row.next_check.contains("such as the kernel image"));
     assert!(row.next_check.contains("not the host's page state"));

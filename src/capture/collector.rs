@@ -13960,6 +13960,7 @@ mod tests {
                 complete: true,
                 start_ns: at,
                 end_ns: at + 100,
+                places: Default::default(),
             },
             profile_id: "probe".to_string(),
             platform_cell: "sev-snp".to_string(),

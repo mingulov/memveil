@@ -324,24 +324,53 @@ impl<'a> Btf<'a> {
     }
 
     /// The single struct (or union) record with this name, or `None`
-    /// when no such struct exists. Several same-named structs refuse:
-    /// absence is the only soft outcome.
+    /// when no such struct exists. Several same-named structs refuse
+    /// unless they are equal copies: absence is the only soft outcome.
     fn struct_record_opt(&self, name: &str) -> Result<Option<&TypeRec<'a>>, SessionError> {
-        let mut found = None;
+        let mut found: Option<&TypeRec<'a>> = None;
         for rec in &self.types {
             if rec.kind != KIND_STRUCT && rec.kind != KIND_UNION {
                 continue;
             }
             if self.name(rec.name_off)? == name {
-                if found.is_some() {
+                let Some(first) = found else {
+                    found = Some(rec);
+                    continue;
+                };
+                if !self.equal_copies(first, rec) {
                     return Err(SessionError::Offsets(format!(
                         "BTF ambiguous: several {name} structs"
                     )));
                 }
-                found = Some(rec);
             }
         }
         Ok(found)
+    }
+
+    /// True when two structs have the same size and the same members at
+    /// the same places; what cannot be read is not the same.
+    fn equal_copies(&self, a: &TypeRec, b: &TypeRec) -> bool {
+        let head = |rec: &TypeRec| (rec.kind, rec.kind_flag, rec.size_or_type, rec.vlen);
+        let named = |id: u32| {
+            let rec = self.record(self.resolve(id).ok()?).ok()?;
+            Some((rec, (rec.kind, self.name(rec.name_off).ok()?)))
+        };
+        let member = |rec: &TypeRec, at: usize| {
+            let (kind, points_to) = match named(read_u32(rec.payload, at + 4)?)? {
+                (ptr, kind) if ptr.kind == KIND_PTR => {
+                    (kind, named(ptr.size_or_type).map(|(_, kind)| kind))
+                }
+                (_, kind) => (kind, None),
+            };
+            let size = self.size_of(read_u32(rec.payload, at + 4)?).ok()?;
+            let name = self.name(read_u32(rec.payload, at)?).ok()?;
+            Some((name, read_u32(rec.payload, at + 8)?, size, kind, points_to))
+        };
+        head(a) == head(b)
+            && (0..usize::from(a.vlen)).all(|index| {
+                let first = member(a, index * 12);
+                first.is_some() && first == member(b, index * 12)
+            })
     }
 
     /// The single struct (or union) record with this name.

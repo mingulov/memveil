@@ -541,7 +541,11 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
     r.no_split = total.split.err();
     r.time_ns = Some(total.sample);
     r.profile = Some(total.profile_id);
-    r.observed("mapped-pages-without-encryption-mark");
+    r.observed(if total.image_pages.is_some() {
+        "mapped-pages-without-encryption-mark-and-kernel-image-section"
+    } else {
+        "mapped-pages-without-encryption-mark"
+    });
     r
 }
 

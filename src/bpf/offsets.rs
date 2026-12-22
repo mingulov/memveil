@@ -1516,6 +1516,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn equal_copies_of_a_struct_are_one_struct() {
+        type Edit = fn(&mut PoolStruct);
+        let [pool, mem] = listed_pool();
+        let resolve = |copy: PoolStruct| {
+            let structs = [pool.clone(), mem.clone(), copy];
+            resolve_pool_offsets_from_btf(&pool_image(&structs))
+        };
+        let want = resolve_pool_offsets_from_btf(&listed_pool_image()).expect("one copy");
+        assert_eq!(resolve(pool.clone()).expect("equal copies"), want);
+        assert_eq!(resolve(mem.clone()).expect("equal copies"), want);
+        let edits: [Edit; 6] = [
+            |s| s.1 = 112,
+            |s| s.2[1].0 = "stop",
+            |s| s.2[1].1 = 6,
+            |s| s.2[1].2 = 16,
+            |s| s.2.truncate(4),
+            // A pointer to something else.
+            |s| s.2[3].1 = 1,
+        ];
+        for (i, edit) in edits.into_iter().enumerate() {
+            let mut copy = pool.clone();
+            edit(&mut copy);
+            let error = resolve(copy).expect_err("copies differ").to_string();
+            assert!(error.contains("several io_tlb_pool"), "{i}: {error}");
+        }
+    }
+
+    #[test]
     fn pool_layouts_that_do_not_fit_are_refused() {
         type Edit = fn(&mut [PoolStruct; 2]);
         let edits: [(&str, Edit); 9] = [

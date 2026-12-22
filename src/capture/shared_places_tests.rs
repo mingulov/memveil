@@ -36,7 +36,11 @@ impl Guest {
     }
 
     fn fixed(&self) -> FixedPlaces {
-        fixed_places(&self.reader())
+        let path = format!("{}/proc/kallsyms", self.0.as_str());
+        let list = std::fs::read_to_string(path).unwrap();
+        let mut symbols = PlaceSymbols::default();
+        let _ = list.lines().any(|line| symbols.see(line.as_bytes()));
+        fixed_places(&self.reader(), &symbols)
     }
 }
 
@@ -66,20 +70,19 @@ fn missing_or_hidden_image_symbols_give_no_count() {
     // A module's symbol is not the kernel's.
     let module = SYMBOLS.replace("__start_bss_decrypted\n", "__start_bss_decrypted\t[mod]\n");
     assert_eq!(Guest::new(&module).fixed().image_slots, None);
-    // Neither is a name after an unreadable part of the list.
-    let unread = Guest::new("");
-    unread.write(
-        "meta.txt",
-        "arch=x86_64\nrelease=7.2.13\neuid=0\ndenied=/proc/kallsyms\n",
-    );
-    assert_eq!(unread.fixed(), FixedPlaces::default());
+    // Neither is one that was not read.
+    let nothing = FixedPlaces {
+        pool: Err(NO_POOL_SYMBOL),
+        image_slots: None,
+    };
+    assert_eq!(Guest::new("").fixed(), nothing);
 }
 
 #[test]
 fn the_pool_is_found_only_with_symbol_and_layout() {
     let guest = Guest::new(SYMBOLS);
     // No BTF, no pool; the image does not need it.
-    assert_eq!(guest.fixed().pool, None);
+    assert_eq!(guest.fixed().pool, Err(NO_POOL_LAYOUT));
     assert_eq!(guest.fixed().image_slots, Some(5));
     guest.write(
         "sys/kernel/btf/vmlinux",
@@ -93,13 +96,13 @@ fn the_pool_is_found_only_with_symbol_and_layout() {
         list: at + 144,
         node: at + 72,
     };
-    assert!(guest.fixed().pool == Some(want));
+    assert!(guest.fixed().pool == Ok(want));
     for (from, to) in [
         ("ffffffff9e000000", "0000000000000000"),
         ("io_tlb_default_mem", "io_tlb_other_mem"),
     ] {
         guest.write("proc/kallsyms", SYMBOLS.replace(from, to));
-        assert!(guest.fixed().pool.is_none(), "{from}");
+        assert_eq!(guest.fixed().pool, Err(NO_POOL_SYMBOL), "{from}");
     }
 }
 
