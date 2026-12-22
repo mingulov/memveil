@@ -52,8 +52,8 @@ def check(output, before, after, duration):
         return "invalid-timing", {}
     if not floor <= before < after < end:
         return "outside-capture-window", {}
-    # The ordinary recorder computes its duration deadline from this
-    # same window floor. Final scans and sealing can finish afterwards.
+    # Stricter than the recorder, which counts duration from its ready line,
+    # at or after this floor: after a slow start this can refuse a covered write.
     if after >= floor + planned:
         return "outside-requested-window", {}
     return None, {

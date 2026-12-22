@@ -2028,6 +2028,7 @@ struct SlowJournal {
     inner: JournalFixture,
     time: Rc<Cell<u64>>,
     slow: &'static str,
+    refuse_open: bool,
 }
 
 impl SlowJournal {
@@ -2049,6 +2050,12 @@ impl JournalKernel for SlowJournal {
     }
     fn control(&mut self, value: &[u8]) -> OpOut {
         self.spend("open");
+        if self.refuse_open {
+            return OpOut {
+                ok: false,
+                message: "scripted".to_string(),
+            };
+        }
         self.inner.control(value)
     }
     fn poll(&mut self, timeout_ms: i64) -> JournalPoll {
@@ -2077,6 +2084,7 @@ fn run_slow(mut cfg: CollectorConfig, slow: &'static str) -> (u64, u64, u64) {
         inner: JournalFixture::new(),
         time: Rc::clone(&time),
         slow,
+        refuse_open: false,
     };
     let mut writer = MemWriter::new();
     let result = collector.run_with_journal(
@@ -2112,20 +2120,56 @@ fn a_slow_journal_only_start_keeps_the_whole_duration() {
     }
 }
 
+/// The journal beside bounce attempts.
+fn journal_and_attempts_config() -> CollectorConfig {
+    CollectorConfig {
+        has_attempt: true,
+        has_journal: true,
+        journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
+        journal_evidence_class: "source_reviewed_provisional".to_string(),
+        profile_id: "matrix-capture".to_string(),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn a_slow_attach_beside_other_sources_keeps_the_whole_duration() {
-    let (start, ready, end) = run_slow(
-        CollectorConfig {
-            has_attempt: true,
-            has_journal: true,
-            journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
-            journal_evidence_class: "source_reviewed_provisional".to_string(),
-            profile_id: "matrix-capture".to_string(),
-            ..Default::default()
-        },
-        "attach",
-    );
+    let (start, ready, end) = run_slow(journal_and_attempts_config(), "attach");
     assert_ten_seconds_after(ready, end, "mixed");
     // The window still starts before the hooks attach.
     assert!(ready - start >= 9_800_000_000, "{}", ready - start);
+}
+
+#[test]
+fn a_journal_that_fails_to_open_prints_no_ready() {
+    for cfg in [journal_only_config(), journal_and_attempts_config()] {
+        let time = Rc::new(Cell::new(0));
+        let ready = Rc::new(Cell::new(0));
+        let mut collector = Collector::new(cfg);
+        collector.set_ready_out(Box::new(StampSink(Rc::clone(&time), Rc::clone(&ready))));
+        let mut journal = SlowJournal {
+            inner: JournalFixture::new(),
+            time: Rc::clone(&time),
+            slow: "",
+            refuse_open: true,
+        };
+        let result = collector.run_with_journal(
+            &mut ScriptKernel::new(),
+            &mut journal,
+            &mut FixtureLifetimes::new(Vec::new(), vec![0u64; LIFETIMES_NATIVE_COUNTERS]),
+            &mut FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]),
+            &mut FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], Vec::new()),
+            &mut SharedClock(Rc::clone(&time)),
+            &mut ScriptSignal,
+            &mut MemWriter::new(),
+        );
+        assert!(
+            result
+                .diagnostic
+                .contains("journal readiness control failed"),
+            "{}",
+            result.diagnostic
+        );
+        assert_eq!(ready.get(), 0, "no ready line");
+    }
 }

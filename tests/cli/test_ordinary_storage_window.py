@@ -47,6 +47,8 @@ if verb == "record":
     budget = args[args.index("--max-events-bytes") + 1]
     capped = case == "size-stop" or case == "budget-matrix" and budget == "131072"
     ready_start = start - 50_000_000  # The native ready line reports startup, not attach.
+    if case == "slow-start":
+        time.sleep(4.2)  # Longer than the duration: the recorder counts from ready.
     ready_line = f"ready session=test-session start_ns={ready_start}\n"
     sys.stdout.write(ready_line * (2 if case == "two-ready" else 1))
     sys.stdout.flush()
@@ -168,7 +170,7 @@ class OrdinaryStorageWindow(unittest.TestCase):
              "--capability", "attempt-trace,dma-paths", "--duration", "4",
              *extra, str(self.work), str(self.output)],
             env={**self.env, "TEST_CASE": case},
-            capture_output=True, text=True, check=False, timeout=8,
+            capture_output=True, text=True, check=False, timeout=15 if case == "slow-start" else 8,
         )
 
     def receipt(self):
@@ -348,6 +350,27 @@ class OrdinaryStorageWindow(unittest.TestCase):
                 self.assertEqual(self.receipt()["reason"], reason)
                 (self.root / "read-finished").unlink()
                 shutil.rmtree(self.output)
+
+    def test_slow_start_still_contains_the_read(self):
+        result = self.invoke("slow-start")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.receipt()["status"], "contained")
+        self.assertGreater(int(self.receipt()["end_offset_ns"]), 4_000_000_000)
+
+    def test_a_late_readiness_moves_the_duration_bound_and_keeps_it(self):
+        prove = runpy.run_path(str(SCRIPT))["prove"]
+        floor = 2_000_000_000
+        listening = floor + 3_000_000_000
+        cutoff = listening + 4_000_000_000
+        ready = ("known", floor - 50_000_000)
+        session = {"session_id": "known", "synthetic": False,
+                   "capture": {"mode": "live", "finalized": True, "end_reason": "duration",
+                               "window": {"start_ns": str(floor), "end_ns": str(cutoff + 1)}}}
+        report = {"session_id": "known", "synthetic": False,
+                  "integrity": {"status": "verified", "commitment": "verified"}}
+        self.assertIsNone(prove(session, report, ready, floor, cutoff - 1, 4, listening)[0])
+        self.assertEqual(prove(session, report, ready, floor, cutoff, 4, listening)[0],
+                         "outside-requested-window")
 
     def test_finalization_does_not_extend_the_half_open_active_window(self):
         prove = runpy.run_path(str(SCRIPT))["prove"]

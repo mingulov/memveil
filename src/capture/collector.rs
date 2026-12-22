@@ -4958,8 +4958,8 @@ impl Collector {
             if !made.ok {
                 return "journal output create failed".to_string();
             }
-            // Nothing is observed before the journal opens, so the window and
-            // the duration start once the probes are attached.
+            // Nothing is observed before the journal opens, so the window
+            // starts once the probes are attached.
             let attached = journal.attach();
             if !attached.ok {
                 return attached.message;
@@ -10105,6 +10105,8 @@ pub(crate) mod script {
         pub(crate) attach_out: OpOut,
         /// attach call count.
         pub(crate) attach_calls: i64,
+        /// Run inside attach, to spend scripted time.
+        pub(crate) on_attach: Option<Box<dyn FnMut()>>,
         /// arm outcome.
         pub(crate) arm_out: OpOut,
         /// disarm outcome.
@@ -10194,6 +10196,7 @@ pub(crate) mod script {
                 install_calls: 0,
                 attach_out: ok.clone(),
                 attach_calls: 0,
+                on_attach: None,
                 arm_out: ok.clone(),
                 disarm_out: ok.clone(),
                 calls: Vec::new(),
@@ -10366,6 +10369,9 @@ pub(crate) mod script {
         fn attach(&mut self) -> OpOut {
             self.attach_calls += 1;
             self.calls.push("attach".to_string());
+            if let Some(hook) = &mut self.on_attach {
+                hook();
+            }
             self.attach_out.clone()
         }
 
@@ -12533,6 +12539,83 @@ mod tests {
 
     fn zero_stats(kernel: &mut ScriptKernel) {
         kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+    }
+
+    /// A clock that moves 10 ms per read, shared with what spends time.
+    struct SharedClock(std::rc::Rc<std::cell::Cell<u64>>);
+
+    impl super::ClockSource for SharedClock {
+        fn now(&mut self) -> u64 {
+            self.0.set(self.0.get() + 10_000_000);
+            self.0.get()
+        }
+        fn sleep_ms(&mut self, _ms: i64) {}
+    }
+
+    /// Answers the ready line with a completion receipt stamped there.
+    struct ReceiptSink {
+        time: std::rc::Rc<std::cell::Cell<u64>>,
+        pipe: Option<std::io::PipeWriter>,
+    }
+
+    impl std::io::Write for ReceiptSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let line = String::from_utf8_lossy(buf);
+            let session = line
+                .split_once("session=")
+                .and_then(|(_, rest)| rest.split_whitespace().next().map(str::to_string));
+            if let (Some(session), Some(mut pipe)) = (session, self.pipe.take()) {
+                let now = self.time.get();
+                pipe.write_all(format!("complete {session} {now} {now}\n").as_bytes())?;
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_slow_attach_leaves_a_workload_its_follow_up() {
+        use std::os::fd::AsRawFd;
+        const FOLLOW_UP_NS: u64 = 2_000_000_000;
+        let tmp = TestDir::create("memveil-slow-workload").expect("mkdtemp");
+        let out = format!("{}/cap", tmp.as_str());
+        let mut cfg = base_config(&out, 1 << 20);
+        cfg.duration_s = 10;
+        let time = std::rc::Rc::new(std::cell::Cell::new(1_000_000_000));
+        let (read, write) = std::io::pipe().expect("pipe");
+        let path = format!("/proc/self/fd/{}", read.as_raw_fd());
+        let mut collector = Collector::new(cfg);
+        collector.set_workload(Some(
+            crate::capture::workload::WorkloadTracker::open(&path, FOLLOW_UP_NS).expect("tracker"),
+        ));
+        collector.set_ready_out(Box::new(ReceiptSink {
+            time: time.clone(),
+            pipe: Some(write),
+        }));
+        let mut kernel = ScriptKernel::new();
+        let spent = time.clone();
+        kernel.on_attach = Some(Box::new(move || spent.set(spent.get() + 9_800_000_000)));
+        zeros(&mut kernel, 5, 4);
+        kernel.add_poll(timeout_poll(), 2000);
+        let result = collector.run(
+            &mut kernel,
+            &mut SharedClock(time),
+            &mut ScriptSignal::new(),
+            &mut ScriptWriter::new(),
+        );
+        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+        let session = crate::model::session::parse_session(
+            read_text(&format!("{out}/session.json")).as_bytes(),
+        )
+        .expect("session parses");
+        let boundary = session.workload_boundary.expect("workload boundary");
+        let receipt = boundary.receipt.expect("receipt admitted");
+        // The receipt left after a start that used all but 0.2 s of the duration.
+        assert!(receipt.completion_latest_ns - session.window_start_ns >= 9_800_000_000);
+        assert!(boundary.follow_up_complete(), "{boundary:?}");
+        assert!(session.window_end_ns - receipt.completion_latest_ns >= FOLLOW_UP_NS);
     }
 
     #[test]
@@ -15527,6 +15610,56 @@ mod tests {
         assert_eq!(end, "closed");
         assert_eq!(collector.stop_reason, "signal");
         assert_eq!(signal.checks, checks, "the read signal is not lost");
+    }
+
+    /// Records the shared clock at the first write of a ready line.
+    struct StampSink(
+        std::rc::Rc<std::cell::Cell<u64>>,
+        std::rc::Rc<std::cell::Cell<u64>>,
+    );
+
+    impl std::io::Write for StampSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.1.get() == 0 {
+                self.1.set(self.0.get());
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ready_comes_after_an_opening_sweep_that_a_stop_ended() {
+        // No finalization here: a closing sweep would reach the loader.
+        let tmp = TestDir::create("memveil-sweep-ready").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/cap", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.direct_map_root = traversal_tree(&tmp);
+        let mut kernel = ScriptKernel::new();
+        zero_snaps(&mut kernel, 0);
+        zero_stats(&mut kernel);
+        let time = std::rc::Rc::new(std::cell::Cell::new(1_000_000_000));
+        let ready = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut clock = SharedClock(time.clone());
+        let mut signal = ScriptSignal::new();
+        signal.add("pending");
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        collector.set_ready_out(Box::new(StampSink(time, ready.clone())));
+        let refusal = collector.startup(&mut kernel, &mut clock, &mut signal, &mut writer);
+        assert_eq!(refusal, "");
+        let baseline = collector
+            .direct_map
+            .as_ref()
+            .and_then(|stored| stored.baseline.clone())
+            .expect("baseline stored");
+        assert_eq!(baseline.outcome.gaps[0].reason, "stopped");
+        assert!(ready.get() >= baseline.outcome.end_ns, "{}", ready.get());
+        let end = collector.poll_loop(&mut kernel, &mut clock, &mut signal, &mut writer);
+        assert_eq!(end, "closed");
+        assert_eq!(collector.stop_reason, "signal");
     }
 
     #[test]
