@@ -604,7 +604,9 @@ details live in `permissions.md`; surprises go to
 
 ## Resource defaults
 
-- `--duration` 60 s; `--max-events-bytes` 1 GiB, the
+- `--duration` 60 s, counted from the `ready` line, so the recorded
+  window can be longer by the time the start takes;
+  `--max-events-bytes` 1 GiB, the
   replay default, so a default capture always reports (allowed
   128 KiB..4 GiB, minus a 64 KiB closing reserve); at most
   4,194,304 attempt records; ring buffers of 8 MiB for

@@ -459,6 +459,9 @@ common case is sudo memveil record --output DIR --duration 10.
 SEC defaults to 60; N defaults to 1073741824 (1 GiB, the replay
 default) and must lie in 131072..4294967296; a larger
 capture replays with the same --max-events-bytes.
+SEC counts from the ready line, printed once every selected
+source listens. The recorded window can start before that
+line, so it can be longer than SEC by the time the start takes.
 --observe-after-ms N opts into one completion receipt via stdin pipe.
 After readiness, send: complete SESSION EARLIEST_NS LATEST_NS
 then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.
@@ -620,6 +623,9 @@ verdict-plus-headlines block; only the final block
 prints the full report.
 With --output, observe the live system instead, retaining
 the capture in DIR while printing the same summaries.
+--duration counts from the ready line, printed once every
+selected source listens. The recorded window can start before
+that line, so it can be longer by the time the start takes.
 Replay refreshes show the file prefix seen so far, not every
 record before the displayed timestamp. Later rows can have earlier
 timestamps; they never revise an already printed refresh.

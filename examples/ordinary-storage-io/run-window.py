@@ -155,7 +155,7 @@ def prove(session, report, ready, before, after, duration):
         return "unexpected-end-reason", {}
     if not 0 < start <= before < after < end:
         return "outside-capture-window", {}
-    # The collector's runtime deadline is attach + duration, not its final scan/seal.
+    # The recorder counts duration from ready, at or after start; this bound is the stricter one.
     if after >= start + duration * NS:
         return "outside-requested-window", {}
     return None, {

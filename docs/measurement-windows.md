@@ -15,6 +15,10 @@ geometry, attachment succeeded, and the first counter read
 established the session epoch. Events observed before readiness
 are not part of the window and never appear in the capture.
 
+The `ready` line is printed later, once every selected source listens, and
+`--duration` counts from it. The window can therefore be longer than the
+duration by the time the start takes.
+
 ## Stop stages
 
 Stopping runs six stages in order, implemented and

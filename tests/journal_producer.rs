@@ -49,7 +49,7 @@ use memveil::platform::narrow::MV_OFFSETS_TABLE_LEN;
 use memveil::platform::outcome::OpOut;
 use memveil::platform::profiles::load_profiles;
 use memveil::platform::signal::SignalOut;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -1995,4 +1995,137 @@ fn ready_comes_after_every_selected_source() {
             "{wanted} before ready: {order:?}"
         );
     }
+}
+
+/// A clock that moves 10 ms per read and jumps when a source is slow.
+struct SharedClock(Rc<Cell<u64>>);
+
+impl ClockSource for SharedClock {
+    fn now(&mut self) -> u64 {
+        self.0.set(self.0.get() + 10_000_000);
+        self.0.get()
+    }
+
+    fn sleep_ms(&mut self, _ms: i64) {}
+}
+
+/// Records the clock at the moment the ready line is written.
+struct StampSink(Rc<Cell<u64>>, Rc<Cell<u64>>);
+
+impl std::io::Write for StampSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.1.set(self.0.get());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A journal whose attach or admission open takes 9.8 s.
+struct SlowJournal {
+    inner: JournalFixture,
+    time: Rc<Cell<u64>>,
+    slow: &'static str,
+}
+
+impl SlowJournal {
+    fn spend(&mut self, step: &str) {
+        if self.slow == step {
+            self.time.set(self.time.get() + 9_800_000_000);
+            self.slow = "";
+        }
+    }
+}
+
+impl JournalKernel for SlowJournal {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        self.inner.prepare(control)
+    }
+    fn attach(&mut self) -> OpOut {
+        self.spend("attach");
+        self.inner.attach()
+    }
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        self.spend("open");
+        self.inner.control(value)
+    }
+    fn poll(&mut self, timeout_ms: i64) -> JournalPoll {
+        self.inner.poll(timeout_ms)
+    }
+    fn counters(&mut self) -> JournalCounters {
+        self.inner.counters()
+    }
+    fn detach(&mut self) -> OpOut {
+        self.inner.detach()
+    }
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+/// Record for 10 s with one slow journal step; return the window and
+/// the clock at the ready line.
+fn run_slow(mut cfg: CollectorConfig, slow: &'static str) -> (u64, u64, u64) {
+    cfg.duration_s = 10;
+    let time = Rc::new(Cell::new(0));
+    let ready = Rc::new(Cell::new(0));
+    let mut collector = Collector::new(cfg);
+    collector.set_ready_out(Box::new(StampSink(Rc::clone(&time), Rc::clone(&ready))));
+    let mut journal = SlowJournal {
+        inner: JournalFixture::new(),
+        time: Rc::clone(&time),
+        slow,
+    };
+    let mut writer = MemWriter::new();
+    let result = collector.run_with_journal(
+        &mut ScriptKernel::new(),
+        &mut journal,
+        &mut FixtureLifetimes::new(Vec::new(), vec![0u64; LIFETIMES_NATIVE_COUNTERS]),
+        &mut FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]),
+        &mut FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], Vec::new()),
+        &mut SharedClock(Rc::clone(&time)),
+        &mut ScriptSignal,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    assert_eq!(result.end_reason, "duration");
+    let session = parse_session(&writer.session_bytes).expect("session parses");
+    (session.window_start_ns, ready.get(), session.window_end_ns)
+}
+
+/// The full duration runs after ready, give or take the closing reads.
+fn assert_ten_seconds_after(ready: u64, end: u64, what: &str) {
+    let after = end - ready;
+    assert!(
+        (10_000_000_000..10_500_000_000).contains(&after),
+        "{what}: {after} ns after ready"
+    );
+}
+
+#[test]
+fn a_slow_journal_only_start_keeps_the_whole_duration() {
+    for slow in ["open", "attach"] {
+        let (_, ready, end) = run_slow(journal_only_config(), slow);
+        assert_ten_seconds_after(ready, end, slow);
+    }
+}
+
+#[test]
+fn a_slow_attach_beside_other_sources_keeps_the_whole_duration() {
+    let (start, ready, end) = run_slow(
+        CollectorConfig {
+            has_attempt: true,
+            has_journal: true,
+            journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
+            journal_evidence_class: "source_reviewed_provisional".to_string(),
+            profile_id: "matrix-capture".to_string(),
+            ..Default::default()
+        },
+        "attach",
+    );
+    assert_ten_seconds_after(ready, end, "mixed");
+    // The window still starts before the hooks attach.
+    assert!(ready - start >= 9_800_000_000, "{}", ready - start);
 }
