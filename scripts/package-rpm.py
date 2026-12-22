@@ -27,6 +27,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -90,6 +91,25 @@ def deb_module():
     module = importlib.util.module_from_spec(loaded)
     loaded.loader.exec_module(module)
     return module
+
+
+def check_format(rpm):
+    """Refuse an .rpm that rpm 4.14 or a FIPS system cannot check.
+
+    That needs format 4 and SHA-256 digests of the header, the
+    compressed payload and the files.
+    """
+    known = run(["rpm", "--querytags"]).stdout.split()
+    # rpm 6 renamed the payload tag; older rpm writes only format 4.
+    payload = "PAYLOADSHA256" if "PAYLOADSHA256" in known else "PAYLOADDIGEST"
+    form = "%{RPMFORMAT}" if "RPMFORMAT" in known else "4"
+    query = run(["rpm", "-qp", "--queryformat",
+                 form + " %{FILEDIGESTALGO} %{SHA256HEADER} %{" + payload + "}",
+                 rpm])
+    if query.returncode != 0 or not re.fullmatch(
+            "4 8 [0-9a-f]{64} [0-9a-f]{64}", query.stdout):
+        fail("built .rpm is not format 4 with SHA-256 digests: %s%s"
+             % (query.stdout, query.stderr))
 
 
 def git_tree_clean(root):
@@ -381,6 +401,10 @@ def main(argv):
          # only cross-host pin here: Release keeps %{?dist},
          # so distro builds still differ.
          "--define", "_buildhost build.invalid",
+         # Format 4, not the builder's default: rpm 4.14 and
+         # newer read it natively. gzip for the same reason.
+         "--define", "_rpmformat 4",
+         "--define", "_binary_payload w9.gzdio",
          work_spec],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, env=env)
@@ -411,6 +435,7 @@ def main(argv):
              if line.strip() and not line.startswith("rpmlib(")]
     if extra:
         fail("built .rpm requires %s" % ", ".join(extra))
+    check_format(rpms[0])
     dest = os.path.join(out_dir, os.path.basename(rpms[0]))
     shutil.copy2(rpms[0], dest)
     print("package-rpm: %s" % dest)
