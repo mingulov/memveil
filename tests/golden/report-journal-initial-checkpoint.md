@@ -1,6 +1,6 @@
 # Memveil report `journal-initial-checkpoint`
 
-- summary: conversion journal 0 requests (0 successes, 0 failures), 0 unmatched exits in 1.50 s
+- summary: conversion journal 0 requests (0 successes, 0 failures), 0 unmatched exits (journal open time unavailable: not\_opened)
 - summary scope: proves conversion requests were counted; does not prove conversions took effect, state changed, or bytes were shared
 - synthetic: yes
 - engine: memveil-0.6.0-dev

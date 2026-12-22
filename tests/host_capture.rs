@@ -727,7 +727,10 @@ fn host_unread_counters_render_detail_none() {
     );
 }
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// A clock shared with the observed host: every read
 /// advances the same cell the host script observes.
@@ -1174,4 +1177,85 @@ fn host_second_drain_record_past_deadline_is_not_retained() {
     let admitted = row(&session, "ghcb-exceptions");
     assert_ne!(admitted.status, "available");
     assert_eq!(admitted.quality[4].loss, None);
+}
+
+/// Notes the host calls and the ready line in one order.
+struct LoggedHost {
+    inner: FixtureHost,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+impl HostKernel for LoggedHost {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        self.inner.prepare(control)
+    }
+    fn attach(&mut self) -> OpOut {
+        self.log.borrow_mut().push("attach".to_string());
+        self.inner.attach()
+    }
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        self.log.borrow_mut().push("control".to_string());
+        self.inner.control(value)
+    }
+    fn poll(&mut self, timeout_ms: i64) -> HostPoll {
+        self.inner.poll(timeout_ms)
+    }
+    fn counters(&mut self) -> HostCounters {
+        self.inner.counters()
+    }
+    fn detach(&mut self) -> OpOut {
+        self.inner.detach()
+    }
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+struct ReadySink(Rc<RefCell<Vec<String>>>);
+
+impl std::io::Write for ReadySink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .borrow_mut()
+            .push(String::from_utf8_lossy(buf).into_owned());
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn host_only_recording_prints_ready_after_it_opens() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let out = scratch("ready").join("cap");
+    let readiness = ghcb_ready();
+    let mut collector = Collector::new(host_config(
+        out.to_str().expect("utf-8"),
+        HostLoader::Ghcb,
+        &readiness.cell.clone(),
+        &readiness.profile_id.clone(),
+    ));
+    collector.set_ready_out(Box::new(ReadySink(Rc::clone(&log))));
+    let mut host = LoggedHost {
+        inner: FixtureHost::new_relative(Vec::new(), vec![0u64; HOST_NATIVE_COUNTERS]),
+        log: Rc::clone(&log),
+    };
+    let result = collector.run_with_host(
+        &mut host,
+        readiness,
+        &mut ScriptClock { now_ns: 1_000_000 },
+        &mut QuietSignal,
+        &mut LiveWriter::new(),
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("host session parses");
+    let order = log.borrow();
+    assert_eq!(order[..2], ["attach", "control"], "{order:?}");
+    assert_eq!(
+        order[2],
+        format!("ready session={} start_ns=2000000\n", session.session_id),
+        "{order:?}"
+    );
 }

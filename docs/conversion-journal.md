@@ -55,6 +55,21 @@ identified as SEV-SNP it refuses.
 TDX and Hyper-V guests are not covered by these checks yet and need a named
 profile, as described below.
 
+## When the journal listens
+
+`record` prints `ready session=ID start_ns=N` on stdout once every selected
+source listens. Start the workload after that line: a call made before it may be
+missed. Attaching the probes takes seconds on some kernels. When the journal
+records alone, the window and `--duration` start after they attach. With other
+sources both start earlier, so a slow attach leaves the journal less of
+`--duration`.
+
+The report's journal summary gives the time the journal itself was open. When
+that is more than 100 ms shorter than the recording, it also says how long after
+the start the journal opened and how long the recording was. Without a recorded
+opening or closing time it says that the open time is unavailable, and why. A
+checkpoint taken while the journal was open counts up to its end.
+
 ## Source meaning and named profiles
 
 The candidate [profile](../profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json)

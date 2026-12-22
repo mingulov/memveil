@@ -24,6 +24,12 @@ but the reader refused:
 - The assessment declares `direct-map-census` by its closing sweep, not as
   `ambiguous-source`.
 - A live conversion journal is no longer described as synthetic.
+- Every recording prints the `ready` line once all its sources listen. A
+  recording of the conversion journal alone, or of host interfaces, printed
+  none.
+- The journal summary gives the time the journal itself was open instead of the
+  recording's length, and names a late opening. See
+  [conversion journal](conversion-journal.md#when-the-journal-listens).
 - A report of a capture that recorded no attempts no longer opens with an
   attempts line; it shows the window.
 - The assessment's `pool-occupancy` row names `in-use-bytes` and, where the

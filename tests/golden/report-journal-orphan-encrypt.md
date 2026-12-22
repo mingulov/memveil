@@ -1,6 +1,6 @@
 # Memveil report `journal-orphan-encrypt`
 
-- summary: conversion journal 1 requests (1 successes, 0 failures), 0 unmatched exits in 1.50 s
+- summary: conversion journal 1 requests (1 successes, 0 failures), 0 unmatched exits in 1.00 s (journal opened 0.00 s after the start of the 1.50 s recording)
 - summary scope: proves conversion requests were counted; does not prove conversions took effect, state changed, or bytes were shared
 - synthetic: yes
 - engine: memveil-0.6.0-dev

@@ -1044,6 +1044,8 @@ pub struct Collector {
     pool_postcap: i64,
     pool_postcap_capped: bool,
     stop_ctl: StopController,
+    /// Where the ready line goes; stdout when unset.
+    ready_out: Option<Box<dyn std::io::Write>>,
     stop_drained: i64,
     stop_drain_busy: bool,
     /// Attempt detach verified ok during close.
@@ -1247,6 +1249,27 @@ impl Collector {
         self.workload = workload;
     }
 
+    /// Send the ready line somewhere other than stdout.
+    pub fn set_ready_out(&mut self, out: Box<dyn std::io::Write>) {
+        self.ready_out = Some(out);
+    }
+
+    /// Say that every selected source listens: the ready line.
+    fn announce_ready(&mut self) {
+        let line = format!(
+            "ready session={} start_ns={}",
+            self.session_id,
+            format_u64(self.start_ns)
+        );
+        match &mut self.ready_out {
+            Some(out) => {
+                let _ = out.write_all(format!("{line}\n").as_bytes());
+            }
+            None => println!("{line}"),
+        }
+        self.stop_ctl.mark_ready();
+    }
+
     /// Construct a collector over an admitted configuration.
     pub fn new(cfg: CollectorConfig) -> Self {
         let dma_scope = super::dma::DmaScope::for_profile(&cfg.dma_profile);
@@ -1373,6 +1396,7 @@ impl Collector {
             pool_postcap: 0,
             pool_postcap_capped: false,
             stop_ctl: StopController::new(),
+            ready_out: None,
             stop_drained: 0,
             stop_drain_busy: false,
             attempt_detach_ok: false,
@@ -2789,7 +2813,12 @@ impl Collector {
         if !checkpoint_note.is_empty() {
             return checkpoint_note;
         }
-        self.open_host(host, clock)
+        let note = self.open_host(host, clock);
+        if !note.is_empty() {
+            return note;
+        }
+        self.announce_ready();
+        String::new()
     }
 
     /// Prepare the host object behind the budget guard.
@@ -4938,7 +4967,12 @@ impl Collector {
             if !checkpoint_note.is_empty() {
                 return checkpoint_note;
             }
-            return self.open_journal(journal, clock);
+            let note = self.open_journal(journal, clock);
+            if !note.is_empty() {
+                return note;
+            }
+            self.announce_ready();
+            return String::new();
         }
         // Loader entries dispatched up front through the
         // shared startup path, in ordinary, journal,
@@ -5093,12 +5127,7 @@ impl Collector {
             }
             workload.mark_ready(ready);
         }
-        println!(
-            "ready session={} start_ns={}",
-            self.session_id,
-            format_u64(self.start_ns)
-        );
-        self.stop_ctl.mark_ready();
+        self.announce_ready();
         String::new()
     }
 }

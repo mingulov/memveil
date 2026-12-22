@@ -10,7 +10,7 @@
 
 use super::context::{hypervisor_isolation, measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
-use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
+use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalOpen, JournalSummary};
 use crate::analysis::journal_regions::JournalRegions;
 use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_SHARE};
 use crate::model::exposure::{DETAIL, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN};
@@ -1514,6 +1514,47 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
     out
 }
 
+/// A journal open this much shorter than the recording is remarked on.
+const JOURNAL_SHORT_NS: u64 = 100_000_000;
+
+/// How long the journal itself was open, or why that is unknown.
+///
+/// An open checkpoint counts up to the end of what it recorded.
+pub(super) fn journal_open_time(
+    window_start_ns: u64,
+    window_end_ns: u64,
+    open: &JournalOpen,
+) -> Result<String, String> {
+    let Some(start) = open.start_ns else {
+        return Err(format!("unavailable: {}", open.reason));
+    };
+    let end = open
+        .end_ns
+        .or_else(|| (open.reason == "admission_open").then_some(window_end_ns));
+    if start < window_start_ns || start > window_end_ns || end.is_some_and(|end| end < start) {
+        return Err("unavailable: invalid recorded times".to_string());
+    }
+    let delay = start - window_start_ns;
+    let Some(end) = end else {
+        let mut why = format!("unavailable: {}", open.reason);
+        if delay > JOURNAL_SHORT_NS {
+            why += &format!("; opened {} after the start", human_seconds(delay));
+        }
+        return Err(why);
+    };
+    let recording = window_end_ns - window_start_ns;
+    let length = end - start;
+    let mut out = human_seconds(length);
+    if recording.saturating_sub(length) > JOURNAL_SHORT_NS {
+        out += &format!(
+            " (journal opened {} after the start of the {} recording)",
+            human_seconds(delay),
+            human_seconds(recording)
+        );
+    }
+    Ok(out)
+}
+
 /// Journal summary headlines: requests counted plus the scope proof.
 ///
 /// The scope line always states what the numbers do and do not prove:
@@ -1529,13 +1570,17 @@ pub fn journal_summary_lines(rep: &Report, summary: &JournalSummary) -> Vec<Stri
             format_u64(summary.unmatched_exits),
         ));
     } else {
+        let open = match journal_open_time(rep.window_start_ns, rep.window_end_ns, &summary.open) {
+            Ok(time) => format!("in {time}"),
+            Err(why) => format!("(journal open time {why})"),
+        };
         lines.push(format!(
-            "summary: conversion journal {} requests ({} successes, {} failures), {} unmatched exits in {}",
+            "summary: conversion journal {} requests ({} successes, {} failures), {} unmatched exits {}",
             format_u64(summary.requests),
             format_u64(summary.successes),
             format_u64(summary.failures),
             format_u64(summary.unmatched_exits),
-            human_seconds(rep.window_end_ns - rep.window_start_ns)
+            escape_text(&open)
         ));
     }
     lines.push(
