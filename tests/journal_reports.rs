@@ -139,7 +139,8 @@ assert gen["engine_version"].startswith("memveil-"), "engine identity"
 assert ora["engine_version"] == "contract-fixture", "oracle engine"
 assert gen["quality"] == ses["quality"] == ora["quality"], "quality echo"
 assert gen["verdict"] == ora["verdict"], "verdict"
-assert gen["verdict"] == {"name": "partial_unknown_loss", "loss_ratio_bps": "0", "delivered": "0"}, "verdict value"
+delivered = int(ora["journal"]["requests"]) + int(ora["journal"]["unmatched_exits"])
+assert gen["verdict"] == {"name": "partial_unknown_loss", "loss_ratio_bps": "0", "delivered": str(delivered)}, "verdict value"
 assert gen["metrics"] == [] == ora["metrics"], "no ordinary metrics"
 assert gen["findings"] == ora["findings"], "findings"
 for item in ora["limitations"]:
@@ -1473,6 +1474,41 @@ fn live_journal_report_never_says_synthetic() {
     let _ = std::fs::remove_dir_all(&synthetic);
 }
 
+#[test]
+fn journal_verdict_counts_delivered_records() {
+    let session_id = "journal-delivered-staged";
+    let mut events = StagedLine::admitted(0, 1).render(session_id);
+    events.push_str(&StagedLine::admitted(1, 2).render(session_id));
+    // One known lost record beside two delivered ones.
+    let dir = stage_journal(
+        "delivered",
+        session_id,
+        &events,
+        &[
+            (
+                "\"status\": \"complete_for_scope\"",
+                "\"status\": \"partial\"",
+            ),
+            ("\"loss_count\": \"0\"", "\"loss_count\": \"1\""),
+        ],
+    );
+    for (verb, body) in every_rendering(&dir) {
+        if verb.contains("json") {
+            assert!(body.contains("\"delivered\": \"2\""), "{verb}: {body}");
+            assert!(
+                body.contains("\"loss_ratio_bps\": \"3333\""),
+                "{verb}: {body}"
+            );
+        } else {
+            assert!(
+                body.contains("(loss >=33.33%, 2 delivered)"),
+                "{verb}: {body}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A recording of `attempt-trace,conversion-journal`, as the
 /// collector writes it (scripted sources, marked synthetic).
 const MIXED: &str = "tests/fixtures/reader/journal-attempts-synthetic";
@@ -1499,6 +1535,7 @@ fn report_reads_journal_plus_attempts() {
         ]
     };
     for wanted in [
+        "verdict: partial_unknown_loss (loss >=0.00%, 2 delivered)",
         "summary: conversion journal 2 requests (1 successes, 1 failures)",
         "summary: attempts 3, requested bytes 16 KiB (16384 bytes)",
     ] {

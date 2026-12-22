@@ -5,7 +5,7 @@
 - synthetic: yes
 - engine: memveil-0.6.0-dev
 - integrity: checkpoint_prefix (verified bytes=690, events=1); unverified suffix bytes=0; verified prefix only; measurement window remains open; no authenticity claim; commitment=absent
-- verdict: partial_unknown_loss (loss >=0.00%, 0 delivered)
+- verdict: partial_unknown_loss (loss >=0.00%, 1 delivered)
 - window: [1000000000,2500000000)
 - duration: 1.500000000 s (1500000000 ns)
 - environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0

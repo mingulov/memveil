@@ -373,7 +373,8 @@ def validate_report(report, evidence):
     need(report['integrity'] == evidence['integrity'], 'report integrity')
     need(report['quality'] == session['quality'], 'report quality')
     need(report['metrics'] == [], 'report metrics without ordinary-channel evidence')
-    need(report['verdict'] == dict(name='partial_unknown_loss', loss_ratio_bps='0', delivered='0'),
+    delivered = int(evidence['journal']['requests']) + int(evidence['journal']['unmatched_exits'])
+    need(report['verdict'] == dict(name='partial_unknown_loss', loss_ratio_bps='0', delivered=str(delivered)),
          'report verdict for journal-only evidence with unavailable baseline/terminal')
     findings = report['findings']
     need(len(findings) == len(evidence['failed_refs']), 'report findings count')

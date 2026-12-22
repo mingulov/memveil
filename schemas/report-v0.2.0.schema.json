@@ -819,7 +819,7 @@
         "delivered"
       ],
       "additionalProperties": false,
-      "description": "Measurement verdict: agreed counters plus bounded loss. loss_ratio_bps is basis points 0..10000, exact when every leg is known and a lower bound otherwise; delivered counts the bounce_attempt records the ratio ranges over.",
+      "description": "Measurement verdict: agreed counters plus bounded loss. loss_ratio_bps is basis points 0..10000, exact when every leg is known and a lower bound otherwise; delivered counts the journal transition records the ratio ranges over.",
       "properties": {
         "name": {
           "enum": [
