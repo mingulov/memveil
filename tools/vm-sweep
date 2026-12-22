@@ -7,7 +7,8 @@ tests/direct_map_live.rs there: every sweep must be complete, a sweep of
 wrong tables must not be. With --witness the counts of 3 of 5 sweeps must
 equal the walk of memveil_shared_witness.ko, built for that kernel, and
 the others must be within a few pages of it, and shares and returns of
-the module must be recorded with their pages. --la57 emulates a CPU
+the module must be recorded with their pages. --pool gives the guest an
+I/O bounce pool, which every sweep must find and count in full. --la57 emulates a CPU
 with 5-level page tables (slow, no /dev/kvm needed). Needs vng and qemu.
 
 Exit 0 when the tests pass with the asked page-table levels, 1 when
@@ -46,6 +47,8 @@ def main(argv):
         description="Check the direct-map sweep in a throwaway guest.")
     ap.add_argument("kernel", help="kernel image to boot")
     ap.add_argument("--witness", help="witness module built for that kernel")
+    ap.add_argument("--pool", action="store_true",
+                    help="boot with swiotlb=force and require its pool")
     ap.add_argument("--la57", action="store_true",
                     help="emulate a CPU with 5-level page tables")
     ap.add_argument("--append", action="append", default=[],
@@ -66,6 +69,8 @@ def main(argv):
            "--user", "root"]
     if args.la57:
         cmd += ["--disable-kvm", "--qemu-opts=-cpu max,la57=on"]
+    if args.pool:
+        args.append.append("swiotlb=force")
     for item in args.append:
         cmd += ["--append", item]
     try:
@@ -83,13 +88,16 @@ def main(argv):
     equal = [line.split("vm-sweep: ")[1] for line in proc.stdout.splitlines()
              if line.endswith(" of 5 equal")]
     named = "vm-sweep: 3 calls named their pages" in proc.stdout
+    pools = [line for line in proc.stdout.splitlines()
+             if "vm-sweep: places=" in line and "pool: Ok(" in line]
     ok = (proc.returncode == 0 and "test result: ok. 3 passed" in proc.stdout
           and named == bool(args.witness)
           and lines
           and all("levels=%d " % levels in line for line in lines)
-          and len(equal) == (1 if args.witness else 0))
-    print("vm-sweep: %s: %d-level page tables, %s"
-          % ("PASS" if ok else "FAIL", levels,
+          and len(equal) == (1 if args.witness else 0)
+          and (not args.pool or len(pools) == len(lines)))
+    print("vm-sweep: %s: %d-level page tables, pool found in %d of %d, %s"
+          % ("PASS" if ok else "FAIL", levels, len(pools), len(lines),
              "witness: %s" % (equal or ["no comparison"])[0]
              if args.witness else "no witness"))
     return 0 if ok else 1

@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Where the shared memory is: the I/O bounce pool, the DMA pools and the
+//! kernel image's decrypted section, next to the total of one sweep.
+//!
+//! The probe finds the pool's range itself and counts the shared pages
+//! inside it; only addresses of kernel variables go in, only page counts
+//! come out. Each part that could not be measured is absent, never zero.
+
+use super::direct_map::{KALLSYMS_CAP, P_KALLSYMS};
+use crate::bpf::offsets::resolve_pool_offsets_from_btf;
+use crate::platform::reader::{EvidenceReader, LineSink, read_evidence, stream_evidence_lines};
+
+/// Kernel BTF and its read cap; the live file is about 7 MiB.
+const P_BTF: &str = "/sys/kernel/btf/vmlinux";
+const BTF_CAP: usize = 64 << 20;
+/// Bytes of each DMA pool, in debugfs.
+const P_DMA_POOLS: [&str; 3] = [
+    "/sys/kernel/debug/dma_pools/pool_size_dma",
+    "/sys/kernel/debug/dma_pools/pool_size_dma32",
+    "/sys/kernel/debug/dma_pools/pool_size_kernel",
+];
+const PAGE: u64 = 4096;
+
+/// Sample class: shared pages of the bounce pool.
+pub const POOL_SHARED_CLASS: &str = "shared-pool-slots";
+/// Sample class: all pages of the bounce pool.
+pub const POOL_CLASS: &str = "pool-slots";
+/// Sample class: pages of the DMA pools, all of them shared.
+pub const DMA_POOL_CLASS: &str = "dma-pool-slots";
+/// Sample class: used pages of the kernel image's decrypted section.
+pub const IMAGE_CLASS: &str = "image-shared-slots";
+
+/// No split: the kernel uses more than one bounce pool.
+pub const MORE_THAN_ONE_POOL: &str = "more-than-one-pool";
+/// No split: the pool or its range could not be read.
+pub const POOL_RANGE_NOT_FOUND: &str = "pool-range-not-found";
+/// No split: the page tables changed under an earlier try of the sweep.
+pub const SWEEP_RETRIED: &str = "sweep-retried";
+
+/// Pages of the bounce pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolPages {
+    /// Pages without the encryption mark, counted by the sweep.
+    pub shared: u64,
+    /// All pages.
+    pub slots: u64,
+}
+
+/// Known places of the shared pages of one sweep.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedPlaces {
+    /// The bounce pool, or why it was not counted.
+    pub pool: Result<PoolPages, &'static str>,
+    /// Pages of the DMA pools, when they were read.
+    pub dma_pool_slots: Option<u64>,
+    /// Pages of the kernel image's decrypted section, when known.
+    pub image_slots: Option<u64>,
+}
+
+impl Default for SharedPlaces {
+    /// Nothing measured.
+    fn default() -> Self {
+        Self {
+            pool: Err(POOL_RANGE_NOT_FOUND),
+            dma_pool_slots: None,
+            image_slots: None,
+        }
+    }
+}
+
+impl SharedPlaces {
+    /// The measured parts as sample classes.
+    pub fn classes(&self) -> Vec<(String, u64)> {
+        let pool = self.pool.ok();
+        [
+            (POOL_SHARED_CLASS, pool.map(|pool| pool.shared)),
+            (POOL_CLASS, pool.map(|pool| pool.slots)),
+            (DMA_POOL_CLASS, self.dma_pool_slots),
+            (IMAGE_CLASS, self.image_slots),
+        ]
+        .into_iter()
+        .filter_map(|(name, slots)| Some((name.to_string(), slots?)))
+        .collect()
+    }
+}
+
+/// Kernel addresses of the values that describe the default bounce pool.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct PoolAddresses {
+    /// First byte of the pool, a physical address in the kernel.
+    pub start: u64,
+    /// End of the pool.
+    pub end: u64,
+    /// Slots of the pool.
+    pub slabs: u64,
+    /// Head of the pool list, 0 when the kernel has none.
+    pub list: u64,
+    /// The default pool's place in the list.
+    pub node: u64,
+}
+
+/// Shows no address.
+impl std::fmt::Debug for PoolAddresses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PoolAddresses")
+    }
+}
+
+/// What does not change while the kernel runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FixedPlaces {
+    /// Where the pool is described.
+    pub pool: Option<PoolAddresses>,
+    /// Used pages of the kernel image's decrypted section.
+    pub image_slots: Option<u64>,
+}
+
+/// Find the pool's variables and the image section.
+pub fn fixed_places(reader: &EvidenceReader) -> FixedPlaces {
+    let mut symbols = PlaceSymbols::default();
+    // A list that was not read to its end cannot say what is missing.
+    if stream_evidence_lines(reader, P_KALLSYMS, KALLSYMS_CAP, &mut symbols).is_err() {
+        return FixedPlaces::default();
+    }
+    let [pool, start, unused, end] = symbols.found;
+    FixedPlaces {
+        pool: pool.and_then(|at| pool_addresses(reader, at)),
+        image_slots: image_slots(start, unused, end),
+    }
+}
+
+/// Symbols of the default pool and of the image section.
+const PLACE_SYMBOLS: [&str; 4] = [
+    "io_tlb_default_mem",
+    "__start_bss_decrypted",
+    "__start_bss_decrypted_unused",
+    "__end_bss_decrypted",
+];
+
+/// The kernel's own symbols found so far; an address of 0 is a hidden one.
+#[derive(Default)]
+struct PlaceSymbols {
+    found: [Option<u64>; PLACE_SYMBOLS.len()],
+}
+
+impl LineSink for PlaceSymbols {
+    fn feed(&mut self, line: Vec<u8>) -> String {
+        let mut fields = line
+            .split(|b| b.is_ascii_whitespace())
+            .filter(|field| !field.is_empty());
+        let (addr, _kind, name) = (fields.next(), fields.next(), fields.next());
+        // Modules come after the kernel and may reuse its names.
+        if fields.next().is_some() {
+            return "end of the kernel's symbols".to_string();
+        }
+        if let (Some(addr), Some(name)) = (addr, name)
+            && let Some(i) = PLACE_SYMBOLS
+                .iter()
+                .position(|want| want.as_bytes() == name)
+            && self.found[i].is_none()
+        {
+            let addr = std::str::from_utf8(addr).ok();
+            let addr = addr.and_then(|text| u64::from_str_radix(text, 16).ok());
+            self.found[i] = Some(addr.unwrap_or(0));
+        }
+        if self.found.contains(&None) {
+            String::new()
+        } else {
+            "every symbol found".to_string()
+        }
+    }
+}
+
+/// Addresses inside the pool's description at `at`.
+fn pool_addresses(reader: &EvidenceReader, at: u64) -> Option<PoolAddresses> {
+    if at == 0 {
+        return None;
+    }
+    let btf = read_evidence(reader, P_BTF, BTF_CAP).ok()?;
+    let offsets = resolve_pool_offsets_from_btf(&btf).ok()?;
+    let field = |offset: u32| at.checked_add(u64::from(offset));
+    let (list, node) = match offsets.list {
+        Some((list, node)) => (field(list)?, field(node)?),
+        None => (0, 0),
+    };
+    Some(PoolAddresses {
+        start: field(offsets.start)?,
+        end: field(offsets.end)?,
+        slabs: field(offsets.nslabs)?,
+        list,
+        node,
+    })
+}
+
+/// Pages from the start of the section to its unused part, which the kernel
+/// gives back at boot, or to its end when it has no such part.
+fn image_slots(start: Option<u64>, unused: Option<u64>, end: Option<u64>) -> Option<u64> {
+    let (start, end) = (start?, end?);
+    let stop = unused.unwrap_or(end);
+    if start == 0 || stop < start || stop > end {
+        return None;
+    }
+    let bytes = stop - start;
+    bytes.is_multiple_of(PAGE).then_some(bytes / PAGE)
+}
+
+/// Pages of the three DMA pools together; `None` unless all were read.
+pub fn dma_pool_slots(reader: &EvidenceReader) -> Option<u64> {
+    let mut slots = 0u64;
+    for path in P_DMA_POOLS {
+        let text = String::from_utf8(read_evidence(reader, path, 64).ok()?).ok()?;
+        let digits = text.trim_end();
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let bytes: u64 = digits.parse().ok()?;
+        if !bytes.is_multiple_of(PAGE) {
+            return None;
+        }
+        slots = slots.checked_add(bytes / PAGE)?;
+    }
+    Some(slots)
+}
+
+#[cfg(test)]
+#[path = "shared_places_tests.rs"]
+mod tests;

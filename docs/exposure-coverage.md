@@ -206,6 +206,20 @@ included. Limits:
   (`coverage-mismatch`, `memory-changed`). Such a
   sweep has no counts.
 
+A complete sweep also records, when it can measure
+them, `shared-pool-slots` and `pool-slots` (the
+default bounce pool, its shared and all pages),
+`dma-pool-slots` (the size of the DMA pools in
+debugfs, the same before and after the sweep) and
+`image-shared-slots` (the used part of the kernel
+image's decrypted section, which the sweep itself
+does not see). The probe finds the pool through
+kernel BTF, checks its range against its slot count
+at the start and end of every call, and cuts large
+entries at the pool's ends. With more than one pool
+in the kernel's list, a range that does not hold or
+a repeated sweep there are no pool counts.
+
 A sweep that faulted or did not add up is repeated at
 most twice. Session evidence then holds a
 `sweep retries` line with the reason of each repeated

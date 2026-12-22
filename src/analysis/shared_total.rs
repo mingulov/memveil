@@ -5,6 +5,10 @@ use crate::capture::direct_map::{
     TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_NAMESPACE, TRAVERSAL_PHASE, TRAVERSAL_SCOPE,
     TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID, TRAVERSAL_UNIT, coverage_for,
 };
+use crate::capture::shared_places::{
+    DMA_POOL_CLASS, IMAGE_CLASS, MORE_THAN_ONE_POOL, POOL_CLASS, POOL_RANGE_NOT_FOUND,
+    POOL_SHARED_CLASS, SWEEP_RETRIED,
+};
 use crate::model::{
     exposure::{BaselineSample, CoverageSource, Quality},
     report::Report,
@@ -17,14 +21,35 @@ const PAGES_PER_1G: u64 = 262_144;
 /// What the total leaves out.
 pub(crate) const NOT_COUNTED: &str = "Read from the guest's own page tables, not the host's page state. Not counted: memory shared only through another mapping, such as the kernel image's decrypted section.";
 
+/// The same when the total holds the image section.
+pub(crate) const NOT_COUNTED_ELSEWHERE: &str = "Read from the guest's own page tables, not the host's page state. The kernel image's decrypted section is counted from its size. Not counted: memory shared only through any other mapping outside the direct map.";
+
+/// No split: the parts do not fit into the total.
+pub(crate) const PARTS_EXCEED_TOTAL: &str = "parts-exceed-total";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SharedTotal {
     pub mapped_pages: u64,
-    /// Mapped pages without the encryption mark.
+    /// Mapped pages without the encryption mark, and `image_pages`.
     pub shared_pages: u64,
+    /// Used pages of the kernel image's decrypted section, part of
+    /// `shared_pages`; `None` when they are not counted.
+    pub image_pages: Option<u64>,
+    /// Who the pages without the mark belong to, or why that is not said.
+    pub split: Result<Split, &'static str>,
     /// State time of the sweep, start and end.
     pub sample: (u64, u64),
     pub profile_id: String,
+}
+
+/// The mapped pages without the encryption mark, by owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Split {
+    pub pool: u64,
+    /// `None` when they were not read: they are in `other` then.
+    pub dma_pools: Option<u64>,
+    /// No owner identified.
+    pub other: u64,
 }
 
 /// Last complete closing sweep, or why there is no total.
@@ -55,16 +80,60 @@ pub(crate) fn shared_total(rep: &Report, session: &Session) -> Result<SharedTota
     if sweep.marked == 0 {
         return Err("no-encrypted-pages-seen");
     }
-    let shared_pages = sweep
+    let unmarked = sweep
         .mapped
         .checked_sub(sweep.marked)
         .ok_or("sweep-incomplete")?;
+    // Its direct-map pages carry the mark: it adds to the rest.
+    let image_pages = sweep.image;
+    let image = image_pages.unwrap_or(0);
+    if image > sweep.marked {
+        return Err("sweep-incomplete");
+    }
     Ok(SharedTotal {
         mapped_pages: sweep.mapped,
-        shared_pages,
+        shared_pages: unmarked + image,
+        image_pages,
+        split: split(&sweep, session, unmarked),
         sample: sweep.sample,
         profile_id: sweep.profile_id,
     })
+}
+
+/// Split the pages without the mark; every doubt withholds it.
+fn split(sweep: &Sweep, session: &Session, unmarked: u64) -> Result<Split, &'static str> {
+    if let Some(why) = recorded_refusal(session) {
+        return Err(why);
+    }
+    let (Some(pool), Some(size)) = sweep.pool else {
+        return Err(POOL_RANGE_NOT_FOUND);
+    };
+    let other = unmarked
+        .checked_sub(pool)
+        .and_then(|rest| rest.checked_sub(sweep.dma_pools.unwrap_or(0)))
+        .filter(|_| pool <= size)
+        .ok_or(PARTS_EXCEED_TOTAL)?;
+    Ok(Split {
+        pool,
+        dma_pools: sweep.dma_pools,
+        other,
+    })
+}
+
+/// Why the recorder left the pool out, from its lines about the closing sweep.
+fn recorded_refusal(session: &Session) -> Option<&'static str> {
+    session
+        .evidence
+        .iter()
+        .filter(|item| item.source == TRAVERSAL_SOURCE_ID)
+        .find_map(|item| {
+            let line = item.interpretation.strip_prefix(TRAVERSAL_CLOSE_HANDLE)?;
+            if line.starts_with(": sweep retries:") {
+                return Some(SWEEP_RETRIED);
+            }
+            (line.strip_prefix(": no split: ") == Some(MORE_THAN_ONE_POOL))
+                .then_some(MORE_THAN_ONE_POOL)
+        })
 }
 
 /// SNP under a Hyper-V paravisor also says `sev_snp`; only the cell tells.
@@ -81,6 +150,10 @@ pub(crate) fn identified_snp(session: &Session) -> bool {
 struct Sweep {
     mapped: u64,
     marked: u64,
+    /// Shared and all pages of the bounce pool.
+    pool: (Option<u64>, Option<u64>),
+    dma_pools: Option<u64>,
+    image: Option<u64>,
     sample: (u64, u64),
     profile_id: String,
 }
@@ -148,6 +221,9 @@ fn closing_sweep(session: &Session) -> Option<Sweep> {
     Some(Sweep {
         mapped,
         marked: count(close, "direct-enc-marked-slots")?,
+        pool: (count(close, POOL_SHARED_CLASS), count(close, POOL_CLASS)),
+        dma_pools: count(close, DMA_POOL_CLASS),
+        image: count(close, IMAGE_CLASS),
         sample: (close.start_time, close.end_time),
         profile_id: row.profile_id.clone(),
     })

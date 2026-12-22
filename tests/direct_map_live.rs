@@ -44,6 +44,12 @@ fn witness_walk() -> Pages {
     (field("mapped=").expect("mapped"), field("shared="))
 }
 
+/// Pages of all bounce pools as the kernel's own counter has them.
+fn kernel_pool_pages() -> Option<u64> {
+    let text = std::fs::read_to_string("/sys/kernel/debug/swiotlb/io_tlb_nslabs").ok()?;
+    text.trim().parse::<u64>().ok().map(|slabs| slabs / 2)
+}
+
 /// Mapped and shared pages; shared is `None` without memory encryption.
 type Pages = (u64, Option<u64>);
 
@@ -112,6 +118,18 @@ fn live_sweep_is_complete_and_matches_the_witness() {
             at.wall_ms,
         );
         assert!(at.complete, "{notes:?}");
+        let kernel = kernel_pool_pages();
+        println!("vm-sweep: places={:?} kernel_pool={kernel:?}", at.places);
+        match (at.places.pool, kernel) {
+            (Ok(pool), Some(kernel)) => {
+                assert_eq!(pool.slots, kernel);
+                // Without encryption every page of the pool counts as shared.
+                assert!(pool.shared <= pool.slots);
+                assert!(at.counts.enc_marked > 0 || pool.shared == pool.slots);
+            }
+            (Err(why), Some(1..)) => assert_eq!(why, "more-than-one-pool"),
+            _ => {}
+        }
         if let (Some(before), Some(after)) = (before, after) {
             let swept = (mapped, Some(mapped - at.counts.enc_marked));
             assert!(near(before, swept, after), "sweep and walks disagree");

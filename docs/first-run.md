@@ -75,20 +75,53 @@ sudo "$MV" report --assessment "$work/census"
 
 ```text
 shared-with-host: observed [guest-page-tables.end-of-recording] 257.7 MiB of 3.85 GiB mapped RAM (6.5%) at the end of the recording
+  I/O bounce pool: 256.0 MiB
+  DMA pools: 1.5 MiB
+  kernel image: 20 KiB
+  other: 168 KiB, owner not identified
 ```
 
 The total is the memory mapped in the kernel's direct map without the
-encryption mark, counted by the sweep that closes the recording. JSON carries
-the exact `shared-bytes` and `mapped-bytes`. The sweep takes some time, so
-memory shared or taken back while it runs can be missed or counted. The row
-does not say who shared the memory, whether that is a fault, or whether the
-host read it.
+encryption mark, counted by the sweep that closes the recording, plus the
+decrypted section of the kernel image. JSON carries the exact `shared-bytes`
+and `mapped-bytes`. The sweep takes some time, so memory shared or taken back
+while it runs can be missed or counted. The row does not say whether sharing is
+a fault, or whether the host read it.
+
+The lines below the total say where that memory is:
+
+- `I/O bounce pool`: the shared pages of the kernel's default bounce pool
+  (SWIOTLB), counted by the same sweep. Pages of the pool that are private are
+  not in it.
+- `DMA pools`: the kernel's pools for DMA memory taken in atomic context, as
+  the kernel reports their size in debugfs. When debugfs is not mounted or
+  kernel lockdown hides it, the line says `not measured` and these pages are in
+  `other`.
+- `kernel image`: the used part of the image's decrypted section, from the
+  addresses of its symbols. These pages are shared in the kernel image mapping
+  and look private in the direct map, so they add to the sweep's count. When the
+  symbols are missing or hidden, the line says `not counted` and the total does
+  not hold them.
+- `other`: what is left. The evidence does not say who shared it.
+
+JSON carries them as `bounce-pool-bytes`, `dma-pool-bytes`,
+`kernel-image-bytes` and `other-bytes`. A part that was not measured is absent,
+never zero.
+
+When a part cannot be trusted, a `no split` line, `no_split` in JSON, gives the
+reason and only the total and the kernel image are shown:
+
+| Reason | Meaning |
+|---|---|
+| `more-than-one-pool` | The kernel uses more than one bounce pool. It can add some when the first is full. |
+| `pool-range-not-found` | There is no default bounce pool, or the kernel's description of it could not be read or does not add up. |
+| `sweep-retried` | The memory or its page tables changed and the sweep was repeated. The total is from the last, complete sweep. |
+| `parts-exceed-total` | The parts together are larger than the memory the sweep found shared. |
 
 The row does not cover everything the host can read:
 
-- Memory shared only through another mapping is not counted. An example is the
-  decrypted section of the kernel image: its pages are shared in the kernel
-  image mapping and can look private in the direct map.
+- Memory shared only through another mapping than the direct map and the kernel
+  image is not counted.
 - The row reads the guest's own page tables, not the host's page state.
 
 When the evidence does not carry a total, the row is `unknown` with one of

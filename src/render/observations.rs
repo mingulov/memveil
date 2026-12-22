@@ -50,6 +50,10 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
                 | "direct-4k-slots"
                 | "direct-enc-marked-slots"
                 | "direct-unmapped-slots"
+                | "shared-pool-slots"
+                | "pool-slots"
+                | "dma-pool-slots"
+                | "image-shared-slots"
         ) | (
             "mapping-inventory-scan",
             "count",
@@ -175,5 +179,29 @@ mod tests {
         assert!(json.contains("\"swap-pages-in\": \"0\""));
         assert!(json.contains("\"swap-pages-out\": \"12\""));
         assert!(!json.contains("arbitrary-instance-label"));
+    }
+
+    #[test]
+    fn places_of_shared_memory_are_named_and_in_the_schema() {
+        let schema = include_str!("../../schemas/report-v0.4.0.schema.json");
+        let mut rep = Report::default();
+        let names = [
+            "shared-pool-slots",
+            "pool-slots",
+            "dma-pool-slots",
+            "image-shared-slots",
+        ];
+        rep.exposure.samples.push(BaselineSample {
+            source_id: "direct-map-census".into(),
+            units: "count".into(),
+            counts: names.map(|name| (name.to_string(), 7)).to_vec(),
+            ..BaselineSample::example()
+        });
+        let json = render(&rep);
+        assert!(json.contains("\"omitted_counters\": \"0\""), "{json}");
+        for name in names {
+            assert!(json.contains(&format!("\"{name}\": \"7\"")), "{json}");
+            assert!(schema.contains(&format!("\"{name}\": {{")), "{name}");
+        }
     }
 }

@@ -2,7 +2,7 @@
 //! First-run questions over the already checked native report. These rows
 //! neither run policy nor turn local consistency into producer authenticity.
 use super::profile_copy::{CopyReadout, CopyRefusal};
-use super::shared_total::{NOT_COUNTED, next_step, shared_total};
+use super::shared_total::{NOT_COUNTED, NOT_COUNTED_ELSEWHERE, next_step, shared_total};
 use super::sharing;
 use crate::capture::{block_facts, buffer_ledger::BF_SOURCE};
 use crate::model::{
@@ -36,6 +36,8 @@ pub(crate) struct AssessmentRow {
     pub profile: Option<String>,
     /// Set only on the block row.
     pub devices: Option<Vec<BlockDevice>>,
+    /// Set only on the shared row: why it has no parts.
+    pub no_split: Option<&'static str>,
 }
 
 impl AssessmentRow {
@@ -56,6 +58,7 @@ impl AssessmentRow {
             time_ns: None,
             profile: None,
             devices: None,
+            no_split: None,
         }
     }
 
@@ -503,6 +506,7 @@ const PAGE_BYTES: u128 = 4096;
 fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
     let total = shared_total(rep, session);
     let next = match &total {
+        Ok(total) if total.image_pages.is_some() => NOT_COUNTED_ELSEWHERE,
         Ok(_) => NOT_COUNTED,
         Err(why) => next_step(why, session),
     };
@@ -516,10 +520,25 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
         Ok(total) => total,
         Err(why) => return r.unknown(why),
     };
-    r.observations = vec![
-        ("shared-bytes", u128::from(total.shared_pages) * PAGE_BYTES),
-        ("mapped-bytes", u128::from(total.mapped_pages) * PAGE_BYTES),
+    let mut parts = vec![
+        ("shared-bytes", Some(total.shared_pages)),
+        ("mapped-bytes", Some(total.mapped_pages)),
     ];
+    let split = total.split.as_ref();
+    parts.extend([
+        ("bounce-pool-bytes", split.map(|split| split.pool).ok()),
+        (
+            "dma-pool-bytes",
+            split.ok().and_then(|split| split.dma_pools),
+        ),
+        ("kernel-image-bytes", total.image_pages),
+        ("other-bytes", split.map(|split| split.other).ok()),
+    ]);
+    r.observations = parts
+        .into_iter()
+        .filter_map(|(key, pages)| Some((key, u128::from(pages?) * PAGE_BYTES)))
+        .collect();
+    r.no_split = total.split.err();
     r.time_ns = Some(total.sample);
     r.profile = Some(total.profile_id);
     r.observed("mapped-pages-without-encryption-mark");

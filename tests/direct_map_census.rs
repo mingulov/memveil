@@ -31,6 +31,7 @@ fn outcome_at(counts: ClassCounts, start: u64, end: u64) -> TraversalOutcome {
         complete: true,
         start_ns: start,
         end_ns: end,
+        places: Default::default(),
     }
 }
 
@@ -289,6 +290,7 @@ fn synthetic_directmap_pair_reconciles_exact() {
             complete: true,
             start_ns: sample.start_time,
             end_ns: sample.end_time,
+            places: Default::default(),
         }
     };
     let deltas = reconcile_traversals(&outcome(baseline), &outcome(close), "ev-a", "ev-b");
@@ -641,32 +643,32 @@ fn failed_counter_restore_refuses_rollback() {
         writes: u64,
     }
     impl CounterRestore for FailingStore {
-        fn restore(&mut self, _snapshot: &[u64; 6]) -> bool {
+        fn restore(&mut self, _snapshot: &[u64; 7]) -> bool {
             self.writes += 1;
             false
         }
     }
     struct ExactStore {
-        held: [u64; 6],
+        held: [u64; 7],
     }
     impl CounterRestore for ExactStore {
-        fn restore(&mut self, snapshot: &[u64; 6]) -> bool {
+        fn restore(&mut self, snapshot: &[u64; 7]) -> bool {
             self.held = *snapshot;
             true
         }
     }
     let mut failing = FailingStore { writes: 0 };
     assert_eq!(
-        rollback_traversal_counters(&mut failing, &[1, 2, 3, 4, 5, 6]),
+        rollback_traversal_counters(&mut failing, &[1, 2, 3, 4, 5, 6, 7]),
         Err("counter-restore-refused")
     );
     assert_eq!(failing.writes, 1);
-    let mut exact = ExactStore { held: [0; 6] };
+    let mut exact = ExactStore { held: [0; 7] };
     assert_eq!(
-        rollback_traversal_counters(&mut exact, &[1, 2, 3, 4, 5, 6]),
+        rollback_traversal_counters(&mut exact, &[1, 2, 3, 4, 5, 6, 7]),
         Ok(())
     );
-    assert_eq!(exact.held, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(exact.held, [1, 2, 3, 4, 5, 6, 7]);
 }
 
 #[test]
@@ -994,7 +996,7 @@ use memveil::capture::direct_map::{
 use memveil_ebpf_common::{
     DmConfig, DmEnv, DmLevel, DmStep, DmWalk, MV_DM_CHUNK_SLOTS, MV_DM_CNT_1G, MV_DM_CNT_2M,
     MV_DM_CNT_4K, MV_DM_CNT_CALLS, MV_DM_CNT_ENC, MV_DM_CNT_LEN, MV_DM_CNT_UNMAPPED,
-    MV_DM_ENTRY_TRIES, dm_advance, dm_call_end, dm_call_start, dm_call_step, dm_step,
+    MV_DM_ENTRY_TRIES, dm_advance, dm_call_end, dm_call_start, dm_call_step, dm_pool_see, dm_step,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -1292,6 +1294,8 @@ struct FakeProbe {
     stop_at: Duration,
     /// Reads that fault first: page of the walk and how often.
     faults: Cell<(u64, u32)>,
+    /// Kernel words that change during the call that starts at this time.
+    later: (Duration, Vec<(u64, u64)>),
 }
 
 impl FakeProbe {
@@ -1305,6 +1309,7 @@ impl FakeProbe {
             steps: MV_DM_CHUNK_SLOTS,
             stop_at: Duration::MAX,
             faults: Cell::new((0, 0)),
+            later: (Duration::MAX, Vec::new()),
         }
     }
 
@@ -1337,10 +1342,14 @@ impl SweepProbe for FakeProbe {
         let walk = self.tables.walk;
         let mut call = dm_call_start(self.cfg.as_mut()?, walk.base, walk.mask);
         call.walk = walk;
+        call.pool = dm_pool_see(self);
         for _ in 0..self.steps {
             if dm_call_step(&mut call, self) {
                 break;
             }
+        }
+        if self.now >= self.later.0 {
+            self.tables.words.extend(self.later.1.drain(..));
         }
         Some(dm_call_end(&call, true, self) as u32)
     }
@@ -1593,6 +1602,14 @@ fn tries_start_again_at_every_page() {
         fail_slot: 0,
         status: 0,
         tries: 0,
+        pool_start_addr: 0,
+        pool_end_addr: 0,
+        pool_slabs_addr: 0,
+        pool_list_addr: 0,
+        pool_node_addr: 0,
+        pool_slots: 0,
+        pool_state: 0,
+        reserved: 0,
     });
     let walk = probe.tables.walk;
     let mut call = dm_call_start(probe.cfg.as_mut().unwrap(), walk.base, walk.mask);
@@ -1743,4 +1760,291 @@ fn nothing_recorded_tells_where_a_sweep_failed() {
             assert_eq!(recorded(block), first, "block {block}");
         }
     }
+}
+
+use memveil::capture::shared_places::{PoolAddresses, PoolPages, SharedPlaces};
+
+const POOL_AT: u64 = 0xffff_ffff_9e00_0000;
+const OTHER_NODE: u64 = POOL_AT + 0x800;
+/// Where the synthetic kernel keeps its one pool.
+const POOL: PoolAddresses = PoolAddresses {
+    start: POOL_AT,
+    end: POOL_AT + 8,
+    slabs: POOL_AT + 24,
+    list: POOL_AT + 64,
+    node: POOL_AT + 80,
+};
+
+/// 1 GiB of 2M leaves without the mark, the second block in 4K pages of
+/// which 100 have none, and a pool of `[from, to)` alone in its list.
+fn pooled(from: u64, to: u64) -> FakeProbe {
+    let mut tables = Tables::new(4, 3);
+    for block in 0..PAGES_2M {
+        tables.map(block * PAGES_2M, DmLevel::Pmd, block == 3);
+    }
+    let pmd = tables.at(PAGES_2M, DmLevel::Pmd);
+    tables.words.remove(&pmd);
+    for slot in 0..PAGES_2M {
+        tables.map(PAGES_2M + slot, DmLevel::Pte, slot >= 100);
+    }
+    tables.pages.insert(POOL_AT);
+    tables.words.extend([
+        (POOL.start, from * 4096),
+        (POOL.end, to * 4096),
+        (POOL.slabs, to.saturating_sub(from) * 2),
+        (POOL.list, POOL.node),
+        (POOL.list + 8, POOL.node),
+        (POOL.node, POOL.list),
+    ]);
+    FakeProbe::new(tables)
+}
+
+fn sweep_with_pool(probe: &mut FakeProbe, pool: Option<PoolAddresses>) -> TraversalOutcome {
+    let mut plan = plan_traversal(1, PAGES_1G).expect("plan");
+    plan.pool = pool;
+    let got = drive_sweep(&plan, probe, &mut |_| {}).expect("sweep runs");
+    // Whatever the pool is, the total stands.
+    assert!(got.complete);
+    assert_eq!(got.counts.enc_marked, 412 + PAGES_2M);
+    got
+}
+
+#[test]
+fn pool_is_counted_inside_its_own_range() {
+    let unlisted = PoolAddresses {
+        list: 0,
+        node: 0,
+        ..POOL
+    };
+    for (from, to, shared) in [
+        // Both ends cut a leaf; the pages between are partly private.
+        (256, 1280, 256 + 100 + 256),
+        (1, 2, 1),
+        (512, 1024, 100),
+        (612, 1024, 0),
+        (1024, 2048, 512),
+        (1, PAGES_1G, PAGES_1G - 1 - 412 - 512),
+    ] {
+        for steps in [1, 3, MV_DM_CHUNK_SLOTS] {
+            for pool in [POOL, unlisted] {
+                let mut probe = pooled(from, to);
+                probe.steps = steps;
+                let want = PoolPages {
+                    shared,
+                    slots: to - from,
+                };
+                let got = sweep_with_pool(&mut probe, Some(pool)).places.pool;
+                assert_eq!(got, Ok(want), "{from} {to} {steps}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pool_inside_a_1g_leaf_is_cut_at_both_ends() {
+    let mut probe = pooled(1000, 70_000);
+    probe.tables.map(0, DmLevel::Pud, false);
+    let mut plan = plan_traversal(1, PAGES_1G).expect("plan");
+    plan.pool = Some(POOL);
+    let got = drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
+    let want = PoolPages {
+        shared: 69_000,
+        slots: 69_000,
+    };
+    assert_eq!(got.places.pool, Ok(want));
+}
+
+#[test]
+fn a_listed_second_pool_is_reported_not_counted() {
+    let second = vec![(POOL.list, OTHER_NODE), (OTHER_NODE, POOL.node)];
+    let mut probe = pooled(256, 1280);
+    probe.tables.words.extend(second.clone());
+    let got = sweep_with_pool(&mut probe, Some(POOL));
+    assert_eq!(got.places.pool, Err("more-than-one-pool"));
+    // Added during the first, a middle or the last call.
+    for call in [1, 200, 1023] {
+        let mut probe = pooled(256, 1280);
+        probe.steps = 1;
+        probe.tick = Duration::from_millis(1);
+        probe.later = (Duration::from_millis(call), second.clone());
+        let got = sweep_with_pool(&mut probe, Some(POOL));
+        assert!(probe.later.1.is_empty(), "{call}");
+        assert_eq!(got.places.pool, Err("more-than-one-pool"), "{call}");
+    }
+}
+
+#[test]
+fn a_pool_range_that_does_not_hold_is_not_found() {
+    let not_found = Err("pool-range-not-found");
+    assert_eq!(
+        sweep_with_pool(&mut pooled(256, 1280), None).places.pool,
+        not_found
+    );
+    for (why, words) in [
+        (
+            "no pool",
+            vec![(POOL.start, 0), (POOL.end, 0), (POOL.slabs, 0)],
+        ),
+        (
+            "start inside a page",
+            vec![(POOL.start, 256 * 4096 + 2048), (POOL.slabs, 2047)],
+        ),
+        ("end before start", vec![(POOL.end, 4096)]),
+        ("slots do not fit", vec![(POOL.slabs, 2047)]),
+        (
+            "outside RAM",
+            vec![(POOL.end, 4096 << 20), (POOL.slabs, ((1 << 20) - 256) * 2)],
+        ),
+        ("before RAM", vec![(POOL.start, 0), (POOL.slabs, 2560)]),
+        (
+            "empty list",
+            vec![(POOL.list, POOL.list), (POOL.list + 8, POOL.list)],
+        ),
+    ] {
+        let mut probe = pooled(256, 1280);
+        probe.tables.words.extend(words.clone());
+        let got = sweep_with_pool(&mut probe, Some(POOL)).places.pool;
+        assert_eq!(got, not_found, "{why}");
+        // The same while the sweep runs.
+        let mut probe = pooled(256, 1280);
+        probe.steps = 7;
+        probe.tick = Duration::from_millis(1);
+        probe.later = (Duration::from_millis(9), words);
+        let got = sweep_with_pool(&mut probe, Some(POOL)).places.pool;
+        assert_eq!(got, not_found, "{why}, later");
+    }
+    let mut probe = pooled(256, 1280);
+    probe.tables.pages.remove(&POOL_AT);
+    let got = sweep_with_pool(&mut probe, Some(POOL)).places.pool;
+    assert_eq!(got, not_found, "unreadable");
+    // Another pool of the same size is another pool.
+    let mut probe = pooled(256, 1280);
+    probe.steps = 7;
+    probe.later = (
+        Duration::ZERO,
+        vec![(POOL.start, 512 * 4096), (POOL.end, 1536 * 4096)],
+    );
+    let got = sweep_with_pool(&mut probe, Some(POOL)).places.pool;
+    assert_eq!(got, not_found, "moved");
+}
+
+#[test]
+fn no_debug_output_shows_an_address() {
+    let mut plan = plan_traversal(0x1234, 0x5678).expect("plan");
+    (plan.root, plan.base, plan.mask) = (0xffff_ffff_9a01_b000, 0xffff_ffff_9c23_4000, 7_777_777);
+    plan.pool = Some(POOL);
+    let text = format!("{plan:?} {POOL:?} {:?}", SharedPlaces::default());
+    for hidden in [
+        plan.start_slot,
+        plan.end_slot,
+        plan.root,
+        plan.base,
+        plan.mask,
+        POOL.start,
+    ] {
+        assert!(!text.contains(&hidden.to_string()), "{text}");
+        assert!(!text.contains(&format!("{hidden:x}")), "{text}");
+    }
+}
+
+/// A guest whose DMA pools and image section are known.
+fn placed_guest(name: &str) -> Guest {
+    let guest = Guest::new(name, SMALL_RAM, "pse");
+    std::fs::create_dir_all(guest.0.join("sys/kernel/debug/dma_pools")).expect("debugfs");
+    for zone in ["dma", "dma32", "kernel"] {
+        guest.write(
+            &format!("sys/kernel/debug/dma_pools/pool_size_{zone}"),
+            "524288\n",
+        );
+    }
+    let image = "ffffffff9f200000 B __start_bss_decrypted\n\
+        ffffffff9f205000 B __start_bss_decrypted_unused\n\
+        ffffffff9f400000 B __end_bss_decrypted\n";
+    guest.write("proc/kallsyms", &format!("{SYMBOLS}{image}"));
+    guest
+}
+
+const ONE_POOL: PoolPages = PoolPages {
+    shared: 1000,
+    slots: 2000,
+};
+
+fn classes(record: &TraversalRecord) -> Vec<(String, u64)> {
+    let sample = build_traversal_sample(&record.outcome, "ev-1");
+    sample.validate().expect("valid");
+    sample.counts.get(5..).unwrap_or_default().to_vec()
+}
+
+#[test]
+fn a_complete_sweep_records_every_place() {
+    let guest = placed_guest("places");
+    let record = guest.capture(&mut Scripted {
+        sweeps: 0,
+        edit: |_, outcome: &mut TraversalOutcome| outcome.places.pool = Ok(ONE_POOL),
+    });
+    let want = [
+        ("shared-pool-slots", 1000),
+        ("pool-slots", 2000),
+        ("dma-pool-slots", 384),
+        ("image-shared-slots", 5),
+    ];
+    assert_eq!(
+        classes(&record),
+        want.map(|(name, n)| (name.to_string(), n))
+    );
+    assert!(record.gap_evidence.is_empty());
+}
+
+#[test]
+fn a_repeated_or_incomplete_sweep_records_no_pool() {
+    let guest = placed_guest("places-retry");
+    let names = |record: &TraversalRecord| -> Vec<String> {
+        classes(record).into_iter().map(|(name, _)| name).collect()
+    };
+    let record = guest.capture(&mut Scripted {
+        sweeps: 0,
+        edit: |n, outcome: &mut TraversalOutcome| {
+            outcome.places.pool = Ok(ONE_POOL);
+            if n == 1 {
+                fail_with(outcome, "chunk-read-failed");
+            }
+        },
+    });
+    assert!(record.outcome.complete);
+    assert_eq!(record.outcome.places.pool, Err("sweep-retried"));
+    assert_eq!(names(&record), ["dma-pool-slots", "image-shared-slots"]);
+    let record = guest.capture(&mut Scripted {
+        sweeps: 0,
+        edit: |_, outcome: &mut TraversalOutcome| {
+            outcome.places.pool = Ok(ONE_POOL);
+            fail_with(outcome, "over-budget");
+        },
+    });
+    assert_eq!(record.outcome.places, SharedPlaces::default());
+    assert!(names(&record).is_empty());
+}
+
+#[test]
+fn a_second_pool_is_named_in_the_evidence() {
+    let guest = placed_guest("places-two");
+    let record = guest.capture(&mut Scripted {
+        sweeps: 0,
+        edit: |_, outcome: &mut TraversalOutcome| outcome.places.pool = Err("more-than-one-pool"),
+    });
+    assert_eq!(
+        record.gap_evidence,
+        ["direct-map-close: no split: more-than-one-pool"]
+    );
+}
+
+#[test]
+fn dma_pools_that_grow_during_the_sweep_are_not_counted() {
+    let guest = placed_guest("places-grow");
+    let path = guest.0.join("sys/kernel/debug/dma_pools/pool_size_kernel");
+    let record = guest.capture(&mut Scripted {
+        sweeps: 0,
+        edit: |_, _: &mut TraversalOutcome| std::fs::write(&path, "1048576\n").expect("grows"),
+    });
+    assert_eq!(record.outcome.places.dma_pool_slots, None);
+    assert_eq!(record.outcome.places.image_slots, Some(5));
 }

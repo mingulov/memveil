@@ -49,9 +49,10 @@ what the verifier refuses.
 
 A change to the direct-map sweep also needs
 `tools/vm-sweep`: it runs a live sweep in a guest,
-with `--la57` on an emulated CPU with 5-level page
-tables, and with `--witness` against the count of
-an independent kernel module.
+with `--pool` in one that has an I/O bounce pool to
+find, with `--la57` on an emulated CPU with 5-level
+page tables, and with `--witness` against the count
+of an independent kernel module.
 
 ## Style and scope
 

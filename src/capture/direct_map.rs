@@ -25,6 +25,10 @@
 
 use super::collector::ClockSource;
 use super::exposure_census::{CensusDelta, Quality, is_blank};
+use super::shared_places::{
+    MORE_THAN_ONE_POOL, POOL_RANGE_NOT_FOUND, PoolAddresses, PoolPages, SWEEP_RETRIED,
+    SharedPlaces, dma_pool_slots, fixed_places,
+};
 use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource, UNITS};
 use crate::model::session::SessionExposure;
 use crate::platform::reader::{
@@ -127,6 +131,8 @@ pub struct TraversalOutcome {
     pub start_ns: u64,
     /// Observation window end in nanoseconds.
     pub end_ns: u64,
+    /// Known places of the shared pages, from the same sweep.
+    pub places: SharedPlaces,
 }
 
 impl TraversalOutcome {
@@ -148,6 +154,7 @@ impl TraversalOutcome {
             complete: false,
             start_ns,
             end_ns,
+            places: SharedPlaces::default(),
         }
     }
 }
@@ -156,7 +163,7 @@ impl TraversalOutcome {
 /// the time left, and the resolved table values the probe
 /// walks on. [`plan_traversal`] fills the range fields;
 /// capture fills the table values after input resolution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SweepPlan {
     /// First slot to sweep, inclusive.
     pub start_slot: u64,
@@ -179,6 +186,20 @@ pub struct SweepPlan {
     /// `sme_me_mask` variable address; the probe reads the
     /// encryption mask value through it.
     pub mask: u64,
+    /// Where the kernel keeps the range of its bounce pool, when known.
+    pub pool: Option<PoolAddresses>,
+}
+
+/// Shows no address and no page number.
+impl std::fmt::Debug for SweepPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SweepPlan")
+            .field("capped", &self.capped)
+            .field("budget", &self.budget)
+            .field("levels", &self.levels)
+            .field("pool", &self.pool)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Swept end slot of one plan: the planned end, capped to the
@@ -207,6 +228,7 @@ pub fn plan_traversal(start: u64, end: u64) -> Result<SweepPlan, String> {
         root: 0,
         base: 0,
         mask: 0,
+        pool: None,
     })
 }
 
@@ -354,14 +376,15 @@ pub fn build_traversal_coverage(
 }
 
 /// Build the sample for one traversal outcome: the five classes
-/// exact over the planned span, the bound bit exactly when a
+/// exact over the planned span, the known places of shared pages
+/// when the sweep is complete, the bound bit exactly when a
 /// limit gapped the remainder, and `interval` atomicity. With a
 /// gap inside the span there are no counts and nothing returned:
 /// what is missing would tell at which page the sweep failed.
 /// The passed handle becomes the session-unique sample id.
 pub fn build_traversal_sample(outcome: &TraversalOutcome, sample_id: &str) -> BaselineSample {
     let whole = outcome.visited_slots == outcome.range_slots && outcome.range_slots > 0;
-    let counts = if !whole && !outcome.complete {
+    let mut counts = if !whole && !outcome.complete {
         Vec::new()
     } else {
         vec![
@@ -380,6 +403,9 @@ pub fn build_traversal_sample(outcome: &TraversalOutcome, sample_id: &str) -> Ba
     } else {
         outcome.visited_slots
     };
+    if outcome.complete && outcome.gaps.is_empty() {
+        counts.extend(outcome.places.classes());
+    }
     let bounded = outcome.gaps.iter().any(|gap| gap.reason == "over-budget");
     let graded = if outcome.complete && outcome.gaps.is_empty() {
         "complete_for_scope"
@@ -560,6 +586,7 @@ fn outcome_from_sample(
         complete,
         start_ns: sample.start_time,
         end_ns: sample.end_time,
+        places: SharedPlaces::default(),
     }
 }
 
@@ -697,7 +724,7 @@ pub const P_KALLSYMS: &str = "/proc/kallsyms";
 /// iomem/cpuinfo read cap in bytes.
 const TEXT_CAP: usize = 1_048_576;
 /// kallsyms read cap in bytes.
-const KALLSYMS_CAP: usize = 268_435_456;
+pub(super) const KALLSYMS_CAP: usize = 268_435_456;
 
 /// Resolved traversal inputs: the table symbol addresses plus
 /// the RAM slot span. Addresses are transient probe config,
@@ -1080,6 +1107,7 @@ fn unusable(plan: &SweepPlan, reason: &str, wall_ms: u64) -> TraversalOutcome {
         complete: false,
         start_ns: 0,
         end_ns: 0,
+        places: SharedPlaces::default(),
     }
 }
 
@@ -1095,7 +1123,8 @@ pub struct SweepControl<'a> {
 /// and assemble the record. A sweep that faulted, does not add
 /// up, or outlived the RAM span it was planned for is repeated
 /// up to [`TRAVERSAL_MAX_RETRIES`] times within one budget; only
-/// the last sweep is recorded, with why each one before it failed.
+/// the last sweep is recorded, with why each one before it failed,
+/// and it says nothing about the bounce pool.
 /// A stop ends the sweep, which is then never complete.
 /// Total: every failure reads as an unavailable row with its
 /// coarse reason plus evidence specifics. The outcome window spans exactly the capture,
@@ -1134,6 +1163,7 @@ pub fn capture_traversal(
         Ok(inputs) => inputs,
         Err(refusal) => return refused(refusal.reason, refusal.detail, clock.now()),
     };
+    let fixed = fixed_places(reader);
     let mut repeated: Vec<String> = Vec::new();
     let (plan, mut outcome) = loop {
         let mut plan = match plan_traversal(inputs.ram_min_slot, inputs.ram_max_slot) {
@@ -1151,10 +1181,16 @@ pub fn capture_traversal(
         plan.root = inputs.root;
         plan.base = inputs.base;
         plan.mask = inputs.mask;
+        plan.pool = fixed.pool;
         if (control.stopped)() {
             break (plan.clone(), unusable(&plan, "stopped", 0));
         }
+        let dma_before = dma_pool_slots(reader);
         let mut outcome = backend.sweep(&plan, control.stopped);
+        // The DMA pools only grow: equal means the same during the sweep.
+        let dma = dma_before.filter(|slots| dma_pool_slots(reader) == Some(*slots));
+        outcome.places.dma_pool_slots = dma;
+        outcome.places.image_slots = fixed.image_slots;
         let notes = backend.drain_evidence();
         // Memory added or removed meanwhile is not in this sweep.
         let now = read_ram(reader).ok();
@@ -1204,8 +1240,16 @@ pub fn capture_traversal(
         });
         outcome.complete = false;
     }
+    if !outcome.complete || !outcome.gaps.is_empty() {
+        outcome.places = SharedPlaces::default();
+    } else if !repeated.is_empty() {
+        outcome.places.pool = Err(SWEEP_RETRIED);
+    }
     // These lines come first: the rest may be folded.
     let mut lines = Vec::new();
+    if outcome.places.pool == Err(MORE_THAN_ONE_POOL) {
+        lines.push(format!("{handle}: no split: {MORE_THAN_ONE_POOL}"));
+    }
     if !repeated.is_empty() {
         lines.push(format!(
             "{handle}: sweep retries: {} ({})",
@@ -1242,7 +1286,7 @@ const EXPECTED_MAPS: [(&str, u32, u32, u32, u32); 2] = [
         "mv_dm_config",
         crate::bpf::maps::BPF_MAP_TYPE_ARRAY,
         4,
-        72,
+        128,
         1,
     ),
     (
@@ -1250,7 +1294,7 @@ const EXPECTED_MAPS: [(&str, u32, u32, u32, u32); 2] = [
         crate::bpf::maps::BPF_MAP_TYPE_ARRAY,
         4,
         8,
-        6,
+        7,
     ),
 ];
 
@@ -1348,9 +1392,11 @@ pub fn drive_sweep<P: SweepProbe>(
 ) -> Result<TraversalOutcome, String> {
     use memveil_ebpf_common::{
         DmConfig, DmLevel, MV_DM_CNT_1G, MV_DM_CNT_2M, MV_DM_CNT_4K, MV_DM_CNT_CALLS,
-        MV_DM_CNT_ENC, MV_DM_CNT_UNMAPPED, MV_DM_MAGIC, MV_DM_PUD_SPAN_SLOTS,
-        MV_DM_SLOTS_PER_TABLE, MV_DM_VERSION, dm_step,
+        MV_DM_CNT_ENC, MV_DM_CNT_POOL, MV_DM_CNT_UNMAPPED, MV_DM_MAGIC, MV_DM_POOL_MANY,
+        MV_DM_POOL_ONE, MV_DM_POOL_UNSEEN, MV_DM_PUD_SPAN_SLOTS, MV_DM_SLOTS_PER_TABLE,
+        MV_DM_VERSION, dm_step,
     };
+    let pool = plan.pool.unwrap_or_default();
     let refuse = |what: &str| format!("direct-map-census: {what}");
     let planned_end = swept_end(plan);
     let initial = DmConfig {
@@ -1366,6 +1412,14 @@ pub fn drive_sweep<P: SweepProbe>(
         fail_slot: u64::MAX,
         status: 0,
         tries: 0,
+        pool_start_addr: pool.start,
+        pool_end_addr: pool.end,
+        pool_slabs_addr: pool.slabs,
+        pool_list_addr: pool.list,
+        pool_node_addr: pool.node,
+        pool_slots: 0,
+        pool_state: MV_DM_POOL_UNSEEN,
+        reserved: 0,
     };
     if !probe.install(&initial) {
         return Err(refuse("config install refused"));
@@ -1446,10 +1500,18 @@ pub fn drive_sweep<P: SweepProbe>(
     if totals[MV_DM_CNT_CALLS] != clean_calls {
         return Err(refuse("call count drift"));
     }
-    let final_cursor = probe
+    let end_cfg = probe
         .config()
-        .ok_or_else(|| refuse("config re-read refused"))?
-        .cursor;
+        .ok_or_else(|| refuse("config re-read refused"))?;
+    let final_cursor = end_cfg.cursor;
+    let pool = match end_cfg.pool_state {
+        MV_DM_POOL_ONE => Ok(PoolPages {
+            shared: totals[MV_DM_CNT_POOL],
+            slots: end_cfg.pool_slots,
+        }),
+        MV_DM_POOL_MANY => Err(MORE_THAN_ONE_POOL),
+        _ => Err(POOL_RANGE_NOT_FOUND),
+    };
     let wall_ms = u64::try_from(probe.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mapped = totals[MV_DM_CNT_4K]
         .saturating_add(totals[MV_DM_CNT_2M])
@@ -1489,10 +1551,14 @@ pub fn drive_sweep<P: SweepProbe>(
         wall_ms,
         start_ns: 0,
         end_ns: 0,
+        places: SharedPlaces {
+            pool,
+            ..SharedPlaces::default()
+        },
     })
 }
 
-/// Read the six traversal counters; `None` on any refusal.
+/// Read the seven traversal counters; `None` on any refusal.
 fn read_totals(bpf: &aya::Ebpf) -> Option<[u64; memveil_ebpf_common::MV_DM_CNT_LEN]> {
     use aya::maps::Array;
     use memveil_ebpf_common::MV_DM_CNT_LEN;
@@ -1773,6 +1839,7 @@ mod tests {
             complete: true,
             start_ns: 1_000,
             end_ns: 10_000_000,
+            places: SharedPlaces::default(),
         }
     }
 
@@ -1781,7 +1848,7 @@ mod tests {
         // The frozen object-charge formula applied to the fixed two-map
         // geometry: arrays at max entries times key plus value.
         // Any geometry drift breaks this pin, and the catalog
-        // declaration must match it exactly (148 non-per-CPU
+        // declaration must match it exactly (216 non-per-CPU
         // bytes, no per-CPU values).
         let mut nonpercpu: u64 = 0;
         for (name, map_type, key, value, max) in EXPECTED_MAPS {
@@ -1794,7 +1861,7 @@ mod tests {
             nonpercpu += max * (key + value);
         }
         assert_eq!(EXPECTED_MAPS.len(), 2);
-        assert_eq!(nonpercpu, 148);
+        assert_eq!(nonpercpu, 216);
     }
 
     #[test]
@@ -2094,6 +2161,7 @@ mod tests {
                 complete: true,
                 start_ns: 0,
                 end_ns: 0,
+                places: SharedPlaces::default(),
             },
         };
         let mut clock = crate::capture::collector::script::ScriptClock::new();
@@ -2225,6 +2293,7 @@ mod tests {
                 complete: false,
                 start_ns: 0,
                 end_ns: 0,
+                places: SharedPlaces::default(),
             },
         };
         let mut clock = crate::capture::collector::script::ScriptClock::new();
