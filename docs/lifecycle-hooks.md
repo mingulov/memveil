@@ -69,7 +69,9 @@ object hashes and ring sizes in its narrow note
 verifies the tracing interfaces live and records measured
 identities. Anything else refuses with exit 3 naming the
 capability, for example
-`capability mapping-lifecycle unsupported by <profile-id>`,
+`capability mapping-lifecycle unsupported by <profile-id>`
+(the named profile, or one that marks it `unsupported`),
+`capability dma-paths unsupported: no usable profile for this guest declares it`,
 `binding failed: mismatch lc_object`, or
 `live check failed: ...`. Extra channels never run
 partial: without full binding or a passing live check the

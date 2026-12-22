@@ -18,8 +18,23 @@ what records now.
 Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
 
 All seven exposure capabilities have a record channel.
+Census, mapping-inventory and exposure-context attach no
+hook, so a profile need not declare them: they join any
+selection that a profile admits for its other
+capabilities. Their coverage rows name that profile and
+the platform cell of the guest. A profile that marks one
+of them `unsupported`, or declares hooks for it, still
+refuses.
+
+On an AMD SEV-SNP guest one recording carries the census,
+the record of memory given to and taken back from the
+host, the mapping inventory and the egress facts:
+
+    sudo memveil record --output DIR \
+        --capability census,object-lifetimes,mapping-inventory,exposure-context
+
 `record --capability census` runs a hookless
-sweep on profiles that declare it (candidate status:
+sweep (candidate status:
 pool files and event counts are read passively,
 semantics unproven) plus a direct-map traversal
 (attach-time interval baseline and close-time
@@ -30,7 +45,7 @@ and writes a 0.3.2 session with sweep and traversal
 coverage rows plus byte, count, and traversal
 baseline samples,
 `record --capability mapping-inventory` runs a hookless
-mapping scan on profiles that declare it (candidate
+mapping scan (candidate
 status: `/proc/iomem` and bus listings are read
 passively, semantics unproven) and writes a 0.3.2
 session with a coverage row, a count baseline sample,
@@ -49,7 +64,7 @@ locates the sweep's measured read span relative to capture start. That short
 snapshot is not a continuous description of the capture window.
 
 `record --capability exposure-context` runs a hookless
-egress resample on profiles that declare it (candidate
+egress resample (candidate
 status: swap, dump, hibernation, and module control
 files are read passively at open, one-second
 resamples, and close, semantics unproven) and writes a

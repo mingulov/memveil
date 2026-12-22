@@ -36,6 +36,11 @@ but the reader refused:
   sources, the journal block no longer shows their quality as its own.
 - `record` and `top` refuse `--device` together with the conversion journal.
   They used to finish a capture that could not be opened.
+- One recording can carry the census, object lifetimes, the mapping inventory
+  and the egress context together. The three without hooks no longer need a
+  declaration in the profile.
+- A default selection that no profile can record says which capability is
+  missing for this guest, instead of naming a profile for another platform.
 - Help and documentation give one statement of where live collection stands,
   and the [exposure coverage](exposure-coverage.md) page matches what ships.
 

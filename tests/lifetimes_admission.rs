@@ -10,9 +10,12 @@ use memveil::capture::lifetimes::{
     LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_preflight,
 };
 use memveil::capture::live::LiveWriter;
-use memveil::capture::run::{RecordOptions, decide_record, run_collector_with};
+use memveil::capture::run::{
+    HOOKLESS_CAPS, RecordOptions, SHARED_CAPS, ScanDecision, decide_record, run_collector_with,
+};
+use memveil::cli::doctor::{DoctorOptions, assess_doctor};
 use memveil::platform::evidence::{KernelInfo, detect_environment};
-use memveil::platform::profiles::parse_profile_bytes;
+use memveil::platform::profiles::{load_profiles, parse_profile_bytes};
 use memveil::platform::reader::open_evidence_reader;
 
 fn repo_root() -> std::path::PathBuf {
@@ -1036,6 +1039,255 @@ fn packaged_copy_selection_binds_passively() {
         preflight.ok,
         "lifetimes preflight clears: {}",
         preflight.reason
+    );
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+/// Decide one selection with the shipped profiles, as `record` does.
+fn decide_shipped(guest: &std::path::Path, caps: &str, profile: &str) -> ScanDecision {
+    let profiles_dir = repo_root().join("profiles");
+    let profiles_dir = profiles_dir.to_str().expect("utf-8");
+    let kernel = KernelInfo {
+        release: "7.0.0-test".to_string(),
+        arch: "x86_64".to_string(),
+    };
+    decide_record(
+        guest.to_str().expect("utf-8"),
+        &kernel,
+        &load_profiles(profiles_dir).expect("shipped profiles load"),
+        profile,
+        !profile.is_empty(),
+        "",
+        "",
+        "",
+        caps,
+        profiles_dir,
+        "",
+    )
+}
+
+/// Doctor options for one selection with the shipped profiles.
+fn shipped_doctor(guest: &std::path::Path, caps: &str, profile: &str) -> DoctorOptions {
+    DoctorOptions {
+        root: guest.to_str().expect("utf-8").to_string(),
+        profiles_dir: repo_root()
+            .join("profiles")
+            .to_str()
+            .expect("utf-8")
+            .to_string(),
+        as_json: false,
+        capabilities: caps.to_string(),
+        object: String::new(),
+        lc_object: String::new(),
+        cp_object: String::new(),
+        bridge: String::new(),
+        has_bridge: false,
+        profile: profile.to_string(),
+        has_profile: !profile.is_empty(),
+        journal_object: String::new(),
+        journal_callers: false,
+        host_object: String::new(),
+        host_profile: String::new(),
+        has_host_profile: false,
+        load_check: false,
+    }
+}
+
+const SNP_PROFILE: &str = "linux-7.0.14-x86-lifetimes-snp";
+
+#[test]
+fn snp_lifetimes_profile_admits_census() {
+    // One recording carries all four: with no profile named and with
+    // the SNP profile named, that profile is the one selected.
+    let guest = packaged_binding_root("shared-caps");
+    for profile in ["", SNP_PROFILE] {
+        let decision = decide_shipped(&guest, SHARED_CAPS, profile);
+        assert!(decision.ok, "{profile:?}: {}", decision.refusal);
+        assert_eq!(decision.kind, "candidate");
+        assert_eq!(decision.profile.profile_id, SNP_PROFILE);
+        for cap in SHARED_CAPS.split(',') {
+            assert!(
+                decision.selected_caps.split(',').any(|got| got == cap),
+                "{cap}: {}",
+                decision.selected_caps
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+#[test]
+fn doctor_and_record_agree_on_hookless_selections() {
+    // Doctor's whole-set verdict and record's decision admit the same
+    // selections, and doctor's rows name record's profile.
+    let guest = packaged_binding_root("doctor-agrees");
+    let mut selections = vec![
+        SHARED_CAPS.to_string(),
+        "object-lifetimes,dma-paths".to_string(),
+        "census,dma-paths,object-lifetimes".to_string(),
+    ];
+    selections.extend(HOOKLESS_CAPS.iter().map(|cap| cap.to_string()));
+    selections.extend(
+        HOOKLESS_CAPS
+            .iter()
+            .map(|cap| format!("{cap},object-lifetimes")),
+    );
+    for caps in &selections {
+        for profile in ["", SNP_PROFILE] {
+            let record = decide_shipped(&guest, caps, profile);
+            let doctor = assess_doctor(&shipped_doctor(&guest, caps, profile));
+            let leg = format!("{caps} under {profile:?}");
+            if !record.ok {
+                assert_eq!(doctor.verdict, "unavailable", "{leg}");
+                assert_eq!(
+                    doctor.summary,
+                    format!("unavailable: {}", record.refusal),
+                    "{leg}"
+                );
+                continue;
+            }
+            assert_eq!(
+                doctor.verdict, "ready-load-unchecked",
+                "{leg}: {}",
+                doctor.summary
+            );
+            assert_eq!(doctor.profile_id, record.profile.profile_id, "{leg}");
+            for row in &doctor.caps {
+                assert_eq!(
+                    row.status, "available-load-unchecked",
+                    "{leg} {}: {}",
+                    row.id, row.reason
+                );
+                assert_eq!(row.reason, record.reason, "{leg} {}", row.id);
+                if row.id == "census" {
+                    let want = format!(
+                        "admitted under profile {} ({})",
+                        record.profile.profile_id, record.kind
+                    );
+                    assert!(row.evidence.contains(&want), "{leg}: {:?}", row.evidence);
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+#[test]
+fn refusal_on_snp_never_names_a_tdx_profile() {
+    // A default selection no profile covers names what is missing for
+    // this guest, not the last profile that was tried.
+    let guest = packaged_binding_root("refusal-names");
+    for (caps, want) in [
+        (
+            "object-lifetimes,dma-paths",
+            "capability object-lifetimes unsupported: no usable profile for this guest declares it \
+             together with dma-paths",
+        ),
+        (
+            "census,object-lifetimes,shared-buffers",
+            "capability object-lifetimes unsupported: no usable profile for this guest declares it \
+             together with shared-buffers",
+        ),
+        (
+            "dma-paths,shared-buffers",
+            "capability dma-paths unsupported: no usable profile for this guest declares it \
+             together with shared-buffers",
+        ),
+    ] {
+        let out = guest.parent().expect("scratch parent").join("cap");
+        let opts = RecordOptions {
+            output: out.to_str().expect("utf-8").to_string(),
+            capabilities: caps.to_string(),
+            ..Default::default()
+        };
+        let result = run_collector_with(
+            guest.to_str().expect("utf-8"),
+            repo_root().join("profiles").to_str().expect("utf-8"),
+            opts,
+            &mut LiveWriter::new(),
+        );
+        assert_eq!(result.exit_code, 3, "{caps}: {}", result.diagnostic);
+        assert_eq!(result.diagnostic, want, "{caps}");
+        assert!(!out.exists(), "{caps}: zero output");
+    }
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+#[test]
+fn refusal_on_an_unknown_platform_names_no_platform() {
+    // The guest node is denied, as for a user who is not root: the
+    // refusal claims nothing about this guest and names no profile.
+    let guest = packaged_binding_root("refusal-unknown");
+    let meta = guest.join("meta.txt");
+    let text = std::fs::read_to_string(&meta).expect("meta reads");
+    std::fs::write(&meta, format!("{text}denied=/dev/sev-guest\n")).expect("meta writes");
+    let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
+    assert_eq!(detect_environment(&reader).guest.tech, "unknown");
+    let decision = decide_shipped(&guest, "object-lifetimes,dma-paths", "");
+    assert!(!decision.ok);
+    assert_eq!(
+        decision.refusal,
+        "capability dma-paths unsupported: no usable profile declares it together with \
+         object-lifetimes"
+    );
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+#[test]
+fn refusal_names_no_other_platform_when_a_profile_says_unsupported() {
+    // A TDX profile that marks a capability unsupported is still the
+    // wrong profile to name on an SNP guest.
+    let guest = packaged_binding_root("refusal-declared");
+    let raw = std::fs::read(repo_root().join("profiles/linux-7.0.14-x86-lifetimes-tdx.json"))
+        .expect("TDX doc reads");
+    let mut doc = parse_profile_bytes(&raw).expect("TDX doc parses");
+    for cap in &mut doc.caps {
+        if cap.id == "copy-actual" {
+            cap.status = "unsupported".to_string();
+        }
+    }
+    let decision = decide_record(
+        guest.to_str().expect("utf-8"),
+        &KernelInfo {
+            release: "7.0.0-test".to_string(),
+            arch: "x86_64".to_string(),
+        },
+        &[doc],
+        "",
+        false,
+        "",
+        "",
+        "",
+        "copy-actual",
+        repo_root().join("profiles").to_str().expect("utf-8"),
+        "",
+    );
+    assert!(!decision.ok);
+    assert_eq!(
+        decision.refusal,
+        "capability copy-actual unsupported: no usable profile for this guest declares it"
+    );
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+#[test]
+fn doctor_row_stays_unsupported_when_no_profile_declares_it() {
+    // The row's status does not depend on which wording refused it.
+    let guest = packaged_binding_root("doctor-unsupported");
+    let dir = guest.parent().expect("scratch parent").join("profiles");
+    std::fs::create_dir_all(&dir).expect("profiles dir");
+    let name = "linux-7.0.14-x86-lifetimes-snp.json";
+    std::fs::copy(repo_root().join("profiles").join(name), dir.join(name)).expect("doc copies");
+    std::fs::write(dir.join("manifest.txt"), format!("{name}\n")).expect("manifest writes");
+    let mut opts = shipped_doctor(&guest, "dma-paths", "");
+    opts.profiles_dir = dir.to_str().expect("utf-8").to_string();
+    let report = assess_doctor(&opts);
+    assert_eq!(report.verdict, "unavailable");
+    assert_eq!(report.caps[0].status, "unsupported");
+    assert_eq!(report.caps[0].reason_code, "unsupported");
+    assert_eq!(
+        report.caps[0].reason,
+        "capability dma-paths unsupported: no usable profile for this guest declares it"
     );
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
