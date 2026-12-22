@@ -6,7 +6,7 @@
     "session_output": "0.1.4",
     "event_output": "0.1.2",
     "report_output": "0.1.4",
-    "note": "Planning freeze only. No runtime reader consumes this catalog yet; every planned or reserved entry refuses honestly until its capability ships with test evidence."
+    "note": "No runtime reader consumes this catalog. Capability statuses follow the current product; the source rows, platform lists and output versions are the 0.3.0 planning freeze and say nothing about today."
   },
   "capabilities": [
     {
@@ -38,13 +38,14 @@
       "kind": "journal",
       "status": "reserved",
       "requires_attempt_hook": false,
-      "description": "Reserved conversion-observation channel name; refuses until the journal ships."
+      "description": "Reserved conversion-observation channel name; refuses as having no record channel."
     },
     {
       "id": "conversion-journal",
       "kind": "journal",
-      "status": "reserved",
+      "status": "implemented",
       "requires_attempt_hook": false,
+      "since": "0.4.0",
       "description": "Opt-in conversion request/result journal. Parses; refuses without an admitted profile bound to the host's exact config, BTF, and object. The frozen 0.2.0 schemas ship for contract reference."
     },
     {
@@ -58,33 +59,33 @@
     {
       "id": "object-lifetimes",
       "kind": "exposure",
-      "status": "planned",
+      "status": "implemented",
       "requires_attempt_hook": false,
-      "planned": "0.4.0",
+      "since": "0.4.0",
       "description": "Qualified region/object identity, lifetime and expected cleanup obligations."
     },
     {
       "id": "dma-paths",
       "kind": "exposure",
-      "status": "planned",
+      "status": "implemented",
       "requires_attempt_hook": false,
-      "planned": "0.4.0",
+      "since": "0.4.0",
       "description": "Persistent coherent DMA and virtio queue coverage plus operation-specific path evidence."
     },
     {
       "id": "shared-buffers",
       "kind": "exposure",
-      "status": "planned",
+      "status": "implemented",
       "requires_attempt_hook": false,
-      "planned": "0.4.0",
+      "since": "0.4.0",
       "description": "Explicit shared heaps and DMA-BUF retention with admitted shared origin."
     },
     {
       "id": "host-interfaces",
       "kind": "exposure",
-      "status": "planned",
+      "status": "implemented",
       "requires_attempt_hook": false,
-      "planned": "0.4.0",
+      "since": "0.4.0",
       "description": "Guest/host interface metadata: GHCB and exception interfaces, TDX conversions, VMBus channels."
     },
     {
@@ -98,9 +99,9 @@
     {
       "id": "exposure-context",
       "kind": "exposure",
-      "status": "planned",
+      "status": "implemented",
       "requires_attempt_hook": false,
-      "planned": "0.4.0",
+      "since": "0.4.0",
       "description": "Relevant egress, control and configuration facts and changes."
     }
   ],
@@ -114,7 +115,7 @@
   "request_refusals": {
     "conversion-journal": {
       "exit": 3,
-      "reason": "Parses; refuses as having no record channel."
+      "reason": "Parses; refuses without an admitted profile."
     },
     "conversion-observe": {
       "exit": 3,
@@ -123,9 +124,7 @@
     "planned-exposure": {
       "exit": 3,
       "reason": "Parses; refuses as having no record channel until the adapter ships.",
-      "applies_to": [
-        "object-lifetimes"
-      ]
+      "applies_to": []
     }
   },
   "platforms": [

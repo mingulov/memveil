@@ -1607,7 +1607,12 @@ mod tests {
                     ordinary.push(id);
                 }
                 "journal" => {
-                    assert_eq!(status, "reserved", "id {id}");
+                    let want = if id == CAP_CONVERSION_JOURNAL {
+                        "implemented"
+                    } else {
+                        "reserved"
+                    };
+                    assert_eq!(status, want, "id {id}");
                     journal.push(id);
                 }
                 "exposure" => match status.as_str() {

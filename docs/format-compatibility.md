@@ -85,21 +85,26 @@ from these formats.
 
 ## Reserved versions (planned, unavailable)
 
-- Report 0.3.0 is produced when a policy evaluated, carrying the
-  report body plus policy_results verdicts, and only then (see
-  [exposure policy](exposure-policy.md)); without a policy, reports
-  stay on 0.1.4 (0.2.0 for journal captures). What stays reserved
-  is the full exposure-records rendering in
-  [exposure coverage](exposure-coverage.md): no report version carries
-  exposure records yet — readers find them in session.json exposure
-  and events.ndjson exposure_fact lines, as the report limitation
-  note says. Session and event 0.3.0 are current
-  instead of reserved: readers accept them and exposure captures
-  produce them (fact lines only for events; other records keep
-  their versions per record). The [policy reader](exposure-policy.md)
-  accepts exposure policies 0.2.0 and 0.1.0. Policy 0.3.0 specifies
-  a directional copy cap over a whole capture. No schema number may
-  be reused. The schema file of a dropped version is removed with its reader.
+- Report rendering of the exposure records themselves
+  ([exposure coverage](exposure-coverage.md)) is reserved. Report
+  0.4.0 summarizes them; the records are in the session.json
+  exposure block and the events.ndjson exposure_fact lines, as the
+  report limitation note says.
+
+## Versions by use
+
+- A report is 0.2.0 for a journal capture, 0.4.0 when it carries
+  exposure observations, 0.3.0 when only a policy evaluated (see
+  [exposure policy](exposure-policy.md)), and 0.1.4 otherwise.
+- Exposure captures write session 0.3.2, 0.3.3 or 0.3.4 and event
+  0.3.0 for exposure fact lines; other records keep their own
+  versions. There is no session 0.3.0 any more.
+- The [policy reader](exposure-policy.md) accepts exposure policies
+  0.2.0 and 0.1.0. Policy 0.3.0 specifies a directional copy cap
+  over a whole capture.
+
+No schema number may be reused. The schema file of a dropped version
+is removed with its reader.
 
 The [integrity and recovery contract](capture-integrity.md) specifies the
 required fields, literal-byte verification, quality demotion, durable

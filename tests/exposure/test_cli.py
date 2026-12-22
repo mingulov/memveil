@@ -138,14 +138,13 @@ FORBIDDEN_CONCLUSIONS = (
 # catalog edit cannot silently move an id.
 ORDINARY = ("attempt-trace", "mapping-lifecycle", "copy-actual")
 JOURNAL = ("conversion-observe", "conversion-journal")
-PLANNED = ("object-lifetimes", "dma-paths",
-           "shared-buffers", "host-interfaces",
-           "exposure-context")
+PLANNED = ()
 # Planned ids whose adapter shipped: they select cleanly
 # instead of refusing channel-less. Mirrors the model's
 # SHIPPED_ADAPTERS; each capability batch extends both.
 SHIPPED = ("census", "mapping-inventory", "exposure-context",
-          "dma-paths", "shared-buffers", "host-interfaces")
+          "object-lifetimes", "dma-paths", "shared-buffers",
+          "host-interfaces")
 DEFAULT_IDS = ("attempt-trace",)
 
 # Device names are 1..256 characters, mirroring the
@@ -342,8 +341,10 @@ def test_expected_ids_match_catalog():
             if kinds[cap] == ("ordinary", "implemented")} \
         == set(ORDINARY), "oracle ordinary ids drifted"
     assert {cap for cap in kinds
-            if kinds[cap] == ("journal", "reserved")} \
+            if kinds[cap][0] == "journal"} \
         == set(JOURNAL), "oracle journal ids drifted"
+    assert kinds["conversion-observe"] == ("journal", "reserved")
+    assert kinds["conversion-journal"] == ("journal", "implemented")
     assert {cap for cap in kinds
             if kinds[cap] == ("exposure", "planned")} \
         == set(PLANNED), "oracle planned ids drifted"
