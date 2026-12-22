@@ -1264,6 +1264,7 @@ fn host_only_recording_prints_ready_after_it_opens() {
 struct SlowHost {
     inner: FixtureHost,
     time: Rc<Cell<u64>>,
+    refuse_open: bool,
 }
 
 impl HostKernel for SlowHost {
@@ -1275,6 +1276,12 @@ impl HostKernel for SlowHost {
         self.inner.attach()
     }
     fn control(&mut self, value: &[u8]) -> OpOut {
+        if self.refuse_open {
+            return OpOut {
+                ok: false,
+                message: "scripted".to_string(),
+            };
+        }
         self.inner.control(value)
     }
     fn poll(&mut self, timeout_ms: i64) -> HostPoll {
@@ -1322,6 +1329,7 @@ fn a_slow_host_attach_keeps_the_whole_duration() {
     let mut host = SlowHost {
         inner: FixtureHost::new_relative(Vec::new(), vec![0u64; HOST_NATIVE_COUNTERS]),
         time: Rc::clone(&time),
+        refuse_open: false,
     };
     let result = collector.run_with_host(
         &mut host,
@@ -1338,4 +1346,33 @@ fn a_slow_host_attach_keeps_the_whole_duration() {
         (10_000_000_000..10_500_000_000).contains(&after),
         "{after} ns after ready"
     );
+}
+
+#[test]
+fn a_host_channel_that_fails_to_open_prints_no_ready() {
+    let time = Rc::new(Cell::new(0));
+    let ready = Rc::new(Cell::new(0));
+    let out = scratch("refused").join("cap");
+    let readiness = ghcb_ready();
+    let mut collector = Collector::new(host_config(
+        out.to_str().expect("utf-8"),
+        HostLoader::Ghcb,
+        &readiness.cell.clone(),
+        &readiness.profile_id.clone(),
+    ));
+    collector.set_ready_out(Box::new(StampSink(Rc::clone(&time), Rc::clone(&ready))));
+    let mut host = SlowHost {
+        inner: FixtureHost::new_relative(Vec::new(), vec![0u64; HOST_NATIVE_COUNTERS]),
+        time: Rc::clone(&time),
+        refuse_open: true,
+    };
+    let result = collector.run_with_host(
+        &mut host,
+        readiness,
+        &mut SharedClock(Rc::clone(&time)),
+        &mut QuietSignal,
+        &mut LiveWriter::new(),
+    );
+    assert_ne!(result.exit_code, 0);
+    assert_eq!(ready.get(), 0, "no ready line: {}", result.diagnostic);
 }

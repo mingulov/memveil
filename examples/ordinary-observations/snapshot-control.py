@@ -79,7 +79,7 @@ def unique(items, error):
     return items[0]
 
 
-def confirm(session, report, ready, phases, duration):
+def confirm(session, report, ready, phases, duration, listening=0):
     capture = session["capture"]
     integrity = report["integrity"]
     start, end = (ns(capture["window"][key]) for key in ("start_ns", "end_ns"))
@@ -120,7 +120,8 @@ def confirm(session, report, ready, phases, duration):
         require(name == expected_name and marks == expected_marks and cursor <= left <= right,
                 "owner phases or mark polarity did not match")
         cursor = right
-    require(phases[2][2] < min(low, start + duration*NS)
+    # The recorder counts duration from its ready line, no earlier than either value.
+    require(phases[2][2] < min(low, max(start, listening) + duration*NS)
             and end <= phases[3][1], "owner marks did not straddle the snapshot and capture close")
     return {
         "schema": "memveil-owned-snapshot-control-v1",
@@ -163,10 +164,14 @@ def read_ready(path):
 
 
 def await_ready(record, path):
+    """The ready line, and a clock value from before the recorder wrote it (0 if unknown)."""
     stop = now() + 30*NS
+    listening = 0
     while record.poll() is None and now() < stop:
+        read_at = now()
         if ready := read_ready(path):
-            return ready
+            return ready, listening
+        listening = read_at
         time.sleep(0.01)
     raise ValueError("recorder never confirmed readiness")
 
@@ -210,7 +215,7 @@ def run(binary, profiles, scratch, duration):
                 stdout=out, stderr=err, start_new_session=True,
             ) as record:
                 try:
-                    ready = await_ready(record, ready_log)
+                    ready, listening = await_ready(record, ready_log)
                     views = []
                     def process_views():
                         views.extend(map_issuance(backing, stack, data, p) for p in positions)
@@ -244,7 +249,7 @@ def run(binary, profiles, scratch, duration):
                                     timeout=30, check=False)
         require(replay.returncode == 0, "native verified report refused")
         return confirm(json.loads(read_small(capture/"session.json", 16*1024*1024)),
-                       json.loads(read_small(rendered, 16*1024*1024)), ready, phases, duration)
+                       json.loads(read_small(rendered, 16*1024*1024)), ready, phases, duration, listening)
 
 
 def main():

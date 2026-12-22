@@ -1990,6 +1990,54 @@ fn late_journal_names_the_delay() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A replay refresh ends before the capture does, so it states the open
+/// time up to its own horizon.
+#[test]
+fn interim_refreshes_state_the_open_time_so_far() {
+    let mut events = String::new();
+    for (seq, ts_ns) in [(0, 11100000000), (1, 12100000000)] {
+        let mut line = StagedLine::admitted(seq, seq + 1);
+        line.entry_ns = ts_ns - 90;
+        line.ts_ns = ts_ns;
+        events.push_str(&line.render("journal-late-top"));
+    }
+    let dir = stage_journal(
+        "late-top",
+        "journal-late-top",
+        &events,
+        &[
+            LONG_WINDOW[0],
+            LONG_WINDOW[1],
+            LATE_START,
+            (ADMISSION_END, "\"admission_end_ns\": \"21000000000\""),
+        ],
+    );
+    let out = run_top_dir(&dir, &["--full", "--no-wait"]);
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    let block = |at: &str| {
+        let header = format!("@ {at} ns");
+        text.split("--- refresh ")
+            .find(|block| block.lines().next().is_some_and(|l| l.contains(&header)))
+            .unwrap_or_else(|| panic!("no refresh {header}: {text}"))
+    };
+    for (at, wanted) in [
+        ("2000000000", "(journal open time unavailable: not_opened)"),
+        (
+            "11000000000",
+            "in 0.28 s (journal opened 9.72 s after the start of the 10.00 s recording)",
+        ),
+        (
+            "21310000000",
+            "in 10.28 s (journal opened 9.72 s after the start of the 20.31 s recording)",
+        ),
+    ] {
+        let wanted = format!("unmatched exits {wanted}");
+        assert!(block(at).contains(&wanted), "{at}: {}", block(at));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn only_an_opening_past_100_ms_is_named() {
     // Each journal is more than 100 ms short of the 1.50 s recording.

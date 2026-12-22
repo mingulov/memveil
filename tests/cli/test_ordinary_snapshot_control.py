@@ -88,6 +88,25 @@ class NativeSnapshotControl(unittest.TestCase):
                 with self.assertRaises((ValueError, KeyError)):
                     self.module["confirm"](session, report, ready, phases, duration)
 
+    def test_a_late_readiness_moves_the_duration_cutoff(self):
+        session, report, ready, phases, duration = native()
+        low, high, end = map(str, (3*N+210, 3*N+225, 3*N+240))
+        session["capture"]["window"]["end_ns"] = end
+        session["exposure"]["baseline_samples"][0].update(start_time=low, end_time=high)
+        observations = report["observations"]
+        observations["samples"][0].update(start_ns=low, end_ns=high)
+        observations["sources"][0].update(start_ns=low, end_ns=str(3*N+226))
+        phases[2] = ("early-last-view-closed", 111, 3*N+150, (False, True))
+        phases[3] = ("after-capture", 3*N+241, 3*N+246, (False, True))
+        phases[4] = ("late-last-view-closed", 3*N+247, 3*N+251, (False, False))
+        confirm = self.module["confirm"]
+        # The close is past attach plus duration, but not past readiness plus duration.
+        with self.assertRaises(ValueError):
+            confirm(session, report, ready, phases, duration)
+        confirm(session, report, ready, phases, duration, 200)
+        with self.assertRaises(ValueError):
+            confirm(session, report, ready, phases, duration, 150)
+
     def test_rejects_wrong_polarity_missing_phase_and_exact_half_open_boundaries(self):
         for case in ("startup", "same-sweep-start", "nominal-cutoff-after-shifted-sweep",
                      "early-post-capture", "wrong-marks", "missing-phase"):

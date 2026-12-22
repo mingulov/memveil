@@ -68,7 +68,7 @@ that is more than 100 ms shorter than the recording, it also gives the
 recording's length. If the journal opened more than 100 ms after the start, it
 says how long after. Without a recorded
 opening or closing time it says that the open time is unavailable, and why. A
-checkpoint taken while the journal was open counts up to its end.
+checkpoint or a `top` replay refresh counts up to its own end.
 
 ## Source meaning and named profiles
 

@@ -73,11 +73,15 @@ def ready_from(path):
 
 
 def wait_ready(record, path):
+    """The ready line, and a clock value from before the recorder wrote it (0 if unknown)."""
     stop = now() + 30 * NS
+    listening = 0
     while record.poll() is None and now() < stop:
         try:
+            read_at = now()
             if ready := ready_from(path):
-                return ready
+                return ready, listening
+            listening = read_at
         except ValueError:
             break
         time.sleep(0.01)
@@ -138,7 +142,7 @@ def bounded(argv, stdout, stderr, timeout):
             return wait(process, timeout)
 
 
-def prove(session, report, ready, before, after, duration):
+def prove(session, report, ready, before, after, duration, listening=0):
     capture = session["capture"]
     integrity = report["integrity"]
     window = capture["window"]
@@ -155,8 +159,8 @@ def prove(session, report, ready, before, after, duration):
         return "unexpected-end-reason", {}
     if not 0 < start <= before < after < end:
         return "outside-capture-window", {}
-    # The recorder counts duration from ready, at or after start; this bound is the stricter one.
-    if after >= start + duration * NS:
+    # The recorder counts duration from its ready line, no earlier than either value.
+    if after >= max(start, listening) + duration * NS:
         return "outside-requested-window", {}
     return None, {
         "workload_bytes": READ_BYTES,
@@ -341,7 +345,7 @@ def experiment(args, output, storage, phase=None):
             stdout=out, stderr=err, start_new_session=True,
         )
         try:
-            ready = wait_ready(record, stdout)
+            ready, listening = wait_ready(record, stdout) or (None, 0)
             reason = None
             if ready is None:
                 reason = "no-unique-readiness"
@@ -431,7 +435,7 @@ def experiment(args, output, storage, phase=None):
             return "no-unique-readiness", details
     except ValueError:
         return "no-unique-readiness", details
-    reason, proof = prove(session, report, ready, before, after, args.duration)
+    reason, proof = prove(session, report, ready, before, after, args.duration, listening)
     if phase is not None:
         proof.pop("workload_bytes", None)
     if reason is None and args.observe_after_ms is not None:

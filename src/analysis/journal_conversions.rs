@@ -136,6 +136,18 @@ impl JournalOpen {
             },
         }
     }
+
+    /// As seen at a replay horizon: a later opening or closing has not happened yet.
+    fn until(&mut self, horizon_ns: u64) {
+        if self.start_ns.is_some_and(|start| start > horizon_ns) {
+            self.start_ns = None;
+            self.end_ns = None;
+            self.reason = "not_opened".to_string();
+        } else if self.end_ns.is_some_and(|end| end > horizon_ns) {
+            self.end_ns = None;
+            self.reason = "admission_open".to_string();
+        }
+    }
 }
 
 /// One finished journal reduction: report shell plus journal measurements.
@@ -356,6 +368,7 @@ impl JournalAnalyzer {
         let mut summary = self.summary();
         if !whole {
             summary.losses.clear();
+            summary.open.until(end_ns);
         }
         let mut out = Report {
             session_id: self.session.session_id.clone(),
