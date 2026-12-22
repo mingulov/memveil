@@ -8,7 +8,7 @@ use crate::capture::direct_map::{
 use crate::model::{
     exposure::{BaselineSample, CoverageSource, Quality},
     report::Report,
-    session::{Session, SessionExposure},
+    session::{GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION, Session, SessionExposure},
 };
 
 const PAGES_PER_2M: u64 = 512;
@@ -153,9 +153,22 @@ fn closing_sweep(session: &Session) -> Option<Sweep> {
     })
 }
 
+/// The hypervisor states isolation and every guest source was read, so
+/// root would show nothing more.
+fn only_hypervisor_states(session: &Session) -> bool {
+    session.evidence.iter().any(|item| {
+        item.source == HYPERVISOR_ISOLATION && !item.interpretation.ends_with(GUEST_SOURCE_UNREAD)
+    })
+}
+
 /// What to do about a refusal, from what the recording holds.
 pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
     match why {
+        "platform-not-supported"
+            if session.env_detection == "unverified" && only_hypervisor_states(session) =>
+        {
+            "The hypervisor states isolation, not attested, and this guest's kernel does not show it. The total is not supported there."
+        }
         "platform-not-supported" if session.env_detection == "unverified" => {
             "The guest type was not identified. If the recording ran without root, record again with sudo."
         }

@@ -94,7 +94,7 @@ isolation, so nothing changes there.
 | `hyperv-isolation:none` | No isolation stated; the guest is identified as before |
 | `hyperv-isolation:snp`, `:tdx` | SNP or TDX isolation stated |
 | `hyperv-isolation:vbs` | VBS isolation stated. It is not memory encryption |
-| `hyperv-isolation:unknown:N` | A type MemVeil does not know; `unread` when Hyper-V does not offer the type leaf |
+| `hyperv-isolation:unknown:N` | A type MemVeil does not know |
 | `hyperv-paravisor:present`, `:absent` | Whether a paravisor is stated |
 
 The hypervisor states this. It is not the guest kernel's own evidence and it is
@@ -104,8 +104,9 @@ not attested, so it never identifies a guest as SNP or TDX:
   adds a note with the stated isolation. A capture has environment mode
   `unknown`, detection `unverified`, and the report's environment line shows
   `hypervisor-isolation=...` with who stated it.
-- A guest its own kernel identifies keeps its type. If the hypervisor states a
-  different one, the guest is `unknown` with a conflict.
+- A guest its own kernel identifies keeps its type and is recorded under the
+  platform label `hyper-v`, also when `/sys/bus/vmbus` is missing. If the
+  hypervisor states a different type, the guest is `unknown` with a conflict.
 
 What such a guest can record:
 
@@ -120,7 +121,8 @@ What such a guest can record:
   guest type the kernel shows. The stated paravisor does not satisfy a profile
   that requires one. The conversion functions they watch may also do nothing
   behind a paravisor.
-- MemVeil gives no total of the memory the host can read there.
+- MemVeil gives no total of the memory the host can read there; the assessment
+  says `platform-not-supported`.
 
 This was checked on ordinary Hyper-V guests and with synthetic CPUID leaves.
 It has not been run on an Azure confidential VM or any other isolated Hyper-V

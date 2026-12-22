@@ -156,6 +156,8 @@ fn non_snp_guest_withholds_the_total() {
         ("none", "kernel_reported", "ordinary-linux"),
         ("sev", "kernel_reported", "ordinary-linux"),
         ("unknown", "unverified", "unverified"),
+        // Isolation only the hypervisor states.
+        ("unknown", "unverified", "hyper-v"),
         ("sev_snp", "conflicting", "sev-snp"),
         ("none", "kernel_reported", "sev-snp"),
     ] {
@@ -389,6 +391,30 @@ fn next_step_of_every_other_refusal() {
     assert!(!known.contains("sudo"), "{known}");
     let hidden = platform("unknown", "unverified");
     assert!(hidden.contains("sudo"), "{hidden}");
+    // Root cannot make the kernel show what a paravisor hides.
+    let stated = |text: &str| {
+        let (rep, mut session) = guest();
+        session.env_mode = "unknown".into();
+        session.env_detection = "unverified".into();
+        session.evidence.push(crate::model::session::EvidenceItem {
+            item_type: "provenance".into(),
+            source: "guest.hypervisor_isolation".into(),
+            interpretation: text.into(),
+        });
+        next(&(rep, session))
+    };
+    let isolated = "snp paravisor=present (stated by the hypervisor, not attested)";
+    let hypervisor = stated(isolated);
+    assert!(
+        hypervisor.contains("hypervisor states isolation"),
+        "{hypervisor}"
+    );
+    assert!(hypervisor.contains("not attested"), "{hypervisor}");
+    assert!(hypervisor.contains("not supported"), "{hypervisor}");
+    assert!(!hypervisor.contains("sudo"), "{hypervisor}");
+    // An unread guest source may still identify the guest.
+    let unread = stated(&format!("{isolated}; some guest evidence unreadable"));
+    assert!(unread.contains("sudo"), "{unread}");
     // Without a census nothing says whether SNP runs under Hyper-V.
     let census = next(&edited(|e| *e = SessionExposure::default()));
     assert!(census.contains("--capability census"), "{census}");
