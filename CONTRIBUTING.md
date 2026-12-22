@@ -47,6 +47,12 @@ CI runs it on 6.0, 6.12 and 7.2 and on the
 runner's own kernel. A parse-only test cannot see
 what the verifier refuses.
 
+A change to the direct-map sweep also needs
+`tools/vm-sweep`: it runs a live sweep in a guest,
+with `--la57` on an emulated CPU with 5-level page
+tables, and with `--witness` against the count of
+an independent kernel module.
+
 ## Style and scope
 
 - Keep changes scoped to this repository;
