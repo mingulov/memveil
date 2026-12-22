@@ -1390,7 +1390,7 @@
         },
         "returned_unseen_pages": {
           "$ref": "#/$defs/u64",
-          "description": "Pages returned whose share was not seen: shared before the recording."
+          "description": "Pages returned without a share seen: shared before the recording, or never shared."
         },
         "crosscheck": {
           "enum": [

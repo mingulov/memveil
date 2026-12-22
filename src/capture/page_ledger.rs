@@ -8,7 +8,7 @@ use super::direct_map::{DirectMapStored, SweepPlan, TraversalBackend, TraversalO
 use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
 use crate::model::sharing::{COMPARED, COMPLETE, MAX_SHARED_RANGES, SharedRange, Sharing};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// Where the direct map starts, and which of its pages the sweeps read.
 #[derive(Clone, Copy)]
@@ -164,6 +164,11 @@ struct Book {
     unseen: u64,
     /// A return without a seen share named pages of another mapping.
     unseen_elsewhere: bool,
+    /// Pages still shared, and those of them that another mapping named.
+    open: u64,
+    open_elsewhere: u64,
+    /// A call may have changed other pages than its address says.
+    ambiguous: bool,
 }
 
 impl Book {
@@ -190,6 +195,7 @@ impl Book {
     fn apply(&mut self, call: &Call) -> i128 {
         let runs = self.take(call.first, call.end);
         let len = |(start, stop, _): &(u64, u64, State)| stop - start;
+        self.ambiguous |= self.may_name_others(call, &runs);
         let named: u64 = runs.iter().map(len).sum();
         let unnamed = call.end - call.first - named;
         if !call.ok {
@@ -217,6 +223,10 @@ impl Book {
                 }
                 row.last_return = Some((call.entry, call.exit));
                 closed += stop - start;
+                self.open -= stop - start;
+                if self.places[range] != Place::Direct {
+                    self.open_elsewhere -= stop - start;
+                }
             }
             self.runs.insert(call.first, (call.end, State::Private));
             self.returned += closed;
@@ -259,8 +269,44 @@ impl Book {
             });
             self.places.push(call.place);
             self.shared += pages;
+            self.open += pages;
+            if call.place != Place::Direct {
+                self.open_elsewhere += pages;
+            }
         }
         i128::from(pages)
+    }
+
+    /// An address outside the direct map can name other memory after its first
+    /// share and return. And a return there, or one of the direct map while a
+    /// share from elsewhere is open, can belong to a range it does not name.
+    fn may_name_others(&self, call: &Call, runs: &[(u64, u64, State)]) -> bool {
+        let elsewhere = call.place != Place::Direct;
+        let mut named = BTreeSet::new();
+        let mut used = false;
+        for (_, _, state) in runs {
+            match state {
+                State::Open { range, .. } => {
+                    named.insert(*range);
+                    used |= call.share;
+                }
+                State::Private => used = true,
+            }
+        }
+        if elsewhere && used {
+            return true;
+        }
+        let own: u64 = named
+            .into_iter()
+            .filter(|range| elsewhere || self.places[*range] != Place::Direct)
+            .map(|range| self.ranges[range].pages - self.ranges[range].returned_pages)
+            .sum();
+        let open = if elsewhere {
+            self.open
+        } else {
+            self.open_elsewhere
+        };
+        !call.share && open > own
     }
 
     /// A page can have two addresses: a return at the other one looks like a
@@ -406,19 +452,9 @@ impl PageLedger {
                 // The kernel may have changed some of the pages.
                 gap.get_or_insert("share-failed");
             }
-            let before = book.shared;
-            let change = book.apply(call);
-            // Another mapping can reuse an address for other memory.
-            if call.share
-                && call.ok
-                && call.place != Place::Direct
-                && book.shared - before < call.end - call.first
-            {
-                gap.get_or_insert(elsewhere(call.place));
-            }
-            comparison.add(call, change);
+            comparison.add(call, book.apply(call));
         }
-        if book.may_hide_a_return() {
+        if book.ambiguous || book.may_hide_a_return() {
             gap.get_or_insert(elsewhere(if self.direct.is_some() {
                 Place::Other
             } else {
@@ -494,11 +530,15 @@ impl Comparison {
             return;
         };
         if call.exit < sweeps.opening.0 || call.entry > sweeps.closing.1 {
+            // Before or after both sweeps: they do not show what it did.
+            if !call.share && !call.ok {
+                self.sweeps = Err("failed-call");
+            }
             return;
         }
         if call.entry <= sweeps.opening.1 || call.exit >= sweeps.closing.0 {
             self.sweeps = Err("operation-during-a-sweep");
-        } else if call.place != Place::Direct && (change != 0 || !call.ok) {
+        } else if call.place != Place::Direct {
             self.sweeps = Err(elsewhere(call.place));
         } else {
             self.net += change;
