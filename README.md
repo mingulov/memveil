@@ -214,7 +214,8 @@ programs (`crates/ebpf/`, GPL-2.0-only), the shared
 eBPF-side tables (`crates/ebpf-common/`,
 GPL-2.0-or-later), and the test-only oracle kernel
 modules (`tests/kernel/memveil_dma_oracle.c`,
-`tests/kernel/memveil_region_oracle.c`, and
+`tests/kernel/memveil_region_oracle.c`,
+`tests/kernel/memveil_shared_witness.c`, and
 `tests/kernel/Makefile`, GPL-2.0-only). License texts are in
 `LICENSES/`. Every first-party source file carries an
 SPDX header. Redistributed third-party components, with
