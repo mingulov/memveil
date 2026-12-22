@@ -50,9 +50,10 @@ use crate::cli::durations::parse_duration_ns_with_millis;
 use crate::cli::record::parse_record_args;
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, MAX_RENDERED_BYTES,
-    analysis_error_text, check_rendered_size, exit_for_report, expand_flag_eq, expand_flag_eq_os,
-    parse_limit, parse_limit_bytes, refusal_stderr_lines, sanitize_diagnostic,
-    write_capture_location, write_stderr, write_stderr_trusted,
+    PROFILES_LOAD_PREFIX, analysis_error_text, check_rendered_size, exit_for_report,
+    expand_flag_eq, expand_flag_eq_os, parse_limit, parse_limit_bytes, profiles_manifest_missing,
+    profiles_refused, refusal_stderr_lines, sanitize_diagnostic, write_capture_location,
+    write_stderr, write_stderr_trusted,
 };
 use crate::model::event::Event;
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
@@ -234,6 +235,8 @@ pub fn top_usage() -> String {
         "Live top and replay show the journal only on its own; record it\n",
         "with other capabilities and read it with memveil report.\n",
         "Journal callers are off by default; provisional profiles refuse.\n",
+        "--profile takes a shipped id, else a file. Name a file with a\n",
+        "path: ./my-host.json.\n",
         "\n",
         "Replay the capture in DIR: the common case is memveil top DIR,\n",
         "printing one short headline block per interval of capture time\n",
@@ -1505,6 +1508,13 @@ pub fn run_top_live(opts: &TopOptions) -> i64 {
     let mut writer =
         TeeWriter::<StdoutSink, TopLiveAnalyzer>::new(template, opts.interval_ns, sink);
     let result = run_collector_with("", &profiles_dir, opts.live.clone(), &mut writer);
+    if result.exit_code == EXIT_REFUSAL
+        && result.outcome.is_empty()
+        && result.diagnostic.starts_with(PROFILES_LOAD_PREFIX)
+        && profiles_manifest_missing(&profiles_dir)
+    {
+        return profiles_refused("top", &profiles_dir, &result.diagnostic);
+    }
     if result.outcome == "finalized" {
         // A published capture lands root-owned under sudo; hand it to
         // the invoking user. Warn-only: the capture stands whatever

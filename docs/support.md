@@ -305,9 +305,10 @@ preflight notes.
   requested object hashes, and records the product version and smoke workload.
   It does not hash the executable or the entire profile document, and never
   claims `validated`. See [receipt limits](policy.md#qualify-receipts-no-expiry-date-binding-bound-life).
-  Only manifest-listed documents are
-  visible: register a new reference file in the active
-  profiles directory's `manifest.txt` first. Without
+  Automatic selection sees only documents the manifest
+  lists: register a new reference file in the active
+  profiles directory's `manifest.txt` first, or name it with
+  `--profile`. Without
   `--profile`, the first validated profile passing full
   binding wins, then the first reference profile whose
   receipt verifies, else the first covering profile
@@ -325,9 +326,11 @@ preflight notes.
   Ubuntu 22.04 and 26.04, Fedora 45, and AlmaLinux 9 and 10 before
   it is published. Those checks replay a capture; they load no BPF
   and do not qualify a kernel or a confidential guest.
-- Profiles resolve from the executable location
-  (`<root>/bin/memveil` reads `<root>/profiles`), never from
-  the caller's working directory. BPF objects are embedded
+- Profiles come from `--profiles-dir`, else the package the
+  program is in (`<root>/bin/memveil` reads `<root>/profiles`),
+  else from inside the program, never from
+  the caller's working directory
+  (see [profiles](profiles.md#where-profiles-come-from)). BPF objects are embedded
   in the binary with the loader statically linked, so no
   environment setup is needed and plain `sudo` works.
   `record`, live `top`, and `doctor --load-check` take
@@ -590,7 +593,7 @@ Historical notes (0.1.0 rows only):
 | report | read access to the capture directory       | exit 2 on invalid input               |
 | top    | replay: read access to the capture directory; live: root like `record` | replay: exit 2 on invalid input; live: exit 3 on refusal |
 | record | root: BPF load plus tracefs                | exit 3 naming profile/bridge/privilege|
-| qualify | root: smoke capture plus receipt write under the profiles dir | exit 3 with the exact cause |
+| qualify | root: smoke capture plus receipt write in `/var/lib/memveil/receipts`, or under the profiles dir of an unpacked archive | exit 3 with the exact cause |
 
 Captures are created mode 0600 (session, events) inside a mode
 0700 directory. A capture recorded under `sudo` is handed

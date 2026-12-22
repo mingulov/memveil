@@ -2359,7 +2359,7 @@ suite_qualify() {
         esac
     fi
     if [ "$host_ok" -eq 1 ]; then
-        qexpect profiles-dir-missing 3 "cannot load profiles: " -- \
+        qexpect profiles-dir-missing 3 "no profiles found: " -- \
             --output "$TMP/q-noprof" \
             --object "$ROOT/tests/fixtures/elf/ok.o" \
             --profiles-dir "$TMP/does-not-exist"

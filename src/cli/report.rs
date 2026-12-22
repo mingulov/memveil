@@ -405,7 +405,10 @@ fn profiles_dir_basename(dir: &str) -> &str {
 /// components, so the basename and the fix command survive
 /// intact without leaking filesystem layout.
 pub fn no_profiles_lines(verb: &str, dir: &str) -> Vec<String> {
-    let fix = if profiles_present(dir) {
+    let fix = if dir.ends_with("/bin/../profiles") {
+        // Found from the program's own place, not named by the caller.
+        "restore the complete profiles directory, pass --profiles-dir DIR, or move the program out of bin/"
+    } else if profiles_present(dir) {
         "restore the complete profiles directory, or pass --profiles-dir DIR"
     } else {
         "pass a complete profiles directory, or leave out --profiles-dir to use the default profiles"
@@ -417,6 +420,33 @@ pub fn no_profiles_lines(verb: &str, dir: &str) -> Vec<String> {
         ),
         format!("memveil {verb}: fix: {fix}\n"),
     ]
+}
+
+/// Where a program without a package beside it gets the object files.
+pub fn no_object_fix(verb: &str) -> String {
+    format!("memveil {verb}: fix: the object files are in bpf/ of the release archive\n")
+}
+
+/// Prefix of a refused profiles load.
+pub const PROFILES_LOAD_PREFIX: &str = "cannot load profiles: ";
+
+/// Report a refused profiles load: with the fix when the manifest is
+/// missing, else `detail` alone.
+pub fn profiles_refused(verb: &str, dir: &str, detail: &str) -> i64 {
+    let wrote = if profiles_manifest_missing(dir) {
+        no_profiles_lines(verb, dir)
+            .iter()
+            .try_for_each(|line| write_stderr_trusted(line))
+    } else {
+        write_stderr(&format!(
+            "memveil {verb}: {}\n",
+            sanitize_diagnostic(detail)
+        ))
+    };
+    match wrote {
+        Ok(()) => EXIT_REFUSAL,
+        Err(_) => EXIT_INTERNAL,
+    }
 }
 
 /// Raw write(2) on fd 2 with an EINTR retry loop.
@@ -2718,6 +2748,12 @@ mod tests {
                 )
             );
         }
+        // The place beside bin/ is not one the caller named.
+        assert_eq!(
+            super::no_profiles_lines("top", "/opt/x/bin/../profiles")[1],
+            "memveil top: fix: restore the complete profiles directory, pass --profiles-dir DIR, \
+             or move the program out of bin/\n"
+        );
         // Directory components never survive, explicit or
         // auto-resolved; a bare name passes through.
         let lines = super::no_profiles_lines("doctor", "/a/very/long/path");

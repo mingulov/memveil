@@ -23,7 +23,9 @@
 
 use super::buffers::NativeBuffers;
 use super::buffers::{BUFFERS_PROFILE_NOT_ADMITTED, BuffersScope, buffers_gate};
-use super::collector::{Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult};
+use super::collector::{
+    Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult, truncate_text,
+};
 use super::dma::NativeDma;
 use super::dma::{DMA_PAGE_PROFILE, DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight};
 use super::host::{
@@ -74,10 +76,9 @@ use crate::platform::narrow::{
     read_live_config, verify_object, verify_object_program,
 };
 use crate::platform::profiles::{
-    BUFFERS_EVENTS_ONLY_PROFILE, ORIGIN_FILE, Profile, ProfileHook, default_receipts_dir,
-    explicit_profile, hook_site_paths_agree, load_profiles, parse_profile_from, read_profile_file,
-    select_attempt_hook, select_profile, tracing_gap, verify_live_interfaces, verify_live_receipt,
-    verify_qualification_receipt,
+    BUFFERS_EVENTS_ONLY_PROFILE, Profile, ProfileHook, default_receipts_dir, explicit_profile,
+    hook_site_paths_agree, load_profiles, named_profile, select_attempt_hook, select_profile,
+    tracing_gap, verify_live_interfaces, verify_live_receipt, verify_qualification_receipt,
 };
 use crate::platform::reader::{
     host_file_denied, open_evidence_reader, read_evidence, read_host_file, readlink_self,
@@ -1318,35 +1319,17 @@ fn binding_skip_code(doc: &Profile, caps: &[String]) -> String {
 }
 
 /// Resolve one explicit `--profile` selection to its document:
-/// file bytes first (parsed), else a loaded-profile id match.
+/// a loaded-profile id match, else a file.
 /// Returns the diagnostic decide_record reports on failure.
 fn resolve_explicit_doc(
     explicit: &str,
     profiles: &[Profile],
     kernel: &KernelInfo,
 ) -> Result<Profile, String> {
-    let doc = {
-        let doc_bytes = read_profile_file(explicit, "profile", MAX_PROFILE_DOC_BYTES);
-        if let Ok(doc_bytes) = doc_bytes {
-            match parse_profile_from(explicit, &doc_bytes, ORIGIN_FILE) {
-                Ok(doc) => doc,
-                Err(e) => return Err(format!("cannot parse --profile: {e}")),
-            }
-        } else {
-            let mut found: Option<Profile> = None;
-            for p in profiles {
-                if p.profile_id == explicit {
-                    found = Some(p.clone());
-                    break;
-                }
-            }
-            match found {
-                Some(doc) => doc,
-                None => {
-                    return Err(format!("unknown --profile: {}", refusal_basename(explicit)));
-                }
-            }
-        }
+    let doc = match named_profile(profiles, explicit) {
+        Ok(Some(doc)) => doc,
+        Ok(None) => return Err(format!("unknown --profile: {}", refusal_basename(explicit))),
+        Err(e) => return Err(format!("cannot parse --profile: {e}")),
     };
     if !covers(kernel, &doc) {
         return Err("profile does not cover this kernel".to_string());
@@ -1661,7 +1644,7 @@ fn explicit_ordinary_scope(profile_id: &str) -> Option<(&'static str, &'static s
 
 /// Decide admission: scan, object statics, hook, binding.
 ///
-/// Explicit mode resolves one doc (file first, then id)
+/// Explicit mode resolves one doc (id first, then file)
 /// and enforces full binding when bindings exist. Scan
 /// mode tries each covering validated doc in order, then
 /// each covering reference doc whose receipt under
@@ -2452,11 +2435,24 @@ fn read_boot_id(root: &str) -> Option<String> {
     Some(text)
 }
 
-fn decision_item(reason: String) -> EvidenceItem {
-    EvidenceItem {
-        item_type: "provenance".to_string(),
-        source: "profile.decision".to_string(),
-        interpretation: reason,
+/// The decision, and where its profile came from. One item: the
+/// session keeps a limited number of them.
+fn decision_item(decision: &ScanDecision) -> EvidenceItem {
+    let doc = &decision.profile;
+    // A long reason must not push the digest over the text limit.
+    let mut text = truncate_text(&decision.reason, 384);
+    if !doc.origin.is_empty() {
+        text += &format!("; profile {} sha256:{}", doc.origin, doc.sha256);
+    }
+    value_item("profile.decision".to_string(), text)
+}
+
+/// A profile id, and where the document came from when one was named.
+fn named_id(profile_id: &str, document_source: &str) -> String {
+    if document_source.is_empty() {
+        profile_id.to_string()
+    } else {
+        format!("{profile_id}; profile {document_source}")
     }
 }
 
@@ -2509,7 +2505,11 @@ fn append_channel_evidence(evidence: &mut Vec<EvidenceItem>, name: &str, channel
 /// Each line was verified against kernel BTF by the live
 /// layout check; the item names that source.
 fn append_layout_evidence(evidence: &mut Vec<EvidenceItem>, lines: &[String]) {
-    for line in lines {
+    for (i, line) in lines.iter().enumerate() {
+        // Two capabilities can check the same layout; one item says it.
+        if lines[..i].contains(line) {
+            continue;
+        }
         evidence.push(EvidenceItem {
             item_type: "layout".to_string(),
             source: "kernel BTF".to_string(),
@@ -2666,6 +2666,93 @@ fn run_sev_guest_exercise(
     Ok(outcome.provenance())
 }
 
+/// Admission evidence of one ordinary run, in capture order.
+fn run_evidence(
+    decision: &ScanDecision,
+    release: &str,
+    guest: &GuestInfo,
+    compiled_out: bool,
+    loss: Option<&LossCheck>,
+    bridge: &LiveValue,
+    armed: Option<&JournalArmed>,
+) -> Vec<EvidenceItem> {
+    let mut evidence = Vec::new();
+    evidence.push(decision_item(decision));
+    if compiled_out {
+        evidence.push(value_item(
+            "clock.time_namespace".into(),
+            "compiled-out.builtin-proc-config".into(),
+        ));
+    }
+    evidence.push(value_item(
+        "object.sha256".to_string(),
+        decision.object_sha.clone(),
+    ));
+    evidence.push(value_item(
+        "ring.bytes".to_string(),
+        format!("{}", decision.ring_bytes),
+    ));
+    evidence.push(value_item(
+        "capabilities.selected".to_string(),
+        decision.selected_caps.clone(),
+    ));
+    if let Some(check) = loss {
+        evidence.extend(attempt_loss_evidence(release, check));
+    }
+    for (word, channel) in &decision.channels {
+        append_channel_evidence(&mut evidence, word, channel);
+    }
+    append_layout_evidence(&mut evidence, &decision.layout_evidence);
+    if release.is_empty() {
+        evidence.push(value_item(
+            "kernel.release".to_string(),
+            "unavailable: release unknown".to_string(),
+        ));
+    } else {
+        evidence.push(value_item(
+            "kernel.release".to_string(),
+            release.to_string(),
+        ));
+    }
+    evidence.extend(stated_isolation_item(guest));
+    evidence.push(render_provenance(
+        "kernel.build_id",
+        &decision.measured_image_bid,
+    ));
+    evidence.push(render_provenance(
+        "config.sha256",
+        &decision.measured_config,
+    ));
+    let mut config_src = LiveValue {
+        state: String::new(),
+        value: String::new(),
+        detail: String::new(),
+    };
+    if !decision.measured_config_src.is_empty() {
+        config_src.state = "value".to_string();
+        config_src.value = decision.measured_config_src.clone();
+    }
+    evidence.push(render_provenance("config.src", &config_src));
+    evidence.push(render_provenance("btf.sha256", &decision.measured_btf));
+    evidence.push(render_provenance(
+        "format.sha256",
+        &decision.measured_format,
+    ));
+    evidence.push(render_provenance("image.sha256", &decision.measured_image));
+    evidence.push(render_provenance("bridge.sha256", bridge));
+    evidence.push(value_item(
+        "bridge.abi".to_string(),
+        "abi-v1 (required)".to_string(),
+    ));
+    if let Some(armed) = armed {
+        push_journal_evidence(&mut evidence, &armed.profile_id, &armed.evidence);
+        if let Some(text) = &armed.exercise {
+            evidence.push(value_item("journal.exercise".to_string(), text.clone()));
+        }
+    }
+    evidence
+}
+
 /// Record the rebound journal evidence on the run.
 fn push_journal_evidence(
     evidence: &mut Vec<EvidenceItem>,
@@ -2674,14 +2761,8 @@ fn push_journal_evidence(
 ) {
     evidence.push(value_item(
         "journal.profile_id".to_string(),
-        profile_id.to_string(),
+        named_id(profile_id, &rebound.document_source),
     ));
-    if !rebound.document_source.is_empty() {
-        evidence.push(value_item(
-            "journal.profile.source".to_string(),
-            rebound.document_source.clone(),
-        ));
-    }
     evidence.push(value_item(
         "journal.source".to_string(),
         format!(
@@ -2956,14 +3037,8 @@ fn push_host_evidence(
 ) {
     evidence.push(value_item(
         "host.profile_id".to_string(),
-        profile_id.to_string(),
+        named_id(profile_id, &rebound.document_source),
     ));
-    if !rebound.document_source.is_empty() {
-        evidence.push(value_item(
-            "host.profile.source".to_string(),
-            rebound.document_source.clone(),
-        ));
-    }
     evidence.push(value_item(
         "host.source".to_string(),
         format!(
@@ -3806,97 +3881,20 @@ pub fn run_collector_with<W: WriterSource>(
         cfg.boot_id = boot_id;
     }
     cfg.guest = env.guest.clone();
-    cfg.evidence.push(decision_item(decision.reason.clone()));
-    if !decision.profile.origin.is_empty() {
-        cfg.evidence.push(value_item(
-            "profile.source".to_string(),
-            format!(
-                "{} sha256:{}",
-                decision.profile.origin, decision.profile.sha256
-            ),
-        ));
-    }
-    if timens.ok && !timens.message.is_empty() {
-        cfg.evidence.push(value_item(
-            "clock.time_namespace".into(),
-            "compiled-out.builtin-proc-config".into(),
-        ));
-    }
-    cfg.evidence.push(value_item(
-        "object.sha256".to_string(),
-        decision.object_sha.clone(),
-    ));
-    cfg.evidence.push(value_item(
-        "ring.bytes".to_string(),
-        format!("{}", decision.ring_bytes),
-    ));
-    cfg.evidence.push(value_item(
-        "capabilities.selected".to_string(),
-        decision.selected_caps.clone(),
-    ));
-    if cfg.has_attempt {
-        let check = check_live();
-        cfg.evidence
-            .extend(attempt_loss_evidence(&env.kernel.release, &check));
+    let loss = cfg.has_attempt.then(check_live);
+    if let Some(check) = &loss {
         cfg.attempt_loss_lower_bound = check.lower_bound();
         cfg.attempt_loss_reason = check.reason();
     }
-    for (word, channel) in &decision.channels {
-        append_channel_evidence(&mut cfg.evidence, word, channel);
-    }
-    append_layout_evidence(&mut cfg.evidence, &decision.layout_evidence);
-    if env.kernel.release.is_empty() {
-        cfg.evidence.push(value_item(
-            "kernel.release".to_string(),
-            "unavailable: release unknown".to_string(),
-        ));
-    } else {
-        cfg.evidence.push(value_item(
-            "kernel.release".to_string(),
-            env.kernel.release.clone(),
-        ));
-    }
-    cfg.evidence.extend(stated_isolation_item(&env.guest));
-    cfg.evidence.push(render_provenance(
-        "kernel.build_id",
-        &decision.measured_image_bid,
-    ));
-    cfg.evidence.push(render_provenance(
-        "config.sha256",
-        &decision.measured_config,
-    ));
-    let mut config_src = LiveValue {
-        state: String::new(),
-        value: String::new(),
-        detail: String::new(),
-    };
-    if !decision.measured_config_src.is_empty() {
-        config_src.state = "value".to_string();
-        config_src.value = decision.measured_config_src.clone();
-    }
-    cfg.evidence
-        .push(render_provenance("config.src", &config_src));
-    cfg.evidence
-        .push(render_provenance("btf.sha256", &decision.measured_btf));
-    cfg.evidence.push(render_provenance(
-        "format.sha256",
-        &decision.measured_format,
-    ));
-    cfg.evidence
-        .push(render_provenance("image.sha256", &decision.measured_image));
-    cfg.evidence
-        .push(render_provenance("bridge.sha256", &bridge_v));
-    cfg.evidence.push(value_item(
-        "bridge.abi".to_string(),
-        "abi-v1 (required)".to_string(),
-    ));
-    if let Some(armed) = &journal_armed {
-        push_journal_evidence(&mut cfg.evidence, &armed.profile_id, &armed.evidence);
-        if let Some(text) = &armed.exercise {
-            cfg.evidence
-                .push(value_item("journal.exercise".to_string(), text.clone()));
-        }
-    }
+    cfg.evidence = run_evidence(
+        &decision,
+        &env.kernel.release,
+        &env.guest,
+        timens.ok && !timens.message.is_empty(),
+        loss.as_ref(),
+        &bridge_v,
+        journal_armed.as_ref(),
+    );
     let mut kernel = AyaKernel::with_channels(
         decision.elf.clone(),
         &decision.tp_system,
@@ -4099,6 +4097,61 @@ pub fn repair_warning_for<W: WriterSource>(output: &str, writer: &W) -> String {
     String::new()
 }
 
+/// Evidence of attempts, lifecycle, copies and a named journal in one
+/// recording, with every optional item of a run that worked.
+#[cfg(test)]
+pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
+    let channel = ExtraChannel {
+        present: true,
+        ..ExtraChannel::default()
+    };
+    let example = crate::platform::test_support::repo_root().join("examples/lifecycle-copy");
+    let session = std::fs::read(example.join("session.json")).expect("example");
+    let session = crate::model::session::parse_session(&session).expect("parses");
+    let layouts = session.evidence.iter().filter(|e| e.source == "kernel BTF");
+    let decision = ScanDecision {
+        reason: "r".repeat(600),
+        profile: load_profiles(crate::platform::built_in_profiles::DIR).expect("loads")[0].clone(),
+        channels: vec![
+            ("lc".to_string(), channel.clone()),
+            ("cp".to_string(), channel),
+        ],
+        layout_evidence: layouts.map(|e| e.interpretation.clone()).collect(),
+        ..ScanDecision::default()
+    };
+    let guest = GuestInfo {
+        tech: "snp".to_string(),
+        signals: vec!["hyperv-isolation:snp".to_string()],
+        asserted: false,
+        conflict: String::new(),
+    };
+    let armed = JournalArmed {
+        profile_id: "journal".to_string(),
+        evidence_class: String::new(),
+        elf: Vec::new(),
+        evidence: crate::capture::journal_admission::JournalRuntimeEvidence {
+            document_source: "file sha256:ab".to_string(),
+            live_hooks: Some(Ok(())),
+            ..Default::default()
+        },
+        exercise: Some("seen".to_string()),
+    };
+    let bridge = LiveValue {
+        state: String::new(),
+        value: String::new(),
+        detail: String::new(),
+    };
+    run_evidence(
+        &decision,
+        "7.0.0",
+        &guest,
+        true,
+        Some(&LossCheck::LowerBound),
+        &bridge,
+        Some(&armed),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -4143,6 +4196,33 @@ mod tests {
             state: state.to_string(),
             value: value.to_string(),
             detail: detail.to_string(),
+        }
+    }
+
+    #[test]
+    fn decision_evidence_keeps_the_digest_of_the_profile() {
+        let evidence = super::largest_mix_evidence();
+        let text = |source: &str| {
+            let mut found = evidence.iter().filter(|e| e.source == source);
+            let item = found.next().expect(source);
+            assert!(found.next().is_none(), "{source} twice");
+            item.interpretation.clone()
+        };
+        let decision = text("profile.decision");
+        let doc = &load_profiles(crate::platform::built_in_profiles::DIR).expect("loads")[0];
+        let suffix = format!("rrr; profile built-in sha256:{}", doc.sha256);
+        assert!(decision.ends_with(&suffix), "{decision}");
+        assert!(decision.len() <= 512, "{}", decision.len());
+        assert_eq!(
+            text("journal.profile_id"),
+            "journal; profile file sha256:ab"
+        );
+        for (i, item) in evidence.iter().enumerate() {
+            assert!(
+                !evidence[..i].contains(item),
+                "{} repeats",
+                item.interpretation
+            );
         }
     }
 

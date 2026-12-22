@@ -139,6 +139,9 @@ fn single_file_runs_doctor_and_record_admission() {
     }
     let out = run(&program, &["bind-profile", "--output", "bound.json"]);
     assert!(!stderr(&out).contains("profiles"), "{}", stderr(&out));
+    let err = stderr(&run(&program, &["qualify", "--output", "q"]));
+    assert!(err.contains("no object: pass --object PATH\n"), "{err}");
+    assert!(err.contains("release archive"), "{err}");
 }
 
 #[test]
@@ -165,6 +168,99 @@ fn help_names_no_file_that_a_lone_program_lacks() {
 }
 
 #[test]
+fn doctor_names_the_document_given_by_profile() {
+    let tree = Tree::new("named");
+    let program = tree.program("empty/memveil");
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
+    let snp = "linux-7.0.14-x86-lifetimes-snp";
+    let host = "host-candidates/linux-7.0.14-x86-host-hyperv-snp-host";
+    let snp_text = std::fs::read_to_string(shipped.join(format!("{snp}.json"))).expect("snp");
+    let host_text = std::fs::read_to_string(shipped.join(format!("{host}.json"))).expect("host");
+    let mine = snp_text.replace(&format!("\"{snp}\""), "\"my-host\"");
+    assert_ne!(mine, snp_text);
+    // A file named like a shipped id does not stand in for it.
+    for (name, text) in [
+        ("my-host.json", &mine),
+        (snp, &mine),
+        ("ghcb.json", &host_text),
+    ] {
+        std::fs::write(program.with_file_name(name), text).expect("write");
+    }
+    std::fs::write(program.with_file_name("bad.json"), "{").expect("write");
+    let digest = |text: &str| memveil::platform::hash::sha256_hex(text.as_bytes());
+    let by_path = format!("./{snp}");
+    for (value, capability, id, source, sha) in [
+        (
+            "my-host.json",
+            "object-lifetimes",
+            "my-host",
+            "file",
+            digest(&mine),
+        ),
+        (
+            by_path.as_str(),
+            "object-lifetimes",
+            "my-host",
+            "file",
+            digest(&mine),
+        ),
+        (snp, "object-lifetimes", snp, "built-in", digest(&snp_text)),
+        (
+            "ghcb.json",
+            "host-interfaces",
+            &host[16..],
+            "file",
+            digest(&host_text),
+        ),
+        (
+            &host[16..],
+            "host-interfaces",
+            &host[16..],
+            "built-in",
+            digest(&host_text),
+        ),
+    ] {
+        let out = run(
+            &program,
+            &["doctor", "--capability", capability, "--profile", value],
+        );
+        let text = stdout(&out);
+        assert!(
+            line(&text, "profile: ").starts_with(&format!("{id} (")),
+            "{value} {text}"
+        );
+        assert_eq!(line(&text, "profile-source: "), source, "{value}");
+        assert_eq!(line(&text, "profile-sha256: "), sha, "{value}");
+    }
+    for value in ["bad.json", "no-such-profile"] {
+        let out = run(&program, &["doctor", "--profile", value]);
+        assert_eq!(out.status.code(), Some(3), "{value}");
+        assert!(
+            !stdout(&out).contains("profile-source: "),
+            "{value} {}",
+            stdout(&out)
+        );
+    }
+}
+
+#[test]
+fn a_directory_others_can_write_is_not_the_packaged_one() {
+    let tree = Tree::new("writable");
+    let program = tree.program("shared/bin/memveil");
+    tree.planted("shared/profiles");
+    let dir = tree.0.join("shared/profiles");
+    for (mode, source) in [
+        (0o755, "directory"),
+        (0o775, "directory"),
+        (0o777, "built-in"),
+    ] {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        let text = stdout(&run(&program, &["doctor"]));
+        assert_eq!(line(&text, "profile-source: "), source, "{mode:o}");
+    }
+}
+
+#[test]
 fn explicit_missing_directory_still_refuses() {
     let tree = Tree::new("explicit");
     let program = tree.program("empty/memveil");
@@ -172,6 +268,31 @@ fn explicit_missing_directory_still_refuses() {
         vec!["doctor", "--profiles-dir", "missing"],
         vec!["record", "--profiles-dir", "missing", "--output", "out"],
         vec!["top", "--profiles-dir", "missing", "--output", "out"],
+        vec![
+            "bind-profile",
+            "--profiles-dir",
+            "missing",
+            "--output",
+            "out",
+        ],
+        vec![
+            "bind-profile",
+            "--profiles-dir",
+            "missing",
+            "--output",
+            "out",
+            "--profile",
+            "x",
+        ],
+        vec![
+            "qualify",
+            "--profiles-dir",
+            "missing",
+            "--output",
+            "out",
+            "--object",
+            "memveil",
+        ],
     ] {
         let out = run(&program, &args);
         assert_eq!(out.status.code(), Some(3), "{args:?} {}", stderr(&out));
@@ -182,10 +303,10 @@ fn explicit_missing_directory_still_refuses() {
             stderr(&out)
         );
         assert!(!program.with_file_name("out").exists(), "{args:?}");
+        let err = stderr(&out);
+        assert!(err.contains("missing/manifest.txt does not exist"), "{err}");
+        assert!(err.contains("leave out --profiles-dir"), "{err}");
     }
-    let err = stderr(&run(&program, &["doctor", "--profiles-dir", "missing"]));
-    assert!(err.contains("missing/manifest.txt does not exist"), "{err}");
-    assert!(err.contains("leave out --profiles-dir"), "{err}");
 }
 
 #[test]
@@ -198,6 +319,7 @@ fn broken_packaged_directory_never_falls_back() {
     let out = run(&program, &["doctor"]);
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
     assert!(stderr(&out).contains("profiles/manifest.txt does not exist"));
+    assert!(stderr(&out).contains("move the program out of bin/"));
     std::fs::write(profiles.join("manifest.txt"), "gone.json\n").expect("manifest");
     let out = run(&program, &["doctor"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
@@ -300,10 +422,12 @@ fn capture_names_the_source_and_stays_the_same_profile() {
         let session =
             std::fs::read_to_string(program.with_file_name("cap/session.json")).expect("session");
         let (_, rest) = session
-            .split_once("\"profile.source\"")
-            .expect("profile.source");
+            .split_once("\"profile.decision\"")
+            .expect("profile.decision");
         let (_, rest) = rest.split_once(':').expect("value");
-        items.push(rest.split('"').nth(1).expect("text").to_string());
+        let text = rest.split('"').nth(1).expect("text");
+        let (_, source) = text.rsplit_once("; profile ").expect("source");
+        items.push(source.to_string());
     }
     let digest = items[0].strip_prefix("built-in sha256:").expect(&items[0]);
     assert_eq!(digest.len(), 64);

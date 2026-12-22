@@ -9980,9 +9980,16 @@ impl Collector {
         }
         // Session-wide evidence cap, enforced after every append
         // (traversal diagnostics included): the reader refuses
-        // oversize arrays, so assembled sessions never exceed it.
-        while out.evidence.len() > MAX_EVIDENCE_ITEMS {
-            out.evidence.pop();
+        // oversize arrays, so assembled sessions never exceed it. The
+        // last item says how many were dropped.
+        if out.evidence.len() > MAX_EVIDENCE_ITEMS {
+            let dropped = out.evidence.len() - (MAX_EVIDENCE_ITEMS - 1);
+            out.evidence.truncate(MAX_EVIDENCE_ITEMS - 1);
+            Self::provenance(
+                &mut out,
+                "evidence.dropped",
+                &format!("{dropped} items over the limit of {MAX_EVIDENCE_ITEMS}"),
+            );
         }
         Ok(out)
     }
@@ -15954,6 +15961,65 @@ mod tests {
                 .contains("\"source\":\"liveness.lc_base_masking\",\"interpretation\":\"3\"")
         );
         assert!(!c.session.contains("liveness.cp_base_masking"));
+    }
+
+    #[test]
+    fn evidence_over_the_limit_says_how_much_was_dropped() {
+        use crate::model::session::MAX_EVIDENCE_ITEMS;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.evidence = crate::capture::run::largest_mix_evidence();
+        cfg.has_attempt = true;
+        cfg.has_lifecycle = true;
+        cfg.has_copy = true;
+        let mut c = Collector::new(cfg);
+        c.attach_ns = 100;
+        c.end_ns = 200;
+        c.session_id = "cap-100-4242".to_string();
+        c.stop_reason = "duration".to_string();
+        c.rec_has_detail = true;
+        c.rec_has_lc_detail = true;
+        c.attempt_known = true;
+        c.has_end_cut = true;
+        c.has_end_cut_lc = true;
+        c.has_end_cut_cp = true;
+        for cut in [
+            &mut c.start_vals,
+            &mut c.start_vals_lc,
+            &mut c.start_vals_cp,
+        ] {
+            *cut = zero_cut();
+        }
+        for cut in [&mut c.end_vals, &mut c.end_vals_lc, &mut c.end_vals_cp] {
+            *cut = cut5(0, 0, 0, 0, 0);
+        }
+        c.stats_start_ch0 = super::stats_out_blank(true);
+        c.stats_final_ch0 = super::stats_out_blank(true);
+        c.copy_attribution = "shared".to_string();
+        let full = c.assemble().expect("assemble").evidence;
+        for source in [
+            "liveness.attempt_masking",
+            "liveness.lc_base_masking",
+            "liveness.cp_base_masking",
+        ] {
+            assert!(full.iter().any(|e| e.source == source), "{source}");
+        }
+        assert_eq!(full.last().expect("items").source, "copy_attribution");
+        assert!(full.len() <= MAX_EVIDENCE_ITEMS, "{}", full.len());
+        // Failures add more than fits.
+        c.signal_error = "x".to_string();
+        c.secondary_causes = vec!["x".to_string()];
+        c.unknown_copy_slot_read = 1;
+        c.unknown_copy_mask_read = 1;
+        c.unknown_copy_bounds = 1;
+        let cut = c.assemble().expect("assemble").evidence;
+        assert_eq!(cut.len(), MAX_EVIDENCE_ITEMS);
+        let last = cut.last().expect("items");
+        assert_eq!(last.source, "evidence.dropped");
+        let dropped = full.len() + 5 - (MAX_EVIDENCE_ITEMS - 1);
+        assert_eq!(
+            last.interpretation,
+            format!("{dropped} items over the limit of 64")
+        );
     }
 
     #[test]

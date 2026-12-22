@@ -78,6 +78,11 @@ jobs:
           install -m 755 "dist/downloaded/$asset" "$scratch/empty/memveil"
           cmp "$scratch/empty/memveil" "$scratch/relocated/bin/memveil"
           python3 scripts/package-portable.py --check-elf "$scratch/empty/memveil"
+          # Alone in its directory: a verdict from the built-in profiles.
+          (cd "$scratch/empty" && ./memveil doctor > ../doctor.txt) || test $? -eq 3
+          grep '^verdict: ' "$scratch/doctor.txt"
+          grep -x 'profile-source: built-in' "$scratch/doctor.txt"
+          test "$(ls "$scratch/empty")" = memveil
           test "$(sudo chroot --userspec=65534:65534 "$scratch/empty" /memveil version)" = "memveil-$VERSION"
           # An emulator without AVX/SSE4 is a negative CPU-level control. It
           # shares the host Linux syscall surface and is not a kernel test.

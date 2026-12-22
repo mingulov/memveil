@@ -59,11 +59,13 @@ use crate::platform::evidence::{
     guest_source_unread, platform_cell_for_capability, stated_isolation, undefined_isolation,
     unknown_cell_reason, unknown_cell_remedy,
 };
+use crate::platform::host_profile::discover_host_binding;
+use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
 use crate::platform::profiles::{
-    Profile, explicit_profile, load_profiles, profiles_present, select_profile_bound,
+    Profile, explicit_profile, load_profiles, named_profile, profiles_present, select_profile_bound,
 };
 use crate::platform::reader::{
     EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceError, EvidenceReader, bytes_to_text, file_state,
@@ -73,6 +75,7 @@ use crate::platform::stdout::write_stdout;
 use crate::render::json::escape_json;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 
 /// Unavailable collection: the requested set is not ready.
 pub const EXIT_UNAVAILABLE: i64 = EXIT_REFUSAL;
@@ -124,8 +127,8 @@ pub fn doctor_usage() -> String {
         "Diagnostics go to stderr. Exit 0 when the requested\n",
         "capabilities are available, 3 when requested collection\n",
         "is unavailable or unknown, 2 on usage or internal errors.\n",
-        "Profiles resolve from the executable location, never from\n",
-        "the caller's working directory.\n",
+        "Profiles come from the package this program is in, else from\n",
+        "inside the program, never from the caller's working directory.\n",
         "Passive by default: no BPF load, no bridge access;\n",
         "--load-check checks attempt, lifecycle and copy objects without attaching.\n",
         "DMA, buffers, object-lifetimes, journal and host objects stay load-unchecked.\n",
@@ -142,8 +145,8 @@ pub fn doctor_usage() -> String {
         "\n",
         "  --json            print the doctor-v0.1.1 JSON report.\n",
         "  --profiles-dir DIR\n",
-        "                    profiles directory (default:\n",
-        "                    executable-relative).\n",
+        "                    profiles directory (default: the\n",
+        "                    installed one, else built-in).\n",
         "  --capability LIST\n",
         "                    comma-separated capability ids, or all\n",
         "                    (default all).\n",
@@ -160,8 +163,8 @@ pub fn doctor_usage() -> String {
         "                    embedded).\n",
         "  --bridge PATH     bridge file hashed into load-check\n",
         "                    receipt binding (default: linked loader).\n",
-        "  --profile ID|PATH journal profile selection (default:\n",
-        "                    provisional candidate).\n",
+        "  --profile ID|PATH shipped profile id, else a file (name\n",
+        "                    a file with a path: ./my-host.json).\n",
         "  --journal-object PATH\n",
         "                    journal channel object (default:\n",
         "                    embedded).\n",
@@ -224,15 +227,36 @@ pub fn resolve_profiles_dir() -> Result<String, EvidenceError> {
 
 /// The profiles dir for one resolved program path.
 ///
-/// Only a program in a `bin` directory has a packaged one. A lone file
-/// must not look above its own directory: beside `/tmp/x/memveil` that
-/// is `/tmp/profiles`, which anyone can create.
+/// Only a program in a `bin` directory has a packaged one, and only if
+/// [`same_hands`] put it there: beside `/tmp/bin/memveil` it would be
+/// `/tmp/profiles`, which anyone can create.
 fn profiles_dir_for(exe: &str) -> String {
     let packaged = default_profiles_dir(exe);
-    if exe.rsplit('/').nth(1) == Some("bin") && profiles_present(&packaged) {
+    if exe.rsplit('/').nth(1) == Some("bin")
+        && profiles_present(&packaged)
+        && same_hands(exe, &packaged)
+    {
         return packaged;
     }
     cargo_checkout_profiles(exe).unwrap_or_else(|| built_in_profiles::DIR.to_string())
+}
+
+/// True when `dir` belongs to the program's owner or to root, and others
+/// cannot write to it. A link counts with its own owner too.
+fn same_hands(exe: &str, dir: &str) -> bool {
+    let program = std::fs::metadata(exe).ok().map(|meta| meta.uid());
+    let Ok(entry) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    let ours = |uid: u32| uid == 0 || Some(uid) == program;
+    if !ours(entry.uid()) {
+        return false;
+    }
+    match std::fs::metadata(dir) {
+        Ok(target) => ours(target.uid()) && target.mode() & 0o002 == 0,
+        // A dangling link of ours is a broken package, which refuses.
+        Err(_) => true,
+    }
 }
 
 /// Profiles dir for a cargo-built executable inside a checkout.
@@ -262,7 +286,52 @@ fn cargo_checkout_profiles(exe: &str) -> Option<String> {
         format!("{project}/../profiles"),
     ]
     .into_iter()
-    .find(|candidate| profiles_present(candidate))
+    .find(|candidate| profiles_present(candidate) && same_hands(exe, candidate))
+}
+
+/// The document `--profile` names, as the report shows it.
+struct NamedDocument {
+    id: String,
+    status: String,
+    source: String,
+    sha256: String,
+}
+
+/// Read what `--profile` names: an ordinary, journal or host profile.
+/// `None` when it is none of them.
+fn named_document(dir: &str, profiles: &[Profile], value: &str) -> Option<NamedDocument> {
+    let ordinary = named_profile(profiles, value).ok().flatten().or_else(|| {
+        // The manifest is not loaded when only the journal or the host is asked.
+        let skipped = profiles.is_empty() && !value.contains('/');
+        let docs = if skipped {
+            load_profiles(dir).ok()?
+        } else {
+            return None;
+        };
+        docs.into_iter().find(|doc| doc.profile_id == value)
+    });
+    if let Some(doc) = ordinary {
+        return Some(NamedDocument {
+            id: doc.profile_id,
+            status: doc.status,
+            source: doc.origin,
+            sha256: doc.sha256,
+        });
+    }
+    let (id, status, from) = match discover_journal_binding(dir, value) {
+        Ok(doc) => (doc.profile_id, doc.status, doc.document_source),
+        Err(_) => {
+            let doc = discover_host_binding(dir, value, true).ok()?;
+            (doc.profile_id, doc.status, doc.document_source)
+        }
+    };
+    let (source, sha256) = from.split_once(" sha256:")?;
+    Some(NamedDocument {
+        id,
+        status,
+        source: source.to_string(),
+        sha256: sha256.to_string(),
+    })
 }
 
 /// Report one doctor failure on stderr; return EXIT_INVALID.
@@ -416,8 +485,8 @@ pub struct DoctorReport2 {
     pub profile_source: String,
     /// SHA-256 of the covering document.
     pub profile_sha256: String,
-    /// True when the worked example is in the tree the profiles came from.
-    pub has_example: bool,
+    /// Path of the worked example in the package; "" when there is none.
+    pub example: String,
     /// One judged capability per requested id.
     pub caps: Vec<DoctorCap>,
     /// Effective uid.
@@ -467,7 +536,7 @@ impl Default for DoctorReport2 {
             profile_reason: String::new(),
             profile_source: String::new(),
             profile_sha256: String::new(),
-            has_example: false,
+            example: String::new(),
             caps: Vec::new(),
             euid: 0,
             denied: Vec::new(),
@@ -1558,18 +1627,31 @@ fn assess_doctor_inner(
     } else {
         String::new()
     };
-    out.has_example =
-        std::fs::exists(format!("{}/../{EXAMPLE}", opts.profiles_dir)).unwrap_or(false);
+    out.example = find_example(&opts.profiles_dir);
     let decision = select_profile_bound(&env.kernel, &profiles, &opts.root, &opts.profiles_dir, "");
-    out.matched = decision.matched;
-    out.has_profile = decision.has_profile;
-    if decision.has_profile {
-        out.profile_id = decision.profile.profile_id.clone();
-        out.profile_status = decision.profile.status.clone();
-        out.profile_source = decision.profile.origin.clone();
-        out.profile_sha256 = decision.profile.sha256.clone();
+    if opts.has_profile {
+        // Every row judges the named document, so the report names it too.
+        if let Some(named) = named_document(&opts.profiles_dir, &profiles, &explicit) {
+            out.has_profile = true;
+            out.profile_reason = format!("profile {} named by --profile", named.id);
+            out.profile_id = named.id;
+            out.profile_status = named.status;
+            out.profile_source = named.source;
+            out.profile_sha256 = named.sha256;
+        } else {
+            out.profile_reason = "no readable profile for --profile".to_string();
+        }
+    } else {
+        out.matched = decision.matched;
+        out.has_profile = decision.has_profile;
+        if decision.has_profile {
+            out.profile_id = decision.profile.profile_id.clone();
+            out.profile_status = decision.profile.status.clone();
+            out.profile_source = decision.profile.origin.clone();
+            out.profile_sha256 = decision.profile.sha256.clone();
+        }
+        out.profile_reason = decision.reason.clone();
     }
-    out.profile_reason = decision.reason.clone();
     out.requested.clone_from(&ask.caps);
     let gated = kernel_gate(&reader, &env.kernel.release, &ask.caps);
     out.btf = gated.btf.clone();
@@ -2092,7 +2174,8 @@ fn assess_doctor_inner(
     // admission decision, like the rows and the verdict: a
     // ready report names the profile that admitted the
     // request (explicit or default), never a separate default
-    // match or none. Unavailable reports keep the default
+    // match or none. Unavailable reports keep the document
+    // named by --profile, else the default
     // match for diagnosis; journal-only admissions carry no
     // ordinary profile.
     if whole.ok && !whole.profile.profile_id.is_empty() {
@@ -2660,8 +2743,22 @@ fn translate_signal(code: &str) -> Option<String> {
     None
 }
 
-/// The worked example of the packaged layout.
-const EXAMPLE: &str = "examples/real-capture";
+/// The worked example beside the profiles: in the archive, else as the
+/// packages install it. "" when there is none, or when its path could not
+/// be pasted into a shell.
+fn find_example(profiles_dir: &str) -> String {
+    ["examples", "docs/examples"]
+        .iter()
+        .filter_map(|dir| {
+            std::fs::canonicalize(format!("{profiles_dir}/../{dir}/real-capture")).ok()
+        })
+        .filter_map(|path| path.into_os_string().into_string().ok())
+        .find(|path| {
+            path.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/._-+~".contains(&b))
+        })
+        .unwrap_or_default()
+}
 
 /// The next command for an unavailable doctor report, if any.
 ///
@@ -2674,14 +2771,14 @@ const EXAMPLE: &str = "examples/real-capture";
 /// not observe) keeps the record command: sudo overcomes it.
 /// Ready reports carry no next step. The example is named only where
 /// it exists: a program downloaded alone has none.
-fn doctor_next_line(rep: &DoctorReport2) -> Option<&'static str> {
+fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
     if rep.verdict != "unavailable" {
         return None;
     }
-    let replay = if rep.has_example {
-        "next: memveil report examples/real-capture\n"
+    let replay = if rep.example.is_empty() {
+        "next: memveil report DIR, with a capture from a system that can record\n".to_string()
     } else {
-        "next: memveil report DIR, with a capture from a system that can record\n"
+        format!("next: memveil report {}\n", rep.example)
     };
     if !rep.has_profile {
         return Some(replay);
@@ -2699,7 +2796,7 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<&'static str> {
     if blocked {
         return Some(replay);
     }
-    Some("next: sudo memveil record --output /tmp/cap1 --duration 10\n")
+    Some("next: sudo memveil record --output /tmp/cap1 --duration 10\n".to_string())
 }
 
 /// Render one DoctorReport2 as human-readable text.
@@ -2838,7 +2935,7 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
     out += &format!("verdict: {}\n", sanitize_diagnostic(&rep.verdict));
     out += &format!("summary: {}\n", sanitize_diagnostic(&rep.summary));
     if let Some(next) = doctor_next_line(rep) {
-        out += next;
+        out += &next;
     }
     out
 }
@@ -3665,7 +3762,7 @@ mod tests {
         // offline replay. Ready reports carry none.
         let mut rep = DoctorReport2 {
             verdict: "unavailable".to_string(),
-            has_example: true,
+            example: "/opt/memveil/examples/real-capture".to_string(),
             ..Default::default()
         };
         rep.has_profile = true;
@@ -3678,7 +3775,7 @@ mod tests {
         rep.has_profile = false;
         let text = render_doctor_text2(&rep);
         assert!(
-            text.ends_with("next: memveil report examples/real-capture\n"),
+            text.ends_with("next: memveil report /opt/memveil/examples/real-capture\n"),
             "{text}"
         );
         rep.verdict = "ready".to_string();
@@ -3697,7 +3794,7 @@ mod tests {
         // the environment is fixed.
         let mut rep = DoctorReport2 {
             verdict: "unavailable".to_string(),
-            has_example: true,
+            example: "/opt/memveil/examples/real-capture".to_string(),
             ..Default::default()
         };
         rep.has_profile = true;
@@ -3709,7 +3806,7 @@ mod tests {
         });
         let text = render_doctor_text2(&rep);
         assert!(
-            text.ends_with("next: memveil report examples/real-capture\n"),
+            text.ends_with("next: memveil report /opt/memveil/examples/real-capture\n"),
             "{text}"
         );
         // A privilege-only failure keeps the record command:
@@ -3720,6 +3817,12 @@ mod tests {
             text.ends_with("next: sudo memveil record --output /tmp/cap1 --duration 10\n"),
             "{text}"
         );
+    }
+
+    /// The worked example beside the checkout's own profiles.
+    fn checkout_example() -> String {
+        let path = std::fs::canonicalize("examples/real-capture").expect("example");
+        path.to_str().expect("utf-8").to_string()
     }
 
     #[test]
@@ -3746,7 +3849,7 @@ mod tests {
         let text = render_doctor_text2(&rep);
         assert_eq!(text.matches("next: ").count(), 1, "{text}");
         assert!(
-            text.ends_with("next: memveil report examples/real-capture\n"),
+            text.ends_with(&format!("next: memveil report {}\n", checkout_example())),
             "{text}"
         );
         assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
@@ -3759,7 +3862,7 @@ mod tests {
         // them. Root-collected unknowns block instead.
         let mut rep = DoctorReport2 {
             verdict: "unavailable".to_string(),
-            has_example: true,
+            example: "/opt/memveil/examples/real-capture".to_string(),
             ..Default::default()
         };
         rep.has_profile = true;
@@ -3778,7 +3881,7 @@ mod tests {
         rep.euid = 0;
         let text = render_doctor_text2(&rep);
         assert!(
-            text.ends_with("next: memveil report examples/real-capture\n"),
+            text.ends_with("next: memveil report /opt/memveil/examples/real-capture\n"),
             "{text}"
         );
     }
@@ -3801,7 +3904,7 @@ mod tests {
         let text = render_doctor_text2(&rep);
         assert_eq!(text.matches("next: ").count(), 1, "{text}");
         assert!(
-            text.ends_with("next: memveil report examples/real-capture\n"),
+            text.ends_with(&format!("next: memveil report {}\n", checkout_example())),
             "{text}"
         );
     }
@@ -5236,7 +5339,11 @@ mod tests {
         let tmp = TestDir::create("memveil-prof-order").expect("mkdtemp");
         let root = tmp.as_str();
         write_manifest(tmp.path());
-        std::fs::create_dir(tmp.path().join("bin")).expect("mkdir bin");
+        for exe in ["bin/memveil", "co/target/release/memveil"] {
+            let exe = tmp.path().join(exe);
+            std::fs::create_dir_all(exe.parent().expect("dir")).expect("mkdir");
+            std::fs::write(exe, "").expect("write exe");
+        }
         // Packaged first; a lone file never looks above its directory.
         assert_eq!(
             profiles_dir_for(&format!("{root}/bin/memveil")),
@@ -5263,6 +5370,58 @@ mod tests {
             profiles_dir_for(&format!("{root}/co/target/release/memveil")),
             format!("{root}/co/profiles")
         );
+    }
+
+    #[test]
+    fn example_is_found_in_the_archive_and_in_a_package() {
+        let tmp = TestDir::create("memveil-example").expect("mkdtemp");
+        let root = std::fs::canonicalize(tmp.path()).expect("root");
+        for tree in ["archive/examples", "usr/share/memveil/docs/examples"] {
+            let example = root.join(tree).join("real-capture");
+            std::fs::create_dir_all(&example).expect("mkdir");
+            let base = root.join(tree.strip_suffix("examples").expect("tree"));
+            let base = base.to_str().expect("utf-8").trim_end_matches("docs/");
+            std::fs::create_dir_all(format!("{base}/profiles")).expect("mkdir");
+            assert_eq!(
+                super::find_example(&format!("{base}/profiles")),
+                example.to_str().expect("utf-8")
+            );
+        }
+        assert_eq!(super::find_example(built_in_profiles::DIR), "");
+        assert_eq!(super::find_example(&format!("{}/none", tmp.as_str())), "");
+    }
+
+    #[test]
+    fn packaged_profiles_come_from_the_same_hands() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = TestDir::create("memveil-hands").expect("mkdtemp");
+        let exe = tmp.path().join("memveil");
+        std::fs::write(&exe, "").expect("write");
+        let dir = tmp.path().join("profiles");
+        std::fs::create_dir(&dir).expect("mkdir");
+        let text = |path: &std::path::Path| path.to_str().expect("utf-8").to_string();
+        for (mode, want) in [
+            (0o755, true),
+            (0o775, true),
+            (0o777, false),
+            (0o1777, false),
+        ] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
+            assert_eq!(
+                super::same_hands(&text(&exe), &text(&dir)),
+                want,
+                "{mode:o}"
+            );
+        }
+        let link = tmp.path().join("link");
+        symlink(&dir, &link).expect("link");
+        assert!(!super::same_hands(&text(&exe), &text(&link)));
+        // Root may own it, another user may not.
+        assert!(super::same_hands(&text(&exe), "/usr"));
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!super::same_hands("/usr/bin/env", &text(tmp.path())));
+        }
     }
 
     #[test]
@@ -5304,6 +5463,7 @@ mod tests {
         let project = tmp.path().join("proj");
         let exe = project.join("target/release/memveil");
         std::fs::create_dir_all(exe.parent().expect("exe dir")).expect("mkdir exe dir");
+        std::fs::write(&exe, "").expect("write exe");
         write_manifest(&project);
         let got = cargo_checkout_profiles(exe.to_str().expect("utf-8")).expect("found");
         assert_eq!(got, format!("{}/proj/profiles", tmp.as_str()));
@@ -5315,6 +5475,7 @@ mod tests {
         let project = tmp.path().join("root/nested");
         let exe = project.join("target/debug/memveil");
         std::fs::create_dir_all(exe.parent().expect("exe dir")).expect("mkdir exe dir");
+        std::fs::write(&exe, "").expect("write exe");
         write_manifest(tmp.path().join("root").as_path());
         let got = cargo_checkout_profiles(exe.to_str().expect("utf-8")).expect("found");
         assert_eq!(got, format!("{}/root/nested/../profiles", tmp.as_str()));
@@ -5326,6 +5487,7 @@ mod tests {
         let project = tmp.path().join("root/nested");
         let exe = project.join("target/release/memveil");
         std::fs::create_dir_all(exe.parent().expect("exe dir")).expect("mkdir exe dir");
+        std::fs::write(&exe, "").expect("write exe");
         write_manifest(&project);
         write_manifest(tmp.path().join("root").as_path());
         let got = cargo_checkout_profiles(exe.to_str().expect("utf-8")).expect("found");
