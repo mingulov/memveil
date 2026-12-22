@@ -62,7 +62,9 @@ executable or under the system directory; `--lc-object`
 and `--cp-object` are optional overrides for non-bundled
 objects. The winning profile must declare each requested
 capability `supported` (or `candidate`) with all named hooks
-present. A bound document must also match the exact extra
+present; `census`, `mapping-inventory` and
+`exposure-context` attach no hook and need no declaration.
+A bound document must also match the exact extra
 object hashes and ring sizes in its narrow note
 (`lc_object`, `lc_ring_bytes`, `cp_object`,
 `cp_ring_bytes`); an unbound reference document instead

@@ -2220,6 +2220,22 @@ pub fn decide_record(
             skip_unknown = false;
             continue;
         }
+        // A named doc with bindings takes a hookless-only request:
+        // nothing attaches, so nothing is bound and the grade says so.
+        if want_explicit && admitted.is_none() && !want_extra {
+            out.ok = true;
+            out.kind = "partial".to_string();
+            out.reason = format!(
+                "explicit {} (nothing attaches, bindings not checked)",
+                doc.profile_id
+            );
+            out.profile = doc;
+            out.object_sha = sha.clone();
+            out.ring_bytes = ring;
+            out.elf = elf.clone();
+            out.selected_caps = selected.clone();
+            return out;
+        }
         // Binding-checked paths (validated, receipt, narrow
         // note) verify attempt-channel artifacts a hookless
         // request never admits: without an attempt hook
@@ -2323,18 +2339,21 @@ pub fn decide_record(
         };
         return refuse_scan_live(skip_reason, &code, skip_unknown);
     }
-    let first = candidates[0].clone();
-    // The fallback admits the first doc without the
-    // in-loop checks: re-verify declarations and tracing
-    // bindings here, or a hookless request would record
-    // under a profile that marks it unsupported (or declares
-    // it with hooks that bind nothing). Attempt-trace
-    // never gaps either check (legacy hook selection
-    // below), so its fallback is unchanged.
-    if !static_gap(&first, &ask.caps).is_empty() {
-        let (gap, _) = scan_gap(&[&first], &ask.caps, &detect_environment(&gate_reader));
-        return refuse_binding(&first, &ask.caps, gap);
-    }
+    // The fallback skips the in-loop checks, so it takes the
+    // first doc whose declarations and tracing bindings hold:
+    // never one that marks a hookless capability unsupported or
+    // declares it with hooks that bind nothing. Attempt-trace
+    // never gaps either check (legacy hook selection below),
+    // so its fallback is the first doc.
+    let Some(first) = candidates
+        .iter()
+        .find(|doc| static_gap(doc, &ask.caps).is_empty())
+        .cloned()
+    else {
+        let docs: Vec<&Profile> = candidates.iter().collect();
+        let (gap, doc) = scan_gap(&docs, &ask.caps, &detect_environment(&gate_reader));
+        return refuse_binding(doc, &ask.caps, gap);
+    };
     let admitted: Option<AdmittedHook> = if want_attempt_hook {
         match admit_hook(root, &first) {
             Ok(admitted) => Some(admitted),
@@ -5451,6 +5470,48 @@ mod tests {
             );
             assert_eq!(row.platform_cell, "sev-snp", "{}", row.source_id);
         }
+    }
+
+    #[test]
+    fn hookless_fallback_judges_every_profile() {
+        // The bindings of neither profile hold here. The first says
+        // `unsupported`, so the second takes it; if both say so, the
+        // refusal about all profiles is true.
+        let valid = scan_profiles().remove(0);
+        let mut denies = valid.clone();
+        denies.profile_id = "denies-census".to_string();
+        denies
+            .caps
+            .push(crate::platform::profiles::ProfileCapability {
+                id: "census".to_string(),
+                status: "unsupported".to_string(),
+                hooks: Vec::new(),
+                reason: "synthetic".to_string(),
+            });
+        let decide = |docs: &[crate::platform::profiles::Profile]| {
+            decide_record(
+                &fixture("tests/fixtures/scan/notracing"),
+                &scan_kernel(),
+                docs,
+                "",
+                false,
+                "",
+                "",
+                "",
+                "census",
+                &fixture("tests/fixtures/scan/profiles"),
+                "",
+            )
+        };
+        let taken = decide(&[denies.clone(), valid.clone()]);
+        assert!(taken.ok, "{}", taken.refusal);
+        assert_eq!(taken.kind, "partial");
+        assert_eq!(taken.profile.profile_id, valid.profile_id);
+        let refused = decide(&[denies.clone(), denies]);
+        assert_eq!(
+            refused.refusal,
+            "capability census unsupported by denies-census"
+        );
     }
 
     #[test]

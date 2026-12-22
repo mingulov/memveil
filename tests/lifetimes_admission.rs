@@ -13,7 +13,7 @@ use memveil::capture::live::LiveWriter;
 use memveil::capture::run::{
     HOOKLESS_CAPS, RecordOptions, SHARED_CAPS, ScanDecision, decide_record, run_collector_with,
 };
-use memveil::cli::doctor::{DoctorOptions, assess_doctor};
+use memveil::cli::doctor::{DoctorOptions, DoctorReport2, assess_doctor};
 use memveil::platform::evidence::{KernelInfo, detect_environment};
 use memveil::platform::profiles::{load_profiles, parse_profile_bytes};
 use memveil::platform::reader::open_evidence_reader;
@@ -1116,6 +1116,55 @@ fn snp_lifetimes_profile_admits_census() {
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
 
+/// Ordinary guest whose kernel files match the `scan-valid` bindings.
+fn bound_guest_root(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("memveil-ltadm-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let guest = dir.join("guest");
+    std::fs::create_dir_all(&guest).expect("guest dir");
+    copy_tree(&repo_root().join("tests/fixtures/scan/ok"), &guest);
+    std::fs::write(
+        guest.join("proc/cpuinfo"),
+        "processor\t: 0\nflags\t\t: fpu vme hypervisor\n",
+    )
+    .expect("cpuinfo");
+    guest
+}
+
+/// Doctor's verdict, profile and rows say what record decided.
+fn assert_agrees(record: &ScanDecision, doctor: &DoctorReport2, leg: &str) {
+    if !record.ok {
+        assert_eq!(doctor.verdict, "unavailable", "{leg}");
+        assert_eq!(
+            doctor.summary,
+            format!("unavailable: {}", record.refusal),
+            "{leg}"
+        );
+        return;
+    }
+    assert_eq!(
+        doctor.verdict, "ready-load-unchecked",
+        "{leg}: {}",
+        doctor.summary
+    );
+    assert_eq!(doctor.profile_id, record.profile.profile_id, "{leg}");
+    for row in &doctor.caps {
+        assert_eq!(
+            row.status, "available-load-unchecked",
+            "{leg} {}: {}",
+            row.id, row.reason
+        );
+        assert_eq!(row.reason, record.reason, "{leg} {}", row.id);
+        if row.id == "census" {
+            let want = format!(
+                "admitted under profile {} ({})",
+                record.profile.profile_id, record.kind
+            );
+            assert!(row.evidence.contains(&want), "{leg}: {:?}", row.evidence);
+        }
+    }
+}
+
 #[test]
 fn doctor_and_record_agree_on_hookless_selections() {
     // Doctor's whole-set verdict and record's decision admit the same
@@ -1136,39 +1185,53 @@ fn doctor_and_record_agree_on_hookless_selections() {
         for profile in ["", SNP_PROFILE] {
             let record = decide_shipped(&guest, caps, profile);
             let doctor = assess_doctor(&shipped_doctor(&guest, caps, profile));
-            let leg = format!("{caps} under {profile:?}");
-            if !record.ok {
-                assert_eq!(doctor.verdict, "unavailable", "{leg}");
-                assert_eq!(
-                    doctor.summary,
-                    format!("unavailable: {}", record.refusal),
-                    "{leg}"
-                );
-                continue;
-            }
-            assert_eq!(
-                doctor.verdict, "ready-load-unchecked",
-                "{leg}: {}",
-                doctor.summary
-            );
-            assert_eq!(doctor.profile_id, record.profile.profile_id, "{leg}");
-            for row in &doctor.caps {
-                assert_eq!(
-                    row.status, "available-load-unchecked",
-                    "{leg} {}: {}",
-                    row.id, row.reason
-                );
-                assert_eq!(row.reason, record.reason, "{leg} {}", row.id);
-                if row.id == "census" {
-                    let want = format!(
-                        "admitted under profile {} ({})",
-                        record.profile.profile_id, record.kind
-                    );
-                    assert!(row.evidence.contains(&want), "{leg}: {:?}", row.evidence);
-                }
-            }
+            assert_agrees(&record, &doctor, &format!("{caps} under {profile:?}"));
         }
     }
+    // A profile with exact bindings, silent on the three: beside a
+    // bound channel they take its grade, alone nothing is bound.
+    let bound = bound_guest_root("doctor-agrees-bound");
+    let root = bound.to_str().expect("utf-8");
+    let dir = repo_root().join("tests/fixtures/scan/profiles");
+    let dir = dir.to_str().expect("utf-8");
+    let object = repo_root().join("tests/fixtures/elf/ok.o");
+    let object = object.to_str().expect("utf-8");
+    let kernel = KernelInfo {
+        release: "7.0.0-test".to_string(),
+        arch: "x86_64".to_string(),
+    };
+    let profiles = load_profiles(dir).expect("scan profiles load");
+    let mut selections = vec![("attempt-trace".to_string(), "validated")];
+    for cap in HOOKLESS_CAPS {
+        selections.push((cap.to_string(), "partial"));
+        selections.push((format!("attempt-trace,{cap}"), "validated"));
+    }
+    selections.push((HOOKLESS_CAPS.join(","), "partial"));
+    for (caps, kind) in &selections {
+        for profile in ["", "scan-valid"] {
+            let record = decide_record(
+                root,
+                &kernel,
+                &profiles,
+                profile,
+                !profile.is_empty(),
+                object,
+                "",
+                "",
+                caps,
+                dir,
+                "",
+            );
+            let leg = format!("{caps} under {profile:?}");
+            assert!(record.ok, "{leg}: {}", record.refusal);
+            assert_eq!(record.kind, *kind, "{leg}: {}", record.reason);
+            let mut opts = shipped_doctor(&bound, caps, profile);
+            opts.profiles_dir = dir.to_string();
+            opts.object = object.to_string();
+            assert_agrees(&record, &assess_doctor(&opts), &leg);
+        }
+    }
+    let _ = std::fs::remove_dir_all(bound.parent().expect("scratch parent"));
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
 
@@ -1289,5 +1352,24 @@ fn doctor_row_stays_unsupported_when_no_profile_declares_it() {
         report.caps[0].reason,
         "capability dma-paths unsupported: no usable profile for this guest declares it"
     );
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+#[test]
+fn census_joins_the_dma_and_buffers_selections() {
+    // Selection passes with no profile named: what refuses on this
+    // fixture is the live check, as for the hooked capability alone.
+    let guest = packaged_binding_root("hooked-mixes");
+    for hooked in ["dma-paths", "shared-buffers"] {
+        let alone = decide_shipped(&guest, hooked, "");
+        let mixed = decide_shipped(&guest, &format!("census,{hooked}"), "");
+        assert!(
+            alone.refusal.starts_with("live check failed: "),
+            "{hooked}: {}",
+            alone.refusal
+        );
+        assert_eq!(mixed.refusal, alone.refusal, "{hooked}");
+        assert_eq!(mixed.refusal_code, alone.refusal_code, "{hooked}");
+    }
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
