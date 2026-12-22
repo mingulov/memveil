@@ -59,6 +59,8 @@ pub const TRAVERSAL_CLASSES: [&str; 5] = [
 pub const TRAVERSAL_MAX_SLOTS: u64 = 1 << 32;
 /// Time one capture point may spend sweeping, retries included.
 pub const TRAVERSAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+/// The same for an opening sweep while events already wait in their buffers.
+pub const TRAVERSAL_COMBINED_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 /// Repeats of a sweep that failed its coverage check or faulted.
 pub const TRAVERSAL_MAX_RETRIES: u32 = 2;
 /// Gap records kept per sweep; further gaps fold into one.
@@ -95,17 +97,17 @@ pub struct TraversalGap {
     /// Gap end slot, exclusive.
     pub end_slot: u64,
     /// Specific reason (`chunk-read-failed`, `over-budget`,
-    /// `coverage-mismatch`, `memory-changed`, `too-many-gaps`);
+    /// `coverage-mismatch`, `memory-changed`, `too-many-gaps`,
+    /// `stopped`);
     /// rows coarsen it into the frozen source reasons.
     pub reason: String,
 }
 
 /// One traversal outcome: exact counts over visited slots plus
-/// explicit gaps. `range_slots` is the swept span (the planned
-/// span within the visited budget); `visited_slots` the
-/// classified slots; their difference is exactly the gapped
-/// ranges inside the swept span. Any over-budget remainder
-/// beyond the swept span gaps explicitly. `start_ns`/`end_ns`
+/// explicit gaps. `range_slots` is the planned span within the
+/// slot cap; `visited_slots` the classified slots; their
+/// difference is exactly the gapped ranges inside the planned
+/// span. Any remainder beyond the cap gaps explicitly. `start_ns`/`end_ns`
 /// bound the observation window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraversalOutcome {
@@ -113,7 +115,7 @@ pub struct TraversalOutcome {
     pub counts: ClassCounts,
     /// Slots classified.
     pub visited_slots: u64,
-    /// Swept span slots (planned span within the visited budget).
+    /// Planned span slots, within the slot cap.
     pub range_slots: u64,
     /// Unobserved ranges, in sweep order.
     pub gaps: Vec<TraversalGap>,
@@ -212,8 +214,8 @@ pub fn plan_traversal(start: u64, end: u64) -> Result<SweepPlan, String> {
 /// mode (missing object, refused load, faulted chunks) reads as
 /// a refused or gapped outcome with reasons, never an error.
 pub trait TraversalBackend {
-    /// Sweep one plan.
-    fn sweep(&mut self, plan: &SweepPlan) -> TraversalOutcome;
+    /// Sweep one plan; once `stopped` is true the rest is a `stopped` gap.
+    fn sweep(&mut self, plan: &SweepPlan, stopped: &mut dyn FnMut() -> bool) -> TraversalOutcome;
     /// Drain backend evidence specifics queued by the last
     /// sweep (errno classes, verifier tails, chunk sizes).
     /// Fixtures queue nothing.
@@ -352,12 +354,14 @@ pub fn build_traversal_coverage(
 }
 
 /// Build the sample for one traversal outcome: the five classes
-/// exact over visited slots (empty when refused), visited/returned
-/// slots accounting, the bound bit exactly when the visited cap
-/// gapped the remainder, and `interval` atomicity. The passed
-/// handle becomes the session-unique sample id.
+/// exact over the planned span, the bound bit exactly when a
+/// limit gapped the remainder, and `interval` atomicity. With a
+/// gap inside the span there are no counts and nothing returned:
+/// what is missing would tell at which page the sweep failed.
+/// The passed handle becomes the session-unique sample id.
 pub fn build_traversal_sample(outcome: &TraversalOutcome, sample_id: &str) -> BaselineSample {
-    let counts = if outcome.visited_slots == 0 && !outcome.complete {
+    let whole = outcome.visited_slots == outcome.range_slots && outcome.range_slots > 0;
+    let counts = if !whole && !outcome.complete {
         Vec::new()
     } else {
         vec![
@@ -370,6 +374,11 @@ pub fn build_traversal_sample(outcome: &TraversalOutcome, sample_id: &str) -> Ba
                 outcome.counts.enc_marked,
             ),
         ]
+    };
+    let returned = if counts.is_empty() {
+        0
+    } else {
+        outcome.visited_slots
     };
     let bounded = outcome.gaps.iter().any(|gap| gap.reason == "over-budget");
     let graded = if outcome.complete && outcome.gaps.is_empty() {
@@ -386,7 +395,7 @@ pub fn build_traversal_sample(outcome: &TraversalOutcome, sample_id: &str) -> Ba
         counts,
         units: TRAVERSAL_UNIT.to_string(),
         visited: outcome.range_slots,
-        returned: outcome.visited_slots,
+        returned,
         bounded,
         atomicity: "interval".to_string(),
         quality: [
@@ -722,6 +731,8 @@ pub struct TraversalInputs {
     pub ram_min_slot: u64,
     /// RAM span end slot, exclusive.
     pub ram_max_slot: u64,
+    /// Every RAM range as first and end slot; only ever compared.
+    pub ram: Vec<(u64, u64)>,
     /// Page-table levels, 4 or 5.
     pub levels: u16,
 }
@@ -744,9 +755,9 @@ pub struct TraversalRefusal {
 /// whole input quarantines); with no RAM range the span is
 /// unknown. A RAM line of all zeros is masked by the kernel
 /// (no CAP_SYS_ADMIN), not one page: the span is `hidden`.
-fn ram_span(text: &str) -> Result<(u64, u64), &'static str> {
-    let mut min: Option<u64> = None;
-    let mut max: Option<u64> = None;
+/// Returns every range; [`span_of`] gives the span.
+fn ram_ranges(text: &str) -> Result<Vec<(u64, u64)>, &'static str> {
+    let mut ranges = Vec::new();
     for line in text.lines() {
         let (bounds, label) = match line.split_once(':') {
             Some(pair) => pair,
@@ -790,13 +801,22 @@ fn ram_span(text: &str) -> Result<(u64, u64), &'static str> {
         }
         let low_slot = start / 4096;
         let high_slot = end.saturating_add(1).div_ceil(4096);
-        min = Some(min.map_or(low_slot, |held: u64| held.min(low_slot)));
-        max = Some(max.map_or(high_slot, |held: u64| held.max(high_slot)));
+        ranges.push((low_slot, high_slot));
     }
-    match (min, max) {
-        (Some(low), Some(high)) if high > low => Ok((low, high)),
-        _ => Err("unparseable"),
+    let (low, high) = span_of(&ranges);
+    if high > low {
+        Ok(ranges)
+    } else {
+        Err("unparseable")
     }
+}
+
+/// First slot and end slot of all ranges together; `(0, 0)` without any.
+fn span_of(ranges: &[(u64, u64)]) -> (u64, u64) {
+    (
+        ranges.iter().map(|range| range.0).min().unwrap_or(0),
+        ranges.iter().map(|range| range.1).max().unwrap_or(0),
+    )
 }
 
 /// Page-table levels from the cpuinfo `flags` lines. `pse` (huge-page
@@ -910,15 +930,15 @@ fn read_input<T>(
     })
 }
 
-/// Read the RAM slot span from iomem.
-fn read_ram_span(reader: &EvidenceReader) -> Result<(u64, u64), TraversalRefusal> {
+/// Read the RAM ranges from iomem.
+fn read_ram(reader: &EvidenceReader) -> Result<Vec<(u64, u64)>, TraversalRefusal> {
     let iomem = read_input(reader, P_IOMEM, || read_evidence(reader, P_IOMEM, TEXT_CAP))?;
     let refusal = |reason, detail: &str| TraversalRefusal {
         reason,
         detail: format!("direct-map-census: {detail}"),
     };
     let text = String::from_utf8(iomem).map_err(|_| refusal("quarantined", "iomem not UTF-8"))?;
-    ram_span(&text).map_err(|why| match why {
+    ram_ranges(&text).map_err(|why| match why {
         "hidden" => refusal("access-denied", "iomem ranges hidden"),
         _ => refusal("quarantined", "unparseable iomem RAM span"),
     })
@@ -929,7 +949,7 @@ fn read_ram_span(reader: &EvidenceReader) -> Result<(u64, u64), TraversalRefusal
 /// values from kallsyms. First failure wins with its coarse
 /// reason; specifics ride the detail for session evidence.
 pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, TraversalRefusal> {
-    let span = read_ram_span(reader)?;
+    let ram = read_ram(reader)?;
     let cpuinfo = read_input(reader, P_CPUINFO, || {
         read_evidence(reader, P_CPUINFO, TEXT_CAP)
     })?;
@@ -956,12 +976,14 @@ pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, Traver
         });
     }
     let [root, base, mask] = symbols.found;
+    let span = span_of(&ram);
     Ok(TraversalInputs {
         root,
         base,
         mask,
         ram_min_slot: span.0,
         ram_max_slot: span.1,
+        ram,
         levels,
     })
 }
@@ -982,19 +1004,38 @@ pub struct TraversalRecord {
     pub gap_evidence: Vec<String>,
 }
 
-/// One gap evidence line: the gap size and its specific reason.
-/// Absolute slot endpoints are guest frame numbers, so they never
-/// persist (not even scan-relative: sweeps usually start at slot
-/// zero, where a relative offset is the absolute slot again).
-pub fn gap_evidence_line(len_slots: u64, reason: &str) -> String {
-    format!("direct-map-census: gap {len_slots} slots ({reason})")
+/// One line for all gaps of a point: how many, why, and a rough total.
+/// Where a gap is never persists, and an exact size would tell: a gap often
+/// starts at the first RAM page and ends at the failing one.
+fn gap_line(handle: &str, gaps: &[TraversalGap]) -> Option<String> {
+    let mut reasons: Vec<&str> = Vec::new();
+    let mut slots: u64 = 0;
+    for gap in gaps {
+        if !reasons.contains(&gap.reason.as_str()) {
+            reasons.push(&gap.reason);
+        }
+        slots = slots.saturating_add(gap.end_slot.saturating_sub(gap.start_slot));
+    }
+    if gaps.is_empty() {
+        return None;
+    }
+    let size = if slots == 0 {
+        String::new()
+    } else {
+        let gib = slots.div_ceil(memveil_ebpf_common::MV_DM_PUD_SPAN_SLOTS);
+        format!(", up to {} GiB", gib.next_power_of_two())
+    };
+    Some(format!(
+        "{handle}: gaps: {} ({}){size}",
+        gaps.len(),
+        reasons.join(", ")
+    ))
 }
 
-/// One chunk-fault note: the faulted chunk size and the probe
-/// return code. Chunk positions never persist (see
-/// [`gap_evidence_line`]); the return code stays for diagnosis.
-pub fn chunk_fault_note(len_slots: u64, returned: u32) -> String {
-    format!("direct-map-census: chunk {len_slots} slots faulted (return {returned:#x})")
+/// One faulted-call note: the probe return code. Neither place nor size
+/// persists (see [`gap_line`]).
+pub fn chunk_fault_note(returned: u32) -> String {
+    format!("direct-map-census: chunk faulted (return {returned:#x})")
 }
 
 /// Gap evidence lines kept verbatim per traversal point; further
@@ -1059,11 +1100,20 @@ fn unusable(plan: &SweepPlan, reason: &str, wall_ms: u64) -> TraversalOutcome {
     }
 }
 
+/// Limits of one capture point.
+pub struct SweepControl<'a> {
+    /// Time for the whole point, retries included.
+    pub budget: std::time::Duration,
+    /// True once the recording was asked to stop; asked between probe calls.
+    pub stopped: &'a mut dyn FnMut() -> bool,
+}
+
 /// Capture one traversal point: resolve inputs, plan, sweep,
 /// and assemble the record. A sweep that faulted, does not add
 /// up, or outlived the RAM span it was planned for is repeated
 /// up to [`TRAVERSAL_MAX_RETRIES`] times within one budget; only
-/// the last sweep is recorded, with the number of retries.
+/// the last sweep is recorded, with why each one before it failed.
+/// A stop ends the sweep, which is then never complete.
 /// Total: every failure reads as an unavailable row with its
 /// coarse reason plus evidence specifics. The outcome window spans exactly the capture,
 /// both endpoints stamped on the capture clock around the
@@ -1078,6 +1128,7 @@ pub fn capture_traversal(
     platform_cell: &str,
     handle: &str,
     clock: &mut impl ClockSource,
+    control: &mut SweepControl,
 ) -> (TraversalRecord, Vec<String>) {
     let start_ns = clock.now();
     let mut evidence = Vec::new();
@@ -1100,7 +1151,7 @@ pub fn capture_traversal(
         Ok(inputs) => inputs,
         Err(refusal) => return refused(refusal.reason, refusal.detail, clock.now()),
     };
-    let mut retries = 0;
+    let mut repeated: Vec<String> = Vec::new();
     let (plan, mut outcome) = loop {
         let mut plan = match plan_traversal(inputs.ram_min_slot, inputs.ram_max_slot) {
             Ok(plan) => plan,
@@ -1112,34 +1163,35 @@ pub fn capture_traversal(
                 );
             }
         };
-        plan.budget = TRAVERSAL_BUDGET.saturating_sub(started.elapsed());
+        plan.budget = control.budget.saturating_sub(started.elapsed());
         plan.levels = inputs.levels;
         plan.root = inputs.root;
         plan.base = inputs.base;
         plan.mask = inputs.mask;
-        let mut outcome = backend.sweep(&plan);
+        if (control.stopped)() {
+            break (plan.clone(), unusable(&plan, "stopped", 0));
+        }
+        let mut outcome = backend.sweep(&plan, control.stopped);
         let notes = backend.drain_evidence();
         // Memory added or removed meanwhile is not in this sweep.
-        let now = read_ram_span(reader).ok();
-        if now != Some((inputs.ram_min_slot, inputs.ram_max_slot)) && outcome.visited_slots > 0 {
+        let now = read_ram(reader).ok();
+        if now.as_ref() != Some(&inputs.ram) && outcome.visited_slots > 0 {
             outcome = unusable(&plan, "memory-changed", outcome.wall_ms);
         }
-        if retries < TRAVERSAL_MAX_RETRIES
+        if repeated.len() < TRAVERSAL_MAX_RETRIES as usize
             && worth_repeating(&outcome)
-            && started.elapsed() < TRAVERSAL_BUDGET
+            && started.elapsed() < control.budget
         {
-            retries += 1;
-            if let Some(span) = now {
-                (inputs.ram_min_slot, inputs.ram_max_slot) = span;
+            repeated.push(first_gap_reason(&outcome).to_string());
+            if let Some(ram) = now {
+                (inputs.ram_min_slot, inputs.ram_max_slot) = span_of(&ram);
+                inputs.ram = ram;
             }
             continue;
         }
         evidence.extend(notes);
         break (plan, outcome);
     };
-    if retries > 0 {
-        evidence.push(format!("direct-map-census: sweep retries: {retries}"));
-    }
     outcome.start_ns = start_ns;
     if plan.capped {
         // A capped sweep visits the budgeted prefix only: the
@@ -1169,12 +1221,25 @@ pub fn capture_traversal(
         });
         outcome.complete = false;
     }
-    for gap in &outcome.gaps {
-        evidence.push(gap_evidence_line(
-            gap.end_slot.saturating_sub(gap.start_slot),
-            &gap.reason,
+    // These lines come first: the rest may be folded.
+    let mut lines = Vec::new();
+    if !repeated.is_empty() {
+        lines.push(format!(
+            "{handle}: sweep retries: {} ({})",
+            repeated.len(),
+            repeated.join(", ")
         ));
     }
+    lines.extend(gap_line(handle, &outcome.gaps));
+    if control.budget < TRAVERSAL_BUDGET
+        && outcome.gaps.iter().any(|gap| gap.reason == "over-budget")
+    {
+        lines.push(format!(
+            "{handle}: limited to {} seconds, because events were already being recorded",
+            control.budget.as_secs()
+        ));
+    }
+    evidence.splice(0..0, lines);
     outcome.end_ns = clock.now().max(start_ns);
     (
         TraversalRecord {
@@ -1285,11 +1350,13 @@ pub trait SweepProbe: CounterRestore {
     fn run(&mut self) -> Option<u32>;
     /// Time since the sweep started.
     fn elapsed(&mut self) -> std::time::Duration;
+    /// True once the recording was asked to stop.
+    fn stopped(&mut self) -> bool;
 }
 
 /// Drive one sweep call by call, with counter snapshot and restore
-/// around faulted calls. The first call always runs; none starts after
-/// the plan's budget or [`TRAVERSAL_MAX_GAPS`] gaps. `Err` is a refusal
+/// around faulted calls. The first call runs whatever the budget; none
+/// starts after it, after a stop or after [`TRAVERSAL_MAX_GAPS`] gaps. `Err` is a refusal
 /// detail: nothing was measured.
 pub fn drive_sweep<P: SweepProbe>(
     plan: &SweepPlan,
@@ -1325,6 +1392,10 @@ pub fn drive_sweep<P: SweepProbe>(
     let mut clean_calls: u64 = 0;
     let mut rest = "over-budget";
     while cursor < planned_end {
+        if probe.stopped() {
+            rest = "stopped";
+            break;
+        }
         if cursor > plan.start_slot && probe.elapsed() >= plan.budget {
             break;
         }
@@ -1375,7 +1446,7 @@ pub fn drive_sweep<P: SweepProbe>(
             end_slot: gap_end,
             reason: "chunk-read-failed".to_string(),
         });
-        note(chunk_fault_note(gap_end - cursor, returned));
+        note(chunk_fault_note(returned));
         cursor = gap_end;
         installed.cursor = cursor;
         installed.status = 0;
@@ -1390,10 +1461,6 @@ pub fn drive_sweep<P: SweepProbe>(
         .totals()
         .ok_or_else(|| refuse("counter readback refused"))?;
     if totals[MV_DM_CNT_CALLS] != clean_calls {
-        note(format!(
-            "direct-map-census: call count drift (probe {} vs driver {clean_calls})",
-            totals[MV_DM_CNT_CALLS]
-        ));
         return Err(refuse("call count drift"));
     }
     let final_cursor = probe
@@ -1409,12 +1476,11 @@ pub fn drive_sweep<P: SweepProbe>(
         && totals[MV_DM_CNT_1G].is_multiple_of(MV_DM_PUD_SPAN_SLOTS);
     let covered = grade_walk_coverage(plan.start_slot, stop, walked, &gaps, final_cursor).is_ok();
     // A span without one mapped page is not a running guest's direct map.
-    let seen = mapped > 0 || !gaps.is_empty();
-    if !covered || !whole || !seen || totals[MV_DM_CNT_ENC] > mapped {
+    let seen = mapped > 0 || !gaps.is_empty() || stop < planned_end;
+    let marks = totals[MV_DM_CNT_ENC] <= mapped;
+    if !covered || !whole || !seen || !marks {
         note(format!(
-            "direct-map-census: coverage mismatch (walked {walked}, mapped {mapped} over span {} with {} gaps)",
-            stop - plan.start_slot,
-            gaps.len()
+            "direct-map-census: coverage mismatch (covered={covered} whole={whole} mapped={seen} marks={marks})"
         ));
         return Ok(unusable(plan, "coverage-mismatch", wall_ms));
     }
@@ -1434,7 +1500,7 @@ pub fn drive_sweep<P: SweepProbe>(
             enc_marked: totals[MV_DM_CNT_ENC],
         },
         visited_slots: walked,
-        range_slots: stop - plan.start_slot,
+        range_slots: planned_end - plan.start_slot,
         complete: gaps.is_empty(),
         gaps,
         wall_ms,
@@ -1458,6 +1524,7 @@ fn read_totals(bpf: &aya::Ebpf) -> Option<[u64; memveil_ebpf_common::MV_DM_CNT_L
 /// The loaded probe behind [`drive_sweep`].
 struct AyaProbe<'a> {
     bpf: &'a mut aya::Ebpf,
+    stop: &'a mut dyn FnMut() -> bool,
     started: std::time::Instant,
     calls: u64,
 }
@@ -1478,6 +1545,9 @@ impl SweepProbe for AyaProbe<'_> {
     }
     fn elapsed(&mut self) -> std::time::Duration {
         self.started.elapsed()
+    }
+    fn stopped(&mut self) -> bool {
+        (self.stop)()
     }
 }
 
@@ -1571,7 +1641,7 @@ fn mark_direct_map_once(
 }
 
 impl TraversalBackend for NativeTraversal {
-    fn sweep(&mut self, plan: &SweepPlan) -> TraversalOutcome {
+    fn sweep(&mut self, plan: &SweepPlan, stopped: &mut dyn FnMut() -> bool) -> TraversalOutcome {
         use aya::EbpfLoader;
         let started = std::time::Instant::now();
         self.calls = 0;
@@ -1667,6 +1737,7 @@ impl TraversalBackend for NativeTraversal {
         }
         let mut probe = AyaProbe {
             bpf: &mut bpf,
+            stop: stopped,
             started,
             calls: 0,
         };
@@ -1698,7 +1769,7 @@ mod tests {
     }
 
     impl TraversalBackend for FixtureBackend {
-        fn sweep(&mut self, _plan: &SweepPlan) -> TraversalOutcome {
+        fn sweep(&mut self, _: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
             self.outcome.clone()
         }
     }
@@ -1788,12 +1859,12 @@ mod tests {
             00100000-bfffffff : System RAM\n\
             c0000000-cfffffff : PCI Bus 0000:00\n\
             100000000-13fffffff : System RAM\n";
-        let (low, high) = ram_span(text).expect("span parses");
+        let (low, high) = span_of(&ram_ranges(text).expect("span parses"));
         assert_eq!(low, 0x1000 / 4096);
         assert_eq!(high, (0x13fffffffu64 + 1).div_ceil(4096));
-        assert!(ram_span("00000000-00000fff : reserved\n").is_err());
-        assert!(ram_span("bogus : System RAM\n").is_err());
-        assert!(ram_span("00100000-00000fff : System RAM\n").is_err());
+        assert!(ram_ranges("00000000-00000fff : reserved\n").is_err());
+        assert!(ram_ranges("bogus : System RAM\n").is_err());
+        assert!(ram_ranges("00100000-00000fff : System RAM\n").is_err());
     }
 
     #[test]
@@ -1801,15 +1872,18 @@ mod tests {
         let all = "00000000-00000000 : Reserved\n\
             00000000-00000000 : System RAM\n\
             00000000-00000000 : System RAM\n";
-        assert_eq!(ram_span(all), Err("hidden"));
+        assert_eq!(ram_ranges(all), Err("hidden"));
         for some in [
             "00001000-0009fbff : System RAM\n00000000-00000000 : System RAM\n",
             "00000000-00000000 : System RAM\n00001000-0009fbff : System RAM\n",
         ] {
-            assert_eq!(ram_span(some), Err("hidden"));
+            assert_eq!(ram_ranges(some), Err("hidden"));
         }
         // RAM may start at zero.
-        assert_eq!(ram_span("00000000-0009ffff : System RAM\n"), Ok((0, 160)));
+        assert_eq!(
+            ram_ranges("00000000-0009ffff : System RAM\n"),
+            Ok(vec![(0, 160)])
+        );
     }
 
     #[test]
@@ -1913,6 +1987,10 @@ mod tests {
             "ordinary-linux",
             "direct-map-baseline",
             &mut clock,
+            &mut SweepControl {
+                budget: TRAVERSAL_BUDGET,
+                stopped: &mut || false,
+            },
         );
         assert_eq!(record.profile_id, "prof-1");
         assert_eq!(record.evidence_id, "direct-map-baseline");
@@ -1960,6 +2038,10 @@ mod tests {
             "ordinary-linux",
             "direct-map-baseline",
             &mut clock,
+            &mut SweepControl {
+                budget: TRAVERSAL_BUDGET,
+                stopped: &mut || false,
+            },
         );
         assert!(!record.outcome.complete);
         assert_eq!(record.outcome.visited_slots, 0);
@@ -2041,6 +2123,10 @@ mod tests {
             "ordinary-linux",
             "direct-map-baseline",
             &mut clock,
+            &mut SweepControl {
+                budget: TRAVERSAL_BUDGET,
+                stopped: &mut || false,
+            },
         );
         assert!(!record.outcome.complete);
         let budget_gaps: Vec<_> = record
@@ -2168,30 +2254,17 @@ mod tests {
             "ordinary-linux",
             "direct-map-baseline",
             &mut clock,
+            &mut SweepControl {
+                budget: TRAVERSAL_BUDGET,
+                stopped: &mut || false,
+            },
         );
-        // Two gaps and the retries of the fault.
-        assert_eq!(record.gap_evidence.len(), 3);
-        for line in &record.gap_evidence {
-            assert!(
-                !line.contains('['),
-                "absolute slot endpoints persist: {line}"
-            );
-        }
-        assert!(
-            record
-                .gap_evidence
-                .iter()
-                .any(|line| line.contains("4096") && line.contains("chunk-read-failed")),
-            "faulted gap keeps its size and reason: {:?}",
-            record.gap_evidence
-        );
-        assert!(
-            record
-                .gap_evidence
-                .iter()
-                .any(|line| line.contains("over-budget")),
-            "capped remainder keeps its reason: {:?}",
-            record.gap_evidence
+        assert_eq!(
+            record.gap_evidence,
+            [
+                "direct-map-baseline: sweep retries: 2 (chunk-read-failed, chunk-read-failed)",
+                "direct-map-baseline: gaps: 2 (chunk-read-failed, over-budget), up to 2048 GiB",
+            ]
         );
     }
 

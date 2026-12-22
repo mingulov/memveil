@@ -148,36 +148,9 @@ fn late_attach_baseline_covers_interval_with_gaps() {
     assert_eq!(coverage.window_end_ns, 2_000);
     let sample = build_traversal_sample(&partial, "ev-1");
     assert_eq!(sample.source_id, "direct-map-census");
-    // Exact over visited slots: 4k + 2m * 512 + 1g * 262144 + unmapped.
-    let slots = sample
-        .counts
-        .iter()
-        .find(|(n, _)| n == "direct-4k-slots")
-        .expect("4k")
-        .1
-        + sample
-            .counts
-            .iter()
-            .find(|(n, _)| n == "direct-2m-leaves")
-            .expect("2m")
-            .1
-            * 512
-        + sample
-            .counts
-            .iter()
-            .find(|(n, _)| n == "direct-1g-leaves")
-            .expect("1g")
-            .1
-            * 262_144
-        + sample
-            .counts
-            .iter()
-            .find(|(n, _)| n == "direct-unmapped-slots")
-            .expect("unmapped")
-            .1;
-    assert_eq!(slots, 1_000_000);
-    assert_eq!(sample.visited, 1_310_720);
-    assert_eq!(sample.returned, 1_000_000);
+    // What is missing would tell where the sweep stopped: no counts at all.
+    assert!(sample.counts.is_empty());
+    assert_eq!((sample.visited, sample.returned), (1_310_720, 0));
 }
 
 #[test]
@@ -226,7 +199,7 @@ struct FixtureBackend {
 }
 
 impl TraversalBackend for FixtureBackend {
-    fn sweep(&mut self, _plan: &SweepPlan) -> TraversalOutcome {
+    fn sweep(&mut self, _: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
         self.outcome.clone()
     }
 }
@@ -696,22 +669,6 @@ fn failed_counter_restore_refuses_rollback() {
 }
 
 #[test]
-fn gap_evidence_lines_carry_sizes_without_slot_endpoints() {
-    // Gap diagnostics persist sizes and reasons only: absolute slot
-    // endpoints (guest frame numbers) never persist. Fails while
-    // no size-only gap line exists.
-    use memveil::capture::direct_map::{chunk_fault_note, gap_evidence_line};
-    assert_eq!(
-        gap_evidence_line(4096, "over-budget"),
-        "direct-map-census: gap 4096 slots (over-budget)"
-    );
-    assert_eq!(
-        chunk_fault_note(4096, 0xFFFF_FFFF),
-        "direct-map-census: chunk 4096 slots faulted (return 0xffffffff)"
-    );
-}
-
-#[test]
 fn traversal_window_stamps_both_capture_clock_endpoints() {
     // The persisted window spans exactly the capture-clock
     // endpoints around the whole capture, never start plus the
@@ -768,6 +725,10 @@ fn traversal_window_stamps_both_capture_clock_endpoints() {
         "ordinary-linux",
         "direct-map-baseline",
         &mut clock,
+        &mut SweepControl {
+            budget: TRAVERSAL_BUDGET,
+            stopped: &mut || false,
+        },
     );
     assert_eq!(record.outcome.start_ns, 1_000);
     assert_eq!(record.outcome.end_ns, 9_000);
@@ -838,10 +799,16 @@ impl Guest {
             .expect("reader opens")
     }
 
-    fn capture(
+    fn capture(&self, backend: &mut impl TraversalBackend) -> TraversalRecord {
+        self.capture_within(TRAVERSAL_BUDGET, &mut || false, backend)
+    }
+
+    fn capture_within(
         &self,
+        budget: Duration,
+        stopped: &mut dyn FnMut() -> bool,
         backend: &mut impl TraversalBackend,
-    ) -> memveil::capture::direct_map::TraversalRecord {
+    ) -> TraversalRecord {
         memveil::capture::direct_map::capture_traversal(
             &self.reader(),
             backend,
@@ -849,6 +816,7 @@ impl Guest {
             "ordinary-linux",
             "direct-map-close",
             &mut Ticks(0),
+            &mut SweepControl { budget, stopped },
         )
         .0
     }
@@ -882,7 +850,7 @@ struct Scripted<F: FnMut(u64, &mut TraversalOutcome)> {
 }
 
 impl<F: FnMut(u64, &mut TraversalOutcome)> TraversalBackend for Scripted<F> {
-    fn sweep(&mut self, plan: &SweepPlan) -> TraversalOutcome {
+    fn sweep(&mut self, plan: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
         let span = plan.end_slot - plan.start_slot;
         let mut outcome = outcome_at(counts(span, 0, 0, 0, 0), 0, 0);
         outcome.visited_slots = span;
@@ -959,14 +927,8 @@ fn sweep_is_retried_at_most_twice() {
         let record = guest.capture(&mut never);
         assert_eq!(never.sweeps, 3, "{reason}");
         assert!(!record.outcome.complete);
-        assert!(
-            record
-                .gap_evidence
-                .iter()
-                .any(|line| line.contains("sweep retries: 2")),
-            "{:?}",
-            record.gap_evidence
-        );
+        let retries = format!("direct-map-close: sweep retries: 2 ({reason}, {reason})");
+        assert_eq!(record.gap_evidence[0], retries);
         let mut third = Scripted {
             sweeps: 0,
             edit: |n, outcome: &mut TraversalOutcome| {
@@ -977,7 +939,7 @@ fn sweep_is_retried_at_most_twice() {
         };
         let record = guest.capture(&mut third);
         assert!(record.outcome.complete, "{reason}");
-        assert_eq!(record.gap_evidence, ["direct-map-census: sweep retries: 2"]);
+        assert_eq!(record.gap_evidence, [retries]);
     }
     // Neither a clean sweep nor one that ran out of time is repeated.
     let mut clean = whole_span();
@@ -1024,10 +986,14 @@ fn memory_added_during_the_sweep_is_not_missed() {
     assert!(sample.counts.is_empty(), "no number for a moving guest");
 }
 
-use memveil::capture::direct_map::{CounterRestore, SweepProbe, drive_sweep};
+use memveil::capture::direct_map::{
+    CounterRestore, SweepControl, SweepProbe, TRAVERSAL_BUDGET, TRAVERSAL_COMBINED_BUDGET,
+    TraversalRecord, drive_sweep,
+};
 use memveil_ebpf_common::{
-    DmConfig, DmLevel, DmStep, DmWalk, MV_DM_CHUNK_SLOTS, MV_DM_CNT_1G, MV_DM_CNT_2M, MV_DM_CNT_4K,
-    MV_DM_CNT_CALLS, MV_DM_CNT_ENC, MV_DM_CNT_LEN, MV_DM_CNT_UNMAPPED, dm_advance, dm_step,
+    DmConfig, DmEnv, DmLevel, DmStep, DmWalk, MV_DM_CHUNK_SLOTS, MV_DM_CNT_1G, MV_DM_CNT_2M,
+    MV_DM_CNT_4K, MV_DM_CNT_CALLS, MV_DM_CNT_ENC, MV_DM_CNT_LEN, MV_DM_CNT_UNMAPPED,
+    MV_DM_ENTRY_TRIES, dm_advance, dm_call_end, dm_call_start, dm_call_step, dm_step,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -1319,6 +1285,12 @@ struct FakeProbe {
     totals: [u64; MV_DM_CNT_LEN],
     tick: Duration,
     now: Duration,
+    /// Steps of one call.
+    steps: u64,
+    /// The recording is stopped once this time is reached.
+    stop_at: Duration,
+    /// Reads that fault first: page of the walk and how often.
+    faults: Cell<(u64, u32)>,
 }
 
 impl FakeProbe {
@@ -1329,6 +1301,9 @@ impl FakeProbe {
             totals: [0; MV_DM_CNT_LEN],
             tick: Duration::ZERO,
             now: Duration::ZERO,
+            steps: MV_DM_CHUNK_SLOTS,
+            stop_at: Duration::MAX,
+            faults: Cell::new((0, 0)),
         }
     }
 
@@ -1358,28 +1333,39 @@ impl SweepProbe for FakeProbe {
     }
     fn run(&mut self) -> Option<u32> {
         self.now += self.tick;
-        let cfg = self.cfg.as_mut()?;
-        let mut slot = cfg.cursor;
-        for _ in 0..MV_DM_CHUNK_SLOTS {
-            if slot >= cfg.end {
+        let walk = self.tables.walk;
+        let mut call = dm_call_start(self.cfg.as_mut()?, walk.base, walk.mask);
+        call.walk = walk;
+        for _ in 0..self.steps {
+            if dm_call_step(&mut call, self) {
                 break;
             }
-            let Some(step) = self.tables.step(slot, cfg.end) else {
-                cfg.fail_slot = slot;
-                return Some(u32::MAX);
-            };
-            self.totals[step.class] += step.pages;
-            if step.marked {
-                self.totals[MV_DM_CNT_ENC] += step.pages;
-            }
-            slot += step.pages;
         }
-        cfg.cursor = slot;
-        self.totals[MV_DM_CNT_CALLS] += 1;
-        Some(u32::from(slot >= cfg.end))
+        Some(dm_call_end(&call, true, self) as u32)
     }
     fn elapsed(&mut self) -> Duration {
         self.now
+    }
+    fn stopped(&mut self) -> bool {
+        self.now >= self.stop_at
+    }
+}
+
+/// The probe's own loop body runs over this.
+impl DmEnv for FakeProbe {
+    fn read(&self, addr: u64) -> Option<u64> {
+        let (at, left) = self.faults.get();
+        if at == addr && left > 0 {
+            self.faults.set((at, left - 1));
+            return None;
+        }
+        self.tables.read(addr)
+    }
+    fn add(&mut self, idx: usize, n: u64) {
+        self.totals[idx] += n;
+    }
+    fn config(&mut self) -> Option<&mut DmConfig> {
+        self.cfg.as_mut()
     }
 }
 
@@ -1432,7 +1418,7 @@ fn sweep_out_of_time_reports_the_rest() {
     assert!(!got.complete);
     // Three calls start within 30 s.
     assert_eq!(got.visited_slots, 3 * 4096);
-    assert_eq!(got.range_slots, 3 * 4096);
+    assert_eq!(got.range_slots, end);
     assert_eq!(got.gaps.len(), 1);
     assert_eq!(got.gaps[0].reason, "over-budget");
     assert_eq!(
@@ -1479,4 +1465,281 @@ fn whole_and_cut_leaves_add_up_in_the_recorded_classes() {
     assert_eq!(c.leaves_1g, 0);
     assert_eq!(c.slots_4k, 500 + PAGES_1G - 7);
     assert_eq!(c.slots_4k + c.leaves_2m * 512 + c.unmapped, got.range_slots);
+}
+
+#[test]
+fn an_entry_of_a_reused_table_is_never_followed() {
+    // A freed table can be reused at any moment. What it then says must not be
+    // used as an address: that page may be one the guest has not accepted yet.
+    const POISON: u64 = 0x3000_0000_0000;
+    for levels in [4, 5] {
+        let chain = if levels == 5 {
+            &LEVELS[..]
+        } else {
+            &LEVELS[1..]
+        };
+        for reused in 1..chain.len() - 1 {
+            for change_at in 0..14 {
+                let mut old = Tables::new(levels, 3);
+                old.map(5, DmLevel::Pte, true);
+                let parent = old.at(5, chain[reused - 1].0);
+                let table = old.at(5, chain[reused].0) & !0xfff;
+                let poison = old.walk.base + POISON;
+                let reads = Cell::new(0);
+                let read = |addr: u64| {
+                    assert_ne!(
+                        addr & !0xfff,
+                        poison,
+                        "{levels} levels, table {reused}, change at {change_at}"
+                    );
+                    let n = reads.replace(reads.get() + 1);
+                    if n < change_at {
+                        old.read(addr)
+                    } else if addr == parent {
+                        Some(0)
+                    } else if addr & !0xfff == table {
+                        Some(POISON | TABLE)
+                    } else {
+                        old.read(addr)
+                    }
+                };
+                dm_advance(&old.walk, 5, PAGES_2M, read);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_change_inside_the_ram_map_is_noticed() {
+    // The lowest and highest page stay, a block in the middle goes away.
+    let guest = Guest::new("inner-hotplug", SMALL_RAM, "pse");
+    let mut once = Scripted {
+        sweeps: 0,
+        edit: |n, _: &mut TraversalOutcome| {
+            if n == 1 {
+                guest.write(
+                    "proc/iomem",
+                    "00001000-0009fbff : System RAM\n00100000-7fffffff : System RAM\n\
+                     100000000-13fffffff : System RAM\n",
+                )
+            }
+        },
+    };
+    let record = guest.capture(&mut once);
+    assert_eq!(once.sweeps, 2);
+    assert!(record.outcome.complete);
+}
+
+#[test]
+fn every_repeated_sweep_leaves_its_reason() {
+    let guest = Guest::new("retry-reasons", SMALL_RAM, "pse");
+    let mut backend = Scripted {
+        sweeps: 0,
+        edit: |n, outcome: &mut TraversalOutcome| match n {
+            1 => fail_with(outcome, "chunk-read-failed"),
+            2 => fail_with(outcome, "coverage-mismatch"),
+            _ => fail_with(outcome, "over-budget"),
+        },
+    };
+    let record = guest.capture(&mut backend);
+    assert_eq!(
+        record.gap_evidence[0],
+        "direct-map-close: sweep retries: 2 (chunk-read-failed, coverage-mismatch)"
+    );
+}
+
+/// Two sparse 4K blocks and one leaf, and the address of the entry of page 600.
+fn small_guest() -> (FakeProbe, u64) {
+    let mut tables = Tables::new(4, 2);
+    for slot in 0..2 * PAGES_2M {
+        tables.map(slot, DmLevel::Pte, true);
+    }
+    tables.map(2 * PAGES_2M, DmLevel::Pmd, true);
+    let at = tables.at(600, DmLevel::Pte);
+    (FakeProbe::new(tables), at)
+}
+
+#[test]
+fn an_entry_is_tried_sixteen_times() {
+    let (mut probe, at) = small_guest();
+    probe.faults.set((at, MV_DM_ENTRY_TRIES - 1));
+    let got = probe.sweep(0, 3 * PAGES_2M);
+    assert!(got.complete, "{:?}", got.gaps);
+    assert_eq!(got.counts, counts(2 * PAGES_2M, 1, 0, 0, 3 * PAGES_2M));
+    assert_eq!(probe.faults.get().1, 0);
+
+    let (mut probe, at) = small_guest();
+    probe.faults.set((at, MV_DM_ENTRY_TRIES));
+    let got = probe.sweep(0, 3 * PAGES_2M);
+    assert!(!got.complete);
+    assert_eq!(got.gaps[0].reason, "chunk-read-failed");
+}
+
+#[test]
+fn tries_start_again_at_every_page() {
+    // Each page faults 15 times: far more than 16 in one call.
+    let (mut probe, _) = small_guest();
+    probe.cfg = Some(DmConfig {
+        magic: 0,
+        version: 0,
+        levels: 4,
+        root: 0,
+        base_addr: 0,
+        mask_addr: 0,
+        start: 0,
+        end: 3 * PAGES_2M,
+        cursor: 0,
+        fail_slot: 0,
+        status: 0,
+        tries: 0,
+    });
+    let walk = probe.tables.walk;
+    let mut call = dm_call_start(probe.cfg.as_mut().unwrap(), walk.base, walk.mask);
+    call.walk = walk;
+    for slot in 0..20 {
+        let at = probe.tables.at(slot, DmLevel::Pte);
+        probe.faults.set((at, MV_DM_ENTRY_TRIES - 1));
+        for _ in 0..MV_DM_ENTRY_TRIES {
+            assert_eq!(call.slot, slot);
+            assert!(!dm_call_step(&mut call, &mut probe), "page {slot}");
+        }
+    }
+    assert_eq!(call.slot, 20);
+}
+
+#[test]
+fn a_call_that_ends_in_doubt_is_not_a_fault() {
+    // The steps run out while page 600 is in doubt; the next call takes it.
+    let (mut probe, at) = small_guest();
+    probe.steps = 605;
+    probe.faults.set((at, MV_DM_ENTRY_TRIES + 4));
+    let got = probe.sweep(0, 3 * PAGES_2M);
+    assert!(got.complete, "{:?}", got.gaps);
+    assert_eq!(got.visited_slots, 3 * PAGES_2M);
+}
+
+#[test]
+fn a_stop_ends_the_sweep_as_not_complete() {
+    let mut tables = Tables::new(4, 0);
+    for slot in 0..5 * MV_DM_CHUNK_SLOTS {
+        tables.map(slot, DmLevel::Pte, true);
+    }
+    let mut probe = FakeProbe::new(tables);
+    probe.tick = Duration::from_millis(1);
+    // Before the first call, and between calls.
+    for (stop_at, visited) in [(0, 0), (2, 2 * MV_DM_CHUNK_SLOTS)] {
+        probe.now = Duration::ZERO;
+        probe.totals = [0; MV_DM_CNT_LEN];
+        probe.stop_at = Duration::from_millis(stop_at);
+        let got = probe.sweep(0, 5 * MV_DM_CHUNK_SLOTS);
+        assert!(!got.complete);
+        assert_eq!(got.visited_slots, visited);
+        assert_eq!(got.gaps.len(), 1);
+        assert_eq!(got.gaps[0].reason, "stopped");
+        assert!(build_traversal_sample(&got, "ev-1").counts.is_empty());
+    }
+}
+
+#[test]
+fn a_stopped_sweep_is_not_repeated() {
+    let guest = Guest::new("stop-retry", SMALL_RAM, "pse");
+    let stop = Cell::new(false);
+    let mut backend = Scripted {
+        sweeps: 0,
+        edit: |_, outcome: &mut TraversalOutcome| {
+            stop.set(true);
+            fail_with(outcome, "chunk-read-failed");
+        },
+    };
+    let record = guest.capture_within(TRAVERSAL_BUDGET, &mut || stop.get(), &mut backend);
+    assert_eq!(backend.sweeps, 1);
+    assert!(!record.outcome.complete);
+    assert_eq!(record.outcome.gaps[0].reason, "stopped");
+    // Asked before the first sweep, nothing runs at all.
+    let mut backend = whole_span();
+    let record = guest.capture_within(TRAVERSAL_BUDGET, &mut || true, &mut backend);
+    assert_eq!(backend.sweeps, 0);
+    assert!(!record.outcome.complete);
+    assert_eq!(record.outcome.gaps[0].reason, "stopped");
+}
+
+#[test]
+fn a_short_opening_sweep_says_why() {
+    let guest = Guest::new("short-budget", SMALL_RAM, "pse");
+    let mut late = Scripted {
+        sweeps: 0,
+        edit: |_, outcome: &mut TraversalOutcome| fail_with(outcome, "over-budget"),
+    };
+    let record = guest.capture_within(TRAVERSAL_COMBINED_BUDGET, &mut || false, &mut late);
+    let why = "direct-map-close: limited to 2 seconds, because events were already being recorded";
+    assert!(record.gap_evidence.iter().any(|line| line == why));
+    let record = guest.capture(&mut late);
+    assert!(
+        !record
+            .gap_evidence
+            .iter()
+            .any(|line| line.contains("limited"))
+    );
+}
+
+/// Sweeps synthetic tables with one unreadable 2 MiB block.
+struct Broken {
+    block: u64,
+    out_of_time: bool,
+    notes: Vec<String>,
+}
+
+impl TraversalBackend for Broken {
+    fn sweep(&mut self, plan: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
+        let mut tables = Tables::new(4, 0);
+        for block in 0..512 {
+            tables.map(block * PAGES_2M, DmLevel::Pmd, true);
+        }
+        let pmd = tables.at(self.block * PAGES_2M, DmLevel::Pmd);
+        tables.words.remove(&pmd);
+        for slot in 0..PAGES_2M {
+            tables.map(self.block * PAGES_2M + slot, DmLevel::Pte, true);
+        }
+        let mut probe = FakeProbe::new(tables);
+        if self.out_of_time {
+            // Ends inside the block of small pages.
+            probe.steps = self.block + 10;
+            probe.tick = TRAVERSAL_BUDGET;
+        } else {
+            let pte = probe.tables.at(self.block * PAGES_2M, DmLevel::Pte);
+            probe.tables.pages.remove(&(pte & !0xfff));
+        }
+        let notes = &mut self.notes;
+        drive_sweep(plan, &mut probe, &mut |note| notes.push(note)).expect("sweep runs")
+    }
+    fn drain_evidence(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+}
+
+#[test]
+fn nothing_recorded_tells_where_a_sweep_failed() {
+    // Whichever block fails, or the time runs out in: the same record.
+    let guest = Guest::new("no-place", "00001000-3fffffff : System RAM\n", "pse");
+    for out_of_time in [false, true] {
+        let recorded = |block: u64| {
+            let record = guest.capture(&mut Broken {
+                block,
+                out_of_time,
+                notes: Vec::new(),
+            });
+            assert!(!record.outcome.complete);
+            assert!(record.outcome.visited_slots > 0, "block {block}");
+            let row = build_traversal_coverage(&record.outcome, "p", "sev-snp", "ev-1");
+            assert_eq!(row.status, "partial");
+            let sample = build_traversal_sample(&record.outcome, "ev-1");
+            sample.validate().expect("valid");
+            (record.gap_evidence, row, sample)
+        };
+        let first = recorded(3);
+        assert!(first.2.counts.is_empty());
+        for block in [4, 77, 300, 509] {
+            assert_eq!(recorded(block), first, "block {block}");
+        }
+    }
 }

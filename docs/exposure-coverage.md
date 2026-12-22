@@ -188,20 +188,31 @@ the first to the last `System RAM` page, holes
 included. Limits:
 
 - A span of 16 TiB and 30 seconds. The rest is an
-  `over-budget` gap.
+  `over-budget` gap. The opening sweep of a recording
+  that also attached event hooks has 2 seconds, because
+  their buffers are not read until it ends.
+- 64 gaps. The rest is a `too-many-gaps` gap.
+- A stop signal. It ends the opening sweep with a
+  `stopped` gap. The closing sweep runs after the stop,
+  so only a further signal that arrives at least one
+  second after it began ends it.
 - An entry counts only when the tables above it still
   point to it after it was read and it maps the page
   it was read for. An entry that stays in doubt is a
   `chunk-read-failed` gap.
 - The counts must add up to the span, and the RAM
-  span must be the same after the sweep
+  ranges must be the same after the sweep
   (`coverage-mismatch`, `memory-changed`). Such a
   sweep has no counts.
 
 A sweep that faulted or did not add up is repeated at
 most twice. Session evidence then holds a
-`sweep retries` line, and only the last sweep is
-recorded. Pages of a large leaf that an end of the
+`sweep retries` line with the reason of each repeated
+sweep, and only the last sweep is recorded. A sweep
+with a gap inside the span has no counts, and its gaps
+are recorded as a number, their reasons and a size
+rounded up to a power of two in GiB: exact numbers
+would tell which page was read last. Pages of a large leaf that an end of the
 span cuts count as `direct-4k-slots`, so the classes
 always add up to the visited pages.
 

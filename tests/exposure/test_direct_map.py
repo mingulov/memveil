@@ -134,12 +134,12 @@ def test_rust_suite_covers_golden_case():
 
 def test_probe_counts_enc_marks_in_base_page_slots():
     probe_path = os.path.join(
-        ROOT, "crates", "ebpf", "src", "bin", "direct_map.rs")
+        ROOT, "crates", "ebpf-common", "src", "lib.rs")
     with open(probe_path, encoding="utf-8") as handle:
         probe = handle.read()
     # Marks add the pages of the step that carries them, like every
     # class: never one mark per entry.
-    assert "add(MV_DM_CNT_ENC as u32, step.pages)" in probe, \
+    assert "env.add(MV_DM_CNT_ENC, step.pages)" in probe, \
         "probe does not count marks in base pages"
-    assert "add(step.class as u32, step.pages)" in probe, \
+    assert "env.add(step.class, step.pages)" in probe, \
         "probe does not count classes in base pages"

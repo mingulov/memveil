@@ -1117,7 +1117,9 @@ fn dm_next(walk: &DmWalk, entry: u64, vaddr: u64, shift: u32) -> u64 {
 /// Read the entry that decides about `slot` and take its pages up to `end`.
 /// `None` when that cannot be told: a table is unreadable, went away while it
 /// was read, or does not describe the direct map. Try again or give up, but
-/// never count it. Needs `slot < end`.
+/// never count it. An entry is followed only while the one above it still
+/// holds: a reused table could name a page the guest must not touch.
+/// Needs `slot < end`.
 #[inline(always)]
 pub fn dm_advance<R: Fn(u64) -> Option<u64>>(
     walk: &DmWalk,
@@ -1147,14 +1149,15 @@ pub fn dm_advance<R: Fn(u64) -> Option<u64>>(
     }
     let (p4d_at, p4d) = if five {
         let at = dm_next(walk, pgd, vaddr, MV_DM_PGD_SHIFT);
-        (at, read(at)?)
+        let p4d = read(at)?;
+        if !same(pgd_at, pgd) {
+            return None;
+        }
+        (at, p4d)
     } else {
         (pgd_at, pgd)
     };
     if !dm_present(p4d) {
-        if !same(pgd_at, pgd) {
-            return None;
-        }
         return Some(dm_take(walk, slot, end, DmLevel::P4d, None));
     }
     if dm_ps(p4d) {
@@ -1165,11 +1168,17 @@ pub fn dm_advance<R: Fn(u64) -> Option<u64>>(
     let mut level = DmLevel::Pud;
     let mut leaf = pud;
     if dm_present(pud) && !dm_ps(pud) {
+        if !same(p4d_at, p4d) {
+            return None;
+        }
         let pmd_at = dm_next(walk, pud, vaddr, MV_DM_PMD_SHIFT);
         let pmd = read(pmd_at)?;
         level = DmLevel::Pmd;
         leaf = pmd;
         if dm_present(pmd) && !dm_ps(pmd) {
+            if !same(pud_at, pud) {
+                return None;
+            }
             level = DmLevel::Pte;
             leaf = read(dm_next(walk, pmd, vaddr, MV_DM_PTE_SHIFT))?;
             if !same(pmd_at, pmd) {
@@ -1216,6 +1225,95 @@ fn dm_take(walk: &DmWalk, slot: u64, end: u64, level: DmLevel, leaf: Option<u64>
         pages,
         marked: leaf.is_some_and(|entry| dm_enc_marked(entry, walk.mask)),
     }
+}
+
+/// What a walk needs from where it runs: the probe, or a test.
+pub trait DmEnv {
+    /// Read one table word; `None` on a fault.
+    fn read(&self, addr: u64) -> Option<u64>;
+    /// Add to one counter.
+    fn add(&mut self, idx: usize, n: u64);
+    /// The config block. It holds the count of doubtful reads: on the stack
+    /// the verifier would follow each value.
+    fn config(&mut self) -> Option<&mut DmConfig>;
+}
+
+/// State of one probe call; each step moves `slot`.
+pub struct DmCall {
+    /// Next slot to classify.
+    pub slot: u64,
+    /// Sweep end slot, exclusive.
+    pub end: u64,
+    /// Table values of this call.
+    pub walk: DmWalk,
+    /// The entry for `slot` was given up.
+    pub failed: bool,
+}
+
+/// Start one call at the cursor.
+#[inline(always)]
+pub fn dm_call_start(cfg: &mut DmConfig, base: u64, mask: u64) -> DmCall {
+    cfg.status = 0;
+    cfg.fail_slot = u64::MAX;
+    cfg.tries = 0;
+    DmCall {
+        slot: cfg.cursor,
+        end: cfg.end,
+        walk: DmWalk {
+            root: cfg.root,
+            base,
+            mask,
+            levels: cfg.levels,
+        },
+        failed: false,
+    }
+}
+
+/// Take one entry; true stops the call: at the end, or at an entry that
+/// settled nothing [`MV_DM_ENTRY_TRIES`] times.
+#[inline(always)]
+pub fn dm_call_step<E: DmEnv>(call: &mut DmCall, env: &mut E) -> bool {
+    if call.slot >= call.end {
+        return true;
+    }
+    let Some(step) = dm_advance(&call.walk, call.slot, call.end, |addr| env.read(addr)) else {
+        call.failed = match env.config() {
+            Some(cfg) => {
+                if cfg.fail_slot != call.slot {
+                    cfg.fail_slot = call.slot;
+                    cfg.tries = 0;
+                }
+                cfg.tries += 1;
+                cfg.tries >= MV_DM_ENTRY_TRIES
+            }
+            None => true,
+        };
+        return call.failed;
+    };
+    env.add(step.class, step.pages);
+    if step.marked {
+        env.add(MV_DM_CNT_ENC, step.pages);
+    }
+    call.slot += step.pages;
+    false
+}
+
+/// End one call; `ran` is false when its loop did not run. Returns 0 when more
+/// remains, 1 at the end of the sweep, -1 on a fault. An entry still in doubt
+/// when the steps ran out is not a fault: the next call tries it again.
+#[inline(always)]
+pub fn dm_call_end<E: DmEnv>(call: &DmCall, ran: bool, env: &mut E) -> i64 {
+    let Some(cfg) = env.config() else {
+        return -1;
+    };
+    if !ran || call.failed {
+        cfg.status = 1;
+        cfg.fail_slot = call.slot;
+        return -1;
+    }
+    cfg.cursor = call.slot;
+    env.add(MV_DM_CNT_CALLS, 1);
+    (call.slot >= call.end) as i64
 }
 
 /// Encode one config block to wire bytes.
