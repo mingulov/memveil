@@ -49,6 +49,35 @@ allocation byte-time is not a measured sharing lifetime. Absence of a
 pressure finding is not evidence of absent pressure. Unmapping is not
 erasure or reprivatization.
 
+## Guest identification
+
+`doctor` and `record` identify the guest from files the running kernel exposes,
+never from its version. An SEV-SNP guest needs `/dev/sev-guest`, readable, plus
+one of these:
+
+| Evidence beside `/dev/sev-guest` | Where it exists |
+| --- | --- |
+| `sev_snp` in the `/proc/cpuinfo` flags | Kernels that leave the flag visible to a guest; many clear it |
+| Level `0` to `3` in `/sys/devices/system/cpu/sev/vmpl` | Mainline since 6.11, and older distribution kernels with a backport, such as AlmaLinux 9 (5.14) |
+| The platform device `/sys/devices/platform/sev-guest`, when there is no `vmpl` file | Mainline since 5.19, for example Amazon Linux 2023 with 6.1 |
+
+The kernel creates the `vmpl` file and the platform device only when it runs as
+an SNP guest. Loading the `sev-guest` module on another machine creates neither.
+Both are the guest kernel's own statement, not attestation: they prove nothing
+about the host, and a hostile guest kernel can fake them.
+
+Incomplete or contradicting evidence is `unknown`, never a guess:
+
+- `/dev/sev-guest` with none of the three (or `sev-classic`, if the flags show
+  only `sev`), or with a `vmpl` file that cannot be
+  read or holds something else.
+- The platform device or the `vmpl` file without `/dev/sev-guest`. Usually the
+  `sev-guest` module is not loaded; load it with `sudo modprobe sev-guest`.
+- SNP evidence together with TDX evidence.
+- An evidence file this user cannot read. Run the command as root.
+
+An SNP guest on Hyper-V is recorded as Hyper-V, not as plain SEV-SNP.
+
 ## Confidence and device scope
 
 Metric confidence is independent of measurement, coverage and loss. `high`

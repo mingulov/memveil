@@ -43,7 +43,9 @@ use crate::model::journal::{
     journal_admission,
 };
 use crate::platform::artifact_files::join_root;
-use crate::platform::evidence::{HypervInfo, detect_environment, topology_matches};
+use crate::platform::evidence::{
+    HypervInfo, detect_environment, topology_matches, unknown_guest_hint,
+};
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::{
     JOURNAL_CANDIDATE_ID, JOURNAL_LIVE_HOOKS, JOURNAL_LIVE_ID, JournalDiscoveryFailure,
@@ -282,8 +284,10 @@ pub fn admit_journal(
         // here even when every binding leg matches.
         let fix = if live {
             let found = match evidence.guest_tech.as_str() {
-                "" | "unknown" => "unknown; run as root (sudo) so the guest can be identified",
-                tech => tech,
+                "" | "unknown" => {
+                    format!("unknown; {}", unknown_guest_hint(&evidence.guest_conflict))
+                }
+                tech => tech.to_string(),
             };
             format!("needs an identified SEV-SNP guest (found: {found})")
         } else {
@@ -532,6 +536,14 @@ mod tests {
             assert_eq!(reason, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND);
             assert!(fix.contains("SEV-SNP") && fix.contains(word), "{fix}");
         }
+        // Root cannot settle a contradiction: the refusal names it.
+        let mut evidence = good.clone();
+        evidence.guest_tech = "unknown".to_string();
+        evidence.guest_conflict = "load the sev-guest module".to_string();
+        assert_eq!(
+            admit(&evidence).1,
+            "needs an identified SEV-SNP guest (found: unknown; load the sev-guest module)"
+        );
         let mut evidence = good;
         evidence.hyperv.present = "present".to_string();
         assert_eq!(admit(&evidence).0, JOURNAL_PEER_TOPOLOGY_NOT_BOUND);

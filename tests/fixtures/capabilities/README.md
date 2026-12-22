@@ -36,6 +36,13 @@ flag tokens.
 | `oversized-format/` | 131073-byte format file, past the 128 KiB read cap |
 | `conflicting-flags-sev-tdx/` | sev-guest node with `sev sev_snp tdx_guest` flags |
 | `conflicting-flags-tdx-sev/` | tdx_guest node with `sev tdx_guest` flags |
+| `snp-device-6.1/` | release 6.1.0, sev-guest node and platform device, no `sev` flags, no vmpl |
+| `snp-device-no-node/` | sev-guest platform device without the node |
+| `snp-device-tdx-node/` | tdx_guest node and flag plus the sev-guest platform device |
+| `snp-device-tdx-flag/` | `tdx_guest` flag plus the sev-guest platform device, no nodes |
+| `snp-device-vmpl-bad/` | sev-guest node and platform device with a malformed vmpl |
+| `snp-device-vmpl/` | sev-guest node and platform device with vmpl level 0 |
+| `snp-device-hyperv/` | sev-guest node and platform device on a VMBus guest |
 | `ready-validated/` | format bytes match `profiles-test` |
 | `kernel-6.8/` | release 6.8.0, hooks present |
 | `arch-mismatch/` | arch aarch64, release 7.0.0 |
