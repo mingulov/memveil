@@ -363,8 +363,9 @@ def main(argv):
         bundle = os.path.join(bundle_parent, "bundle")
     bundle = os.path.realpath(bundle)
     manifest = verify_bundle(bundle)
-    engine = manifest["engine_version"]
-    floor = bundle_glibc_floor(bundle, deb_module())
+    deb = deb_module()
+    engine = deb.package_version(manifest["engine_version"])
+    floor = bundle_glibc_floor(bundle, deb)
     print("package-rpm: bundle glibc floor %s" % floor)
 
     spec = os.path.join(RUN_ROOT_DIR, "packaging", "rpm",

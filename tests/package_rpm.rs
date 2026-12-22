@@ -152,7 +152,7 @@ fn rpm_header() {
     // Release keeps the distro expansion, so distro builds
     // still differ in tag and file name.
     assert_eq!(fields[4], "build.invalid", "{text}");
-    let version = h::engine_version();
+    let version = h::package_version();
     assert_eq!(fields[1], version, "rpm Version vs engine");
     assert_eq!(
         rpm.file_name().unwrap().to_str().unwrap(),
@@ -687,7 +687,7 @@ fn spec_version_matches_engine() {
         .expect("spec has no Version tag");
     assert_eq!(
         version,
-        h::engine_version(),
+        h::package_version(),
         "spec Version vs engine: bump together"
     );
 }
@@ -940,4 +940,33 @@ fn rpmspec_parse() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn prerelease_suffix_maps_to_tilde() {
+    // RPM and DEB versions cannot carry `-SUFFIX`; `~SUFFIX`
+    // sorts before the final version in both.
+    let probe = format!(
+        "import importlib.util\n\
+         spec = importlib.util.spec_from_file_location('deb', {:?})\n\
+         deb = importlib.util.module_from_spec(spec)\n\
+         spec.loader.exec_module(deb)\n\
+         for v in ('0.6.0-dev', '0.6.0', '1.0.0-rc.1'):\n\
+         \x20   print(deb.validate_upstream(deb.package_version(v)))\n",
+        h::scripts_dir().join("package-deb.py")
+    );
+    let out = h::run_ok("python3", &["-c", &probe], None);
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        ["0.6.0~dev", "0.6.0", "1.0.0~rc.1"]
+    );
+    assert_eq!(h::package_version_of("0.6.0-dev"), "0.6.0~dev");
+    if h::tool_present("dpkg") {
+        let older = h::run(
+            "dpkg",
+            &["--compare-versions", "0.6.0~dev-1", "lt", "0.6.0-1"],
+            None,
+        );
+        assert!(older.status.success(), "pre-release must sort first");
+    }
 }
