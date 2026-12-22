@@ -121,7 +121,8 @@ It runs without a host glibc loader or Rust toolchain.
 ```sh
 asset=memveil-0.5.0-linux-x86_64-musl.tar.gz
 gh release download v0.5.0 --repo mingulov/memveil --pattern "$asset" &&
-gh attestation verify "$asset" --repo mingulov/memveil &&
+gh attestation verify "$asset" --repo mingulov/memveil \
+  --source-ref refs/tags/v0.5.0 &&
 tar -xzf "$asset" &&
 cd "${asset%.tar.gz}"
 ```
@@ -182,7 +183,7 @@ queue policy and distinguish a measured zero from a missing observation.
 ## Other packages
 
 These commands use the **0.5.0 packages**.
-For published release files, verify each asset with `gh attestation verify FILE --repo mingulov/memveil`
+For published release files, verify each asset with `gh attestation verify FILE --repo mingulov/memveil --source-ref refs/tags/v0.5.0`
 before installing or extracting it.
 
 - [Debian and RPM](docs/install.md) install `memveil` on your PATH.

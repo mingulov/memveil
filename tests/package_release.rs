@@ -256,6 +256,36 @@ fn only_a_pushed_tag_can_publish() {
 }
 
 #[test]
+fn tag_program_is_checked_before_it_is_attested() {
+    let check =
+        "release-rules.py program-hash \"dist/artifacts/memveil-$VERSION-linux-x86_64-musl\"";
+    let build = job("build");
+    let compared = build.find(check).expect("build compares the program");
+    assert!(compared < build.find("actions/attest-build-provenance@").unwrap());
+    assert!(job("publish").contains("release-rules.py program-hash \"$program\""));
+}
+
+#[test]
+fn users_are_told_to_check_the_tag() {
+    // A candidate from a branch is attested too; only the tag
+    // tells a release apart.
+    assert!(job("publish").contains("--source-ref $GITHUB_REF"));
+    for name in [
+        "docs/install.md",
+        "docs/portable-quickstart.md",
+        "README.md",
+    ] {
+        let text = fs::read_to_string(h::rust_dir().join(name)).unwrap();
+        let text = text.replace("\\\n", " ");
+        for line in text.lines().filter(|line| {
+            line.contains("gh attestation verify ") && line.contains("--repo mingulov/memveil")
+        }) {
+            assert!(line.contains("--source-ref refs/tags/v"), "{name}: {line}");
+        }
+    }
+}
+
+#[test]
 fn candidate_check_verifies_every_file() {
     let script = h::scripts_dir().join("verify-candidate.sh");
     let dir = dist("candidate", &ASSETS);
@@ -331,6 +361,31 @@ fn install_matrix_fails_without_an_image_or_a_file() {
 }
 
 #[test]
+fn install_matrix_upgrades_from_a_previous_release() {
+    let script = h::rust_dir().join("tests/package/install_matrix.sh");
+    let new = dist("matrix-new", &ASSETS);
+    let old = dist("matrix-old", &["memveil_0.5.0-1_amd64.deb"]);
+    let bin = stub("podman", "exit 0");
+    let out = with_stub(
+        &bin,
+        &script,
+        &[new.to_str().unwrap(), old.to_str().unwrap()],
+    );
+    let text = stdout(&out);
+    for image in ["debian:13", "ubuntu:22.04", "ubuntu:26.04"] {
+        let line = format!("PASS {image} memveil_0.5.0-1_amd64.deb -> memveil_0.6.0-1_amd64.deb");
+        assert!(text.contains(&line), "{text}");
+    }
+    // A missing previous package fails; images its glibc need
+    // rules out are not tried.
+    assert_eq!(out.status.code(), Some(1));
+    for image in ["fedora:45", "almalinux:10"] {
+        assert!(text.contains(&format!("FAIL {image} upgrade-rpm want one file, found 0")));
+    }
+    assert!(!text.contains("almalinux:9 upgrade"), "{text}");
+}
+
+#[test]
 fn install_matrix_fails_when_the_program_fails() {
     // The stub runs the container's own script on this host, with
     // the container paths moved to scratch directories.
@@ -368,8 +423,8 @@ fn install_matrix_fails_when_the_program_fails() {
             &format!(
                 "test \"$1\" = run || exit 0\n\
                  tmp=$(mktemp -d {}/run.XXXXXX)\n\
-                 script=$(printf '%s' \"${{10}}\" | sed \"s#/tmp#$tmp#g; s#/dist/#{}/#g\")\n\
-                 exec sh -c \"$script\" sh \"${{12}}\" \"${{13}}\" \"${{14}}\"",
+                 script=$(printf '%s' \"${{12}}\" | sed \"s#/tmp#$tmp#g; s#/dist/#{}/#g\")\n\
+                 exec sh -c \"$script\" sh \"${{14}}\" \"${{15}}\" \"${{16}}\"",
                 tree.display(),
                 dir.display()
             ),
