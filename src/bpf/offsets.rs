@@ -558,6 +558,55 @@ pub fn resolve_copy_offsets_from_btf(data: &[u8]) -> Result<CopyOffsets, Session
     Ok(table)
 }
 
+/// Where `io_tlb_default_mem` describes the default bounce pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolOffsets {
+    /// First byte of the pool.
+    pub start: u32,
+    /// End of the pool.
+    pub end: u32,
+    /// Number of slots.
+    pub nslabs: u32,
+    /// Head of the pool list and the default pool's place in it; `None`
+    /// when this kernel has one pool only.
+    pub list: Option<(u32, u32)>,
+}
+
+/// Resolve the bounce pool's description from raw kernel-BTF bytes: the
+/// range is in `io_tlb_mem` itself or in its default pool.
+pub fn resolve_pool_offsets_from_btf(data: &[u8]) -> Result<PoolOffsets, SessionError> {
+    const MEM: &str = "io_tlb_mem";
+    const POOL: &str = "io_tlb_pool";
+    let btf = Btf::parse(data)?;
+    let mem_size = btf.struct_size(MEM)?;
+    let own = btf.struct_member_opt(MEM, "defpool")?.is_none();
+    let (owner, size, base) = if own {
+        (MEM, mem_size, 0)
+    } else {
+        let size = btf.struct_size(POOL)?;
+        let base = need_member(&btf, MEM, mem_size, "defpool", size)?;
+        (POOL, size, base)
+    };
+    // With an array here, the symbol is a pointer and not the struct.
+    need_pointer(&btf, owner, size, "slots", "io_tlb_slot")?;
+    let field = |name| Ok::<_, SessionError>(base + need_member(&btf, owner, size, name, 8)?);
+    // An entry without a head, or a head without entries, may hide pools.
+    let listed = btf.struct_member_opt(MEM, "pools")?.is_some()
+        || btf.struct_member_opt(POOL, "node")?.is_some();
+    let list = if listed {
+        let head = need_member(&btf, MEM, mem_size, "pools", 16)?;
+        Some((head, base + need_member(&btf, owner, size, "node", 16)?))
+    } else {
+        None
+    };
+    Ok(PoolOffsets {
+        start: field("start")?,
+        end: field("end")?,
+        nslabs: field("nslabs")?,
+        list,
+    })
+}
+
 /// Resolve the copy table from the live kernel BTF.
 pub fn resolve_copy_offsets() -> Result<CopyOffsets, SessionError> {
     let bytes = read_capped(KERNEL_BTF, MAX_BTF_BYTES, "kernel BTF")?;
@@ -762,7 +811,7 @@ pub fn sentinel_copy_offsets() -> CopyOffsets {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Pinned-format bytes mirroring the live `swiotlb_bounced` layout.
@@ -1348,5 +1397,161 @@ mod tests {
             !message.contains("BIDIRECTIONAL"),
             "bidi is fine, got: {message}"
         );
+    }
+
+    /// One struct of a pool image: name, size, and members with their type
+    /// and byte offset. The types are 1 `u64`, 2 `struct list_head`, 3
+    /// `struct io_tlb_slot`, 4 a pointer to it, 5 an empty array of it,
+    /// 6 `u32`, 7 and up the structs in order.
+    type PoolStruct = (&'static str, u32, Vec<(&'static str, u32, u32)>);
+
+    fn pool_image(structs: &[PoolStruct]) -> Vec<u8> {
+        fn intern(strings: &mut Vec<u8>, text: &str) -> u32 {
+            let at = strings.len() as u32;
+            strings.extend_from_slice(text.as_bytes());
+            strings.push(0);
+            at
+        }
+        let mut strings = vec![0u8];
+        let mut types: Vec<u8> = Vec::new();
+        let mut words = |all: &[u32]| {
+            for word in all {
+                types.extend_from_slice(&word.to_le_bytes());
+            }
+        };
+        let kind = |kind: u32, vlen: usize| kind << 24 | vlen as u32;
+        words(&[intern(&mut strings, "u64"), kind(1, 0), 8, 1]);
+        words(&[intern(&mut strings, "list_head"), kind(4, 0), 16]);
+        words(&[intern(&mut strings, "io_tlb_slot"), kind(4, 0), 24]);
+        words(&[0, kind(2, 0), 3]);
+        words(&[0, kind(3, 0), 0, 3, 6, 0]);
+        words(&[intern(&mut strings, "u32"), kind(1, 0), 4, 1]);
+        for (name, size, members) in structs {
+            words(&[intern(&mut strings, name), kind(4, members.len()), *size]);
+            for (member, ty, at) in members {
+                words(&[intern(&mut strings, member), *ty, at * 8]);
+            }
+        }
+        let len = types.len() as u32;
+        let mut out = vec![0x9f, 0xeb, 1, 0];
+        for word in [24, 0, len, len, strings.len() as u32] {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out.extend(types);
+        out.extend(strings);
+        out
+    }
+
+    /// The pool as in 6.12 with a pool list, inside `io_tlb_mem` at 8.
+    fn listed_pool() -> [PoolStruct; 2] {
+        [
+            (
+                "io_tlb_pool",
+                104,
+                vec![
+                    ("start", 1, 0),
+                    ("end", 1, 8),
+                    ("nslabs", 1, 24),
+                    ("slots", 4, 56),
+                    ("node", 2, 64),
+                ],
+            ),
+            (
+                "io_tlb_mem",
+                216,
+                vec![("defpool", 7, 8), ("nslabs", 1, 112), ("pools", 2, 144)],
+            ),
+        ]
+    }
+
+    /// Kernel BTF of a guest with a list of pools.
+    pub(crate) fn listed_pool_image() -> Vec<u8> {
+        pool_image(&listed_pool())
+    }
+
+    #[test]
+    fn pool_range_is_found_in_both_layouts() {
+        // 6.1: the range is in the struct itself.
+        let own: PoolStruct = (
+            "io_tlb_mem",
+            72,
+            vec![
+                ("start", 1, 0),
+                ("end", 1, 8),
+                ("nslabs", 1, 24),
+                ("slots", 4, 64),
+            ],
+        );
+        let plain = PoolOffsets {
+            start: 0,
+            end: 8,
+            nslabs: 24,
+            list: None,
+        };
+        assert_eq!(
+            resolve_pool_offsets_from_btf(&pool_image(&[own])).expect("own range"),
+            plain
+        );
+        // Later: in the default pool, with or without a list of pools.
+        let mut listed = listed_pool();
+        let inside = PoolOffsets {
+            start: 8,
+            end: 16,
+            nslabs: 32,
+            list: Some((144, 72)),
+        };
+        assert_eq!(
+            resolve_pool_offsets_from_btf(&pool_image(&listed)).expect("listed"),
+            inside
+        );
+        listed[0].2.retain(|member| member.0 != "node");
+        listed[1].2.retain(|member| member.0 != "pools");
+        assert_eq!(
+            resolve_pool_offsets_from_btf(&pool_image(&listed)).expect("single"),
+            PoolOffsets {
+                list: None,
+                ..inside
+            }
+        );
+    }
+
+    #[test]
+    fn pool_layouts_that_do_not_fit_are_refused() {
+        type Edit = fn(&mut [PoolStruct; 2]);
+        let edits: [(&str, Edit); 9] = [
+            ("io_tlb_mem", |s| s[1].0 = "other_mem"),
+            ("io_tlb_pool", |s| s[0].0 = "other_pool"),
+            // A list whose entries cannot be recognized hides more pools.
+            ("node", |s| s[0].2.retain(|m| m.0 != "node")),
+            ("pools", |s| s[1].2.retain(|m| m.0 != "pools")),
+            ("pools", |s| s[1].2[2].1 = 1),
+            ("nslabs", |s| s[0].2[2].1 = 6),
+            ("end", |s| s[0].2.retain(|m| m.0 != "end")),
+            ("defpool", |s| s[1].2[0].1 = 1),
+            ("defpool", |s| s[1].2[0].2 = 200),
+        ];
+        for (named, edit) in edits {
+            let mut structs = listed_pool();
+            edit(&mut structs);
+            let error = resolve_pool_offsets_from_btf(&pool_image(&structs))
+                .expect_err(named)
+                .to_string();
+            assert!(error.contains(named), "{named}: {error}");
+        }
+        // Before 5.15 the symbol is a pointer to a struct that ends in the slots.
+        let error = resolve_pool_offsets_from_btf(&pool_image(&[(
+            "io_tlb_mem",
+            64,
+            vec![
+                ("start", 1, 0),
+                ("end", 1, 8),
+                ("nslabs", 1, 24),
+                ("slots", 5, 64),
+            ],
+        )]))
+        .expect_err("pointer symbol")
+        .to_string();
+        assert!(error.contains("slots"), "{error}");
+        assert!(resolve_pool_offsets_from_btf(&[]).is_err());
     }
 }

@@ -515,6 +515,7 @@ impl TraversalBackend for Eager {
             complete: true,
             start_ns: 0,
             end_ns: 0,
+            places: Default::default(),
         }
     }
 }
@@ -644,4 +645,254 @@ fn rounding_never_turns_a_share_into_none_or_all() {
     assert!(text(1_009_251).contains("0 KiB of 3.85 GiB mapped RAM (0.0%)"));
     assert!(text(1_009_250).contains("4 KiB of 3.85 GiB mapped RAM (<0.1%)"));
     assert!(text(1).contains("3.85 GiB of 3.85 GiB mapped RAM (>99.9%)"));
+}
+
+/// The guest with these optional classes in its closing sweep.
+fn placed(classes: &[(&str, u64)]) -> Pair {
+    edited(|e| {
+        let counts = &mut e.samples[1].counts;
+        counts.extend(classes.iter().map(|(key, n)| (key.to_string(), *n)));
+    })
+}
+
+/// 65,962 shared pages as measured on a real guest.
+const REAL: [(&str, u64); 3] = [
+    ("shared-pool-slots", 65_536),
+    ("pool-slots", 65_536),
+    ("dma-pool-slots", 384),
+];
+
+/// The lines under the first row that name a part.
+fn part_lines((rep, session): &Pair) -> Vec<String> {
+    let text = render(rep, session, &project(rep, session), false, false);
+    let row = text.split_once("shared-with-host: ").unwrap().1;
+    row.lines()
+        .skip(1)
+        .take_while(|line| !line.starts_with("  Evidence:"))
+        .map(|line| line.trim().to_string())
+        .collect()
+}
+
+#[test]
+fn real_guest_split() {
+    let (rep, session) = placed(&REAL);
+    let total = shared_total(&rep, &session).unwrap();
+    assert_eq!(total.shared_pages, 65_962);
+    assert_eq!(total.image_pages, None);
+    let split = Split {
+        pool: 65_536,
+        dma_pools: Some(384),
+        other: 42,
+    };
+    assert_eq!(total.split, Ok(split.clone()));
+
+    // The image section adds to the total and is no part of the rest.
+    let mut classes = REAL.to_vec();
+    classes.push(("image-shared-slots", 5));
+    let pair = placed(&classes);
+    let total = shared_total(&pair.0, &pair.1).unwrap();
+    assert_eq!(total.shared_pages, 65_967);
+    assert_eq!(total.image_pages, Some(5));
+    assert_eq!(total.split, Ok(split));
+    assert_eq!(
+        part_lines(&pair),
+        [
+            "I/O bounce pool: 256.0 MiB",
+            "DMA pools: 1.5 MiB",
+            "kernel image: 20 KiB",
+            "other: 168 KiB, owner not identified",
+        ]
+    );
+    let row = &project(&pair.0, &pair.1)[0];
+    assert_eq!(
+        row.observations,
+        [
+            ("shared-bytes", 65_967 * 4096),
+            ("mapped-bytes", 1_009_251 * 4096),
+            ("bounce-pool-bytes", 65_536 * 4096),
+            ("dma-pool-bytes", 384 * 4096),
+            ("kernel-image-bytes", 5 * 4096),
+            ("other-bytes", 42 * 4096),
+        ]
+    );
+    // The total no longer leaves the section out, so the text must not say so.
+    assert!(!row.next_check.contains("such as the kernel image"));
+    assert!(row.next_check.contains("not the host's page state"));
+}
+
+#[test]
+fn a_partly_private_pool_counts_with_its_shared_part() {
+    let pair = placed(&[("shared-pool-slots", 40_000), ("pool-slots", 65_536)]);
+    let split = shared_total(&pair.0, &pair.1).unwrap().split.unwrap();
+    assert_eq!((split.pool, split.other), (40_000, 25_962));
+    assert_eq!(part_lines(&pair)[0], "I/O bounce pool: 156.3 MiB");
+}
+
+fn no_split(pair: &Pair) -> &'static str {
+    let total = shared_total(&pair.0, &pair.1).unwrap();
+    assert_eq!(total.shared_pages, 65_962, "the total stands");
+    let row = &project(&pair.0, &pair.1)[0];
+    let why = total.split.unwrap_err();
+    assert_eq!(row.no_split, Some(why));
+    let parts = part_lines(pair);
+    assert!(
+        parts[0].starts_with(&format!("no split: {why}")),
+        "{parts:?}"
+    );
+    let named = |name: &str| parts.iter().any(|line| line.starts_with(name));
+    assert!(
+        !named("I/O") && !named("DMA") && !named("other"),
+        "{parts:?}"
+    );
+    let json = render(&pair.0, &pair.1, &project(&pair.0, &pair.1), true, false);
+    assert!(json.contains(&format!("\"no_split\":\"{why}\"")), "{json}");
+    assert!(!json.contains("bounce-pool-bytes") && !json.contains("other-bytes"));
+    why
+}
+
+fn with_evidence(mut pair: Pair, line: &str) -> Pair {
+    pair.1.evidence.push(crate::model::session::EvidenceItem {
+        item_type: "provenance".into(),
+        source: "direct-map-census".into(),
+        interpretation: line.into(),
+    });
+    pair
+}
+
+#[test]
+fn second_pool_withholds_the_split() {
+    let dma = [("dma-pool-slots", 384)];
+    let line = "direct-map-close: no split: more-than-one-pool";
+    assert_eq!(
+        no_split(&with_evidence(placed(&dma), line)),
+        "more-than-one-pool"
+    );
+    // The opening sweep's pools say nothing about the closing one.
+    let line = "direct-map-baseline: no split: more-than-one-pool";
+    assert_eq!(
+        no_split(&with_evidence(placed(&dma), line)),
+        "pool-range-not-found"
+    );
+}
+
+#[test]
+fn a_repeated_sweep_has_no_split() {
+    let line = "direct-map-close: sweep retries: 1 (chunk-read-failed)";
+    assert_eq!(no_split(&with_evidence(placed(&[]), line)), "sweep-retried");
+    assert_eq!(
+        no_split(&with_evidence(placed(&REAL), line)),
+        "sweep-retried"
+    );
+}
+
+#[test]
+fn unknown_pool_range_withholds_the_split() {
+    assert_eq!(no_split(&placed(&[])), "pool-range-not-found");
+    for half in ["shared-pool-slots", "pool-slots"] {
+        assert_eq!(no_split(&placed(&[(half, 1)])), "pool-range-not-found");
+    }
+}
+
+#[test]
+fn negative_rest_withholds_the_split() {
+    let exact = [
+        ("shared-pool-slots", 65_578),
+        ("pool-slots", 65_578),
+        ("dma-pool-slots", 384),
+    ];
+    let pair = placed(&exact);
+    let split = shared_total(&pair.0, &pair.1).unwrap().split;
+    assert_eq!(
+        split.unwrap().other,
+        0,
+        "nothing is left, and that is known"
+    );
+    for classes in [
+        [
+            ("shared-pool-slots", 65_579),
+            ("pool-slots", 65_579),
+            ("dma-pool-slots", 384),
+        ],
+        [
+            ("shared-pool-slots", 65_536),
+            ("pool-slots", 65_536),
+            ("dma-pool-slots", 427),
+        ],
+        [
+            ("shared-pool-slots", 65_963),
+            ("pool-slots", 65_963),
+            ("dma-pool-slots", 0),
+        ],
+        [
+            ("shared-pool-slots", 1),
+            ("pool-slots", 1),
+            ("dma-pool-slots", u64::MAX),
+        ],
+        // More shared pages than the pool has.
+        [
+            ("shared-pool-slots", 11),
+            ("pool-slots", 10),
+            ("dma-pool-slots", 0),
+        ],
+    ] {
+        assert_eq!(
+            no_split(&placed(&classes)),
+            "parts-exceed-total",
+            "{classes:?}"
+        );
+    }
+}
+
+#[test]
+fn missing_image_symbols_say_not_counted() {
+    let pair = placed(&REAL);
+    assert_eq!(
+        part_lines(&pair)[2],
+        "kernel image: not counted, its size could not be read"
+    );
+    let row = &project(&pair.0, &pair.1)[0];
+    assert!(
+        row.observations
+            .iter()
+            .all(|(key, _)| *key != "kernel-image-bytes")
+    );
+    assert_eq!(row.next_check, NOT_COUNTED);
+    // It is counted, and said, without a split too.
+    let known = placed(&[("image-shared-slots", 5)]);
+    assert_eq!(
+        shared_total(&known.0, &known.1).unwrap().shared_pages,
+        65_967
+    );
+    assert_eq!(part_lines(&known)[1], "kernel image: 20 KiB");
+    // A section larger than the private memory is not a measurement.
+    assert_eq!(
+        why(&placed(&[("image-shared-slots", 943_290)])),
+        "sweep-incomplete"
+    );
+}
+
+#[test]
+fn dma_pools_absent_is_not_zero() {
+    let pair = placed(&REAL[..2]);
+    let split = shared_total(&pair.0, &pair.1).unwrap().split.unwrap();
+    assert_eq!((split.dma_pools, split.other), (None, 426));
+    let parts = part_lines(&pair);
+    assert_eq!(parts[1], "DMA pools: not measured, part of other");
+    assert_eq!(parts[3], "other: 1.7 MiB, owner not identified");
+    let row = &project(&pair.0, &pair.1)[0];
+    assert!(
+        row.observations
+            .iter()
+            .all(|(key, _)| *key != "dma-pool-bytes")
+    );
+}
+
+#[test]
+fn a_refused_total_has_no_parts() {
+    let mut pair = placed(&REAL);
+    pair.1.exposure.samples[1].bounded = true;
+    pair.0.exposure = pair.1.exposure.clone();
+    assert_eq!(why(&pair), "sweep-incomplete");
+    assert!(part_lines(&pair).is_empty());
+    assert_eq!(project(&pair.0, &pair.1)[0].no_split, None);
 }

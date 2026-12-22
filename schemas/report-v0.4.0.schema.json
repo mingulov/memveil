@@ -625,6 +625,9 @@
                   "direct-unmapped-slots": {
                     "$ref": "#/$defs/u64"
                   },
+                  "dma-pool-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
                   "dump-facts": {
                     "$ref": "#/$defs/u64"
                   },
@@ -635,6 +638,9 @@
                     "$ref": "#/$defs/u64"
                   },
                   "hibernation-facts": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "image-shared-slots": {
                     "$ref": "#/$defs/u64"
                   },
                   "maps-observed": {
@@ -667,7 +673,13 @@
                   "pool-hiwater-bytes": {
                     "$ref": "#/$defs/u64"
                   },
+                  "pool-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
                   "pool-used-bytes": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "shared-pool-slots": {
                     "$ref": "#/$defs/u64"
                   },
                   "swap-facts": {

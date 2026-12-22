@@ -2726,6 +2726,7 @@ mod tests {
             complete: true,
             start_ns: 100,
             end_ns: 3_000_100,
+            places: Default::default(),
         };
         let coverage = crate::capture::direct_map::build_traversal_coverage(
             &outcome,

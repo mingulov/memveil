@@ -680,8 +680,11 @@ def main():
     # address, frame, or task name reaches the ring (pinned
     # by the journal inventory audit below). The direct-map
     # bin reads table-entry words (never frame contents)
+    # and the default bounce pool's range and list links
     # through one checked width reader; only class counts,
-    # the cursor, and status cross the maps (gap evidence
+    # the pool's size and state, the cursor, and status
+    # cross the maps (the range stays on the probe's
+    # stack; gap evidence
     # carries sizes and reasons only: slot numbers are
     # guest frame numbers and never persist, while
     # kallsyms addresses never persist either). The

@@ -3351,7 +3351,7 @@
           "ordinary_maps_rings": 76439872,
           "journal_maps_rings_nonpercpu": 8815120,
           "journal_percpu_bytes_per_cpu": 8,
-          "directmap_maps_nonpercpu": 148,
+          "directmap_maps_nonpercpu": 216,
           "directmap_percpu_bytes_per_cpu": 0,
           "lifetimes_maps_nonpercpu": 9044240,
           "lifetimes_percpu_bytes_per_cpu": 8,

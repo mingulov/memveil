@@ -6,8 +6,10 @@
 The assessment now opens with the total: how much of its mapped memory an AMD
 SEV-SNP guest shares with the host at the end of a recording that selected
 `census`. When the evidence does not carry the number, the row says why and
-shows none. Memory shared only through another mapping, such as the kernel
-image, is not counted. See [first run](first-run.md).
+shows none. It then says where that memory is: the I/O bounce pool, the DMA
+pools, the kernel image's decrypted section, and the rest, whose owner is not
+identified. When one of these cannot be trusted, the reason stands in their
+place. See [first run](first-run.md).
 
 The direct-map sweep behind the total covers exactly the RAM of the guest, up to
 16 TiB; it stopped at 32 GiB and counted memory outside RAM at both ends. It

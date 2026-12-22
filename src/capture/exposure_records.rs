@@ -7508,6 +7508,7 @@ mod tests {
             complete: true,
             start_ns: 100,
             end_ns: 200,
+            places: Default::default(),
         };
         let traversal_row = build_traversal_coverage(&outcome, "prof-1", "ordinary-linux", "ev-1");
         traversal_row.validate().expect("traversal row validates");

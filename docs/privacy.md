@@ -65,6 +65,12 @@ activity on the recording machine.
   state. Unreadable counters persist as unavailable
   halves with a reason, never as zeros. Transient and
   dynamic pools are not sampled.
+- With `census`, page counts of the direct-map sweep: mapped and
+  encryption-marked pages, and where shared pages are
+  (`shared-pool-slots`, `pool-slots`, `dma-pool-slots`,
+  `image-shared-slots`). The range of the bounce pool is read and
+  used inside the kernel probe; user space gets its size and never
+  its place. Kernel addresses go to the probe and nowhere else.
 - Quality per channel (detail, aggregate, correlation,
   baseline, terminal) with loss counts and reasons.
 - Provenance: identity hashes of the admission inputs (BPF

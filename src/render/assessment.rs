@@ -82,6 +82,40 @@ fn shared_text(row: &AssessmentRow) -> Option<String> {
     ))
 }
 
+/// One line per place of the shared memory, or why it is not split.
+fn part_lines(row: &AssessmentRow) -> Vec<String> {
+    if row.question != SHARED_WITH_HOST || row.outcome != "observed" {
+        return Vec::new();
+    }
+    let size = |key| {
+        let found = row.observations.iter().find(|(k, _)| *k == key);
+        found.map(|(_, bytes)| size_text(*bytes))
+    };
+    let image = match size("kernel-image-bytes") {
+        Some(size) => format!("kernel image: {size}"),
+        None => "kernel image: not counted, its size could not be read".to_string(),
+    };
+    if let Some(why) = row.no_split {
+        let text = match why {
+            "more-than-one-pool" => "the kernel uses more than one I/O bounce pool",
+            "sweep-retried" => "memory or page tables changed and the sweep was repeated",
+            "parts-exceed-total" => "the parts do not fit into the total",
+            _ => "the I/O bounce pool could not be located",
+        };
+        return vec![format!("no split: {why}, {text}"), image];
+    }
+    let known = |key| size(key).unwrap_or_else(|| "unknown".to_string());
+    vec![
+        format!("I/O bounce pool: {}", known("bounce-pool-bytes")),
+        match size("dma-pool-bytes") {
+            Some(size) => format!("DMA pools: {size}"),
+            None => "DMA pools: not measured, part of other".to_string(),
+        },
+        image,
+        format!("other: {}, owner not identified", known("other-bytes")),
+    ]
+}
+
 fn items(ids: &[String]) -> String {
     ids.iter().map(|x| q(x)).collect::<Vec<_>>().join(",")
 }
@@ -288,6 +322,9 @@ pub(crate) fn render(
             if let Some(devices) = &row.devices {
                 out.push_str(&devices_json(devices));
             }
+            if let Some(why) = row.no_split {
+                write!(out, ",\"no_split\":{}", q(why)).unwrap();
+            }
             out.push('}');
         }
         out.push_str("],\"policy\":");
@@ -393,6 +430,9 @@ pub(crate) fn render(
             }
             if let Some((a, b)) = row.time_ns {
                 write!(out, " ({a}..{b} ns, guest monotonic bounds; see scope)").unwrap();
+            }
+            for line in part_lines(row) {
+                write!(out, "\n  {line}").unwrap();
             }
             for state in ["no-dm-crypt", "dm-crypt", "unknown"] {
                 let names: Vec<String> = row

@@ -5,8 +5,9 @@
 
 The assessment opens with `shared-with-host`: how much mapped memory an AMD
 SEV-SNP guest shares with the host at the end of a recording with `census`, or
-the reason there is no total. Memory shared only through another mapping, such
-as the kernel image, is not counted. Other guests are not supported there yet.
+the reason there is no total. It splits the total into the I/O bounce pool, the
+DMA pools, the kernel image's decrypted section and the rest, or says why it
+does not. Other guests are not supported there yet.
 See [first run](docs/first-run.md).
 
 Recordings with `object-lifetimes` keep an exact account of memory shared and

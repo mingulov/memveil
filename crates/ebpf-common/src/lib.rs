@@ -908,13 +908,13 @@ pub fn bound_ctx_off(off: u32, cap: u32) -> Option<usize> {
 /// Traversal config magic (`"MDM1"`).
 pub const MV_DM_MAGIC: u32 = 0x314D_444D;
 /// Traversal config version.
-pub const MV_DM_VERSION: u16 = 1;
+pub const MV_DM_VERSION: u16 = 2;
 /// Traversal page-table levels of 4-level paging.
 pub const MV_DM_LEVELS: u16 = 4;
 /// Traversal page-table levels of 5-level paging.
 pub const MV_DM_LEVELS_5: u16 = 5;
 /// Traversal config length in bytes.
-pub const MV_DM_CONFIG_LEN: usize = 72;
+pub const MV_DM_CONFIG_LEN: usize = 128;
 /// Present bit number (`_PAGE_BIT_PRESENT`).
 pub const MV_DM_PRESENT_BIT: u32 = 0;
 /// Page-size bit number (`_PAGE_BIT_PSE`).
@@ -941,7 +941,7 @@ pub const MV_DM_P4D_SPAN_SLOTS: u64 = 134_217_728;
 pub const MV_DM_CHUNK_SLOTS: u64 = 4096;
 /// Reads of one entry before it counts as unreadable.
 pub const MV_DM_ENTRY_TRIES: u32 = 16;
-/// Counter map indices (`mv_dm_counts`, array of 6 u64). All but the call
+/// Counter map indices (`mv_dm_counts`, array of 7 u64). All but the call
 /// count are base pages; a leaf cut by an end of the span counts as 4K pages.
 pub const MV_DM_CNT_4K: usize = 0;
 /// Counter index: 2M leaves.
@@ -954,10 +954,22 @@ pub const MV_DM_CNT_UNMAPPED: usize = 3;
 pub const MV_DM_CNT_ENC: usize = 4;
 /// Counter index: completed calls.
 pub const MV_DM_CNT_CALLS: usize = 5;
+/// Counter index: mapped pages of the I/O bounce pool without the mark.
+pub const MV_DM_CNT_POOL: usize = 6;
 /// Counter map length.
-pub const MV_DM_CNT_LEN: usize = 6;
+pub const MV_DM_CNT_LEN: usize = 7;
+/// Pool state: nothing looked yet.
+pub const MV_DM_POOL_UNSEEN: u32 = 0;
+/// Pool state: one pool, the same at every look.
+pub const MV_DM_POOL_ONE: u32 = 1;
+/// Pool state: the kernel lists more than one pool.
+pub const MV_DM_POOL_MANY: u32 = 2;
+/// Pool state: no range that can be trusted.
+pub const MV_DM_POOL_UNKNOWN: u32 = 3;
+/// Pool slot size as a shift (`IO_TLB_SHIFT`).
+pub const MV_DM_POOL_SLAB_SHIFT: u32 = 11;
 
-/// Traversal config block: exactly 72 bytes, little-endian.
+/// Traversal config block: exactly 128 bytes, little-endian.
 /// Userspace installs symbol addresses plus start/end before the
 /// first call; the probe dereferences the base/mask variables
 /// at sweep start (userspace cannot read kernel memory),
@@ -993,6 +1005,22 @@ pub struct DmConfig {
     pub status: u32,
     /// Reads of `fail_slot` that settled nothing, zero at install.
     pub tries: u32,
+    /// Address of the default pool's start, 0 when there is none to read.
+    pub pool_start_addr: u64,
+    /// Address of the default pool's end.
+    pub pool_end_addr: u64,
+    /// Address of the default pool's slot count, which must fit the range.
+    pub pool_slabs_addr: u64,
+    /// Address of the head of the pool list, 0 when the kernel has no list.
+    pub pool_list_addr: u64,
+    /// Address of the default pool's place in that list.
+    pub pool_node_addr: u64,
+    /// Pages of the pool (probe-written). Its place never comes back.
+    pub pool_slots: u64,
+    /// `MV_DM_POOL_*` over all looks (probe-written).
+    pub pool_state: u32,
+    /// Zero.
+    pub reserved: u32,
 }
 
 impl DmConfig {
@@ -1248,6 +1276,107 @@ pub struct DmCall {
     pub walk: DmWalk,
     /// The entry for `slot` was given up.
     pub failed: bool,
+    /// The I/O bounce pool as seen at the start of the call.
+    pub pool: DmPool,
+}
+
+/// One look at the I/O bounce pool. No `Debug`: it holds page numbers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DmPool {
+    /// `MV_DM_POOL_*`.
+    pub state: u32,
+    /// First page; 0 unless the state is [`MV_DM_POOL_ONE`].
+    pub from: u64,
+    /// End page, exclusive; 0 unless the state is [`MV_DM_POOL_ONE`].
+    pub to: u64,
+}
+
+impl DmPool {
+    /// No range.
+    #[inline(always)]
+    const fn none(state: u32) -> Self {
+        Self {
+            state,
+            from: 0,
+            to: 0,
+        }
+    }
+}
+
+/// Read the default pool: its range when it is the only one and holds
+/// together, else the state that says why not.
+#[inline(always)]
+fn dm_pool_look<E: DmEnv>(env: &mut E) -> DmPool {
+    const UNKNOWN: DmPool = DmPool::none(MV_DM_POOL_UNKNOWN);
+    let Some(cfg) = env.config() else {
+        return UNKNOWN;
+    };
+    let (start_at, end_at, slabs_at) =
+        (cfg.pool_start_addr, cfg.pool_end_addr, cfg.pool_slabs_addr);
+    let (list_at, node_at) = (cfg.pool_list_addr, cfg.pool_node_addr);
+    let (first, last) = (cfg.start, cfg.end);
+    if start_at == 0 || end_at == 0 || slabs_at == 0 {
+        return UNKNOWN;
+    }
+    if list_at != 0 {
+        let (Some(next), Some(prev)) = (env.read(list_at), env.read(list_at + 8)) else {
+            return UNKNOWN;
+        };
+        if next == list_at {
+            return UNKNOWN;
+        }
+        if next != node_at || prev != node_at {
+            return DmPool::none(MV_DM_POOL_MANY);
+        }
+    }
+    let (Some(start), Some(end), Some(slabs)) =
+        (env.read(start_at), env.read(end_at), env.read(slabs_at))
+    else {
+        return UNKNOWN;
+    };
+    let (from, to) = (start >> 12, end >> 12);
+    if (start | end) & 0xfff != 0
+        || start >= end
+        || (end - start) >> MV_DM_POOL_SLAB_SHIFT != slabs
+        || from < first
+        || to > last
+    {
+        return UNKNOWN;
+    }
+    DmPool {
+        state: MV_DM_POOL_ONE,
+        from,
+        to,
+    }
+}
+
+/// Look at the default pool, keep its size and state, and return its range.
+/// Once a look is not the one pool of the looks before, there is none.
+#[inline(always)]
+pub fn dm_pool_see<E: DmEnv>(env: &mut E) -> DmPool {
+    let pool = dm_pool_look(env);
+    if let Some(cfg) = env.config() {
+        let slots = pool.to - pool.from;
+        if cfg.pool_state == MV_DM_POOL_UNSEEN {
+            cfg.pool_state = pool.state;
+            cfg.pool_slots = slots;
+        } else if cfg.pool_state == MV_DM_POOL_ONE {
+            if pool.state != MV_DM_POOL_ONE {
+                cfg.pool_state = pool.state;
+            } else if slots != cfg.pool_slots {
+                cfg.pool_state = MV_DM_POOL_UNKNOWN;
+            }
+        }
+    }
+    pool
+}
+
+/// Pages of `[slot, slot + pages)` inside the pool.
+#[inline(always)]
+fn dm_pool_part(pool: &DmPool, slot: u64, pages: u64) -> u64 {
+    let from = slot.max(pool.from);
+    let to = (slot + pages).min(pool.to);
+    to.saturating_sub(from)
 }
 
 /// Start one call at the cursor.
@@ -1266,6 +1395,7 @@ pub fn dm_call_start(cfg: &mut DmConfig, base: u64, mask: u64) -> DmCall {
             levels: cfg.levels,
         },
         failed: false,
+        pool: DmPool::none(MV_DM_POOL_UNSEEN),
     }
 }
 
@@ -1293,6 +1423,12 @@ pub fn dm_call_step<E: DmEnv>(call: &mut DmCall, env: &mut E) -> bool {
     env.add(step.class, step.pages);
     if step.marked {
         env.add(MV_DM_CNT_ENC, step.pages);
+    } else if step.class != MV_DM_CNT_UNMAPPED {
+        // One entry can cover pages on both sides of an end of the pool.
+        env.add(
+            MV_DM_CNT_POOL,
+            dm_pool_part(&call.pool, call.slot, step.pages),
+        );
     }
     call.slot += step.pages;
     false
@@ -1303,6 +1439,7 @@ pub fn dm_call_step<E: DmEnv>(call: &mut DmCall, env: &mut E) -> bool {
 /// when the steps ran out is not a fault: the next call tries it again.
 #[inline(always)]
 pub fn dm_call_end<E: DmEnv>(call: &DmCall, ran: bool, env: &mut E) -> i64 {
+    let pool = dm_pool_see(env);
     let Some(cfg) = env.config() else {
         return -1;
     };
@@ -1310,6 +1447,10 @@ pub fn dm_call_end<E: DmEnv>(call: &DmCall, ran: bool, env: &mut E) -> i64 {
         cfg.status = 1;
         cfg.fail_slot = call.slot;
         return -1;
+    }
+    // Counted in another range than the kernel has now.
+    if pool.state == MV_DM_POOL_ONE && (pool.from != call.pool.from || pool.to != call.pool.to) {
+        cfg.pool_state = MV_DM_POOL_UNKNOWN;
     }
     cfg.cursor = call.slot;
     env.add(MV_DM_CNT_CALLS, 1);
@@ -1331,6 +1472,14 @@ pub fn encode_dm_config(cfg: &DmConfig) -> [u8; MV_DM_CONFIG_LEN] {
     out[56..64].copy_from_slice(&cfg.fail_slot.to_le_bytes());
     out[64..68].copy_from_slice(&cfg.status.to_le_bytes());
     out[68..72].copy_from_slice(&cfg.tries.to_le_bytes());
+    out[72..80].copy_from_slice(&cfg.pool_start_addr.to_le_bytes());
+    out[80..88].copy_from_slice(&cfg.pool_end_addr.to_le_bytes());
+    out[88..96].copy_from_slice(&cfg.pool_slabs_addr.to_le_bytes());
+    out[96..104].copy_from_slice(&cfg.pool_list_addr.to_le_bytes());
+    out[104..112].copy_from_slice(&cfg.pool_node_addr.to_le_bytes());
+    out[112..120].copy_from_slice(&cfg.pool_slots.to_le_bytes());
+    out[120..124].copy_from_slice(&cfg.pool_state.to_le_bytes());
+    out[124..128].copy_from_slice(&cfg.reserved.to_le_bytes());
     out
 }
 
@@ -1368,6 +1517,14 @@ pub fn decode_dm_config(raw: &[u8]) -> Option<DmConfig> {
         fail_slot: word(56),
         status: quad(64),
         tries: quad(68),
+        pool_start_addr: word(72),
+        pool_end_addr: word(80),
+        pool_slabs_addr: word(88),
+        pool_list_addr: word(96),
+        pool_node_addr: word(104),
+        pool_slots: word(112),
+        pool_state: quad(120),
+        reserved: quad(124),
     };
     if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || !dm_levels_known(cfg.levels) {
         return None;
@@ -1375,7 +1532,7 @@ pub fn decode_dm_config(raw: &[u8]) -> Option<DmConfig> {
     Some(cfg)
 }
 
-/// Decode the six traversal counters; `None` on short input.
+/// Decode the seven traversal counters; `None` on short input.
 pub fn decode_dm_counts(raw: &[u8]) -> Option<[u64; MV_DM_CNT_LEN]> {
     if raw.len() < MV_DM_CNT_LEN * 8 {
         return None;
@@ -3249,7 +3406,7 @@ mod tests {
 
     #[test]
     fn dm_config_size_and_offsets() {
-        assert_eq!(core::mem::size_of::<DmConfig>(), 72);
+        assert_eq!(core::mem::size_of::<DmConfig>(), 128);
         assert_eq!(core::mem::offset_of!(DmConfig, magic), 0);
         assert_eq!(core::mem::offset_of!(DmConfig, version), 4);
         assert_eq!(core::mem::offset_of!(DmConfig, levels), 6);
@@ -3262,6 +3419,14 @@ mod tests {
         assert_eq!(core::mem::offset_of!(DmConfig, fail_slot), 56);
         assert_eq!(core::mem::offset_of!(DmConfig, status), 64);
         assert_eq!(core::mem::offset_of!(DmConfig, tries), 68);
+        assert_eq!(core::mem::offset_of!(DmConfig, pool_start_addr), 72);
+        assert_eq!(core::mem::offset_of!(DmConfig, pool_end_addr), 80);
+        assert_eq!(core::mem::offset_of!(DmConfig, pool_slabs_addr), 88);
+        assert_eq!(core::mem::offset_of!(DmConfig, pool_list_addr), 96);
+        assert_eq!(core::mem::offset_of!(DmConfig, pool_node_addr), 104);
+        assert_eq!(core::mem::offset_of!(DmConfig, pool_slots), 112);
+        assert_eq!(core::mem::offset_of!(DmConfig, pool_state), 120);
+        assert_eq!(core::mem::offset_of!(DmConfig, reserved), 124);
     }
 
     #[test]
@@ -3279,6 +3444,14 @@ mod tests {
             fail_slot: u64::MAX,
             status: 0,
             tries: 0,
+            pool_start_addr: 1,
+            pool_end_addr: 2,
+            pool_slabs_addr: 3,
+            pool_list_addr: 4,
+            pool_node_addr: 5,
+            pool_slots: 6,
+            pool_state: 7,
+            reserved: 0,
         };
         let raw = encode_dm_config(&cfg);
         assert_eq!(raw.len(), MV_DM_CONFIG_LEN);
@@ -3287,7 +3460,17 @@ mod tests {
         assert_eq!(back.root, 0x1000);
         assert_eq!(back.mask_addr, 0x800000000000);
         assert_eq!(back.fail_slot, u64::MAX);
-        assert!(decode_dm_config(&raw[..71]).is_none());
+        assert_eq!(
+            (
+                back.pool_start_addr,
+                back.pool_end_addr,
+                back.pool_slabs_addr
+            ),
+            (1, 2, 3)
+        );
+        assert_eq!((back.pool_list_addr, back.pool_node_addr), (4, 5));
+        assert_eq!((back.pool_slots, back.pool_state), (6, 7));
+        assert!(decode_dm_config(&raw[..127]).is_none());
         let mut bad = raw;
         bad[0] ^= 0xff;
         assert!(decode_dm_config(&bad).is_none());
@@ -3370,7 +3553,7 @@ mod tests {
 
     #[test]
     fn dm_counts_decode() {
-        let mut raw = [0u8; 48];
+        let mut raw = [0u8; 56];
         for (i, chunk) in raw.as_chunks_mut::<8>().0.iter_mut().enumerate() {
             chunk.copy_from_slice(&((i as u64 + 1) * 10).to_le_bytes());
         }
@@ -3378,7 +3561,8 @@ mod tests {
         assert_eq!(counts[MV_DM_CNT_4K], 10);
         assert_eq!(counts[MV_DM_CNT_ENC], 50);
         assert_eq!(counts[MV_DM_CNT_CALLS], 60);
-        assert!(decode_dm_counts(&raw[..47]).is_none());
+        assert_eq!(counts[MV_DM_CNT_POOL], 70);
+        assert!(decode_dm_counts(&raw[..55]).is_none());
     }
 
     #[test]

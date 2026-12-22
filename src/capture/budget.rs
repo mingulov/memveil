@@ -76,7 +76,7 @@ impl BudgetLoader {
             BudgetLoader::Lifetimes => 9044240,
             BudgetLoader::Dma => 8945996,
             BudgetLoader::Buffers => 9339236,
-            BudgetLoader::DirectMap => 148,
+            BudgetLoader::DirectMap => 216,
             BudgetLoader::HostGhcb => 9044232,
             BudgetLoader::HostTdx => 9044228,
             BudgetLoader::HostVmbus => 8471496,
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(BudgetLoader::Lifetimes.declared_nonpercpu(), 9044240);
         assert_eq!(BudgetLoader::Dma.declared_nonpercpu(), 8945996);
         assert_eq!(BudgetLoader::Buffers.declared_nonpercpu(), 9339236);
-        assert_eq!(BudgetLoader::DirectMap.declared_nonpercpu(), 148);
+        assert_eq!(BudgetLoader::DirectMap.declared_nonpercpu(), 216);
         assert_eq!(BudgetLoader::HostGhcb.declared_nonpercpu(), 9044232);
         assert_eq!(BudgetLoader::HostTdx.declared_nonpercpu(), 9044228);
         assert_eq!(BudgetLoader::HostVmbus.declared_nonpercpu(), 8471496);
@@ -305,7 +305,7 @@ mod tests {
                 + 9044240
                 + 8945996
                 + 9339236
-                + 148
+                + 216
                 + 9044232
                 + 9044228
                 + 8471496
