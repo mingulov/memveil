@@ -3353,11 +3353,11 @@
           "journal_percpu_bytes_per_cpu": 8,
           "directmap_maps_nonpercpu": 216,
           "directmap_percpu_bytes_per_cpu": 0,
-          "lifetimes_maps_nonpercpu": 9044240,
-          "lifetimes_percpu_bytes_per_cpu": 8,
+          "lifetimes_maps_nonpercpu": 11190556,
+          "lifetimes_percpu_bytes_per_cpu": 2200,
           "dma_maps_nonpercpu": 8945996,
           "dma_percpu_bytes_per_cpu": 8,
-          "note": "Near 107.4 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one.",
+          "note": "Near 109.4 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one.",
           "buffers_maps_nonpercpu": 9339236,
           "buffers_percpu_bytes_per_cpu": 8
         }

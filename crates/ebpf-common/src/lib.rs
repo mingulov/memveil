@@ -1546,13 +1546,13 @@ pub fn decode_dm_counts(raw: &[u8]) -> Option<[u64; MV_DM_CNT_LEN]> {
     Some(out)
 }
 
-/* Lifetimes v2 wire format: 80 bytes, little-endian, packed. */
+/* Lifetimes v3 wire format: 88 bytes, little-endian, packed. */
 /// Lifetime record length in bytes.
-pub const MV_LT_LEN: usize = 80;
+pub const MV_LT_LEN: usize = 88;
 /// Lifetime magic (`"MVLT"`).
 pub const MV_LT_MAGIC: u32 = 0x544C_564D;
 /// Lifetime version.
-pub const MV_LT_VERSION: u16 = 2;
+pub const MV_LT_VERSION: u16 = 3;
 /// Lifetime transitions.
 pub const MV_LT_CREATED: u16 = 1;
 pub const MV_LT_LIVE: u16 = 2;
@@ -1580,6 +1580,21 @@ pub const MV_LT_OFF_RESULT: usize = 64;
 pub const MV_LT_OFF_RESERVED0: usize = 68;
 pub const MV_LT_OFF_RESERVED1: usize = 70;
 pub const MV_LT_OFF_START_PAGE: usize = 72;
+pub const MV_LT_OFF_STACK: usize = 80;
+/// `stack` when none was taken.
+pub const MV_LT_STACK_NONE: u64 = 0;
+/// `stack` when the kernel gave no frames.
+pub const MV_LT_STACK_FAILED: u64 = 1;
+/// `stack` when the table of stacks did not take it.
+pub const MV_LT_STACK_UNKEPT: u64 = 2;
+/// Set in every key of the table of stacks.
+pub const MV_LT_STACK_KEY: u64 = 1 << 63;
+/// Frames read, and one more to tell whether the stack goes on.
+pub const MV_LT_STACK_FRAMES: usize = 16;
+/// Bytes of text per frame, with the terminating NUL.
+pub const MV_LT_FRAME_BYTES: usize = 128;
+/// One kept stack: the number of frames, then their text.
+pub const MV_LT_STACK_BYTES: usize = 8 + MV_LT_STACK_FRAMES * MV_LT_FRAME_BYTES;
 /// Ceiling for a usable birth-timestamp byte offset: the
 /// probe reads the task birth through an 8-byte load, so
 /// the offset must sit below this bound.
@@ -1594,7 +1609,7 @@ pub const fn mv_lt_birth_offset_usable(off: u64) -> bool {
     off != 0 && off & 7 == 0 && off < MV_LT_BIRTH_OFF_MAX
 }
 
-/// Wire lifetime record: exactly 80 bytes, packed. Fields are
+/// Wire lifetime record: exactly 88 bytes, packed. Fields are
 /// unaligned; read them with `addr_of!` plus `read_unaligned`.
 #[repr(C, packed)]
 pub struct LifetimeRecord {
@@ -1630,6 +1645,8 @@ pub struct LifetimeRecord {
     pub reserved1: u16,
     /// First page of the range, `addr >> 12`; memory only.
     pub start_page: u64,
+    /// Key of the caller's stack, or a `MV_LT_STACK_*` reason; memory only.
+    pub stack: u64,
 }
 
 impl LifetimeRecord {
@@ -1663,6 +1680,9 @@ pub struct Lifetime {
     /// First page of the range, `addr >> 12`. For memory only:
     /// never stored, logged or shown.
     pub start_page: u64,
+    /// Key of the caller's stack, or a `MV_LT_STACK_*` reason. For memory
+    /// only.
+    pub stack: u64,
 }
 
 impl core::fmt::Debug for Lifetime {
@@ -1679,6 +1699,7 @@ impl core::fmt::Debug for Lifetime {
             .field("pages", &self.pages)
             .field("result", &self.result)
             .field("start_page", &format_args!("<hidden>"))
+            .field("stack", &format_args!("<hidden>"))
             .finish()
     }
 }
@@ -1703,6 +1724,7 @@ pub fn encode_lifetime(lt: &Lifetime) -> [u8; MV_LT_LEN] {
     out[MV_LT_OFF_RESULT..MV_LT_OFF_RESULT + 4].copy_from_slice(&lt.result.to_le_bytes());
     out[MV_LT_OFF_START_PAGE..MV_LT_OFF_START_PAGE + 8]
         .copy_from_slice(&lt.start_page.to_le_bytes());
+    out[MV_LT_OFF_STACK..MV_LT_OFF_STACK + 8].copy_from_slice(&lt.stack.to_le_bytes());
     out
 }
 
@@ -1710,7 +1732,7 @@ fn read_le_i32(buf: &[u8], off: usize) -> i32 {
     i32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
 }
 
-/// Decode and strictly validate one 80-byte lifetime record.
+/// Decode and strictly validate one 88-byte lifetime record.
 pub fn decode_lifetime(buf: &[u8]) -> Result<Lifetime, DecodeError> {
     if buf.len() < MV_LT_OFF_VERSION + 2 {
         return Err(DecodeError::Short);
@@ -1770,6 +1792,7 @@ pub fn decode_lifetime(buf: &[u8]) -> Result<Lifetime, DecodeError> {
         pages: read_le_i32(buf, MV_LT_OFF_PAGES),
         result: read_le_i32(buf, MV_LT_OFF_RESULT),
         start_page: read_le64(buf, MV_LT_OFF_START_PAGE),
+        stack: read_le64(buf, MV_LT_OFF_STACK),
     })
 }
 
@@ -3567,7 +3590,7 @@ mod tests {
 
     #[test]
     fn lifetime_size_and_offsets() {
-        assert_eq!(core::mem::size_of::<LifetimeRecord>(), 80);
+        assert_eq!(core::mem::size_of::<LifetimeRecord>(), 88);
         assert_eq!(core::mem::offset_of!(LifetimeRecord, magic), 0);
         assert_eq!(core::mem::offset_of!(LifetimeRecord, version), 4);
         assert_eq!(core::mem::offset_of!(LifetimeRecord, transition), 6);
@@ -3584,8 +3607,9 @@ mod tests {
         assert_eq!(core::mem::offset_of!(LifetimeRecord, reserved0), 68);
         assert_eq!(core::mem::offset_of!(LifetimeRecord, reserved1), 70);
         assert_eq!(core::mem::offset_of!(LifetimeRecord, start_page), 72);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, stack), 80);
         assert_eq!(LifetimeRecord::LEN, MV_LT_LEN);
-        assert_eq!(MV_LT_VERSION, 2);
+        assert_eq!(MV_LT_VERSION, 3);
     }
 
     fn lifetime_sample() -> Lifetime {
@@ -3601,6 +3625,7 @@ mod tests {
             pages: 4,
             result: 0,
             start_page: 0x5EC2E7,
+            stack: 0xF00D_FACE_5EC2_E7AA,
         }
     }
 
@@ -3623,6 +3648,7 @@ mod tests {
             pages: 8,
             result: -5,
             start_page: u64::MAX,
+            stack: 0,
         };
         let bytes = encode_lifetime(&marker);
         assert_eq!(decode_lifetime(&bytes).expect("marker decodes"), marker);
@@ -3632,15 +3658,22 @@ mod tests {
     fn lifetime_debug_hides_the_page() {
         let text = std::format!("{:?} {:#?}", lifetime_sample(), lifetime_sample());
         assert!(text.contains("start_page: <hidden>"), "{text}");
+        assert!(text.contains("stack: <hidden>"), "{text}");
+        assert!(!text.contains("17297757508059981738"));
         assert!(!text.contains("6210279"));
         assert!(!text.to_lowercase().contains("5ec2e7"));
     }
 
     #[test]
-    fn lifetime_v1_record_refuses() {
+    fn older_lifetime_records_refuse() {
         let mut old = [0u8; 72];
         old.copy_from_slice(&encode_lifetime(&lifetime_sample())[..72]);
         old[MV_LT_OFF_VERSION] = 1;
+        assert_eq!(decode_lifetime(&old), Err(DecodeError::Version));
+        // Nor one of 80 bytes, without a stack.
+        let mut old = [0u8; 80];
+        old.copy_from_slice(&encode_lifetime(&lifetime_sample())[..80]);
+        old[MV_LT_OFF_VERSION] = 2;
         assert_eq!(decode_lifetime(&old), Err(DecodeError::Version));
     }
 

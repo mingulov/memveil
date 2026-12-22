@@ -16,16 +16,23 @@
 //! Pairing keys and range keys stay in kernel maps. The birth
 //! timestamp reads through the host-resolved `mv_lt_offs` table
 //! (aya emits no field relocations); the probe refuses pairing
-//! when the table is missing or unreasonable. No caller capture:
-//! caller evidence rides the journal leg.
+//! when the table is missing or unreasonable.
 //!
-//! Emission bans: NO_FRAMES (no stack reads at all), NO_TASK_NAMES
+//! A fifth program, `mv_lt_dec_name`, prints the call stack of a
+//! share as symbols into `mv_lt_stacks` and leaves its key in the
+//! retained operation. It is a program of its own so that a kernel
+//! that refuses it, or a run that is skipped, costs a name and never
+//! a record: it counts nothing and touches no pairing state.
+//!
+//! Emission bans: NO_FRAMES (stack addresses stay in the probe's
+//! scratch; a symbol the kernel does not find is printed as an
+//! address, and the host drops that text unseen), NO_TASK_NAMES
 //! (task identity stays a transient map key). The first page of
 //! each range and the direct map's base do reach the host: it
 //! keeps them in memory while recording and never stores, logs
 //! or shows them. No other pointer or address leaves the maps.
 //!
-//! Verifier shape: the four hooks are thin stubs over BPF
+//! Verifier shape: the four pairing hooks are thin stubs over BPF
 //! subprograms (`#[inline(never)]`), mirroring the journal
 //! object: counting, key build, poisoning, entry retain, and
 //! the exit transition each verify once under their own
@@ -38,7 +45,10 @@
 
 use aya_ebpf::{
     bindings::BPF_NOEXIST,
-    helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel, generated::bpf_get_current_task},
+    helpers::{
+        bpf_ktime_get_ns, bpf_probe_read_kernel,
+        generated::{bpf_get_current_task, bpf_get_stack, bpf_snprintf},
+    },
     macros::{fentry, fexit, map},
     maps::{Array, HashMap, PerCpuArray, RingBuf},
     programs::{FEntryContext, FExitContext},
@@ -53,12 +63,15 @@ mod common;
 use crate::common::{
     count_cas, count_fetch_add, count_or, func_arg_cnt, slot_load, slot_store,
 };
-use memveil_ebpf_common::mv_lt_birth_offset_usable;
+use memveil_ebpf_common::{
+    mv_lt_birth_offset_usable, MV_LT_FRAME_BYTES, MV_LT_STACK_BYTES, MV_LT_STACK_FAILED,
+    MV_LT_STACK_FRAMES, MV_LT_STACK_KEY, MV_LT_STACK_NONE, MV_LT_STACK_UNKEPT,
+};
 
 /// MVLT wire magic (`MVLT` in ASCII).
 const MV_LT_MAGIC: u32 = 0x544C_564D;
 /// Fixed MVLT wire record length in bytes.
-const MV_LT_LEN: usize = 80;
+const MV_LT_LEN: usize = 88;
 /// Wire field offsets, matching the ebpf-common table.
 const MV_LT_OFF_MAGIC: usize = 0;
 /// Wire version field offset.
@@ -87,9 +100,12 @@ const MV_LT_OFF_PAGES: usize = 60;
 const MV_LT_OFF_RESULT: usize = 64;
 /// Wire start page field offset, after the reserved pair.
 const MV_LT_OFF_START_PAGE: usize = 72;
-/// Layout check: the start page ends the record.
+/// Wire stack key field offset.
+const MV_LT_OFF_STACK: usize = 80;
+/// Layout check: the stack key ends the record.
 const _: () = assert!(MV_LT_OFF_RESULT + 4 + 4 == MV_LT_OFF_START_PAGE);
-const _: () = assert!(MV_LT_OFF_START_PAGE + 8 == MV_LT_LEN);
+const _: () = assert!(MV_LT_OFF_START_PAGE + 8 == MV_LT_OFF_STACK);
+const _: () = assert!(MV_LT_OFF_STACK + 8 == MV_LT_LEN);
 
 /// Wire transitions.
 const MV_LT_CREATED: u16 = 1;
@@ -204,6 +220,8 @@ struct LtOp {
     pages: i32,
     /// Direction: 1 share, 2 restore.
     direction: u32,
+    /// Key of the caller's stack, or a `MV_LT_STACK_*` reason.
+    stack: u64,
 }
 
 /// Range identity key: the requested `(start_page, pages)`
@@ -233,6 +251,29 @@ struct LtRange {
     /// spin) pair updates as one u64, so the value size
     /// stays 24 bytes.
     reserved: u32,
+}
+
+/// Words of text per frame.
+const MV_LT_FRAME_WORDS: usize = MV_LT_FRAME_BYTES / 8;
+
+/// One call stack as the kernel prints it, innermost frame first.
+#[repr(C)]
+struct LtStack {
+    /// Frames the kernel gave; one above the text means that it goes on.
+    count: u64,
+    /// NUL-terminated text per frame, zero-filled.
+    text: [[u64; MV_LT_FRAME_WORDS]; MV_LT_STACK_FRAMES],
+}
+
+const _: () = assert!(core::mem::size_of::<LtStack>() == MV_LT_STACK_BYTES);
+
+/// Scratch of `mv_lt_dec_name`, which never runs twice at once on a CPU.
+#[repr(C)]
+struct LtScratch {
+    /// Return addresses; they never leave this map.
+    frames: [u64; MV_LT_STACK_FRAMES + 1],
+    /// The stack being printed.
+    stack: LtStack,
 }
 
 /// Admission control block, written by the host with readback.
@@ -273,6 +314,18 @@ static MV_LT_RANGES: HashMap<LtRangeKey, LtRange> = HashMap::with_max_entries(40
 
 #[map(name = "mv_lifetimes")]
 static MV_LIFETIMES: RingBuf = RingBuf::with_byte_size(MV_LT_RING_BYTES, 0);
+
+/// Printed stacks by the hash of their text, each kept once.
+#[map(name = "mv_lt_stacks")]
+static MV_LT_STACKS: HashMap<u64, LtStack> = HashMap::with_max_entries(1024, 0);
+
+#[map(name = "mv_lt_scratch")]
+static MV_LT_SCRATCH: PerCpuArray<LtScratch> = PerCpuArray::with_max_entries(1, 0);
+
+/// Prints one address as a symbol and its module, without offset.
+#[link_section = ".rodata"]
+#[no_mangle]
+static MV_LT_SYMBOL: [u8; 4] = *b"%ps\0";
 
 /// Slot 0: host-resolved `task_struct.start_boottime` byte offset.
 /// Slot 1: address of `page_offset_base`, zero when unknown.
@@ -383,23 +436,30 @@ unsafe fn mv_range_unlock(row: *mut LtRange, status: u32) {
 }
 
 /// Build the pairing key for the current task into `out` (1), or
-/// refuse pairing (0).
+/// refuse pairing and count it (0).
 #[inline(never)]
 fn mv_key(epoch: u64, out: &mut LtKey) -> u64 {
+    if mv_find_key(epoch, out) == 0 {
+        mv_count(MV_LT_IDENTITY_FAILURE);
+        return 0;
+    }
+    1
+}
+
+/// Build the pairing key for the current task into `out` (1), or
+/// refuse (0).
+#[inline(never)]
+fn mv_find_key(epoch: u64, out: &mut LtKey) -> u64 {
     // The task address as a plain number: adding a run-time
     // offset to the typed task pointer is refused by older
     // verifiers (6.12), so the birth read goes through the helper.
     let task = unsafe { bpf_get_current_task() };
     if task == 0 {
-        mv_count(MV_LT_IDENTITY_FAILURE);
         return 0;
     }
     let off = match MV_LT_OFFS.get_ptr(0) {
         Some(slot) => unsafe { *slot },
-        None => {
-            mv_count(MV_LT_IDENTITY_FAILURE);
-            return 0;
-        }
+        None => return 0,
     };
     // The shared usability rule (same verifier shape as the
     // journal object once inlined): zero would read
@@ -407,7 +467,6 @@ fn mv_key(epoch: u64, out: &mut LtKey) -> u64 {
     // offset would fault or alias pool memory, so an
     // unusable offset refuses pairing.
     if !mv_lt_birth_offset_usable(off) {
-        mv_count(MV_LT_IDENTITY_FAILURE);
         return 0;
     }
     let birth = unsafe { bpf_probe_read_kernel(task.wrapping_add(off) as *const u64) };
@@ -422,10 +481,7 @@ fn mv_key(epoch: u64, out: &mut LtKey) -> u64 {
             };
             1
         }
-        Err(_) => {
-            mv_count(MV_LT_IDENTITY_FAILURE);
-            0
-        }
+        Err(_) => 0,
     }
 }
 
@@ -704,11 +760,117 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
         bound_generation,
         pages,
         direction,
+        stack: MV_LT_STACK_NONE,
     };
     if MV_LT_OPS.insert(&key, &op, BPF_NOEXIST as u64).is_err() {
         mv_release();
         mv_count(MV_LT_OPERATION_EXHAUSTION);
         unsafe { mv_poison(&mut key, task) };
+    }
+}
+
+/// Find the share that `mv_enter` just retained for this call.
+#[inline(always)]
+fn mv_retained_share(start_page: u64, pages: i32) -> Option<*mut LtOp> {
+    let control = MV_LT_CONTROL.get_ptr(0)?;
+    let epoch = unsafe { (*control).epoch };
+    if epoch == 0 || unsafe { (*control).observe } == 0 {
+        return None;
+    }
+    let mut key = LtKey {
+        task: 0,
+        birth: 0,
+        epoch: 0,
+        depth: 0,
+        reserved: 0,
+    };
+    if mv_find_key(epoch, &mut key) == 0 {
+        return None;
+    }
+    let task = MV_LT_TASKS.get_ptr(&key)?;
+    let depth = unsafe { (*task).depth };
+    if unsafe { (*task).poisoned } != 0 || depth == 0 || depth > MV_LT_NESTING_CAPACITY {
+        return None;
+    }
+    key.depth = depth as u32;
+    let op = MV_LT_OPS.get_ptr_mut(&key)?;
+    let same = unsafe {
+        (*op).direction == MV_LT_DIR_SHARE && (*op).pages == pages && (*op).start_page == start_page
+    };
+    same.then_some(op)
+}
+
+/// Print one frame, or leave it empty, and mix its text into `hash`.
+///
+/// # Safety
+///
+/// `frame` and `text` must point into the scratch map value: one address,
+/// and `MV_LT_FRAME_WORDS` words.
+#[inline(always)]
+unsafe fn mv_print_frame(frame: *mut u64, text: *mut u64, given: bool, mut hash: u64) -> u64 {
+    for word in 0..MV_LT_FRAME_WORDS {
+        unsafe { slot_store(text.add(word), 0) };
+    }
+    if given {
+        // A return address can be the start of the next function.
+        let address = unsafe { slot_load(frame) };
+        unsafe { slot_store(frame, address.wrapping_sub(1)) };
+        let _ = unsafe {
+            bpf_snprintf(
+                text as *mut _,
+                MV_LT_FRAME_BYTES as u32,
+                MV_LT_SYMBOL.as_ptr() as *const _,
+                frame,
+                8,
+            )
+        };
+    }
+    for word in 0..MV_LT_FRAME_WORDS {
+        hash = (hash ^ unsafe { slot_load(text.add(word)) }).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        hash ^= hash >> 32;
+    }
+    hash
+}
+
+/// Print the current stack and keep it; its key, or why there is none.
+#[inline(always)]
+fn mv_stack(ctx: &FEntryContext) -> u64 {
+    let scratch = match MV_LT_SCRATCH.get_ptr_mut(0) {
+        Some(scratch) => scratch,
+        None => return MV_LT_STACK_FAILED,
+    };
+    let frames = unsafe { core::ptr::addr_of_mut!((*scratch).frames) as *mut u64 };
+    let stack = unsafe { core::ptr::addr_of_mut!((*scratch).stack) };
+    let size = (8 * (MV_LT_STACK_FRAMES + 1)) as u32;
+    let got = unsafe { bpf_get_stack(ctx.as_ptr(), frames as *mut _, size, 0) } as i64;
+    if got < 8 {
+        return MV_LT_STACK_FAILED;
+    }
+    let count = got as u64 / 8;
+    unsafe { slot_store(core::ptr::addr_of_mut!((*stack).count), count) };
+    let text = unsafe { core::ptr::addr_of_mut!((*stack).text) as *mut u64 };
+    let mut hash = count;
+    for at in 0..MV_LT_STACK_FRAMES {
+        // Safety: `at` is below the length of both arrays.
+        hash = unsafe {
+            mv_print_frame(
+                frames.add(at),
+                text.add(at * MV_LT_FRAME_WORDS),
+                (at as u64) < count,
+                hash,
+            )
+        };
+    }
+    let key = hash | MV_LT_STACK_KEY;
+    if MV_LT_STACKS.get_ptr(&key).is_some() {
+        return key;
+    }
+    let _ = MV_LT_STACKS.insert(&key, unsafe { &*stack }, BPF_NOEXIST as u64);
+    // Another CPU may have kept the same text.
+    if MV_LT_STACKS.get_ptr(&key).is_some() {
+        key
+    } else {
+        MV_LT_STACK_UNKEPT
     }
 }
 
@@ -762,6 +924,8 @@ struct LtExit {
     result: i32,
     /// Direction: 1 share, 2 restore.
     direction: u32,
+    /// Key of the caller's stack, or a `MV_LT_STACK_*` reason.
+    stack: u64,
     /// Computed transition.
     transition: u16,
     /// Nonzero when the exit matched a retained entry.
@@ -886,7 +1050,7 @@ fn mv_submit(work: *const LtExit) -> u64 {
     let direction = unsafe { (*work).direction };
     let mut payload = [0u8; MV_LT_LEN];
     put_u32(&mut payload, MV_LT_OFF_MAGIC, MV_LT_MAGIC);
-    put_u16(&mut payload, MV_LT_OFF_VERSION, 2);
+    put_u16(&mut payload, MV_LT_OFF_VERSION, 3);
     put_u16(&mut payload, MV_LT_OFF_TRANSITION, transition);
     put_u16(&mut payload, MV_LT_OFF_FLAGS, 0);
     put_u16(&mut payload, MV_LT_OFF_DIRECTION, direction as u16);
@@ -909,6 +1073,7 @@ fn mv_submit(work: *const LtExit) -> u64 {
     put_u64(&mut payload, MV_LT_OFF_START_PAGE, unsafe {
         (*work).start_page
     });
+    put_u64(&mut payload, MV_LT_OFF_STACK, unsafe { (*work).stack });
     match MV_LIFETIMES.reserve_bytes(MV_LT_LEN, 0) {
         Some(mut wire) => {
             wire.copy_from_slice(&payload);
@@ -951,6 +1116,7 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
         pages,
         result,
         direction,
+        stack: MV_LT_STACK_NONE,
         transition: 0,
         matched: 0,
     };
@@ -985,6 +1151,7 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
                         let op_entry = unsafe { (*op).entry_ns };
                         let op_token = unsafe { (*op).bound_token };
                         let op_generation = unsafe { (*op).bound_generation };
+                        let op_stack = unsafe { (*op).stack };
                         if op_direction == direction
                             && op_pages == pages
                             && op_start == work.start_page
@@ -993,6 +1160,7 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
                             work.entry_ns = op_entry;
                             work.bound_token = op_token;
                             work.bound_generation = op_generation;
+                            work.stack = op_stack;
                             if MV_LT_OPS.remove(&key).is_ok() {
                                 held = true;
                                 work.matched = 1;
@@ -1034,6 +1202,23 @@ pub fn mv_lt_dec_enter(ctx: FEntryContext) -> i32 {
     let addr: u64 = ctx.arg(0);
     let pages: i32 = ctx.arg(1);
     mv_enter(MV_LT_DIR_SHARE, addr, pages);
+    0
+}
+
+/// fentry on `set_memory_decrypted`: name the caller of the share that
+/// `mv_lt_dec_enter` retained. The kernel runs the program attached last
+/// first, so this one is attached before it.
+#[fentry(function = "set_memory_decrypted")]
+pub fn mv_lt_dec_name(ctx: FEntryContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_LT_ARGC {
+        return 0;
+    }
+    let addr: u64 = ctx.arg(0);
+    let pages: i32 = ctx.arg(1);
+    if let Some(op) = mv_retained_share(addr >> 12, pages) {
+        let stack = mv_stack(&ctx);
+        unsafe { slot_store(core::ptr::addr_of_mut!((*op).stack), stack) };
+    }
     0
 }
 

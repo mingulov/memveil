@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Who shared a range: a kernel function and the first module in the call
+//! stack. The kernel prints the frames; what is not a plain name stays here.
+
+use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
+use super::lifetimes::LifetimesKernel;
+use crate::model::sharing::{NAMED, Sharer, UNKNOWN, plain_function, plain_module};
+use memveil_ebpf_common::{MV_LT_STACK_FAILED, MV_LT_STACK_KEY, MV_LT_STACK_NONE};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Frame text that stands for frames beyond the ones read.
+pub(crate) const MORE_FRAMES: &str = "...";
+
+/// Layers every share passes through, and the probe's own frames.
+const SHARED_LAYERS: [&str; 13] = [
+    "set_memory_",
+    "__set_memory_",
+    "dma_alloc_",
+    "dma_direct_",
+    "__dma_direct_",
+    "dma_common_",
+    "dma_set_decrypted",
+    "swiotlb_",
+    "atomic_pool_",
+    "bpf_prog_",
+    "bpf_trampoline_",
+    "alloc_shared_pages",
+    "free_shared_pages",
+];
+
+/// What the kernel prints for start-up code of a module whose own symbol is
+/// gone.
+const NO_FUNCTION: [&str; 2] = ["init_module", "cleanup_module"];
+
+/// A sharer without a name.
+pub(crate) fn unnamed(reason: &str) -> Sharer {
+    Sharer {
+        function: UNKNOWN.to_string(),
+        module: None,
+        module_loaded_at_end: None,
+        reason: reason.to_string(),
+    }
+}
+
+/// Function and module of one frame, or why it names neither.
+fn parse(frame: &str) -> Result<(&str, Option<&str>), &'static str> {
+    if frame == MORE_FRAMES {
+        return Err("stack-too-deep");
+    }
+    // The kernel prints the address of code it has no symbol for.
+    if frame.is_empty() || frame.starts_with("0x") {
+        return Err("symbol-not-found");
+    }
+    const WHY: &str = "name-not-plain";
+    let (symbol, module) = match frame.split_once(" [") {
+        Some((symbol, rest)) => (symbol, Some(rest.strip_suffix(']').ok_or(WHY)?)),
+        None => (frame, None),
+    };
+    // The compiler's suffixes start with a dot and differ between kernels.
+    let function = symbol.split('.').next().unwrap_or(symbol);
+    let suffix = symbol[function.len()..].bytes();
+    if !plain_function(function)
+        || function == UNKNOWN
+        || !module.is_none_or(plain_module)
+        || !suffix
+            .into_iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+    {
+        return Err(WHY);
+    }
+    Ok((function, module))
+}
+
+/// Name the caller. `frames`: kernel text per frame, innermost first.
+///
+/// A frame that cannot be read ends the search: what lies behind it may not
+/// be the first caller or the first module.
+pub(crate) fn name_sharer(frames: &[String]) -> Sharer {
+    if frames.is_empty() {
+        return unnamed("stack-not-read");
+    }
+    let mut out = unnamed("only-shared-layers");
+    for (at, frame) in frames.iter().enumerate() {
+        let (function, module) = match parse(frame) {
+            Ok(names) => names,
+            Err(why) => {
+                out.reason = why.to_string();
+                return out;
+            }
+        };
+        let layer = |name: &str| SHARED_LAYERS.iter().any(|l| name.starts_with(l));
+        if out.function == UNKNOWN && (module.is_some() || !layer(function)) {
+            // Prefer the module's own caller of its wrapper.
+            let caller = frames[at + 1..]
+                .iter()
+                .map_while(|next| parse(next).ok().filter(|(_, m)| *m == module))
+                .find(|(name, _)| !layer(name));
+            let function = match caller {
+                Some((name, _)) if layer(function) => name,
+                _ => function,
+            };
+            if NO_FUNCTION.contains(&function) {
+                out.reason = "module-function-not-known".to_string();
+            } else {
+                out.function = function.to_string();
+                out.reason = NAMED.to_string();
+            }
+        }
+        if let Some(module) = module {
+            out.module = Some(module.to_string());
+            return out;
+        }
+    }
+    out
+}
+
+/// Whether `module` is in the text of `/proc/modules`. `None` when the text
+/// does not say.
+pub(crate) fn is_loaded(modules: &[u8], module: &str) -> Option<bool> {
+    let mut found = Some(false);
+    for line in std::str::from_utf8(modules).ok()?.lines() {
+        // Name, size, users, their names, state.
+        let mut fields = line.split_ascii_whitespace();
+        let (name, state) = (fields.next()?, fields.nth(3)?);
+        if name == module {
+            found = matches!(state, "Live" | "Loading").then_some(true);
+        }
+    }
+    found
+}
+
+/// The sharers of one recording by the key of their stack.
+#[derive(Clone, Default)]
+pub(crate) struct Sharers {
+    named: BTreeMap<u64, Sharer>,
+    refused: bool,
+}
+
+impl Sharers {
+    /// Name every stack the calls refer to. `modules` reads the module list.
+    pub(crate) fn read(
+        kernel: &mut dyn LifetimesKernel,
+        calls: &[LifetimeObservation],
+        modules: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Self {
+        let keys: BTreeSet<u64> = calls
+            .iter()
+            .filter(|call| call.direction == LT_DIR_SHARE && call.stack & MV_LT_STACK_KEY != 0)
+            .map(|call| call.stack)
+            .collect();
+        let mut named = BTreeMap::new();
+        for key in keys {
+            if let Some(frames) = kernel.share_stack(key) {
+                named.insert(key, name_sharer(&frames));
+            }
+        }
+        if named.values().any(|sharer| sharer.module.is_some())
+            && let Some(list) = modules()
+        {
+            for sharer in named.values_mut() {
+                let module = sharer.module.as_deref();
+                sharer.module_loaded_at_end = module.and_then(|name| is_loaded(&list, name));
+            }
+        }
+        Self {
+            named,
+            refused: kernel.names_refused(),
+        }
+    }
+
+    /// The sharer behind the stack field of one record.
+    pub(crate) fn of(&self, stack: u64) -> Sharer {
+        let why = match stack {
+            _ if self.refused => "names-refused-by-the-kernel",
+            MV_LT_STACK_NONE | MV_LT_STACK_FAILED => "stack-not-read",
+            _ => "stack-not-kept",
+        };
+        self.named
+            .get(&stack)
+            .cloned()
+            .unwrap_or_else(|| unnamed(why))
+    }
+}
+
+#[cfg(test)]
+#[path = "sharer_tests.rs"]
+mod tests;

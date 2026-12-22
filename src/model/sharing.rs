@@ -10,8 +10,26 @@ use super::validate::ValidationError;
 
 /// Most ranges one capture keeps.
 pub const MAX_SHARED_RANGES: usize = 4096;
-/// Longest function or module name kept.
-const MAX_NAME: usize = 512;
+/// Longest function name kept.
+const MAX_FUNCTION: usize = 128;
+/// Longest module name kept.
+const MAX_MODULE: usize = 64;
+/// `function` of a sharer that has no name.
+pub const UNKNOWN: &str = "unknown";
+/// `reason` of a sharer whose function is named; without a module there is
+/// none in its call stack.
+pub const NAMED: &str = "named";
+/// Why the function or the module of a sharer is not known.
+pub const UNNAMED_REASONS: [&str; 8] = [
+    "names-refused-by-the-kernel",
+    "stack-not-read",
+    "stack-not-kept",
+    "stack-too-deep",
+    "symbol-not-found",
+    "name-not-plain",
+    "only-shared-layers",
+    "module-function-not-known",
+];
 /// `reason` of a section without gaps.
 pub const COMPLETE: &str = "complete";
 /// Why a section cannot say what was not given back.
@@ -99,11 +117,12 @@ pub struct SharedRange {
 pub struct Sharer {
     /// Plain name, or `unknown`.
     pub function: String,
-    /// First module in the stack.
+    /// First module in the stack; `None` is none only when `reason` is
+    /// [`NAMED`].
     pub module: Option<String>,
-    /// Whether that module was still loaded at the end.
+    /// Whether a module of that name was loaded at the end.
     pub module_loaded_at_end: Option<bool>,
-    /// `named`, or why not.
+    /// [`NAMED`], or one of [`UNNAMED_REASONS`].
     pub reason: String,
 }
 
@@ -111,15 +130,24 @@ fn bad(what: &str) -> ValidationError {
     ValidationError::new(FIELD, what)
 }
 
-/// A name without offset, address or path.
-fn plain(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_NAME
-        && !name.starts_with("0x")
-        && (name.len() < 8 || !name.bytes().all(|b| b.is_ascii_hexdigit()))
+/// Letters, digits and `extra`, and not the digits of an address.
+fn plain(name: &str, max: usize, extra: &[u8]) -> bool {
+    let hex = name.len() >= 8 && name.bytes().all(|b| b.is_ascii_hexdigit());
+    (1..=max).contains(&name.len())
+        && !hex
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+            .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
+}
+
+/// A kernel function's name, without offset or address.
+pub(crate) fn plain_function(name: &str) -> bool {
+    plain(name, MAX_FUNCTION, b"_.") && !name.starts_with(|c: char| c == '.' || c.is_ascii_digit())
+}
+
+/// A kernel module's name.
+pub(crate) fn plain_module(name: &str) -> bool {
+    plain(name, MAX_MODULE, b"_-") && !name.starts_with("0x")
 }
 
 impl Sharing {
@@ -197,10 +225,18 @@ impl SharedRange {
 }
 
 impl Sharer {
-    fn validate(&self) -> Result<(), ValidationError> {
-        let module = self.module.as_deref().is_none_or(plain);
-        if !plain(&self.function) || !module || !plain(&self.reason) {
+    pub(crate) fn validate(&self) -> Result<(), ValidationError> {
+        let module = self.module.as_deref().is_none_or(plain_module);
+        if !plain_function(&self.function) || !module {
             return Err(bad("name is not plain"));
+        }
+        let known = if self.reason == NAMED {
+            self.function != UNKNOWN
+        } else {
+            UNNAMED_REASONS.contains(&self.reason.as_str())
+        };
+        if !known {
+            return Err(bad("unknown reason for a name"));
         }
         if self.module.is_none() && self.module_loaded_at_end.is_some() {
             return Err(bad("module state without module"));
@@ -440,7 +476,7 @@ mod tests {
     fn incoherent_sections_refuse() {
         Sharing::example().validate().expect("coherent");
         type Edit = fn(&mut Sharing);
-        let edits: [(&str, Edit); 21] = [
+        let edits: [(&str, Edit); 27] = [
             ("complete with a reason", |s| {
                 s.reason = "records-lost".into()
             }),
@@ -485,6 +521,24 @@ mod tests {
             ("state of no module", |s| {
                 s.ranges[1].sharer.as_mut().unwrap().module = None
             }),
+            ("module with a dot", |s| {
+                s.ranges[1].sharer.as_mut().unwrap().module = Some("a.b".into())
+            }),
+            ("function with a dash", |s| {
+                s.ranges[1].sharer.as_mut().unwrap().function = "a-b".into()
+            }),
+            ("function too long", |s| {
+                s.ranges[1].sharer.as_mut().unwrap().function = "f".repeat(129)
+            }),
+            ("module too long", |s| {
+                s.ranges[1].sharer.as_mut().unwrap().module = Some("m".repeat(65))
+            }),
+            ("free reason for a name", |s| {
+                s.ranges[1].sharer.as_mut().unwrap().reason = "why".into()
+            }),
+            ("named without a name", |s| {
+                s.ranges[1].sharer.as_mut().unwrap().function = UNKNOWN.into()
+            }),
         ];
         for (what, edit) in edits {
             let mut bad = Sharing::example();
@@ -516,6 +570,7 @@ mod tests {
         };
         assert!(new.contains(&list("reason", COMPLETE, &INCOMPLETE_REASONS)));
         assert!(new.contains(&list("crosscheck_reason", COMPARED, &CROSSCHECK_REASONS)));
+        assert!(new.contains(&list("reason", NAMED, &UNNAMED_REASONS)));
     }
 
     #[test]

@@ -2348,16 +2348,16 @@
         "function": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 512,
-          "pattern": "^[A-Za-z0-9_.-]+$"
+          "maxLength": 128,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$"
         },
         "module": {
           "anyOf": [
             {
               "type": "string",
               "minLength": 1,
-              "maxLength": 512,
-              "pattern": "^[A-Za-z0-9_.-]+$"
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]+$"
             },
             {
               "type": "null"
@@ -2371,10 +2371,17 @@
           ]
         },
         "reason": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 512,
-          "pattern": "^[A-Za-z0-9_.-]+$"
+          "enum": [
+            "named",
+            "names-refused-by-the-kernel",
+            "stack-not-read",
+            "stack-not-kept",
+            "stack-too-deep",
+            "symbol-not-found",
+            "name-not-plain",
+            "only-shared-layers",
+            "module-function-not-known"
+          ]
         }
       }
     }

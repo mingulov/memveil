@@ -7,8 +7,9 @@ tests/direct_map_live.rs there: every sweep must be complete, a sweep of
 wrong tables must not be. With --witness the counts of 3 of 5 sweeps must
 equal the walk of memveil_shared_witness.ko, built for that kernel, and
 the others must be within a few pages of it, and shares and returns of
-the module must be recorded with their pages. --pool gives the guest an
-I/O bounce pool, which every sweep must find with the size that the
+the module must be recorded with their pages and name the module, loaded
+and unloaded, in a capture (tests/lifetimes_capture.rs). --pool gives the
+guest an I/O bounce pool, which every sweep must find with the size that the
 kernel's own counter in debugfs has. --la57 emulates a CPU with 5-level
 page tables (slow, no /dev/kvm needed). Needs vng and qemu.
 
@@ -28,9 +29,9 @@ ROOT = Path(__file__).resolve().parent.parent
 BOOT_TIMEOUT = 900
 
 
-def build_test():
-    """Build the live test binary and return its path."""
-    cmd = ["cargo", "test", "--locked", "--test", "direct_map_live",
+def build_test(name):
+    """Build one test binary and return its path."""
+    cmd = ["cargo", "test", "--locked", "--test", name,
            "--no-run", "--message-format=json"]
     proc = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, text=True)
     if proc.returncode != 0:
@@ -38,7 +39,7 @@ def build_test():
     for line in proc.stdout.splitlines():
         msg = json.loads(line) if line.startswith("{") else {}
         if (msg.get("executable")
-                and msg["target"]["name"] == "direct_map_live"):
+                and msg["target"]["name"] == name):
             return msg["executable"]
     raise SystemExit("vm-sweep: test binary not found")
 
@@ -60,13 +61,15 @@ def main(argv):
     for path in filter(None, (args.kernel, args.witness)):
         if not os.path.isfile(path):
             ap.error("no such file: %s" % path)
-    guest = "%s --ignored --nocapture --test-threads=1" % (
-        shlex.quote(build_test()))
+    run = "%s --ignored --nocapture --test-threads=1"
+    guest = run % shlex.quote(build_test("direct_map_live"))
     if args.pool:
         guest = "MEMVEIL_VM_POOL=1 " + guest
     if args.witness:
-        guest = "insmod %s arm=1 && %s" % (
-            shlex.quote(os.path.abspath(args.witness)), guest)
+        # The second one unloads the module, with pages still shared.
+        guest = "insmod %s arm=1 leave=1 && %s && %s" % (
+            shlex.quote(os.path.abspath(args.witness)), guest,
+            run % shlex.quote(build_test("lifetimes_capture")))
     cmd = [args.vng, "-r", os.path.abspath(args.kernel),
            "--disable-microvm", "--memory", args.memory, "--cpus", "2",
            "--user", "root"]
@@ -93,8 +96,9 @@ def main(argv):
     named = "vm-sweep: 3 calls named their pages" in proc.stdout
     pools = [line for line in proc.stdout.splitlines()
              if "vm-sweep: places=" in line and "pool: Ok(" in line]
+    sharers = "vm-sweep: 3 shares named the module" in proc.stdout
     ok = (proc.returncode == 0 and "test result: ok. 3 passed" in proc.stdout
-          and named == bool(args.witness)
+          and named == sharers == bool(args.witness)
           and lines
           and all("levels=%d " % levels in line for line in lines)
           and len(equal) == (1 if args.witness else 0)

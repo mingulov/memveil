@@ -104,6 +104,8 @@ pub struct LifetimeObservation {
     /// First page of the range, `addr >> 12`: a page of the mapping the
     /// caller named. For memory only: never stored, logged or shown.
     pub start_page: u64,
+    /// Key of the caller's stack, or why there is none. For memory only.
+    pub stack: u64,
 }
 
 impl std::fmt::Debug for LifetimeObservation {
@@ -121,6 +123,7 @@ impl std::fmt::Debug for LifetimeObservation {
             .field("seq", &self.seq)
             .field("ordinal", &self.ordinal)
             .field("start_page", &format_args!("<hidden>"))
+            .field("stack", &format_args!("<hidden>"))
             .finish()
     }
 }
@@ -543,6 +546,7 @@ mod tests {
             seq,
             ordinal: seq,
             start_page: 0x47000,
+            stack: 0,
         }
     }
 

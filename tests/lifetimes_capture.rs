@@ -21,12 +21,14 @@ use memveil::capture::journal_capture::{JournalKernel, JournalPoll};
 use memveil::capture::lifetimes::{
     CONTROL_LEN, FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_ACTIVE, LT_CNT_EMITTED,
     LT_CNT_OVERFLOW, LT_OVERFLOW_OVERLAP_BIT, LifetimesCounters, LifetimesKernel, LifetimesPoll,
+    NativeLifetimes,
 };
 use memveil::capture::live::LiveWriter;
 use memveil::model::encode::{canonical_commitment, encode_session};
 use memveil::model::event::parse_event;
 use memveil::model::exposure::TERMINAL;
 use memveil::model::session::{Session, parse_session};
+use memveil::platform::clock::MonoClock;
 use memveil::platform::hash::sha256_hex;
 use memveil::platform::narrow::MV_OFFSETS_TABLE_LEN;
 use memveil::platform::outcome::OpOut;
@@ -499,6 +501,7 @@ fn run_mixed_capture_with<J: JournalKernel>(tag: &str, journal: &mut J) -> PathB
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     // Control-relative offsets: the fixture journal emits
     // one share of 3 pages overlapping the skewed
@@ -578,20 +581,31 @@ fn run_lifetimes_capture_below(
     tag: &str,
     lifetimes: &mut dyn LifetimesKernel,
 ) -> (PathBuf, i64) {
+    let mut clock = ScriptClock { now_ns: 1_000_000 };
+    run_lifetimes_capture_at(root, tag, lifetimes, 1, &mut clock, &mut QuietSignal)
+}
+
+fn run_lifetimes_capture_at(
+    root: &str,
+    tag: &str,
+    lifetimes: &mut dyn LifetimesKernel,
+    duration_s: u64,
+    clock: &mut impl ClockSource,
+    signal: &mut impl SignalSource,
+) -> (PathBuf, i64) {
     let dir = std::env::temp_dir().join(format!("memveil-ltcap-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let out = dir.join("cap");
     let mut config = lifetimes_only_config(out.to_str().unwrap());
     config.direct_map_root = root.to_string();
+    config.duration_s = duration_s;
     let mut collector = Collector::new(config);
     let mut kernel = IdleKernel;
     let mut journal = OneJournal {
         sent: false,
         control: Vec::new(),
     };
-    let mut clock = ScriptClock { now_ns: 1_000_000 };
-    let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();
     let mut dma_idle = memveil::capture::dma::FixtureDma::new(
         Vec::new(),
@@ -608,8 +622,8 @@ fn run_lifetimes_capture_below(
         lifetimes,
         &mut dma_idle,
         &mut buffers_idle,
-        &mut clock,
-        &mut signal,
+        clock,
+        signal,
         &mut writer,
     );
     assert!(out.join("session.json").is_file());
@@ -645,6 +659,7 @@ fn cross_cpu_rewound_sequence_releases_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let restore = Lifetime {
         transition: MV_LT_RELEASED,
@@ -658,6 +673,7 @@ fn cross_cpu_rewound_sequence_releases_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let out = run_lifetimes_capture("rewound-sequence", vec![share, restore]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
@@ -727,6 +743,7 @@ fn verified_single_callbacks_report_distances_to_source_boundaries_through_repla
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let later_share = Lifetime {
         seq: 1,
@@ -819,6 +836,7 @@ fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let second = Lifetime {
         transition: MV_LT_LIVE,
@@ -832,6 +850,7 @@ fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let out = run_lifetimes_capture("equal-sequences", vec![first, second]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
@@ -886,6 +905,7 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let unmatched = Lifetime {
         transition: MV_LT_QUARANTINED,
@@ -899,6 +919,7 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let out = run_lifetimes_capture("unmatched-exit", vec![share, unmatched]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
@@ -993,6 +1014,7 @@ fn window_drops_persist_bounded_count() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     // Absolute scripted times far below any scripted
     // attach floor: both observations drop.
@@ -1072,6 +1094,7 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let share_new = Lifetime {
         transition: MV_LT_CREATED,
@@ -1085,6 +1108,7 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let delayed = Lifetime {
         transition: MV_LT_QUARANTINED,
@@ -1098,6 +1122,7 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let out = run_lifetimes_capture("delayed-exit", vec![share_old, share_new, delayed]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
@@ -1154,6 +1179,7 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let share_new = Lifetime {
         transition: MV_LT_CREATED,
@@ -1167,6 +1193,7 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let delayed = Lifetime {
         transition: MV_LT_QUARANTINED,
@@ -1180,6 +1207,7 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     counters[LT_CNT_EMITTED] = 3;
@@ -1323,6 +1351,7 @@ fn one_share(seq: u64) -> Lifetime {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     }
 }
 
@@ -2124,6 +2153,7 @@ fn run_mixed_attempt_capture(tag: &str) -> PathBuf {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let mut collector = Collector::new(mixed_attempt_config(out.to_str().unwrap()));
     let mut kernel = IdleKernel;
@@ -2210,6 +2240,7 @@ fn run_mixed_attempt_capture_with<K: KernelSource>(tag: &str, kernel: &mut K) ->
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let mut collector = Collector::new(mixed_attempt_config(out.to_str().unwrap()));
     let mut journal = OneJournal {
@@ -2571,6 +2602,7 @@ fn run_mixed_lccp_capture(tag: &str) -> PathBuf {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let mut collector = Collector::new(mixed_lccp_config(out.to_str().unwrap()));
     let mut kernel = LcCpKernel {
@@ -2740,6 +2772,7 @@ fn mixed_capture_does_not_cite_journal_when_unknown_lifetime_may_compete() {
         pages: 3,
         result: 0,
         start_page: 0x47000,
+        stack: 0,
     };
     let unknown = Lifetime {
         transition: MV_LT_QUARANTINED,
@@ -2793,6 +2826,7 @@ fn lifetime_bounds_exclude_blind_edges_in_mixed_capture() {
             pages: 3,
             result: 0,
             start_page: 0x428000,
+            stack: 0,
         });
     }
     let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
@@ -2973,6 +3007,7 @@ fn delayed_control_opens_at_confirmed_boundary() {
             pages: 3,
             result: 0,
             start_page: 0x810000,
+            stack: 0,
         });
     }
     let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
@@ -3234,6 +3269,7 @@ fn sharing_records(first: u64) -> Vec<Lifetime> {
         pages,
         result: 0,
         start_page,
+        stack: 0,
     };
     vec![
         call(0, MV_LT_DIR_SHARE, first, 4, 100, MV_LT_LIVE),
@@ -3318,6 +3354,83 @@ impl LifetimesKernel for Damaged {
     fn direct_map_base(&mut self) -> Option<u64> {
         self.inner.direct_map_base()
     }
+    fn share_stack(&mut self, key: u64) -> Option<Vec<String>> {
+        self.inner.share_stack(key)
+    }
+    fn names_refused(&self) -> bool {
+        self.inner.names_refused()
+    }
+}
+
+const STACK: u64 = memveil_ebpf_common::MV_LT_STACK_KEY | 7;
+/// Address of a frame without a symbol.
+const PLANTED_FRAME: u64 = 0xffff_ffff_c0a5_7ac3;
+
+/// Records whose shares have [`STACK`] as their stack.
+fn with_stack(mut records: Vec<Lifetime>) -> Vec<Lifetime> {
+    for record in records.iter_mut().filter(|r| r.dir == MV_LT_DIR_SHARE) {
+        record.stack = STACK;
+    }
+    records
+}
+
+#[test]
+fn sharers_are_stored_with_the_state_of_their_module() {
+    let frames = [
+        "bpf_prog_9b8d6f02d6b5c0a1_mv_lt_dec_name",
+        "alloc_shared_pages.constprop.0",
+        "snp_msg_alloc",
+        "cleanup_module [sev_guest]",
+    ];
+    let live = "sev_guest 32768 0 - Live 0xffffffffc0a00000\n";
+    for (tag, modules, refused, want) in [
+        ("loaded", Some(live), false, ("snp_msg_alloc", Some(true))),
+        ("gone", Some(""), false, ("snp_msg_alloc", Some(false))),
+        ("no-list", None, false, ("snp_msg_alloc", None)),
+        ("refused", Some(live), true, ("unknown", None)),
+    ] {
+        let root =
+            std::env::temp_dir().join(format!("memveil-sharer-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("proc")).expect("tree");
+        std::fs::write(
+            root.join("meta.txt"),
+            "arch=x86_64\nrelease=7.2.13\neuid=0\n",
+        )
+        .expect("meta");
+        if let Some(modules) = modules {
+            std::fs::write(root.join("proc/modules"), modules).expect("modules");
+        }
+        let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+        counters[LT_CNT_EMITTED] = 2;
+        let stacks = (!refused).then(|| vec![(STACK, frames.map(str::to_string).to_vec())]);
+        let records = skew_all(with_stack(sharing_records(0x47000)));
+        let mut kernel = FixtureLifetimes::new_relative(records, counters).with_stacks(stacks);
+        let root_text = root.to_string_lossy();
+        let (out, exit) =
+            run_lifetimes_capture_below(&root_text, &format!("sharer-{tag}"), &mut kernel);
+        assert_eq!(exit, 0, "{tag}");
+        let text = std::fs::read(out.join("session.json")).expect("session reads");
+        let sharing = parse_session(&text)
+            .expect("parses")
+            .exposure
+            .sharing
+            .expect("stored");
+        // A missing name takes nothing from the account.
+        assert_eq!(
+            (sharing.shared_pages, sharing.returned_pages),
+            (4, 2),
+            "{tag}"
+        );
+        let sharer = sharing.ranges[0].sharer.as_ref().expect("stored");
+        assert_eq!(
+            (sharer.function.as_str(), sharer.module_loaded_at_end),
+            want,
+            "{tag}"
+        );
+        assert_eq!(sharer.module.is_some(), !refused, "{tag}");
+        let _ = std::fs::remove_dir_all(out.parent().unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 const PLANTED_PAGE: u64 = 0x5EC2E7;
@@ -3362,6 +3475,10 @@ fn assert_no_planted_page(what: &str, bytes: &[u8]) {
         "e7c25e".to_string(),
         PLANTED_BASE.to_string(),
         (PLANTED_BASE << 12).to_string(),
+        format!("{PLANTED_FRAME:x}"),
+        PLANTED_FRAME.to_string(),
+        STACK.to_string(),
+        format!("{STACK:x}"),
         format!("{:x}", PLANTED_BASE << 12),
     ] {
         assert!(!text.contains(&spelling), "{what}: {spelling}");
@@ -3384,6 +3501,16 @@ fn assert_no_planted_page_below(dir: &std::path::Path) -> usize {
     files
 }
 
+/// A named caller, then a frame that is an address in every spelling.
+fn planted_frames() -> Vec<String> {
+    vec![
+        "vring_alloc_queue".to_string(),
+        format!("0x{PLANTED_FRAME:x}"),
+        format!("probe+0x{PLANTED_FRAME:x}/0x20 [planted]"),
+        format!("{PLANTED_FRAME:x}"),
+    ]
+}
+
 /// Runs in a process of its own, so that all it prints can be read.
 #[test]
 fn planted_page_recorder() {
@@ -3393,7 +3520,7 @@ fn planted_page_recorder() {
     let root = planted_tree();
     let run = |tag: &str, fixture: &mut Damaged| run_lifetimes_capture_below(&root, tag, fixture);
     let damaged = |flip, keep| {
-        let mut records = sharing_records(PLANTED_PAGE);
+        let mut records = with_stack(sharing_records(PLANTED_PAGE));
         // Of another share, so only the base shows that both are of one map.
         let mut other = records[1];
         (other.start_page, other.pages) = (PLANTED_PAGE + 8, 1);
@@ -3404,7 +3531,8 @@ fn planted_page_recorder() {
         counters[LT_CNT_EMITTED] = records.len() as u64;
         Damaged {
             inner: FixtureLifetimes::new_relative(skew_all(records), counters)
-                .with_direct_map(PLANTED_BASE << 12),
+                .with_direct_map(PLANTED_BASE << 12)
+                .with_stacks(Some(vec![(STACK, planted_frames())])),
             flip,
             keep,
         }
@@ -3416,15 +3544,21 @@ fn planted_page_recorder() {
     let sharing = session.exposure.sharing.expect("section stored");
     assert!(sharing.complete, "{}", sharing.reason);
     assert_eq!(sharing.returned_unseen_pages, 1);
+    let sharer = sharing.ranges[0].sharer.as_ref().expect("stored");
+    assert_eq!(sharer.function, "vring_alloc_queue");
+    assert_eq!(
+        (sharer.module.as_deref(), sharer.reason.as_str()),
+        (None, "symbol-not-found")
+    );
     let mut refused = 0;
-    for at in 0..80 {
+    for at in 0..88 {
         let tag = format!("planted-flip-{at}");
         let (_, exit) = run(&tag, &mut damaged(Some(at), usize::MAX));
         refused += usize::from(exit != 0);
     }
     // Magic, version, transition, flags, direction and the reserved fields.
     assert!(refused >= 14, "{refused}");
-    for keep in [1, 40, 72, 79] {
+    for keep in [1, 40, 72, 80, 87] {
         let tag = format!("planted-cut-{keep}");
         let (_, exit) = run(&tag, &mut damaged(None, keep));
         assert_ne!(exit, 0);
@@ -3450,8 +3584,8 @@ fn planted_page_number_never_leaves_memory() {
     );
     assert_no_planted_page("recorder stdout", &run.stdout);
     assert_no_planted_page("recorder stderr", &run.stderr);
-    // Two files for each of the good, 80 flipped and 4 cut captures, and the tree.
-    assert!(assert_no_planted_page_below(&dir) >= 2 * 85 + 4);
+    // Two files for each of the good, 88 flipped and 5 cut captures, and the tree.
+    assert!(assert_no_planted_page_below(&dir) >= 2 * 94 + 4);
     let mut read = 0;
     for entry in std::fs::read_dir(&dir).expect("captures") {
         let path = entry.expect("entry").path();
@@ -3483,4 +3617,85 @@ fn planted_page_number_never_leaves_memory() {
     }
     assert_eq!(read, 6);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+const WITNESS: &str = "/sys/module/memveil_shared_witness/parameters/command";
+
+/// Runs its commands once, some time into the recording.
+struct Witness {
+    commands: &'static [&'static str],
+    unload: bool,
+    start: Option<std::time::Instant>,
+}
+
+impl SignalSource for Witness {
+    fn setup(&mut self) -> OpOut {
+        ok()
+    }
+    fn check(&mut self) -> SignalOut {
+        let start = *self.start.get_or_insert_with(std::time::Instant::now);
+        if start.elapsed().as_millis() > 300 {
+            for command in std::mem::take(&mut self.commands) {
+                std::fs::write(WITNESS, command).expect(command);
+            }
+            if std::mem::take(&mut self.unload) {
+                let run = std::process::Command::new("rmmod")
+                    .arg("memveil_shared_witness")
+                    .status();
+                assert!(run.expect("rmmod runs").success());
+            }
+        }
+        QuietSignal.check()
+    }
+}
+
+#[test]
+#[ignore = "needs root and the witness module in a throwaway VM"]
+fn live_shares_name_the_witness_module() {
+    let record = |tag, commands, unload| {
+        let mut kernel = NativeLifetimes::new();
+        assert!(kernel.setup_embedded());
+        let mut witness = Witness {
+            commands,
+            unload,
+            start: None,
+        };
+        let (out, exit) =
+            run_lifetimes_capture_at("", tag, &mut kernel, 3, &mut MonoClock::new(), &mut witness);
+        assert_eq!(exit, 0, "{tag}");
+        let text = std::fs::read_to_string(out.join("session.json")).expect("session reads");
+        assert!(!text.contains("0xffff") && !text.contains("+0x"));
+        let session = parse_session(text.as_bytes()).expect("parses");
+        let ranges = session.exposure.sharing.expect("stored").ranges;
+        println!(
+            "vm-sweep: sharers {:?}",
+            ranges.iter().map(|r| &r.sharer).collect::<Vec<_>>()
+        );
+        ranges
+    };
+    let kept = record(
+        "live-loaded",
+        &["share 1 4", "return 1 0 2", "share 2 1"],
+        false,
+    );
+    let gone = record("live-gone", &["share 3 1"], true);
+    let pages = |ranges: &[memveil::model::sharing::SharedRange]| -> Vec<_> {
+        ranges.iter().map(|r| (r.pages, r.returned_pages)).collect()
+    };
+    assert_eq!(pages(&kept), [(4, 2), (1, 0)]);
+    // Loaded with leave=1: unload returns nothing.
+    assert_eq!(pages(&gone), [(1, 0)]);
+    for (range, loaded) in kept.iter().map(|r| (r, true)).chain([(&gone[0], false)]) {
+        let sharer = range.sharer.as_ref().expect("stored");
+        // The compiler may have inlined the innermost ones.
+        assert!(
+            sharer.function.starts_with("witness_"),
+            "{}",
+            sharer.function
+        );
+        assert_eq!(sharer.module.as_deref(), Some("memveil_shared_witness"));
+        assert_eq!(sharer.module_loaded_at_end, Some(loaded));
+        assert_eq!(sharer.reason, "named");
+    }
+    println!("vm-sweep: 3 shares named the module");
 }

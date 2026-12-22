@@ -15,6 +15,7 @@
 //! [`lifetime_resolver`](super::lifetime_resolver).
 
 use super::lifetime_resolver::{JournalCorroboration, LifetimeObservation};
+use super::sharer::MORE_FRAMES;
 use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
@@ -26,14 +27,15 @@ use crate::platform::outcome::OpOut;
 use crate::platform::profiles::read_live_btf;
 use crate::platform::reader::{open_evidence_reader, read_host_file};
 use crate::platform::runtime::embedded_object;
-use aya::maps::{Array, Map, MapData, RingBuf};
+use aya::maps::{Array, HashMap, Map, MapData, RingBuf};
 use aya::programs::fentry::FEntryLinkId;
 use aya::programs::fexit::FExitLinkId;
 use aya::programs::{FEntry, FExit};
 use aya::{Btf, Ebpf, EbpfLoader};
 use memveil_ebpf_common::{
-    Lifetime, MV_LT_CREATED, MV_LT_DIR_RESTORE, MV_LT_DIR_SHARE, MV_LT_LIVE, MV_LT_QUARANTINED,
-    MV_LT_RELEASED, decode_lifetime, mv_lt_birth_offset_usable,
+    Lifetime, MV_LT_CREATED, MV_LT_DIR_RESTORE, MV_LT_DIR_SHARE, MV_LT_FRAME_BYTES, MV_LT_LIVE,
+    MV_LT_QUARANTINED, MV_LT_RELEASED, MV_LT_STACK_BYTES, MV_LT_STACK_FRAMES, decode_lifetime,
+    mv_lt_birth_offset_usable,
 };
 use std::time::{Duration, Instant};
 
@@ -74,23 +76,27 @@ const POLL_STEP: Duration = Duration::from_millis(2);
 const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
 
 /// Expected live geometry: (name, type, key, value, max entries).
-pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 8] = [
+pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 11] = [
     ("mv_lt_control", BPF_MAP_TYPE_ARRAY, 4, 48, 1),
     ("mv_lt_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 15),
     ("mv_lt_sequence", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 8, 1),
     ("mv_lt_tasks", BPF_MAP_TYPE_HASH, 32, 16, 4096),
-    ("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 40, 4096),
+    ("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 48, 4096),
     ("mv_lt_ranges", BPF_MAP_TYPE_HASH, 16, 24, 4096),
     ("mv_lifetimes", BPF_MAP_TYPE_RINGBUF, 0, 0, 8388608),
     ("mv_lt_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 3),
+    ("mv_lt_stacks", BPF_MAP_TYPE_HASH, 8, 2056, 1024),
+    ("mv_lt_scratch", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 2192, 1),
+    (".rodata", BPF_MAP_TYPE_ARRAY, 4, 4, 1),
 ];
 
 /// Declared maximum aggregate charge, non-per-CPU bytes: control
 /// 52 + counts 180 + sequence key 4 + tasks 196608 + ops
-/// 294912 + ranges 163840 + ring 8388608 + offs 36.
-pub const LIFETIMES_MAPS_NONPERCPU: u64 = 9044240;
+/// 327680 + ranges 163840 + ring 8388608 + offs 36 + stacks
+/// 2113536 + scratch key 4 + constants 8.
+pub const LIFETIMES_MAPS_NONPERCPU: u64 = 11190556;
 /// Declared maximum aggregate charge per possible CPU.
-pub const LIFETIMES_PERCPU_PER_CPU: u64 = 8;
+pub const LIFETIMES_PERCPU_PER_CPU: u64 = 2200;
 
 /// Retained observations per capture: the persistence cap for
 /// identity lines doubles as the memory bound. Overflow drops
@@ -143,6 +149,44 @@ pub const LT_OVERFLOW_OVERLAP_BIT: u32 = 15;
 /// Attach specs in attach order (the frozen `attach` list).
 pub fn lifetimes_attach_specs() -> Vec<AttachSpec> {
     crate::bpf::attach::lifetimes_specs()
+}
+
+/// The optional program that names the caller of a share.
+fn name_spec() -> AttachSpec {
+    AttachSpec::new(
+        "mv_lt_dec_name",
+        AttachKind::FEntry,
+        "set_memory_decrypted",
+        "",
+    )
+}
+
+/// Stands for a frame whose text was cut; no name looks like it.
+const CUT_FRAME: &str = "?";
+
+/// The frames of one kept stack, innermost first.
+fn decode_stack(raw: &[u8; MV_LT_STACK_BYTES]) -> Vec<String> {
+    let (count, text) = raw.split_at(8);
+    let given = count
+        .iter()
+        .rev()
+        .fold(0, |sum, byte| (sum << 8) | u64::from(*byte));
+    let read = usize::try_from(given).map_or(MV_LT_STACK_FRAMES, |n| n.min(MV_LT_STACK_FRAMES));
+    let mut frames: Vec<String> = text
+        .chunks_exact(MV_LT_FRAME_BYTES)
+        .take(read)
+        .map(|frame| {
+            let len = frame.iter().position(|b| *b == 0).unwrap_or(frame.len());
+            if len >= MV_LT_FRAME_BYTES - 1 {
+                return CUT_FRAME.to_string();
+            }
+            String::from_utf8_lossy(&frame[..len]).into_owned()
+        })
+        .collect();
+    if given > MV_LT_STACK_FRAMES as u64 {
+        frames.push(MORE_FRAMES.to_string());
+    }
+    frames
 }
 
 /// Encode one 48-byte admission control block.
@@ -251,6 +295,15 @@ pub trait LifetimesKernel {
     fn direct_map_base(&mut self) -> Option<u64> {
         None
     }
+    /// Kernel text of one kept stack, innermost frame first. It can hold an
+    /// address: for memory only.
+    fn share_stack(&mut self, _key: u64) -> Option<Vec<String>> {
+        None
+    }
+    /// True when this kernel refused the program that reads the stacks.
+    fn names_refused(&self) -> bool {
+        false
+    }
 }
 
 /// Normalize one decoded wire record into a resolver observation.
@@ -283,6 +336,7 @@ pub fn normalize_lifetime(record: &Lifetime, ordinal: u64) -> Option<LifetimeObs
         seq: record.seq,
         ordinal,
         start_page: record.start_page,
+        stack: record.stack,
     })
 }
 
@@ -391,6 +445,8 @@ struct NativeSession {
     consumer: RingBuf<MapData>,
     /// Live attach links in attach order.
     links: Vec<LifetimesLink>,
+    /// True once the name program could not be loaded or attached.
+    names_refused: bool,
 }
 
 /// Passive preflight verdict: the layout and object checks
@@ -431,7 +487,7 @@ pub fn resolve_birth_offset(btf: &[u8]) -> Option<u64> {
 }
 
 /// Parse-check the lifetimes object geometry without
-/// loading: the four frozen programs plus the eight frozen
+/// loading: the five frozen programs plus the eleven frozen
 /// maps at their exact geometry, nothing more.
 pub fn check_lifetimes_object_geometry(elf: &[u8]) -> bool {
     let object = match aya_obj::Object::parse(elf) {
@@ -439,10 +495,10 @@ pub fn check_lifetimes_object_geometry(elf: &[u8]) -> bool {
         Err(_) => return false,
     };
     let specs = lifetimes_attach_specs();
-    if object.programs.len() != specs.len() {
+    if object.programs.len() != specs.len() + 1 {
         return false;
     }
-    for spec in &specs {
+    for spec in specs.iter().chain([&name_spec()]) {
         if !object.programs.contains_key(spec.program.as_str()) {
             return false;
         }
@@ -686,6 +742,7 @@ impl LifetimesKernel for NativeLifetimes {
             bpf,
             consumer,
             links: Vec::new(),
+            names_refused: false,
         };
         for index in 0..LIFETIMES_NATIVE_COUNTERS {
             match read_array_u64(&session.bpf, "mv_lt_counts", index as u32) {
@@ -709,6 +766,27 @@ impl LifetimesKernel for NativeLifetimes {
             Err(_) => return refused("lifetimes attach failed"),
         };
         for spec in lifetimes_attach_specs() {
+            // The kernel runs the program attached last first: this one names
+            // what the entry program after it retained. Refused, it costs the
+            // names only.
+            if spec.program == "mv_lt_dec_enter" {
+                let name = name_spec();
+                let id = session
+                    .bpf
+                    .program_mut(&name.program)
+                    .and_then(|raw| <&mut FEntry>::try_from(raw).ok())
+                    .and_then(|typed| {
+                        typed.load(&name.target_a, &live_btf).ok()?;
+                        typed.attach().ok()
+                    });
+                match id {
+                    Some(id) => session.links.push(LifetimesLink::Enter {
+                        program: name.program,
+                        id,
+                    }),
+                    None => session.names_refused = true,
+                }
+            }
             let loaded = match spec.kind {
                 AttachKind::FEntry => session
                     .bpf
@@ -851,6 +929,16 @@ impl LifetimesKernel for NativeLifetimes {
         read_array_u64(&session.bpf, "mv_lt_offs", 2).filter(|base| *base != 0)
     }
 
+    fn share_stack(&mut self, key: u64) -> Option<Vec<String>> {
+        let map = self.session.as_ref()?.bpf.map("mv_lt_stacks")?;
+        let stacks = HashMap::<_, u64, [u8; MV_LT_STACK_BYTES]>::try_from(map).ok()?;
+        stacks.get(&key, 0).ok().map(|raw| decode_stack(&raw))
+    }
+
+    fn names_refused(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.names_refused)
+    }
+
     fn detach(&mut self) -> OpOut {
         let Some(session) = self.session.as_mut() else {
             return OpOut {
@@ -913,6 +1001,8 @@ pub struct FixtureLifetimes {
     base_ns: u64,
     /// Scripted direct-map base.
     direct_map: Option<u64>,
+    /// Scripted stacks by key; `None` for a kernel that refuses them.
+    stacks: Option<Vec<(u64, Vec<String>)>>,
 }
 
 impl FixtureLifetimes {
@@ -926,6 +1016,7 @@ impl FixtureLifetimes {
             epoch: 0,
             base_ns: 0,
             direct_map: None,
+            stacks: Some(Vec::new()),
         }
     }
 
@@ -941,12 +1032,19 @@ impl FixtureLifetimes {
             epoch: 0,
             base_ns: 0,
             direct_map: None,
+            stacks: Some(Vec::new()),
         }
     }
 
     /// Script the direct map's base address.
     pub fn with_direct_map(mut self, base: u64) -> Self {
         self.direct_map = Some(base);
+        self
+    }
+
+    /// Script the kept stacks, or a kernel that refuses to read them.
+    pub fn with_stacks(mut self, stacks: Option<Vec<(u64, Vec<String>)>>) -> Self {
+        self.stacks = stacks;
         self
     }
 
@@ -1038,6 +1136,15 @@ impl LifetimesKernel for FixtureLifetimes {
 
     fn direct_map_base(&mut self) -> Option<u64> {
         self.direct_map
+    }
+
+    fn share_stack(&mut self, key: u64) -> Option<Vec<String>> {
+        let mut stacks = self.stacks.iter().flatten();
+        stacks.find(|(k, _)| *k == key).map(|(_, f)| f.clone())
+    }
+
+    fn names_refused(&self) -> bool {
+        self.stacks.is_none()
     }
 
     fn detach(&mut self) -> OpOut {
@@ -1320,7 +1427,7 @@ pub fn build_unavailable_lifetimes_coverage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memveil_ebpf_common::{MV_LT_LEN, encode_lifetime};
+    use memveil_ebpf_common::{MV_LT_LEN, MV_LT_STACK_KEY, encode_lifetime};
 
     fn sample_record() -> Lifetime {
         Lifetime {
@@ -1335,13 +1442,14 @@ mod tests {
             pages: 4,
             result: 0,
             start_page: 0x47000,
+            stack: MV_LT_STACK_KEY | 5,
         }
     }
 
     #[test]
     fn declared_charge_matches_frozen_formula() {
         // The map-set aggregate accounting rule applied to the
-        // fixed eight-map geometry: ringbuf at byte size; array
+        // fixed eleven-map geometry: ringbuf at byte size; array
         // and hash at max entries times key plus value (keys
         // count); per-CPU values times the possible-CPU count.
         // Any geometry drift breaks this pin, and the catalog
@@ -1362,11 +1470,14 @@ mod tests {
                 panic!("{name} has an unchargeable map type {map_type}");
             }
         }
-        assert_eq!(EXPECTED_LT_MAPS.len(), 8);
+        assert_eq!(EXPECTED_LT_MAPS.len(), 11);
         assert_eq!(nonpercpu, LIFETIMES_MAPS_NONPERCPU);
-        assert_eq!(nonpercpu, 9044240);
+        assert_eq!(nonpercpu, 11190556);
         assert_eq!(percpu_per_cpu, LIFETIMES_PERCPU_PER_CPU);
-        assert_eq!(percpu_per_cpu, 8);
+        assert_eq!(percpu_per_cpu, 2200);
+        let guard = crate::capture::budget::BudgetLoader::Lifetimes;
+        assert_eq!(guard.declared_nonpercpu(), nonpercpu);
+        assert_eq!(guard.declared_percpu(), percpu_per_cpu);
     }
 
     #[test]
@@ -1379,7 +1490,19 @@ mod tests {
         for (name, _, _, _, _) in EXPECTED_LT_MAPS {
             assert!(probe.contains(&format!("\"{name}\"")), "probe names {name}");
         }
-        for spec in lifetimes_attach_specs() {
+        // The name program can be missing: it must not count or pair.
+        let name = probe.find("fn mv_retained_share(").expect("name body");
+        let end = probe[name..].find("/// Little-endian field").expect("end");
+        for call in [
+            "mv_count(",
+            "mv_key(",
+            "mv_poison(",
+            "mv_release(",
+            "mv_overflow(",
+        ] {
+            assert!(!probe[name..name + end].contains(call), "{call}");
+        }
+        for spec in lifetimes_attach_specs().iter().chain([&name_spec()]) {
             assert!(
                 probe.contains(&format!("pub fn {}", spec.program)),
                 "probe defines {}",
@@ -1430,10 +1553,10 @@ mod tests {
         ] {
             assert!(probe.contains(marker), "probe binds {marker}");
         }
-        // The bound identity widens the retained operation to
-        // 40 bytes: the expected geometry carries it, and the
+        // The bound identity and the stack key widen the retained
+        // operation to 48 bytes: the expected geometry carries it, and the
         // charge pin above reprices it.
-        assert!(EXPECTED_LT_MAPS.contains(&("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 40, 4096)));
+        assert!(EXPECTED_LT_MAPS.contains(&("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 48, 4096)));
     }
 
     #[test]
@@ -1613,6 +1736,33 @@ mod tests {
     }
 
     #[test]
+    fn kept_stack_decodes_to_frame_text() {
+        use memveil_ebpf_common::{MV_LT_FRAME_BYTES, MV_LT_STACK_BYTES, MV_LT_STACK_FRAMES};
+        let kept = |count: u64, texts: &[&str]| {
+            let mut raw = [0u8; MV_LT_STACK_BYTES];
+            raw[..8].copy_from_slice(&count.to_le_bytes());
+            for (i, text) in texts.iter().enumerate() {
+                let at = 8 + i * MV_LT_FRAME_BYTES;
+                raw[at..at + text.len()].copy_from_slice(text.as_bytes());
+            }
+            decode_stack(&raw)
+        };
+        assert_eq!(kept(2, &["f", "g [m]"]), ["f", "g [m]"]);
+        // Text that could not be made stays a frame.
+        assert_eq!(kept(3, &["f", "", "g"]), ["f", "", "g"]);
+        // The kernel cuts text at 127 bytes: it may not be the whole name.
+        let cut = "x".repeat(MV_LT_FRAME_BYTES - 1);
+        assert_eq!(kept(1, &[&cut]), [CUT_FRAME]);
+        assert_eq!(kept(1, &[&cut[1..]]), [&cut[1..]]);
+        // More frames than text: the stack goes on.
+        let deep = kept(MV_LT_STACK_FRAMES as u64 + 1, &["f"; MV_LT_STACK_FRAMES]);
+        assert_eq!(deep.len(), MV_LT_STACK_FRAMES + 1);
+        assert_eq!(deep[MV_LT_STACK_FRAMES], MORE_FRAMES);
+        let full = kept(MV_LT_STACK_FRAMES as u64, &["f"; MV_LT_STACK_FRAMES]);
+        assert_eq!(full, ["f"; MV_LT_STACK_FRAMES]);
+    }
+
+    #[test]
     fn control_block_encodes_admission() {
         let block = encode_lifetimes_control(9, 100, 200, true, true);
         assert_eq!(block.len(), CONTROL_LEN);
@@ -1635,6 +1785,7 @@ mod tests {
         assert_eq!(obs.seq, 3);
         assert_eq!(obs.ordinal, 11);
         assert_eq!(obs.start_page, sample_record().start_page);
+        assert_eq!(obs.stack, sample_record().stack);
     }
 
     /// Neither notation of the planted page 0x5EC2E7, nor its bytes.
@@ -1649,6 +1800,7 @@ mod tests {
     fn debug_text_hides_the_page() {
         let record = Lifetime {
             start_page: 0x5EC2E7,
+            stack: 0x5EC2E7,
             ..sample_record()
         };
         let raw = encode_lifetime(&record).to_vec();
@@ -1667,7 +1819,7 @@ mod tests {
         ] {
             assert_page_free(&text);
         }
-        assert!(format!("{obs:?}").contains("start_page: <hidden>"));
+        assert!(format!("{obs:?}").contains("start_page: <hidden>, stack: <hidden>"));
         // Every way the decoder refuses the same bytes.
         for at in 0..raw.len() {
             let mut bad = raw.clone();
@@ -1848,8 +2000,8 @@ mod tests {
     #[test]
     fn embedded_object_parses_with_frozen_inventory() {
         // Offline loadable-shape proof (no kernel needed):
-        // the embedded object parses, carries the four
-        // frozen programs and eight frozen maps, and keeps
+        // the embedded object parses, carries the five
+        // frozen programs and eleven frozen maps, and keeps
         // BTF for the verifier.
         let bytes = crate::platform::runtime::embedded_object("lifetimes")
             .expect("lifetimes object embedded");
@@ -1859,14 +2011,15 @@ mod tests {
             "mv_lt_dec_exit",
             "mv_lt_enc_enter",
             "mv_lt_enc_exit",
+            "mv_lt_dec_name",
         ] {
             assert!(object.programs.contains_key(program), "program {program}");
         }
-        assert_eq!(object.programs.len(), 4);
+        assert_eq!(object.programs.len(), 5);
         for (name, _, _, _, _) in EXPECTED_LT_MAPS {
             assert!(object.maps.contains_key(name), "map {name}");
         }
-        assert_eq!(object.maps.len(), 8);
+        assert_eq!(object.maps.len(), 11);
         assert!(object.btf.is_some(), "object keeps BTF");
     }
 
