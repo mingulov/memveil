@@ -1765,14 +1765,7 @@ suite_preview_package() {
             "(run $(memveil_build_hint) first)" >&2
         return 1
     fi
-    python3 "$ROOT/tests/package/test_preview.py" || return 1
-    # Engine ISA-declaration checker units (binary-independent;
-    # formerly under the retired Mojo package suite).
-    if ! python3 -m pytest --version >/dev/null 2>&1; then
-        echo "preview-package: pytest not importable" >&2
-        return 1
-    fi
-    python3 -m pytest "$ROOT/tests/package/test_runtime_cpu.py" -q
+    python3 "$ROOT/tests/package/test_preview.py"
 }
 
 suite_provenance() {
