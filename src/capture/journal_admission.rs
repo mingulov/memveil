@@ -285,7 +285,10 @@ pub fn admit_journal(
         let fix = if live {
             let found = match evidence.guest_tech.as_str() {
                 "" | "unknown" => {
-                    format!("unknown; {}", unknown_guest_hint(&evidence.guest_conflict))
+                    format!(
+                        "unknown; {}",
+                        unknown_guest_hint(&evidence.guest_conflict, &evidence.hyperv)
+                    )
                 }
                 tech => tech.to_string(),
             };

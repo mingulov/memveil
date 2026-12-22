@@ -57,11 +57,27 @@
 //! - CPU vendor/model/family lines are never verdict sources. Only
 //!   the three corroborating flag tokens are read, and only from
 //!   `flags` lines.
+//! - Hyper-V states an isolation type in CPUID ([`HypervIsolation`]).
+//!   It is the hypervisor's word, not the guest kernel's and not
+//!   attested, so it takes away and never proves a technology:
+//!   - A guest that would read ordinary is unknown when isolation is
+//!     stated. The Hyper-V verdict then names the stated type and
+//!     paravisor, present even without a VMBus directory, and maps to
+//!     the `hyper-v` cell; a type Linux does not define maps to none.
+//!   - A kernel-shown technology that differs from the stated type is
+//!     unknown plus a conflict. No isolation, the same type or an
+//!     undefined type leave the verdict alone: an SNP or TDX guest
+//!     elsewhere may see Hyper-V leaves without isolation.
+//!   - Beside a denied guest source it is a signal only: `sudo`
+//!     settles that guest.
+//!   - A stated paravisor never binds a profile's peer topology
+//!     ([`topology_matches`]).
+//!   - VBS is isolation without memory encryption.
 
 use super::btf::MAX_KERNEL_BTF_BYTES;
 use super::reader::{
-    EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, file_state,
-    read_evidence,
+    EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, cpuid,
+    file_state, read_evidence,
 };
 use crate::model::exposure::{UNVERIFIED_CELL, is_platform_independent};
 
@@ -171,6 +187,115 @@ pub fn platform_cell_for_guest(guest: &GuestInfo) -> Option<&'static str> {
 /// path is absent).
 pub const P_VMBUS_BUS: &str = "/sys/bus/vmbus";
 
+/// `HYPERV_CPUID_VENDOR_AND_MAX_FUNCTIONS`; this leaf, the next two, the
+/// bounds and the bits are from Linux `include/hyperv/hvgdk_mini.h`
+/// (in older kernels `arch/x86/include/asm/hyperv-tlfs.h`).
+const HV_LEAF_VENDOR: u32 = 0x4000_0000;
+/// `HYPERV_CPUID_FEATURES`.
+const HV_LEAF_FEATURES: u32 = 0x4000_0003;
+/// `HYPERV_CPUID_ISOLATION_CONFIG`.
+const HV_LEAF_ISOLATION: u32 = 0x4000_000C;
+/// `HYPERV_CPUID_MIN` to `HYPERV_CPUID_MAX`: the maximum leaf Linux accepts.
+const HV_LEAF_MAX_RANGE: std::ops::RangeInclusive<u32> = 0x4000_0005..=0x4000_FFFF;
+/// `Microsoft Hv` in EBX, ECX, EDX.
+const HV_SIGNATURE: [u32; 3] = [0x7263_694D, 0x666F_736F, 0x7648_2074];
+/// `HV_ISOLATION` in the features EBX.
+const HV_ISOLATION: u32 = 1 << 22;
+/// `HV_PARAVISOR_PRESENT` in the isolation EAX.
+const HV_PARAVISOR_PRESENT: u32 = 1;
+/// `HV_ISOLATION_TYPE` in the isolation EBX.
+const HV_ISOLATION_TYPE: u32 = 0xF;
+/// Isolation is stated, but its type leaf is past the maximum leaf.
+const ISOLATION_UNREAD: u8 = u8::MAX;
+
+/// What Hyper-V states about this guest's isolation in CPUID.
+///
+/// The hypervisor's own statement: not the guest kernel's proof, and
+/// not attested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HypervIsolation {
+    /// `enum hv_isolation_type`: 0 none, 1 VBS, 2 SNP, 3 TDX.
+    pub kind: u8,
+    /// True when a paravisor runs below this guest's kernel.
+    pub paravisor: bool,
+}
+
+impl HypervIsolation {
+    /// `none`, `vbs`, `snp`, `tdx`, or `unknown`.
+    fn name(self) -> &'static str {
+        match self.kind {
+            0 => "none",
+            1 => "vbs",
+            2 => "snp",
+            3 => "tdx",
+            _ => "unknown",
+        }
+    }
+
+    /// `present`, `absent`, or `unknown` when the leaf was not read.
+    fn paravisor_state(self) -> &'static str {
+        match (self.kind, self.paravisor) {
+            (_, true) => "present",
+            (0 | ISOLATION_UNREAD, false) => "unknown",
+            _ => "absent",
+        }
+    }
+
+    /// The verdict signals that name this statement.
+    fn signals(self) -> Vec<String> {
+        let mut out = vec![match self.name() {
+            "unknown" if self.kind == ISOLATION_UNREAD => {
+                "hyperv-isolation:unknown:unread".to_string()
+            }
+            "unknown" => format!("hyperv-isolation:unknown:{}", self.kind),
+            name => format!("hyperv-isolation:{name}"),
+        }];
+        let paravisor = self.paravisor_state();
+        if paravisor != "unknown" {
+            out.push(format!("hyperv-paravisor:{paravisor}"));
+        }
+        out
+    }
+}
+
+/// Read the isolation Hyper-V states, `None` when this is not Hyper-V.
+///
+/// The same decision as Linux `ms_hyperv_platform()` and
+/// `ms_hyperv_init_platform()` (`arch/x86/kernel/cpu/mshyperv.c`) and
+/// `hv_get_isolation_type()` (`arch/x86/hyperv/ivm.c`): the caller has
+/// checked the hypervisor flag, then the signature decides, since other
+/// hypervisors give these leaves other meanings. KVM with Hyper-V
+/// enlightenments carries this signature too and its own at 0x40000100;
+/// it sets no isolation bit, so it reads as none and changes nothing.
+fn hyperv_isolation(reader: &EvidenceReader) -> Option<HypervIsolation> {
+    let [max, signature @ ..] = cpuid(reader, HV_LEAF_VENDOR)?;
+    if signature != HV_SIGNATURE || !HV_LEAF_MAX_RANGE.contains(&max) {
+        return None;
+    }
+    let [_, features, ..] = cpuid(reader, HV_LEAF_FEATURES)?;
+    if features & HV_ISOLATION == 0 {
+        return Some(HypervIsolation {
+            kind: 0,
+            paravisor: false,
+        });
+    }
+    let config = if max >= HV_LEAF_ISOLATION {
+        cpuid(reader, HV_LEAF_ISOLATION)
+    } else {
+        None
+    };
+    Some(match config {
+        Some([a, b, ..]) => HypervIsolation {
+            kind: (b & HV_ISOLATION_TYPE) as u8,
+            paravisor: a & HV_PARAVISOR_PRESENT != 0,
+        },
+        None => HypervIsolation {
+            kind: ISOLATION_UNREAD,
+            paravisor: false,
+        },
+    })
+}
+
 /// Hyper-V topology verdict: the hypervisor axis beside the
 /// isolation-technology axis [`GuestInfo`] carries.
 ///
@@ -181,6 +306,8 @@ pub const P_VMBUS_BUS: &str = "/sys/bus/vmbus";
 /// contributed (live runs never assert). `conflict` is `""`
 /// when nothing contradicts. Every axis defaults to
 /// `unknown`: Hyper-V presence is proven, never assumed.
+/// Without `asserted`, a known paravisor always comes from
+/// [`HypervIsolation`]: the hypervisor's unattested word.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HypervInfo {
     /// `present`, `absent`, or `unknown`.
@@ -252,8 +379,8 @@ fn cross_assertion_conflict(hyperv_asserted: &str, guest_asserted: &str) -> Opti
 }
 
 /// Decide the Hyper-V verdict from the bus, the shared cpu
-/// scan, the finished guest verdict, and the fixture
-/// assertions.
+/// scan with its stated isolation, the finished guest verdict,
+/// and the fixture assertions.
 ///
 /// Evidence first (§5.1 rows E1-E10, first match wins),
 /// then assertion composition (A1, the cross rule, A2-A4):
@@ -285,16 +412,26 @@ fn detect_hyperv(
         format!("vmbus-bus:{bus_state}"),
         format!("hypervisor-flag:{flag_state}"),
     ];
+    if let Some(stated) = scan.isolation {
+        signals.extend(stated.signals());
+    }
     let asserted = reader.asserted_hyperv_topology.clone();
-    // Evidence rows E1-E10 in row order; the paravisor
-    // axis stays unknown on every evidence row.
+    // Stated isolation fills axes only over a guest verdict that no
+    // contradiction and no unreadable source leaves open.
+    let stated = scan.isolation.filter(|stated| {
+        stated.kind != 0 && guest.conflict.is_empty() && !guest_source_unread(guest)
+    });
+    let hidden = stated.is_some() && guest.tech == "unknown";
+    // Evidence rows E1-E10 in row order; only stated isolation
+    // fills the paravisor axis.
     let (mut present, mut isolation, mut conflict) = ("unknown", "unknown", String::new());
     if bus == EVIDENCE_DENIED {
         // E1: a denied bus beats every other signal.
     } else if !flags_ok {
         // E2: unreadable flags withhold the verdict.
-    } else if bus != EVIDENCE_OK {
-        // E3: an absent bus reads absent over any guest.
+    } else if bus != EVIDENCE_OK && !hidden {
+        // E3: an absent bus reads absent, unless isolation is stated
+        // over a guest kernel that shows none.
         present = "absent";
     } else if !has_hypervisor {
         // E4: a bus without the flag contradicts.
@@ -319,16 +456,23 @@ fn detect_hyperv(
                 conflict =
                     "sev-classic guest technology has no Hyper-V isolation mapping".to_string();
             }
-            // E9: unknown tech proves presence only.
-            _ => {}
+            // E9: unknown tech proves presence only, plus the
+            // isolation the hypervisor states.
+            _ => isolation = stated.map_or("unknown", HypervIsolation::name),
         }
+    }
+    let mut paravisor = "unknown";
+    if let Some(stated) = stated
+        && present == "present"
+    {
+        paravisor = stated.paravisor_state();
     }
     if asserted.is_empty() {
         return (
             HypervInfo {
                 present: present.to_string(),
                 isolation: isolation.to_string(),
-                paravisor: "unknown".to_string(),
+                paravisor: paravisor.to_string(),
                 asserted: false,
                 conflict,
             },
@@ -367,10 +511,13 @@ fn detect_hyperv(
     // A2: a known evidence axis differing from the
     // asserted triple contradicts. The asserted triple
     // is always present-denoting (no §5.3 value denotes
-    // absent), and the evidence paravisor is always
-    // unknown here, so only two axes can differ.
+    // absent), and an unknown asserted paravisor claims
+    // nothing.
     let differs = (present != "unknown" && present != "present")
-        || (isolation != "unknown" && isolation != asserted_isolation);
+        || (isolation != "unknown" && isolation != asserted_isolation)
+        || (paravisor != "unknown"
+            && asserted_paravisor != "unknown"
+            && paravisor != asserted_paravisor);
     if differs {
         return (
             HypervInfo {
@@ -379,7 +526,7 @@ fn detect_hyperv(
                 paravisor: "unknown".to_string(),
                 asserted: true,
                 conflict: format!(
-                    "evidence says {present}/{isolation}/unknown, asserted {asserted}"
+                    "evidence says {present}/{isolation}/{paravisor}, asserted {asserted}"
                 ),
             },
             signals,
@@ -393,11 +540,14 @@ fn detect_hyperv(
     if isolation == "unknown" {
         isolation = asserted_isolation;
     }
+    if paravisor == "unknown" {
+        paravisor = asserted_paravisor;
+    }
     (
         HypervInfo {
             present: present.to_string(),
             isolation: isolation.to_string(),
-            paravisor: asserted_paravisor.to_string(),
+            paravisor: paravisor.to_string(),
             asserted: true,
             conflict: String::new(),
         },
@@ -407,8 +557,9 @@ fn detect_hyperv(
 
 /// Admitted platform cell for the full environment verdict.
 ///
-/// Either conflict refuses; proven Hyper-V isolation maps
-/// to the `hyper-v` cell; a proven non-isolated Hyper-V
+/// Either conflict refuses; proven or hypervisor-stated Hyper-V
+/// isolation maps to the `hyper-v` cell, VBS included: the cell
+/// names the platform, not encrypted memory. A proven non-isolated Hyper-V
 /// guest maps to `ordinary-linux`; a proven-absent bus
 /// defers to [`platform_cell_for_guest`]; anything unproven
 /// maps to nothing.
@@ -478,18 +629,22 @@ pub fn unknown_cell_remedy(guest: &GuestInfo, hyperv: &HypervInfo) -> String {
     })
 }
 
+/// True when this user could not read some guest evidence.
+pub fn guest_source_unread(guest: &GuestInfo) -> bool {
+    guest.signals.iter().any(|s| {
+        s.ends_with(":denied")
+            && ["sev-", "tdx-", "cpu-flags:"]
+                .iter()
+                .any(|source| s.starts_with(source))
+    })
+}
+
 /// The guest contradiction as a refusal shows it, `""` when none.
 ///
 /// Guest evidence this user could not read may settle it, so then it
 /// asks for `sudo` too.
 pub fn guest_conflict_detail(guest: &GuestInfo) -> String {
-    let unread = guest.signals.iter().any(|s| {
-        s.ends_with(":denied")
-            && ["sev-", "tdx-", "cpu-flags:"]
-                .iter()
-                .any(|source| s.starts_with(source))
-    });
-    if unread && !guest.conflict.is_empty() {
+    if guest_source_unread(guest) && !guest.conflict.is_empty() {
         format!(
             "{}; some guest evidence is unreadable, rerun with sudo",
             guest.conflict
@@ -502,7 +657,15 @@ pub fn guest_conflict_detail(guest: &GuestInfo) -> String {
 /// Why no platform cell covers `cap`, contradiction included.
 pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo) -> String {
     let reason = format!("platform cell unknown for {cap}: guest tech {}", guest.tech);
-    if guest.conflict.is_empty() {
+    let undefined = guest
+        .signals
+        .iter()
+        .find_map(|s| s.strip_prefix("hyperv-isolation:unknown:"));
+    if let Some(kind) = undefined
+        && guest.conflict.is_empty()
+    {
+        format!("{reason}, hypervisor states an unknown isolation type ({kind})")
+    } else if guest.conflict.is_empty() {
         reason
     } else {
         format!("{reason} ({})", guest_conflict_detail(guest))
@@ -511,14 +674,29 @@ pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo) -> String {
 
 /// How an SNP-only source names a guest whose type is unknown.
 ///
-/// Root cannot settle contradicting evidence, so a conflict is named
-/// instead of asking for `sudo`.
-pub fn unknown_guest_hint(conflict: &str) -> String {
-    if conflict.is_empty() {
-        "run as root (sudo) so the guest can be identified".to_string()
-    } else {
+/// Root cannot settle contradicting evidence or make the guest kernel
+/// show what a paravisor hides, so those are named instead of asking
+/// for `sudo`.
+pub fn unknown_guest_hint(conflict: &str, hyperv: &HypervInfo) -> String {
+    if !conflict.is_empty() {
         conflict.to_string()
+    } else if !hyperv.asserted && hyperv.paravisor != "unknown" {
+        format!(
+            "the hypervisor states {} isolation, not attested, and this guest's kernel does not show it",
+            hyperv.isolation
+        )
+    } else {
+        "run as root (sudo) so the guest can be identified".to_string()
     }
+}
+
+/// The isolation the hypervisor states, in words, `None` when it
+/// states none.
+pub fn stated_isolation(guest: &GuestInfo) -> Option<String> {
+    let value = |prefix: &str| guest.signals.iter().find_map(|s| s.strip_prefix(prefix));
+    let isolation = value("hyperv-isolation:").filter(|name| *name != "none")?;
+    let paravisor = value("hyperv-paravisor:").unwrap_or("unknown");
+    Some(format!("{isolation} paravisor={paravisor}"))
 }
 
 /// True when the observed Hyper-V verdict binds one declared
@@ -527,15 +705,20 @@ pub fn unknown_guest_hint(conflict: &str) -> String {
 /// paravisor, `hyperv-host` requires present plus an absent
 /// paravisor. Any conflict, any unread axis, and any other
 /// declared string refuse. Isolation itself is never judged
-/// here: the runtime-technology leg owns it.
+/// here: the runtime-technology leg owns it. A paravisor nobody
+/// asserted is the hypervisor's unattested word and binds nothing.
 pub fn topology_matches(required_topology: &str, hyperv: &HypervInfo) -> bool {
     if !hyperv.conflict.is_empty() {
         return false;
     }
     match required_topology {
         "" => hyperv.present == "absent",
-        "hyperv-paravisor" => hyperv.present == "present" && hyperv.paravisor == "present",
-        "hyperv-host" => hyperv.present == "present" && hyperv.paravisor == "absent",
+        "hyperv-paravisor" => {
+            hyperv.asserted && hyperv.present == "present" && hyperv.paravisor == "present"
+        }
+        "hyperv-host" => {
+            hyperv.asserted && hyperv.present == "present" && hyperv.paravisor == "absent"
+        }
         _ => false,
     }
 }
@@ -889,8 +1072,8 @@ struct FlagHits {
     has_hypervisor: bool,
 }
 
-/// One shared cpuinfo scan: the file state, the token hits,
-/// and whether the flags read cleanly.
+/// One shared cpu scan: the cpuinfo state, the token hits,
+/// whether the flags read cleanly, and the isolation Hyper-V states.
 ///
 /// Both verdicts share one scan per [`detect_environment`]
 /// call: the cpuinfo bytes are read and flag-scanned once,
@@ -901,9 +1084,10 @@ struct CpuScan {
     hits: FlagHits,
     flags_ok: bool,
     read_error: bool,
+    isolation: Option<HypervIsolation>,
 }
 
-/// Read and flag-scan cpuinfo once.
+/// Read and flag-scan cpuinfo once, then CPUID under a hypervisor.
 fn scan_cpu(reader: &EvidenceReader) -> CpuScan {
     let cpu = file_state(reader, P_CPUINFO);
     let mut scan = CpuScan {
@@ -916,6 +1100,7 @@ fn scan_cpu(reader: &EvidenceReader) -> CpuScan {
         },
         flags_ok: false,
         read_error: false,
+        isolation: None,
     };
     if cpu != EVIDENCE_DENIED && cpu != EVIDENCE_ABSENT {
         match read_evidence(reader, P_CPUINFO, CPUINFO_CAP) {
@@ -925,6 +1110,9 @@ fn scan_cpu(reader: &EvidenceReader) -> CpuScan {
             }
             Err(_) => scan.read_error = true,
         }
+    }
+    if scan.hits.has_hypervisor {
+        scan.isolation = hyperv_isolation(reader);
     }
     scan
 }
@@ -1307,6 +1495,10 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
         } else if !device_sig.is_empty() {
             // Denied: absence is unproven, so ordinary is withheld.
             signals.push(device_sig.to_string());
+        } else if scan.isolation.is_some_and(|stated| stated.kind != 0) {
+            // Isolation is stated: never ordinary, and no technology
+            // the guest kernel does not show.
+            tech = "unknown".to_string();
         } else {
             tech = "ordinary".to_string();
             signals.push("ordinary:absent-nodes-inference".to_string());
@@ -1328,6 +1520,19 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
             conflict = format!("{conflict}; asserted {asserted} unresolved");
             used_assertion = true;
         }
+    }
+    // The stated type contradicts any other known technology.
+    if let Some(stated) = scan.isolation
+        && conflict.is_empty()
+        && tech != "unknown"
+        && matches!(stated.name(), "snp" | "tdx" | "vbs")
+        && tech != stated.name()
+    {
+        conflict = format!(
+            "guest kernel shows {tech} but the hypervisor states {} isolation",
+            stated.name()
+        );
+        tech = "unknown".to_string();
     }
     GuestInfo {
         tech,
@@ -1499,6 +1704,7 @@ mod tests {
             },
             flags_ok,
             read_error: false,
+            isolation: None,
         }
     }
 
@@ -2881,6 +3087,284 @@ mod tests {
             platform_cell_for_environment(&env.guest, &env.hyperv),
             Some("hyper-v")
         );
+    }
+
+    /// A reader whose CPU states Hyper-V isolation in its leaves.
+    fn stating(root: &str, paravisor: u32, kind: u32) -> EvidenceReader {
+        let mut r = open_evidence_reader(root).expect("fixture opens");
+        r.cpuid = vec![
+            (0x4000_0000, [0x4000_000C, HV_SIG[0], HV_SIG[1], HV_SIG[2]]),
+            (0x4000_0003, [0, 1 << 22, 0, 0]),
+            (0x4000_000C, [paravisor, kind, 0, 0]),
+        ];
+        r
+    }
+
+    /// `Microsoft Hv` in EBX, ECX, EDX.
+    const HV_SIG: [u32; 3] = [0x7263_694D, 0x666F_736F, 0x7648_2074];
+
+    #[test]
+    fn isolated_guest_is_never_ordinary() {
+        for (root, isolation) in [
+            ("hyperv-isolated-snp", "snp"),
+            ("hyperv-isolated-tdx", "tdx"),
+        ] {
+            let mut r = open_evidence_reader(&fx(root)).expect("fixture opens");
+            let env = detect_environment(&r);
+            // The guest kernel shows nothing, so no technology is claimed.
+            assert_eq!(env.guest.tech, "unknown", "{root}");
+            assert_eq!(env.guest.conflict, "", "{root}");
+            assert_eq!(env.hyperv, hyperv("present", isolation, "present", false));
+            for signal in [
+                format!("hyperv-isolation:{isolation}"),
+                "hyperv-paravisor:present".to_string(),
+            ] {
+                assert!(has_signal(&env.guest.signals, &signal), "{root} {signal}");
+            }
+            for signal in [
+                "ordinary:absent-nodes-inference",
+                "hyperv:ordinary-hyperv-guest",
+            ] {
+                assert!(!has_signal(&env.guest.signals, signal), "{root} {signal}");
+            }
+            assert_eq!(
+                platform_cell_for_environment(&env.guest, &env.hyperv),
+                Some("hyper-v"),
+                "{root}"
+            );
+            // No paravisor is named as well.
+            r.cpuid[2].1[0] = 0;
+            let bare = detect_environment(&r);
+            assert_eq!(bare.guest.tech, "unknown", "{root}");
+            assert_eq!(bare.hyperv.paravisor, "absent", "{root}");
+            assert!(has_signal(&bare.guest.signals, "hyperv-paravisor:absent"));
+        }
+    }
+
+    #[test]
+    fn isolated_guest_without_the_vmbus_directory_is_not_ordinary() {
+        let env = detect_environment(&stating(&fx("ordinary-7.0"), 1, 2));
+        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.hyperv, hyperv("present", "snp", "present", false));
+        assert_eq!(
+            platform_cell_for_environment(&env.guest, &env.hyperv),
+            Some("hyper-v")
+        );
+        // A bus this user cannot read still withholds the cell.
+        let env = detect_environment(&stating(&fx("hyperv-denied-7.0"), 1, 2));
+        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
+    }
+
+    #[test]
+    fn vbs_isolation_is_named() {
+        let r = open_evidence_reader(&fx("hyperv-isolated-vbs")).expect("fixture opens");
+        let env = detect_environment(&r);
+        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.conflict, "");
+        assert_eq!(env.hyperv, hyperv("present", "vbs", "present", false));
+        assert!(has_signal(&env.guest.signals, "hyperv-isolation:vbs"));
+        assert_eq!(
+            platform_cell_for_environment(&env.guest, &env.hyperv),
+            Some("hyper-v")
+        );
+    }
+
+    #[test]
+    fn no_isolation_bit_stays_ordinary() {
+        let before = detect_environment(
+            &open_evidence_reader(&fx("hyperv-ordinary-7.0")).expect("fixture opens"),
+        );
+        // Bit absent, whatever the unread leaf holds; then type none.
+        let mut no_bit = stating(&fx("hyperv-ordinary-7.0"), 1, 2);
+        no_bit.cpuid[1].1[1] = !(1 << 22);
+        for r in [no_bit, stating(&fx("hyperv-ordinary-7.0"), 0, 0)] {
+            let mut env = detect_environment(&r);
+            assert!(has_signal(&env.guest.signals, "hyperv-isolation:none"));
+            assert_eq!(env.guest.tech, "ordinary");
+            assert_eq!(env.hyperv.isolation, "none");
+            assert_eq!(
+                platform_cell_for_environment(&env.guest, &env.hyperv),
+                Some("ordinary-linux")
+            );
+            // The added signal is the only difference.
+            env.guest.signals.retain(|s| s != "hyperv-isolation:none");
+            assert_eq!(env, before);
+        }
+    }
+
+    #[test]
+    fn other_hypervisors_are_not_read() {
+        let isolated = || stating(&fx("hyperv-ordinary-7.0"), 1, 2);
+        let mut readers = Vec::new();
+        // KVM's own signature, then one letter off, at the same leaf.
+        for signature in [
+            [0x4B4D_564B, 0x564B_4D56, 0x0000_004D],
+            [HV_SIG[0], HV_SIG[1], HV_SIG[2] + 1],
+        ] {
+            let mut r = isolated();
+            r.cpuid[0].1[1..].copy_from_slice(&signature);
+            readers.push(r);
+        }
+        // A maximum leaf outside the range Linux accepts.
+        for max in [0x4000_0004, 0x4001_0000, 0] {
+            let mut r = isolated();
+            r.cpuid[0].1[0] = max;
+            readers.push(r);
+        }
+        // No hypervisor flag: the leaves are not defined at all.
+        let mut r = stating(&fx("tdx-no-hypervisor-7.0"), 1, 2);
+        readers.push(r.clone());
+        // Another architecture has no CPUID.
+        r = isolated();
+        r.arch = "aarch64".to_string();
+        readers.push(r);
+        for (i, r) in readers.iter().enumerate() {
+            let env = detect_environment(r);
+            assert!(
+                !env.guest
+                    .signals
+                    .iter()
+                    .any(|s| s.starts_with("hyperv-isolation") || s.starts_with("hyperv-paravisor")),
+                "{i}: {:?}",
+                env.guest.signals
+            );
+            let mut plain = r.clone();
+            plain.cpuid.clear();
+            assert_eq!(env, detect_environment(&plain), "{i}");
+        }
+    }
+
+    #[test]
+    fn unknown_isolation_type_is_unknown() {
+        use super::unknown_cell_reason;
+        for kind in 4..16 {
+            // Bits above the type field do not change it.
+            let env = detect_environment(&stating(&fx("hyperv-ordinary-7.0"), 1, 0xFF0 | kind));
+            assert_eq!(env.guest.tech, "unknown", "{kind}");
+            assert_eq!(env.hyperv, hyperv("present", "unknown", "present", false));
+            assert!(has_signal(
+                &env.guest.signals,
+                &format!("hyperv-isolation:unknown:{kind}")
+            ));
+            assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
+            let reason = unknown_cell_reason("census", &env.guest);
+            assert!(reason.contains("hypervisor states"), "{reason}");
+            assert!(reason.contains(&kind.to_string()), "{reason}");
+        }
+        // The bit without a readable type leaf is isolation of an unread type.
+        let mut r = stating(&fx("hyperv-ordinary-7.0"), 1, 2);
+        r.cpuid[0].1[0] = 0x4000_000B;
+        let env = detect_environment(&r);
+        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.hyperv, hyperv("present", "unknown", "unknown", false));
+        assert!(has_signal(
+            &env.guest.signals,
+            "hyperv-isolation:unknown:unread"
+        ));
+        assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
+    }
+
+    #[test]
+    fn isolation_contradicting_the_guest_node_is_a_conflict() {
+        for (root, kind, conflict) in [
+            (
+                "snp-device-hyperv",
+                3,
+                "guest kernel shows snp but the hypervisor states tdx isolation",
+            ),
+            (
+                "snp-device-hyperv",
+                1,
+                "guest kernel shows snp but the hypervisor states vbs isolation",
+            ),
+            (
+                "tdx-7.0",
+                2,
+                "guest kernel shows tdx but the hypervisor states snp isolation",
+            ),
+            (
+                "sev-classic-7.0",
+                2,
+                "guest kernel shows sev-classic but the hypervisor states snp isolation",
+            ),
+        ] {
+            let env = detect_environment(&stating(&fx(root), 0, kind));
+            assert_eq!(env.guest.tech, "unknown", "{root}");
+            assert_eq!(env.guest.conflict, conflict, "{root}");
+            assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
+        }
+    }
+
+    #[test]
+    fn isolation_leaves_change_no_identified_guest() {
+        // Agreement, no isolation and an unknown type add signals only.
+        for (root, kinds) in [
+            ("snp-7.0", [2, 0, 9]),
+            ("tdx-7.0", [3, 0, 9]),
+            ("snp-device-hyperv", [2, 0, 9]),
+            ("denied-guest-node", [2, 0, 9]),
+            ("conflicting-flags", [2, 0, 9]),
+        ] {
+            let before = detect_environment(&open_evidence_reader(&fx(root)).expect("opens"));
+            for kind in kinds {
+                let mut env = detect_environment(&stating(&fx(root), 1, kind));
+                env.guest.signals.retain(|s| {
+                    !s.starts_with("hyperv-isolation:") && !s.starts_with("hyperv-paravisor:")
+                });
+                assert_eq!(env.guest, before.guest, "{root} {kind}");
+                assert_eq!(env.hyperv.present, before.hyperv.present, "{root} {kind}");
+                assert_eq!(env.hyperv.isolation, before.hyperv.isolation);
+                assert_eq!(
+                    platform_cell_for_environment(&env.guest, &env.hyperv),
+                    platform_cell_for_environment(&before.guest, &before.hyperv),
+                    "{root} {kind}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stated_isolation_binds_no_profile_topology() {
+        // A paravisor nobody asserted is the hypervisor's word only.
+        for (paravisor, required) in [("present", "hyperv-paravisor"), ("absent", "hyperv-host")] {
+            assert!(!topology_matches(
+                required,
+                &hyperv("present", "snp", paravisor, false)
+            ));
+        }
+    }
+
+    #[test]
+    fn asserted_topology_meets_stated_isolation() {
+        let read = |topology: &str| {
+            let mut r = open_evidence_reader(&fx("hyperv-isolated-snp")).expect("fixture opens");
+            r.asserted_hyperv_topology = topology.to_string();
+            detect_environment(&r).hyperv
+        };
+        assert_eq!(
+            read("hyperv-snp-paravisor"),
+            hyperv("present", "snp", "present", true)
+        );
+        // An assertion that leaves the paravisor open keeps the stated one.
+        assert_eq!(
+            read("hyperv-snp-unknown"),
+            hyperv("present", "snp", "present", true)
+        );
+        for topology in ["hyperv-snp-host", "hyperv-tdx-paravisor", "hyperv-none"] {
+            let verdict = read(topology);
+            assert_eq!(verdict.present, "unknown", "{topology}");
+            assert_eq!(
+                verdict.conflict,
+                format!("evidence says present/snp/present, asserted {topology}")
+            );
+        }
+        // An asserted technology the statement contradicts is a conflict.
+        let mut r = open_evidence_reader(&fx("hyperv-isolated-snp")).expect("fixture opens");
+        r.asserted_guest_tech = "tdx".to_string();
+        let env = detect_environment(&r);
+        assert_eq!(env.guest.tech, "unknown");
+        assert!(!env.guest.conflict.is_empty());
     }
 
     #[test]
