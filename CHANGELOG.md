@@ -3,6 +3,12 @@
 
 ## Unreleased
 
+The conversion journal says it is synthetic only when it is, journal-only and
+host-only captures keep the identified guest technology, and `report` reads a
+journal recorded together with attempts, lifecycle or copies. The assessment
+pool row renames `used-bytes` to `in-use-bytes` and adds `pool-total-bytes`.
+The development version is 0.6.0-dev.
+
 The first run works without root on confidential guests. When the attestation
 device is readable only by root, `mapping-inventory` and `exposure-context`
 record with the platform label `unverified` instead of refusing, and every

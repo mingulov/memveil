@@ -131,7 +131,7 @@ fn repo_tree_files(root: &std::path::Path, subdir: &str, suffix: &str) -> BTreeS
 #[test]
 fn control_fields() {
     let deb = h::ensure_deb();
-    let version = h::engine_version();
+    let version = h::package_version();
     assert_eq!(h::deb_field(&deb, "Package").trim(), "memveil");
     assert_eq!(h::deb_field(&deb, "Version").trim(), format!("{version}-1"));
     assert_eq!(h::deb_field(&deb, "Architecture").trim(), "amd64");
@@ -590,7 +590,7 @@ fn changelog_debian() {
     assert!(out.status.success());
     let raw = String::from_utf8_lossy(&out.stdout).into_owned();
     let first = raw.lines().next().unwrap_or("");
-    let version = h::engine_version();
+    let version = h::package_version();
     assert!(
         first.starts_with(&format!("memveil ({version}-1)")) && first.contains("; urgency="),
         "{first}"

@@ -69,6 +69,8 @@ ok "rpm-verify"
 
 want=$(rpm -q --queryformat '%{VERSION}' memveil 2>/dev/null) \
     || die "rpm -q version failed"
+# The package writes a pre-release as ~SUFFIX; the binary says -SUFFIX.
+want=${want/\~/-}
 [ "$(memveil version)" = "memveil-$want" ] || die "version mismatch"
 ok "version"
 

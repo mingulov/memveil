@@ -1,6 +1,28 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil release notes
 
+## 0.6.0 (in development)
+
+Fixes to statements that were not true, and to captures the recorder wrote
+but the reader refused:
+
+- A live conversion journal is no longer described as synthetic.
+- A report of a capture that recorded no attempts no longer opens with an
+  attempts line; it shows the window.
+- The assessment's `pool-occupancy` row names `in-use-bytes` and, where the
+  capture has it, `pool-total-bytes`. It replaces `used-bytes`, which also
+  changes the assessment JSON.
+- Captures with only the conversion journal or only host interfaces record the
+  guest technology the recorder identified instead of `unknown`.
+- `report` reads a capture that holds the conversion journal together with
+  attempts, lifecycle or copies, including pool-private copy markers. Replay
+  with `top` still refuses such a capture.
+- Help and documentation give one statement of where live collection stands,
+  and the [exposure coverage](exposure-coverage.md) page matches what ships.
+
+Pre-release packages carry `~` in their RPM and DEB versions, so they sort
+before the final release.
+
 ## 0.5.0 — Workload behavior profiles for Linux x86-64
 
 This research preview lets you save and compare local workload references.

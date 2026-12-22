@@ -815,7 +815,7 @@ Example:
   sudo memveil bind-profile --output my-host.json --object attempt.bpf.o
   sudo memveil bind-profile --output my-host.json --object attempt.bpf.o --profile-id my-host
 "#;
-    const VERSION_OUT: &str = r#"memveil-0.5.0
+    const VERSION_OUT: &str = r#"memveil-0.6.0-dev
 "#;
     let cases: &[(&[&str], &str, i32)] = &[
         (&["--help"], TOP_HELP, 0),

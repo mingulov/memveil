@@ -216,6 +216,15 @@ def validate_upstream(version):
     return version
 
 
+def package_version(engine):
+    """RPM/DEB form of an engine version: -SUFFIX becomes ~SUFFIX.
+
+    Neither format carries a pre-release as -SUFFIX, and ~SUFFIX
+    sorts before the final version in both.
+    """
+    return engine.replace("-", "~", 1)
+
+
 def contained(path, directory):
     """True when path stays inside directory after normalization."""
     base = os.path.realpath(directory)
@@ -627,7 +636,7 @@ def main(argv):
         manifest = verify_bundle(bundle)
         try:
             upstream = validate_upstream(
-                manifest["engine_version"])
+                package_version(manifest["engine_version"]))
         except ValueError as err:
             fail(str(err))
         build_tools += "; patchelf=" + manifest[
@@ -709,7 +718,8 @@ def main(argv):
             fail("staged payload differs from bundle: %s" % err)
         rerun = run([binary, "version"])
         if rerun.returncode != 0 \
-                or rerun.stdout.strip() != "memveil-" + upstream:
+                or rerun.stdout.strip() \
+                != "memveil-" + manifest["engine_version"]:
             fail("FHS binary fails to start after staging: %r"
                  % rerun.stdout)
         write_changelog(licdir, upstream, memveil_rev)

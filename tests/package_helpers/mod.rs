@@ -417,6 +417,16 @@ pub fn engine_version() -> String {
         .to_string()
 }
 
+/// The engine version as RPM and DEB carry it: `-SUFFIX` is `~SUFFIX`.
+pub fn package_version() -> String {
+    package_version_of(&engine_version())
+}
+
+/// The mapping the packagers apply to one engine version.
+pub fn package_version_of(engine: &str) -> String {
+    engine.replacen('-', "~", 1)
+}
+
 /// Cargo version under the repo pin (proof string, e.g. `1.100.0`).
 pub fn pinned_cargo_version() -> String {
     let out = run_unpinned("cargo", &["--version"], Some(&rust_dir()));
@@ -664,7 +674,7 @@ pub fn ensure_tarball() -> TarballSet {
 
 /// Ensure the .deb exists (built from the shared bundle).
 pub fn ensure_deb() -> PathBuf {
-    let version = engine_version();
+    let version = package_version();
     let out_dir = out_root().join("deb");
     let deb = out_dir.join(format!("memveil_{version}-1_amd64.deb"));
     if deb.is_file()
@@ -724,7 +734,7 @@ fn find_rpm(out_dir: &std::path::Path, version: &str) -> Option<PathBuf> {
 
 /// Ensure the .rpm exists (built from the shared bundle).
 pub fn ensure_rpm() -> PathBuf {
-    let version = engine_version();
+    let version = package_version();
     let out_dir = out_root().join("rpm");
     if (!rebuild_requested() || RPM_READY.load(Ordering::SeqCst))
         && artifact_fresh("rpm")

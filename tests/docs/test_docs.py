@@ -145,118 +145,136 @@ BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 
 # Literal copies of the product version: (relative path,
 # regex with exactly one version group). The root
-# Cargo.toml [package] version is the truth; every match
-# of every pattern must equal it, and every pattern must
-# match at least once, so a reworded copy fails loudly
-# instead of escaping the gate. Format versions
-# (session/event/report/profile/doctor/receipt), history
-# (CHANGELOG, older %changelog entries, recorded
+# Cargo.toml [package] version is the truth, and every
+# pattern must match at least once, so a reworded copy
+# fails loudly instead of escaping the gate. Format
+# versions (session/event/report/profile/doctor/receipt),
+# history (CHANGELOG, older %changelog entries, recorded
 # captures), and the internal 0.0.0 crate versions are
 # separate namespaces and are not copies.
+
+# A version, with the pre-release suffix either spelling.
+VERSION = r"\d+\.\d+\.\d+(?:[-~](?:dev|rc\.\d+))?"
+
+# The last published release: what download and install
+# text names while the tree is a pre-release. A final
+# version in Cargo.toml supersedes it, so every published
+# copy must then move to that version.
+LAST_PUBLISHED = "0.5.0"
+
+# Copies of the tree's own version.
 VERSION_COPIES = (
-    ("README.md",
-     r"memveil_(\d+\.\d+\.\d+)-1_amd64\.deb"),
-    ("README.md",
-     r"memveil-(\d+\.\d+\.\d+)\.tar\.gz"),
-    ("README.md",
-     r"cd memveil-(\d+\.\d+\.\d+)"),
     ("THIRD-PARTY-NOTICES.md",
-     r"# Third-party notices \(memveil (\d+\.\d+\.\d+)\)"),
+     r"# Third-party notices \(memveil (" + VERSION + r")\)"),
     ("docs/build.md",
-     r"dist/memveil-(\d+\.\d+\.\d+)"),
-    ("docs/install.md",
-     r"memveil_(\d+\.\d+\.\d+)-1_amd64\.deb"),
-    ("docs/install.md",
-     r"memveil-(\d+\.\d+\.\d+)-1\*\.x86_64\.rpm"),
-    ("docs/install.md",
-     r"# memveil-(\d+\.\d+\.\d+)-1"),
-    ("docs/lifecycle-hooks.md",
-     r"research preview (\d+\.\d+\.\d+)\)"),
-    ("docs/profiles.md",
-     r"The (\d+\.\d+\.\d+) bundle ships"),
-    ("docs/quickstart.md",
-     r"research preview (\d+\.\d+\.\d+)\)"),
-    ("docs/quickstart.md",
-     r"memveil-(\d+\.\d+\.\d+)\.tar\.gz"),
-    ("docs/quickstart.md",
-     r"cd memveil-(\d+\.\d+\.\d+)"),
-    ("docs/quickstart.md",
-     r"# memveil-(\d+\.\d+\.\d+), exit 0"),
-    ("docs/recipes/ordinary-linux.md",
-     r"which the (\d+\.\d+\.\d+)\s+bundle does not ship"),
-    ("docs/release-notes.md",
-     r"^## (\d+\.\d+\.\d+) — Workload behavior profiles for Linux x86-64"),
-    ("docs/release-notes.md",
-     r"memveil-(\d+\.\d+\.\d+)-linux-x86_64-musl\.tar\.gz"),
-    ("docs/release-notes.md",
-     r"Version (\d+\.\d+\.\d+) preserves existing event versions"),
-    ("docs/support.md",
-     r"research preview (\d+\.\d+\.\d+)\)"),
-    ("README.md",
-     r"gh release download v(\d+\.\d+\.\d+)"),
-    ("README.md",
-     r"asset=memveil-(\d+\.\d+\.\d+)-linux-x86_64-musl\.tar\.gz"),
-    ("docs/portable-quickstart.md",
-     r"gh attestation verify memveil-(\d+\.\d+\.\d+)-linux-x86_64-musl\.tar\.gz"),
-    ("docs/support.md",
-     r"dist/memveil_(\d+\.\d+\.\d+)-1_amd64\.deb"),
-    ("docs/format-compatibility.md",
-     r"Version (\d+\.\d+\.\d+) adds workload profiles"),
+     r"dist/memveil-(" + VERSION + r")"),
     ("packaging/rpm/memveil.spec",
-     r"dist/memveil-(\d+\.\d+\.\d+)"),
-    ("packaging/rpm/memveil.spec",
-     r"^Version:\s+(\d+\.\d+\.\d+)\s*$"),
+     r"dist/memveil-(" + VERSION + r")"),
     # Test and assertion copies: the 0.2.0 bump left
     # these stale while the gate stayed green, so they
     # are pinned here like every other literal copy.
     ("tests/scaffold.rs",
-     r"memveil-(\d+\.\d+\.\d+)\\n"),
+     r"memveil-(" + VERSION + r")\\n"),
     ("tools/test",
-     r"memveil-(\d+\.\d+\.\d+)"),
+     r"memveil-(" + VERSION + r")"),
     ("src/analysis/attempts.rs",
-     r"ENGINE_VERSION, \"memveil-(\d+\.\d+\.\d+)\""),
+     r"ENGINE_VERSION, \"memveil-(" + VERSION + r")\""),
     ("tests/golden/report-attempts.txt",
-     r"engine memveil-(\d+\.\d+\.\d+)\)"),
+     r"engine memveil-(" + VERSION + r")\)"),
     ("tests/golden/report-conversion-uncertain.txt",
-     r"engine memveil-(\d+\.\d+\.\d+)\)"),
+     r"engine memveil-(" + VERSION + r")\)"),
     ("tests/golden/report-copy-before-failure.txt",
-     r"engine memveil-(\d+\.\d+\.\d+)\)"),
+     r"engine memveil-(" + VERSION + r")\)"),
     ("tests/golden/report-directmap-reconcile.txt",
-     r"engine memveil-(\d+\.\d+\.\d+)\)"),
+     r"engine memveil-(" + VERSION + r")\)"),
     ("tests/golden/report-escape.txt",
-     r"engine memveil-(\d+\.\d+\.\d+)\)"),
+     r"engine memveil-(" + VERSION + r")\)"),
     ("tests/golden/report-exposure.txt",
-     r"engine memveil-(\d+\.\d+\.\d+)\)"),
+     r"engine memveil-(" + VERSION + r")\)"),
     ("tests/golden/report-gen-lineage.txt",
-     r"engine memveil-(\d+\.\d+\.\d+)\)"),
+     r"engine memveil-(" + VERSION + r")\)"),
     ("tests/golden/report-lifecycle-nested.txt",
-     r"engine memveil-(\d+\.\d+\.\d+)\)"),
+     r"engine memveil-(" + VERSION + r")\)"),
     ("tests/golden/report-mapping.txt",
-     r"engine memveil-(\d+\.\d+\.\d+)\)"),
+     r"engine memveil-(" + VERSION + r")\)"),
     ("tests/golden/report-pool-pressure.txt",
-     r"engine memveil-(\d+\.\d+\.\d+)\)"),
+     r"engine memveil-(" + VERSION + r")\)"),
     ("tests/golden/report-region-union.txt",
-     r"engine memveil-(\d+\.\d+\.\d+)\)"),
+     r"engine memveil-(" + VERSION + r")\)"),
     ("tests/golden/report-attempts.md",
-     r"- engine: memveil-(\d+\.\d+\.\d+)"),
+     r"- engine: memveil-(" + VERSION + r")"),
     ("tests/golden/report-directmap-reconcile.md",
-     r"- engine: memveil-(\d+\.\d+\.\d+)"),
+     r"- engine: memveil-(" + VERSION + r")"),
     ("tests/golden/report-escape.md",
-     r"- engine: memveil-(\d+\.\d+\.\d+)"),
+     r"- engine: memveil-(" + VERSION + r")"),
     ("tests/golden/report-exposure.md",
-     r"- engine: memveil-(\d+\.\d+\.\d+)"),
+     r"- engine: memveil-(" + VERSION + r")"),
     ("tests/golden/report-mapping.md",
-     r"- engine: memveil-(\d+\.\d+\.\d+)"),
+     r"- engine: memveil-(" + VERSION + r")"),
     # Dev-bundle version pins: the 0.2.0 bundle rename left
     # these on 0.1.1, so they are pinned like the rest.
     ("tests/vm/guest_lifecycle.py",
-     r"BUNDLE_VERSION = \"(\d+\.\d+\.\d+)\""),
+     r"BUNDLE_VERSION = \"(" + VERSION + r")\""),
     ("tests/vm/guest_lifecycle.py",
-     r"dist/memveil-(\d+\.\d+\.\d+)\.tar\.gz"),
+     r"dist/memveil-(" + VERSION + r")\.tar\.gz"),
     ("tests/vm/test_bundle.py",
-     r"BUNDLE_VERSION = \"(\d+\.\d+\.\d+)\""),
+     r"BUNDLE_VERSION = \"(" + VERSION + r")\""),
     ("tests/vm/test_bundle.py",
-     r"memveil-(\d+\.\d+\.\d+)"),
+     r"memveil-(" + VERSION + r")"),
+)
+
+# The tree's version as RPM and DEB carry it: ~SUFFIX.
+PACKAGE_COPIES = (
+    ("docs/support.md",
+     r"dist/memveil_(" + VERSION + r")-1_amd64\.deb"),
+    ("packaging/rpm/memveil.spec",
+     r"^Version:\s+(" + VERSION + r")\s*$"),
+)
+
+# Copies naming what people can download today.
+PUBLISHED_COPIES = (
+    ("README.md",
+     r"memveil_(" + VERSION + r")-1_amd64\.deb"),
+    ("README.md",
+     r"memveil-(" + VERSION + r")\.tar\.gz"),
+    ("README.md",
+     r"cd memveil-(" + VERSION + r")"),
+    ("docs/install.md",
+     r"memveil_(" + VERSION + r")-1_amd64\.deb"),
+    ("docs/install.md",
+     r"memveil-(" + VERSION + r")-1\*\.x86_64\.rpm"),
+    ("docs/install.md",
+     r"# memveil-(" + VERSION + r")-1"),
+    ("docs/lifecycle-hooks.md",
+     r"research preview (" + VERSION + r")\)"),
+    ("docs/profiles.md",
+     r"The (" + VERSION + r") bundle ships"),
+    ("docs/quickstart.md",
+     r"research preview (" + VERSION + r")\)"),
+    ("docs/quickstart.md",
+     r"memveil-(" + VERSION + r")\.tar\.gz"),
+    ("docs/quickstart.md",
+     r"cd memveil-(" + VERSION + r")"),
+    ("docs/quickstart.md",
+     r"# memveil-(" + VERSION + r"), exit 0"),
+    ("docs/recipes/ordinary-linux.md",
+     r"which the (" + VERSION + r")\s+bundle does not ship"),
+    ("docs/release-notes.md",
+     r"^## (" + VERSION + r") — Workload behavior profiles for Linux x86-64"),
+    ("docs/release-notes.md",
+     r"memveil-(" + VERSION + r")-linux-x86_64-musl\.tar\.gz"),
+    ("docs/release-notes.md",
+     r"Version (" + VERSION + r") preserves existing event versions"),
+    ("docs/support.md",
+     r"research preview (" + VERSION + r")\)"),
+    ("README.md",
+     r"gh release download v(" + VERSION + r")"),
+    ("README.md",
+     r"asset=memveil-(" + VERSION + r")-linux-x86_64-musl\.tar\.gz"),
+    ("docs/portable-quickstart.md",
+     r"gh attestation verify memveil-(" + VERSION + r")-linux-x86_64-musl\.tar\.gz"),
+    ("docs/format-compatibility.md",
+     r"Version (" + VERSION + r") adds workload profiles"),
 )
 
 # TOML copies of the product version: (relative path,
@@ -297,9 +315,11 @@ def version_copies():
     errors = []
     with open(os.path.join(ROOT, "Cargo.toml"), "rb") as handle:
         truth = tomllib.load(handle)["package"]["version"]
-    if not re.fullmatch(r"\d+\.\d+\.\d+", truth or ""):
+    if not re.fullmatch(VERSION, truth or "") or "~" in truth:
         return ["Cargo.toml [package] version %r is not X.Y.Z"
-                % (truth,)]
+                " or X.Y.Z-SUFFIX" % (truth,)]
+    package = truth.replace("-", "~", 1)
+    published = LAST_PUBLISHED if "-" in truth else truth
     for rel, keys in VERSION_TOML:
         with open(os.path.join(ROOT, rel), "rb") as handle:
             found = tomllib.load(handle)
@@ -319,18 +339,21 @@ def version_copies():
         if locked.get(name) != truth:
             errors.append("Cargo.lock %s is %r, want %s"
                           % (name, locked.get(name), truth))
-    for rel, pattern in VERSION_COPIES:
-        with open(os.path.join(ROOT, rel),
-                  encoding="utf-8") as handle:
-            found = re.findall(pattern, handle.read(),
-                               re.MULTILINE)
-        if not found:
-            errors.append("%s: no match for %r"
-                          % (rel, pattern))
-        for match in found:
-            if match != truth:
-                errors.append("%s: copy %r, want %s"
-                              % (rel, match, truth))
+    for copies, want in ((VERSION_COPIES, truth),
+                         (PACKAGE_COPIES, package),
+                         (PUBLISHED_COPIES, published)):
+        for rel, pattern in copies:
+            with open(os.path.join(ROOT, rel),
+                      encoding="utf-8") as handle:
+                found = re.findall(pattern, handle.read(),
+                                   re.MULTILINE)
+            if not found:
+                errors.append("%s: no match for %r"
+                              % (rel, pattern))
+            for match in found:
+                if match != want:
+                    errors.append("%s: copy %r, want %s"
+                                  % (rel, match, want))
     # The spec changelog is newest-first: only its head
     # entry tracks the product version; older entries are
     # history and stay frozen.
@@ -339,13 +362,13 @@ def version_copies():
               encoding="utf-8") as handle:
         _head, _sep, tail = handle.read().partition(
             "%changelog")
-    match = re.search(r"^\* .* - (\d+\.\d+\.\d+)-1\s*$",
+    match = re.search(r"^\* .* - (" + VERSION + r")-1\s*$",
                       tail, re.MULTILINE)
     if match is None:
         errors.append("memveil.spec: no %changelog head entry")
-    elif match.group(1) != truth:
+    elif match.group(1) != package:
         errors.append("memveil.spec %%changelog head is %s, "
-                      "want %s" % (match.group(1), truth))
+                      "want %s" % (match.group(1), package))
     return errors
 
 
