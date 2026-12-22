@@ -423,6 +423,20 @@ fn next_step_names_the_fault_of_the_closing_sweep() {
         assert!(with(line, true).contains(want), "{line}");
         assert!(with(line, true).contains("limit"), "{line}");
     }
+    // How the last sweep ended comes before why an earlier one was repeated.
+    let (rep, mut session) = edited(|e| e.sources[1].status = "partial".into());
+    for line in [
+        "direct-map-close: sweep retries: 1 (chunk-read-failed)",
+        "direct-map-close: gaps: 1 (stopped), up to 4 GiB",
+    ] {
+        session.evidence.push(crate::model::session::EvidenceItem {
+            item_type: "provenance".into(),
+            source: "direct-map-census".into(),
+            interpretation: line.into(),
+        });
+    }
+    let stopped = next(&(rep, session));
+    assert!(stopped.contains("stop signal"), "{stopped}");
     // The opening sweep and a plain limit change nothing.
     for line in [
         "direct-map-baseline: sweep retries: 1 (chunk-read-failed)",

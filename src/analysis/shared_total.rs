@@ -186,8 +186,8 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
     }
 }
 
-/// Why the closing sweep, or a try before it, failed: the first known fault in
-/// the lines the recorder wrote about it.
+/// Why the closing sweep failed, else why a try before it did: the first known
+/// fault in the lines the recorder wrote about it.
 fn sweep_fault(session: &Session) -> Option<&'static str> {
     const FAULTS: [&str; 4] = [
         "stopped",
@@ -195,15 +195,17 @@ fn sweep_fault(session: &Session) -> Option<&'static str> {
         "chunk-read-failed",
         "coverage-mismatch",
     ];
-    session
-        .evidence
-        .iter()
-        .filter(|item| item.source == TRAVERSAL_SOURCE_ID)
-        .find_map(|item| {
-            let line = item.interpretation.strip_prefix(TRAVERSAL_CLOSE_HANDLE)?;
-            line.split(['(', ')', ',', ' '])
-                .find_map(|word| FAULTS.into_iter().find(|fault| *fault == word))
-        })
+    let fault = |kind: &str| {
+        session
+            .evidence
+            .iter()
+            .filter(|item| item.source == TRAVERSAL_SOURCE_ID)
+            .filter_map(|item| item.interpretation.strip_prefix(TRAVERSAL_CLOSE_HANDLE))
+            .filter_map(|line| line.strip_prefix(kind))
+            .flat_map(|line| line.split(['(', ')', ',', ' ']))
+            .find_map(|word| FAULTS.into_iter().find(|fault| *fault == word))
+    };
+    fault(": gaps:").or_else(|| fault(": sweep retries:"))
 }
 
 /// The text, with the limit named too when the sweep also reached it.
