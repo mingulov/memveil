@@ -29,6 +29,7 @@ pub mod loadcheck;
 pub mod loss_check;
 pub mod mapping_scan;
 pub mod normalize;
+pub(crate) mod page_ledger;
 pub mod pools;
 pub mod reader;
 pub mod regions;

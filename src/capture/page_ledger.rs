@@ -1,0 +1,522 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Exact page ledger over the recorded share and return calls.
+//!
+//! Page numbers live here only. No type in this file prints them, and what
+//! [`PageLedger::finish`] returns holds counts and times.
+
+use super::direct_map::{DirectMapStored, SweepPlan, TraversalBackend, TraversalOutcome};
+use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
+use crate::model::sharing::{COMPARED, COMPLETE, MAX_SHARED_RANGES, SharedRange, Sharing};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
+
+/// Where the direct map starts, and which of its pages the sweeps read.
+#[derive(Clone, Copy)]
+pub(crate) struct DirectMap {
+    first_page: u64,
+    from: u64,
+    to: u64,
+}
+
+impl DirectMap {
+    /// `base` is the address of slot 0; `slots` is the swept `[from, to)`.
+    pub(crate) fn new(base: u64, slots: (u64, u64)) -> Option<Self> {
+        (base != 0 && base.is_multiple_of(4096) && slots.0 < slots.1).then_some(Self {
+            first_page: base >> 12,
+            from: slots.0,
+            to: slots.1,
+        })
+    }
+
+    fn holds(&self, first: u64, end: u64) -> bool {
+        let slot = |page: u64| page.checked_sub(self.first_page);
+        matches!((slot(first), slot(end)), (Some(a), Some(b)) if a >= self.from && b <= self.to)
+    }
+}
+
+/// The two sweeps a capture compares its calls with.
+#[derive(Clone, Copy)]
+pub(crate) struct Sweeps {
+    /// Start and end of the opening sweep.
+    pub opening: (u64, u64),
+    /// Start and end of the closing sweep.
+    pub closing: (u64, u64),
+    /// First and end slot that both read.
+    pub slots: (u64, u64),
+    /// Shared pages at the close minus those at the opening.
+    pub gained: i64,
+}
+
+/// Mapped pages without the encryption mark.
+fn shared_pages(sweep: &TraversalOutcome) -> Result<u64, &'static str> {
+    const WHY: &str = "sweep-incomplete";
+    if !sweep.complete || !sweep.gaps.is_empty() {
+        return Err(WHY);
+    }
+    let counts = &sweep.counts;
+    if counts.enc_marked == 0 {
+        return Err("no-encrypted-pages-seen");
+    }
+    let mapped = counts
+        .leaves_2m
+        .checked_mul(512)
+        .zip(counts.leaves_1g.checked_mul(262_144))
+        .and_then(|(a, b)| a.checked_add(b))
+        .and_then(|huge| huge.checked_add(counts.slots_4k))
+        .ok_or(WHY)?;
+    mapped.checked_sub(counts.enc_marked).ok_or(WHY)
+}
+
+impl Sweeps {
+    /// Both sweeps of a capture, or why they cannot be compared.
+    /// `spans` are the slots the opening and the closing one read.
+    pub(crate) fn from_stored(
+        stored: Option<&DirectMapStored>,
+        spans: [Option<(u64, u64)>; 2],
+    ) -> Result<Self, &'static str> {
+        let (opening, closing) = stored
+            .and_then(|s| s.baseline.as_ref().zip(s.close.as_ref()))
+            .map(|(a, b)| (&a.outcome, &b.outcome))
+            .ok_or("sweep-missing")?;
+        let (before, after) = (shared_pages(opening)?, shared_pages(closing)?);
+        let [Some(slots), Some(last)] = spans else {
+            return Err("sweep-incomplete");
+        };
+        if slots != last || opening.visited_slots != closing.visited_slots {
+            return Err("sweeps-differ-in-extent");
+        }
+        Ok(Self {
+            opening: (opening.start_ns, opening.end_ns),
+            closing: (closing.start_ns, closing.end_ns),
+            slots,
+            gained: i64::try_from(i128::from(after) - i128::from(before))
+                .map_err(|_| "sweep-incomplete")?,
+        })
+    }
+}
+
+/// Remembers the slots of the last sweep: a repeated one can read others.
+pub(crate) struct SpanNoted<B> {
+    inner: B,
+    /// First and end slot.
+    pub span: Option<(u64, u64)>,
+}
+
+impl<B> SpanNoted<B> {
+    pub(crate) fn new(inner: B) -> Self {
+        Self { inner, span: None }
+    }
+}
+
+impl<B: TraversalBackend> TraversalBackend for SpanNoted<B> {
+    fn sweep(&mut self, plan: &SweepPlan, stopped: &mut dyn FnMut() -> bool) -> TraversalOutcome {
+        self.span = Some((plan.start_slot, plan.end_slot));
+        self.inner.sweep(plan, stopped)
+    }
+
+    fn drain_evidence(&mut self) -> Vec<String> {
+        self.inner.drain_evidence()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// In the pages the sweeps read.
+    Direct,
+    /// A page of another mapping, or of the direct map outside the sweeps.
+    Other,
+    Unknown,
+}
+
+/// One call on `[first, end)`.
+#[derive(Clone, Copy)]
+struct Call {
+    first: u64,
+    end: u64,
+    share: bool,
+    ok: bool,
+    /// Zero when unknown.
+    entry: u64,
+    exit: u64,
+    ordinal: u64,
+    place: Place,
+}
+
+/// What the calls say about a run of pages. A page without a state was not
+/// named by any call yet.
+#[derive(Clone, Copy)]
+enum State {
+    /// Shared by the call that opened `range`.
+    Open { range: usize, failed: bool },
+    /// Returned.
+    Private,
+}
+
+/// Applies calls in order.
+#[derive(Default)]
+struct Book {
+    /// Disjoint runs, first page to end and state.
+    runs: BTreeMap<u64, (u64, State)>,
+    ranges: Vec<SharedRange>,
+    places: Vec<Place>,
+    shared: u64,
+    returned: u64,
+    unseen: u64,
+    /// A return without a seen share named pages of another mapping.
+    unseen_elsewhere: bool,
+}
+
+impl Book {
+    /// Take the runs inside `[first, end)` out, cut at both ends.
+    fn take(&mut self, first: u64, end: u64) -> Vec<(u64, u64, State)> {
+        if let Some((&start, &(stop, state))) = self.runs.range(..first).next_back()
+            && stop > first
+        {
+            self.runs.insert(start, (first, state));
+            self.runs.insert(first, (stop, state));
+        }
+        let mut out = Vec::new();
+        while let Some((&start, &(stop, state))) = self.runs.range(first..end).next() {
+            self.runs.remove(&start);
+            if stop > end {
+                self.runs.insert(end, (stop, state));
+            }
+            out.push((start, stop.min(end), state));
+        }
+        out
+    }
+
+    /// Apply one call; the pages that became shared, negative for returned.
+    fn apply(&mut self, call: &Call) -> i128 {
+        let runs = self.take(call.first, call.end);
+        let len = |(start, stop, _): &(u64, u64, State)| stop - start;
+        let named: u64 = runs.iter().map(len).sum();
+        let unnamed = call.end - call.first - named;
+        if !call.ok {
+            for (start, stop, mut state) in runs {
+                if let State::Open { range, failed } = &mut state
+                    && !call.share
+                    && !std::mem::replace(failed, true)
+                {
+                    self.ranges[*range].failed_pages += stop - start;
+                }
+                self.runs.insert(start, (stop, state));
+            }
+            return 0;
+        }
+        if !call.share {
+            let mut closed = 0;
+            for (start, stop, state) in runs {
+                let State::Open { range, failed } = state else {
+                    continue;
+                };
+                let row = &mut self.ranges[range];
+                row.returned_pages += stop - start;
+                if failed {
+                    row.failed_pages -= stop - start;
+                }
+                row.last_return = Some((call.entry, call.exit));
+                closed += stop - start;
+            }
+            self.runs.insert(call.first, (call.end, State::Private));
+            self.returned += closed;
+            self.unseen += unnamed;
+            self.unseen_elsewhere |= unnamed > 0 && call.place != Place::Direct;
+            return -i128::from(closed + unnamed);
+        }
+        // Pages keep their first open share.
+        let range = self.ranges.len();
+        let state = State::Open {
+            range,
+            failed: false,
+        };
+        let mut at = call.first;
+        let mut kept = 0;
+        for (start, stop, old) in runs {
+            let State::Open { .. } = old else {
+                continue;
+            };
+            kept += stop - start;
+            if at < start {
+                self.runs.insert(at, (start, state));
+            }
+            self.runs.insert(start, (stop, old));
+            at = stop;
+        }
+        if at < call.end {
+            self.runs.insert(at, (call.end, state));
+        }
+        let pages = call.end - call.first - kept;
+        if pages > 0 {
+            self.ranges.push(SharedRange {
+                range_id: format!("r-{}", range + 1),
+                pages,
+                returned_pages: 0,
+                failed_pages: 0,
+                opened: (call.entry, call.exit),
+                last_return: None,
+                sharer: None,
+            });
+            self.places.push(call.place);
+            self.shared += pages;
+        }
+        i128::from(pages)
+    }
+
+    /// A page can have two addresses: a return at the other one looks like a
+    /// return of something else, and leaves the share open.
+    fn may_hide_a_return(&self) -> bool {
+        let mut open = self
+            .ranges
+            .iter()
+            .zip(&self.places)
+            .filter(|(row, _)| row.returned_pages < row.pages)
+            .map(|(_, place)| *place)
+            .peekable();
+        self.unseen > 0
+            && open.peek().is_some()
+            && (self.unseen_elsewhere || open.any(|place| place != Place::Direct))
+    }
+}
+
+/// True when two calls named the same page at the same time, so that their
+/// order is unknown.
+fn overlapping(calls: &[Call]) -> bool {
+    let mut by_entry: Vec<&Call> = calls.iter().collect();
+    by_entry.sort_unstable_by_key(|call| call.entry);
+    // Calls still running, first page to end; disjoint until one overlaps.
+    let mut running = BTreeMap::new();
+    let mut exits = BinaryHeap::new();
+    for call in by_entry {
+        while let Some(&Reverse((exit, first))) = exits.peek()
+            && exit < call.entry
+        {
+            exits.pop();
+            running.remove(&first);
+        }
+        if running
+            .range(..call.end)
+            .next_back()
+            .is_some_and(|(_, end)| *end > call.first)
+        {
+            return true;
+        }
+        running.insert(call.first, call.end);
+        exits.push(Reverse((call.exit, call.first)));
+    }
+    false
+}
+
+/// The recorded calls of one capture.
+pub(crate) struct PageLedger {
+    calls: Vec<LifetimeObservation>,
+    direct: Option<DirectMap>,
+    sweeps: Result<Sweeps, &'static str>,
+}
+
+impl PageLedger {
+    pub(crate) fn new() -> Self {
+        Self {
+            calls: Vec::new(),
+            direct: None,
+            sweeps: Err("sweep-missing"),
+        }
+    }
+
+    /// Name the direct map; without it no page can be told from another
+    /// mapping's.
+    pub(crate) fn with_direct_map(mut self, direct: Option<DirectMap>) -> Self {
+        self.direct = direct;
+        self
+    }
+
+    /// Name the sweeps to compare with, or why there are none.
+    pub(crate) fn with_sweeps(mut self, sweeps: Result<Sweeps, &'static str>) -> Self {
+        self.sweeps = sweeps;
+        self
+    }
+
+    /// Add one call. Records of several CPUs may arrive out of order.
+    pub(crate) fn apply(&mut self, obs: &LifetimeObservation) {
+        self.calls.push(obs.clone());
+    }
+
+    fn place(&self, first: u64, end: u64) -> Place {
+        match &self.direct {
+            None => Place::Unknown,
+            Some(map) if map.holds(first, end) => Place::Direct,
+            Some(_) => Place::Other,
+        }
+    }
+
+    /// Settle the ledger over the half-open `window`.
+    pub(crate) fn finish(self, window: (u64, u64), loss: bool, table_full: bool) -> Sharing {
+        // The first gap in the ranges, and in the comparison.
+        let mut gap: Option<&'static str> = None;
+        let mut blind: Option<&'static str> = None;
+        if table_full || loss {
+            let why = if table_full {
+                "table-full"
+            } else {
+                "records-lost"
+            };
+            (gap, blind) = (Some(why), Some(why));
+        }
+        let mut calls = Vec::new();
+        for obs in &self.calls {
+            let known = obs.entry_ns != 0 && obs.entry_ns <= obs.exit_ns;
+            if obs.exit_ns < window.0 || (known && obs.entry_ns >= window.1) || obs.pages == 0 {
+                continue;
+            }
+            let first = obs.start_page;
+            let Some(end) = u64::try_from(obs.pages)
+                .ok()
+                .and_then(|pages| first.checked_add(pages))
+            else {
+                gap.get_or_insert("page-count-invalid");
+                blind.get_or_insert("page-count-invalid");
+                continue;
+            };
+            if !known {
+                gap.get_or_insert("call-start-unknown");
+                blind.get_or_insert("call-start-unknown");
+            } else if obs.entry_ns < window.0 || obs.exit_ns >= window.1 {
+                gap.get_or_insert("call-at-the-window-edge");
+            }
+            calls.push(Call {
+                first,
+                end,
+                share: obs.direction == LT_DIR_SHARE,
+                ok: obs.native_result == 0,
+                entry: if known { obs.entry_ns } else { 0 },
+                exit: obs.exit_ns,
+                ordinal: obs.ordinal,
+                place: self.place(first, end),
+            });
+        }
+        if overlapping(&calls) {
+            gap.get_or_insert("overlapping-operations");
+            blind.get_or_insert("overlapping-operations");
+        }
+        calls.sort_unstable_by_key(|call| (call.exit, call.ordinal));
+        let mut book = Book::default();
+        let mut comparison = Comparison::new(self.sweeps, window);
+        for call in &calls {
+            if call.share && !call.ok {
+                // The kernel may have changed some of the pages.
+                gap.get_or_insert("share-failed");
+            }
+            let before = book.shared;
+            let change = book.apply(call);
+            // Another mapping can reuse an address for other memory.
+            if call.share
+                && call.ok
+                && call.place != Place::Direct
+                && book.shared - before < call.end - call.first
+            {
+                gap.get_or_insert(elsewhere(call.place));
+            }
+            comparison.add(call, change);
+        }
+        if book.may_hide_a_return() {
+            gap.get_or_insert(elsewhere(if self.direct.is_some() {
+                Place::Other
+            } else {
+                Place::Unknown
+            }));
+        }
+        if book.ranges.len() > MAX_SHARED_RANGES {
+            book.ranges.truncate(MAX_SHARED_RANGES);
+            gap.get_or_insert("too-many-ranges");
+        }
+        let compared = match blind {
+            Some(why) => Err(why),
+            None => comparison.settle(),
+        };
+        let (crosscheck, crosscheck_reason) = match compared {
+            Ok(0) => ("agrees", COMPARED),
+            Ok(_) => ("differs", COMPARED),
+            Err(why) => ("unknown", why),
+        };
+        Sharing {
+            complete: gap.is_none(),
+            reason: gap.unwrap_or(COMPLETE).to_string(),
+            ranges: book.ranges,
+            shared_pages: book.shared,
+            returned_pages: book.returned,
+            returned_unseen_pages: book.unseen,
+            crosscheck: crosscheck.to_string(),
+            crosscheck_reason: crosscheck_reason.to_string(),
+            crosscheck_pages: compared.ok(),
+        }
+    }
+}
+
+fn elsewhere(place: Place) -> &'static str {
+    if place == Place::Unknown {
+        "direct-map-unknown"
+    } else {
+        "other-mapping"
+    }
+}
+
+/// The calls between two sweeps against what the sweeps gained.
+struct Comparison {
+    sweeps: Result<Sweeps, &'static str>,
+    net: i128,
+    failed: bool,
+}
+
+impl Comparison {
+    fn new(sweeps: Result<Sweeps, &'static str>, window: (u64, u64)) -> Self {
+        let inside = |s: &Sweeps| {
+            window.0 <= s.opening.0
+                && s.opening.0 <= s.opening.1
+                && s.opening.1 < s.closing.0
+                && s.closing.0 <= s.closing.1
+                && s.closing.1 < window.1
+        };
+        Self {
+            sweeps: sweeps.and_then(|s| {
+                if inside(&s) {
+                    Ok(s)
+                } else {
+                    Err("sweep-outside-the-window")
+                }
+            }),
+            net: 0,
+            failed: false,
+        }
+    }
+
+    fn add(&mut self, call: &Call, change: i128) {
+        let Ok(sweeps) = self.sweeps else {
+            return;
+        };
+        if call.exit < sweeps.opening.0 || call.entry > sweeps.closing.1 {
+            return;
+        }
+        if call.entry <= sweeps.opening.1 || call.exit >= sweeps.closing.0 {
+            self.sweeps = Err("operation-during-a-sweep");
+        } else if call.place != Place::Direct && (change != 0 || !call.ok) {
+            self.sweeps = Err(elsewhere(call.place));
+        } else {
+            self.net += change;
+            self.failed |= !call.ok;
+        }
+    }
+
+    /// Pages gained beyond the calls.
+    fn settle(self) -> Result<i64, &'static str> {
+        let beyond = i128::from(self.sweeps?.gained) - self.net;
+        // A failed call may have changed some of its pages.
+        if beyond != 0 && self.failed {
+            return Err("failed-call");
+        }
+        i64::try_from(beyond).map_err(|_| "sweep-incomplete")
+    }
+}
+
+#[cfg(test)]
+#[path = "page_ledger_tests.rs"]
+mod tests;
