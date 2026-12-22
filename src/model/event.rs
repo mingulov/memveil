@@ -687,7 +687,13 @@ fn parse_copy(scan: &mut Scanner, out: &mut Event, version: &str) -> Result<(), 
                 if has_private {
                     return Err(ValidationError::new("pool_private", "duplicate"));
                 }
-                if version != EVENT_SCHEMA_VERSION && version != EXPOSURE_EVENT_VERSION {
+                if ![
+                    EVENT_SCHEMA_VERSION,
+                    JOURNAL_SCHEMA_VERSION,
+                    EXPOSURE_EVENT_VERSION,
+                ]
+                .contains(&version)
+                {
                     return Err(ValidationError::new(
                         "copy",
                         "0.1.1 line carries 0.1.2 field",
@@ -703,7 +709,13 @@ fn parse_copy(scan: &mut Scanner, out: &mut Event, version: &str) -> Result<(), 
                 if has_past {
                     return Err(ValidationError::new("offset_past_allocation", "duplicate"));
                 }
-                if version != EVENT_SCHEMA_VERSION && version != EXPOSURE_EVENT_VERSION {
+                if ![
+                    EVENT_SCHEMA_VERSION,
+                    JOURNAL_SCHEMA_VERSION,
+                    EXPOSURE_EVENT_VERSION,
+                ]
+                .contains(&version)
+                {
                     return Err(ValidationError::new(
                         "copy",
                         "0.1.1 line carries 0.1.2 field",
@@ -2278,6 +2290,19 @@ mod tests {
                 "must be true".to_string()
             )
         );
+    }
+
+    #[test]
+    fn copy_markers_survive_a_journal_capture() {
+        // A journal capture writes every line as 0.2.0, copies
+        // included: what the recorder writes, the reader reads.
+        let data = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "pool_private": true, "offset_past_allocation": true}"#;
+        let line = doc("copy", data).replace("0.1.1", "0.2.0");
+        let event = parse(&line).expect("0.2.0 markers parse");
+        assert!(event.journal_version);
+        assert!(event.copy.pool_private && event.copy.offset_past_allocation);
+        let written = crate::model::encode::encode_event(&event).expect("encodes");
+        assert_eq!(parse(&written).expect("reads back"), event);
     }
 
     #[test]
