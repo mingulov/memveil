@@ -362,6 +362,13 @@ fn next_step_fits_the_recorded_evidence() {
     let hidden = next(&close("unavailable", "access-denied"));
     assert!(hidden.contains("CAP_SYS_ADMIN"), "{hidden}");
     assert!(hidden.contains("kptr_restrict"), "{hidden}");
+    // A sweep that never started names its cause, not the limit.
+    let never = next(&edited(|e| {
+        e.sources[1].status = "unavailable".into();
+        e.sources[1].reason = "access-denied".into();
+        e.samples[1].bounded = true;
+    }));
+    assert_eq!(never, hidden);
     let refused = next(&close("unavailable", "quarantined"));
     assert!(refused.contains("doctor --capability census"), "{refused}");
     for other in [
@@ -469,7 +476,7 @@ fn recorded_with_iomem(iomem: &str) -> Pair {
 #[test]
 fn masked_iomem_recording_has_no_total() {
     let (rep, session) = recorded_with_iomem("00100000-3fffffff : System RAM\n");
-    assert_eq!(shared_total(&rep, &session).unwrap().mapped_pages, 262_144);
+    assert_eq!(shared_total(&rep, &session).unwrap().mapped_pages, 261_888);
     for masked in [
         "00000000-00000000 : System RAM\n",
         "00100000-3fffffff : System RAM\n00000000-00000000 : System RAM\n",

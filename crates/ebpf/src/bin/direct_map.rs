@@ -1,30 +1,24 @@
 //! SPDX-License-Identifier: GPL-2.0-only
 //! MemVeil direct-map traversal probe: bounded guest-view page-table walk.
 //!
-//! A `socket_filter` program driven chunk-per-call over `BPF_PROG_RUN`
+//! A `socket_filter` program driven call by call over `BPF_PROG_RUN`
 //! (test-run path): no stock direct-map-slot iterator exists, so the
 //! traversal program plus the stock run path is the instrument. Each
-//! call sweeps up to 4096 slots through `bpf_loop`, whose callback
-//! classifies exactly one slot; neither function contains a loop
-//! (open-coded loops failed the verifier during prototype
-//! bring-up and are not re-attempted).
+//! call takes up to 4096 steps through `bpf_loop`; one step reads the
+//! entry that decides about the next page and moves past every page
+//! that entry covers. Neither function contains a loop.
 //!
 //! Userspace installs symbol addresses plus the range in `mv_dm_config`
 //! before the first call; the probe dereferences the base/mask
 //! variables at sweep start (the root is a table symbol address,
 //! used directly), advances `cursor`, accumulates the five class
 //! totals plus the call count in `mv_dm_counts`, and reports faults
-//! via `status`/`fail_slot`. Entry returns 0 (chunk complete, more
-//! remain), 1 (sweep complete), -1 (chunk faulted; cursor unadvanced,
-//! userspace gaps the chunk and restores its counter snapshot), or
+//! via `status`/`fail_slot`. Entry returns 0 (call complete, more
+//! remain), 1 (sweep complete), -1 (call faulted; cursor unadvanced,
+//! userspace gaps the range and restores its counter snapshot), or
 //! -2 (config refused, including unreadable base/mask values).
 //! Frame contents are never read; only table-entry words.
-//! Enc-marking counts mapped leaves only, in base-page slots: a
-//! non-present entry (holes, MMIO gaps, swap-shaped words)
-//! carries no mapping and never marks. 2M/1G leaves count on the
-//! aligned sighting only (slot % 512 == 0,
-//! slot % 262144 == 0); the planner PUD-aligns ranges so no leaf
-//! straddles a call boundary and none is missed.
+//! Every class counts base pages; the walk rules are `dm_advance`.
 #![no_std]
 #![no_main]
 #![feature(core_intrinsics)]
@@ -38,11 +32,8 @@ use aya_ebpf::{
 };
 use core::ffi::c_void;
 use memveil_ebpf_common::{
-    DM_ENC_SLOTS_1G, DM_ENC_SLOTS_2M, DM_ENC_SLOTS_4K, DmConfig, MV_DM_CHUNK_SLOTS,
-    MV_DM_CNT_1G, MV_DM_CNT_2M, MV_DM_CNT_4K, MV_DM_CNT_CALLS, MV_DM_CNT_ENC, MV_DM_CNT_LEN,
-    MV_DM_CNT_UNMAPPED, MV_DM_CONFIG_LEN, MV_DM_LEVELS, MV_DM_MAGIC, MV_DM_PGD_SHIFT,
-    MV_DM_PMD_SHIFT, MV_DM_PTE_SHIFT, MV_DM_PUD_SHIFT, MV_DM_PUD_SPAN_SLOTS, MV_DM_SLOTS_PER_TABLE,
-    MV_DM_VERSION, dm_enc_marked, dm_index, dm_present, dm_ps, dm_table_addr, dm_vaddr,
+    dm_advance, dm_levels_known, DmConfig, DmWalk, MV_DM_CHUNK_SLOTS, MV_DM_CNT_CALLS,
+    MV_DM_CNT_ENC, MV_DM_CNT_LEN, MV_DM_CONFIG_LEN, MV_DM_ENTRY_TRIES, MV_DM_MAGIC, MV_DM_VERSION,
 };
 
 // The shared wire const must resolve with the expected type; dependency or
@@ -75,18 +66,16 @@ static MV_DM_COUNTS: Array<u64> = Array::with_max_entries(MV_DM_CNT_LEN as u32, 
 /// Assert the config value width the loader geometry check pins.
 const _: usize = MV_DM_CONFIG_LEN;
 
-/// Per-call walk context: the chunk base slot plus the live table
-/// values. Lives on the entry stack; the callback reads it through
-/// the loop ctx pointer.
+/// Per-call walk context on the entry stack; the callback moves `slot`.
 struct WalkCtx {
-    /// First slot of this call's chunk.
-    slot_base: u64,
-    /// Page-table root value.
-    root: u64,
-    /// Direct-map base value.
-    base: u64,
-    /// Encryption mask value.
-    mask: u64,
+    /// Next slot to classify.
+    slot: u64,
+    /// Sweep end slot, exclusive.
+    end: u64,
+    /// Table values of this call.
+    walk: DmWalk,
+    /// Set when the entry for `slot` was given up.
+    failed: bool,
 }
 
 /// Read one table-entry word; `None` on a probe fault.
@@ -95,16 +84,8 @@ fn read_word(addr: u64) -> Option<u64> {
     unsafe { bpf_probe_read_kernel(addr as *const u64).ok() }
 }
 
-/// Bump one class total. Keys are compile-time consts below the map
-/// length, so a missing slot is verifier appeasement, never a runtime
-/// case; the counters are exact by construction.
-#[inline(always)]
-fn bump(idx: u32) {
-    add(idx, 1);
-}
-
-/// Add `n` to one class total (encryption marks arrive in
-/// base-page slots, so huge leaves add their whole span).
+/// Add `n` to one total. Keys are below the map length, so a missing
+/// slot is verifier appeasement. Wrapping needs 2^64 pages.
 #[inline(always)]
 fn add(idx: u32, n: u64) {
     let Some(slot) = MV_DM_COUNTS.get_ptr_mut(idx) else {
@@ -115,101 +96,43 @@ fn add(idx: u32, n: u64) {
     }
 }
 
-/// Record one faulted slot (first fault wins) and stop the loop.
-/// Counter increments use wrapping adds: wrapping needs 2^64 slots
-/// (physically impossible), while a checked add could abort the sweep.
+/// Note an entry that settled nothing; true when it is time to give up. The
+/// count is in the map: on the stack the verifier would follow each value.
 #[inline(always)]
-fn fault(slot: u64) -> u64 {
-    if let Some(cfg) = MV_DM_CONFIG.get_ptr_mut(0) {
-        unsafe {
-            (*cfg).status = 1;
-            if (*cfg).fail_slot == u64::MAX {
-                (*cfg).fail_slot = slot;
-            }
-        }
+fn in_doubt(slot: u64) -> bool {
+    let Some(cfg) = MV_DM_CONFIG.get_ptr_mut(0) else {
+        return true;
+    };
+    let cfg = unsafe { &mut *cfg };
+    if cfg.fail_slot != slot {
+        cfg.fail_slot = slot;
+        cfg.tries = 0;
     }
-    1
+    cfg.tries += 1;
+    cfg.tries >= MV_DM_ENTRY_TRIES
 }
 
-/// Classify exactly one slot: walk PGD/PUD/PMD/PTE from the root,
-/// re-entering each next-table frame through the live direct-map
-/// base. Returns 0 to continue the loop, 1 to stop after a fault.
+/// Take one entry. Returns 0 to continue the loop, 1 to stop at the end or
+/// at an entry that settled nothing `MV_DM_ENTRY_TRIES` times.
 #[inline(never)]
-unsafe extern "C" fn walk_one(index: u32, ctx: *mut c_void) -> u64 {
-    let walk = unsafe { &*(ctx as *const WalkCtx) };
-    let slot = walk.slot_base.wrapping_add(index as u64);
-    let root = walk.root;
-    let base = walk.base;
-    let mask = walk.mask;
-    // Indices derive from the slot's virtual address: the
-    // KASLR-slid base moves the upper indices.
-    let vaddr = dm_vaddr(base, slot);
-    let pgd_addr = root.wrapping_add(dm_index(vaddr, MV_DM_PGD_SHIFT).wrapping_mul(8));
-    let Some(pgd) = read_word(pgd_addr) else {
-        return fault(slot);
+unsafe extern "C" fn walk_one(_index: u32, ctx: *mut c_void) -> u64 {
+    let at = unsafe { &mut *(ctx as *mut WalkCtx) };
+    if at.slot >= at.end {
+        return 1;
+    }
+    let Some(step) = dm_advance(&at.walk, at.slot, at.end, read_word) else {
+        at.failed = in_doubt(at.slot);
+        return at.failed as u64;
     };
-    if !dm_present(pgd) {
-        bump(MV_DM_CNT_UNMAPPED as u32);
-        return 0;
+    add(step.class as u32, step.pages);
+    if step.marked {
+        add(MV_DM_CNT_ENC as u32, step.pages);
     }
-    let pud_addr = dm_table_addr(base, pgd, mask)
-        .wrapping_add(dm_index(vaddr, MV_DM_PUD_SHIFT).wrapping_mul(8));
-    let Some(pud) = read_word(pud_addr) else {
-        return fault(slot);
-    };
-    if !dm_present(pud) {
-        bump(MV_DM_CNT_UNMAPPED as u32);
-        return 0;
-    }
-    if dm_ps(pud) {
-        // 1G leaf: count on the PUD-aligned sighting only, so the
-        // 262144 slots under one leaf yield exactly one count;
-        // the enc mark covers the same span in base-page slots.
-        if slot % MV_DM_PUD_SPAN_SLOTS == 0 {
-            bump(MV_DM_CNT_1G as u32);
-            if dm_enc_marked(pud, mask) {
-                add(MV_DM_CNT_ENC as u32, DM_ENC_SLOTS_1G);
-            }
-        }
-        return 0;
-    }
-    let pmd_addr = dm_table_addr(base, pud, mask)
-        .wrapping_add(dm_index(vaddr, MV_DM_PMD_SHIFT).wrapping_mul(8));
-    let Some(pmd) = read_word(pmd_addr) else {
-        return fault(slot);
-    };
-    if !dm_present(pmd) {
-        bump(MV_DM_CNT_UNMAPPED as u32);
-        return 0;
-    }
-    if dm_ps(pmd) {
-        // 2M leaf: count on the 512-aligned sighting only; the
-        // enc mark covers the same span in base-page slots.
-        if slot % MV_DM_SLOTS_PER_TABLE == 0 {
-            bump(MV_DM_CNT_2M as u32);
-            if dm_enc_marked(pmd, mask) {
-                add(MV_DM_CNT_ENC as u32, DM_ENC_SLOTS_2M);
-            }
-        }
-        return 0;
-    }
-    let pte_addr = dm_table_addr(base, pmd, mask)
-        .wrapping_add(dm_index(vaddr, MV_DM_PTE_SHIFT).wrapping_mul(8));
-    let Some(pte) = read_word(pte_addr) else {
-        return fault(slot);
-    };
-    if !dm_present(pte) {
-        bump(MV_DM_CNT_UNMAPPED as u32);
-        return 0;
-    }
-    bump(MV_DM_CNT_4K as u32);
-    if dm_enc_marked(pte, mask) {
-        add(MV_DM_CNT_ENC as u32, DM_ENC_SLOTS_4K);
-    }
+    at.slot += step.pages;
     0
 }
 
-/// Sweep one chunk: validate the config, run up to 4096 slots through
+/// Sweep one call: validate the config, run up to 4096 steps through
 /// `bpf_loop`, advance the cursor. The skb context carries nothing;
 /// every input arrives through the config map.
 #[socket_filter]
@@ -218,7 +141,7 @@ pub fn mv_dm_traverse(_ctx: SkBuffContext) -> i64 {
         return -2;
     };
     let cfg = unsafe { &mut *cfg_ptr };
-    if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || cfg.levels != MV_DM_LEVELS {
+    if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || !dm_levels_known(cfg.levels) {
         cfg.status = 2;
         return -2;
     }
@@ -235,11 +158,12 @@ pub fn mv_dm_traverse(_ctx: SkBuffContext) -> i64 {
     }
     cfg.status = 0;
     cfg.fail_slot = u64::MAX;
+    cfg.tries = 0;
     // Dereference the live base/mask values through the probe:
     // userspace cannot read kernel memory, so the config
     // carries variable addresses, never values.
     let base = match read_word(cfg.base_addr) {
-        Some(value) if value != 0 => value,
+        Some(value) if value != 0 && value & 0xfff == 0 => value,
         _ => {
             cfg.status = 2;
             return -2;
@@ -252,33 +176,39 @@ pub fn mv_dm_traverse(_ctx: SkBuffContext) -> i64 {
             return -2;
         }
     };
-    let remaining = cfg.end - cfg.cursor;
-    let n = if remaining > MV_DM_CHUNK_SLOTS {
-        MV_DM_CHUNK_SLOTS as u32
-    } else {
-        remaining as u32
-    };
-    let mut walk = WalkCtx {
-        slot_base: cfg.cursor,
-        root: cfg.root,
-        base,
-        mask,
+    let mut at = WalkCtx {
+        slot: cfg.cursor,
+        end: cfg.end,
+        walk: DmWalk {
+            root: cfg.root,
+            base,
+            mask,
+            levels: cfg.levels,
+        },
+        failed: false,
     };
     let cb: unsafe extern "C" fn(u32, *mut c_void) -> u64 = walk_one;
     let rc = unsafe {
         bpf_loop(
-            n,
+            MV_DM_CHUNK_SLOTS as u32,
             cb as *mut c_void,
-            &mut walk as *mut WalkCtx as *mut c_void,
+            &mut at as *mut WalkCtx as *mut c_void,
             0,
         )
     };
-    if rc < 0 || cfg.status == 1 {
+    // An entry still in doubt when the steps ran out is not a fault yet.
+    if rc < 0 || at.failed {
+        cfg.status = 1;
+        cfg.fail_slot = at.slot;
         return -1;
     }
-    cfg.cursor += n as u64;
-    bump(MV_DM_CNT_CALLS as u32);
-    if cfg.cursor >= cfg.end { 1 } else { 0 }
+    cfg.cursor = at.slot;
+    add(MV_DM_CNT_CALLS as u32, 1);
+    if at.slot >= cfg.end {
+        1
+    } else {
+        0
+    }
 }
 
 /// Required panic handler for the freestanding binary. Probe code must never

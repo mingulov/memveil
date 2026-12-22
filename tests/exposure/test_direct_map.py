@@ -137,12 +137,9 @@ def test_probe_counts_enc_marks_in_base_page_slots():
         ROOT, "crates", "ebpf", "src", "bin", "direct_map.rs")
     with open(probe_path, encoding="utf-8") as handle:
         probe = handle.read()
-    # Every encrypted sighting contributes its leaf's base-page
-    # slots: no bare single bump of the enc counter remains,
-    # and the huge-leaf branches add their per-level slot
-    # counts. Fails while a huge leaf counts one mark.
-    for token in ("DM_ENC_SLOTS_2M", "DM_ENC_SLOTS_1G"):
-        assert token in probe, \
-            "probe never adds per-level enc slots: %s" % token
-    assert "bump(MV_DM_CNT_ENC" not in probe, \
-        "probe still counts a huge leaf as one enc mark"
+    # Marks add the pages of the step that carries them, like every
+    # class: never one mark per entry.
+    assert "add(MV_DM_CNT_ENC as u32, step.pages)" in probe, \
+        "probe does not count marks in base pages"
+    assert "add(step.class as u32, step.pages)" in probe, \
+        "probe does not count classes in base pages"

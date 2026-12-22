@@ -909,8 +909,10 @@ pub fn bound_ctx_off(off: u32, cap: u32) -> Option<usize> {
 pub const MV_DM_MAGIC: u32 = 0x314D_444D;
 /// Traversal config version.
 pub const MV_DM_VERSION: u16 = 1;
-/// Traversal page-table levels (4-level paging only).
+/// Traversal page-table levels of 4-level paging.
 pub const MV_DM_LEVELS: u16 = 4;
+/// Traversal page-table levels of 5-level paging.
+pub const MV_DM_LEVELS_5: u16 = 5;
 /// Traversal config length in bytes.
 pub const MV_DM_CONFIG_LEN: usize = 72;
 /// Present bit number (`_PAGE_BIT_PRESENT`).
@@ -919,7 +921,9 @@ pub const MV_DM_PRESENT_BIT: u32 = 0;
 pub const MV_DM_PS_BIT: u32 = 7;
 /// Frame-number field mask (bits 12..=51).
 pub const MV_DM_FRAME_MASK: u64 = 0x000F_FFFF_FFFF_F000;
-/// PGD/P4D level shift (P4D folded).
+/// Top level shift with 5-level paging.
+pub const MV_DM_PGD5_SHIFT: u32 = 48;
+/// PGD/P4D level shift (P4D folded with 4-level paging).
 pub const MV_DM_PGD_SHIFT: u32 = 39;
 /// PUD level shift.
 pub const MV_DM_PUD_SHIFT: u32 = 30;
@@ -929,11 +933,16 @@ pub const MV_DM_PMD_SHIFT: u32 = 21;
 pub const MV_DM_PTE_SHIFT: u32 = 12;
 /// Slots per page table.
 pub const MV_DM_SLOTS_PER_TABLE: u64 = 512;
-/// Slots per PUD span (1G-leaf sighting stride).
+/// Slots per PUD span.
 pub const MV_DM_PUD_SPAN_SLOTS: u64 = 262_144;
-/// Slots per traversal call (chunk cap).
+/// Slots per P4D span: the most one step may skip.
+pub const MV_DM_P4D_SPAN_SLOTS: u64 = 134_217_728;
+/// Steps per traversal call; one step reads one entry.
 pub const MV_DM_CHUNK_SLOTS: u64 = 4096;
-/// Counter map indices (`mv_dm_counts`, array of 6 u64).
+/// Reads of one entry before it counts as unreadable.
+pub const MV_DM_ENTRY_TRIES: u32 = 16;
+/// Counter map indices (`mv_dm_counts`, array of 6 u64). All but the call
+/// count are base pages; a leaf cut by an end of the span counts as 4K pages.
 pub const MV_DM_CNT_4K: usize = 0;
 /// Counter index: 2M leaves.
 pub const MV_DM_CNT_2M: usize = 1;
@@ -943,16 +952,6 @@ pub const MV_DM_CNT_1G: usize = 2;
 pub const MV_DM_CNT_UNMAPPED: usize = 3;
 /// Counter index: encryption-marked slots.
 pub const MV_DM_CNT_ENC: usize = 4;
-/// Base-page slots one encrypted 4K sighting contributes.
-pub const DM_ENC_SLOTS_4K: u64 = 1;
-/// Base-page slots one encrypted 2M-leaf sighting contributes:
-/// the leaf's whole span, so a later split into 512 4K
-/// sightings moves the encrypted count by nothing.
-pub const DM_ENC_SLOTS_2M: u64 = MV_DM_SLOTS_PER_TABLE;
-/// Base-page slots one encrypted 1G-leaf sighting contributes:
-/// the leaf's whole span, so a later split into 2M or 4K
-/// sightings moves the encrypted count by nothing.
-pub const DM_ENC_SLOTS_1G: u64 = MV_DM_PUD_SPAN_SLOTS;
 /// Counter index: completed calls.
 pub const MV_DM_CNT_CALLS: usize = 5;
 /// Counter map length.
@@ -971,7 +970,7 @@ pub struct DmConfig {
     pub magic: u32,
     /// Version, must equal [`MV_DM_VERSION`].
     pub version: u16,
-    /// Page-table levels, must equal [`MV_DM_LEVELS`].
+    /// Page-table levels, [`MV_DM_LEVELS`] or [`MV_DM_LEVELS_5`].
     pub levels: u16,
     /// Page-table root: `init_top_pgt` table address, used
     /// directly (a table symbol, not a pointer).
@@ -988,12 +987,12 @@ pub struct DmConfig {
     pub end: u64,
     /// Next slot to sweep (probe-advanced).
     pub cursor: u64,
-    /// Failing slot on faults, `u64::MAX` when none.
+    /// Slot last in doubt, the failing one on faults, `u64::MAX` when none.
     pub fail_slot: u64,
     /// Probe status: 0 idle, 1 faulted, 2 refused.
     pub status: u32,
-    /// Reserved, must be zero.
-    pub reserved: u32,
+    /// Reads of `fail_slot` that settled nothing, zero at install.
+    pub tries: u32,
 }
 
 impl DmConfig {
@@ -1043,6 +1042,182 @@ pub fn dm_index(vaddr: u64, shift: u32) -> u64 {
     (vaddr >> shift) & (MV_DM_SLOTS_PER_TABLE - 1)
 }
 
+/// True when the walk knows this number of page-table levels.
+#[inline(always)]
+pub fn dm_levels_known(levels: u16) -> bool {
+    levels == MV_DM_LEVELS || levels == MV_DM_LEVELS_5
+}
+
+/// Page-table level of the entry that decides about a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmLevel {
+    Pte,
+    Pmd,
+    Pud,
+    P4d,
+    Pgd,
+}
+
+/// Base pages under one whole entry. A top-level entry of 5-level paging
+/// covers more, and is stepped over in parts.
+#[inline(always)]
+fn dm_span(level: DmLevel) -> u64 {
+    match level {
+        DmLevel::Pte => 1,
+        DmLevel::Pmd => MV_DM_SLOTS_PER_TABLE,
+        DmLevel::Pud => MV_DM_PUD_SPAN_SLOTS,
+        DmLevel::P4d | DmLevel::Pgd => MV_DM_P4D_SPAN_SLOTS,
+    }
+}
+
+/// Base pages from `slot` to the end of the entry that covers it at `level`.
+/// Entries are aligned by virtual address: count `slot` from address 0, not
+/// from a direct-map base, which is not 512 GiB aligned.
+#[inline(always)]
+pub fn dm_step(slot: u64, level: DmLevel) -> u64 {
+    let span = dm_span(level);
+    span - (slot & (span - 1))
+}
+
+/// Where one walk starts: the table values, read once per call.
+#[derive(Clone, Copy)]
+pub struct DmWalk {
+    /// Address of the top table.
+    pub root: u64,
+    /// Direct-map base value.
+    pub base: u64,
+    /// Encryption mask value.
+    pub mask: u64,
+    /// Page-table levels.
+    pub levels: u16,
+}
+
+/// Pages decided by one entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmStep {
+    /// Counter index of the class.
+    pub class: usize,
+    /// Base pages, cut at the end of the span.
+    pub pages: u64,
+    /// The pages carry the encryption mark.
+    pub marked: bool,
+}
+
+/// Entry bits compared on a second read; the CPU may set accessed and dirty.
+const DM_STABLE: u64 = !0x60;
+/// Address bits compared with the page (32 TiB); a guest's shared bit is above.
+const DM_PLACE_BITS: u64 = (1 << 45) - 1;
+
+/// Address of the entry for `vaddr` in the table that `entry` points to.
+#[inline(always)]
+fn dm_next(walk: &DmWalk, entry: u64, vaddr: u64, shift: u32) -> u64 {
+    dm_table_addr(walk.base, entry, walk.mask).wrapping_add(dm_index(vaddr, shift) * 8)
+}
+
+/// Read the entry that decides about `slot` and take its pages up to `end`.
+/// `None` when that cannot be told: a table is unreadable, went away while it
+/// was read, or does not describe the direct map. Try again or give up, but
+/// never count it. Needs `slot < end`.
+#[inline(always)]
+pub fn dm_advance<R: Fn(u64) -> Option<u64>>(
+    walk: &DmWalk,
+    slot: u64,
+    end: u64,
+    read: R,
+) -> Option<DmStep> {
+    let vaddr = dm_vaddr(walk.base, slot);
+    // Lowest first: a parent that still holds proves its table was in use.
+    let same = |at: u64, entry: u64| match read(at) {
+        Some(now) => (now ^ entry) & DM_STABLE == 0,
+        None => false,
+    };
+    let five = walk.levels == MV_DM_LEVELS_5;
+    let top = if five {
+        MV_DM_PGD5_SHIFT
+    } else {
+        MV_DM_PGD_SHIFT
+    };
+    let pgd_at = walk.root.wrapping_add(dm_index(vaddr, top) * 8);
+    let pgd = read(pgd_at)?;
+    if !dm_present(pgd) {
+        return Some(dm_take(walk, slot, end, DmLevel::Pgd, None));
+    }
+    if dm_ps(pgd) {
+        return None;
+    }
+    let (p4d_at, p4d) = if five {
+        let at = dm_next(walk, pgd, vaddr, MV_DM_PGD_SHIFT);
+        (at, read(at)?)
+    } else {
+        (pgd_at, pgd)
+    };
+    if !dm_present(p4d) {
+        if !same(pgd_at, pgd) {
+            return None;
+        }
+        return Some(dm_take(walk, slot, end, DmLevel::P4d, None));
+    }
+    if dm_ps(p4d) {
+        return None;
+    }
+    let pud_at = dm_next(walk, p4d, vaddr, MV_DM_PUD_SHIFT);
+    let pud = read(pud_at)?;
+    let mut level = DmLevel::Pud;
+    let mut leaf = pud;
+    if dm_present(pud) && !dm_ps(pud) {
+        let pmd_at = dm_next(walk, pud, vaddr, MV_DM_PMD_SHIFT);
+        let pmd = read(pmd_at)?;
+        level = DmLevel::Pmd;
+        leaf = pmd;
+        if dm_present(pmd) && !dm_ps(pmd) {
+            level = DmLevel::Pte;
+            leaf = read(dm_next(walk, pmd, vaddr, MV_DM_PTE_SHIFT))?;
+            if !same(pmd_at, pmd) {
+                return None;
+            }
+        }
+        if !same(pud_at, pud) {
+            return None;
+        }
+    }
+    if !same(p4d_at, p4d) || (five && !same(pgd_at, pgd)) {
+        return None;
+    }
+    if !dm_present(leaf) {
+        return Some(dm_take(walk, slot, end, level, None));
+    }
+    // The direct map maps page n at base + n; anything else is not its entry.
+    let into = dm_span(level) - dm_step(vaddr >> 12, level);
+    let first = slot.wrapping_sub(into) << 12;
+    let address = MV_DM_FRAME_MASK & !walk.mask & !((dm_span(level) << 12) - 1);
+    if ((leaf & address) ^ first) & DM_PLACE_BITS != 0 {
+        return None;
+    }
+    Some(dm_take(walk, slot, end, level, Some(leaf)))
+}
+
+/// The pages of one settled entry from `slot` to its end or to `end`.
+#[inline(always)]
+fn dm_take(walk: &DmWalk, slot: u64, end: u64, level: DmLevel, leaf: Option<u64>) -> DmStep {
+    let step = dm_step(dm_vaddr(walk.base, slot) >> 12, level);
+    let left = end - slot;
+    let pages = if step < left { step } else { left };
+    let class = match leaf {
+        None => MV_DM_CNT_UNMAPPED,
+        Some(_) if pages != dm_span(level) => MV_DM_CNT_4K,
+        Some(_) => match level {
+            DmLevel::Pmd => MV_DM_CNT_2M,
+            DmLevel::Pud => MV_DM_CNT_1G,
+            _ => MV_DM_CNT_4K,
+        },
+    };
+    DmStep {
+        class,
+        pages,
+        marked: leaf.is_some_and(|entry| dm_enc_marked(entry, walk.mask)),
+    }
+}
+
 /// Encode one config block to wire bytes.
 pub fn encode_dm_config(cfg: &DmConfig) -> [u8; MV_DM_CONFIG_LEN] {
     let mut out = [0u8; MV_DM_CONFIG_LEN];
@@ -1057,7 +1232,7 @@ pub fn encode_dm_config(cfg: &DmConfig) -> [u8; MV_DM_CONFIG_LEN] {
     out[48..56].copy_from_slice(&cfg.cursor.to_le_bytes());
     out[56..64].copy_from_slice(&cfg.fail_slot.to_le_bytes());
     out[64..68].copy_from_slice(&cfg.status.to_le_bytes());
-    out[68..72].copy_from_slice(&cfg.reserved.to_le_bytes());
+    out[68..72].copy_from_slice(&cfg.tries.to_le_bytes());
     out
 }
 
@@ -1094,9 +1269,9 @@ pub fn decode_dm_config(raw: &[u8]) -> Option<DmConfig> {
         cursor: word(48),
         fail_slot: word(56),
         status: quad(64),
-        reserved: quad(68),
+        tries: quad(68),
     };
-    if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || cfg.levels != MV_DM_LEVELS {
+    if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || !dm_levels_known(cfg.levels) {
         return None;
     }
     Some(cfg)
@@ -2961,7 +3136,7 @@ mod tests {
         assert_eq!(core::mem::offset_of!(DmConfig, cursor), 48);
         assert_eq!(core::mem::offset_of!(DmConfig, fail_slot), 56);
         assert_eq!(core::mem::offset_of!(DmConfig, status), 64);
-        assert_eq!(core::mem::offset_of!(DmConfig, reserved), 68);
+        assert_eq!(core::mem::offset_of!(DmConfig, tries), 68);
     }
 
     #[test]
@@ -2978,7 +3153,7 @@ mod tests {
             cursor: 0,
             fail_slot: u64::MAX,
             status: 0,
-            reserved: 0,
+            tries: 0,
         };
         let raw = encode_dm_config(&cfg);
         assert_eq!(raw.len(), MV_DM_CONFIG_LEN);
@@ -2991,6 +3166,10 @@ mod tests {
         let mut bad = raw;
         bad[0] ^= 0xff;
         assert!(decode_dm_config(&bad).is_none());
+        for (levels, known) in [(3, false), (4, true), (5, true), (6, false)] {
+            let raw = encode_dm_config(&DmConfig { levels, ..cfg });
+            assert_eq!(decode_dm_config(&raw).is_some(), known, "{levels}");
+        }
     }
 
     #[test]
@@ -3363,18 +3542,15 @@ mod tests {
 
     #[test]
     fn dm_enc_sighting_slots_survive_huge_page_splits() {
-        // Encryption marks count in base-page slots at every leaf
-        // level: one encrypted 2M leaf contributes exactly what its
-        // 512 post-split 4K sightings contribute, and likewise one
-        // 1G leaf against its 262144. A split that moves no pages
-        // moves the encrypted count by nothing. Fails while no
-        // per-level slot rule exists.
-        assert_eq!(DM_ENC_SLOTS_4K, 1);
-        assert_eq!(DM_ENC_SLOTS_2M, 512 * DM_ENC_SLOTS_4K);
-        assert_eq!(DM_ENC_SLOTS_1G, 512 * DM_ENC_SLOTS_2M);
-        assert_eq!(DM_ENC_SLOTS_1G, 262_144 * DM_ENC_SLOTS_4K);
-        assert_eq!(DM_ENC_SLOTS_2M, MV_DM_SLOTS_PER_TABLE);
-        assert_eq!(DM_ENC_SLOTS_1G, MV_DM_PUD_SPAN_SLOTS);
+        // Marks count in base pages at every leaf level, so a split that
+        // moves no pages moves no count.
+        let split = |level, parts: u64, into| -> u64 {
+            let part = dm_step(0, into);
+            (0..parts).map(|i| dm_step(i * part, into)).sum::<u64>() - dm_step(0, level)
+        };
+        assert_eq!(split(DmLevel::Pmd, 512, DmLevel::Pte), 0);
+        assert_eq!(split(DmLevel::Pud, 512, DmLevel::Pmd), 0);
+        assert_eq!(split(DmLevel::Pud, 262_144, DmLevel::Pte), 0);
     }
 
     /// The rule as first written: visit every frame and symbol, keep the

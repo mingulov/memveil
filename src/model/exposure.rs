@@ -40,10 +40,10 @@ pub const MAX_EDGES: u64 = 262_144;
 /// Visited entries per scan: the largest admitted scan (the
 /// direct-map traversal visited cap); smaller scans use small
 /// fractions, and corrupt huge values still refuse.
-pub const MAX_VISITED: u64 = 8_388_608;
+pub const MAX_VISITED: u64 = 1 << 32;
 /// Returned records per scan: same largest-scan bound as
 /// [`MAX_VISITED`].
-pub const MAX_RETURNED: u64 = 8_388_608;
+pub const MAX_RETURNED: u64 = 1 << 32;
 /// Policy file size cap in bytes.
 pub const POLICY_MAX_BYTES: usize = 1_048_576;
 /// Rules per policy file.
@@ -1344,8 +1344,8 @@ mod tests {
         assert_eq!(EXPOSURE_CATALOG_VERSION, "0.1.2");
         assert_eq!(MAX_OBJECTS, 65_536);
         assert_eq!(MAX_EDGES, 262_144);
-        assert_eq!(MAX_VISITED, 8_388_608);
-        assert_eq!(MAX_RETURNED, 8_388_608);
+        assert_eq!(MAX_VISITED, 4_294_967_296);
+        assert_eq!(MAX_RETURNED, 4_294_967_296);
         assert_eq!(POLICY_MAX_BYTES, 1_048_576);
         assert_eq!(POLICY_MAX_RULES, 1024);
         assert_eq!(POLICY_MAX_SOURCES, 1024);

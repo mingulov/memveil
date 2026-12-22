@@ -43,7 +43,7 @@ semantics unproven) plus a direct-map traversal
 (attach-time interval baseline and close-time
 re-measurement over guest page tables, reconciled
 into exact per-class deltas; needs BPF plus readable
-kallsyms and 4-level paging, degrades per source)
+kallsyms, 4- or 5-level paging, degrades per source)
 and writes a 0.3.2 session with sweep and traversal
 coverage rows plus byte, count, and traversal
 baseline samples,
@@ -177,10 +177,33 @@ no unsealed sidecar can supply policy evidence, and
 quality stays independent per detail, aggregate,
 identity, baseline and terminal channel. Scans stay
 bounded: 65,536 live objects, 262,144 reference edges,
-8,388,608 visited entries and 8,388,608 returned
+4,294,967,296 visited entries and as many returned
 records per scan (the direct-map traversal visited
 cap; smaller scans use small fractions), with census
 inside one second on its admitted reference cell.
+
+The direct-map traversal takes one step per
+page-table entry and counts all pages under it, from
+the first to the last `System RAM` page, holes
+included. Limits:
+
+- A span of 16 TiB and 30 seconds. The rest is an
+  `over-budget` gap.
+- An entry counts only when the tables above it still
+  point to it after it was read and it maps the page
+  it was read for. An entry that stays in doubt is a
+  `chunk-read-failed` gap.
+- The counts must add up to the span, and the RAM
+  span must be the same after the sweep
+  (`coverage-mismatch`, `memory-changed`). Such a
+  sweep has no counts.
+
+A sweep that faulted or did not add up is repeated at
+most twice. Session evidence then holds a
+`sweep retries` line, and only the last sweep is
+recorded. Pages of a large leaf that an end of the
+span cuts count as `direct-4k-slots`, so the classes
+always add up to the visited pages.
 
 Policy evaluation binds records to the snapshot's own
 capture id and requires a sealed stream, a settled

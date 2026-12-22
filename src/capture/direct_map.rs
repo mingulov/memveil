@@ -27,7 +27,10 @@ use super::collector::ClockSource;
 use super::exposure_census::{CensusDelta, Quality, is_blank};
 use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource, UNITS};
 use crate::model::session::SessionExposure;
-use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, file_state, read_evidence};
+use crate::platform::reader::{
+    E_ABSENT, E_DENIED, EvidenceError, EvidenceReader, LineSink, file_state, read_evidence,
+    stream_evidence_lines,
+};
 use crate::platform::reader::{EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK};
 
 /// Catalog source this producer observes (a reserved wire id).
@@ -52,15 +55,12 @@ pub const TRAVERSAL_CLASSES: [&str; 5] = [
     "direct-unmapped-slots",
     "direct-enc-marked-slots",
 ];
-/// Slots per traversal call (chunk cap).
-pub const TRAVERSAL_CHUNK_SLOTS: u64 = 4096;
-/// Planned-call ceiling per sweep: the visited cap needs
-/// exactly this many chunk calls.
-pub const TRAVERSAL_MAX_CALLS: u64 = 2048;
-/// Visited-slot cap per sweep (32 GB span).
-pub const TRAVERSAL_MAX_SLOTS: u64 = 8_388_608;
-/// Slots per PUD span (plan alignment stride).
-pub const TRAVERSAL_PUD_SPAN_SLOTS: u64 = 262_144;
+/// Slot cap per sweep (16 TiB span).
+pub const TRAVERSAL_MAX_SLOTS: u64 = 1 << 32;
+/// Time one capture point may spend sweeping, retries included.
+pub const TRAVERSAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+/// Repeats of a sweep that failed its coverage check or faulted.
+pub const TRAVERSAL_MAX_RETRIES: u32 = 2;
 /// Gap records kept per sweep; further gaps fold into one.
 pub const TRAVERSAL_MAX_GAPS: usize = 64;
 /// Sample handle of the attach baseline.
@@ -71,11 +71,12 @@ pub const TRAVERSAL_CLOSE_HANDLE: &str = "direct-map-close";
 /// One observed class total set from a traversal.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ClassCounts {
-    /// 4K-mapped slots.
+    /// 4K-mapped slots, and the slots of a leaf that an end of
+    /// the span cuts.
     pub slots_4k: u64,
-    /// 2M leaves (each covers 512 slots).
+    /// Whole 2M leaves (each covers 512 slots).
     pub leaves_2m: u64,
-    /// 1G leaves (each covers 262144 slots).
+    /// Whole 1G leaves (each covers 262144 slots).
     pub leaves_1g: u64,
     /// Unmapped slots (holes, MMIO gaps, never-mapped).
     pub unmapped: u64,
@@ -94,8 +95,8 @@ pub struct TraversalGap {
     /// Gap end slot, exclusive.
     pub end_slot: u64,
     /// Specific reason (`chunk-read-failed`, `over-budget`,
-    /// `too-many-gaps`); rows coarsen it into the frozen
-    /// source reasons.
+    /// `coverage-mismatch`, `memory-changed`, `too-many-gaps`);
+    /// rows coarsen it into the frozen source reasons.
     pub reason: String,
 }
 
@@ -149,22 +150,24 @@ impl TraversalOutcome {
     }
 }
 
-/// One planned sweep: the aligned range, the call count, the
-/// visited cap flag, and the resolved table values the probe
+/// One planned sweep: the exact range, the visited cap flag,
+/// the time left, and the resolved table values the probe
 /// walks on. [`plan_traversal`] fills the range fields;
 /// capture fills the table values after input resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepPlan {
-    /// First slot to sweep, inclusive (PUD-aligned down).
+    /// First slot to sweep, inclusive.
     pub start_slot: u64,
-    /// Sweep end slot, exclusive (PUD-aligned up).
+    /// Sweep end slot, exclusive.
     pub end_slot: u64,
-    /// Test-run calls the sweep executes.
-    pub calls: u64,
     /// True when the range exceeds the visited cap: the sweep
     /// covers the first [`TRAVERSAL_MAX_SLOTS`] slots and the
     /// remainder gaps explicitly.
     pub capped: bool,
+    /// Time the sweep may take; the rest gaps `over-budget`.
+    pub budget: std::time::Duration,
+    /// Page-table levels, 4 or 5.
+    pub levels: u16,
     /// Page-table root: `init_top_pgt` table address, used
     /// directly by the probe.
     pub root: u64,
@@ -176,40 +179,29 @@ pub struct SweepPlan {
     pub mask: u64,
 }
 
-/// Swept end slot of one plan: the aligned end, capped to the
+/// Swept end slot of one plan: the planned end, capped to the
 /// visited budget (any remainder gaps `over-budget`).
 fn swept_end(plan: &SweepPlan) -> u64 {
     plan.end_slot
         .min(plan.start_slot.saturating_add(TRAVERSAL_MAX_SLOTS))
 }
 
-/// Plan one sweep over `[start, end)`: PUD-align the range (down
-/// for the start, up for the end, so no leaf straddles or hides),
-/// divide into chunk calls, and cap at [`TRAVERSAL_MAX_SLOTS`].
-/// Refuses empty and overflowing ranges instead of sweeping them.
+/// Plan one sweep over exactly `[start, end)`, capped at
+/// [`TRAVERSAL_MAX_SLOTS`]. Refuses empty ranges and slots
+/// without a 64-bit address instead of sweeping them.
 pub fn plan_traversal(start: u64, end: u64) -> Result<SweepPlan, String> {
     if end <= start {
         return Err("invalid-range".to_string());
     }
-    let aligned_start = start - start % TRAVERSAL_PUD_SPAN_SLOTS;
-    let tail = end % TRAVERSAL_PUD_SPAN_SLOTS;
-    let aligned_end = if tail == 0 {
-        end
-    } else {
-        end.checked_add(TRAVERSAL_PUD_SPAN_SLOTS - tail)
-            .ok_or_else(|| "range-overflow".to_string())?
-    };
-    if aligned_end <= aligned_start {
-        return Err("invalid-range".to_string());
+    if end > u64::MAX / 4096 {
+        return Err("range-overflow".to_string());
     }
-    let span = aligned_end - aligned_start;
-    let capped = span > TRAVERSAL_MAX_SLOTS;
-    let swept = if capped { TRAVERSAL_MAX_SLOTS } else { span };
     Ok(SweepPlan {
-        start_slot: aligned_start,
-        end_slot: aligned_end,
-        calls: swept / TRAVERSAL_CHUNK_SLOTS,
-        capped,
+        start_slot: start,
+        end_slot: end,
+        capped: end - start > TRAVERSAL_MAX_SLOTS,
+        budget: TRAVERSAL_BUDGET,
+        levels: memveil_ebpf_common::MV_DM_LEVELS,
         root: 0,
         base: 0,
         mask: 0,
@@ -232,10 +224,8 @@ pub trait TraversalBackend {
 
 /// Grade one finished walk: classified slots plus gapped slots must
 /// cover the swept span exactly, and the probe cursor must have
-/// reached the span end. A huge-page split mid-walk double-counts
-/// (the aligned leaf sighting plus the post-split slots), and
-/// fallback chunk advances can outrun a stuck cursor; both read as
-/// `coverage-mismatch` instead of a complete walk.
+/// reached the span end. The probe moves by exactly what it counts,
+/// so a mismatch means the counters cannot be trusted.
 pub fn grade_walk_coverage(
     span_start: u64,
     span_end: u64,
@@ -423,7 +413,7 @@ fn first_gap_reason(outcome: &TraversalOutcome) -> &str {
 /// exact per-class deltas. Both sides complete yields signed exact
 /// deltas (overflow-checked); any incomplete side yields null
 /// deltas with the specific gap reason, never netted partials.
-/// Uncertainty stays `None` with reason `interval-sweep`: an ~8 ms
+/// Uncertainty stays `None` with reason `interval-sweep`: a
 /// live-table walk cannot bound concurrent conversions without an
 /// op counter, and a zero bound would over-claim (windows differ by
 /// construction, so [`compare_snapshots`](super::exposure_census::compare_snapshots)
@@ -715,7 +705,7 @@ pub const P_KALLSYMS: &str = "/proc/kallsyms";
 /// iomem/cpuinfo read cap in bytes.
 const TEXT_CAP: usize = 1_048_576;
 /// kallsyms read cap in bytes.
-const KALLSYMS_CAP: usize = 16_777_216;
+const KALLSYMS_CAP: usize = 268_435_456;
 
 /// Resolved traversal inputs: the table symbol addresses plus
 /// the RAM slot span. Addresses are transient probe config,
@@ -732,6 +722,8 @@ pub struct TraversalInputs {
     pub ram_min_slot: u64,
     /// RAM span end slot, exclusive.
     pub ram_max_slot: u64,
+    /// Page-table levels, 4 or 5.
+    pub levels: u16,
 }
 
 /// One input-resolution refusal: the coarse row reason plus the
@@ -807,11 +799,11 @@ fn ram_span(text: &str) -> Result<(u64, u64), &'static str> {
     }
 }
 
-/// Scan cpuinfo `flags` lines for the paging-mode tokens: `pse`
-/// (huge-page meaning) must be present and `la57` (5-level
-/// paging) must be absent. Only lines starting with `flags`
-/// followed by blanks count; tokens match whole and lowercase.
-fn paging_ok(view: &[u8]) -> Result<(), &'static str> {
+/// Page-table levels from the cpuinfo `flags` lines. `pse` (huge-page
+/// meaning) must be present. `la57` says 5 levels: the kernel takes the flag
+/// away when it runs with 4, whatever the CPU can do. Only lines starting
+/// with `flags` followed by blanks count; tokens match whole and lowercase.
+fn paging_levels(view: &[u8]) -> Result<u16, &'static str> {
     let mut saw_flags = false;
     let mut pse = false;
     let mut la57 = false;
@@ -843,80 +835,93 @@ fn paging_ok(view: &[u8]) -> Result<(), &'static str> {
     if !saw_flags {
         return Err("no flags line");
     }
-    if la57 {
-        return Err("la57 5-level paging unproved");
-    }
     if !pse {
         return Err("pse absent: huge-page meaning unestablished");
     }
-    Ok(())
+    Ok(if la57 {
+        memveil_ebpf_common::MV_DM_LEVELS_5
+    } else {
+        memveil_ebpf_common::MV_DM_LEVELS
+    })
 }
 
-/// Resolve one kallsyms symbol address: the first nonzero
-/// address wins; symbols seen only at zero read hidden
-/// (`kptr_restrict`); absent symbols read missing.
-fn kallsyms_symbol(text: &str, want: &str) -> Result<u64, &'static str> {
-    let mut hidden = false;
-    for line in text.lines() {
-        let mut fields = line.split_whitespace();
-        let (Some(addr_text), Some(_kind), Some(name)) =
-            (fields.next(), fields.next(), fields.next())
-        else {
-            continue;
-        };
-        if name != want {
-            continue;
+/// Symbols the probe needs: table root, direct-map base, encryption mask.
+const TABLE_SYMBOLS: [&str; 3] = ["init_top_pgt", "page_offset_base", "sme_me_mask"];
+
+/// Table symbols found so far. The first nonzero address wins; a symbol seen
+/// only at zero is hidden (`kptr_restrict`).
+#[derive(Default)]
+struct SymbolScan {
+    found: [u64; TABLE_SYMBOLS.len()],
+    hidden: bool,
+}
+
+impl LineSink for SymbolScan {
+    fn feed(&mut self, line: Vec<u8>) -> String {
+        let mut fields = line
+            .split(|b| b.is_ascii_whitespace())
+            .filter(|field| !field.is_empty());
+        if let (Some(addr), Some(_kind), Some(name)) = (fields.next(), fields.next(), fields.next())
+            && let Some(i) = TABLE_SYMBOLS
+                .iter()
+                .position(|want| want.as_bytes() == name)
+            && self.found[i] == 0
+            && let Some(addr) = std::str::from_utf8(addr)
+                .ok()
+                .and_then(|text| u64::from_str_radix(text, 16).ok())
+        {
+            self.found[i] = addr;
+            self.hidden |= addr == 0;
         }
-        match u64::from_str_radix(addr_text, 16) {
-            Ok(0) => hidden = true,
-            Ok(addr) => return Ok(addr),
-            Err(_) => continue,
+        if self.found.contains(&0) {
+            String::new()
+        } else {
+            "every symbol found".to_string()
         }
     }
-    if hidden {
-        return Err("hidden");
-    }
-    Err("missing")
 }
 
 /// Read one traversal input file: absent and denied read as
 /// their own coarse reasons (absence never proves denial);
 /// anything else unreadable quarantines.
-fn read_input(
+fn read_input<T>(
     reader: &EvidenceReader,
     path: &str,
-    cap: usize,
-) -> Result<Vec<u8>, TraversalRefusal> {
+    read: impl FnOnce() -> Result<T, EvidenceError>,
+) -> Result<T, TraversalRefusal> {
     let leaf = path.rsplit('/').next().unwrap_or(path);
-    match file_state(reader, path) {
-        EVIDENCE_OK => match read_evidence(reader, path, cap) {
-            Ok(raw) => Ok(raw),
-            Err(error) if error.code == E_ABSENT => Err(TraversalRefusal {
-                reason: "no-safe-source",
-                detail: format!("direct-map-census: {leaf} absent"),
-            }),
-            Err(error) if error.code == E_DENIED => Err(TraversalRefusal {
-                reason: "access-denied",
-                detail: format!("direct-map-census: {leaf} denied"),
-            }),
-            Err(_) => Err(TraversalRefusal {
-                reason: "quarantined",
-                detail: format!("direct-map-census: {leaf} unreadable"),
-            }),
+    let state = match file_state(reader, path) {
+        EVIDENCE_OK => match read() {
+            Ok(value) => return Ok(value),
+            Err(error) if error.code == E_ABSENT => EVIDENCE_ABSENT,
+            Err(error) if error.code == E_DENIED => EVIDENCE_DENIED,
+            Err(_) => -1,
         },
-        EVIDENCE_ABSENT => Err(TraversalRefusal {
-            reason: "no-safe-source",
-            detail: format!("direct-map-census: {leaf} absent"),
-        }),
-        EVIDENCE_DENIED => Err(TraversalRefusal {
-            reason: "access-denied",
-            detail: format!("direct-map-census: {leaf} denied"),
-        }),
-        _ => Err(TraversalRefusal {
-            reason: "quarantined",
-            detail: format!("direct-map-census: {leaf} unreadable"),
-        }),
-    }
+        state => state,
+    };
+    let (reason, what) = match state {
+        EVIDENCE_ABSENT => ("no-safe-source", "absent"),
+        EVIDENCE_DENIED => ("access-denied", "denied"),
+        _ => ("quarantined", "unreadable"),
+    };
+    Err(TraversalRefusal {
+        reason,
+        detail: format!("direct-map-census: {leaf} {what}"),
+    })
+}
+
+/// Read the RAM slot span from iomem.
+fn read_ram_span(reader: &EvidenceReader) -> Result<(u64, u64), TraversalRefusal> {
+    let iomem = read_input(reader, P_IOMEM, || read_evidence(reader, P_IOMEM, TEXT_CAP))?;
+    let refusal = |reason, detail: &str| TraversalRefusal {
+        reason,
+        detail: format!("direct-map-census: {detail}"),
+    };
+    let text = String::from_utf8(iomem).map_err(|_| refusal("quarantined", "iomem not UTF-8"))?;
+    ram_span(&text).map_err(|why| match why {
+        "hidden" => refusal("access-denied", "iomem ranges hidden"),
+        _ => refusal("quarantined", "unparseable iomem RAM span"),
+    })
 }
 
 /// Resolve traversal inputs through an evidence reader: the RAM
@@ -924,87 +929,40 @@ fn read_input(
 /// values from kallsyms. First failure wins with its coarse
 /// reason; specifics ride the detail for session evidence.
 pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, TraversalRefusal> {
-    let iomem = read_input(reader, P_IOMEM, TEXT_CAP)?;
-    let span = match String::from_utf8(iomem) {
-        Ok(text) => match ram_span(&text) {
-            Ok(span) => span,
-            Err("hidden") => {
-                return Err(TraversalRefusal {
-                    reason: "access-denied",
-                    detail: "direct-map-census: iomem ranges hidden".to_string(),
-                });
-            }
-            Err(_) => {
-                return Err(TraversalRefusal {
-                    reason: "quarantined",
-                    detail: "direct-map-census: unparseable iomem RAM span".to_string(),
-                });
-            }
-        },
-        Err(_) => {
-            return Err(TraversalRefusal {
-                reason: "quarantined",
-                detail: "direct-map-census: iomem not UTF-8".to_string(),
-            });
-        }
-    };
-    let cpuinfo = read_input(reader, P_CPUINFO, TEXT_CAP)?;
-    if let Err(why) = paging_ok(&cpuinfo) {
-        return Err(TraversalRefusal {
-            reason: "no-safe-source",
-            detail: format!("direct-map-census: {why}"),
-        });
-    }
-    let raw_symbols = read_input(reader, P_KALLSYMS, KALLSYMS_CAP)?;
-    let symbols = match String::from_utf8(raw_symbols) {
-        Ok(text) => text,
-        Err(_) => {
-            return Err(TraversalRefusal {
-                reason: "quarantined",
-                detail: "direct-map-census: kallsyms not UTF-8".to_string(),
-            });
-        }
-    };
-    let mut hidden_any = false;
-    let mut missing_any = false;
-    let mut values = [0u64; 3];
-    for (i, want) in ["init_top_pgt", "page_offset_base", "sme_me_mask"]
-        .into_iter()
-        .enumerate()
-    {
-        match kallsyms_symbol(&symbols, want) {
-            Ok(addr) => values[i] = addr,
-            Err("hidden") => hidden_any = true,
-            Err(_) => missing_any = true,
-        }
-    }
+    let span = read_ram_span(reader)?;
+    let cpuinfo = read_input(reader, P_CPUINFO, || {
+        read_evidence(reader, P_CPUINFO, TEXT_CAP)
+    })?;
+    let levels = paging_levels(&cpuinfo).map_err(|why| TraversalRefusal {
+        reason: "no-safe-source",
+        detail: format!("direct-map-census: {why}"),
+    })?;
+    let mut symbols = SymbolScan::default();
+    read_input(reader, P_KALLSYMS, || {
+        stream_evidence_lines(reader, P_KALLSYMS, KALLSYMS_CAP, &mut symbols)
+    })?;
     // Address 0 is never a legitimate symbol address: any
     // unresolved table symbol refuses here (hidden reads as
     // access-denied, missing as no-safe-source).
-    if values[0] == 0 || values[1] == 0 || values[2] == 0 {
-        if hidden_any {
-            return Err(TraversalRefusal {
-                reason: "access-denied",
-                detail: "direct-map-census: kallsyms addresses hidden".to_string(),
-            });
-        }
-        if missing_any {
-            return Err(TraversalRefusal {
-                reason: "no-safe-source",
-                detail: "direct-map-census: page-table symbols missing".to_string(),
-            });
-        }
+    if symbols.found.contains(&0) {
+        let (reason, detail) = if symbols.hidden {
+            ("access-denied", "kallsyms addresses hidden")
+        } else {
+            ("no-safe-source", "page-table symbols missing")
+        };
         return Err(TraversalRefusal {
-            reason: "quarantined",
-            detail: "direct-map-census: page-table symbols unresolvable".to_string(),
+            reason,
+            detail: format!("direct-map-census: {detail}"),
         });
     }
+    let [root, base, mask] = symbols.found;
     Ok(TraversalInputs {
-        root: values[0],
-        base: values[1],
-        mask: values[2],
+        root,
+        base,
+        mask,
         ram_min_slot: span.0,
         ram_max_slot: span.1,
+        levels,
     })
 }
 
@@ -1071,10 +1029,43 @@ pub struct DirectMapStored {
     pub close: Option<TraversalRecord>,
 }
 
+/// True when another sweep may settle what this one could not.
+fn worth_repeating(outcome: &TraversalOutcome) -> bool {
+    !outcome.complete
+        && outcome.gaps.iter().any(|gap| {
+            matches!(
+                gap.reason.as_str(),
+                "chunk-read-failed" | "coverage-mismatch" | "memory-changed"
+            )
+        })
+}
+
+/// A sweep of `plan` that yields no counts, only a reason.
+fn unusable(plan: &SweepPlan, reason: &str, wall_ms: u64) -> TraversalOutcome {
+    let end = swept_end(plan);
+    TraversalOutcome {
+        counts: ClassCounts::default(),
+        visited_slots: 0,
+        range_slots: end - plan.start_slot,
+        gaps: vec![TraversalGap {
+            start_slot: plan.start_slot,
+            end_slot: end,
+            reason: reason.to_string(),
+        }],
+        wall_ms,
+        complete: false,
+        start_ns: 0,
+        end_ns: 0,
+    }
+}
+
 /// Capture one traversal point: resolve inputs, plan, sweep,
-/// and assemble the record. Total: every failure reads as an
-/// unavailable row with its coarse reason plus evidence
-/// specifics. The outcome window spans exactly the capture,
+/// and assemble the record. A sweep that faulted, does not add
+/// up, or outlived the RAM span it was planned for is repeated
+/// up to [`TRAVERSAL_MAX_RETRIES`] times within one budget; only
+/// the last sweep is recorded, with the number of retries.
+/// Total: every failure reads as an unavailable row with its
+/// coarse reason plus evidence specifics. The outcome window spans exactly the capture,
 /// both endpoints stamped on the capture clock around the
 /// whole capture (the backend-internal wall time stays
 /// informational only). Over-budget remainders gap explicitly
@@ -1104,26 +1095,51 @@ pub fn capture_traversal(
             evidence.clone(),
         )
     };
-    let inputs = match resolve_inputs(reader) {
+    let started = std::time::Instant::now();
+    let mut inputs = match resolve_inputs(reader) {
         Ok(inputs) => inputs,
         Err(refusal) => return refused(refusal.reason, refusal.detail, clock.now()),
     };
-    let mut plan = match plan_traversal(inputs.ram_min_slot, inputs.ram_max_slot) {
-        Ok(plan) => plan,
-        Err(reason) => {
-            let end_ns = clock.now();
-            return refused(
-                "quarantined",
-                format!("direct-map-census: unplannable RAM span ({reason})"),
-                end_ns,
-            );
+    let mut retries = 0;
+    let (plan, mut outcome) = loop {
+        let mut plan = match plan_traversal(inputs.ram_min_slot, inputs.ram_max_slot) {
+            Ok(plan) => plan,
+            Err(reason) => {
+                return refused(
+                    "quarantined",
+                    format!("direct-map-census: unplannable RAM span ({reason})"),
+                    clock.now(),
+                );
+            }
+        };
+        plan.budget = TRAVERSAL_BUDGET.saturating_sub(started.elapsed());
+        plan.levels = inputs.levels;
+        plan.root = inputs.root;
+        plan.base = inputs.base;
+        plan.mask = inputs.mask;
+        let mut outcome = backend.sweep(&plan);
+        let notes = backend.drain_evidence();
+        // Memory added or removed meanwhile is not in this sweep.
+        let now = read_ram_span(reader).ok();
+        if now != Some((inputs.ram_min_slot, inputs.ram_max_slot)) && outcome.visited_slots > 0 {
+            outcome = unusable(&plan, "memory-changed", outcome.wall_ms);
         }
+        if retries < TRAVERSAL_MAX_RETRIES
+            && worth_repeating(&outcome)
+            && started.elapsed() < TRAVERSAL_BUDGET
+        {
+            retries += 1;
+            if let Some(span) = now {
+                (inputs.ram_min_slot, inputs.ram_max_slot) = span;
+            }
+            continue;
+        }
+        evidence.extend(notes);
+        break (plan, outcome);
     };
-    plan.root = inputs.root;
-    plan.base = inputs.base;
-    plan.mask = inputs.mask;
-    let mut outcome = backend.sweep(&plan);
-    evidence.extend(backend.drain_evidence());
+    if retries > 0 {
+        evidence.push(format!("direct-map-census: sweep retries: {retries}"));
+    }
     outcome.start_ns = start_ns;
     if plan.capped {
         // A capped sweep visits the budgeted prefix only: the
@@ -1194,9 +1210,8 @@ const EXPECTED_MAPS: [(&str, u32, u32, u32, u32); 2] = [
 const TRAVERSE_PROGRAM: &str = "mv_dm_traverse";
 
 /// Native traversal backend: loads the embedded relocation-free
-/// object transiently per sweep, installs the config, drives one
-/// chunk per test-run call with counter snapshot/restore around
-/// faulted chunks, then unloads. Every failure reads as a refused
+/// object per sweep, runs [`drive_sweep`] over it, and unloads
+/// it when dropped. Every failure reads as a refused
 /// or gapped outcome with evidence specifics; a refused sweep is
 /// never left half-loaded.
 pub struct NativeTraversal {
@@ -1206,6 +1221,11 @@ pub struct NativeTraversal {
     evidence: Vec<String>,
     /// Fault notes folded past the kept prefix.
     folded_faults: u64,
+    /// Probe calls of the last sweep.
+    calls: u64,
+    /// The probe of the last sweep, loaded until the next one: unloading
+    /// changes the direct map, and a caller may compare the counts with it.
+    held: Option<aya::Ebpf>,
 }
 
 /// Fault notes kept verbatim per sweep; the rest fold into
@@ -1221,23 +1241,26 @@ impl NativeTraversal {
             elf,
             evidence: Vec::new(),
             folded_faults: 0,
+            calls: 0,
+            held: None,
         }
     }
 
-    fn note(&mut self, detail: String) {
-        self.evidence.push(detail);
+    /// Probe calls of the last sweep.
+    pub fn calls(&self) -> u64 {
+        self.calls
     }
 
-    /// Queue one chunk-fault note, folding past the kept
+    /// Queue one note; chunk-fault notes fold past the kept
     /// prefix (the gap record itself always persists).
-    fn note_fault(&mut self, detail: String) {
+    fn note(&mut self, detail: String) {
         const PREFIX: &str = "direct-map-census: chunk ";
         let kept = self
             .evidence
             .iter()
             .filter(|line| line.starts_with(PREFIX))
             .count();
-        if kept < KEPT_FAULT_NOTES {
+        if kept < KEPT_FAULT_NOTES || !detail.starts_with(PREFIX) {
             self.evidence.push(detail);
         } else {
             self.folded_faults = self.folded_faults.saturating_add(1);
@@ -1248,6 +1271,176 @@ impl NativeTraversal {
         self.note(detail);
         TraversalOutcome::refused("quarantined", plan.start_slot, plan.start_slot)
     }
+}
+
+/// What [`drive_sweep`] needs from a loaded probe.
+pub trait SweepProbe: CounterRestore {
+    /// Read the counters; `None` on any refusal.
+    fn totals(&mut self) -> Option<[u64; memveil_ebpf_common::MV_DM_CNT_LEN]>;
+    /// Read back the config block; `None` on any refusal.
+    fn config(&mut self) -> Option<memveil_ebpf_common::DmConfig>;
+    /// Write the config block; false on any refusal.
+    fn install(&mut self, cfg: &memveil_ebpf_common::DmConfig) -> bool;
+    /// Run one call; the program's return value, or `None` when it did not run.
+    fn run(&mut self) -> Option<u32>;
+    /// Time since the sweep started.
+    fn elapsed(&mut self) -> std::time::Duration;
+}
+
+/// Drive one sweep call by call, with counter snapshot and restore
+/// around faulted calls. The first call always runs; none starts after
+/// the plan's budget or [`TRAVERSAL_MAX_GAPS`] gaps. `Err` is a refusal
+/// detail: nothing was measured.
+pub fn drive_sweep<P: SweepProbe>(
+    plan: &SweepPlan,
+    probe: &mut P,
+    note: &mut dyn FnMut(String),
+) -> Result<TraversalOutcome, String> {
+    use memveil_ebpf_common::{
+        DmConfig, DmLevel, MV_DM_CNT_1G, MV_DM_CNT_2M, MV_DM_CNT_4K, MV_DM_CNT_CALLS,
+        MV_DM_CNT_ENC, MV_DM_CNT_UNMAPPED, MV_DM_MAGIC, MV_DM_PUD_SPAN_SLOTS,
+        MV_DM_SLOTS_PER_TABLE, MV_DM_VERSION, dm_step,
+    };
+    let refuse = |what: &str| format!("direct-map-census: {what}");
+    let planned_end = swept_end(plan);
+    let initial = DmConfig {
+        magic: MV_DM_MAGIC,
+        version: MV_DM_VERSION,
+        levels: plan.levels,
+        root: plan.root,
+        base_addr: plan.base,
+        mask_addr: plan.mask,
+        start: plan.start_slot,
+        end: planned_end,
+        cursor: plan.start_slot,
+        fail_slot: u64::MAX,
+        status: 0,
+        tries: 0,
+    };
+    if !probe.install(&initial) {
+        return Err(refuse("config install refused"));
+    }
+    let mut gaps: Vec<TraversalGap> = Vec::new();
+    let mut cursor = plan.start_slot;
+    let mut clean_calls: u64 = 0;
+    let mut rest = "over-budget";
+    while cursor < planned_end {
+        if cursor > plan.start_slot && probe.elapsed() >= plan.budget {
+            break;
+        }
+        if gaps.len() >= TRAVERSAL_MAX_GAPS {
+            rest = "too-many-gaps";
+            break;
+        }
+        // A faulted call restores this snapshot, so what it counted
+        // never pollutes the totals.
+        let snapshot = probe
+            .totals()
+            .ok_or_else(|| refuse("counter snapshot refused"))?;
+        let returned = probe.run().ok_or_else(|| refuse("test-run refused"))?;
+        // A config refusal (-2) poisons every call, so retrying is
+        // pointless; only -1 gaps a range and continues.
+        if returned == 0xFFFF_FFFE {
+            return Err(refuse("probe refused config (table values unreadable?)"));
+        }
+        if returned > 1 && returned != 0xFFFF_FFFF {
+            return Err(format!(
+                "direct-map-census: unexpected probe return {returned:#x}"
+            ));
+        }
+        let mut installed = probe
+            .config()
+            .ok_or_else(|| refuse("config re-read refused"))?;
+        if returned <= 1 {
+            if installed.cursor <= cursor || installed.cursor > planned_end {
+                return Err(refuse("probe cursor out of step"));
+            }
+            clean_calls += 1;
+            cursor = installed.cursor;
+            continue;
+        }
+        rollback_traversal_counters(probe, &snapshot)
+            .map_err(|_| refuse("counter restore refused"))?;
+        // The gap runs to the end of the 2 MiB block in doubt: the
+        // direct-map base is 1 GiB aligned, so slots tell where that is.
+        if installed.fail_slot < cursor || installed.fail_slot >= planned_end {
+            return Err(refuse("probe fault out of step"));
+        }
+        let gap_end = installed
+            .fail_slot
+            .saturating_add(dm_step(installed.fail_slot, DmLevel::Pmd))
+            .min(planned_end);
+        gaps.push(TraversalGap {
+            start_slot: cursor,
+            end_slot: gap_end,
+            reason: "chunk-read-failed".to_string(),
+        });
+        note(chunk_fault_note(gap_end - cursor, returned));
+        cursor = gap_end;
+        installed.cursor = cursor;
+        installed.status = 0;
+        installed.fail_slot = u64::MAX;
+        installed.tries = 0;
+        if !probe.install(&installed) {
+            return Err(refuse("cursor advance refused"));
+        }
+    }
+    let stop = cursor;
+    let totals = probe
+        .totals()
+        .ok_or_else(|| refuse("counter readback refused"))?;
+    if totals[MV_DM_CNT_CALLS] != clean_calls {
+        note(format!(
+            "direct-map-census: call count drift (probe {} vs driver {clean_calls})",
+            totals[MV_DM_CNT_CALLS]
+        ));
+        return Err(refuse("call count drift"));
+    }
+    let final_cursor = probe
+        .config()
+        .ok_or_else(|| refuse("config re-read refused"))?
+        .cursor;
+    let wall_ms = u64::try_from(probe.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let mapped = totals[MV_DM_CNT_4K]
+        .saturating_add(totals[MV_DM_CNT_2M])
+        .saturating_add(totals[MV_DM_CNT_1G]);
+    let walked = mapped.saturating_add(totals[MV_DM_CNT_UNMAPPED]);
+    let whole = totals[MV_DM_CNT_2M].is_multiple_of(MV_DM_SLOTS_PER_TABLE)
+        && totals[MV_DM_CNT_1G].is_multiple_of(MV_DM_PUD_SPAN_SLOTS);
+    let covered = grade_walk_coverage(plan.start_slot, stop, walked, &gaps, final_cursor).is_ok();
+    // A span without one mapped page is not a running guest's direct map.
+    let seen = mapped > 0 || !gaps.is_empty();
+    if !covered || !whole || !seen || totals[MV_DM_CNT_ENC] > mapped {
+        note(format!(
+            "direct-map-census: coverage mismatch (walked {walked}, mapped {mapped} over span {} with {} gaps)",
+            stop - plan.start_slot,
+            gaps.len()
+        ));
+        return Ok(unusable(plan, "coverage-mismatch", wall_ms));
+    }
+    if stop < planned_end {
+        gaps.push(TraversalGap {
+            start_slot: stop,
+            end_slot: planned_end,
+            reason: rest.to_string(),
+        });
+    }
+    Ok(TraversalOutcome {
+        counts: ClassCounts {
+            slots_4k: totals[MV_DM_CNT_4K],
+            leaves_2m: totals[MV_DM_CNT_2M] / MV_DM_SLOTS_PER_TABLE,
+            leaves_1g: totals[MV_DM_CNT_1G] / MV_DM_PUD_SPAN_SLOTS,
+            unmapped: totals[MV_DM_CNT_UNMAPPED],
+            enc_marked: totals[MV_DM_CNT_ENC],
+        },
+        visited_slots: walked,
+        range_slots: stop - plan.start_slot,
+        complete: gaps.is_empty(),
+        gaps,
+        wall_ms,
+        start_ns: 0,
+        end_ns: 0,
+    })
 }
 
 /// Read the six traversal counters; `None` on any refusal.
@@ -1262,12 +1455,33 @@ fn read_totals(bpf: &aya::Ebpf) -> Option<[u64; memveil_ebpf_common::MV_DM_CNT_L
     Some(totals)
 }
 
-/// Live counter store over the traversal maps.
-struct AyaCounterStore<'a> {
+/// The loaded probe behind [`drive_sweep`].
+struct AyaProbe<'a> {
     bpf: &'a mut aya::Ebpf,
+    started: std::time::Instant,
+    calls: u64,
 }
 
-impl CounterRestore for AyaCounterStore<'_> {
+impl SweepProbe for AyaProbe<'_> {
+    fn totals(&mut self) -> Option<[u64; memveil_ebpf_common::MV_DM_CNT_LEN]> {
+        read_totals(self.bpf)
+    }
+    fn config(&mut self) -> Option<memveil_ebpf_common::DmConfig> {
+        read_config(self.bpf)
+    }
+    fn install(&mut self, cfg: &memveil_ebpf_common::DmConfig) -> bool {
+        write_config(self.bpf, cfg)
+    }
+    fn run(&mut self) -> Option<u32> {
+        self.calls += 1;
+        run_chunk(self.bpf, &[0u8; 64]).ok()
+    }
+    fn elapsed(&mut self) -> std::time::Duration {
+        self.started.elapsed()
+    }
+}
+
+impl CounterRestore for AyaProbe<'_> {
     /// Restore a counter snapshot; false when any index refuses
     /// (a faulted chunk's partial counts must not pollute the
     /// totals, so the sweep refuses instead of retaining them).
@@ -1359,11 +1573,9 @@ fn mark_direct_map_once(
 impl TraversalBackend for NativeTraversal {
     fn sweep(&mut self, plan: &SweepPlan) -> TraversalOutcome {
         use aya::EbpfLoader;
-        use memveil_ebpf_common::{
-            DmConfig, MV_DM_CHUNK_SLOTS, MV_DM_CNT_1G, MV_DM_CNT_2M, MV_DM_CNT_4K, MV_DM_CNT_CALLS,
-            MV_DM_CNT_ENC, MV_DM_CNT_UNMAPPED, MV_DM_LEVELS, MV_DM_MAGIC, MV_DM_VERSION,
-        };
         let started = std::time::Instant::now();
+        self.calls = 0;
+        self.held = None;
         let Some(elf) = self.elf else {
             return self.refused(
                 plan,
@@ -1453,199 +1665,15 @@ impl TraversalBackend for NativeTraversal {
                 );
             }
         }
-        let initial = DmConfig {
-            magic: MV_DM_MAGIC,
-            version: MV_DM_VERSION,
-            levels: MV_DM_LEVELS,
-            root: plan.root,
-            base_addr: plan.base,
-            mask_addr: plan.mask,
-            start: plan.start_slot,
-            end: swept_end(plan),
-            cursor: plan.start_slot,
-            fail_slot: u64::MAX,
-            status: 0,
-            reserved: 0,
+        let mut probe = AyaProbe {
+            bpf: &mut bpf,
+            started,
+            calls: 0,
         };
-        if !write_config(&mut bpf, &initial) {
-            return self.refused(
-                plan,
-                "direct-map-census: config install refused".to_string(),
-            );
-        }
-        let stop = initial.end;
-        let input = [0u8; 64];
-        let mut gaps: Vec<TraversalGap> = Vec::new();
-        let mut chunk = plan.start_slot;
-        let mut clean_calls: u64 = 0;
-        let mut calls_done: u64 = 0;
-        let budget = plan.calls.saturating_add(1);
-        while chunk < stop {
-            if calls_done >= budget {
-                return self.refused(plan, "direct-map-census: call watchdog tripped".to_string());
-            }
-            // Snapshot counters before the call: a faulted chunk
-            // restores them, so faulted counts never pollute the
-            // totals (chunk-atomic).
-            let Some(snapshot) = read_totals(&bpf) else {
-                return self.refused(
-                    plan,
-                    "direct-map-census: counter snapshot refused".to_string(),
-                );
-            };
-            let returned = match run_chunk(&mut bpf, &input) {
-                Ok(returned) => returned,
-                Err(()) => {
-                    return self.refused(plan, "direct-map-census: test-run refused".to_string());
-                }
-            };
-            calls_done = calls_done.saturating_add(1);
-            if returned == 1 {
-                clean_calls = clean_calls.saturating_add(1);
-                chunk = stop;
-                continue;
-            }
-            // A config refusal (-2) aborts the sweep: its cause
-            // (bad config, unreadable table values) poisons
-            // every chunk, so retrying per chunk is pointless.
-            // Anything else unexpected also aborts; only -1
-            // gaps one chunk and continues.
-            if returned == 0xFFFFFFFE {
-                return self.refused(
-                    plan,
-                    "direct-map-census: probe refused config (table values unreadable?)"
-                        .to_string(),
-                );
-            }
-            if returned != 0 && returned != 0xFFFFFFFF {
-                return self.refused(
-                    plan,
-                    format!("direct-map-census: unexpected probe return {returned:#x}"),
-                );
-            }
-            if returned != 0 {
-                // Roll the faulted chunk back: only a successful
-                // rollback retains the pre-chunk totals, so a
-                // refused restore refuses the sweep outright.
-                let mut store = AyaCounterStore { bpf: &mut bpf };
-                if rollback_traversal_counters(&mut store, &snapshot).is_err() {
-                    return self.refused(
-                        plan,
-                        "direct-map-census: counter restore refused".to_string(),
-                    );
-                }
-                let gap_end = chunk.saturating_add(MV_DM_CHUNK_SLOTS).min(stop);
-                gaps.push(TraversalGap {
-                    start_slot: chunk,
-                    end_slot: gap_end,
-                    reason: "chunk-read-failed".to_string(),
-                });
-                self.note_fault(chunk_fault_note(gap_end.saturating_sub(chunk), returned));
-                chunk = gap_end;
-                // Advance past the faulted chunk so the sweep
-                // continues; a stuck cursor aborts instead.
-                let mut installed = match read_config(&bpf) {
-                    Some(installed) => installed,
-                    None => {
-                        return self.refused(
-                            plan,
-                            "direct-map-census: config re-read refused".to_string(),
-                        );
-                    }
-                };
-                if installed.cursor < chunk {
-                    installed.cursor = chunk;
-                    installed.status = 0;
-                    installed.fail_slot = u64::MAX;
-                    if !write_config(&mut bpf, &installed) {
-                        return self.refused(
-                            plan,
-                            "direct-map-census: cursor advance refused".to_string(),
-                        );
-                    }
-                }
-                continue;
-            }
-            clean_calls = clean_calls.saturating_add(1);
-            // Clean chunk: advance from the probe cursor when it
-            // moved, else by the chunk stride (never stalling).
-            let advanced = read_config(&bpf)
-                .map(|installed| installed.cursor)
-                .unwrap_or(chunk);
-            chunk = advanced.max(chunk.saturating_add(1)).min(stop);
-        }
-        let Some(totals) = read_totals(&bpf) else {
-            return self.refused(
-                plan,
-                "direct-map-census: counter readback refused".to_string(),
-            );
-        };
-        if totals[MV_DM_CNT_CALLS] != clean_calls {
-            self.note(format!(
-                "direct-map-census: call count drift (probe {} vs driver {clean_calls})",
-                totals[MV_DM_CNT_CALLS]
-            ));
-            return self.refused(plan, "direct-map-census: call count drift".to_string());
-        }
-        // Final cursor plus coverage arithmetic: an empty gap list
-        // alone never grades a walk complete (a huge-page split
-        // double-counts, a stuck cursor stalls under fallback
-        // advances). A mismatch degrades the walk to a typed span
-        // gap with unknown counts while the pool sweep beside it
-        // stays exact.
-        let final_cursor = match read_config(&bpf) {
-            Some(installed) => installed.cursor,
-            None => {
-                return self.refused(
-                    plan,
-                    "direct-map-census: config re-read refused".to_string(),
-                );
-            }
-        };
-        // `bpf` drops here: programs and maps unload, residue-free.
-        let wall_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-        let walked = totals[MV_DM_CNT_4K]
-            .saturating_add(totals[MV_DM_CNT_2M].saturating_mul(512))
-            .saturating_add(totals[MV_DM_CNT_1G].saturating_mul(262_144))
-            .saturating_add(totals[MV_DM_CNT_UNMAPPED]);
-        if grade_walk_coverage(plan.start_slot, stop, walked, &gaps, final_cursor).is_err() {
-            self.note(format!(
-                "direct-map-census: coverage mismatch (walked {walked} over span {} with {} gaps)",
-                stop.saturating_sub(plan.start_slot),
-                gaps.len()
-            ));
-            return TraversalOutcome {
-                counts: ClassCounts::default(),
-                visited_slots: 0,
-                range_slots: stop.saturating_sub(plan.start_slot),
-                gaps: vec![TraversalGap {
-                    start_slot: plan.start_slot,
-                    end_slot: stop,
-                    reason: "coverage-mismatch".to_string(),
-                }],
-                wall_ms,
-                complete: false,
-                start_ns: 0,
-                end_ns: 0,
-            };
-        }
-        let complete = gaps.is_empty();
-        TraversalOutcome {
-            counts: ClassCounts {
-                slots_4k: totals[MV_DM_CNT_4K],
-                leaves_2m: totals[MV_DM_CNT_2M],
-                leaves_1g: totals[MV_DM_CNT_1G],
-                unmapped: totals[MV_DM_CNT_UNMAPPED],
-                enc_marked: totals[MV_DM_CNT_ENC],
-            },
-            visited_slots: walked,
-            range_slots: stop.saturating_sub(plan.start_slot),
-            gaps,
-            wall_ms,
-            complete,
-            start_ns: 0,
-            end_ns: 0,
-        }
+        let outcome = drive_sweep(plan, &mut probe, &mut |detail| self.note(detail));
+        self.calls = probe.calls;
+        self.held = Some(bpf);
+        outcome.unwrap_or_else(|detail| self.refused(plan, detail))
     }
 
     fn drain_evidence(&mut self) -> Vec<String> {
@@ -1719,11 +1747,8 @@ mod tests {
     fn wire_labels_stay_in_vocab() {
         assert!(is_exposure_source(TRAVERSAL_SOURCE_ID));
         assert_eq!(TRAVERSAL_CLASSES.len(), 5);
-        assert_eq!(
-            TRAVERSAL_MAX_SLOTS,
-            TRAVERSAL_MAX_CALLS * TRAVERSAL_CHUNK_SLOTS
-        );
-        assert_eq!(TRAVERSAL_PUD_SPAN_SLOTS % TRAVERSAL_CHUNK_SLOTS, 0);
+        // The recorded sample must hold the largest sweep.
+        assert_eq!(TRAVERSAL_MAX_SLOTS, crate::model::exposure::MAX_VISITED);
     }
 
     #[test]
@@ -1790,26 +1815,39 @@ mod tests {
     #[test]
     fn paging_mode_gates() {
         let good = b"processor\t: 0\nflags\t\t: fpu pse hypervisor\n\n";
-        assert!(paging_ok(good).is_ok());
+        assert_eq!(paging_levels(good), Ok(4));
         let la57 = b"processor\t: 0\nflags\t\t: fpu pse la57\n\n";
-        assert!(paging_ok(la57).is_err());
+        assert_eq!(paging_levels(la57), Ok(5));
         let no_pse = b"processor\t: 0\nflags\t\t: fpu hypervisor\n\n";
-        assert!(paging_ok(no_pse).is_err());
+        assert!(paging_levels(no_pse).is_err());
         let no_flags = b"processor\t: 0\nmodel name\t: pse inside text\n\n";
-        assert!(paging_ok(no_flags).is_err());
+        assert!(paging_levels(no_flags).is_err());
     }
 
     #[test]
     fn kallsyms_hidden_and_missing_differ() {
-        let shown = "ffffffff9a01b000 t init_top_pgt\n\
-            ffffffff9c234000 d page_offset_base\n\
-            0000000000000000 d sme_me_mask\n";
+        let scan = |lines: &[&str]| {
+            let mut scan = SymbolScan::default();
+            for line in lines {
+                scan.feed(line.as_bytes().to_vec());
+            }
+            (scan.found, scan.hidden)
+        };
+        let root = "ffffffff9a01b000 t init_top_pgt";
+        let base = "ffffffff9c234000 d page_offset_base";
         assert_eq!(
-            kallsyms_symbol(shown, "init_top_pgt"),
-            Ok(0xffffffff9a01b000)
+            scan(&[root, base, "0000000000000000 d sme_me_mask"]),
+            ([0xffffffff9a01b000, 0xffffffff9c234000, 0], true)
         );
-        assert_eq!(kallsyms_symbol(shown, "sme_me_mask"), Err("hidden"));
-        assert_eq!(kallsyms_symbol(shown, "nope"), Err("missing"));
+        assert_eq!(
+            scan(&["zz t init_top_pgt", "ffff d sme_me_mask_not", base]),
+            ([0, 0xffffffff9c234000, 0], false)
+        );
+        // The first address wins, as a module may reuse a name.
+        assert_eq!(
+            scan(&[root, "ffffffffc0000000 t init_top_pgt [mod]"]).0[0],
+            0xffffffff9a01b000
+        );
     }
 
     #[test]
@@ -1955,7 +1993,7 @@ mod tests {
         .expect("meta");
         std::fs::write(
             format!("{root}/proc/iomem"),
-            "00100000-9ffffffff : System RAM\n",
+            "00100000-1100000fffff : System RAM\n",
         )
         .expect("iomem");
         std::fs::write(
@@ -1971,7 +2009,7 @@ mod tests {
         )
         .expect("kallsyms");
         let reader = open_evidence_reader(root).expect("reader opens");
-        let plan = plan_traversal(256, 10_485_760).expect("plan");
+        let plan = plan_traversal(256, 0x1_1000_0100).expect("plan");
         assert!(plan.capped);
         // Script the backend-shaped outcome: the swept prefix
         // classified, the range carrying the full planned span.
@@ -2080,7 +2118,7 @@ mod tests {
         .expect("meta");
         std::fs::write(
             format!("{root}/proc/iomem"),
-            "00100000-9ffffffff : System RAM\n",
+            "00100000-1100000fffff : System RAM\n",
         )
         .expect("iomem");
         std::fs::write(
@@ -2131,7 +2169,8 @@ mod tests {
             "direct-map-baseline",
             &mut clock,
         );
-        assert_eq!(record.gap_evidence.len(), 2);
+        // Two gaps and the retries of the fault.
+        assert_eq!(record.gap_evidence.len(), 3);
         for line in &record.gap_evidence {
             assert!(
                 !line.contains('['),

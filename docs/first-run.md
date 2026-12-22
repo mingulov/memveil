@@ -102,13 +102,17 @@ these reasons and no number:
 | `sweep-incomplete` | The closing sweep is missing, has gaps, or its counts do not add up. An earlier sweep is never used instead. |
 | `no-encrypted-pages-seen` | No page carries the encryption mark, so shared and private cannot be told apart. |
 
+The sweep covers everything from the first to the last page of RAM, with 4- or
+5-level page tables. It repeats itself up to two times when the page tables or
+the memory of the guest changed under it, and gives no number when that does
+not help.
+
 Recording again does not help with `sweep-incomplete` when the guest is outside
 the limits of the sweep. The next check in the row tells these cases apart:
 
-- The physical memory of the guest spans more than one sweep reads, now 32 GiB
-  including holes.
-- The CPU uses 5-level page tables, or the kernel does not list the page-table
-  symbols.
+- The physical memory of the guest spans more than 16 TiB including holes, or
+  30 seconds were not enough to read its page tables.
+- The kernel does not list the page-table symbols.
 - The kernel hides its memory map or symbol addresses. The recorder needs root
   with `CAP_SYS_ADMIN` and `CAP_SYSLOG`, and `kernel.kptr_restrict` must not
   be 2.
