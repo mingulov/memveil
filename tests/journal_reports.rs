@@ -1938,10 +1938,8 @@ const LONG_WINDOW: [(&str, &str); 2] = [
         "\"observation_end_ns\": \"21310000000\"",
     ),
 ];
-const LATE_START: (&str, &str) = (
-    "\"admission_start_ns\": \"1000000000\"",
-    "\"admission_start_ns\": \"10720000000\"",
-);
+const ADMISSION_START: &str = "\"admission_start_ns\": \"1000000000\"";
+const LATE_START: (&str, &str) = (ADMISSION_START, "\"admission_start_ns\": \"10720000000\"");
 
 #[test]
 fn journal_summary_states_its_own_open_time() {
@@ -1989,18 +1987,52 @@ fn late_journal_names_the_delay() {
         assessment.contains(&format!("; open for {wanted}.")),
         "{assessment}"
     );
-    // 100 ms and 1 ns short of the recording is already named.
-    let short = stage_admission(
-        "short",
-        &[(ADMISSION_END, "\"admission_end_ns\": \"2399999999\"")],
-    );
-    let [text, ..] = open_time_renderings(&short);
-    assert!(
-        text.contains("in 1.40 s (journal opened 0.00 s after the start of the 1.50 s recording)"),
-        "{text}"
-    );
     let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&short);
+}
+
+#[test]
+fn only_an_opening_past_100_ms_is_named() {
+    // Each journal is more than 100 ms short of the 1.50 s recording.
+    for (tag, start, end, wanted) in [
+        // Closed early: nothing to say about the opening.
+        (
+            "early",
+            "1000000000",
+            "2399999999",
+            "in 1.40 s (of the 1.50 s recording)",
+        ),
+        // Opened exactly 100 ms after the start.
+        (
+            "at-edge",
+            "1100000000",
+            "2000000000",
+            "in 0.90 s (of the 1.50 s recording)",
+        ),
+        (
+            "past-edge",
+            "1100000001",
+            "2000000000",
+            "in 0.90 s (journal opened 0.10 s after the start of the 1.50 s recording)",
+        ),
+    ] {
+        let start = format!("\"admission_start_ns\": \"{start}\"");
+        let end = format!("\"admission_end_ns\": \"{end}\"");
+        // The stager refuses an edit that changes nothing.
+        let edits: Vec<(&str, &str)> = [
+            (ADMISSION_START, start.as_str()),
+            (ADMISSION_END, end.as_str()),
+        ]
+        .into_iter()
+        .filter(|(from, to)| from != to)
+        .collect();
+        let dir = stage_admission(tag, &edits);
+        let [text, ..] = open_time_renderings(&dir);
+        assert!(
+            text.contains(&format!("unmatched exits {wanted}\n")),
+            "{tag}: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
