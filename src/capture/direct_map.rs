@@ -750,8 +750,9 @@ pub struct TraversalRefusal {
 /// that do not parse as `hex-hex : label` skip unless they name
 /// `System RAM` (an unreadable RAM line breaks the bound, so the
 /// whole input quarantines); with no RAM range the span is
-/// unknown.
-fn ram_span(text: &str) -> Result<(u64, u64), ()> {
+/// unknown. A RAM line of all zeros is masked by the kernel
+/// (no CAP_SYS_ADMIN), not one page: the span is `hidden`.
+fn ram_span(text: &str) -> Result<(u64, u64), &'static str> {
     let mut min: Option<u64> = None;
     let mut max: Option<u64> = None;
     for line in text.lines() {
@@ -763,7 +764,7 @@ fn ram_span(text: &str) -> Result<(u64, u64), ()> {
             Some(pair) => pair,
             None => {
                 if label.to_ascii_lowercase().contains("system ram") {
-                    return Err(());
+                    return Err("unparseable");
                 }
                 continue;
             }
@@ -772,7 +773,7 @@ fn ram_span(text: &str) -> Result<(u64, u64), ()> {
             Ok(value) => value,
             Err(_) => {
                 if label.to_ascii_lowercase().contains("system ram") {
-                    return Err(());
+                    return Err("unparseable");
                 }
                 continue;
             }
@@ -781,16 +782,19 @@ fn ram_span(text: &str) -> Result<(u64, u64), ()> {
             Ok(value) => value,
             Err(_) => {
                 if label.to_ascii_lowercase().contains("system ram") {
-                    return Err(());
+                    return Err("unparseable");
                 }
                 continue;
             }
         };
         if !label.to_ascii_lowercase().contains("system ram") || end < start {
             if label.to_ascii_lowercase().contains("system ram") && end < start {
-                return Err(());
+                return Err("unparseable");
             }
             continue;
+        }
+        if start == 0 && end == 0 {
+            return Err("hidden");
         }
         let low_slot = start / 4096;
         let high_slot = end.saturating_add(1).div_ceil(4096);
@@ -799,7 +803,7 @@ fn ram_span(text: &str) -> Result<(u64, u64), ()> {
     }
     match (min, max) {
         (Some(low), Some(high)) if high > low => Ok((low, high)),
-        _ => Err(()),
+        _ => Err("unparseable"),
     }
 }
 
@@ -924,7 +928,13 @@ pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, Traver
     let span = match String::from_utf8(iomem) {
         Ok(text) => match ram_span(&text) {
             Ok(span) => span,
-            Err(()) => {
+            Err("hidden") => {
+                return Err(TraversalRefusal {
+                    reason: "access-denied",
+                    detail: "direct-map-census: iomem ranges hidden".to_string(),
+                });
+            }
+            Err(_) => {
                 return Err(TraversalRefusal {
                     reason: "quarantined",
                     detail: "direct-map-census: unparseable iomem RAM span".to_string(),
@@ -1759,6 +1769,22 @@ mod tests {
         assert!(ram_span("00000000-00000fff : reserved\n").is_err());
         assert!(ram_span("bogus : System RAM\n").is_err());
         assert!(ram_span("00100000-00000fff : System RAM\n").is_err());
+    }
+
+    #[test]
+    fn masked_iomem_is_hidden_not_one_page() {
+        let all = "00000000-00000000 : Reserved\n\
+            00000000-00000000 : System RAM\n\
+            00000000-00000000 : System RAM\n";
+        assert_eq!(ram_span(all), Err("hidden"));
+        for some in [
+            "00001000-0009fbff : System RAM\n00000000-00000000 : System RAM\n",
+            "00000000-00000000 : System RAM\n00001000-0009fbff : System RAM\n",
+        ] {
+            assert_eq!(ram_span(some), Err("hidden"));
+        }
+        // RAM may start at zero.
+        assert_eq!(ram_span("00000000-0009ffff : System RAM\n"), Ok((0, 160)));
     }
 
     #[test]
