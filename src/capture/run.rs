@@ -2626,6 +2626,56 @@ pub(crate) fn journal_owned_module_stable() -> bool {
     false
 }
 
+/// The guest verdict admission read, as the capture header records it.
+/// An unread verdict stays unknown.
+fn rebound_guest(tech: &str, conflict: &str) -> GuestInfo {
+    GuestInfo {
+        tech: if tech.is_empty() { "unknown" } else { tech }.to_string(),
+        signals: Vec::new(),
+        asserted: false,
+        conflict: conflict.to_string(),
+    }
+}
+
+/// Collector settings for a journal-only run.
+pub(crate) fn journal_only_config(
+    root: &str,
+    opts: &RecordOptions,
+    ready: &JournalReadiness,
+    exercise: Option<String>,
+) -> CollectorConfig {
+    let mut cfg = CollectorConfig {
+        duration_s: opts.duration_s,
+        max_events_bytes: opts.max_events_bytes,
+        output: opts.output.clone(),
+        profile_id: ready.profile_id.clone(),
+        pid: std::process::id() as i64,
+        has_journal: true,
+        journal_only: true,
+        journal_callers: opts.journal_callers,
+        journal_profile: ready.profile_id.clone(),
+        journal_evidence_class: ready.evidence_class.clone(),
+        strict: opts.strict,
+        has_attempt: false,
+        guest: rebound_guest(&ready.evidence.guest_tech, &ready.evidence.guest_conflict),
+        ..Default::default()
+    };
+    if let Some(boot_id) = read_boot_id(root) {
+        cfg.has_boot_id = true;
+        cfg.boot_id = boot_id;
+    }
+    cfg.evidence.push(value_item(
+        "kernel.release".to_string(),
+        ready.evidence.release.clone(),
+    ));
+    push_journal_evidence(&mut cfg.evidence, &ready.profile_id, &ready.evidence);
+    if let Some(text) = exercise {
+        cfg.evidence
+            .push(value_item("journal.exercise".to_string(), text));
+    }
+    cfg
+}
+
 /// Budget and time-namespace gates mirror the ordinary path;
 /// ordinary profiles and receipts do not apply (the kernel
 /// floor already applied at admission; capability failures
@@ -2668,34 +2718,7 @@ fn run_journal_only<W: WriterSource>(
             trusted: true,
         };
     }
-    let mut cfg = CollectorConfig {
-        duration_s: opts.duration_s,
-        max_events_bytes: opts.max_events_bytes,
-        output: opts.output.clone(),
-        profile_id: ready.profile_id.clone(),
-        pid: std::process::id() as i64,
-        has_journal: true,
-        journal_only: true,
-        journal_callers: opts.journal_callers,
-        journal_profile: ready.profile_id.clone(),
-        journal_evidence_class: ready.evidence_class.clone(),
-        strict: opts.strict,
-        has_attempt: false,
-        ..Default::default()
-    };
-    if let Some(boot_id) = read_boot_id(root) {
-        cfg.has_boot_id = true;
-        cfg.boot_id = boot_id;
-    }
-    cfg.evidence.push(value_item(
-        "kernel.release".to_string(),
-        ready.evidence.release.clone(),
-    ));
-    push_journal_evidence(&mut cfg.evidence, &ready.profile_id, &ready.evidence);
-    if let Some(text) = exercise {
-        cfg.evidence
-            .push(value_item("journal.exercise".to_string(), text));
-    }
+    let cfg = journal_only_config(root, opts, &ready, exercise);
     let mut kernel =
         AyaKernel::with_channels(Vec::new(), "", "", Vec::new(), false, Vec::new(), false);
     let mut journal = NativeJournalKernel::new();
@@ -2716,6 +2739,38 @@ fn run_journal_only<W: WriterSource>(
         &mut signal,
         writer,
     )
+}
+
+/// Collector settings for a host-only run.
+pub(crate) fn host_only_config(
+    root: &str,
+    opts: &RecordOptions,
+    ready: &HostReadiness,
+) -> CollectorConfig {
+    let mut cfg = CollectorConfig {
+        duration_s: opts.duration_s,
+        max_events_bytes: opts.max_events_bytes,
+        output: opts.output.clone(),
+        profile_id: ready.profile_id.clone(),
+        pid: std::process::id() as i64,
+        strict: opts.strict,
+        has_attempt: false,
+        host_loader: host_loader_for_bin(&ready.bin),
+        host_cell: ready.cell.clone(),
+        host_profile: ready.profile_id.clone(),
+        guest: rebound_guest(&ready.evidence.guest_tech, &ready.evidence.guest_conflict),
+        ..Default::default()
+    };
+    if let Some(boot_id) = read_boot_id(root) {
+        cfg.has_boot_id = true;
+        cfg.boot_id = boot_id;
+    }
+    cfg.evidence.push(value_item(
+        "kernel.release".to_string(),
+        ready.evidence.release.clone(),
+    ));
+    push_host_evidence(&mut cfg.evidence, &ready.profile_id, &ready.evidence);
+    cfg
 }
 
 /// Host-only execution: the admitted bin object loads
@@ -2758,28 +2813,7 @@ fn run_host_only<W: WriterSource>(
             trusted: true,
         };
     }
-    let mut cfg = CollectorConfig {
-        duration_s: opts.duration_s,
-        max_events_bytes: opts.max_events_bytes,
-        output: opts.output.clone(),
-        profile_id: ready.profile_id.clone(),
-        pid: std::process::id() as i64,
-        strict: opts.strict,
-        has_attempt: false,
-        host_loader: host_loader_for_bin(&ready.bin),
-        host_cell: ready.cell.clone(),
-        host_profile: ready.profile_id.clone(),
-        ..Default::default()
-    };
-    if let Some(boot_id) = read_boot_id(root) {
-        cfg.has_boot_id = true;
-        cfg.boot_id = boot_id;
-    }
-    cfg.evidence.push(value_item(
-        "kernel.release".to_string(),
-        ready.evidence.release.clone(),
-    ));
-    push_host_evidence(&mut cfg.evidence, &ready.profile_id, &ready.evidence);
+    let cfg = host_only_config(root, opts, &ready);
     let mut host = NativeHost::new();
     host.setup(elf, host_loader_for_bin(&ready.bin));
     host.set_preflighted_birth(ready.birth_offset);

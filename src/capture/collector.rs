@@ -21528,6 +21528,81 @@ mod tests {
         }
     }
 
+    /// A journal-only run records the platform its admission saw:
+    /// the header and the provenance never disagree.
+    #[test]
+    fn journal_only_snp_session_keeps_the_known_platform() {
+        use crate::capture::journal_admission::{JournalReadiness, JournalRuntimeEvidence};
+        use crate::capture::run::{RecordOptions, journal_only_config};
+        for (tech, conflict, mode, detection) in [
+            ("snp", "", "sev_snp", "kernel_reported"),
+            ("tdx", "", "tdx", "kernel_reported"),
+            ("ordinary", "", "none", "kernel_reported"),
+            ("unknown", "nodes disagree", "unknown", "conflicting"),
+            ("", "", "unknown", "unverified"),
+        ] {
+            let tmp = TestDir::create("memveil-journal-platform").expect("mkdtemp");
+            let opts = RecordOptions {
+                duration_s: 0,
+                max_events_bytes: 134217728,
+                output: format!("{}/cap", tmp.as_str()),
+                ..Default::default()
+            };
+            let ready = JournalReadiness {
+                profile_id: "matrix-journal".to_string(),
+                evidence_class: "source_reviewed_provisional".to_string(),
+                evidence: JournalRuntimeEvidence {
+                    guest_tech: tech.to_string(),
+                    guest_conflict: conflict.to_string(),
+                    ..Default::default()
+                },
+            };
+            let twin = QRun::base("journal-platform");
+            let mut collector =
+                Collector::new(journal_only_config(tmp.as_str(), &opts, &ready, None));
+            let result = collector.run_with_journal(
+                &mut twin.kernel(),
+                &mut SilentJournal,
+                &mut NativeLifetimes::new(),
+                &mut NativeDma::new(),
+                &mut NativeBuffers::new(),
+                &mut twin.clock(),
+                &mut ScriptSignal::new(),
+                &mut ScriptWriter::new(),
+            );
+            assert_eq!(result.exit_code, 0, "{tech}: {}", result.diagnostic);
+            let text = read_text(&format!("{}/cap/session.json", tmp.as_str()));
+            let session = parse_session(text.as_bytes()).expect("session parses");
+            assert_eq!(session.env_mode, mode, "{tech}");
+            assert_eq!(session.env_detection, detection, "{tech}");
+        }
+    }
+
+    /// The host-only run carries the same verdict into the header.
+    #[test]
+    fn host_only_snp_config_keeps_the_known_platform() {
+        use crate::capture::host::{HostReadiness, HostRuntimeEvidence};
+        use crate::capture::run::{RecordOptions, host_only_config};
+        let ready = HostReadiness {
+            profile_id: "host".to_string(),
+            evidence_class: "source_reviewed_provisional".to_string(),
+            evidence: HostRuntimeEvidence {
+                guest_tech: "snp".to_string(),
+                ..Default::default()
+            },
+            cell: "sev-snp".to_string(),
+            bin: String::new(),
+            sources: Vec::new(),
+            epoch: 1,
+            asserted: false,
+            birth_offset: 0,
+            format_offsets: Vec::new(),
+        };
+        let cfg = host_only_config("/nonexistent", &RecordOptions::default(), &ready);
+        assert_eq!(env_mode_for(&cfg.guest), "sev_snp");
+        assert_eq!(detection_for(&cfg.guest), "kernel_reported");
+    }
+
     /// S5: a journal leg forces terminal partial after a complete
     /// stop.
     ///
