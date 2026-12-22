@@ -1126,17 +1126,26 @@ pub fn summary_lines<E: Fn(&str) -> String>(
         Some(n) => human_bytes(n),
         None => "withheld".to_string(),
     };
+    // A source nobody selected has no count to withhold.
+    let unrecorded = !attempts_known
+        && rep
+            .caps
+            .iter()
+            .any(|c| c.name == "bounce_attempts" && c.status == "unavailable");
+    let window = (rep.window_end_ns >= rep.window_start_ns)
+        .then(|| human_seconds(rep.window_end_ns - rep.window_start_ns));
+    let invalid = "invalid recorded window";
     let mut lines = Vec::new();
-    if rep.window_end_ns < rep.window_start_ns {
-        lines.push(format!(
-            "summary: attempts {attempts}, requested bytes {bytes} (window unavailable: invalid recorded window)"
-        ));
-    } else {
-        lines.push(format!(
-            "summary: attempts {attempts}, requested bytes {bytes} in {}",
-            human_seconds(rep.window_end_ns - rep.window_start_ns)
-        ));
-    }
+    lines.push(match (unrecorded, window) {
+        (true, Some(window)) => format!("summary: window {window}"),
+        (true, None) => format!("summary: window unavailable: {invalid}"),
+        (false, Some(window)) => {
+            format!("summary: attempts {attempts}, requested bytes {bytes} in {window}")
+        }
+        (false, None) => format!(
+            "summary: attempts {attempts}, requested bytes {bytes} (window unavailable: {invalid})"
+        ),
+    });
     if rep.devices.is_empty() {
         lines.push("summary devices: none recorded".to_string());
     } else {
@@ -3202,6 +3211,36 @@ mod tests {
                 .iter()
                 .any(|n| n.contains("768 pools withheld from per-pool rows"))
         );
+    }
+
+    #[test]
+    fn attempts_line_only_when_attempts_were_recorded() {
+        let mut rep = analyze_fixture("tests/fixtures/reader/census-directmap-synthetic");
+        let lines = summary_lines(&rep, escape_text, "");
+        assert!(
+            !lines.iter().any(|l| l.starts_with("summary: attempts")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines[0],
+            format!(
+                "summary: window {}",
+                human_seconds(rep.window_end_ns - rep.window_start_ns)
+            )
+        );
+        rep.window_end_ns = 0;
+        rep.window_start_ns = 1;
+        assert_eq!(
+            summary_lines(&rep, escape_text, "")[0],
+            "summary: window unavailable: invalid recorded window"
+        );
+        // A selected source that counted nothing still says so.
+        for cap in &mut rep.caps {
+            if cap.name == "bounce_attempts" {
+                cap.status = "partial".to_string();
+            }
+        }
+        assert!(summary_lines(&rep, escape_text, "")[0].starts_with("summary: attempts withheld"));
     }
 
     #[test]

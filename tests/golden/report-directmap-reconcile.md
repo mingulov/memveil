@@ -1,6 +1,6 @@
 # Memveil report `synthetic-census-directmap-pair`
 
-- summary: attempts withheld, requested bytes withheld in 0.01 s
+- summary: window 0.01 s
 - summary devices: none recorded
 - summary pool: used unavailable of unavailable capacity
 - summary scope: proves nothing (attempts uncounted); does not prove bouncing occurred, bytes moved, or DMA ran
