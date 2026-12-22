@@ -4,7 +4,7 @@
 //! Usage:
 //!   memveil-release-entry payload-closure --bundle B --deb D --rpm R [--manifest M]
 //!   memveil-release-entry sbom-emit --manifest M --bundle B --deb D --rpm R
-//!       --lock L --ebpf-lock E --out S
+//!       --archive A --program P --lock L --ebpf-lock E --out S
 //! `payload-closure` prints the canonical JSON closure to stdout;
 //! `sbom-emit` writes the SPDX document once. Exit 0 on success, 1
 //! on a verification failure, 2 on invalid usage.
@@ -19,7 +19,7 @@ use std::path::PathBuf;
 const USAGE: &str = "usage: memveil-release-entry payload-closure \
     --bundle B --deb D --rpm R [--manifest M]\n       \
     memveil-release-entry sbom-emit --manifest M --bundle B --deb D --rpm R \
-    --lock L --ebpf-lock E --out S [--created EPOCH]\n";
+    --archive A --program P --lock L --ebpf-lock E --out S [--created EPOCH]\n";
 
 fn usage_error(detail: &str) -> ! {
     eprintln!("memveil-release-entry: {detail}\n{USAGE}");
@@ -93,6 +93,8 @@ fn sbom_emit(argv: &[String]) {
             "--bundle",
             "--deb",
             "--rpm",
+            "--archive",
+            "--program",
             "--lock",
             "--ebpf-lock",
             "--out",
@@ -108,6 +110,8 @@ fn sbom_emit(argv: &[String]) {
         &required(&flags, "--bundle"),
         &required(&flags, "--deb"),
         &required(&flags, "--rpm"),
+        &required(&flags, "--archive"),
+        &required(&flags, "--program"),
         &required(&flags, "--lock"),
         &required(&flags, "--ebpf-lock"),
         &required(&flags, "--out"),

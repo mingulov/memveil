@@ -53,8 +53,7 @@ MANIFEST = os.path.join(REPO, "dist",
 BUNDLE_CLOSURE = ("bin/memveil",
                   "bpf/swiotlb_attempt.bpf.o",
                   "bpf/swiotlb_lifecycle.bpf.o",
-                  "bpf/swiotlb_copy.bpf.o",
-                  "lib/memveil/libgcc_s.so.1")
+                  "bpf/swiotlb_copy.bpf.o")
 
 
 def _require_closure(files, where):
@@ -346,9 +345,7 @@ def test_bundle_three_phase_capture():
                          ("attempt_sha",
                           "bpf/swiotlb_attempt.bpf.o"),
                          ("lc_sha", "bpf/swiotlb_lifecycle.bpf.o"),
-                         ("cp_sha", "bpf/swiotlb_copy.bpf.o"),
-                         ("libgcc_sha",
-                          "lib/memveil/libgcc_s.so.1")):
+                         ("cp_sha", "bpf/swiotlb_copy.bpf.o")):
             assert bundle[key] == files[rel], key
         workload = json.loads(got["workload.json"].read_text())
         assert workload["ping_tx"] == 200, workload

@@ -6,8 +6,8 @@
 //! scriptlet/pinning assertions of `test_deb.py`'s spec section
 //! to run against the Rust-built .rpm and
 //! `packaging/rpm/memveil.spec`, adjusting only for the
-//! known deltas: no bridge (Requires is the glibc floor
-//! alone), no conda texts or libbpf-mojo dirs, no Source1.
+//! known deltas: one static program (no Requires at all), no
+//! conda texts or libbpf-mojo dirs, no Source1.
 //! The install journeys run here: a native
 //! install/verify/run/uninstall smoke through the shared
 //! journey legs (serialized with the .deb journey via the
@@ -90,27 +90,6 @@ fn repo_tree_files(root: &std::path::Path, subdir: &str, suffix: &str) -> BTreeS
     found
 }
 
-/// glibc floor derived from the .rpm payload (binary + lib/*.so*).
-fn rpm_payload_floor(rpm: &std::path::Path) -> (u32, u32) {
-    let root = h::rpm_extract(rpm, "rpm-floor");
-    let libdir = root.join("usr").join("lib").join("memveil");
-    let mut elfs = vec![root.join("usr").join("bin").join("memveil")];
-    let mut libs: Vec<std::path::PathBuf> = fs::read_dir(&libdir)
-        .expect("libdir")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(".so"))
-        })
-        .collect();
-    libs.sort();
-    elfs.extend(libs);
-    assert!(elfs.len() > 1);
-    h::glibc_floor(&elfs)
-}
-
 fn need_rpm() -> bool {
     match j::tool_gate("rpm", h::tool_present("rpm"), "header pins need `rpm -qp`") {
         j::JourneyGate::Proceed => true,
@@ -161,14 +140,12 @@ fn rpm_header() {
 }
 
 #[test]
-fn rpm_manual_deps_only() {
+fn rpm_requires_nothing() {
     if !need_rpm() {
         return;
     }
     let rpm = h::ensure_rpm();
     let db = scratch_db("rpm-deps");
-    let (major, minor) = rpm_payload_floor(&rpm);
-    let want = format!("glibc >= {major}.{minor}");
     let out = h::rpm_query(&rpm, &db, &["-qp", "--requires"]);
     assert!(out.status.success());
     let requires: Vec<String> = String::from_utf8_lossy(&out.stdout)
@@ -176,23 +153,8 @@ fn rpm_manual_deps_only() {
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    assert!(requires.contains(&want), "{requires:?}");
-    for token in [
-        "libgcc",
-        "libbpf_mojo",
-        "libc.so",
-        "libm.so",
-        "ld-linux",
-        "libelf",
-        "libz.so",
-    ] {
-        assert!(
-            !requires.iter().any(|line| line.contains(token)),
-            "Requires leaked {token}: {requires:?}"
-        );
-    }
     for line in &requires {
-        assert!(line.starts_with("rpmlib(") || *line == want, "{requires:?}");
+        assert!(line.starts_with("rpmlib("), "{requires:?}");
     }
     let out = h::rpm_query(&rpm, &db, &["-qp", "--provides"]);
     assert!(out.status.success());
@@ -227,23 +189,11 @@ fn rpm_file_list_exact() {
         .cloned()
         .collect();
     libs.remove("/usr/lib/memveil");
-    assert!(libs.contains("/usr/lib/memveil/libgcc_s.so.1"), "{libs:?}");
-    let bpf: BTreeSet<String> = libs
-        .iter()
-        .filter(|p| p.ends_with(".bpf.o"))
-        .cloned()
-        .collect();
     assert_eq!(
-        bpf,
-        BTreeSet::from(h::BPF_OBJECTS.map(|n| format!("/usr/lib/memveil/{n}")))
+        libs,
+        BTreeSet::from(h::BPF_OBJECTS.map(|n| format!("/usr/lib/memveil/{n}"))),
+        "only the BPF objects belong here"
     );
-    let rest: BTreeSet<String> = libs.difference(&bpf).cloned().collect();
-    assert!(!rest.is_empty(), "no shared libraries shipped");
-    for path in &rest {
-        let leaf = path.strip_prefix("/usr/lib/memveil/").unwrap();
-        assert!(!leaf.contains('/'), "{path}");
-        assert!(leaf.contains(".so"), "{path}");
-    }
     // Expected sets derive from the pristine checkout tree.
     let root = h::pristine_root();
     let (profile_rels, doc_rels): (Vec<String>, Vec<String>) = (
@@ -296,7 +246,10 @@ fn rpm_file_list_exact() {
             .collect()
     };
     let mut crates_files = BTreeSet::new();
-    let mut crates_dirs = BTreeSet::from(["/usr/share/doc/memveil/licenses/crates".to_string()]);
+    let mut crates_dirs = BTreeSet::from([
+        "/usr/share/doc/memveil/licenses/crates".to_string(),
+        "/usr/share/doc/memveil/licenses/toolchain".to_string(),
+    ]);
     for rel in &crate_rels {
         crates_files.insert(format!("/usr/share/doc/memveil/{rel}"));
         let parent = format!(
@@ -421,27 +374,12 @@ fn rpm_install_doctor_uninstall_smoke() {
         "memveil is already installed: remove it and rerun"
     );
     let _preexisting = j::refuse_retained_receipts(receipts);
-    // Non-rpm hosts (ubuntu CI) carry no `glibc` package for
-    // the spec's floor requirement to resolve against:
-    // install with --nodeps there so the journey still
-    // exercises install/verify/run/uninstall, with the
-    // dependency-resolution proof staying on the Fedora
-    // container leg (which runs in this same suite).
-    let nodeps = !h::run("rpm", &["-q", "glibc"], None).status.success();
-    if nodeps {
-        eprintln!("note: no rpm glibc provider on this host; journey installs with --nodeps");
-    }
     // Serialize with the sibling deb journey: both drive the
     // same installed tree and cargo runs suites in parallel.
     let _lock = j::install_lock();
     let (tmp, qdirs) = j::journey_scratch("rpm-journey");
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut install = vec!["-n", "rpm", "-i"];
-        if nodeps {
-            install.push("--nodeps");
-        }
-        install.push(rpm.to_str().unwrap());
-        let proc = h::run("sudo", &install, None);
+        let proc = h::run("sudo", &["-n", "rpm", "-i", rpm.to_str().unwrap()], None);
         assert!(
             proc.status.success(),
             "{}",
@@ -449,15 +387,7 @@ fn rpm_install_doctor_uninstall_smoke() {
         );
         let status = h::run("rpm", &["-q", "memveil"], None);
         assert!(status.status.success());
-        // A --nodeps install leaves the floor requirement
-        // unsatisfied by construction; verify files only
-        // there (dependency resolution is the Fedora
-        // container leg's proof, in this same suite).
-        let verify = if nodeps {
-            h::run("rpm", &["-V", "--nodeps", "memveil"], None)
-        } else {
-            h::run("rpm", &["-V", "memveil"], None)
-        };
+        let verify = h::run("rpm", &["-V", "memveil"], None);
         let verify_stdout = String::from_utf8_lossy(&verify.stdout).into_owned();
         let verify_stderr = String::from_utf8_lossy(&verify.stderr).into_owned();
         assert!(
@@ -466,7 +396,7 @@ fn rpm_install_doctor_uninstall_smoke() {
         );
         assert!(verify_stdout.is_empty());
         j::assert_receipts_installed(receipts);
-        j::assert_loader_closure();
+        h::assert_static(std::path::Path::new(j::INSTALLED_BIN));
         j::assert_doctor_and_version(&version);
         j::record_probe(&tmp);
         j::qualify_legs(&tmp, &qdirs, receipts);
@@ -490,13 +420,12 @@ fn rpm_install_doctor_uninstall_smoke() {
 
 const FEDORA_IMAGE: &str = "fedora:41";
 
-const JOURNEY_STEPS: [&str; 12] = [
+const JOURNEY_STEPS: [&str; 11] = [
     "dnf-install",
     "rpm-verify",
     "version",
     "receipts-dir",
-    "lib-load",
-    "runpath",
+    "static-program",
     "bpf",
     "no-elf-share",
     "man-completions",
@@ -704,6 +633,7 @@ fn spec_files_cover_fhs() {
     let licenses: BTreeSet<String> = fixed_files()
         .into_iter()
         .filter(|p| p.starts_with("/usr/share/doc/memveil/"))
+        .filter(|p| !p.contains("/licenses/toolchain/"))
         .collect();
     let man: BTreeSet<String> = fixed_files()
         .into_iter()
@@ -715,7 +645,6 @@ fn spec_files_cover_fhs() {
             "%defattr(-,root,root,-)",
             "/usr/bin/memveil",
             "%dir /usr/lib/memveil",
-            "/usr/lib/memveil/*.so*",
             "/usr/lib/memveil/*.bpf.o",
             "%dir /usr/share/memveil",
             "/usr/share/memveil/profiles/",
@@ -728,6 +657,7 @@ fn spec_files_cover_fhs() {
             "%dir /var/lib/memveil",
             "%dir /var/lib/memveil/receipts",
             "/usr/share/doc/memveil/licenses/crates/",
+            "/usr/share/doc/memveil/licenses/toolchain/",
         ]
         .map(str::to_string),
     );
@@ -773,44 +703,12 @@ fn spec_no_scriptlets_or_privilege() {
         text.lines().any(|l| l.trim() == "ExclusiveArch: x86_64"),
         "ExclusiveArch x86_64"
     );
-    // The Requires floor sync lives in spec_requires_derived
-    // (placeholder in the committed spec) plus
-    // rpm_manual_deps_only (built artifact vs the oracle).
 }
 
 #[test]
-fn spec_requires_derived() {
-    // The committed spec carries the floor placeholder, never a
-    // literal: package-rpm.py substitutes the floor it derives
-    // from the consumed bundle (shared .deb parser) and then
-    // re-verifies the built .rpm Requires against it, so neither
-    // side can drift. rpm_manual_deps_only pins the built
-    // artifact against the oracle; here the placeholder itself.
-    let text = spec_text();
-    let functional = text
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .filter(|l| l.contains("@MEMVEIL_GLIBC_FLOOR@"))
-        .count();
-    assert_eq!(
-        functional, 1,
-        "want exactly one functional floor placeholder"
-    );
-    let requires = text
-        .lines()
-        .find_map(|line| line.strip_prefix("Requires:").map(str::trim))
-        .expect("manual Requires missing (no auto-deps)");
-    assert_eq!(requires, "glibc >= @MEMVEIL_GLIBC_FLOOR@", "{requires}");
-    assert!(
-        !requires.contains("libelf") && !requires.contains("libz"),
-        "{requires}"
-    );
-    for line in text.lines().filter(|l| l.starts_with("Requires:")) {
-        assert!(
-            !line.chars().any(|c| c.is_ascii_digit()),
-            "literal version leaked into Requires: {line}"
-        );
-    }
+fn spec_declares_no_requires() {
+    // rpm_requires_nothing pins the built artifact.
+    assert!(!spec_text().lines().any(|l| l.starts_with("Requires")));
 }
 
 fn has_privileged_attr(text: &str) -> bool {
@@ -827,12 +725,8 @@ fn has_privileged_attr(text: &str) -> bool {
 }
 
 #[test]
-fn spec_private_lib_pinning() {
+fn spec_auto_deps_off() {
     let text = spec_text();
-    assert!(
-        text.to_lowercase().contains("bundled"),
-        "private-lib note must name bundled()"
-    );
     assert!(
         text.lines().any(|l| l.trim() == "AutoProv: no"),
         "AutoProv must be off"
@@ -888,10 +782,7 @@ fn spec_build_spells_pinned_inputs() {
     for name in h::BPF_OBJECTS {
         assert!(install.contains(name), "%install never stages {name}");
     }
-    assert!(
-        install.contains("libgcc_s.so.1"),
-        "%install never stages the closure lib"
-    );
+    assert!(!install.contains(".so"), "%install stages a shared library");
     // Every `%{` must close on the same macro.
     let mut rest = text.as_str();
     while let Some(pos) = rest.find("%{") {
@@ -902,11 +793,6 @@ fn spec_build_spells_pinned_inputs() {
 
 #[test]
 fn rpmspec_parse() {
-    // The committed spec carries the floor placeholder (which
-    // rpmspec rightly rejects standalone), so parse the derived
-    // form exactly as package-rpm.py feeds it to rpmbuild: the
-    // placeholder substituted with the oracle floor from the
-    // consumed bundle.
     let spec = h::packaging_dir().join("rpm").join("memveil.spec");
     assert!(spec.is_file());
     match j::tool_gate(
@@ -920,21 +806,7 @@ fn rpmspec_parse() {
             return;
         }
     }
-    // The floor derives from the bundle the .rpm consumed.
-    let set = h::ensure_tarball();
-    let binary = set.bundle.join("bin").join("memveil");
-    let lib = set.bundle.join("lib").join("memveil").join("libgcc_s.so.1");
-    let (major, minor) = h::glibc_floor(&[binary, lib]);
-    let text = fs::read_to_string(&spec).unwrap();
-    assert!(
-        text.contains("@MEMVEIL_GLIBC_FLOOR@"),
-        "committed spec lost its floor placeholder"
-    );
-    let derived = text.replace("@MEMVEIL_GLIBC_FLOOR@", &format!("{major}.{minor}"));
-    let tmp = h::scratch("rpmspec-parse");
-    let probe = tmp.join("memveil.spec");
-    fs::write(&probe, derived).unwrap();
-    let out = h::run("rpmspec", &["-P", probe.to_str().unwrap()], None);
+    let out = h::run("rpmspec", &["-P", spec.to_str().unwrap()], None);
     assert!(
         out.status.success(),
         "{}",

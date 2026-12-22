@@ -127,26 +127,11 @@ def digest(path):
             found.update(chunk)
     return found.hexdigest()
 
-def has_runtime_so(files):
-    """True when files{} carries a lib/memveil/*.so* member.
-
-    A bare prefix match would let a README satisfy the runtime
-    closure requirement; only a direct lib entry whose name
-    carries `.so` counts.
-    """
-    for name in files:
-        if not name.startswith("lib/memveil/"):
-            continue
-        rest = name[len("lib/memveil/"):]
-        if rest and "/" not in rest and ".so" in rest:
-            return True
-    return False
-
 def installed_file_path(name):
     """Installed destination of one bundle member in .deb/.rpm.
 
     Mirrors the deb packager mapping (and the reverse of the rpm
-    spec check): binary, closure lib, BPF inspection copies,
+    spec check): binary, BPF inspection copies,
     profiles, docs plus worked examples, and every license/notice
     text each have exactly one FHS destination. Anything else
     fails closed.
@@ -163,7 +148,7 @@ def installed_file_path(name):
     if name in ("LICENSE", "THIRD-PARTY-NOTICES.md") \
             or name.startswith(("LICENSES/", "licenses/")):
         return "usr/share/doc/memveil/" + name
-    if name == "bin/memveil" or name.startswith("lib/memveil/"):
+    if name == "bin/memveil":
         return "usr/" + name
     if name.startswith("bpf/"):
         return "usr/lib/memveil/" + name[4:]
@@ -208,8 +193,6 @@ def validate_manifest(doc):
         hexid(value)
         installed_file_path(name)
     require("bin/memveil" in doc["files"],
-            "missing required runtime component")
-    require(has_runtime_so(doc["files"]),
             "missing required runtime component")
     require({name for name in doc["files"]
              if name.startswith("bpf/")}

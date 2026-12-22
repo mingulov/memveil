@@ -1,17 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # memveil third-party system package: the same FHS layout the
-# .deb ships, so the installed binary resolves its runtime,
-# BPF inspection objects, and profiles with zero flags or
-# environment. The Rust userspace embeds its eBPF objects and
-# links the Aya loader statically: no bridge ships, and the
-# only private library is the pinned Debian libgcc (see
-# packaging/libgcc/PROVENANCE.txt).
+# .deb ships, so the installed binary resolves its BPF
+# inspection objects and profiles with zero flags or
+# environment. The program is one static executable, the same
+# bytes as in every other download, with its eBPF objects
+# embedded: no shared library ships.
 #
 # Build (on an x86-64 host with cargo, rpmbuild, and the
 # repository pin; this package is built outside the archive):
 #
-#   cargo build --release --locked --offline   # at the root
-#   scripts/package-tarball.py --out dist
+#   scripts/package-tarball.py --build --out dist
 #   scripts/package-rpm.py --work build/rpm --out dist \
 #       --bundle "$PWD/dist/memveil-0.6.0-dev"
 #
@@ -20,29 +18,16 @@
 # otherwise). A git-free source tree records revision "export"
 # in the bundle MANIFEST the build verifies.
 #
-# Private bundled libraries (bundled() convention): the single
-# libgcc_s.so.1 ships under /usr/lib/memveil for the FHS
-# RUNPATH only. Auto-provides are off so it never satisfies
-# other packages, auto-requires are off so the private SONAME
-# never leaks into the dependency set, and the system dep stays
-# manual exactly like the .deb (the versioned glibc floor the
-# staged ELF files require). The floor uses the portable
-# package-name form `glibc >= X.Y` rather than the
-# generator-spelled virtual `libc.so.6(GLIBC_X.Y)(64bit)`
-# provide; its value is the max need across ALL required libc
-# version nodes (numeric GLIBC_x.y plus ABI nodes -- see the
-# .deb derivation), derived by package-rpm.py from the consumed
-# bundle at build time: the Requires below carries the
-# @MEMVEIL_GLIBC_FLOOR@ placeholder (never a literal), which
-# the packager substitutes and then re-verifies against the
-# built .rpm (spec_requires_derived pins the placeholder).
+# No Requires: a static program needs nothing from the host.
+# Auto-requires and auto-provides stay off so the BPF objects
+# never add any; package-rpm.py refuses a built .rpm that
+# requires more than rpm's own features.
 # The AutoReq/AutoProv tags are the effective switch on rpm
 # >= 4.9 (the __find_* nil globals predate the fileattrs
 # generators and no longer suppress anything on their own);
 # the nils stay as belt and braces for old rpm.
-# No maintainer scriptlets: the private lib needs no
-# ldconfig and no collection runs at install. No file
-# capabilities and no set-uid bits anywhere.
+# No maintainer scriptlets: no collection runs at install. No
+# file capabilities and no set-uid bits anywhere.
 %global __find_provides %{nil}
 %global __find_requires %{nil}
 AutoProv: no
@@ -69,9 +54,7 @@ Summary: guest-side memory sharing and I/O tracing for x86-64 Linux
 License: GPL-3.0-or-later AND GPL-2.0-only
 ExclusiveArch: x86_64
 Source0: memveil-%{version}.tar.gz
-BuildRequires: binutils
 BuildRequires: python3
-Requires: glibc >= @MEMVEIL_GLIBC_FLOOR@
 
 %description
 MemVeil helps investigate which I/O paths a Linux guest uses to
@@ -125,11 +108,9 @@ EOF
 %install
 B="${MEMVEIL_CANONICAL_BUNDLE:?Canonical bundle directory is required}"
 test -f "$B/bin/memveil" || exit 1
-test -f "$B/lib/memveil/libgcc_s.so.1" || exit 1
 test -f "$B/profiles/manifest.txt" || exit 1
 install -D -m0755 "$B/bin/memveil" "%{buildroot}/usr/bin/memveil"
 mkdir -p "%{buildroot}/usr/lib/memveil"
-cp -rp "$B"/lib/memveil/*.so* "%{buildroot}/usr/lib/memveil/"
 for obj in swiotlb_attempt.bpf.o swiotlb_lifecycle.bpf.o \
     swiotlb_copy.bpf.o conversion_journal.bpf.o direct_map.bpf.o \
     lifetimes.bpf.o dma.bpf.o shared_buffers.bpf.o \
@@ -154,8 +135,9 @@ License: GPL-3.0-or-later
  The MemVeil sources are available under GPL-3.0-or-later; the full
  license text is in LICENSE. On Debian systems the GPL-3 text is
  also in /usr/share/common-licenses/GPL-3. BPF objects are
- GPL-2.0-only (LICENSES/). The shipped libgcc runtime library is
- GPL-3.0-only WITH GCC-exception-3.1 (licenses/), with notices in
+ GPL-2.0-only (LICENSES/). The program also contains musl, LLVM
+ libunwind, the Rust standard library and GCC startup objects;
+ their texts are in licenses/, with notices in
  THIRD-PARTY-NOTICES.md.
 EOF
 for text in LICENSE THIRD-PARTY-NOTICES.md; do
@@ -197,10 +179,7 @@ def source(installed):
     if installed == "usr/bin/memveil":
         return "bin/memveil"
     if installed.startswith("usr/lib/memveil/"):
-        leaf = installed[len("usr/lib/memveil/"):]
-        if leaf.endswith(".bpf.o"):
-            return "bpf/" + leaf
-        return "lib/memveil/" + leaf
+        return "bpf/" + installed[len("usr/lib/memveil/"):]
     if installed.startswith("usr/share/memveil/profiles/"):
         return "profiles/" + installed[len("usr/share/memveil/profiles/"):]
     if installed.startswith("usr/share/memveil/docs/examples/"):
@@ -239,7 +218,6 @@ EOF
 %files
 %defattr(-,root,root,-)
 %dir /usr/lib/memveil
-/usr/lib/memveil/*.so*
 /usr/lib/memveil/*.bpf.o
 /usr/bin/memveil
 %dir /usr/share/memveil
@@ -257,6 +235,7 @@ EOF
 /usr/share/doc/memveil/licenses/GPL-3.0.txt
 /usr/share/doc/memveil/licenses/RUNTIME.LIBRARY.EXCEPTION
 /usr/share/doc/memveil/licenses/crates/
+/usr/share/doc/memveil/licenses/toolchain/
 /usr/share/man/man1/memveil.1
 /usr/share/man/man1/memveil-record.1
 /usr/share/man/man1/memveil-report.1

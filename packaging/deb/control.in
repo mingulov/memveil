@@ -3,7 +3,6 @@ Version: @UPSTREAM@-1
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: @DEPENDS@
 Maintainer: Denis Mingulov <denis@mingulov.com>
 Description: guest-side memory sharing and I/O tracing for x86-64 Linux
  MemVeil helps investigate which I/O paths a Linux guest uses to

@@ -150,11 +150,11 @@ texts in `LICENSES/`). The BPF objects are
 MemVeil's own GPL-2.0-only builds. The
 runtime closure's third-party components are
 listed per file with texts in
-`THIRD-PARTY-NOTICES.md`: the vendored libgcc is
-GPL-3.0-only WITH GCC-exception-3.1, and each
+`THIRD-PARTY-NOTICES.md`: the static program holds
+musl, LLVM libunwind, the Rust standard library and
+GCC startup objects, with texts in `licenses/`, and each
 crates.io dependency carries its staged text. The
-product links no libbpf and ships no toolchain
-runtime. This section,
+product links no libbpf. This section,
 `LICENSE`, `LICENSES/`, and the notices
 file together are the licence answer; if
 they disagree, the staged texts win.

@@ -2,19 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build the third-party memveil .deb from the Rust owner bundle.
 
-Runs scripts/package-tarball.py (pinned Cargo closure,
-checked lib set, license texts, MANIFEST.json) and rearranges
+Runs scripts/package-tarball.py (pinned Cargo closure, one
+static program, license texts, MANIFEST.json) and rearranges
 the staged tree into the installed FHS layout the discovery
 code resolves with zero flags or environment::
 
-    usr/bin/memveil                 binary (RUNPATH $ORIGIN/../lib/memveil),
-                                    stripped
-    usr/lib/memveil/*.so*           Rust closure (the pinned Debian
-                                    libgcc_s only), stripped
-                                    (--strip-unneeded)
+    usr/bin/memveil                 the static program, the same bytes as
+                                    in every other download
     usr/lib/memveil/*.bpf.o         Aya BPF inspection objects (attempt,
                                     lifecycle, copy, journal,
-                                    direct-map) beside the runtime:
+                                    direct-map) outside /usr/share:
                                     arch-dependent ELF under /usr/share
                                     is a packaging error
     usr/share/memveil/profiles/     manifest plus shipped profiles
@@ -37,16 +34,13 @@ code resolves with zero flags or environment::
     memveil                         false positive, uncompressed man)
     var/lib/memveil/receipts/       empty state dir (0755 root:root)
 
-Control notes: manual ``Depends: libc6 (>= X.Y)`` (the libc6
-floor is derived at build time from the staged ELF files,
-never hardcoded; the private libgcc needs no system
-counterpart); no maintainer scripts (the private lib needs no
-ldconfig, no collection runs at install); DEBIAN/md5sums is
-generated over the payload for dpkg --verify; no setuid bits
-or file capabilities. X-Memveil-Revision records the exact
-source, X-Memveil-Cargo-Lock the Cargo.lock bytes, and
-X-Memveil-Build-Tools the assembly dpkg-deb version and the
-canonical payload normalizer patchelf version.
+Control notes: no ``Depends`` (the program is static); no
+maintainer scripts (no collection runs at install);
+DEBIAN/md5sums is generated over the payload for dpkg
+--verify; no setuid bits or file capabilities.
+X-Memveil-Revision records the exact source,
+X-Memveil-Cargo-Lock the Cargo.lock bytes, and
+X-Memveil-Build-Tools the assembly dpkg-deb version.
 
 Third-party origin: this package is built outside the archive
 from the MemVeil sources with the pinned Rust toolchain.
@@ -67,8 +61,8 @@ Usage: scripts/package-deb.py [--out DIR] [--tag STEM] [--bundle DIR]
       without --bundle (see package-tarball.py)
 
 Requires a clean tree (enforced by the bundle build) when
---bundle is omitted. Consuming --bundle requires only Python,
-readelf and dpkg-deb; no compiler or ELF rewrite runs.
+--bundle is omitted. Consuming --bundle requires only Python
+and dpkg-deb; no compiler or ELF rewrite runs.
 """
 
 import hashlib
@@ -104,8 +98,6 @@ BPF_OBJECTS = (
     "loss_check.bpf.o",
 )
 
-CLOSURE_LIB = "libgcc_s.so.1"
-
 
 def fail(message):
     print("package-deb: %s" % message, file=sys.stderr)
@@ -118,76 +110,6 @@ def run(argv, **kwargs):
         text=True, **kwargs,
     )
     return proc
-
-
-# Non-numeric libc version nodes and the glibc release that first
-# provides each. `GLIBC_ABI_GNU2_TLS` (a static-TLS ABI the former
-# toolchain libgcc required) arrives with glibc 2.40: with that
-# provider the same payload bytes failed at `version` under a
-# glibc 2.39 loader (`version GLIBC_ABI_GNU2_TLS not found`) and
-# ran under 2.40, so a numeric-only floor would have
-# under-declared. The pinned Debian provider carries no ABI
-# nodes; this table stays as the fail-closed guard when a future
-# need appears. An unknown `GLIBC_ABI_*` need fails the package
-# until this table learns its introducing release (prove it on
-# the oldest providing loader).
-GLIBC_ABI_FLOORS = {
-    "GLIBC_ABI_GNU2_TLS": (2, 40),
-}
-
-
-def parse_glibc_floor(version_info):
-    """Max libc need in readelf -V output, as (x, y) or None.
-
-    Pure parser over the `.gnu.version_r` listing: every
-    `GLIBC_<major>.<minor>` token is a minimum libc the
-    file must load against, so the max wins, and every
-    `GLIBC_ABI_*` token maps through GLIBC_ABI_FLOORS to
-    its introducing release. Non-glibc tokens (ELFUTILS_,
-    GCC_, GLIBC_PRIVATE) never match. Unknown ABI nodes
-    fail closed via `fail`.
-    """
-    floor = None
-    for major, minor in re.findall(r"GLIBC_(\d+)\.(\d+)",
-                                   version_info):
-        need = (int(major), int(minor))
-        if floor is None or need > floor:
-            floor = need
-    for token in sorted(set(re.findall(r"GLIBC_ABI_[A-Z0-9_]+",
-                                       version_info))):
-        if token not in GLIBC_ABI_FLOORS:
-            fail("unknown libc ABI need %s: extend GLIBC_ABI_FLOORS "
-                 "with its introducing release" % token)
-        need = GLIBC_ABI_FLOORS[token]
-        if floor is None or need > floor:
-            floor = need
-    return floor
-
-
-def glibc_floor(paths):
-    """Max libc need across staged ELF files, as "X.Y".
-
-    Runs readelf -V over the staged binary plus every
-    shipped .so and takes the max over numeric and ABI
-    needs alike, so the Depends libc6 floor always
-    matches the bytes being shipped, never a stale
-    literal. Fails closed when readelf fails, when no
-    libc need is found, or when an unknown ABI node
-    appears.
-    """
-    floor = None
-    for path in sorted(paths):
-        proc = run(["readelf", "-V", path])
-        if proc.returncode != 0:
-            fail("readelf -V failed on %s:\n%s"
-                 % (path, proc.stderr))
-        need = parse_glibc_floor(proc.stdout)
-        if need is not None and (floor is None or need > floor):
-            floor = need
-    if floor is None:
-        fail("no GLIBC version need in staged ELF: %s"
-             % sorted(paths))
-    return "%d.%d" % floor
 
 
 def sha256_file(path):
@@ -378,13 +300,12 @@ def read_template(name):
         fail("packaging template unreadable: %s (%s)" % (name, exc))
 
 
-def control_text(upstream, depends, memveil_rev, cargo_lock,
+def control_text(upstream, memveil_rev, cargo_lock,
                  build_tools):
     """DEBIAN/control rendered from control.in (no tokens survive)."""
     text = read_template("control.in")
     for token, value in (
             ("@UPSTREAM@", upstream),
-            ("@DEPENDS@", depends),
             ("@REVISION@", memveil_rev),
             ("@CARGO_LOCK@", cargo_lock),
             ("@BUILD_TOOLS@", build_tools)):
@@ -420,16 +341,12 @@ def verify_bundle(bundle):
             fail("bundle payload missing: %s" % rel)
         if sha256_file(full) != want:
             fail("bundle payload differs from MANIFEST: %s" % rel)
-    for key in ("cargo", "packaging_tools"):
-        if key not in manifest:
-            fail("bundle MANIFEST lacks %s" % key)
     try:
-        patchelf = manifest["packaging_tools"]["patchelf"]["version"]
         lock = manifest["cargo"]["lock_sha256"]
     except (KeyError, TypeError):
-        fail("bundle MANIFEST lacks tool/cargo identity")
-    if not patchelf or not lock:
-        fail("bundle MANIFEST lacks tool/cargo identity")
+        lock = None
+    if not lock:
+        fail("bundle MANIFEST lacks cargo identity")
     return manifest
 
 
@@ -437,7 +354,7 @@ def installed_file_path(name):
     """Installed destination of one bundle member.
 
     Port of the Mojo packager's mapping (and the reverse of
-    the .rpm spec's source()): binary, closure lib, BPF
+    the .rpm spec's source()): binary, BPF
     inspection copies, profiles, docs plus worked examples,
     and every license/notice text each have exactly one FHS
     destination. Anything else fails closed.
@@ -454,7 +371,7 @@ def installed_file_path(name):
     if name in ("LICENSE", "THIRD-PARTY-NOTICES.md") \
             or name.startswith(("LICENSES/", "licenses/")):
         return "usr/share/doc/memveil/" + name
-    if name == "bin/memveil" or name.startswith("lib/memveil/"):
+    if name == "bin/memveil":
         return "usr/" + name
     if name.startswith("bpf/"):
         return "usr/lib/memveil/" + name[4:]
@@ -615,8 +532,6 @@ def main(argv):
              "(--root/--binary/--bpf-dir/--build)")
     if shutil.which("dpkg-deb") is None:
         fail("dpkg-deb is required to assemble the .deb")
-    if shutil.which("readelf") is None:
-        fail("readelf is required to verify the FHS binary")
     build_tools = "dpkg-deb=%s" % tool_line(["dpkg-deb", "--version"])
 
     work = tempfile.mkdtemp(prefix="memveil-deb-")
@@ -639,8 +554,6 @@ def main(argv):
                 package_version(manifest["engine_version"]))
         except ValueError as err:
             fail(str(err))
-        build_tools += "; patchelf=" + manifest[
-            "packaging_tools"]["patchelf"]["version"]
         memveil_rev = manifest["memveil_revision"]
         cargo_lock = manifest["cargo"]["lock_sha256"]
         if stem is None:
@@ -665,12 +578,6 @@ def main(argv):
         for path in (bindir, libdir, profdir, docdir, licdir,
                      receipts, debdir):
             os.makedirs(path)
-
-        for name in sorted(os.listdir(os.path.join(bundle, "lib", "memveil"))):
-            shutil.copy2(os.path.join(bundle, "lib", "memveil", name),
-                         os.path.join(libdir, name))
-        if not os.path.isfile(os.path.join(libdir, CLOSURE_LIB)):
-            fail("staged lib/ lacks the closure library")
 
         binary = os.path.join(bindir, "memveil")
         shutil.copy2(os.path.join(bundle, "bin", "memveil"), binary)
@@ -755,17 +662,9 @@ def main(argv):
         os.makedirs(overdir)
         with open(os.path.join(overdir, "memveil"), "w") as handle:
             handle.write(read_template("lintian-overrides"))
-        staged_elf = [binary]
-        for name in sorted(os.listdir(libdir)):
-            if re.fullmatch(r"[^/]+\.so(\..*)?", name) \
-                    and os.path.isfile(
-                        os.path.join(libdir, name)):
-                staged_elf.append(os.path.join(libdir, name))
-        depends = "libc6 (>= %s)" % glibc_floor(staged_elf)
         with open(os.path.join(debdir, "control"), "w") as handle:
-            handle.write(control_text(upstream, depends,
-                                      memveil_rev, cargo_lock,
-                                      build_tools))
+            handle.write(control_text(upstream, memveil_rev,
+                                      cargo_lock, build_tools))
 
         try:
             verify_installed(root, manifest)

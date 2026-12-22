@@ -82,7 +82,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            binutils cpio file patchelf python3-jsonschema rpm \
+            binutils cpio file python3-jsonschema rpm \
             zsh
           # Slim images exclude docs/man at install time; real
           # installs ship them, so clear the exclusion to prove
@@ -99,6 +99,7 @@ jobs:
           /tmp/rustup-init -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup toolchain install 1.100.0 --profile minimal \
+            --target x86_64-unknown-linux-musl \
             --component clippy,rustfmt
           rustup toolchain install nightly-2026-05-20 --profile minimal \
             --component rust-src
@@ -161,6 +162,7 @@ jobs:
             target/package-test/rpm/*.rpm
             target/package-test/deb/*.deb
             target/package-test/tarball/*.tar.gz
+            target/package-test/portable/*
           if-no-files-found: warn
           retention-days: 7
 
@@ -234,7 +236,8 @@ jobs:
           # Same pins as the rust-test job; this job runs
           # no lint or format gates, so it skips the
           # clippy/rustfmt components.
-          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.100.0 --profile minimal \
+            --target x86_64-unknown-linux-musl
           rustup toolchain install nightly-2026-05-20 --profile minimal \
             --component rust-src
       - name: Install bpf-linker 0.10.4

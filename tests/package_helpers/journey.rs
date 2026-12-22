@@ -15,9 +15,7 @@
 //! The journey contract, both formats: fresh-state prelude
 //! (package absent, receipts fresh, else refuse naming the
 //! cause), install, manager verify, receipts-dir state,
-//! loader closure (ldd plus the private libgcc through the
-//! FHS RUNPATH — the load proof; there is no bridge dlopen
-//! in the Rust package), version, zero-flag doctor,
+//! static program, version, zero-flag doctor,
 //! zero-env record probe, privileged qualify (a bridgeless
 //! refusal leg plus a bridged receipt leg through the
 //! installed inspection objects), uninstall, and residue
@@ -38,7 +36,7 @@ use std::path::PathBuf;
 /// Installed receipts directory both formats share.
 pub const RECEIPTS: &str = "/var/lib/memveil/receipts";
 
-/// Installed private library directory both formats share.
+/// Installed BPF object directory both formats share.
 pub const INSTALLED_LIB: &str = "/usr/lib/memveil";
 
 /// Installed binary both formats share.
@@ -155,18 +153,6 @@ pub fn assert_receipts_installed(receipts: &str) {
         0,
         "fresh install ships receipts"
     );
-}
-
-/// Loader closure: ldd resolves everything, and the private
-/// libgcc resolves through the FHS RUNPATH (the load proof;
-/// there is no bridge dlopen in the Rust package).
-pub fn assert_loader_closure() {
-    let ldd = run_ok("/usr/bin/ldd", &[INSTALLED_BIN], None);
-    assert!(!ldd.contains("not found"), "{ldd}");
-    // ldd prints the un-normalized $ORIGIN expansion
-    // (/usr/bin/../lib/...), so match the suffix both the
-    // raw and the normalized form share.
-    assert!(ldd.contains("lib/memveil/libgcc_s.so.1"), "{ldd}");
 }
 
 /// Zero-flag doctor (exit 0 or 3, nonempty stdout) plus the

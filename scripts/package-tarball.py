@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Assemble the MemVeil Rust owner bundle from pinned inputs.
 
-Builds the distributable binary copy (``$ORIGIN``-relative
-RUNPATH), ships the single-library Rust closure plus the Aya
-BPF objects as inspection copies, and records every payload
-hash in MANIFEST.json. The tree must be clean (the git
+The bundle is the internal input of the .deb, the .rpm, the
+archive and the single program: all four carry its
+``bin/memveil``, one static Linux x86-64 executable. It ships
+the Aya BPF objects as inspection copies and records every
+payload hash in MANIFEST.json. The tree must be clean (the git
 revision stays descriptive next to the input hashes) or the
 run refuses; a git-free source export records revision
 "export" instead. Every staged file is verified against the
@@ -16,10 +17,7 @@ the package.
 
 Layout of ``dist/memveil-<version>/``::
 
-    bin/memveil            relocatable binary (RUNPATH $ORIGIN/../lib/memveil)
-    lib/memveil/*.so*              Rust closure (the pinned Debian libgcc_s
-                           only; the Aya loader links statically, no
-                           bridge ships)
+    bin/memveil            static executable, no shared libraries
     bpf/*.bpf.o            Aya BPF objects (attempt, lifecycle,
                            copy) as inspection copies of the
                            bytes embedded in the binary
@@ -34,11 +32,13 @@ Layout of ``dist/memveil-<version>/``::
     examples/exposure/     operator walkthroughs (index plus
                            per-case policy/answer/receipt files)
     LICENSE, LICENSES/   MemVeil's own license texts
-    licenses/              GCC runtime texts for the shipped lib
+    licenses/              GCC texts for the Rust target's startup
+                           objects
+    licenses/toolchain/    musl, libunwind and Rust library texts
     licenses/crates/       per-crate notice files staged from
                            the locked crates.io sources
     THIRD-PARTY-NOTICES.md generated attribution (Cargo closure
-                           plus the shipped lib; no vendored deps)
+                           plus the static runtime; no vendored deps)
     MANIFEST.json          file hashes, versions, source revisions,
                            and the build receipt bound at build time
 
@@ -48,28 +48,28 @@ Usage: scripts/package-tarball.py [--out DIR] [--tag NAME]
   --tag NAME   bundle directory name (default: memveil-<version>)
   --root DIR   input tree (default: auto-detected checkout root)
   --binary PATH  release binary (default: <root>/target/
-               release/memveil, honoring $CARGO_TARGET_DIR;
+               x86_64-unknown-linux-musl/release/memveil,
+               honoring $CARGO_TARGET_DIR;
                forbidden with --build, which consumes
                cargo's own reported artifact paths)
   --bpf-dir DIR  build-script OUT_DIR holding memveil-ebpf-*
                (default: auto-detected under the target dir)
-  --build      run `cargo build --release --locked --offline` first
+  --build      run `cargo build --release --locked --offline`
+               for the static target first,
                in a fresh per-build target dir (explicit
                --target-dir plus a pinned build.build-dir,
                scrubbed redirect environment, JSON artifact
                paths, dir removed after packaging), so only
                this invocation's bytes can be packaged
 
-Requires a release binary (use --build or build it first),
-patchelf, strip, and readelf. Fails closed when the link
-closure names anything outside the shipped lib/ set and the
-system allowlist, when a BPF inspection input differs
-from the binary's dumped embedded digest, carries another
-channel's marker, or stages bytes that differ from the
-dumped digest, when the staged executable differs from
-the validated --binary bytes or dumps a different embedded
-manifest than validated, and when the engine lacks the
-loadable x86-64-v3 ISA requirement the shipped link adds.
+Requires a release binary (use --build or build it first)
+and readelf. Fails closed when the program needs a loader, a
+shared library or a CPU above the x86-64 baseline, when a BPF
+inspection input differs from the binary's dumped embedded
+digest, carries another channel's marker, or stages bytes that
+differ from the dumped digest, and when the staged executable
+differs from the validated --binary bytes or dumps a different
+embedded manifest than validated.
 Every cargo invocation strips RUSTUP_TOOLCHAIN so the
 repository pin wins.
 """
@@ -92,53 +92,24 @@ import tomllib
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN_ROOT_DIR = os.path.dirname(HERE)
 
-# NEEDED entries the bundle binary and closure lib may name that
-# must resolve to the host C library set. Anything else must
-# ship in lib/ or the package refuses to assemble. The set is
-# deliberately libc-only: libelf/libz/libzstd never appear in
-# the Rust closure, so their appearance fails closed instead
-# of silently resolving to the host.
-SYSTEM_ALLOW = {
-    "libc.so.6",
-    "libm.so.6",
-    "libdl.so.2",
-    "libpthread.so.0",
-    "ld-linux-x86-64.so.2",
-}
+# The one shipped userspace target.
+TARGET = "x86_64-unknown-linux-musl"
 
-# NEEDED names outside SYSTEM_ALLOW that the closure walk may
-# ship. Any other name fails the build instead of guessing.
-# The single entry resolves to the pinned vendored provider
-# below (verified at every build), never to the host toolchain:
-# the host libgcc requires GLIBC_ABI_GNU2_TLS (glibc 2.40 floor),
-# while the payload needs only ancient unwinder symbols.
-CLOSURE_PROVIDERS = {
-    "libgcc_s.so.1": "vendored-deb",
-}
+# The Rust version whose runtime texts packaging/portable holds.
+RUST_WITH_RUNTIME_NOTICES = "1.100.0"
 
-# Pinned libgcc provider: Debian trixie libgcc-s1 14.2.0-19
-# (amd64), vendored as the exact archive .deb under
-# packaging/libgcc/. The .deb sha256 is verified before
-# anything is read from it and the member sha256 again after
-# extraction; any mismatch refuses the package. Provenance,
-# adoption proofs, and the update procedure live in
-# packaging/libgcc/PROVENANCE.txt.
-LIBGCC_DIR = os.path.join("packaging", "libgcc")
-LIBGCC_DEB_NAME = "libgcc-s1_14.2.0-19_amd64.deb"
-LIBGCC_DEB_SHA256 = \
-    "3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150"
-LIBGCC_SO_MEMBER = "usr/lib/x86_64-linux-gnu/libgcc_s.so.1"
-LIBGCC_SO_SHA256 = \
-    "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
-LIBGCC_PROVIDER = "debian-stable-libgcc-s1"
-LIBGCC_PROVIDER_VERSION = "14.2.0-19"
-# Vendored GPL-3 text staged next to the Debian binary (Debian's
-# common-licenses grant; same FSF text as the Fedora host copy
-# modulo FSF URL modernization, pinned so every build host
-# stages identical bytes).
-LIBGCC_GPL3_NAME = "GPL-3.txt"
-LIBGCC_GPL3_SHA256 = \
-    "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+# What the target links into the program besides the crates;
+# packaging/portable/README.md records the sources.
+STATIC_RUNTIME = (
+    {"name": "rust-std", "version": RUST_WITH_RUNTIME_NOTICES,
+     "license": "MIT OR Apache-2.0"},
+    {"name": "musl", "version": "1.2.5", "license": "MIT"},
+    {"name": "llvm-libunwind",
+     "version": "0a5579eb649d3634a9c30ac873300cc2944fa070",
+     "license": "Apache-2.0 WITH LLVM-exception"},
+    {"name": "gcc-startup-objects", "version": "9.4.0",
+     "license": "GPL-3.0-or-later WITH GCC-exception-3.1"},
+)
 
 # (OUT_DIR channel, shipped BPF file name).
 CHANNELS = (
@@ -170,40 +141,19 @@ BPF_MARKER_PREFIX = b"memveil-channel:"
 # dump order.
 MANIFEST_CHANNELS = ("attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes", "dma", "buffers", "host-ghcb", "host-tdx", "host-vmbus", "loss-check")
 
-# Host license texts for the shipped libgcc, as (staged rel,
-# candidate host paths): the first readable candidate wins.
-# Debian ships no standalone GCC exception text, so the
-# exception entry falls back to the vendored copy below (last
-# candidate, used only when no host text exists). The GPL-3
-# text is vendored instead (VENDORED_LICENSES): it pairs with
-# the vendored Debian binary and stays identical on every
-# build host.
-GCC_LICENSES = (
-    ("licenses/RUNTIME.LIBRARY.EXCEPTION", (
-        "/usr/share/licenses/libgcc/COPYING.RUNTIME",
-    )),
-)
-
-# Vendored license texts, as (staged rel, repo-root rel,
-# sha256): pinned bytes staged on every host, verified before
-# staging. The GPL-3 grant pairs with the vendored Debian
-# libgcc above.
+# GCC texts for the target's startup objects, as (staged rel,
+# repo-root rel, sha256): pinned bytes, verified before staging.
 VENDORED_LICENSES = (
     ("licenses/GPL-3.0.txt",
-     os.path.join(LIBGCC_DIR, LIBGCC_GPL3_NAME),
-     LIBGCC_GPL3_SHA256),
+     os.path.join("packaging", "GPL-3.0.txt"),
+     "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"),
+    ("licenses/RUNTIME.LIBRARY.EXCEPTION",
+     os.path.join("packaging", "RUNTIME.LIBRARY.EXCEPTION"),
+     "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"),
 )
 
-# Vendored fallback for the exception entry, root-relative: the
-# FSF's immutable Version 3.1 grant, byte-identical to the Fedora
-# host text. The tarball suite pins that equality wherever the
-# host text exists, so Fedora builds keep staging host bytes
-# while Debian builds stage these identical bytes. Never edit:
-# any byte change breaks the verbatim grant (and the pin).
-VENDORED_EXCEPTION = os.path.join(
-    "packaging", "RUNTIME.LIBRARY.EXCEPTION")
-
-BIN_RUNPATH = "$ORIGIN/../lib/memveil"
+# The other runtime texts ship as one tracked directory.
+TOOLCHAIN_LICENSES = ("packaging/portable", "licenses/toolchain")
 
 
 def validate_tag(tag):
@@ -211,8 +161,8 @@ def validate_tag(tag):
 
     Leading dots refuse: finals (<tag>, <tag>.tar.gz) never
     start with a dot while every scratch name (.stage-<tag>,
-    .libgcc-<tag>, .tmp-<tag>.tar.gz, .trash-<tag>,
-    .trash-<tag>.tar.gz, .swap-<tag>) does, so
+    .tmp-<tag>.tar.gz, .trash-<tag>, .trash-<tag>.tar.gz,
+    .swap-<tag>) does, so
     the two namespaces stay disjoint and a tag can never
     name another tag's scratch. The `.tar.gz` suffix refuses
     too: `alpha.tar.gz` would otherwise collide as a
@@ -231,17 +181,6 @@ def validate_tag(tag):
     if tag.endswith(".tar.gz"):
         raise ValueError("bad bundle tag %r" % tag)
     return tag
-
-
-def validate_lib_name(name, requirer):
-    """NEEDED name: a bare file name, never a path escape."""
-    if not name or name in (".", ".."):
-        raise ValueError("bad NEEDED %r from %s" % (name, requirer))
-    if "/" in name or "\\" in name or "\x00" in name:
-        raise ValueError("bad NEEDED %r from %s" % (name, requirer))
-    if os.path.basename(name) != name:
-        raise ValueError("bad NEEDED %r from %s" % (name, requirer))
-    return name
 
 
 def contained(path, directory):
@@ -386,43 +325,40 @@ def embedded_manifest(binary):
     return parse_embedded_manifest(proc.stdout, binary)
 
 
-def verify_isa_mark(path, role):
-    """Refuse an engine without the loadable v3 ISA requirement.
+def verify_static_elf(path):
+    """Refuse a program that needs more than Linux on x86-64.
 
-    The shipped link marks the engine for x86-64-v3
-    (GNU_PROPERTY_X86_ISA_1_NEEDED) so the glibc loader
-    refuses older CPUs before any constructor runs; the
-    runtime_cpu verifier inspects the actual loadable
-    property and refuses an absent, weaker, or stronger
-    declaration. Runs on the normalized staged copy — the
-    exact bytes that would ship — so an unmarked binary
-    can never ship. It deliberately never re-reads the
-    mutable --binary path: the manifest binds the pinned
-    validation digest plus the staged bytes, and extra
-    reads of the mutable path only widen the swap window.
-    The verifier is imported lazily: staging is the only
-    consumer, and a missing verifier must refuse, never
-    skip.
+    Reads the exact bytes that ship, rather than ldd or the
+    target label. Raises ValueError.
     """
-    tools_dir = os.path.join(RUN_ROOT_DIR, "tools")
-    try:
-        sys.path.insert(0, tools_dir)
-        import runtime_cpu
-    except ImportError as exc:
-        fail("cannot load the CPU ISA verifier from %s: %s"
-             % (tools_dir, exc))
-    finally:
-        try:
-            sys.path.remove(tools_dir)
-        except ValueError:
-            pass
-    try:
-        runtime_cpu.verify_engine(path)
-    except ValueError as exc:
-        fail("engine %s (%s) lacks the loadable x86-64-v3 "
-             "ISA requirement: %s; rebuild with the shipped "
-             "link flags before packaging"
-             % (path, role, exc))
+    result = subprocess.run(
+        ["readelf", "-hW", "-lW", "-dW", "-VW", "-nW", path],
+        env={**os.environ, "LC_ALL": "C"}, text=True, capture_output=True, check=False,
+    )
+    elf = result.stdout
+    fields = dict(re.findall(r"^\s*([^:\n]+):\s*([^\n]+)", elf, re.MULTILINE))
+    entry = fields.get("Entry point address", "0x0")
+    if (result.returncode
+            or fields.get("Class") != "ELF64"
+            or "little endian" not in fields.get("Data", "")
+            or fields.get("Machine") != "Advanced Micro Devices X86-64"
+            or fields.get("Type", "").split()[:1] not in (["EXEC"], ["DYN"])
+            or not int(entry, 16)):
+        raise ValueError(f"{path}: not a Linux x86-64 executable")
+    checks = (
+        (r"^\s*INTERP\s", "PT_INTERP would require a host loader"),
+        (r"\(NEEDED\)", "DT_NEEDED would require a host shared library"),
+        (r"\bGLIBC_\w+", "GLIBC symbol version requirement"),
+        (r"x86 ISA needed:.*?(x86-64-v[2-9])", "CPU above baseline"),
+    )
+    for pattern, reason in checks:
+        if match := re.search(pattern, elf, re.MULTILINE):
+            level = f": {match.group(1)}" if match.groups() else ""
+            raise ValueError(f"{path}: {reason}{level}")
+    # Report specific disqualifiers first, including on distributions
+    # where readelf also warns about gaps in compiler build notes.
+    if result.stderr:
+        raise ValueError(f"{path}: readelf reported diagnostics")
 
 
 def manifest_source(root, source):
@@ -457,37 +393,6 @@ def run(argv, **kwargs):
         text=True, **kwargs,
     )
     return proc
-
-
-def needed(path):
-    proc = run(["readelf", "-d", path])
-    if proc.returncode != 0:
-        fail("readelf failed on %s:\n%s" % (path, proc.stderr))
-    names = []
-    for line in proc.stdout.splitlines():
-        if "(NEEDED)" in line and "[" in line:
-            names.append(line.split("[")[1].split("]")[0])
-    return names
-
-
-def runpath_abspaths(dyn):
-    """Non-$ORIGIN RUNPATH/RPATH entries in a dynamic section.
-
-    Parses the bracketed `Library runpath:`/`Library rpath:`
-    values and returns every colon-separated entry that is
-    not $ORIGIN-relative: any absolute build-host path, not
-    just known prefixes. [] means fully relocatable.
-    """
-    found = []
-    for line in dyn.splitlines():
-        match = re.search(r"Library (?:runpath|rpath): \[(.*)\]",
-                          line)
-        if not match:
-            continue
-        for entry in match.group(1).split(":"):
-            if entry and not entry.startswith("$ORIGIN"):
-                found.append(entry)
-    return found
 
 
 def sha256_file(path):
@@ -1063,7 +968,7 @@ def portable_toolchain_remaps(env, rust_dir):
 
 
 def build_release_binary(rust_dir, target_dir,
-                         bin_name="memveil", *, target=None):
+                         bin_name="memveil", *, target=TARGET):
     """Build release in-flow, return cargo's own binary path.
 
     The caller passes a fresh per-build target dir; the
@@ -1083,16 +988,14 @@ def build_release_binary(rust_dir, target_dir,
     env.pop("RUSTUP_TOOLCHAIN", None)
     for name in BUILD_REDIRECT_ENV:
         env.pop(name, None)
-    if target is not None:
-        # A portable artifact uses the pinned target defaults, not ambient
-        # target-cpu=native, custom linker flags, or the GNU target config.
-        env["CARGO_ENCODED_RUSTFLAGS"] = ""
+    # The shipped program uses the pinned target defaults, not ambient
+    # target-cpu=native, custom linker flags, or the GNU target config.
+    env["CARGO_ENCODED_RUSTFLAGS"] = ""
     remap_build_paths(env, rust_dir)
-    if target is not None:
-        # The nested pinned eBPF build receives these same encoded flags.
-        extra_remaps = portable_toolchain_remaps(env, rust_dir)
-        if extra_remaps:
-            env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f" + "\x1f".join(extra_remaps)
+    # The nested pinned eBPF build receives these same encoded flags.
+    extra_remaps = portable_toolchain_remaps(env, rust_dir)
+    if extra_remaps:
+        env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f" + "\x1f".join(extra_remaps)
     try:
         proc = subprocess.run(
             ["cargo",
@@ -1100,7 +1003,8 @@ def build_release_binary(rust_dir, target_dir,
              'build.build-dir="%s"' % target_dir,
              "build", "--release", "--locked", "--offline",
              "--target-dir", target_dir,
-             "--message-format=json"] + (["--target", target, "--bin", bin_name] if target else []),
+             "--message-format=json",
+             "--target", target, "--bin", bin_name],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, cwd=rust_dir, env=env)
     except OSError as exc:
@@ -1131,10 +1035,11 @@ def resolve_binary(root, explicit, build, fresh_target=None,
         binary = os.path.abspath(explicit)
     else:
         binary = os.path.join(
-            resolve_target_dir(root), "release", "memveil")
+            resolve_target_dir(root), TARGET, "release", "memveil")
     if not os.path.isfile(binary):
         fail("release binary missing: %s (run cargo build "
-             "--release in %s, or pass --build)" % (binary, rust_dir))
+             "--release --target %s in %s, or pass --build)"
+             % (binary, TARGET, rust_dir))
     return binary
 
 
@@ -1193,181 +1098,6 @@ def resolve_bpf_dir(release_dir, explicit):
                      % (sets[0], other))
     return max(sets, key=lambda out: os.path.getmtime(
         os.path.join(out, "memveil-ebpf-attempt")))
-
-
-def closure_provider(name, vendored):
-    """Provider file for a shippable NEEDED name.
-
-    `vendored` maps shippable names to their verified provider
-    files (resolved once per run by `vendored_libgcc`). Unknown
-    names return None so the caller fails instead of guessing.
-    """
-    if name not in CLOSURE_PROVIDERS:
-        return None
-    if CLOSURE_PROVIDERS[name] != "vendored-deb":
-        fail("no resolver for shippable NEEDED %s" % name)
-    path = vendored.get(name)
-    if path is None or not os.path.isfile(path):
-        fail("vendored provider missing for %s" % name)
-    return path
-
-
-def read_ar_member(archive_path, want_prefix):
-    """Raw bytes of the first ar member starting with want_prefix.
-
-    Minimal System V ar reader for the .deb container: global
-    magic, 60-byte headers, even-byte padding, short names only
-    (long-name references and the symbol/string tables never
-    carry data). Anything malformed fails closed.
-    """
-    try:
-        with open(archive_path, "rb") as handle:
-            archive = handle.read()
-    except OSError as exc:
-        fail("cannot read %s: %s" % (archive_path, exc))
-    if archive[:8] != b"!<arch>\n":
-        fail("not an ar archive: %s" % archive_path)
-    pos = 8
-    while pos + 60 <= len(archive):
-        header = archive[pos:pos + 60]
-        name = header[:16].decode("ascii", "replace").rstrip().rstrip("/")
-        try:
-            size = int(header[48:58].decode("ascii").strip() or "0")
-        except ValueError:
-            fail("bad ar member size in %s" % archive_path)
-        start = pos + 60
-        end = start + size
-        if size < 0 or end > len(archive):
-            fail("ar member overruns %s" % archive_path)
-        if name.startswith(want_prefix):
-            return archive[start:end]
-        pos = end + (end % 2)
-    fail("no %s* member in %s" % (want_prefix, archive_path))
-
-
-def extract_deb_file(deb_path, member):
-    """Exact bytes of `member` from a .deb data archive.
-
-    Verifies nothing itself (callers pin the .deb and the member
-    hashes); refuses unknown data compressions, duplicate
-    members, links, and anything but a regular file.
-    """
-    data = read_ar_member(deb_path, "data.tar")
-    try:
-        tar = tarfile.open(fileobj=io.BytesIO(data), mode="r:*")
-    except (tarfile.TarError, OSError) as exc:
-        fail("cannot open data archive in %s: %s" % (deb_path, exc))
-    with tar:
-        hits = []
-        for info in tar.getmembers():
-            name = info.name
-            if name.startswith("./"):
-                name = name[2:]
-            if name == member:
-                hits.append(info)
-        if len(hits) != 1:
-            fail("want exactly one %s in %s, found %d"
-                 % (member, deb_path, len(hits)))
-        info = hits[0]
-        if not info.isfile() or info.issym() or info.islnk():
-            fail("not a regular file in %s: %s" % (deb_path, member))
-        try:
-            extracted = tar.extractfile(info)
-            raw = extracted.read() if extracted is not None else None
-        except (tarfile.TarError, OSError) as exc:
-            fail("cannot extract %s from %s: %s"
-                 % (member, deb_path, exc))
-    if raw is None:
-        fail("cannot extract %s from %s" % (member, deb_path))
-    return raw
-
-
-def vendored_libgcc(root, scratch):
-    """Verified provider libgcc path, extracted under scratch.
-
-    Verifies the vendored .deb sha256, extracts the single
-    member, verifies the member sha256, and writes it under
-    scratch (re-read after the write). Every mismatch refuses
-    the package.
-    """
-    deb = os.path.join(root, LIBGCC_DIR, LIBGCC_DEB_NAME)
-    if not os.path.isfile(deb) or os.path.islink(deb):
-        fail("vendored libgcc .deb missing: %s"
-             % os.path.join(LIBGCC_DIR, LIBGCC_DEB_NAME))
-    if sha256_file(deb) != LIBGCC_DEB_SHA256:
-        fail("vendored libgcc .deb differs from its pin: %s" % deb)
-    raw = extract_deb_file(deb, LIBGCC_SO_MEMBER)
-    if hashlib.sha256(raw).hexdigest() != LIBGCC_SO_SHA256:
-        fail("vendored libgcc member differs from its pin: %s"
-             % LIBGCC_SO_MEMBER)
-    dest = os.path.join(scratch, "libgcc_s.so.1")
-    if not contained(dest, scratch):
-        fail("vendored libgcc staging escapes: %s" % dest)
-    try:
-        with open(dest, "wb") as handle:
-            handle.write(raw)
-    except OSError as exc:
-        fail("vendored libgcc staging failed: %s" % exc)
-    if sha256_file(dest) != LIBGCC_SO_SHA256:
-        fail("vendored libgcc mis-staged under %s" % scratch)
-    print("package-tarball: vendored libgcc %s verified (%s)"
-          % (LIBGCC_PROVIDER_VERSION, LIBGCC_PROVIDER))
-    return dest
-
-
-def dynamic_symbol_versions(path):
-    """(undefined, defined) versioned-symbol sets from readelf.
-
-    Undefined entries are (name, version) pairs the file imports;
-    defined entries are (name, version) pairs it exports. Both
-    come from `readelf --dyn-syms -W`; any readelf failure or
-    unparsable line fails closed.
-    """
-    proc = run(["readelf", "--dyn-syms", "-W", path])
-    if proc.returncode != 0:
-        fail("readelf --dyn-syms failed on %s:\n%s"
-             % (path, proc.stderr))
-    undefined = set()
-    defined = set()
-    for line in proc.stdout.splitlines():
-        match = re.match(
-            r"^\s*\d+:\s+[0-9a-f]+\s+\d+\s+\S+\s+\S+\s+\S+\s+"
-            r"(\S+)\s+(\S+?)(?:\s+\(\d+\))?\s*$", line)
-        if match is None:
-            continue
-        ndx, name = match.group(1), match.group(2)
-        if "@@" in name:
-            base, version = name.split("@@", 1)
-            if ndx != "UND":
-                defined.add((base, version))
-        elif "@" in name:
-            base, version = name.split("@", 1)
-            if ndx == "UND" and version:
-                undefined.add((base, version))
-    if not undefined and not defined:
-        fail("no dynamic symbols parsed from %s" % path)
-    return undefined, defined
-
-
-def check_libgcc_unwinder(binary, lib):
-    """Refuse when the binary needs libgcc symbols the lib lacks.
-
-    The payload's libgcc needs are its undefined (name, GCC_*
-    version) pairs: every one must be defined by the shipped lib
-    at that same version. A toolchain bump that widens the need
-    refuses here instead of shipping an unsatisfiable pair.
-    """
-    needs, _defined = dynamic_symbol_versions(binary)
-    _needs, provides = dynamic_symbol_versions(lib)
-    missing = sorted((name, version) for name, version in needs
-                     if version.startswith("GCC_")
-                     and (name, version) not in provides)
-    if missing:
-        fail("shipped libgcc lacks %d symbol(s) the binary needs: %s"
-             % (len(missing),
-                ", ".join("%s@%s" % pair for pair in missing)))
-    print("package-tarball: shipped libgcc satisfies the "
-          "binary's unwinder needs")
 
 
 def cargo_tree_closure(rust_dir, manifest, package):
@@ -1658,8 +1388,7 @@ def stage_crate_texts(staged, crates, ebpf_crates, roots):
 
 
 def notices_text(version, lock_sha, ebpf_lock_sha, crates,
-                 ebpf_crates, lib_source, lib_provider_sha,
-                 lib_staged_sha):
+                 ebpf_crates):
     """Generated THIRD-PARTY-NOTICES.md for the Rust bundle."""
     lines = [
         "<!-- SPDX-License-Identifier: GPL-3.0-or-later -->",
@@ -1674,19 +1403,20 @@ def notices_text(version, lock_sha, ebpf_lock_sha, crates,
         "crate below comes from the crates.io registry pinned by",
         "`Cargo.lock` (sha256 %s) and" % lock_sha,
         "`crates/ebpf/Cargo.lock` (sha256 %s)." % ebpf_lock_sha,
-        "The Aya loader links statically and no bridge shared",
-        "object ships.",
+        "`bin/memveil` is one static executable; no shared",
+        "library ships.",
         "",
-        "- `lib/memveil/libgcc_s.so.1` from the pinned Debian",
-        "  provider (vendored %s %s, amd64; provenance and" % (
-            "libgcc-s1", LIBGCC_PROVIDER_VERSION),
-        "  adoption proofs in packaging/libgcc/PROVENANCE.txt):",
-        "  %s" % lib_source,
-        "  GPL-3.0-only WITH GCC-exception-3.1; full texts in",
-        "  `licenses/GPL-3.0.txt` plus",
-        "  `licenses/RUNTIME.LIBRARY.EXCEPTION`.",
-        "  provider sha256: %s" % lib_provider_sha,
-        "  staged sha256: %s" % lib_staged_sha,
+        "Rust target runtime (linked into `bin/memveil`):",
+        "",
+    ]
+    for record in STATIC_RUNTIME:
+        lines.append("- %s %s (%s)" % (
+            record["name"], record["version"], record["license"]))
+    lines += [
+        "",
+        "Their texts and sources are in `licenses/toolchain/`; the",
+        "GCC objects also use `licenses/GPL-3.0.txt` and",
+        "`licenses/RUNTIME.LIBRARY.EXCEPTION`.",
         "",
         "Statically linked Rust crates (compiled into `bin/memveil`):",
         "",
@@ -1723,8 +1453,8 @@ def notices_text(version, lock_sha, ebpf_lock_sha, crates,
     lines += [
         "",
         "License texts: `LICENSE`, `LICENSES/` (MemVeil);",
-        "`licenses/GPL-3.0.txt` plus",
-        "`licenses/RUNTIME.LIBRARY.EXCEPTION` (GCC runtime);",
+        "`licenses/GPL-3.0.txt`, `licenses/toolchain/` and",
+        "`licenses/RUNTIME.LIBRARY.EXCEPTION` (target runtime);",
         "`licenses/crates/<name>-<version>/` holds each linked",
         "crate's notice files staged from the locked crates.io",
         "sources above (byte-verified at package time). The",
@@ -2154,7 +1884,7 @@ def main(argv):
     if out_dir is None:
         out_dir = os.path.join(root, "dist")
     packaging_tools = {}
-    for name in ("patchelf", "strip", "readelf"):
+    for name in ("readelf",):
         tool = shutil.which(name)
         if tool is None:
             fail("required packaging tool missing: " + name)
@@ -2165,7 +1895,6 @@ def main(argv):
             "version": result.stdout.splitlines()[0],
             "sha256": sha256_file(tool)}
     staged = None
-    provider_work = None
     fresh_target = None
     tmptar = None
     trash = None
@@ -2205,6 +1934,9 @@ def main(argv):
         cargo_version, rustc_version = cargo_tool_versions(rust_dir)
         print("package-tarball: cargo %s rustc %s (RUSTUP_TOOLCHAIN "
               "stripped)" % (cargo_version, rustc_version))
+        if rustc_version != RUST_WITH_RUNTIME_NOTICES:
+            fail("update packaging/portable for rustc %s"
+                 % rustc_version)
         if build:
             fresh_target = fresh_target_dir()
         binary_input = resolve_binary(root, binary_opt, build,
@@ -2214,7 +1946,7 @@ def main(argv):
             release_dir = os.path.dirname(binary_input)
         else:
             release_dir = os.path.join(
-                resolve_target_dir(root), "release")
+                resolve_target_dir(root), TARGET, "release")
         bpf_dir = resolve_bpf_dir(release_dir, bpf_opt)
         bpf_inputs = {}
         for channel, shipped in CHANNELS:
@@ -2276,10 +2008,6 @@ def main(argv):
             except ValueError as err:
                 fail(str(err))
 
-        # Pinned closure provider: verify and extract the vendored
-        # libgcc before the closure walk consumes it, and prove it
-        # satisfies the binary's unwinder needs (a toolchain bump
-        # that widens the need refuses here).
         # Deferred replacement: previous finals stay live until
         # the new bundle validates and swaps. Crash recovery
         # runs here, before staging setup wipes its evidence.
@@ -2296,16 +2024,6 @@ def main(argv):
             fail("bundle target escapes output dir: %s" % tag)
         _recover_crashed_swap(staged, tmptar, final, tarball,
                               trash, trashtar, marker)
-        provider_work = os.path.join(out_dir, ".libgcc-" + tag)
-        shutil.rmtree(provider_work, ignore_errors=True)
-        try:
-            os.makedirs(provider_work)
-        except OSError as exc:
-            fail("provider staging setup failed: %s" % exc)
-        provider_lib = vendored_libgcc(root, provider_work)
-        check_libgcc_unwinder(binary_input, provider_lib)
-        vendored = {"libgcc_s.so.1": provider_lib}
-
         # Cargo closure facts (offline, locked): the manifest and
         # the generated notices bind exactly these crates.
         lock_path = os.path.join(rust_dir, "Cargo.lock")
@@ -2331,11 +2049,9 @@ def main(argv):
             roots[key] = ebpf_root
 
         bindir = os.path.join(staged, "bin")
-        libdir = os.path.join(staged, "lib")
         shutil.rmtree(staged, ignore_errors=True)
         try:
             os.makedirs(bindir)
-            os.makedirs(libdir)
         except OSError as exc:
             fail("staging setup failed: %s" % exc)
         binary = os.path.join(bindir, "memveil")
@@ -2343,55 +2059,16 @@ def main(argv):
         if sha256_file(binary) != binary_input_sha:
             fail("staged executable differs from its input")
 
-        # Transitive closure over the staged binary: every NEEDED
-        # name outside the system allowlist must resolve to a
-        # shippable provider file, and shipped libs must not
-        # widen the closure. Unknown names fail instead of guessing.
-        ship = {}
-        queue = [binary]
-        while queue:
-            path = queue.pop(0)
-            for name in needed(path):
-                if name in SYSTEM_ALLOW or name in ship:
-                    continue
-                try:
-                    validate_lib_name(name, os.path.basename(path))
-                except ValueError as err:
-                    fail(str(err))
-                provider = closure_provider(name, vendored)
-                if provider is None:
-                    fail("no source for NEEDED %s (from %s)"
-                         % (name, os.path.basename(path)))
-                ship[name] = provider
-                queue.append(provider)
-        if not ship:
-            fail("empty link closure; refusing a lib-less bundle")
-        # The provider table admits exactly one shippable name, so
-        # the closure holds exactly one lib; the notices and the
-        # provenance record below attribute exactly that lib.
-        if len(ship) != 1:
-            fail("closure holds %d libs, want 1: %s"
-                 % (len(ship), sorted(ship)))
-        for name in sorted(ship):
-            dest = os.path.join(libdir, name)
-            if not contained(dest, libdir):
-                fail("staging escapes lib/: %s" % name)
-            shutil.copy2(ship[name], dest)
-        for name in sorted(os.listdir(libdir)):
-            for dep in needed(os.path.join(libdir, name)):
-                if dep in SYSTEM_ALLOW or dep in ship:
-                    continue
-                fail("shipped %s needs %s: outside closure" % (name, dep))
+        # One static program: checked on the bytes that ship.
+        try:
+            verify_static_elf(binary)
+        except ValueError as err:
+            fail(str(err))
 
         # Bundle version comes from the engine itself, never from
-        # a duplicated string here. The staged libdir on the
-        # loader path proves the staged lib loads; the rerun
-        # after normalization (below) proves the RUNPATH. A
-        # derived tag came from the input binary above, so the
-        # staged copy must agree with it here.
-        env = dict(os.environ)
-        env["LD_LIBRARY_PATH"] = libdir
-        proc = run([binary, "version"], env=env)
+        # a duplicated string here. A derived tag came from the
+        # input binary above, so the staged copy must agree.
+        proc = run([binary, "version"])
         if proc.returncode != 0 or not proc.stdout.startswith("memveil-"):
             fail("bundle binary version check failed: %r" % proc.stdout)
         version = proc.stdout.strip().split("-", 1)[1]
@@ -2404,19 +2081,21 @@ def main(argv):
             os.makedirs(os.path.join(staged, sub))
         for shipped, (source, _digest) in sorted(bpf_inputs.items()):
             shutil.copy2(source, os.path.join(staged, "bpf", shipped))
-        # Keep the existing GNU payload selection. A Git build stages
+        # Keep the same payload selection. A Git build stages
         # commit blobs, rather than copying whatever sits in the checkout.
         # A Git-free source export still has only its supplied file tree.
         expected_data = {}
-        for source, include in (
-                ("profiles", include_profile),
-                ("docs", lambda rel: rel.endswith(".md")),
-                ("examples", None), ("LICENSES", None)):
-            dest = os.path.join(staged, source)
+        for source, target, include in (
+                ("profiles", "profiles", include_profile),
+                ("docs", "docs", lambda rel: rel.endswith(".md")),
+                ("examples", "examples", None),
+                ("LICENSES", "LICENSES", None),
+                TOOLCHAIN_LICENSES + (None,)):
+            dest = os.path.join(staged, *target.split("/"))
             if memveil_rev != "export":
                 try:
                     roster = stage_tracked_tree(root, memveil_rev, source, dest, include=include)
-                    expected_data.update((source + "/" + rel, digest)
+                    expected_data.update((target + "/" + rel, digest)
                                          for rel, digest in roster.items())
                 except (ValueError, subprocess.CalledProcessError) as err:
                     fail(str(err))
@@ -2474,8 +2153,8 @@ def main(argv):
             for name in ("README.md", "policy.json"):
                 if not os.path.isfile(os.path.join(case_dir, name)):
                     fail("missing %s" % os.path.join(case_dir, name))
-        # License texts: MemVeil's own plus the GCC runtime texts
-        # for the shipped lib. A missing text fails the package.
+        # License texts: MemVeil's own plus the static runtime's.
+        # A missing text fails the package.
         src = os.path.join(root, "LICENSE")
         if not os.path.isfile(src):
             fail("missing %s" % src)
@@ -2485,20 +2164,12 @@ def main(argv):
                      "GPL-2.0.txt"):
             if not os.path.isfile(os.path.join(own_licenses, name)):
                 fail("missing LICENSES/%s" % name)
-        staged_licenses = os.path.join(staged, "licenses")
-        os.makedirs(staged_licenses)
         license_sources = {}
-        for staged_rel, candidates in GCC_LICENSES:
-            paths = list(candidates)
-            if staged_rel == "licenses/RUNTIME.LIBRARY.EXCEPTION":
-                paths.append(os.path.join(root, VENDORED_EXCEPTION))
-            provider = next((path for path in paths
-                             if os.path.isfile(path)), None)
-            if provider is None:
-                fail("missing host license text for %s (tried %s)"
-                     % (staged_rel, ", ".join(paths)))
-            shutil.copy2(provider, os.path.join(staged, staged_rel))
-            license_sources[staged_rel] = os.path.realpath(provider)
+        source_root, staged_root = TOOLCHAIN_LICENSES
+        for name in sorted(os.listdir(os.path.join(
+                staged, *staged_root.split("/")))):
+            license_sources[staged_root + "/" + name] = os.path.join(
+                os.path.realpath(root), *source_root.split("/"), name)
         for staged_rel, root_rel, want_sha in VENDORED_LICENSES:
             source = os.path.join(root, root_rel)
             if not os.path.isfile(source) or os.path.islink(source):
@@ -2521,8 +2192,6 @@ def main(argv):
         # staging fails here, before the manifest is written.
         # Maps staged rels to the source paths they must equal.
         expect = {}
-        for name in ship:
-            expect["lib/" + name] = ship[name]
         for shipped, (source, _digest) in bpf_inputs.items():
             expect["bpf/" + shipped] = source
         problems = []
@@ -2647,118 +2316,29 @@ def main(argv):
             fail("staged tree differs from its sources")
         print("package-tarball: staged tree matches its sources")
 
-        # Refuse path substitutions before any tool can mutate a staged input.
+        # Refuse path substitutions before the manifest is written.
         if os.path.islink(staged):
-            fail("staged root broke before normalization")
+            fail("staged root broke before the manifest")
         for base, dirs, files in os.walk(staged):
             for name in dirs + files:
                 path = os.path.join(base, name)
                 mode = os.lstat(path).st_mode
                 if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                    fail("staged path broke before normalization: " +
+                    fail("staged path broke before the manifest: " +
                          os.path.relpath(path, staged))
         for relative, digest in observed.items():
             path = os.path.join(staged, relative)
             if not os.path.isfile(path) or sha256_file(path) != digest:
-                fail("staged file broke before normalization: "
+                fail("staged file broke before the manifest: "
                      + relative)
 
-        # Canonical normalization: the binary gains its relocatable
-        # RUNPATH and the shipped lib loses unneeded sections.
-        # Both sides of each transformation bind in the manifest.
-        transformations = {}
-        canonical_libdir = os.path.join(libdir, "memveil")
-        os.makedirs(canonical_libdir)
-        for name in sorted(ship):
-            old = os.path.join(libdir, name)
-            os.rename(old, os.path.join(canonical_libdir, name))
-        lib_provider_sha = {}
-        for relative in ["bin/memveil"] + [
-                "lib/memveil/" + name for name in sorted(ship)]:
-            path = os.path.join(staged, relative)
-            original = sha256_file(path)
-            source_relative = relative.replace(
-                "lib/memveil/", "lib/", 1)
-            if original != observed[source_relative]:
-                fail("staged input changed before normalization: "
-                     + relative)
-            before = needed(path)
-            if relative == "bin/memveil":
-                # --no-sort: patchelf's default header sort
-                # interleaves a NOTE program header after
-                # PT_GNU_PROPERTY, which the loadable ISA
-                # verifier forbids (the canonical property
-                # must be visited first, with no trailing
-                # note outside its checked extent). The
-                # link order already satisfies that; keep it.
-                operations = [["patchelf", "--no-sort",
-                               "--set-rpath", BIN_RUNPATH,
-                               relative]]
-            else:
-                operations = [["strip", "--strip-unneeded", relative]]
-                lib_provider_sha[relative] = original
-            for command in operations:
-                result = run(command, cwd=staged)
-                if result.returncode != 0:
-                    fail("canonical normalization failed: %s\n%s"
-                         % (relative, result.stderr))
-            if needed(path) != before:
-                fail("canonical normalization changed dependencies: "
-                     + relative)
-            # No source_path on the engine record: the in-flow
-            # build compiles into a fresh temporary target dir,
-            # so any path would name disposable build state.
-            # The input digest plus the build receipt below
-            # already bind the engine bytes and source commit.
-            # Shipped libs keep their repo-relative provider
-            # path, which names a pinned vendored input.
-            record = {
-                "source_sha256": original,
-                "output_sha256": sha256_file(path),
-                "operations": operations,
-                "working_directory": "bundle-root",
-                "source_root": "input-tree",
-                "staged_input_path": source_relative,
-            }
-            if relative != "bin/memveil":
-                record["source_path"] = os.path.join(
-                    LIBGCC_DIR, LIBGCC_DEB_NAME)
-            transformations[relative] = record
-        for relative in list(observed):
-            if relative.startswith("lib/"):
-                observed["lib/memveil/" + relative[4:]] = \
-                    observed.pop(relative)
-        for relative, transformation in transformations.items():
-            observed[relative] = transformation["output_sha256"]
-
-        # The generated notices name the staged lib bytes, so they
-        # are written after normalization and join the manifest.
-        lib_rel = "lib/memveil/" + sorted(ship)[0]
         notices = notices_text(
-            version, lock_sha, ebpf_lock_sha, crates, ebpf_crates,
-            os.path.join(LIBGCC_DIR, LIBGCC_DEB_NAME) + " member "
-            + LIBGCC_SO_MEMBER, lib_provider_sha[lib_rel],
-            observed[lib_rel])
+            version, lock_sha, ebpf_lock_sha, crates, ebpf_crates)
         with open(os.path.join(staged, "THIRD-PARTY-NOTICES.md"),
                   "w", encoding="utf-8") as handle:
             handle.write(notices)
         observed["THIRD-PARTY-NOTICES.md"] = sha256_file(
             os.path.join(staged, "THIRD-PARTY-NOTICES.md"))
-
-        # The normalized binary must still carry the mark:
-        # patchelf rewrites the executable, so re-verify the
-        # shipped bytes themselves before executing them below.
-        verify_isa_mark(binary, "staged copy")
-
-        # The normalized binary must start with no loader help:
-        # this rerun proves the RUNPATH resolves the staged lib.
-        bare = dict(os.environ)
-        bare.pop("LD_LIBRARY_PATH", None)
-        rerun = run([binary, "version"], env=bare)
-        if rerun.returncode != 0 or rerun.stdout.strip() != \
-                "memveil-" + version:
-            fail("canonical executable failed version check: "
-                 + rerun.stderr)
 
         # Build-time receipt: source C plus the tree inventory, the
         # probed tool versions, the engine/BPF output digests, the
@@ -2789,19 +2369,12 @@ def main(argv):
                 "built_from_source": built_from_source,
             }
 
-        # Known manifest gaps, intentionally unported (not
-        # oversights): no `canonical_runtime` entry — the
-        # staging gate above already refuses any engine
-        # without the loadable x86-64-v3 requirement, so the
-        # floor needs no manifest duplicate (recorded
-        # performance evidence decides if v3 codegen is
-        # warranted); and no `source_inventory` entry — the
-        # port-vs-retire record for sources lives in the
-        # parity notes instead.
+        # No `source_inventory` entry: the port-vs-retire record
+        # for sources lives in the parity notes instead.
         manifest = {
             "bundle": tag,
             "qualification": "unqualified-local-build",
-            "normalization": transformations,
+            "userspace_target": TARGET,
             "packaging_tools": packaging_tools,
             "engine_version": version,
             "memveil_revision": memveil_rev,
@@ -2816,22 +2389,7 @@ def main(argv):
                 "ebpf_crates": ebpf_crates,
                 "rustup_toolchain_env": "stripped",
             },
-            "system_libraries": sorted(SYSTEM_ALLOW),
-            "runtime_provenance": {
-                lib_rel: {
-                    "source_path": os.path.join(
-                        LIBGCC_DIR, LIBGCC_DEB_NAME),
-                    "provider": LIBGCC_PROVIDER,
-                    "provider_version": LIBGCC_PROVIDER_VERSION,
-                    "member": LIBGCC_SO_MEMBER,
-                    "deb_sha256": LIBGCC_DEB_SHA256,
-                    "member_sha256": lib_provider_sha[lib_rel],
-                    "pre_normalization_sha256":
-                        lib_provider_sha[lib_rel],
-                    "staged_sha256": observed[lib_rel],
-                    "license": "GPL-3.0-only WITH GCC-exception-3.1",
-                },
-            },
+            "static_runtime": list(STATIC_RUNTIME),
             "runtime_licenses": {
                 rel: {"sha256": sha256_file(os.path.join(staged, rel)),
                       "source": manifest_source(root, source)}
@@ -3051,8 +2609,6 @@ def main(argv):
     finally:
         _drop_temps_unless_preserved(
             preserve_trash, staged, tmptar)
-        if provider_work is not None:
-            _drop_path(provider_work)
         if not preserve_trash:
             if trash is not None:
                 _drop_path(trash)

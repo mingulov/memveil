@@ -48,6 +48,42 @@ fn flip_first(digest: &str) -> String {
 }
 
 #[test]
+fn deb_and_rpm_carry_the_portable_program() {
+    let want = h::sha256_file(&h::ensure_portable().0);
+    let deb = h::deb_extract(&h::ensure_deb(), "one-program-deb");
+    let rpm = h::rpm_extract(&h::ensure_rpm(), "one-program-rpm");
+    for root in [&deb, &rpm] {
+        assert_eq!(
+            h::sha256_file(&root.join("usr/bin/memveil")),
+            want,
+            "{} carries another program",
+            root.display()
+        );
+    }
+}
+
+#[test]
+fn packages_have_no_libc_requirement() {
+    let deb = h::ensure_deb();
+    assert_eq!(h::deb_field(&deb, "Depends").trim(), "", "DEB Depends");
+    let rpm = h::ensure_rpm();
+    let out = h::rpm_query(&rpm, &h::scratch("no-libc-db"), &["-qp", "--requires"]);
+    assert!(out.status.success());
+    let requires = String::from_utf8_lossy(&out.stdout).into_owned();
+    for line in requires.lines() {
+        assert!(line.starts_with("rpmlib("), "RPM requires {line}");
+    }
+    for root in [
+        h::deb_extract(&deb, "no-libc-deb"),
+        h::rpm_extract(&rpm, "no-libc-rpm"),
+        h::ensure_tarball().bundle,
+    ] {
+        let found = h::run_ok("find", &[root.to_str().unwrap(), "-name", "*.so*"], None);
+        assert_eq!(found, "", "bundled shared library");
+    }
+}
+
+#[test]
 fn collect_covers_thirty_nine_payload_files() {
     let (deb, rpm, bundle) = packages();
     let entries = h::payload::collect(&deb, &rpm, &bundle).expect("collect");
@@ -403,6 +439,46 @@ fn container_hashes_match_shipped_files() {
 }
 
 #[test]
+fn release_sbom_names_the_published_files() {
+    let (deb, rpm, bundle) = packages();
+    let (lock, ebpf_lock) = locks();
+    let (program, archive) = h::ensure_portable();
+    let out = h::scratch("release-sbom").join("memveil.spdx.json");
+    let manifest = h::ensure_tarball().bundle.join("MANIFEST.json");
+    let emit = |program: &std::path::Path| {
+        h::sbom::emit_frozen(
+            &manifest,
+            &bundle,
+            &deb,
+            &rpm,
+            &archive,
+            program,
+            &lock,
+            &ebpf_lock,
+            &out,
+            Some("0"),
+        )
+    };
+    let err = emit(&archive).expect_err("another program");
+    assert!(err.contains("--program differs"), "{err}");
+    emit(&program).expect("emit");
+    for path in [&archive, &program, &deb, &rpm] {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let probe = format!(
+            "[p['checksums'][0]['checksumValue'] for p in d['packages'] if p['name'] == '{name}']"
+        );
+        assert_eq!(
+            h::json_probe(&out, &probe),
+            format!("[\"{}\"]", h::sha256_file(path)),
+            "{name}"
+        );
+    }
+    let names = h::json_probe(&out, "[p['name'] for p in d['packages']]");
+    assert!(!names.contains(bundle.file_name().unwrap().to_str().unwrap()));
+    assert!(names.contains("\"musl\""), "{names}");
+}
+
+#[test]
 fn deterministic_except_created() {
     let (deb, rpm, bundle) = packages();
     let (lock, ebpf_lock) = locks();
@@ -556,6 +632,7 @@ fn full_closure_rejects_hollow_bundle() {
 fn frozen_sbom_binds_full_payload_once() {
     let (deb, rpm, bundle) = packages();
     let (lock, ebpf_lock) = locks();
+    let (program, archive) = h::ensure_portable();
     let manifest = h::ensure_tarball().bundle.join("MANIFEST.json");
     let tmp = h::scratch("spdx-frozen");
     let out = tmp.join("memveil.spdx.json");
@@ -564,6 +641,8 @@ fn frozen_sbom_binds_full_payload_once() {
         &bundle,
         &deb,
         &rpm,
+        &archive,
+        &program,
         &lock,
         &ebpf_lock,
         &out,
@@ -586,6 +665,8 @@ fn frozen_sbom_binds_full_payload_once() {
         &bundle,
         &deb,
         &rpm,
+        &archive,
+        &program,
         &lock,
         &ebpf_lock,
         &out,

@@ -107,17 +107,11 @@ replay needs neither a trace mount nor a recording profile. For tracing,
 - Memory-cgroup headroom for the BPF maps (see the map
   sizes under Resource defaults); the memcg precheck
   reports `unknown` when outer limits are not visible.
-- GNU distribution only: glibc 2.35 or later for its supported package
-  closure. The portable musl executable has no host libc loader. The GNU floor is derived from the
-  staged bytes and currently set by the pinned Debian
-  libgcc (libgcc-s1 14.2.0-19, GLIBC_2.35, no ABI
-  nodes), pinned because the host toolchain libgcc would
-  raise the floor to 2.40 through GLIBC_ABI_GNU2_TLS.
+
 
 Known out of reach: Kata, CoCo, Contrast, and AKS
 kernel-uvm guests (no BTF; some also lack `FTRACE` or
-`KPROBES`), and, for the GNU distribution, userlands below its
-applicable glibc floor. Portable replay is independent of that glibc floor;
+`KPROBES`). Replay works there too;
 its success does not qualify a host for live BPF. External BTF files and a kprobe
 fallback are not provided.
 
@@ -245,40 +239,12 @@ preflight notes.
   re-proves the host. A same-version executable rebuild or unrelated profile
   text change is not automatically detected by the receipt. Attempt-only
   recording can fall back to partial diagnostics.
-- The GNU package minimum CPU eligibility is x86-64-v3, declared by the
-  loader mark. The engine emits the compiler default
-  (x86-64 baseline); the mark declares eligibility, not
-  the generated instruction set.
-  The binary carries its runtime closure in `lib/memveil/`
-  (the vendored libgcc for the unwinder) with the Aya loader
-  statically linked; no bridge ships. Offline verbs (help,
-  version, doctor, report, replay `top`) need libc, libm,
-  libdl, and the dynamic loader from the host; `record` and
-  live `top` additionally use the vendored libgcc.
-  `libpthread` and `libzstd` are permitted by the
-  loader allowlist but unused; the manifest's
-  `system_libraries` records that allowlist, a superset of
-  the per-verb needs above. Compiler-free offline consumption
-  has been tested
-  on Ubuntu 26.04.1 (glibc 2.43) for specific development artifacts,
-  and re-proven on the sealed 0.2.0 bytes (compiler-free
-  `env -i` version/report exit 0 — T5 step-6 receipt
-  privately retained).
-  Observed linkage minima are glibc 2.35 (binary plus
-  vendored libgcc, no ABI nodes). The Debian
-  libgcc is pinned because the host
-  toolchain libgcc would raise the floor to 2.40
-  through GLIBC_ABI_GNU2_TLS. These
-  minima and the CPU build target
-  do not qualify Ubuntu 22.04/24.04, every later userland, or every
-  eligible CPU; each advertised environment needs an exact-artifact test.
-  An earlier unmarked closure failed under Nehalem and
-  SandyBridge emulation with illegal instructions in a runtime library.
-  The engine now declares its required ISA for the glibc loader to check before
-  library constructors execute. On the verified loaders, an incompatible
-  CPU exits 127 with `CPU ISA level is lower than required`; this is a pre-CLI
-  loader refusal, separate from the command exits below. Emulated basic probes
-  do not qualify every x86-64-v3 platform or a confidential guest.
+- Every download carries the same static program, built for the
+  x86-64 baseline: any 64-bit x86 CPU, no host libc and no
+  dynamic loader. Each release is installed and run on Debian 13,
+  Ubuntu 22.04 and 26.04, Fedora 45, and AlmaLinux 9 and 10 before
+  it is published. Those checks replay a capture; they load no BPF
+  and do not qualify a kernel or a confidential guest.
 - Profiles resolve from the executable location
   (`<root>/bin/memveil` reads `<root>/profiles`), never from
   the caller's working directory. BPF objects are embedded

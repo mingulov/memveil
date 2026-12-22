@@ -1956,7 +1956,7 @@ def bundle_doc(**over):
         manifest_sha='b' * 64, files_verified=5, verified=True,
         bin_sha='c' * 64, attempt_sha='d' * 64,
         lc_sha='e' * 64, cp_sha='f' * 64,
-        libgcc_sha='0' * 64, report_exit=0,
+        report_exit=0,
         phases={'oracle': [1, 2], 'fail': [2, 3], 'io': [3, 4]},
         console_tail='ready session=x')
     doc.update(over)
@@ -1974,7 +1974,7 @@ def test_bundle_export_matches_producer_key_inventory(tmp_path):
 def test_bundle_export_refuses_retired_bridge_key(tmp_path):
     from export_validation import validate_lifecycle_exports
     doc = bundle_doc()
-    doc['bridge_sha'] = doc.pop('libgcc_sha')
+    doc['bridge_sha'] = doc.pop('cp_sha')
     path = tmp_path / 'bundle.json'
     path.write_text(json.dumps(doc))
     with pytest.raises(ValueError, match='export key inventory drift'):

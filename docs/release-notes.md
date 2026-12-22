@@ -44,6 +44,17 @@ but the reader refused:
 - Help and documentation give one statement of where live collection stands,
   and the [exposure coverage](exposure-coverage.md) page matches what ships.
 
+Every download now holds the same static program:
+
+- The DEB and the RPM need no other package and no glibc version. One file
+  installs on Debian, Ubuntu, Fedora and AlmaLinux, old and new.
+- The glibc archive `memveil-VERSION.tar.gz` is gone. Use
+  `memveil-VERSION-linux-x86_64-musl.tar.gz`.
+- The program runs on any 64-bit x86 CPU; the packages no longer ask for
+  x86-64-v3.
+- `gh attestation verify` works on all six release files, `SHA256SUMS` and
+  the SBOM included.
+
 Pre-release packages carry `~` in their RPM and DEB versions, so they sort
 before the final release.
 

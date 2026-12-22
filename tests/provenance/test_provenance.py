@@ -76,9 +76,7 @@ STATIC_INPUTS = [
     "packaging/deb/copyright",
     "packaging/deb/lintian-overrides",
     "packaging/rpm/memveil.spec",
-    "packaging/libgcc/PROVENANCE.txt",
-    "packaging/libgcc/libgcc-s1_14.2.0-19_amd64.deb",
-    "packaging/libgcc/GPL-3.txt",
+    "packaging/GPL-3.0.txt",
     "packaging/RUNTIME.LIBRARY.EXCEPTION",
     "rust-toolchain.toml", "mise.toml",
 ]

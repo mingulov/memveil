@@ -6,8 +6,8 @@
 //! inputs (the bundle MANIFEST.json, the Cargo lockfiles, the
 //! collected payload hashes). The bridge/toolchain pins become
 //! Cargo crate pins plus cargo/rustc versions; the conda
-//! runtime provenance becomes the single libgcc record the
-//! manifest carries (documented delta). Only the creation
+//! runtime provenance becomes the static runtime the manifest
+//! lists (documented delta). Only the creation
 //! timestamp varies between runs.
 
 use super::cargo_lock_packages;
@@ -55,8 +55,8 @@ pub struct ManifestFacts {
     pub cargo_version: String,
     /// rustc version that built the release.
     pub rustc_version: String,
-    /// Host system library names.
-    pub system_libs: Vec<String>,
+    /// Runtime components linked in with the crates.
+    pub static_runtime: Vec<CratePin>,
     /// Staged file hashes (`files` map).
     pub files: BTreeMap<String, String>,
 }
@@ -129,7 +129,7 @@ pub fn manifest_facts(manifest_text: &str) -> Result<ManifestFacts, String> {
          print('rustc_ver=' + str(((d.get('toolchain') or {{}}).get('rustc') or {{}}).get('version') or ''))\n\
          [print('CRATE %s|%s|%s|%s' % (c.get('name'), c.get('version'), c.get('license'), c.get('source'))) for c in (d.get('cargo') or {{}}).get('crates', [])]\n\
          [print('ECRATE %s|%s|%s|%s' % (c.get('name'), c.get('version'), c.get('license'), c.get('source'))) for c in (d.get('cargo') or {{}}).get('ebpf_crates', [])]\n\
-         [print('SYS ' + s) for s in d.get('system_libraries', [])]\n\
+         [print('STATIC %s|%s|%s' % (c.get('name'), c.get('version'), c.get('license'))) for c in d.get('static_runtime', [])]\n\
          [print('FILE %s|%s' % (k, v)) for k, v in sorted((d.get('files') or {{}}).items())]\n"
     );
     let out = super::run("python3", &["-c", &probe], None);
@@ -149,7 +149,7 @@ pub fn manifest_facts(manifest_text: &str) -> Result<ManifestFacts, String> {
         ebpf_crates: Vec::new(),
         cargo_version: String::new(),
         rustc_version: String::new(),
-        system_libs: Vec::new(),
+        static_runtime: Vec::new(),
         files: BTreeMap::new(),
     };
     for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -171,8 +171,8 @@ pub fn manifest_facts(manifest_text: &str) -> Result<ManifestFacts, String> {
             facts.crates.push(parse_crate(value));
         } else if let Some(value) = line.strip_prefix("ECRATE ") {
             facts.ebpf_crates.push(parse_crate(value));
-        } else if let Some(value) = line.strip_prefix("SYS ") {
-            facts.system_libs.push(value.to_string());
+        } else if let Some(value) = line.strip_prefix("STATIC ") {
+            facts.static_runtime.push(parse_crate(value));
         } else if let Some(value) = line.strip_prefix("FILE ") {
             let mut parts = value.splitn(2, '|');
             if let (Some(key), Some(digest)) = (parts.next(), parts.next()) {
@@ -211,6 +211,8 @@ pub fn emit_frozen(
     bundle: &Path,
     deb: &Path,
     rpm: &Path,
+    archive: &Path,
+    program: &Path,
     lock: &Path,
     ebpf_lock: &Path,
     out: &Path,
@@ -221,6 +223,8 @@ pub fn emit_frozen(
         bundle,
         deb,
         rpm,
+        archive,
+        program,
         lock,
         ebpf_lock,
         out,
@@ -455,33 +459,21 @@ fn render(
             json_escape(&id)
         ));
     }
-    if !facts.system_libs.is_empty() {
-        let id = spdx_id(&["Package", "system-libraries"]);
-        let mut libs: Vec<String> = facts.system_libs.clone();
-        libs.sort();
-        let refs: Vec<String> = libs
-            .iter()
-            .map(|name| {
-                format!(
-                    "{{\"referenceCategory\": \"OTHER\", \"referenceType\": \
-                     \"soname\", \"referenceLocator\": {}}}",
-                    json_escape(name)
-                )
-            })
-            .collect();
+    for part in &facts.static_runtime {
+        let id = spdx_id(&["Package", "static", &part.name]);
         package_entries.push(format!(
-            "{{\"SPDXID\": {}, \"name\": \"system-libraries\", \
-             \"versionInfo\": \"NOASSERTION\", \"supplier\": \"NOASSERTION\", \
-             \"downloadLocation\": \"NOASSERTION\", \"filesAnalyzed\": false, \
-             \"licenseConcluded\": \"NOASSERTION\", \
-             \"licenseDeclared\": \"NOASSERTION\", \
-             \"copyrightText\": \"NOASSERTION\", \
-             \"externalRefs\": [{}]}}",
+            "{{\"SPDXID\": {}, \"name\": {}, \"versionInfo\": {}, \
+             \"supplier\": \"NOASSERTION\", \"downloadLocation\": \"NOASSERTION\", \
+             \"filesAnalyzed\": false, \"licenseConcluded\": {}, \
+             \"licenseDeclared\": {}, \"copyrightText\": \"NOASSERTION\"}}",
             json_escape(&id),
-            refs.join(", ")
+            json_escape(&part.name),
+            json_escape(&part.version),
+            json_escape(&part.license),
+            json_escape(&part.license)
         ));
         rel_entries.push(format!(
-            "{{\"spdxElementId\": {}, \"relationshipType\": \"DEPENDS_ON\", \
+            "{{\"spdxElementId\": {}, \"relationshipType\": \"STATIC_LINK\", \
              \"relatedSpdxElement\": {}}}",
             json_escape(&root_id),
             json_escape(&id)

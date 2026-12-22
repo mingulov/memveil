@@ -38,10 +38,10 @@ review rule for later changes live in
 
 Use policy 0.3.0 with `report --policy` to cap repeated CPU copy bytes
 in one direction. The schema is `schemas/policy-v0.3.0.schema.json`
-in the portable bundle and source tree. Look under `docs/schemas/` in
-the GNU archive or `/usr/share/memveil/docs/schemas/` for DEB and RPM.
+in the portable bundle and source tree. The DEB and RPM install it under
+`/usr/share/memveil/docs/schemas/`.
 
-Try the synthetic rule from the root of either extracted archive.
+Try the synthetic rule from the root of the extracted archive.
 
 ```sh
 EX=examples/copy-profile-050

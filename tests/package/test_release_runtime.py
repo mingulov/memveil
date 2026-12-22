@@ -5,9 +5,8 @@
 Gap cases beyond the clean-room replay lane, all against the
 extracted owner bundle: an absent BPF object and an unknown
 --profile each refuse with exit 3 and no capture directory;
-top replays offline; and the bundle's loader layout,
-provenance, licenses, permissions, and tarball modes match the
-manifest plus the packager's system allowlist.
+top replays offline; and the bundle's static program,
+licenses, permissions, and tarball modes match the manifest.
 
 Installed mapping: the packager's installed-closure predicate
 refuses missing, tampered, aliased, and extra members, in
@@ -20,8 +19,8 @@ suite first); a missing tarball fails closed with the remedy.
 
 Dropped from the Mojo-era file, with reasons: the replaced
 bridge refusal (the Rust package has no dlopen bridge), the
-runpath_abspaths unit (tools/package is gone; the Rust
-loader_closure suite owns the guard), and the pixi-lock
+runpath_abspaths unit (tools/package is gone, and the
+program is static), and the pixi-lock
 provenance cross-check (no pixi lock on Rust main).
 """
 
@@ -45,7 +44,6 @@ VALID_EMPTY = os.environ.get(
     str(ROOT / "tests" / "package" / "valid-empty"))
 
 REQUIRED_MEMBERS = ("bin/memveil",
-                    "lib/memveil/libgcc_s.so.1",
                     "bpf/swiotlb_attempt.bpf.o",
                     "MANIFEST.json")
 
@@ -146,82 +144,21 @@ def test_top_replays_valid_empty(bundle):
     assert "bounce_attempts = 0" in proc.stdout
 
 
-def needed(path):
-    proc = run("readelf", "-d", str(path))
-    assert proc.returncode == 0, proc.stderr
-    names = []
-    for line in proc.stdout.splitlines():
-        if "(NEEDED)" in line and "[" in line:
-            names.append(line.split("[")[1].split("]")[0])
-    return names
-
-
-def dynamic_strings(path):
-    proc = run("readelf", "-d", str(path))
-    assert proc.returncode == 0, proc.stderr
-    return proc.stdout
-
-
-def test_loader_layout(bundle):
+def test_program_is_static(bundle):
     root, manifest = bundle
-    binary = root / "bin" / "memveil"
-    dyn = dynamic_strings(binary)
-    assert "$ORIGIN/../lib/memveil" in dyn, dyn
-    assert "Library runpath:" in dyn or \
-        "Library rpath:" not in dyn, dyn
-    for line in dyn.splitlines():
-        if "Library runpath:" in line or \
-                "Library rpath:" in line:
-            segment = line.split("[", 1)[1].split("]", 1)[0]
-            assert all(not entry or
-                       entry.startswith("$ORIGIN")
-                       for entry in segment.split(":")), dyn
-    proc = run("readelf", "-h", str(binary))
-    assert proc.returncode == 0
-    assert "X86-64" in proc.stdout, proc.stdout
-    shipped = {path.split("/")[-1]
-               for path in manifest["files"]
-               if path.startswith("lib/")}
-    allow = set(PKG.SYSTEM_ALLOW)
-    targets = [binary] + sorted(
-        (root / "lib" / "memveil").glob("*.so*"))
-    assert len(targets) > 1, "bundle ships no closure lib"
-    for target in targets:
-        for name in needed(target):
-            assert name in shipped or name in allow, \
-                "%s needs %s: outside closure" % (
-                    target.name, name)
-
-
-def test_runtime_provenance_pinned(bundle):
-    root, manifest = bundle
-    prov = manifest["runtime_provenance"]
-    libs = sorted(
-        "lib/memveil/%s" % path.name
-        for path in (root / "lib" / "memveil").glob("*.so*"))
-    assert libs, "bundle lib/ holds no closure library"
-    assert sorted(prov) == libs, prov
-    for rel in libs:
-        record = prov[rel]
-        digest = sha_file(root / rel)
-        assert digest == record["staged_sha256"], rel
-        assert digest == record["member_sha256"], rel
-        assert digest == \
-            record["pre_normalization_sha256"], rel
-        assert digest == manifest["files"][rel], rel
-        assert record["member"].startswith("usr/lib/"), rel
-        assert record["provider"], rel
-        assert record["provider_version"], rel
-        assert record["license"], rel
+    PKG.verify_static_elf(root / "bin" / "memveil")
+    assert not (root / "lib").exists()
+    assert not [rel for rel in manifest["files"] if ".so" in rel]
 
 
 def test_runtime_licenses_match(bundle):
     root, manifest = bundle
     texts = manifest["runtime_licenses"]
-    assert sorted(texts) == [
-        "licenses/GPL-3.0.txt",
-        "licenses/RUNTIME.LIBRARY.EXCEPTION",
-    ], texts
+    assert sorted(texts) == sorted(
+        rel for rel in manifest["files"]
+        if rel.startswith("licenses/")
+        and not rel.startswith("licenses/crates/")), texts
+    assert "licenses/toolchain/musl-COPYRIGHT" in texts
     for rel, record in texts.items():
         digest = sha_file(root / rel)
         assert digest == record["sha256"], rel
@@ -311,7 +248,6 @@ def test_installed_closure_refuses_symlink_at_sweep_root(tmp_path):
     # must lstat as non-links, in both scopings.
     members = {
         "bin/memveil": b"live binary\n",
-        "lib/memveil/libx.so.1": b"live lib\n",
         "bpf/o.bpf.o": b"live object\n",
         "profiles/p.json": b"{}\n",
         "docs/d.md": b"# live\n",
