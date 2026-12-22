@@ -217,8 +217,9 @@ does not see). The probe finds the pool through
 kernel BTF, checks its range against its slot count
 at the start and end of every call, and cuts large
 entries at the pool's ends. With more than one pool
-in the kernel's list, a range that does not hold or
-a repeated sweep there are no pool counts.
+in the kernel's list, or a range that does not hold,
+there are no pool counts. After a repeated sweep all
+of them are from the last try.
 
 A sweep that faulted or did not add up is repeated at
 most twice. Session evidence then holds a

@@ -1996,23 +1996,8 @@ fn a_complete_sweep_records_every_place() {
 }
 
 #[test]
-fn a_repeated_or_incomplete_sweep_records_no_pool() {
-    let guest = placed_guest("places-retry");
-    let names = |record: &TraversalRecord| -> Vec<String> {
-        classes(record).into_iter().map(|(name, _)| name).collect()
-    };
-    let record = guest.capture(&mut Scripted {
-        sweeps: 0,
-        edit: |n, outcome: &mut TraversalOutcome| {
-            outcome.places.pool = Ok(ONE_POOL);
-            if n == 1 {
-                fail_with(outcome, "chunk-read-failed");
-            }
-        },
-    });
-    assert!(record.outcome.complete);
-    assert_eq!(record.outcome.places.pool, Err("sweep-retried"));
-    assert_eq!(names(&record), ["dma-pool-slots", "image-shared-slots"]);
+fn an_incomplete_sweep_records_no_place() {
+    let guest = placed_guest("places-incomplete");
     let record = guest.capture(&mut Scripted {
         sweeps: 0,
         edit: |_, outcome: &mut TraversalOutcome| {
@@ -2021,7 +2006,55 @@ fn a_repeated_or_incomplete_sweep_records_no_pool() {
         },
     });
     assert_eq!(record.outcome.places, SharedPlaces::default());
-    assert!(names(&record).is_empty());
+    assert!(classes(&record).is_empty());
+}
+
+/// Its first sweep counts a fully shared pool, then meets an unreadable
+/// table; the next ones see the pool of [`pooled`].
+#[derive(Default)]
+struct FaultsOnce(Vec<TraversalOutcome>);
+
+impl TraversalBackend for FaultsOnce {
+    fn sweep(&mut self, plan: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
+        let mut probe = pooled(256, 1280);
+        probe.steps = 200;
+        if self.0.is_empty() {
+            for slot in PAGES_2M..2 * PAGES_2M {
+                probe.tables.map(slot, DmLevel::Pte, false);
+            }
+            let pmd = probe.tables.at(300 * PAGES_2M, DmLevel::Pmd);
+            probe.tables.words.insert(pmd, 0x3000_0000_0000 | TABLE);
+        }
+        let mut plan = plan.clone();
+        plan.pool = Some(POOL);
+        let got = drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
+        self.0.push(got.clone());
+        got
+    }
+}
+
+#[test]
+fn a_repeated_sweep_holds_only_the_pool_pages_of_its_last_try() {
+    let guest = placed_guest("places-retry");
+    guest.write("proc/iomem", "00001000-3fffffff : System RAM\n");
+    let mut backend = FaultsOnce::default();
+    let record = guest.capture(&mut backend);
+    let counted = |shared| {
+        Ok(PoolPages {
+            shared,
+            slots: 1024,
+        })
+    };
+    assert_eq!(backend.0.len(), 2);
+    assert!(!backend.0[0].complete);
+    assert_eq!(backend.0[0].places.pool, counted(1024));
+    assert!(record.outcome.complete);
+    assert_eq!(record.outcome.places.pool, counted(612));
+    assert_eq!(classes(&record)[0], ("shared-pool-slots".to_string(), 612));
+    assert_eq!(
+        record.gap_evidence,
+        ["direct-map-close: sweep retries: 1 (chunk-read-failed)"]
+    );
 }
 
 #[test]

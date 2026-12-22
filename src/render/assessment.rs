@@ -98,7 +98,6 @@ fn part_lines(row: &AssessmentRow) -> Vec<String> {
     if let Some(why) = row.no_split {
         let text = match why {
             "more-than-one-pool" => "the kernel uses more than one I/O bounce pool",
-            "sweep-retried" => "memory or page tables changed and the sweep was repeated",
             "parts-exceed-total" => "the parts do not fit into the total",
             _ => "the I/O bounce pool could not be located",
         };
