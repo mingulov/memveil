@@ -230,7 +230,7 @@ pub fn top_usage() -> String {
         "       [--strict] [--compact] [--full] [--long-lived-after DURATION]\n",
         "\n",
         "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
-        "Journal-only uses no attempts and rejects --device.\n",
+        "Journal-only uses no attempts. The journal rejects --device.\n",
         "Journal callers are off by default; provisional profiles refuse.\n",
         "\n",
         "Replay the capture in DIR: the common case is memveil top DIR,\n",
@@ -674,8 +674,8 @@ pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
         opts.live = parse_record_args(&live_args)?;
         opts.live.strict = opts.strict;
         // Top owns --device itself (render-side), so the live
-        // selection re-validates with top's filter: journal-only
-        // live collection rejects device filtering here too. The
+        // selection re-validates with top's filter: a journal
+        // selection rejects device filtering here too. The
         // live parser already accepted its own words, so only the
         // top-owned device combination can fail this check.
         if let Err(e) = collection_selection(

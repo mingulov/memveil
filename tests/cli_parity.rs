@@ -492,6 +492,7 @@ Lifecycle/copy records and global counters, pool
 samples, and conversions are always retained, and
 the selector is recorded in the session capture
 filters with its dropped-attempt count.
+The conversion journal is global and rejects --device.
 
 --strict exits 4 unless the record verdict is complete.
 
@@ -605,7 +606,7 @@ kernel fingerprints. See docs/support.md.
        [--strict] [--compact] [--full] [--long-lived-after DURATION]
 
 Only mapping-lifecycle and copy-actual imply attempt-trace.
-Journal-only uses no attempts and rejects --device.
+Journal-only uses no attempts. The journal rejects --device.
 Journal callers are off by default; provisional profiles refuse.
 
 Replay the capture in DIR: the common case is memveil top DIR,

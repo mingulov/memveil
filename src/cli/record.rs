@@ -99,6 +99,7 @@ pub fn record_usage() -> String {
         "samples, and conversions are always retained, and\n",
         "the selector is recorded in the session capture\n",
         "filters with its dropped-attempt count.\n",
+        "The conversion journal is global and rejects --device.\n",
         "\n",
         "--strict exits 4 unless the record verdict is complete.\n",
         "\n",
@@ -905,8 +906,8 @@ mod tests {
     #[test]
     fn record_args_journal_selection() {
         // Journal options parse and validate at parse time (exit 2):
-        // options without the journal, and a device filter on a
-        // journal-only request, refuse before admission runs.
+        // options without the journal, and a device filter with
+        // the journal, refuse before admission runs.
         let opts = parse_record_args(&base(&[
             "--capability",
             "conversion-journal",
@@ -953,7 +954,7 @@ mod tests {
             "--device",
             "eth0",
         ]))
-        .expect_err("journal-only device rejects");
+        .expect_err("journal device rejects");
         assert!(err.message.contains("global"), "{}", err.message);
         // The inline spelling shares the spaced error path.
         let opts = parse_record_args(&base(&["--journal-object=jr.o"]))

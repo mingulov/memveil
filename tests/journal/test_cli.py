@@ -72,16 +72,18 @@ def main():
                             got.stderr))
                 if (tmp / verb).exists():
                     fail("%s %s created output on refusal" % (verb, extra))
-        # Pure-journal collection rejects device filtering (exit 2);
-        # mixed collection keeps ordinary filtering.
+        # Every journal selection rejects device filtering (exit 2):
+        # the journal is global and its capture records no filter.
         for verb in ("record", "top"):
-            got = run(binary, [verb, "--output", str(tmp / "pure"),
-                               "--capability", "conversion-journal",
-                               "--device", "device"])
-            if got.returncode != 2 or "global" not in got.stderr:
-                fail("%s pure journal + device: want exit 2 naming the "
-                     "global scope, got exit %d: %r"
-                     % (verb, got.returncode, got.stderr))
+            for chosen in ("conversion-journal",
+                           "attempt-trace,conversion-journal"):
+                got = run(binary, [verb, "--output", str(tmp / "pure"),
+                                   "--capability", chosen,
+                                   "--device", "device"])
+                if got.returncode != 2 or "global" not in got.stderr:
+                    fail("%s %s + device: want exit 2 naming the "
+                         "global scope, got exit %d: %r"
+                         % (verb, chosen, got.returncode, got.stderr))
         # Lifecycle-only resolves the attempt base instead of naming
         # the old missing-base refusal: it must reach profile
         # loading (exit 3), not fail capability parsing (exit 2).

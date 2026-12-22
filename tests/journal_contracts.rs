@@ -9,6 +9,8 @@
 //! sanitizers exactly as the Python suite does) and the Rust decoder.
 
 use memveil::analysis::journal_conversions::JOURNAL_REPLAY_INTERVAL_BUDGET;
+use memveil::cli::record::parse_record_args;
+use memveil::cli::top::parse_top_args;
 use memveil::model::common::MaybeU64;
 use memveil::model::journal::{
     CALLER_FRAME_CAPACITY, JOURNAL_CPU_MAX, JOURNAL_PAGE_SIZE, JOURNAL_RING_BYTES,
@@ -313,10 +315,8 @@ fn selection_covers_edge_cases() {
     // Reserved observe-only name resolves as ordinary, never journal.
     let observe = select_journal("conversion-observe", false, false, false).expect("observe");
     assert!(observe.attempts && !observe.journal);
-    // A device filter is fine once an ordinary channel joins the journal.
-    let mixed =
-        select_journal("conversion-journal,copy-actual", false, true, false).expect("mixed device");
-    assert!(mixed.journal && mixed.attempts);
+    // A device filter narrows ordinary channels on their own.
+    select_journal("copy-actual", false, true, false).expect("ordinary device");
     // A device filter without an ordinary channel refuses:
     // hookless exposure records no attempts, so nothing
     // can match it (admitting it would unfinalize at the
@@ -332,9 +332,6 @@ fn selection_covers_edge_cases() {
         err.message,
         "device selects alongside ordinary channels only"
     );
-    let err = select_journal("conversion-journal", false, true, false)
-        .expect_err("journal device must refuse");
-    assert_eq!(err.message, "journal-only scope is global");
     select_journal("attempt-trace,mapping-inventory", false, true, false)
         .expect("ordinary mixed device");
     // An explicit journal object still needs the journal.
@@ -675,4 +672,29 @@ fn rust_decoder_matches_c_oracle_on_every_native_vector() {
     }
     println!("differential: 6 positive, 89 negative vectors; zero differences");
     std::fs::remove_dir_all(&scratch).ok();
+}
+
+#[test]
+fn device_is_refused_with_every_journal_selection() {
+    // A filtered capture records `filters`, which a journal
+    // session cannot carry: it would never open again.
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    for selection in [
+        "attempt-trace,conversion-journal",
+        "conversion-journal",
+        "conversion-journal,copy-actual",
+        "mapping-lifecycle,conversion-journal",
+        "object-lifetimes,conversion-journal",
+    ] {
+        let err = select_journal(selection, false, true, false).expect_err(selection);
+        assert_eq!(err.message, "journal scope is global", "{selection}");
+        let args = ["--capability", selection, "--device", "eth0"];
+        let record = parse_record_args(&words(&[&["--output", "out"], &args[..]].concat()))
+            .expect_err(selection);
+        assert!(record.message.contains("global"), "{}", record.message);
+        let top = parse_top_args(&words(&[&["--output", "out"], &args[..]].concat()))
+            .err()
+            .unwrap_or_else(|| panic!("live top admits {selection}"));
+        assert!(top.message.contains("global"), "{}", top.message);
+    }
 }

@@ -65,9 +65,9 @@ pub struct JournalSelection {
 ///
 /// The empty list keeps the ordinary attempt-only default. Duplicate or
 /// unknown capability ids are usage errors, as are journal options without
-/// the journal and a device filter without an ordinary channel (a device
-/// narrows bounce attempts only: journal scope is global and hookless
-/// exposure records no attempts, so neither can match it).
+/// the journal, a device filter with the journal (its scope is global, and
+/// a journal capture cannot record a filter) and a device filter without an
+/// ordinary channel (hookless exposure records no attempts to narrow).
 pub fn select_journal(
     capabilities: &str,
     callers: bool,
@@ -109,13 +109,10 @@ pub fn select_journal(
             "requires conversion-journal",
         ));
     }
+    if device && journal {
+        return Err(ValidationError::new("device", "journal scope is global"));
+    }
     if device && !ordinary {
-        if journal {
-            return Err(ValidationError::new(
-                "device",
-                "journal-only scope is global",
-            ));
-        }
         return Err(ValidationError::new(
             "device",
             "device selects alongside ordinary channels only",

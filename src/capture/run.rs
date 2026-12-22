@@ -472,8 +472,8 @@ pub fn unwired_caps(caps: &[String]) -> Vec<String> {
 /// The sole item "all" expands to the three ordinary record channels
 /// (never the opt-in journal); everything else follows the frozen
 /// journal selection contract: duplicates, unknown ids, journal
-/// options without the journal, and a device filter on a
-/// journal-only request refuse. Host options without
+/// options without the journal, and a device filter with the
+/// journal refuse. Host options without
 /// host-interfaces refuse by the same shape.
 pub fn collection_selection(
     capabilities: &str,

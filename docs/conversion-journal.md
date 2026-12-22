@@ -157,7 +157,8 @@ path offers.
 `record --capability conversion-journal` and the equivalent live `top` request
 select only the journal. Ordinary capabilities still select attempt-trace, and
 a journal plus ordinary-channel selection records both. A device filter applies
-only to ordinary DMA and cannot be used with a journal-only request. The
+only to ordinary DMA: every selection with the journal rejects it before the run
+starts, because the journal is global and its capture cannot record a filter. The
 combined journal-and-lifetimes selection produces a combined session; other
 journal/exposure combinations refuse before output. Duplicate or unknown
 capability IDs are usage errors.
