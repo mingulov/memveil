@@ -53,7 +53,7 @@ whether the old receipt would still verify. Exact packaged-artifact release
 evidence is a separate requirement. Revocation is deletion: remove the
 receipt from `<profiles-dir>/receipts`
 (`/var/lib/memveil/receipts` for an installed
-package) and the host falls back to candidate or
+package or the program alone) and the host falls back to candidate or
 covering admission, or refuses. Receipts never
 claim `validated`.
 

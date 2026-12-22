@@ -43,7 +43,7 @@ use memveil::model::journal::select_journal;
 use memveil::model::session::parse_session;
 use memveil::platform::evidence::KernelInfo;
 use memveil::platform::journal_profile::{
-    JOURNAL_CANDIDATE_ID, JournalDiscoveryFailure, discover_journal_binding,
+    JOURNAL_CANDIDATE_ID, JournalDiscoveryFailure, JournalProfileBinding, discover_journal_binding,
 };
 use memveil::platform::narrow::MV_OFFSETS_TABLE_LEN;
 use memveil::platform::outcome::OpOut;
@@ -1201,6 +1201,12 @@ fn profile_reason_matrix() {
     write_profile(&root, "linux-7.0.14-x86-journal-provisional.json", &spaced);
     let spaced_back = discover_journal_binding(root.to_str().expect("utf-8"), JOURNAL_CANDIDATE_ID)
         .expect("whitespace-framed candidate discovers");
+    // The recorded digest is of the file; the bindings are the same.
+    assert_ne!(spaced_back.document_source, carried.document_source);
+    let spaced_back = JournalProfileBinding {
+        document_source: carried.document_source.clone(),
+        ..spaced_back
+    };
     assert_eq!(spaced_back, carried);
     let _ = std::fs::remove_dir_all(&root);
 }

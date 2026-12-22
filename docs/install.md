@@ -4,6 +4,8 @@
 Both packages hold the same static program as the
 [portable archive](portable-quickstart.md). It needs no libc and no other
 package, so one file installs on old and new distributions alike.
+To install nothing, run the [one-file
+download](portable-quickstart.md#one-file) (0.6.0 and newer).
 
 Third-party system packages for Debian/Ubuntu (`.deb`) and
 Fedora and Enterprise Linux 9 or newer (`.rpm`). Both install the same FHS layout, so every
@@ -162,8 +164,9 @@ refusal) with the result.
 `--profiles-dir DIR` still selects another profiles tree
 for development; receipts then stay beside it at
 `DIR/receipts/`, and `record` and `doctor` must use the
-same flag to see them. Only the installed
-`/usr/share/memveil/profiles` maps to
+same flag to see them. The installed
+`/usr/share/memveil/profiles` and the profiles [inside the
+program](profiles.md#where-profiles-come-from) map to
 `/var/lib/memveil/receipts`. `--bridge` and `--object`
 likewise select non-shipped artifacts explicitly;
 without them the embedded objects and the linked loader

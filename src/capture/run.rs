@@ -74,9 +74,10 @@ use crate::platform::narrow::{
     read_live_config, verify_object, verify_object_program,
 };
 use crate::platform::profiles::{
-    BUFFERS_EVENTS_ONLY_PROFILE, Profile, ProfileHook, default_receipts_dir, hook_site_paths_agree,
-    load_profiles, parse_profile_bytes, select_attempt_hook, select_profile, tracing_gap,
-    verify_live_interfaces, verify_live_receipt, verify_qualification_receipt,
+    BUFFERS_EVENTS_ONLY_PROFILE, ORIGIN_FILE, Profile, ProfileHook, default_receipts_dir,
+    explicit_profile, hook_site_paths_agree, load_profiles, parse_profile_from, read_profile_file,
+    select_attempt_hook, select_profile, tracing_gap, verify_live_interfaces, verify_live_receipt,
+    verify_qualification_receipt,
 };
 use crate::platform::reader::{
     host_file_denied, open_evidence_reader, read_evidence, read_host_file, readlink_self,
@@ -1325,9 +1326,9 @@ fn resolve_explicit_doc(
     kernel: &KernelInfo,
 ) -> Result<Profile, String> {
     let doc = {
-        let doc_bytes = read_host_file(explicit, "profile", MAX_PROFILE_DOC_BYTES);
+        let doc_bytes = read_profile_file(explicit, "profile", MAX_PROFILE_DOC_BYTES);
         if let Ok(doc_bytes) = doc_bytes {
-            match parse_profile_bytes(&doc_bytes) {
+            match parse_profile_from(explicit, &doc_bytes, ORIGIN_FILE) {
                 Ok(doc) => doc,
                 Err(e) => return Err(format!("cannot parse --profile: {e}")),
             }
@@ -2675,6 +2676,12 @@ fn push_journal_evidence(
         "journal.profile_id".to_string(),
         profile_id.to_string(),
     ));
+    if !rebound.document_source.is_empty() {
+        evidence.push(value_item(
+            "journal.profile.source".to_string(),
+            rebound.document_source.clone(),
+        ));
+    }
     evidence.push(value_item(
         "journal.source".to_string(),
         format!(
@@ -2951,6 +2958,12 @@ fn push_host_evidence(
         "host.profile_id".to_string(),
         profile_id.to_string(),
     ));
+    if !rebound.document_source.is_empty() {
+        evidence.push(value_item(
+            "host.profile.source".to_string(),
+            rebound.document_source.clone(),
+        ));
+    }
     evidence.push(value_item(
         "host.source".to_string(),
         format!(
@@ -3135,7 +3148,7 @@ fn workload_refusal(reason: &str) -> RunResult {
 pub fn run_collector_with<W: WriterSource>(
     root: &str,
     profiles_dir: &str,
-    opts: RecordOptions,
+    mut opts: RecordOptions,
     writer: &mut W,
 ) -> RunResult {
     let selection = match collection_selection(
@@ -3570,6 +3583,9 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
+    if opts.has_profile {
+        opts.profile = explicit_profile(profiles_dir, &profiles, &opts.profile);
+    }
     // The lifetimes static legs run here, after the journal
     // leg and before the privileged ordinary gates, refusing
     // case (i); the live binding legs run inside the full
@@ -3791,6 +3807,15 @@ pub fn run_collector_with<W: WriterSource>(
     }
     cfg.guest = env.guest.clone();
     cfg.evidence.push(decision_item(decision.reason.clone()));
+    if !decision.profile.origin.is_empty() {
+        cfg.evidence.push(value_item(
+            "profile.source".to_string(),
+            format!(
+                "{} sha256:{}",
+                decision.profile.origin, decision.profile.sha256
+            ),
+        ));
+    }
     if timens.ok && !timens.message.is_empty() {
         cfg.evidence.push(value_item(
             "clock.time_namespace".into(),

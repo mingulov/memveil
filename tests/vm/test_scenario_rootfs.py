@@ -1192,6 +1192,7 @@ def _e2e_doctor(mode, verdict, caps):
                   "asserted": False, "conflict": ""},
         "profile": {"matched": False,
                     "profile_id": None, "status": None,
+                    "source": None, "profile_sha256": None,
                     "reason": ""},
         "capabilities": [
             {"id": cap, "status": status,

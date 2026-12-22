@@ -1613,14 +1613,20 @@ def check_doctor(obj):
     check_text(guest["conflict"], 512, "doctor.guest.conflict",
                allow_empty=True)
     profile = obj["profile"]
-    check_keys(profile, ("matched", "profile_id", "status", "reason"),
-               (), "doctor.profile")
+    check_keys(profile, ("matched", "profile_id", "status", "source",
+                         "profile_sha256", "reason"), (), "doctor.profile")
     if not isinstance(profile["matched"], bool):
         fail("bad-type", "doctor.profile.matched")
     if profile["profile_id"] is not None:
         check_text(profile["profile_id"], 128, "doctor.profile.profile_id")
     if profile["status"] is not None:
         check_text(profile["status"], 32, "doctor.profile.status")
+    if profile["source"] is not None:
+        check_enum(profile["source"], ("built-in", "directory", "file"),
+                   "doctor.profile.source")
+    if profile["profile_sha256"] is not None:
+        check_sha256("sha256:%s" % profile["profile_sha256"],
+                     "doctor.profile.profile_sha256")
     check_text(profile["reason"], 512, "doctor.profile.reason",
                allow_empty=True)
     caps = obj["capabilities"]
@@ -2043,7 +2049,8 @@ def run_selftest():
             "guest": {"tech": "ordinary", "signals": [],
                       "asserted": False, "conflict": ""},
             "profile": {"matched": False, "profile_id": None,
-                        "status": None, "reason": ""},
+                        "status": None, "source": None,
+                        "profile_sha256": None, "reason": ""},
             "capabilities": [
                 {"id": "attempt-trace",
                  "status": "available-load-unchecked",

@@ -5,11 +5,14 @@
 //! idle ring is honest success) against one covering profile and, when the
 //! smoke proves the requested channels, publishes a machine-local receipt
 //! under the receipts dir (`<profiles-dir>/receipts`, or
-//! `/var/lib/memveil/receipts` for an installed package). Later `record`
+//! `/var/lib/memveil/receipts` for an installed package or the program
+//! alone). Later `record`
 //! runs re-verify the receipt at collection start and admit grade
 //! local-auto. Qualify never mints grade validated and never rewrites the
 //! shipped profiles: selection, binding, signature, smoke, mint, publish —
 //! any refusal names its exact cause.
+
+use std::os::unix::fs::DirBuilderExt;
 
 use crate::ENGINE_VERSION;
 use crate::capture::live::{LiveWriter, WriterSource};
@@ -40,9 +43,10 @@ use crate::platform::narrow::{
     parse_narrow_note,
 };
 use crate::platform::profiles::{
-    CapQualification, NamedProfiles, Profile, SigVerdict, default_receipts_dir,
-    load_profiles_named, mint_qualification_receipt, parse_profile_bytes, select_attempt_hook,
-    select_profile, verify_hook_signatures, verify_live_interfaces,
+    CapQualification, NamedProfiles, ORIGIN_FILE, Profile, SigVerdict, default_receipts_dir,
+    explicit_profile, load_profiles_named, mint_qualification_receipt, parse_profile_from,
+    read_profile_file, select_attempt_hook, select_profile, verify_hook_signatures,
+    verify_live_interfaces,
 };
 use crate::platform::reader::{open_evidence_reader, read_host_file};
 use crate::platform::stdout::write_stdout;
@@ -260,8 +264,9 @@ pub fn qualify_usage() -> String {
         "and, when it proves the requested channels, publishes a\n",
         "machine-local local-auto receipt under\n",
         "<profiles-dir>/receipts (/var/lib/memveil/receipts\n",
-        "for an installed package). --object and --bridge are\n",
-        "required explicit files: without --object the run\n",
+        "for an installed package or the program alone).\n",
+        "--object and --bridge are required explicit files (the\n",
+        "release archive has the objects): without --object the run\n",
         "refuses before the smoke, and the receipt binds both\n",
         "hashes. The smoke loads explicit files only, never\n",
         "embedded bytes. The smoke attaches, polls, and\n",
@@ -280,8 +285,8 @@ pub fn qualify_usage() -> String {
         "before the smoke.\n",
         "\n",
         "Example:\n",
-        "  sudo memveil qualify --output /tmp/q1 --object attempt.bpf.o --bridge bin/memveil\n",
-        "  sudo memveil qualify --output /tmp/q1 --profile my-host.json --object attempt.bpf.o --bridge bin/memveil\n",
+        "  sudo memveil qualify --output /tmp/q1 --object attempt.bpf.o --bridge ./memveil\n",
+        "  sudo memveil qualify --output /tmp/q1 --profile my-host.json --object attempt.bpf.o --bridge ./memveil\n",
     )
     .to_string()
 }
@@ -353,9 +358,10 @@ fn explicit_doc(
     named: &NamedProfiles,
     profiles_dir: &str,
 ) -> Result<(Profile, String), String> {
-    if let Ok(doc_bytes) = read_host_file(explicit, "profile", MAX_PROFILE_DOC_BYTES) {
-        match parse_profile_bytes(&doc_bytes) {
-            Ok(doc) => return Ok((doc, explicit.to_string())),
+    let path = explicit_profile(profiles_dir, &named.profiles, explicit);
+    if let Ok(doc_bytes) = read_profile_file(&path, "profile", MAX_PROFILE_DOC_BYTES) {
+        match parse_profile_from(&path, &doc_bytes, ORIGIN_FILE) {
+            Ok(doc) => return Ok((doc, path)),
             Err(e) => return Err(format!("cannot parse --profile: {e}")),
         }
     }
@@ -978,6 +984,17 @@ fn missing_channel_object(
     String::new()
 }
 
+/// Path of one receipt, with the parent of its directory created.
+///
+/// Without an installed package nothing has made `/var/lib/memveil`.
+/// Publishing reports what is still missing.
+fn receipt_path(dir: &str, profile_id: &str) -> String {
+    if let Some(parent) = std::path::Path::new(dir).parent() {
+        let _ = std::fs::DirBuilder::new().mode(0o755).create(parent);
+    }
+    format!("{dir}/{profile_id}.json")
+}
+
 /// Run the qualify flow against explicit roots; return exit code.
 ///
 /// `root` is the evidence root ("" for the live host) and
@@ -1250,7 +1267,7 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
         smoke_note_for(&plan.caps),
     );
     let pid = plan.doc.profile_id.clone();
-    let path = format!("{}/{pid}.json", default_receipts_dir(profiles_dir));
+    let path = receipt_path(&default_receipts_dir(profiles_dir), &pid);
     if let Err(e) = publish_receipt(&path, &receipt) {
         return qualify_broken(&format!("cannot publish receipt: {e}"));
     }
@@ -2060,6 +2077,16 @@ mod tests {
             .env("MEMVEIL_QUAL_PUB_CHILD", format!("{dir}\u{1f}{body}"))
             .spawn()
             .expect("spawn publisher")
+    }
+
+    #[test]
+    fn receipt_publishes_without_an_installed_package() {
+        // Only a package creates the state directory's parent.
+        let tmp = TestDir::create("memveil-state").expect("mkdtemp");
+        let dir = format!("{}/memveil/receipts", tmp.as_str());
+        let path = super::receipt_path(&dir, "p");
+        publish_receipt(&path, "{}\n").expect("publishes");
+        assert_eq!(std::fs::read(&path).expect("receipt"), b"{}\n");
     }
 
     #[test]

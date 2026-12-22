@@ -23,7 +23,9 @@
 use crate::model::journal_event::{fields, text, uint};
 use crate::model::scan::{Scanner, array_next};
 use crate::model::validate::ValidationError;
-use crate::platform::reader::read_host_file;
+use crate::platform::profiles::{
+    ORIGIN_DIRECTORY, ORIGIN_FILE, document_source, read_profile_file,
+};
 
 /// The built-in SNP binding used when no profile is named.
 pub const HOST_LIVE_ID: &str = "host-interfaces-live";
@@ -54,6 +56,8 @@ pub const HOST_HYPERV_TDX_HOST_ID: &str = "linux-7.0.14-x86-host-hyperv-tdx-host
 /// standalone documents).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostProfileBinding {
+    /// Where the named document came from and its digest; "" when none was named.
+    pub document_source: String,
     /// Declared profile id (always a known id when parsed).
     pub profile_id: String,
     /// Declared status word; admission requires `admitted`.
@@ -103,6 +107,7 @@ fn known_host_id(explicit: &str) -> bool {
 /// The built-in SNP binding: live checks stand in for the config and BTF hashes.
 pub fn live_host_binding(object_sha256: String) -> HostProfileBinding {
     HostProfileBinding {
+        document_source: String::new(),
         profile_id: HOST_LIVE_ID.to_string(),
         status: "admitted".to_string(),
         evidence_class: "admitted".to_string(),
@@ -146,11 +151,17 @@ pub fn discover_host_binding(
             expected = None;
         }
     }
-    let data = match read_host_file(&path, "host candidate profile", 1048576) {
+    let data = match read_profile_file(&path, "host candidate profile", 1048576) {
         Ok(data) => data,
         Err(_) => return Err(HostDiscoveryFailure::Unavailable),
     };
-    let binding = parse_host_binding(&data)?;
+    let mut binding = parse_host_binding(&data)?;
+    let origin = if expected.is_some() {
+        ORIGIN_DIRECTORY
+    } else {
+        ORIGIN_FILE
+    };
+    binding.document_source = document_source(&path, &data, origin);
     if let Some(want) = expected
         && binding.profile_id != want
     {
@@ -540,6 +551,7 @@ fn parse_shaped_binding(
         return Err(HostDiscoveryFailure::Invalid);
     }
     Ok(HostProfileBinding {
+        document_source: String::new(),
         profile_id,
         status,
         evidence_class,
@@ -685,6 +697,22 @@ mod tests {
               \"host_sources\": [\"vmbus-channels\"]}}",
             common(id, "admitted", "admitted", &hooks)
         )
+    }
+
+    #[test]
+    fn named_documents_say_where_they_came_from() {
+        let path = format!("profiles/host-candidates/{HOST_SNP_ID}.json");
+        let raw = std::fs::read(&path).expect("shipped document");
+        let digest = crate::platform::hash::sha256_hex(&raw);
+        let built_in = crate::platform::built_in_profiles::DIR;
+        for (dir, value, origin) in [
+            (built_in, HOST_SNP_ID, "built-in"),
+            ("profiles", HOST_SNP_ID, "directory"),
+            (built_in, path.as_str(), "file"),
+        ] {
+            let binding = discover_host_binding(dir, value, true).expect("discovers");
+            assert_eq!(binding.document_source, format!("{origin} sha256:{digest}"));
+        }
     }
 
     #[test]

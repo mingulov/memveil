@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! CLI surface oracles: usage integrity, lone-install profiles, parser core.
+//! CLI surface oracles: usage integrity, missing profiles, parser core.
 //!
 //! Process-level pins for the T3 group-A batch, through the built
 //! binary only: no VMs, no privileged commands, no admission past
@@ -106,52 +106,7 @@ fn t31_top_raw_live_usage_equals_top_help() {
     assert_eq!(raw.stderr, help.stdout);
 }
 
-// --- T3.2: lone-install profiles error ---
-
-fn lone_binary() -> PathBuf {
-    let dir = tmp_dir("lone");
-    let lone = dir.join("lone");
-    std::fs::copy(bin(), &lone).expect("copy binary");
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&lone, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    lone
-}
-
-#[test]
-fn t32_lone_binary_doctor_and_record() {
-    let lone = lone_binary();
-    // The auto-resolved install path never reaches stderr: only
-    // the searched directory basename plus the fixed leaf.
-    let manifest = "profiles/manifest.txt";
-    // Doctor names the searched manifest plus the fix, exit 3.
-    let out = run(&lone, &["doctor"]);
-    assert_eq!(out.status.code(), Some(3));
-    assert!(out.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
-        format!(
-            "memveil doctor: no profiles found: {manifest} does not exist\n\
-             memveil doctor: fix: run the packaged layout (profiles/ beside bin/), \
-             or pass --profiles-dir DIR\n"
-        )
-    );
-    // Record prints its own two lines, exits 3, leaves no directory.
-    let cap = lone.parent().expect("temp parent").join("cap-x");
-    let cap_str = cap.to_str().expect("utf-8").to_string();
-    let out = run(&lone, &["record", "--output", &cap_str, "--duration", "10"]);
-    assert_eq!(out.status.code(), Some(3));
-    assert!(out.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
-        format!(
-            "memveil record: no profiles found: {manifest} does not exist\n\
-             memveil record: fix: run the packaged layout (profiles/ beside bin/), \
-             or pass --profiles-dir DIR\n"
-        )
-    );
-    assert!(!cap.exists(), "refused record left a capture dir");
-    let _ = std::fs::remove_dir_all(lone.parent().expect("temp parent"));
-}
+// --- T3.2: missing profiles error ---
 
 #[test]
 fn t32_explicit_profiles_dir_scrubs_parents() {
@@ -168,7 +123,7 @@ fn t32_explicit_profiles_dir_scrubs_parents() {
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
         "memveil doctor: no profiles found: no-profiles/manifest.txt does not exist\n\
-         memveil doctor: fix: run the packaged layout (profiles/ beside bin/), \
+         memveil doctor: fix: restore the complete profiles directory, \
          or pass --profiles-dir DIR\n"
     );
     assert!(

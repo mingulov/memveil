@@ -134,6 +134,8 @@ pub enum HostHookDetail {
 /// hook inventory binds the bin's mandatory hooks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostRuntimeEvidence {
+    /// Where the named profile came from and its digest; "" when none was named.
+    pub document_source: String,
     /// Live kernel release (recorded, never a gate).
     pub release: String,
     /// Live machine architecture.
@@ -1137,6 +1139,7 @@ pub fn gather_host_evidence(
         check_es_result(btf_bytes.as_deref().unwrap_or_default())
     });
     HostRuntimeEvidence {
+        document_source: binding.document_source.clone(),
         release,
         architecture,
         page_size,
@@ -3123,6 +3126,7 @@ mod tests {
             profile_id: "test".to_string(),
             evidence_class: "test".to_string(),
             evidence: HostRuntimeEvidence {
+                document_source: String::new(),
                 page_size: 4096,
                 ..Default::default()
             },
@@ -3274,6 +3278,7 @@ mod tests {
     #[test]
     fn optional_hook_failures_never_refuse() {
         let binding = HostProfileBinding {
+            document_source: String::new(),
             profile_id: "test".to_string(),
             status: "admitted".to_string(),
             evidence_class: "test".to_string(),
@@ -3317,6 +3322,7 @@ mod tests {
         let mut inventory = mandatory.clone();
         inventory.extend(optional);
         let evidence = HostRuntimeEvidence {
+            document_source: String::new(),
             release: "7.0.14-test".to_string(),
             architecture: std::env::consts::ARCH.to_string(),
             page_size: 4096,
@@ -3338,6 +3344,7 @@ mod tests {
         inventory[0].ok = false;
         inventory[0].detail = HostHookDetail::FormatAbsent;
         let evidence = HostRuntimeEvidence {
+            document_source: String::new(),
             release: "7.0.14-test".to_string(),
             architecture: std::env::consts::ARCH.to_string(),
             page_size: 4096,

@@ -38,6 +38,7 @@ use crate::model::exposure::{
 use crate::model::policy::{CopyPolicy, validate_policy};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::platform::policy_reader::{ReportPolicy, read_report_policy};
+use crate::platform::profiles::profiles_present;
 use crate::platform::stdout::write_stdout;
 use crate::render::journal_timing::{CONVERSION_TIMING_FORMAT, render as render_conversion_timing};
 use crate::render::json::render_journal_json;
@@ -242,7 +243,8 @@ pub fn report_usage() -> String {
         "SWIOTLB attempts and executed copies are separate measurements.\n",
         "Unmapping does not imply erasure. Exit 0 can include partial\n",
         "evidence. Read `verdict:` or use `--strict`. Metadata includes boot and\n",
-        "kernel fingerprints. See docs/support.md.\n",
+        "kernel fingerprints. See\n",
+        "https://github.com/mingulov/memveil/blob/main/docs/support.md\n",
     )
     .to_string()
 }
@@ -394,7 +396,7 @@ fn profiles_dir_basename(dir: &str) -> &str {
     dir.rsplit('/').find(|part| !part.is_empty()).unwrap_or(dir)
 }
 
-/// Lone-install stderr lines: diagnostic naming the searched manifest, fix.
+/// Missing-manifest stderr lines: diagnostic naming the searched manifest, fix.
 ///
 /// Both lines carry the verb prefix and newline; the diagnostic
 /// names the searched directory by basename plus the fixed
@@ -403,15 +405,17 @@ fn profiles_dir_basename(dir: &str) -> &str {
 /// components, so the basename and the fix command survive
 /// intact without leaking filesystem layout.
 pub fn no_profiles_lines(verb: &str, dir: &str) -> Vec<String> {
+    let fix = if profiles_present(dir) {
+        "restore the complete profiles directory, or pass --profiles-dir DIR"
+    } else {
+        "pass a complete profiles directory, or leave out --profiles-dir to use the default profiles"
+    };
     vec![
         format!(
             "memveil {verb}: no profiles found: {}/manifest.txt does not exist\n",
             sanitize_diagnostic(profiles_dir_basename(dir))
         ),
-        format!(
-            "memveil {verb}: fix: run the packaged layout (profiles/ beside bin/), \
-             or pass --profiles-dir DIR\n"
-        ),
+        format!("memveil {verb}: fix: {fix}\n"),
     ]
 }
 
@@ -2689,9 +2693,8 @@ mod tests {
 
     #[test]
     fn no_profiles_lines_shape() {
-        // The lone-install shape, byte-exact for both verbs: the
-        // searched directory by basename plus the fixed leaf,
-        // then the packaged-layout fix.
+        // Byte-exact for both verbs: the searched directory by
+        // basename plus the fixed leaf, then the fix.
         for verb in ["doctor", "record"] {
             let lines = super::no_profiles_lines(verb, "/tmp/lone/../profiles");
             assert_eq!(
@@ -2701,10 +2704,18 @@ mod tests {
                         "memveil {verb}: no profiles found: profiles/manifest.txt does not exist\n"
                     ),
                     format!(
-                        "memveil {verb}: fix: run the packaged layout (profiles/ beside bin/), \
-                         or pass --profiles-dir DIR\n"
+                        "memveil {verb}: fix: pass a complete profiles directory, or leave out \
+                         --profiles-dir to use the default profiles\n"
                     ),
                 ]
+            );
+            // A directory that is there, but not complete.
+            assert_eq!(
+                super::no_profiles_lines(verb, "docs")[1],
+                format!(
+                    "memveil {verb}: fix: restore the complete profiles directory, \
+                     or pass --profiles-dir DIR\n"
+                )
             );
         }
         // Directory components never survive, explicit or
@@ -2792,7 +2803,9 @@ mod tests {
         assert!(text.contains("Exit 0 for a rendered report"));
         assert!(text.contains("a proved strict violation exits 5"));
         assert!(text.contains("Example:"));
-        assert!(text.ends_with("fingerprints. See docs/support.md.\n"));
+        assert!(text.ends_with(
+            "fingerprints. See\nhttps://github.com/mingulov/memveil/blob/main/docs/support.md\n"
+        ));
     }
 
     #[test]

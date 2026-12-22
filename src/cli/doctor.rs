@@ -53,6 +53,7 @@ use crate::model::exposure::{
 use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
 use crate::platform::btf::read_object_map_bytes;
+use crate::platform::built_in_profiles;
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, PreflightFacts, detect_environment,
     guest_source_unread, platform_cell_for_capability, stated_isolation, undefined_isolation,
@@ -61,7 +62,9 @@ use crate::platform::evidence::{
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
-use crate::platform::profiles::{Profile, load_profiles, manifest_readable, select_profile_bound};
+use crate::platform::profiles::{
+    Profile, explicit_profile, load_profiles, profiles_present, select_profile_bound,
+};
 use crate::platform::reader::{
     EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceError, EvidenceReader, bytes_to_text, file_state,
     open_evidence_reader, read_evidence, read_host_file, readlink_self,
@@ -172,13 +175,12 @@ pub fn doctor_usage() -> String {
     .to_string()
 }
 
-/// Locate the profiles dir from the program path.
+/// The packaged profiles dir for a program path.
 ///
 /// Layout contract: the executable lives one directory below the tree
-/// root (`<root>/build/memveil` in a checkout, `<root>/bin/memveil`
-/// packaged), with profiles at `<root>/profiles`. An executable
-/// installed at `/usr/bin` instead reads the FHS profiles dir. A bare
-/// program name (PATH lookup) falls back to `./profiles`.
+/// root (`<root>/bin/memveil`), with profiles at `<root>/profiles`. An
+/// executable installed at `/usr/bin` instead reads the FHS profiles
+/// dir. [`resolve_profiles_dir`] decides whether that place counts.
 ///
 /// This is the canonical copy: record, top, qualify, and bind-profile
 /// all resolve through it.
@@ -206,38 +208,42 @@ pub fn default_profiles_dir(prog: &str) -> String {
     out + "/../profiles"
 }
 
-/// Locate the profiles dir from the kernel-resolved binary path.
+/// Locate the profiles from the kernel-resolved binary path.
+///
+/// The packaged directory when this is a packaged layout and something
+/// is there, else a cargo checkout's, else the set inside the program.
 ///
 /// There is deliberately no argv[0] fallback: when /proc/self/exe cannot
 /// be resolved, guessing from argv[0] or the working directory could load
 /// a planted tree's profiles, so resolution failure is an explicit error
-/// instead. A cargo checkout layout (`.../target/{debug,release}/memveil`)
-/// falls back to [`cargo_checkout_profiles`] when no manifest sits beside
-/// the executable; installed and packaged layouts keep exact Mojo behavior.
+/// instead.
 pub fn resolve_profiles_dir() -> Result<String, EvidenceError> {
-    let exe = readlink_self()?;
-    let dir = default_profiles_dir(&exe);
-    if manifest_readable_counted(&dir) {
-        return Ok(dir);
+    note_profiles_discovery();
+    Ok(profiles_dir_for(&readlink_self()?))
+}
+
+/// The profiles dir for one resolved program path.
+///
+/// Only a program in a `bin` directory has a packaged one. A lone file
+/// must not look above its own directory: beside `/tmp/x/memveil` that
+/// is `/tmp/profiles`, which anyone can create.
+fn profiles_dir_for(exe: &str) -> String {
+    let packaged = default_profiles_dir(exe);
+    if exe.rsplit('/').nth(1) == Some("bin") && profiles_present(&packaged) {
+        return packaged;
     }
-    if let Some(found) = cargo_checkout_profiles(&exe) {
-        return Ok(found);
-    }
-    Ok(dir)
+    cargo_checkout_profiles(exe).unwrap_or_else(|| built_in_profiles::DIR.to_string())
 }
 
 /// Profiles dir for a cargo-built executable inside a checkout.
 ///
-/// The Mojo layout contract assumes the executable one directory below
-/// the tree root, but cargo builds land at
-/// `<project>/target/{debug,release}/memveil`, two levels deeper.
+/// Cargo builds land at `<project>/target/{debug,release}/memveil`.
 /// When the executable path matches that shape, probe
-/// `<project>/profiles` then `<project>/../profiles` for a readable
-/// manifest and return the first hit. Every candidate
+/// `<project>/profiles` then `<project>/../profiles` and return the
+/// first that is there. Every candidate
 /// anchors at the kernel-resolved executable path, never at argv[0] or
 /// the working directory, so a planted cwd tree cannot hijack discovery.
-/// Returns `None` for non-cargo layouts or when no manifest is found;
-/// the caller then keeps the default dir and its real load error.
+/// Returns `None` for non-cargo layouts or when neither is there.
 fn cargo_checkout_profiles(exe: &str) -> Option<String> {
     let parts: Vec<&str> = exe.split('/').collect();
     if parts.len() < 4 {
@@ -256,7 +262,7 @@ fn cargo_checkout_profiles(exe: &str) -> Option<String> {
         format!("{project}/../profiles"),
     ]
     .into_iter()
-    .find(|candidate| manifest_readable_counted(candidate))
+    .find(|candidate| profiles_present(candidate))
 }
 
 /// Report one doctor failure on stderr; return EXIT_INVALID.
@@ -272,8 +278,8 @@ fn doctor_failed(detail: &str) -> i64 {
 
 /// Report a missing profiles tree on stderr; return EXIT_UNAVAILABLE.
 ///
-/// The lone-install shape: the searched directory by basename
-/// plus the fixed leaf and the packaged-layout fix, written
+/// The missing-manifest shape: the searched directory by basename
+/// plus the fixed leaf and the fix, written
 /// trusted so the basename and fix survive intact.
 fn doctor_unavailable_profiles(dir: &str) -> i64 {
     for line in no_profiles_lines("doctor", dir) {
@@ -406,6 +412,12 @@ pub struct DoctorReport2 {
     pub profile_status: String,
     /// Covering reason.
     pub profile_reason: String,
+    /// Where the covering document came from: `built-in`, `directory` or `file`.
+    pub profile_source: String,
+    /// SHA-256 of the covering document.
+    pub profile_sha256: String,
+    /// True when the worked example is in the tree the profiles came from.
+    pub has_example: bool,
     /// One judged capability per requested id.
     pub caps: Vec<DoctorCap>,
     /// Effective uid.
@@ -453,6 +465,9 @@ impl Default for DoctorReport2 {
             profile_id: String::new(),
             profile_status: String::new(),
             profile_reason: String::new(),
+            profile_source: String::new(),
+            profile_sha256: String::new(),
+            has_example: false,
             caps: Vec::new(),
             euid: 0,
             denied: Vec::new(),
@@ -796,49 +811,38 @@ fn note_ordinary_manifest_load() {
 #[cfg(not(test))]
 fn note_ordinary_manifest_load() {}
 
-// Test-only count of default-profile manifest probes on this
+// Test-only count of default-profiles discoveries on this
 // thread. Thread-local, so parallel unit tests never share
 // it: the selection-refusal pins reset it, drive one refused
 // CLI parse, and require zero probes, proving default
 // discovery never touched the manifest.
 #[cfg(test)]
 thread_local! {
-    static MANIFEST_PROBE_READS: std::cell::Cell<u64> =
+    static PROFILES_DISCOVERIES: std::cell::Cell<u64> =
         const { std::cell::Cell::new(0) };
 }
 
 /// Test-only read of this thread's manifest probe count.
 #[cfg(test)]
-fn manifest_probe_reads() -> u64 {
-    MANIFEST_PROBE_READS.with(|reads| reads.get())
+fn profiles_discoveries() -> u64 {
+    PROFILES_DISCOVERIES.with(|reads| reads.get())
 }
 
 /// Test-only reset of this thread's manifest probe count.
 #[cfg(test)]
-fn reset_manifest_probe_reads() {
-    MANIFEST_PROBE_READS.with(|reads| reads.set(0))
+fn reset_profiles_discoveries() {
+    PROFILES_DISCOVERIES.with(|reads| reads.set(0))
 }
 
-/// Note one default-profile manifest probe (test builds only).
+/// Note one default-profiles discovery (test builds only).
 #[cfg(test)]
-fn note_manifest_probe_read() {
-    MANIFEST_PROBE_READS.with(|reads| reads.set(reads.get() + 1))
+fn note_profiles_discovery() {
+    PROFILES_DISCOVERIES.with(|reads| reads.set(reads.get() + 1))
 }
 
-/// Note one default-profile manifest probe (no-op off test builds).
+/// Note one default-profiles discovery (no-op off test builds).
 #[cfg(not(test))]
-fn note_manifest_probe_read() {}
-
-/// Probe one profiles dir for a readable manifest, counting the
-/// access for tests.
-///
-/// Production behavior is exactly `manifest_readable`; test
-/// builds additionally note one probe, so refusal pins can
-/// prove default discovery was skipped.
-fn manifest_readable_counted(dir: &str) -> bool {
-    note_manifest_probe_read();
-    manifest_readable(dir)
-}
+fn note_profiles_discovery() {}
 
 /// Load the ordinary profiles, counting the access for tests.
 ///
@@ -1549,12 +1553,21 @@ fn assess_doctor_inner(
                 }
             }
         };
+    let explicit = if opts.has_profile {
+        explicit_profile(&opts.profiles_dir, &profiles, &opts.profile)
+    } else {
+        String::new()
+    };
+    out.has_example =
+        std::fs::exists(format!("{}/../{EXAMPLE}", opts.profiles_dir)).unwrap_or(false);
     let decision = select_profile_bound(&env.kernel, &profiles, &opts.root, &opts.profiles_dir, "");
     out.matched = decision.matched;
     out.has_profile = decision.has_profile;
     if decision.has_profile {
         out.profile_id = decision.profile.profile_id.clone();
         out.profile_status = decision.profile.status.clone();
+        out.profile_source = decision.profile.origin.clone();
+        out.profile_sha256 = decision.profile.sha256.clone();
     }
     out.profile_reason = decision.reason.clone();
     out.requested.clone_from(&ask.caps);
@@ -1649,7 +1662,7 @@ fn assess_doctor_inner(
         &whole_want,
         &opts.profiles_dir,
         &bridge_sha,
-        &opts.profile,
+        &explicit,
         opts.has_profile,
         journal_dispatch.as_ref(),
         host_dispatch.as_ref(),
@@ -1873,13 +1886,9 @@ fn assess_doctor_inner(
         // so they follow the same selector.
         if cap == CAP_OBJECT_LIFETIMES {
             let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
-            if let Some(legs) = lifetimes_pre_decision(
-                &single,
-                &env.kernel,
-                &profiles,
-                &opts.profile,
-                opts.has_profile,
-            ) {
+            if let Some(legs) =
+                lifetimes_pre_decision(&single, &env.kernel, &profiles, &explicit, opts.has_profile)
+            {
                 // The same static legs record reaches:
                 // binding (i) with its frozen code. The
                 // runtime leg judges after the row decision
@@ -1902,7 +1911,7 @@ fn assess_doctor_inner(
                 &opts.root,
                 &env.kernel,
                 &profiles,
-                &opts.profile,
+                &explicit,
                 opts.has_profile,
                 &object_path,
                 &lc_path,
@@ -2022,7 +2031,7 @@ fn assess_doctor_inner(
                 &single,
                 &env.kernel,
                 &profiles,
-                &opts.profile,
+                &explicit,
                 opts.has_profile,
             )
             .unwrap_or((String::new(), String::new(), String::new()));
@@ -2091,6 +2100,8 @@ fn assess_doctor_inner(
         out.has_profile = true;
         out.profile_id = whole.profile.profile_id.clone();
         out.profile_status = whole.profile.status.clone();
+        out.profile_source = whole.profile.origin.clone();
+        out.profile_sha256 = whole.profile.sha256.clone();
         out.profile_reason = whole.reason.clone();
     }
     if loading {
@@ -2445,9 +2456,16 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
     if rep.has_profile {
         out += &format!("    \"profile_id\": {},\n", escape_json(&rep.profile_id));
         out += &format!("    \"status\": {},\n", escape_json(&rep.profile_status));
+        out += &format!("    \"source\": {},\n", escape_json(&rep.profile_source));
+        out += &format!(
+            "    \"profile_sha256\": {},\n",
+            escape_json(&rep.profile_sha256)
+        );
     } else {
         out += "    \"profile_id\": null,\n";
         out += "    \"status\": null,\n";
+        out += "    \"source\": null,\n";
+        out += "    \"profile_sha256\": null,\n";
     }
     out += &format!("    \"reason\": {}\n", escape_json(&rep.profile_reason));
     out += "  },\n";
@@ -2642,6 +2660,9 @@ fn translate_signal(code: &str) -> Option<String> {
     None
 }
 
+/// The worked example of the packaged layout.
+const EXAMPLE: &str = "examples/real-capture";
+
 /// The next command for an unavailable doctor report, if any.
 ///
 /// Recording is impossible when no profile covers the host, or a capability admission fails hard
@@ -2651,13 +2672,19 @@ fn translate_signal(code: &str) -> Option<String> {
 /// reveal what root could not observe. A privilege-only failure
 /// or a genuinely-unknown row (unprivileged evidence that could
 /// not observe) keeps the record command: sudo overcomes it.
-/// Ready reports carry no next step.
+/// Ready reports carry no next step. The example is named only where
+/// it exists: a program downloaded alone has none.
 fn doctor_next_line(rep: &DoctorReport2) -> Option<&'static str> {
     if rep.verdict != "unavailable" {
         return None;
     }
+    let replay = if rep.has_example {
+        "next: memveil report examples/real-capture\n"
+    } else {
+        "next: memveil report DIR, with a capture from a system that can record\n"
+    };
     if !rep.has_profile {
-        return Some("next: memveil report examples/real-capture\n");
+        return Some(replay);
     }
     // Admission failures surface per capability with their own
     // codes; only the privilege demotion and the unprivileged
@@ -2670,7 +2697,7 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<&'static str> {
         cap.status == "unknown" && rep.euid == 0
     });
     if blocked {
-        return Some("next: memveil report examples/real-capture\n");
+        return Some(replay);
     }
     Some("next: sudo memveil record --output /tmp/cap1 --duration 10\n")
 }
@@ -2738,6 +2765,8 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
             sanitize_diagnostic(&rep.profile_id),
             sanitize_diagnostic(&rep.profile_status)
         );
+        out += &format!("profile-source: {}\n", rep.profile_source);
+        out += &format!("profile-sha256: {}\n", rep.profile_sha256);
     } else {
         out += "profile: none\n";
     }
@@ -2841,7 +2870,7 @@ pub fn run_doctor_with(root: &str, profiles_dir: &str, as_json: bool) -> i64 {
 /// or the profiles tree is also bad, exactly like the text entry.
 /// A load check against a fixture root and a bad root fail with
 /// exit 2 next. A missing profiles tree (no manifest at the
-/// searched path) reports the lone-install shape with exit 3,
+/// searched path) reports the missing-manifest shape with exit 3,
 /// matching record; a present but malformed tree keeps the
 /// loader diagnostic with exit 2. Otherwise the report goes to
 /// stdout with exit 0 when the requested set is ready and 3 when
@@ -3321,12 +3350,13 @@ pub fn run_doctor_os(args: &[OsString]) -> i64 {
 mod tests {
     use super::{
         DoctorCap, DoctorOptions, DoctorReport2, EXIT_UNAVAILABLE, apply_copy_preflight,
-        apply_lifecycle_dma_verify, assess_doctor, cargo_checkout_profiles, copy_preflight_for,
-        default_profiles_dir, doctor_usage, host_dispatch_evals, journal_dispatch_evals,
-        manifest_probe_reads, ordinary_manifest_loads, parse_doctor_args_os, precheck_demotes,
-        render_doctor_json2, render_doctor_text2, reset_host_dispatch_evals,
-        reset_journal_dispatch_evals, reset_manifest_probe_reads, reset_ordinary_manifest_loads,
-        resolve_profiles_dir, run_doctor, run_doctor_opts, run_doctor_with,
+        apply_lifecycle_dma_verify, assess_doctor, built_in_profiles, cargo_checkout_profiles,
+        copy_preflight_for, default_profiles_dir, doctor_usage, host_dispatch_evals,
+        journal_dispatch_evals, ordinary_manifest_loads, parse_doctor_args_os, precheck_demotes,
+        profiles_dir_for, profiles_discoveries, render_doctor_json2, render_doctor_text2,
+        reset_host_dispatch_evals, reset_journal_dispatch_evals, reset_ordinary_manifest_loads,
+        reset_profiles_discoveries, resolve_profiles_dir, run_doctor, run_doctor_opts,
+        run_doctor_with,
     };
     use crate::capture::run::decide_record;
     use crate::platform::evidence::detect_environment;
@@ -3490,6 +3520,8 @@ mod tests {
             "    \"matched\": false,\n",
             "    \"profile_id\": \"linux-x86_64-7.0-reference\",\n",
             "    \"status\": \"reference-unvalidated\",\n",
+            "    \"source\": \"directory\",\n",
+            "    \"profile_sha256\": \"512f1400856c7c04e33e23cf5628c28605889b8c994f09423d6d20a27e07d385\",\n",
             "    \"reason\": \"profile linux-x86_64-7.0-reference covers",
             " this identity but is reference-unvalidated\"\n",
             "  },\n",
@@ -3633,6 +3665,7 @@ mod tests {
         // offline replay. Ready reports carry none.
         let mut rep = DoctorReport2 {
             verdict: "unavailable".to_string(),
+            has_example: true,
             ..Default::default()
         };
         rep.has_profile = true;
@@ -3664,6 +3697,7 @@ mod tests {
         // the environment is fixed.
         let mut rep = DoctorReport2 {
             verdict: "unavailable".to_string(),
+            has_example: true,
             ..Default::default()
         };
         rep.has_profile = true;
@@ -3725,6 +3759,7 @@ mod tests {
         // them. Root-collected unknowns block instead.
         let mut rep = DoctorReport2 {
             verdict: "unavailable".to_string(),
+            has_example: true,
             ..Default::default()
         };
         rep.has_profile = true;
@@ -5191,9 +5226,55 @@ mod tests {
 
     #[test]
     fn resolve_shape() {
+        // The test binary has no profiles beside it.
         let got = resolve_profiles_dir().expect("self exe resolves");
-        assert!(got.ends_with("/../profiles"), "{got}");
-        assert!(got.starts_with('/'), "{got}");
+        assert_eq!(got, built_in_profiles::DIR);
+    }
+
+    #[test]
+    fn profiles_dir_order() {
+        let tmp = TestDir::create("memveil-prof-order").expect("mkdtemp");
+        let root = tmp.as_str();
+        write_manifest(tmp.path());
+        std::fs::create_dir(tmp.path().join("bin")).expect("mkdir bin");
+        // Packaged first; a lone file never looks above its directory.
+        assert_eq!(
+            profiles_dir_for(&format!("{root}/bin/memveil")),
+            format!("{root}/bin/../profiles")
+        );
+        for lone in [
+            "any/memveil",
+            "memveil",
+            "none/bin/memveil",
+            "bin/x/memveil",
+        ] {
+            let got = profiles_dir_for(&format!("{root}/{lone}"));
+            assert_eq!(got, built_in_profiles::DIR, "{lone}");
+        }
+        // Broken in its packaged place is chosen, and then refuses.
+        std::fs::remove_file(tmp.path().join("profiles/manifest.txt")).expect("remove");
+        assert_eq!(
+            profiles_dir_for(&format!("{root}/bin/memveil")),
+            format!("{root}/bin/../profiles")
+        );
+        // A checkout with a broken directory does not try the next place.
+        std::fs::create_dir_all(tmp.path().join("co/profiles")).expect("mkdir");
+        assert_eq!(
+            profiles_dir_for(&format!("{root}/co/target/release/memveil")),
+            format!("{root}/co/profiles")
+        );
+    }
+
+    #[test]
+    fn next_line_names_the_example_only_where_it_exists() {
+        let rep = DoctorReport2::default();
+        let text = render_doctor_text2(&rep);
+        assert!(
+            text.ends_with(
+                "next: memveil report DIR, with a capture from a system that can record\n"
+            ),
+            "{text}"
+        );
     }
 
     #[test]
@@ -7347,7 +7428,7 @@ mod tests {
             reset_journal_dispatch_evals();
             reset_host_dispatch_evals();
             reset_ordinary_manifest_loads();
-            reset_manifest_probe_reads();
+            reset_profiles_discoveries();
             assert_eq!(
                 run_doctor(&args(&["--capability", caps])),
                 EXIT_UNAVAILABLE,
@@ -7369,7 +7450,7 @@ mod tests {
                 "CLI refusal must skip manifest access: {caps}"
             );
             assert_eq!(
-                manifest_probe_reads(),
+                profiles_discoveries(),
                 0,
                 "CLI refusal must skip default discovery: {caps}"
             );
@@ -7379,17 +7460,17 @@ mod tests {
         {
             let caps = "conversion-journal,exposure-context";
             let argv = vec![OsString::from("--capability"), OsString::from(caps)];
-            reset_manifest_probe_reads();
+            reset_profiles_discoveries();
             let opts = parse_doctor_args_os(&argv).expect("refused selection parses");
-            assert_eq!(manifest_probe_reads(), 0, "{caps}");
+            assert_eq!(profiles_discoveries(), 0, "{caps}");
             assert!(
                 opts.profiles_dir.is_empty(),
                 "refused selection resolves no profiles dir: {caps}"
             );
         }
         // Positive control: an admittable selection still runs
-        // default discovery (at least one manifest probe).
-        reset_manifest_probe_reads();
+        // default discovery.
+        reset_profiles_discoveries();
         let argv = vec![
             OsString::from("--capability"),
             OsString::from("attempt-trace"),
@@ -7397,7 +7478,7 @@ mod tests {
         let opts = parse_doctor_args_os(&argv).expect("ordinary selection parses");
         assert!(!opts.profiles_dir.is_empty());
         assert!(
-            manifest_probe_reads() >= 1,
+            profiles_discoveries() >= 1,
             "ordinary selection must probe default discovery"
         );
     }

@@ -5,7 +5,26 @@ Use the `linux-x86_64-musl.tar.gz` asset for the complete portable
 bundle. It runs on 64-bit x86 Linux without a host glibc loader, installed
 Rust, a libbpf bridge, network access, or a source checkout. The bare
 `linux-x86_64-musl` asset is the same executable. Download the bundle for
-its license notices, reference profiles, schemas, and examples.
+its license notices, schemas, examples and BPF files for inspection.
+
+## One file
+
+From 0.6.0 the bare executable needs nothing beside it: the reference
+profiles are inside. Download `memveil-VERSION-linux-x86_64-musl`,
+[verify it](install.md) like any other release file, and run it:
+
+```sh
+chmod +x memveil-VERSION-linux-x86_64-musl
+./memveil-VERSION-linux-x86_64-musl doctor
+sudo ./memveil-VERSION-linux-x86_64-musl record --output ./capture --duration 10
+./memveil-VERSION-linux-x86_64-musl report ./capture
+```
+
+`doctor` then prints `profile-source: built-in`. See
+[where profiles come from](profiles.md#where-profiles-come-from). Releases up
+to 0.5.0 need the bundle for `doctor` and `record`.
+
+## The bundle
 
 For a GitHub Release, verify the downloaded tarball before unpacking
 with a current, authenticated GitHub CLI. Do it on another machine and
@@ -71,11 +90,12 @@ evidence; missing inputs are not policy passes.
 
 The bundled `bpf/` files are for inspection. MemVeil loads its own embedded
 objects without them. The reference profile directory is located relative to
-`bin/memveil` even if you start it from another working directory. BPF
+`bin/memveil` even if you start it from another working directory; without
+one, the profiles inside the executable are used. BPF
 tracing needs an eligible Linux kernel and privileges, and some
 experimental channels require a matching host-specific profile or measured
 binding. See `docs/support.md` and `docs/quickstart.md`. Use
-`--profiles-dir DIR` when a separately copied binary needs a profile tree.
+`--profiles-dir DIR` to select another profile tree.
 Offline `version`, `report`, `top`, and `compare` need no kernel profile.
 On ordinary Linux the hookless `mapping-inventory,exposure-context`
 capabilities can also run without root. These sources can be partial.

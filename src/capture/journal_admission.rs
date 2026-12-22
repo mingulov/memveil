@@ -67,6 +67,8 @@ use crate::platform::runtime::embedded_object;
 /// one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JournalRuntimeEvidence {
+    /// Where the named profile came from and its digest; "" when none was named.
+    pub document_source: String,
     /// Live kernel release (recorded, never a gate).
     pub release: String,
     /// Live machine architecture.
@@ -397,6 +399,7 @@ pub fn gather_journal_evidence(
         Err(_) => (String::new(), String::new(), HypervInfo::default()),
     };
     JournalRuntimeEvidence {
+        document_source: binding.document_source.clone(),
         release,
         architecture,
         page_size,
@@ -434,6 +437,7 @@ mod tests {
         // never admits (see below), so every Ready path pins
         // through this production shape.
         let binding = JournalProfileBinding {
+            document_source: String::new(),
             profile_id: "linux-7.0.14-x86-journal-snp".to_string(),
             status: "admitted".to_string(),
             evidence_class: "admitted".to_string(),
@@ -455,6 +459,7 @@ mod tests {
             object_sha256: "cc".to_string(),
         };
         let evidence = JournalRuntimeEvidence {
+            document_source: String::new(),
             release: "9.9.9-test".to_string(),
             architecture: "x86_64".to_string(),
             page_size: 4096,
@@ -473,6 +478,7 @@ mod tests {
     fn live_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
         let binding = live_journal_binding("cc".to_string());
         let evidence = JournalRuntimeEvidence {
+            document_source: String::new(),
             release: "5.14.0-687.el9.x86_64".to_string(),
             config_sha256: String::new(),
             btf_sha256: "any".to_string(),
@@ -589,6 +595,7 @@ mod tests {
         // exactly rebound legs. Shipping dispatch still
         // refuses the provisional id itself.
         let binding = JournalProfileBinding {
+            document_source: String::new(),
             profile_id: "linux-7.0.14-x86-journal-provisional".to_string(),
             status: "admitted".to_string(),
             evidence_class: "source_reviewed_provisional".to_string(),
@@ -603,6 +610,7 @@ mod tests {
             object_sha256: "cc".to_string(),
         };
         let evidence = JournalRuntimeEvidence {
+            document_source: String::new(),
             release: "9.9.9-test".to_string(),
             architecture: "x86_64".to_string(),
             page_size: 4096,
@@ -851,6 +859,7 @@ mod tests {
             "bogus",
         ] {
             let evidence = JournalRuntimeEvidence {
+                document_source: String::new(),
                 release: release.to_string(),
                 architecture: "x86_64".to_string(),
                 page_size: 4096,

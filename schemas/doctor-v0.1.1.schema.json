@@ -65,12 +65,14 @@
     },
     "profile": {
       "type": "object",
-      "required": ["matched", "profile_id", "status", "reason"],
+      "required": ["matched", "profile_id", "status", "source", "profile_sha256", "reason"],
       "additionalProperties": false,
       "properties": {
         "matched": {"type": "boolean"},
         "profile_id": {"type": ["string", "null"], "maxLength": 128},
         "status": {"type": ["string", "null"], "maxLength": 32},
+        "source": {"description": "Where the document came from: inside the program, a profiles directory, or a file named by --profile.", "enum": ["built-in", "directory", "file", null]},
+        "profile_sha256": {"description": "SHA-256 of the document bytes.", "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
         "reason": {"type": "string", "maxLength": 512}
       }
     },

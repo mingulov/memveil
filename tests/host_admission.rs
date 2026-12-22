@@ -110,6 +110,7 @@ fn ok_inventory(bin: &str) -> Vec<HostHookVerdict> {
 /// Hyper-V-absent host, and a verified hook inventory.
 fn bound_pair() -> (HostProfileBinding, HostRuntimeEvidence) {
     let binding = HostProfileBinding {
+        document_source: String::new(),
         profile_id: HOST_SNP_ID.to_string(),
         status: "admitted".to_string(),
         evidence_class: "admitted".to_string(),
@@ -124,6 +125,7 @@ fn bound_pair() -> (HostProfileBinding, HostRuntimeEvidence) {
         host_sources: vec!["ghcb-exceptions".to_string()],
     };
     let evidence = HostRuntimeEvidence {
+        document_source: String::new(),
         release: "9.9.9-test".to_string(),
         architecture: "x86_64".to_string(),
         page_size: 4096,

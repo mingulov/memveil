@@ -36,6 +36,45 @@ reports, and support claims, which need the exact packaged
 artifact and its test evidence
 (`support.md`).
 
+## Where profiles come from
+
+The program carries the shipped profile tree, byte for byte.
+It uses the first of these that applies:
+
+1. `--profiles-dir DIR`.
+2. The packaged directory: `/usr/share/memveil/profiles` for
+   `/usr/bin/memveil`, else `profiles/` beside the `bin/`
+   directory that holds the program. A build in a source
+   checkout uses the checkout's `profiles/`.
+3. The set inside the program.
+
+A directory that was chosen but is missing, incomplete or
+malformed refuses; the built-in set never replaces it.
+MemVeil does not look at `profiles/` in the current
+directory, or near a program outside a `bin/` directory.
+
+`doctor` prints `profile-source` and `profile-sha256`; its JSON
+has `profile.source` and `profile.profile_sha256`. A capture has one
+`profile.source` evidence item with both, such as
+`built-in sha256:...` (`journal.profile.source` and
+`host.profile.source` when a journal or host profile was
+named). The source is `built-in`, `directory`, or `file` for a
+`--profile` path. The profile id and digest do not depend on
+the source, and `report` and `compare` treat such captures as
+the same profile.
+
+`--profile` takes a file first, then a profile id. Ids under
+`explicit/` work too, although the manifest leaves them out:
+they are never selected automatically.
+
+With the built-in set, `qualify` keeps its receipts in
+`/var/lib/memveil/receipts`, creating it when needed, and
+`doctor`, `record` and `top` look there. `qualify` needs root;
+the current directory is never used. It also needs
+the object files from the release archive. To add a profile of
+your own to the lone program, name it with `--profile FILE`,
+or use `--profiles-dir` with a complete directory.
+
 ## Prerequisites
 
 - A MemVeil binary and its packaged BPF objects (bundle or
@@ -445,8 +484,10 @@ the release build directory whose object digests match
 `--object`, with `target/release/memveil` as `--bridge`.
 
 On success the receipt lands under
-`profiles/receipts/` beside the binary (or under
-`--profiles-dir DIR/receipts/` when given) and the verb
+`profiles/receipts/` of the packaged directory (or under
+`--profiles-dir DIR/receipts/` when given, or in
+`/var/lib/memveil/receipts` for an installed package and for
+the program alone) and the verb
 prints `qualify: local-auto <profile> caps=...` with
 exit 0. That success line is quoted from the
 implementation; the successful smoke still awaits
