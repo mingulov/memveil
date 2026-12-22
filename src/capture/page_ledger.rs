@@ -6,6 +6,7 @@
 
 use super::direct_map::{DirectMapStored, SweepPlan, TraversalBackend, TraversalOutcome};
 use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
+use super::sharer::Sharers;
 use crate::model::sharing::{COMPARED, COMPLETE, MAX_SHARED_RANGES, SharedRange, Sharing};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -140,6 +141,8 @@ struct Call {
     exit: u64,
     ordinal: u64,
     place: Place,
+    /// Key of the caller's stack.
+    stack: u64,
 }
 
 /// What the calls say about a run of pages. A page without a state was not
@@ -192,7 +195,7 @@ impl Book {
     }
 
     /// Apply one call; the pages that became shared, negative for returned.
-    fn apply(&mut self, call: &Call) -> i128 {
+    fn apply(&mut self, call: &Call, sharers: &Sharers) -> i128 {
         let runs = self.take(call.first, call.end);
         let len = |(start, stop, _): &(u64, u64, State)| stop - start;
         self.ambiguous |= self.may_name_others(call, &runs);
@@ -265,7 +268,7 @@ impl Book {
                 failed_pages: 0,
                 opened: (call.entry, call.exit),
                 last_return: None,
-                sharer: None,
+                sharer: Some(sharers.of(call.stack)),
             });
             self.places.push(call.place);
             self.shared += pages;
@@ -355,6 +358,7 @@ pub(crate) struct PageLedger {
     calls: Vec<LifetimeObservation>,
     direct: Option<DirectMap>,
     sweeps: Result<Sweeps, &'static str>,
+    sharers: Sharers,
 }
 
 impl PageLedger {
@@ -363,6 +367,7 @@ impl PageLedger {
             calls: Vec::new(),
             direct: None,
             sweeps: Err("sweep-missing"),
+            sharers: Sharers::default(),
         }
     }
 
@@ -376,6 +381,12 @@ impl PageLedger {
     /// Name the sweeps to compare with, or why there are none.
     pub(crate) fn with_sweeps(mut self, sweeps: Result<Sweeps, &'static str>) -> Self {
         self.sweeps = sweeps;
+        self
+    }
+
+    /// Name the callers.
+    pub(crate) fn with_sharers(mut self, sharers: Sharers) -> Self {
+        self.sharers = sharers;
         self
     }
 
@@ -435,6 +446,7 @@ impl PageLedger {
                 exit: obs.exit_ns,
                 ordinal: obs.ordinal,
                 place: self.place(first, end),
+                stack: obs.stack,
             });
         }
         if overlapping(&calls) {
@@ -449,7 +461,7 @@ impl PageLedger {
                 // The kernel may have changed some of the pages.
                 gap.get_or_insert("share-failed");
             }
-            comparison.add(call, book.apply(call));
+            comparison.add(call, book.apply(call, &self.sharers));
         }
         if book.ambiguous || book.open_ranges_unclear() {
             gap.get_or_insert(elsewhere(if self.direct.is_some() {

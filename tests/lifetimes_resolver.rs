@@ -38,6 +38,7 @@ fn obs(
         // cross-CPU cases override it explicitly.
         ordinal: seq,
         start_page: 0x47000,
+        stack: 0,
     }
 }
 

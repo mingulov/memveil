@@ -100,7 +100,7 @@ use crate::platform::evidence::GuestInfo;
 use crate::platform::hash::sha256_hex;
 use crate::platform::narrow::{encode_offsets_table, validate_table_extents};
 use crate::platform::outcome::OpOut;
-use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader};
+use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader, read_evidence};
 use crate::platform::runtime::embedded_object;
 use crate::platform::signal::{LiveSignalSource, SignalOut};
 
@@ -183,6 +183,8 @@ const CORR_SCOPE_MAPPING: &str = "mapping and release pairing";
 const CORR_SCOPE_COPY: &str = "copy attribution";
 /// Sync-attribution relation scope text.
 const CORR_SCOPE_SYNC: &str = "sync attribution";
+/// Read cap of the module list, about 100 bytes per module.
+const MODULES_CAP: usize = 1 << 20;
 /// Poll staging capacity in bytes.
 const POLL_CAPACITY: u32 = 65536;
 
@@ -1032,6 +1034,8 @@ pub struct Collector {
     ram_slots: Option<(u64, u64)>,
     /// Direct map's base. Memory only: never stored, logged or shown.
     lifetimes_base: Option<u64>,
+    /// Who shared, by stack key.
+    sharers: super::sharer::Sharers,
     context_records: Vec<context_scan::TickRecord>,
     context_samples: u64,
     context_next_ts: u64,
@@ -1391,6 +1395,7 @@ impl Collector {
             swept: [None; 2],
             ram_slots: None,
             lifetimes_base: None,
+            sharers: super::sharer::Sharers::default(),
             context_records: Vec::new(),
             context_block: None,
             context_samples: 0,
@@ -2375,6 +2380,11 @@ impl Collector {
         }
         self.lifetimes_counts = final_counters.values.clone();
         self.lifetimes_base = lifetimes.direct_map_base();
+        self.sharers =
+            super::sharer::Sharers::read(lifetimes, &self.lifetimes_data.observations, || {
+                let reader = open_evidence_reader(&self.cfg.direct_map_root).ok()?;
+                read_evidence(&reader, "/proc/modules", MODULES_CAP).ok()
+            });
         self.lifetimes_data.fold_counters(&final_counters);
         close.drain_ok = close.drain_ok && self.lifetimes_close.drain_ok;
         self.lifetimes_close = close;
@@ -2438,7 +2448,8 @@ impl Collector {
             .and_then(|(base, slots)| page_ledger::DirectMap::new(base, slots));
         let mut ledger = page_ledger::PageLedger::new()
             .with_direct_map(direct)
-            .with_sweeps(sweeps);
+            .with_sweeps(sweeps)
+            .with_sharers(self.sharers.clone());
         for obs in &self.lifetimes_data.observations {
             ledger.apply(obs);
         }
@@ -13811,6 +13822,7 @@ mod tests {
                     seq: k,
                     ordinal: k,
                     start_page: 0x47000 + 8 * k,
+                    stack: 0,
                 });
             }
             c.resolve_lifetimes();
@@ -13899,6 +13911,7 @@ mod tests {
                 seq: i as u64,
                 ordinal: i as u64,
                 start_page: 0x47000 + 8 * i as u64,
+                stack: 0,
             });
         }
         c.assembling_checkpoint = true;
@@ -13990,6 +14003,7 @@ mod tests {
                 seq: i,
                 ordinal: i,
                 start_page: (BASE >> 12) + slot,
+                stack: 0,
             });
         }
         c
@@ -14153,6 +14167,7 @@ mod tests {
                     pages: 1,
                     result: 0,
                     start_page: 0x1000 + 2 * i,
+                    stack: 0,
                 })
                 .collect()
         };
@@ -15306,6 +15321,7 @@ mod tests {
                 pages: 3,
                 result: 0,
                 start_page: 0x47000,
+                stack: 0,
             }));
         let mut writer = ScriptWriter::new();
         let made = writer.create(&collector.cfg.output.clone(), 1 << 20);

@@ -35,6 +35,7 @@ pub mod reader;
 pub mod regions;
 pub mod run;
 pub mod shared_places;
+pub(crate) mod sharer;
 pub mod stop;
 pub mod swap_activity;
 pub mod tee;

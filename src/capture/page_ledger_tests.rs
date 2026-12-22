@@ -23,6 +23,7 @@ fn call(share: bool, first: u64, pages: i32, entry: u64, exit: u64) -> LifetimeO
         seq: 0,
         ordinal: 0,
         start_page: first,
+        stack: 0,
     }
 }
 
@@ -738,4 +739,44 @@ fn any_records_give_a_section_that_can_be_stored() {
         assert_eq!(out.complete, out.reason == COMPLETE);
         assert_eq!(out.crosscheck == "unknown", out.crosscheck_pages.is_none());
     }
+}
+
+#[test]
+fn each_range_keeps_the_sharer_of_its_own_call() {
+    use crate::capture::lifetimes::FixtureLifetimes;
+    use crate::capture::sharer::Sharers;
+    use memveil_ebpf_common::MV_LT_STACK_KEY;
+    let by = |mut obs: LifetimeObservation, stack: u64| {
+        obs.stack = stack;
+        obs
+    };
+    let (a, b) = (MV_LT_STACK_KEY | 1, MV_LT_STACK_KEY | 2);
+    // The second share names two pages of the first and two new ones.
+    let calls = [
+        by(share(8, 4, 1000), a),
+        by(share(10, 4, 1100), b),
+        by(give(8, 1, 1200), 0),
+        by(share(100, 1, 1300), 0),
+    ];
+    let frames = |name: &str| vec![name.to_string()];
+    let mut kernel = FixtureLifetimes::new(Vec::new(), Vec::new())
+        .with_stacks(Some(vec![(a, frames("f_a [m]")), (b, frames("f_b"))]));
+    let sharers = Sharers::read(&mut kernel, &calls, || Some(Vec::new()));
+    let out = settle(ledger(&calls).with_sharers(sharers));
+    let named: Vec<_> = out
+        .ranges
+        .iter()
+        .map(|r| {
+            let s = r.sharer.as_ref().expect("always recorded");
+            (r.pages, s.function.as_str(), s.module.as_deref())
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (4, "f_a", Some("m")),
+            (2, "f_b", None),
+            (1, "unknown", None)
+        ]
+    );
 }
