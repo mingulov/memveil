@@ -3,6 +3,11 @@
 
 ## 0.6.0 (in development)
 
+The assessment now opens with the total: how much of its mapped memory an AMD
+SEV-SNP guest shares with the host at the end of a recording that selected
+`census`. When the evidence does not carry the number, the row says why and
+shows none. See [first run](first-run.md).
+
 Fixes to statements that were not true, and to captures the recorder wrote
 but the reader refused:
 

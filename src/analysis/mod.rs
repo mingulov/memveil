@@ -31,6 +31,7 @@ pub mod region_cleanup;
 pub mod region_cleanup_replay;
 pub(crate) mod region_compare;
 pub mod regions;
+pub(crate) mod shared_total;
 pub(crate) mod tdx_phase_timing;
 
 pub mod activity;

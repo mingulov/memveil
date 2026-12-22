@@ -2,6 +2,7 @@
 //! First-run questions over the already checked native report. These rows
 //! neither run policy nor turn local consistency into producer authenticity.
 use super::profile_copy::{CopyReadout, CopyRefusal};
+use super::shared_total::shared_total;
 use crate::capture::{block_facts, buffer_ledger::BF_SOURCE};
 use crate::model::{
     exposure::{AGGREGATE, BLOCK_SCANNER, BaselineSample, CoverageSource, SOURCE_REASONS},
@@ -80,7 +81,7 @@ fn matched(rep: &Report, session: &Session) -> bool {
         && rep.window_start_ns < rep.window_end_ns
 }
 
-fn sealed(rep: &Report, session: &Session) -> bool {
+pub(super) fn sealed(rep: &Report, session: &Session) -> bool {
     matched(rep, session)
         && rep.integrity_status == "verified"
         && rep.commitment_status == "verified"
@@ -150,7 +151,7 @@ fn sample<'a>(
     Ok((source, sample))
 }
 
-fn count(sample: &BaselineSample, key: &str) -> Option<u64> {
+pub(super) fn count(sample: &BaselineSample, key: &str) -> Option<u64> {
     sample
         .counts
         .iter()
@@ -495,6 +496,47 @@ fn buffer_handoff(rep: &Report, session: &Session) -> AssessmentRow {
     row
 }
 
+pub(crate) const SHARED_WITH_HOST: &str = "shared-with-host";
+const PAGE_BYTES: u128 = 4096;
+
+fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
+    let total = shared_total(rep, session);
+    let next = match &total {
+        Ok(_) => {
+            "Compare with what this guest should share. The host can read these pages; whether it did is not visible here."
+        }
+        Err("platform-not-supported") => {
+            "The total is supported only on an identified AMD SEV-SNP guest."
+        }
+        Err("census-not-recorded") => "Record with sudo and --capability census.",
+        Err("no-encrypted-pages-seen") => {
+            "No page carries the encryption mark, so the sweep cannot tell shared from private."
+        }
+        Err("sweep-incomplete") => {
+            "The page-table sweep at the end did not finish or does not add up. Record again."
+        }
+        Err(_) => "Record again and let the recording finish.",
+    };
+    let mut r = AssessmentRow::new(
+        SHARED_WITH_HOST,
+        "guest-page-tables.end-of-recording",
+        "direct-map-census/close",
+        next,
+    );
+    let total = match total {
+        Ok(total) => total,
+        Err(why) => return r.unknown(why),
+    };
+    r.observations = vec![
+        ("shared-bytes", u128::from(total.shared_pages) * PAGE_BYTES),
+        ("mapped-bytes", u128::from(total.mapped_pages) * PAGE_BYTES),
+    ];
+    r.time_ns = Some(total.sample);
+    r.profile = Some(total.profile_id);
+    r.observed("mapped-pages-without-encryption-mark");
+    r
+}
+
 /// Select scoped observations from the existing report; no prior run or
 /// attestation is required, and policy results are not read here.
 pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
@@ -506,6 +548,7 @@ pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
         "mapping-sweep-count",
     );
     let mut rows = vec![
+        shared_with_host(rep, session),
         swap_inventory(egress),
         swap_delta(egress),
         control(egress, "dump-control", "missing-dump-ticks", "dump-facts",

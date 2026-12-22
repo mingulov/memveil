@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+The assessment opens with `shared-with-host`: how much mapped memory an AMD
+SEV-SNP guest shares with the host at the end of a recording with `census`, or
+the reason there is no total. Other guests are not supported there yet. See
+[first run](docs/first-run.md).
+
 The conversion journal says it is synthetic only when it is, journal-only and
 host-only captures keep the identified guest technology, and `report` reads a
 journal recorded together with attempts, lifecycle or copies. `--device` with the

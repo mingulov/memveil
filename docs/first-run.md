@@ -63,6 +63,38 @@ remains inconclusive. The command exits 5. On a partial capture, ordinary
 rule. Choose your own rule and scope; a long-lived resource is not a
 violation just because it is long-lived.
 
+## How much memory can the host read?
+
+On an AMD SEV-SNP guest, record the page tables and read the first row. This
+source needs root:
+
+```sh
+sudo "$MV" record --capability census --duration 3 --output "$work/census"
+sudo "$MV" report --assessment "$work/census"
+```
+
+```text
+shared-with-host: observed [guest-page-tables.end-of-recording] 257.7 MiB of 3.85 GiB mapped RAM (6.5%) at the end of the recording
+```
+
+The total is the memory mapped in the kernel's direct map without the
+encryption mark, counted by the sweep that closes the recording. JSON carries
+the exact `shared-bytes` and `mapped-bytes`. The sweep takes some time, so
+memory shared or taken back while it runs can be missed or counted. The row
+says what the host can read, not what it did read, and does not say who shared
+the memory or whether that is a fault.
+
+When the evidence does not carry a total, the row is `unknown` with one of
+these reasons and no number:
+
+| Reason | Meaning |
+|---|---|
+| `capture-or-metadata-unverified` | The capture is not finished or its integrity data does not verify. |
+| `platform-not-supported` | The recording did not identify an SEV-SNP guest. TDX, Hyper-V, ordinary and unidentified guests are not supported here yet. |
+| `census-not-recorded` | The recording did not select `census`. |
+| `sweep-incomplete` | The closing sweep is missing, has gaps, or its counts do not add up. An earlier sweep is never used instead. |
+| `no-encrypted-pages-seen` | No page carries the encryption mark, so shared and private cannot be told apart. |
+
 ## Which disks can the host read?
 
 A confidential guest keeps its memory private, but disk blocks leave it. The
