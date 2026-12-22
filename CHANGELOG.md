@@ -5,8 +5,13 @@
 
 The assessment opens with `shared-with-host`: how much mapped memory an AMD
 SEV-SNP guest shares with the host at the end of a recording with `census`, or
-the reason there is no total. Other guests are not supported there yet. See
-[first run](docs/first-run.md).
+the reason there is no total. Memory shared only through another mapping, such
+as the kernel image, is not counted. Other guests are not supported there yet.
+See [first run](docs/first-run.md).
+
+The direct-map sweep refuses when the kernel masks `/proc/iomem`. It used to
+sweep 1 GiB and call the result complete. The assessment's source declarations
+show the closing sweep for `direct-map-census` instead of `ambiguous-source`.
 
 The conversion journal says it is synthetic only when it is, journal-only and
 host-only captures keep the identified guest technology, and `report` reads a

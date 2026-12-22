@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! First-run view of the existing checked report and authored-policy result.
 use crate::analysis::first_run::{AssessmentRow, BlockDevice, SHARED_WITH_HOST};
+use crate::analysis::shared_total::closing_row;
+use crate::capture::direct_map::TRAVERSAL_SOURCE_ID;
 use crate::model::exposure::{CoverageSource, DETAIL, PolicyResult, SOURCE_CAPABILITIES, TERMINAL};
 use crate::model::report::Report;
 use crate::model::session::Session;
@@ -47,14 +49,15 @@ fn size_text(bytes: u128) -> String {
     const MIB: u128 = 1 << 20;
     const GIB: u128 = 1 << 30;
     if bytes < MIB {
-        format!("{} KiB", bytes >> 10)
-    } else if bytes < GIB {
-        let tenths = (bytes * 10 + MIB / 2) / MIB;
-        format!("{}.{} MiB", tenths / 10, tenths % 10)
-    } else {
-        let cents = (bytes * 100 + GIB / 2) / GIB;
-        format!("{}.{:02} GiB", cents / 100, cents % 100)
+        return format!("{} KiB", bytes >> 10);
     }
+    let tenths = (bytes * 10 + MIB / 2) / MIB;
+    // The unit follows the rounded value: never `1024.0 MiB`.
+    if tenths < 10_240 {
+        return format!("{}.{} MiB", tenths / 10, tenths % 10);
+    }
+    let cents = (bytes * 100 + GIB / 2) / GIB;
+    format!("{}.{:02} GiB", cents / 100, cents % 100)
 }
 
 /// `257.7 MiB of 3.85 GiB mapped RAM (6.5%)`; rounding never says none or all.
@@ -168,6 +171,11 @@ fn source_declared<'a>(session: &'a Session, id: &str) -> (&'a str, Option<&'a C
     match (matched.next(), matched.next()) {
         (None, _) => ("not-recorded", None),
         (Some(source), None) => (&source.status, Some(source)),
+        // Two rows are normal here, one per sweep: the closing one counts.
+        _ if id == TRAVERSAL_SOURCE_ID => closing_row(&session.exposure)
+            .map_or(("ambiguous-source", None), |(row, _)| {
+                (&row.status, Some(row))
+            }),
         _ => ("ambiguous-source", None),
     }
 }

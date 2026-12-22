@@ -6,11 +6,17 @@
 The assessment now opens with the total: how much of its mapped memory an AMD
 SEV-SNP guest shares with the host at the end of a recording that selected
 `census`. When the evidence does not carry the number, the row says why and
-shows none. See [first run](first-run.md).
+shows none. Memory shared only through another mapping, such as the kernel
+image, is not counted. See [first run](first-run.md).
 
 Fixes to statements that were not true, and to captures the recorder wrote
 but the reader refused:
 
+- The direct-map sweep refuses with `access-denied` when the kernel masks
+  `/proc/iomem`, which it does without `CAP_SYS_ADMIN`. It used to sweep 1 GiB
+  and call the result complete.
+- The assessment declares `direct-map-census` by its closing sweep, not as
+  `ambiguous-source`.
 - A live conversion journal is no longer described as synthetic.
 - A report of a capture that recorded no attempts no longer opens with an
   attempts line; it shows the window.

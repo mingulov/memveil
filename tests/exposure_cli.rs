@@ -917,6 +917,70 @@ fn add_two_census_intervals(session: &mut Session) {
 }
 
 #[test]
+fn assessment_command_states_the_shared_total() {
+    let capture = mint_compare_capture("shared-total", true, true, |session| {
+        add_two_census_intervals(session);
+        session.env_mode = "sev_snp".to_string();
+        session.env_detection = "kernel_reported".to_string();
+        for row in &mut session.exposure.sources {
+            row.platform_cell = "sev-snp".to_string();
+            if row.source_id == "direct-map-census" {
+                for channel in &mut row.quality {
+                    channel.status = "complete_for_scope".to_string();
+                    channel.loss = None;
+                }
+            }
+        }
+        let quality = session
+            .exposure
+            .sources
+            .last()
+            .expect("row")
+            .quality
+            .clone();
+        let close = session.exposure.samples.last_mut().expect("close");
+        close.quality = quality;
+        close.visited = 1_310_720;
+        close.returned = 1_310_720;
+        close.counts = [
+            ("direct-1g-leaves", 0),
+            ("direct-2m-leaves", 1929),
+            ("direct-4k-slots", 21_603),
+            ("direct-enc-marked-slots", 943_289),
+            ("direct-unmapped-slots", 301_469),
+        ]
+        .map(|(name, n)| (name.to_string(), n))
+        .to_vec();
+    });
+    let assess = |extra: &[&str]| {
+        let out = Command::new(bin())
+            .args(["report", "--assessment"])
+            .args(extra)
+            .arg(&capture)
+            .output()
+            .expect("run binary");
+        let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "{errors}");
+        String::from_utf8(out.stdout).expect("utf8")
+    };
+    let text = assess(&[]);
+    assert!(
+        text.contains("257.7 MiB of 3.85 GiB mapped RAM (6.5%) at the end of the recording"),
+        "{text}"
+    );
+    assert!(text.contains(" direct-map-census=available "), "{text}");
+    assert!(
+        text.contains("the kernel image's decrypted section"),
+        "{text}"
+    );
+    let json = assess(&["--format", "json"]);
+    assert!(
+        json.contains("\"shared-bytes\":\"270180352\",\"mapped-bytes\":\"4133892096\""),
+        "{json}"
+    );
+}
+
+#[test]
 fn compare_two_census_intervals_bind_individually() {
     let capture =
         mint_compare_capture("two-source-intervals", true, true, add_two_census_intervals);
