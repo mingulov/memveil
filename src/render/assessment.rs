@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! First-run view of the existing checked report and authored-policy result.
-use crate::analysis::first_run::{AssessmentRow, BlockDevice};
+use crate::analysis::first_run::{AssessmentRow, BlockDevice, SHARED_WITH_HOST};
 use crate::model::exposure::{CoverageSource, DETAIL, PolicyResult, SOURCE_CAPABILITIES, TERMINAL};
 use crate::model::report::Report;
 use crate::model::session::Session;
@@ -41,6 +41,40 @@ fn device_text(d: &BlockDevice) -> String {
         .as_ref()
         .map_or_else(String::new, |why| format!(", {why}"));
     format!("{} on {} ({}{why})", d.role, d.device, d.fstype)
+}
+
+fn size_text(bytes: u128) -> String {
+    const MIB: u128 = 1 << 20;
+    const GIB: u128 = 1 << 30;
+    if bytes < MIB {
+        format!("{} KiB", bytes >> 10)
+    } else if bytes < GIB {
+        let tenths = (bytes * 10 + MIB / 2) / MIB;
+        format!("{}.{} MiB", tenths / 10, tenths % 10)
+    } else {
+        let cents = (bytes * 100 + GIB / 2) / GIB;
+        format!("{}.{:02} GiB", cents / 100, cents % 100)
+    }
+}
+
+/// `257.7 MiB of 3.85 GiB mapped RAM (6.5%)`; rounding never says none or all.
+fn shared_text(row: &AssessmentRow) -> Option<String> {
+    if row.question != SHARED_WITH_HOST {
+        return None;
+    }
+    let get = |key| row.observations.iter().find(|(k, _)| *k == key);
+    let (shared, mapped) = (get("shared-bytes")?.1, get("mapped-bytes")?.1);
+    let tenths = (shared * 1000 + mapped / 2).checked_div(mapped)?;
+    let percent = match tenths {
+        0 if shared > 0 => "<0.1".to_string(),
+        1000 if shared < mapped => ">99.9".to_string(),
+        _ => format!("{}.{}", tenths / 10, tenths % 10),
+    };
+    Some(format!(
+        "{} of {} mapped RAM ({percent}%) at the end of the recording",
+        size_text(shared),
+        size_text(mapped)
+    ))
 }
 
 fn items(ids: &[String]) -> String {
@@ -331,8 +365,12 @@ pub(crate) fn render(
                 e(row.scope)
             )
             .unwrap();
-            for (key, value) in &row.observations {
-                write!(out, " {}={}", e(key), value).unwrap();
+            if let Some(total) = shared_text(row) {
+                write!(out, " {total}").unwrap();
+            } else {
+                for (key, value) in &row.observations {
+                    write!(out, " {}={}", e(key), value).unwrap();
+                }
             }
             if let Some(profile) = row.profile.as_deref() {
                 write!(out, " (profile: {})", e(profile)).unwrap();

@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use crate::analysis::first_run::project;
+use crate::model::{
+    exposure::{BaselineSample, CoverageSource},
+    integrity::Commitment,
+    session::SessionExposure,
+};
+use crate::render::assessment::render;
+
+type Pair = (Report, Session);
+type Edit = fn(&mut SessionExposure);
+
+/// One finished sweep: its coverage row and its sample.
+fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
+    let mut row = CoverageSource {
+        source_id: "direct-map-census".into(),
+        capability: "census".into(),
+        profile_id: "fixture-1".into(),
+        subject_id: "guest-direct-map".into(),
+        platform_cell: "sev-snp".into(),
+        address_namespace: "guest_physical".into(),
+        phase: "observed".into(),
+        status: "available".into(),
+        reason: "none".into(),
+        window_start_ns: from,
+        window_end_ns: to,
+        ..CoverageSource::example()
+    };
+    for channel in &mut row.quality {
+        channel.status = "complete_for_scope".into();
+        channel.loss = None;
+    }
+    let sample = BaselineSample {
+        sample_id: id.into(),
+        source_id: "direct-map-census".into(),
+        start_time: from,
+        end_time: to,
+        scope: "guest-view".into(),
+        counts: [
+            ("direct-1g-leaves", 0),
+            ("direct-2m-leaves", 1929),
+            ("direct-4k-slots", 21_603),
+            ("direct-enc-marked-slots", 943_289),
+            ("direct-unmapped-slots", 301_469),
+        ]
+        .map(|(key, n)| (key.to_string(), n))
+        .to_vec(),
+        units: "count".into(),
+        visited: 1_310_720,
+        returned: 1_310_720,
+        bounded: false,
+        atomicity: "interval".into(),
+        quality: row.quality.clone(),
+    };
+    (row, sample)
+}
+
+fn guest() -> Pair {
+    let (first_row, first) = sweep("direct-map-baseline", 2, 10);
+    let (last_row, last) = sweep("direct-map-close", 90, 98);
+    let exposure = SessionExposure {
+        sources: vec![first_row, last_row],
+        samples: vec![first, last],
+        ..Default::default()
+    };
+    let session = Session {
+        session_id: "fixture".into(),
+        synthetic: true,
+        finalized: true,
+        window_start_ns: 1,
+        window_end_ns: 100,
+        env_mode: "sev_snp".into(),
+        env_detection: "kernel_reported".into(),
+        has_integrity: true,
+        has_commitment: true,
+        commitment: Commitment {
+            version: "3".into(),
+            ..Commitment::default()
+        },
+        has_exposure: true,
+        exposure: exposure.clone(),
+        ..Session::default()
+    };
+    let report = Report {
+        session_id: "fixture".into(),
+        synthetic: true,
+        window_start_ns: 1,
+        window_end_ns: 100,
+        integrity_status: "verified".into(),
+        commitment_status: "verified".into(),
+        exposure,
+        has_exposure: true,
+        ..Report::default()
+    };
+    (report, session)
+}
+
+/// The same edit on both copies, as a recording would carry it.
+fn edited(edit: impl Fn(&mut SessionExposure)) -> Pair {
+    let (mut rep, mut session) = guest();
+    edit(&mut session.exposure);
+    rep.exposure = session.exposure.clone();
+    (rep, session)
+}
+
+fn set(sample: &mut BaselineSample, key: &str, n: u64) {
+    sample.counts.iter_mut().find(|(k, _)| k == key).unwrap().1 = n;
+}
+
+fn why((rep, session): &Pair) -> &'static str {
+    shared_total(rep, session).unwrap_err()
+}
+
+#[test]
+fn census_pair_yields_shared_total() {
+    // The two sweeps differ, so using the earlier one would show.
+    let (rep, session) = edited(|e| set(&mut e.samples[0], "direct-enc-marked-slots", 900_000));
+    let total = shared_total(&rep, &session).unwrap();
+    assert_eq!(total.mapped_pages, 1_009_251);
+    assert_eq!(total.shared_pages, 65_962);
+    assert_eq!(total.sample, (90, 98));
+    assert_eq!(total.profile_id, "fixture-1");
+}
+
+#[test]
+fn one_gigabyte_leaves_count_in_full() {
+    let (rep, session) = edited(|e| {
+        let close = &mut e.samples[1];
+        set(close, "direct-1g-leaves", 1);
+        set(close, "direct-unmapped-slots", 301_469 - 262_144);
+    });
+    let total = shared_total(&rep, &session).unwrap();
+    assert_eq!(total.mapped_pages, 1_271_395);
+    assert_eq!(total.shared_pages, 328_106);
+}
+
+#[test]
+fn zero_marked_is_unknown_not_all_shared() {
+    let pair = edited(|e| set(&mut e.samples[1], "direct-enc-marked-slots", 0));
+    assert_eq!(why(&pair), "no-encrypted-pages-seen");
+}
+
+#[test]
+fn non_snp_guest_withholds_the_total() {
+    for (mode, detection, cell) in [
+        ("tdx", "kernel_reported", "tdx-standalone"),
+        // SNP under a Hyper-V paravisor: the mark has another meaning (vTOM).
+        ("sev_snp", "kernel_reported", "hyper-v"),
+        ("tdx", "kernel_reported", "hyper-v"),
+        ("none", "kernel_reported", "ordinary-linux"),
+        ("sev", "kernel_reported", "ordinary-linux"),
+        ("unknown", "unverified", "unverified"),
+        ("sev_snp", "conflicting", "sev-snp"),
+        ("none", "kernel_reported", "sev-snp"),
+    ] {
+        for marked in [943_289, 0, u64::MAX] {
+            let (mut rep, mut session) = edited(|e| {
+                for row in &mut e.sources {
+                    row.platform_cell = cell.into();
+                }
+                set(&mut e.samples[1], "direct-enc-marked-slots", marked);
+            });
+            session.env_mode = mode.into();
+            session.env_detection = detection.into();
+            rep.env.mode = mode.into();
+            let pair = (rep, session);
+            assert_eq!(why(&pair), "platform-not-supported", "{mode} {cell}");
+        }
+    }
+    // Without a census the platform still answers first.
+    let (rep, mut session) = edited(|e| *e = SessionExposure::default());
+    session.env_mode = "tdx".into();
+    assert_eq!(why(&(rep, session)), "platform-not-supported");
+}
+
+#[test]
+fn missing_census_is_named() {
+    let pair = edited(|e| *e = SessionExposure::default());
+    assert_eq!(why(&pair), "census-not-recorded");
+}
+
+#[test]
+fn partial_close_sweep_withholds() {
+    let edits: [(&str, Edit); 17] = [
+        ("row partial", |e| {
+            e.sources[1].status = "partial".into();
+            e.sources[1].reason = "quarantined".into();
+        }),
+        ("row quality", |e| {
+            e.sources[1].quality[0].status = "partial".into()
+        }),
+        ("row loss", |e| e.sources[1].quality[1].loss = Some(1)),
+        ("sample quality", |e| {
+            e.samples[1].quality[1].status = "partial".into()
+        }),
+        ("bounded", |e| e.samples[1].bounded = true),
+        ("slots not visited", |e| e.samples[1].returned -= 1),
+        ("classes do not add up", |e| {
+            set(&mut e.samples[1], "direct-unmapped-slots", 301_468)
+        }),
+        ("missing class", |e| {
+            e.samples[1].counts.retain(|(k, _)| k != "direct-1g-leaves");
+        }),
+        ("refused sweep", |e| e.samples[1].counts.clear()),
+        ("no closing sample", |e| {
+            e.samples.pop();
+        }),
+        ("no closing sweep", |e| {
+            e.samples.pop();
+            e.sources.pop();
+        }),
+        ("no row for the window", |e| e.sources[1].window_end_ns = 97),
+        ("two rows for one window", |e| {
+            let row = e.sources[1].clone();
+            e.sources.push(row);
+        }),
+        ("two closing samples", |e| {
+            let sample = e.samples[1].clone();
+            e.samples.push(sample);
+        }),
+        ("other units", |e| e.samples[1].units = "bytes".into()),
+        ("closing sweep is not the last", |e| {
+            e.samples[0].start_time = 95;
+            e.samples[0].end_time = 99;
+        }),
+        ("outside the recording", |e| {
+            e.samples[1].end_time = 101;
+            e.sources[1].window_end_ns = 101;
+        }),
+    ];
+    for (name, edit) in edits {
+        assert_eq!(why(&edited(edit)), "sweep-incomplete", "{name}");
+    }
+}
+
+#[test]
+fn incomplete_first_sweep_does_not_matter() {
+    let (rep, session) = edited(|e| {
+        e.sources[0].status = "unavailable".into();
+        e.sources[0].reason = "quarantined".into();
+        e.samples[0].counts.clear();
+    });
+    assert_eq!(shared_total(&rep, &session).unwrap().shared_pages, 65_962);
+}
+
+#[test]
+fn unsealed_capture_withholds() {
+    let edits: [fn(&mut Report, &mut Session); 6] = [
+        |r, _| r.integrity_status = "unverified".into(),
+        |r, _| r.commitment_status = "absent".into(),
+        |_, s| s.finalized = false,
+        |_, s| s.has_commitment = false,
+        |r, _| r.session_id = "other".into(),
+        |r, _| set(&mut r.exposure.samples[1], "direct-enc-marked-slots", 1),
+    ];
+    for (i, edit) in edits.into_iter().enumerate() {
+        let (mut rep, mut session) = guest();
+        edit(&mut rep, &mut session);
+        let pair = (rep, session);
+        assert_eq!(why(&pair), "capture-or-metadata-unverified", "{i}");
+    }
+}
+
+#[test]
+fn marked_above_mapped_withholds() {
+    let over = edited(|e| set(&mut e.samples[1], "direct-enc-marked-slots", 1_009_252));
+    assert_eq!(why(&over), "sweep-incomplete");
+    for key in ["direct-4k-slots", "direct-2m-leaves", "direct-1g-leaves"] {
+        let huge = edited(|e| set(&mut e.samples[1], key, u64::MAX));
+        assert_eq!(why(&huge), "sweep-incomplete", "{key}");
+    }
+}
+
+#[test]
+fn assessment_opens_with_the_total() {
+    let (rep, session) = guest();
+    let rows = project(&rep, &session);
+    let row = &rows[0];
+    assert_eq!(row.question, "shared-with-host");
+    assert_eq!(row.outcome, "observed");
+    assert_eq!(row.scope, "guest-page-tables.end-of-recording");
+    assert_eq!(row.evidence, "direct-map-census/close");
+    assert_eq!(
+        row.observations,
+        vec![
+            ("shared-bytes", 270_180_352),
+            ("mapped-bytes", 4_133_892_096)
+        ]
+    );
+    assert_eq!(row.time_ns, Some((90, 98)));
+    assert_eq!(row.profile.as_deref(), Some("fixture-1"));
+
+    let text = render(&rep, &session, &rows, false, false);
+    assert!(
+        text.contains("257.7 MiB of 3.85 GiB mapped RAM (6.5%) at the end of the recording"),
+        "{text}"
+    );
+    let json = render(&rep, &session, &rows, true, false);
+    assert!(json.contains("\"shared-bytes\":\"270180352\",\"mapped-bytes\":\"4133892096\""));
+}
+
+#[test]
+fn refused_total_has_a_reason_and_no_number() {
+    let (rep, session) = edited(|e| e.samples[1].bounded = true);
+    let rows = project(&rep, &session);
+    assert_eq!(rows[0].outcome, "unknown");
+    assert_eq!(rows[0].reason, "sweep-incomplete");
+    assert!(rows[0].observations.is_empty());
+    let text = render(&rep, &session, &rows, false, false);
+    assert!(text.contains("reason: sweep-incomplete"), "{text}");
+    assert!(!text.contains("mapped RAM"), "{text}");
+}
+
+#[test]
+fn rounding_never_turns_a_share_into_none_or_all() {
+    let text = |marked| {
+        let (rep, session) = edited(|e| set(&mut e.samples[1], "direct-enc-marked-slots", marked));
+        render(&rep, &session, &project(&rep, &session), false, false)
+    };
+    assert!(text(1_009_251).contains("0 KiB of 3.85 GiB mapped RAM (0.0%)"));
+    assert!(text(1_009_250).contains("4 KiB of 3.85 GiB mapped RAM (<0.1%)"));
+    assert!(text(1).contains("3.85 GiB of 3.85 GiB mapped RAM (>99.9%)"));
+}

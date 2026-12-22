@@ -521,7 +521,7 @@ pub fn enc_marked_delta(baseline: &TraversalRecord, close: &TraversalRecord) -> 
 /// Match one traversal sample to its coverage row by window:
 /// coverages carry no sample handle, so the closed window
 /// bounds join the two (windows are the frozen join keys).
-fn coverage_for<'a>(
+pub(crate) fn coverage_for<'a>(
     exposure: &'a SessionExposure,
     sample: &BaselineSample,
 ) -> Option<&'a CoverageSource> {
