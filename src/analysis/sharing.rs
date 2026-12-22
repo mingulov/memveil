@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the guest took back of the memory it shared, from a sealed capture.
+use super::first_run::{AssessmentRow, sealed, source};
+use super::shared_total::{identified_snp, next_step};
+use crate::model::{
+    report::Report,
+    session::Session,
+    sharing::{COMPARED, CROSSCHECK_REASONS, INCOMPLETE_REASONS, SharedRange, Sharing},
+    workload::WorkloadBoundary,
+};
+
+/// The source that records shares and returns.
+pub(crate) const SOURCE: &str = "object-lineage";
+
+/// Ranges shared before the workload ended and last returned after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Late {
+    pub ranges: u64,
+    /// Returned pages of those ranges, some perhaps before the end.
+    pub pages: u64,
+    /// Bounds on the longest delay.
+    pub lower_ns: u64,
+    pub upper_ns: u64,
+}
+
+/// The ranges when they can be relied on.
+fn settled(s: &Sharing) -> Result<&[SharedRange], &'static str> {
+    if !s.complete {
+        return Err(known(&INCOMPLETE_REASONS, &s.reason));
+    }
+    // Memory changed outside these calls: any range may be out of date.
+    if s.crosscheck == "differs" {
+        return Err("page-tables-differ");
+    }
+    Ok(&s.ranges)
+}
+
+fn known(words: &[&'static str], reason: &str) -> &'static str {
+    words
+        .iter()
+        .find(|word| **word == reason)
+        .copied()
+        .unwrap_or("reason-not-known")
+}
+
+/// Ranges with pages still shared when the recording ended.
+pub(crate) fn not_given_back(s: &Sharing) -> Result<Vec<&SharedRange>, &'static str> {
+    let open = |r: &&SharedRange| r.returned_pages < r.pages;
+    Ok(settled(s)?.iter().filter(open).collect())
+}
+
+/// What was shared before the workload ended and came back after it.
+pub(crate) fn late(s: &Sharing, boundary: &WorkloadBoundary) -> Result<Late, &'static str> {
+    if boundary.rejected {
+        return Err("workload-end-rejected");
+    }
+    let end = boundary.receipt.ok_or("workload-end-not-recorded")?;
+    let mut out = Late::default();
+    for range in settled(s)? {
+        let Some((entry, exit)) = range.last_return else {
+            continue;
+        };
+        if exit < end.completion_earliest_ns || range.opened.0 > end.completion_latest_ns {
+            continue;
+        }
+        if range.opened.1 >= end.completion_earliest_ns {
+            return Err("shared-while-the-workload-ended");
+        }
+        if entry <= end.completion_latest_ns {
+            return Err("returned-while-the-workload-ended");
+        }
+        out.ranges += 1;
+        out.pages = out
+            .pages
+            .checked_add(range.returned_pages)
+            .ok_or("page-count-invalid")?;
+        out.lower_ns = out.lower_ns.max(entry - end.completion_latest_ns);
+        out.upper_ns = out.upper_ns.max(exit - end.completion_earliest_ns);
+    }
+    Ok(out)
+}
+
+/// The section of a sealed capture of an identified guest.
+fn section<'a>(rep: &Report, session: &'a Session) -> Result<&'a Sharing, &'static str> {
+    if !sealed(rep, session)
+        || rep.has_exposure != session.has_exposure
+        || rep.exposure != session.exposure
+    {
+        return Err("capture-or-metadata-unverified");
+    }
+    if !identified_snp(session) {
+        return Err("platform-not-supported");
+    }
+    source(rep, SOURCE)?;
+    let section = session.exposure.sharing.as_ref();
+    section.ok_or("sharing-not-recorded")
+}
+
+const RECORDED: &str = "guest-wide.pages-shared-while-recording";
+const CALLS: &str = "object-lineage/sharing";
+
+/// What to do about a withheld row.
+fn advice(why: &str, session: &Session) -> &'static str {
+    match why {
+        "platform-not-supported" if session.env_detection == "unverified" => {
+            next_step(why, session)
+        }
+        "platform-not-supported" => {
+            "Supported only on an AMD SEV-SNP guest that is not on Hyper-V."
+        }
+        "page-tables-differ" => {
+            "The page tables changed in a way the recorded calls do not explain; see page-table-check."
+        }
+        "records-lost" | "table-full" => {
+            "Records were lost. Record a shorter time or a quieter guest."
+        }
+        "share-failed" => {
+            "A share failed, and the kernel may have shared some of its pages. Check the kernel log."
+        }
+        "sweep-missing" => "Record census together with object-lifetimes to compare.",
+        "sweep-incomplete" | "no-encrypted-pages-seen" => {
+            "Check doctor --capability census for what the sweeps cannot read."
+        }
+        "too-many-ranges" => "More ranges were shared than a capture keeps. Record a shorter time.",
+        "workload-end-not-recorded" | "workload-end-rejected" => {
+            "Record a workload whose end is reported, to compare returns with it."
+        }
+        _ => "Record again; one ambiguous call is enough to withhold this.",
+    }
+}
+
+/// The four questions about returned memory.
+pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
+    let section = section(rep, session);
+    let row = |question, scope, answer: Result<(), &'static str>, next| {
+        let next = answer.map_or_else(|why| advice(why, session), |()| next);
+        let mut row = AssessmentRow::new(question, scope, CALLS, next);
+        match answer {
+            Err(why) => row.unknown(why),
+            Ok(()) => {
+                if let Ok(source) = source(rep, SOURCE) {
+                    row.profile = Some(source.profile_id.clone());
+                    row.time_ns = Some((source.window_start_ns, source.window_end_ns));
+                }
+                row
+            }
+        }
+    };
+
+    let kept = section.and_then(not_given_back);
+    let mut not_given_back = row(
+        "not-given-back",
+        RECORDED,
+        kept.as_ref().map(|_| ()).map_err(|why| *why),
+        "A fact, not a fault: a driver keeps shared memory while it works. Memory shared before the recording is not counted.",
+    );
+    if let Ok(kept) = &kept {
+        let sum = |pages: fn(&SharedRange) -> u64| kept.iter().map(|r| pages(r)).sum();
+        not_given_back.add("ranges", kept.len() as u64);
+        not_given_back.add("pages", sum(|r| r.pages - r.returned_pages));
+        not_given_back.add("pages-with-a-failed-return", sum(|r| r.failed_pages));
+        not_given_back.observed("shared-while-recording-and-not-returned");
+        if kept.is_empty() {
+            not_given_back.outcome = "measured-zero";
+            not_given_back.reason = "every-page-shared-while-recording-was-returned";
+        }
+    }
+
+    let counts = section.and_then(|s| settled(s).map(|_| s));
+    let mut given_back = row(
+        "given-back",
+        RECORDED,
+        counts.map(|_| ()),
+        "Pages returned that were shared before the recording are counted apart.",
+    );
+    if let Ok(s) = counts {
+        given_back.add("shared-pages", s.shared_pages);
+        given_back.add("returned-pages", s.returned_pages);
+        given_back.add("returned-pages-shared-before", s.returned_unseen_pages);
+        given_back.observed("successful-calls-counted-in-pages");
+        if s.returned_pages == 0 && s.returned_unseen_pages == 0 {
+            given_back.outcome = "measured-zero";
+        }
+    }
+
+    let delay = section.and_then(|s| {
+        let boundary = session.workload_boundary.as_ref();
+        late(s, boundary.ok_or("workload-end-not-recorded")?)
+    });
+    let mut given_back_late = row(
+        "given-back-late",
+        "guest-wide.pages-shared-before-the-workload-ended",
+        delay.map(|_| ()),
+        "Any part of the guest can share memory: the range need not belong to the workload. Some of its pages can have come back earlier.",
+    );
+    if let Ok(late) = delay {
+        given_back_late.add("ranges", late.ranges);
+        given_back_late.observed("last-return-after-the-workload-ended");
+        if late.ranges == 0 {
+            given_back_late.outcome = "measured-zero";
+            given_back_late.reason = "no-return-after-the-workload-ended";
+        } else {
+            given_back_late.add("returned-pages-in-these-ranges", late.pages);
+            given_back_late.add("longest-delay-lower-ns", late.lower_ns);
+            given_back_late.add("longest-delay-upper-ns", late.upper_ns);
+        }
+    }
+
+    let compared = section.and_then(|s| match s.crosscheck_pages {
+        Some(pages) if s.crosscheck_reason == COMPARED => Ok(pages),
+        _ => Err(known(&CROSSCHECK_REASONS, &s.crosscheck_reason)),
+    });
+    let mut check = row(
+        "page-table-check",
+        "guest-page-tables.between-the-two-sweeps",
+        compared.map(|_| ()),
+        match compared {
+            Ok(0) => "The recorded calls explain the whole change in the page tables.",
+            _ => {
+                "Something else changed the page tables, or a call named pages that were already in that state."
+            }
+        },
+    );
+    if let Ok(pages) = compared {
+        check.observed(if pages == 0 {
+            "page-tables-agree-with-the-calls"
+        } else {
+            "page-tables-differ-from-the-calls"
+        });
+        let key = if pages < 0 {
+            "pages-fewer-shared-than-the-calls-say"
+        } else {
+            "pages-more-shared-than-the-calls-say"
+        };
+        check.add(key, pages.unsigned_abs());
+    }
+    [not_given_back, given_back, given_back_late, check]
+}
+
+#[cfg(test)]
+#[path = "sharing_tests.rs"]
+mod tests;

@@ -3208,3 +3208,223 @@ fn shipped_sources_carry_no_debug_markers() {
     }
     assert!(hits.is_empty(), "debug markers: {hits:?}");
 }
+
+/// One share of 4 pages, of which 2 are returned.
+fn sharing_records(first: u64) -> Vec<Lifetime> {
+    let call = |seq, dir, start_page, pages, entry_ns, transition| Lifetime {
+        transition,
+        dir,
+        seq,
+        entry_ns,
+        exit_ns: entry_ns + 10,
+        token: 7 + seq,
+        generation: 1,
+        epoch: 0,
+        pages,
+        result: 0,
+        start_page,
+    };
+    vec![
+        call(0, MV_LT_DIR_SHARE, first, 4, 100, MV_LT_LIVE),
+        call(1, MV_LT_DIR_RESTORE, first, 2, 200, MV_LT_QUARANTINED),
+    ]
+}
+
+#[test]
+fn sharing_section_is_sealed() {
+    let out = run_lifetimes_capture("sharing-sealed", sharing_records(0x47000));
+    let path = out.join("session.json");
+    let text = std::fs::read_to_string(&path).expect("session reads");
+    let session = parse_session(text.as_bytes()).expect("session parses");
+    let sharing = session.exposure.sharing.expect("section stored");
+    assert!(sharing.complete, "{}", sharing.reason);
+    assert_eq!((sharing.shared_pages, sharing.returned_pages), (4, 2));
+    assert_eq!(sharing.ranges.len(), 1);
+    // This recording had no page-table sweeps.
+    assert_eq!(sharing.crosscheck, "unknown");
+    assert_eq!(sharing.crosscheck_reason, "sweep-missing");
+    let edits = [
+        (
+            r#""returned_unseen_pages":"0""#,
+            r#""returned_unseen_pages":"1""#,
+        ),
+        (
+            r#""complete":true,"reason":"complete","ranges""#,
+            r#""complete":false,"reason":"share-failed","ranges""#,
+        ),
+        (r#""failed_pages":"0""#, r#""failed_pages":"1""#),
+    ];
+    for (from, to) in edits {
+        let edited = text.replacen(from, to, 1);
+        assert_ne!(edited, text, "{from}");
+        std::fs::write(&path, edited).expect("edit");
+        assert_commitment_mismatch(&out, from);
+    }
+    // Without the section the seal fails too.
+    let mut bare = parse_session(text.as_bytes()).expect("session parses");
+    bare.exposure.sharing = None;
+    std::fs::write(&path, encode_session(&bare).expect("encodes")).expect("edit");
+    assert_commitment_mismatch(&out, "section removed");
+    std::fs::write(&path, &text).expect("restore");
+    assert_eq!(report_text(&out).status.code(), Some(0));
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// Delivers the fixture's records with one byte flipped, or cut short.
+struct Damaged {
+    inner: FixtureLifetimes,
+    flip: Option<usize>,
+    keep: usize,
+}
+
+impl LifetimesKernel for Damaged {
+    fn prepare(&mut self, block: &[u8]) -> OpOut {
+        self.inner.prepare(block)
+    }
+    fn control(&mut self, block: &[u8]) -> OpOut {
+        self.inner.control(block)
+    }
+    fn attach(&mut self) -> OpOut {
+        self.inner.attach()
+    }
+    fn poll(&mut self, timeout_ms: i64) -> LifetimesPoll {
+        let mut out = self.inner.poll(timeout_ms);
+        out.data.truncate(self.keep);
+        if let Some(byte) = self.flip.and_then(|at| out.data.get_mut(at)) {
+            *byte ^= 0xff;
+        }
+        out
+    }
+    fn counters(&mut self) -> LifetimesCounters {
+        self.inner.counters()
+    }
+    fn detach(&mut self) -> OpOut {
+        self.inner.detach()
+    }
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+const PLANTED_PAGE: u64 = 0x5EC2E7;
+
+/// Every spelling of the planted page or its address, in any case.
+fn assert_no_planted_page(what: &str, bytes: &[u8]) {
+    assert!(
+        !bytes
+            .windows(4)
+            .any(|w| w == (PLANTED_PAGE as u32).to_le_bytes()),
+        "{what}: raw bytes"
+    );
+    let text = String::from_utf8_lossy(bytes).to_lowercase();
+    let address = PLANTED_PAGE << 12;
+    for spelling in [
+        PLANTED_PAGE.to_string(),
+        format!("{PLANTED_PAGE:x}"),
+        address.to_string(),
+        "231, 194, 94".to_string(),
+        "e7c25e".to_string(),
+    ] {
+        assert!(!text.contains(&spelling), "{what}: {spelling}");
+    }
+}
+
+fn assert_no_planted_page_below(dir: &std::path::Path) -> usize {
+    let mut files = 0;
+    for entry in std::fs::read_dir(dir).expect("directory") {
+        let path = entry.expect("entry").path();
+        assert_no_planted_page("file name", path.to_string_lossy().as_bytes());
+        if path.is_dir() {
+            files += assert_no_planted_page_below(&path);
+        } else {
+            let bytes = std::fs::read(&path).expect("file reads");
+            assert_no_planted_page(&path.to_string_lossy(), &bytes);
+            files += 1;
+        }
+    }
+    files
+}
+
+/// Runs in a process of its own, so that all it prints can be read.
+#[test]
+fn planted_page_recorder() {
+    if std::env::var_os("MEMVEIL_TEST_PLANTED").is_none() {
+        return;
+    }
+    let damaged = |flip, keep| {
+        let records = sharing_records(PLANTED_PAGE);
+        let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+        counters[LT_CNT_EMITTED] = records.len() as u64;
+        Damaged {
+            inner: FixtureLifetimes::new_relative(skew_all(records), counters),
+            flip,
+            keep,
+        }
+    };
+    let (_, exit) = run_lifetimes_capture_with("planted-good", &mut damaged(None, usize::MAX));
+    assert_eq!(exit, 0);
+    let mut refused = 0;
+    for at in 0..80 {
+        let tag = format!("planted-flip-{at}");
+        let (_, exit) = run_lifetimes_capture_with(&tag, &mut damaged(Some(at), usize::MAX));
+        refused += usize::from(exit != 0);
+    }
+    // Magic, version, transition, flags, direction and the reserved fields.
+    assert!(refused >= 14, "{refused}");
+    for keep in [1, 40, 72, 79] {
+        let tag = format!("planted-cut-{keep}");
+        let (_, exit) = run_lifetimes_capture_with(&tag, &mut damaged(None, keep));
+        assert_ne!(exit, 0);
+    }
+}
+
+#[test]
+fn planted_page_number_never_leaves_memory() {
+    let dir = std::env::temp_dir().join(format!("memveil-planted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let run = std::process::Command::new(std::env::current_exe().expect("own path"))
+        .args(["--exact", "planted_page_recorder", "--nocapture"])
+        .env("MEMVEIL_TEST_PLANTED", "1")
+        .env("TMPDIR", &dir)
+        .output()
+        .expect("recorder runs");
+    let shown = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && shown.contains("ready session="),
+        "{shown}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_no_planted_page("recorder stdout", &run.stdout);
+    assert_no_planted_page("recorder stderr", &run.stderr);
+    // Two files for each of the good, 80 flipped and 4 cut captures.
+    assert!(assert_no_planted_page_below(&dir) >= 2 * 85);
+    let mut read = 0;
+    for entry in std::fs::read_dir(&dir).expect("captures") {
+        let path = entry.expect("entry").path();
+        let good = path.to_string_lossy().contains("planted-good");
+        for format in [
+            &["text"][..],
+            &["json"],
+            &["markdown"],
+            &["conversion-timing"],
+            &["text", "--assessment"],
+            &["json", "--assessment"],
+        ] {
+            let out = std::process::Command::new(bin())
+                .args(["report", "--format"])
+                .args(format)
+                .arg(path.join("cap"))
+                .output()
+                .expect("report runs");
+            assert_no_planted_page(&format.join(" "), &out.stdout);
+            assert_no_planted_page(&format.join(" "), &out.stderr);
+            if good {
+                assert_eq!(out.status.code(), Some(0), "{format:?}");
+                read += 1;
+            }
+        }
+    }
+    assert_eq!(read, 6);
+    let _ = std::fs::remove_dir_all(&dir);
+}
