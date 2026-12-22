@@ -17,6 +17,8 @@ but the reader refused:
 - `report` reads a capture that holds the conversion journal together with
   attempts, lifecycle or copies, including pool-private copy markers. Replay
   with `top` still refuses such a capture.
+- `record` and `top` refuse `--device` together with the conversion journal.
+  They used to finish a capture that could not be opened.
 - Help and documentation give one statement of where live collection stands,
   and the [exposure coverage](exposure-coverage.md) page matches what ships.
 
