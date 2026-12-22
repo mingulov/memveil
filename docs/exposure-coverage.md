@@ -194,8 +194,9 @@ included. Limits:
 - 64 gaps. The rest is a `too-many-gaps` gap.
 - A stop signal. It ends the opening sweep with a
   `stopped` gap. The closing sweep runs after the stop,
-  so only a further signal that arrives at least one
-  second after it began ends it.
+  so signals that came before it had read the memory map
+  and the symbols, or within one second after that, are
+  ignored. A later one ends it.
 - An entry counts only when the tables above it still
   point to it after it was read and it maps the page
   it was read for. An entry that stays in doubt is a

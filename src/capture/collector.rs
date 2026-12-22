@@ -5853,15 +5853,17 @@ impl Collector {
     }
 }
 
-/// Stop signals in the first part of the closing sweep belong to the stop that
-/// led to it: `timeout`, for one, sends its signal twice.
+/// Stop signals from before the closing sweep and from its first second belong
+/// to the stop that led to it: `timeout`, for one, sends its signal twice.
 const CLOSING_SWEEP_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Watches for a stop signal during one direct-map sweep.
 struct SweepStop<'a, G: SignalSource> {
     signal: &'a mut G,
-    /// Signals before this are read and dropped.
-    from: std::time::Instant,
+    /// How long signals are read and dropped, from the first question on.
+    grace: std::time::Duration,
+    /// End of the grace; set by the first question.
+    from: Option<std::time::Instant>,
     /// The signal that ended the sweep.
     seen: Option<SignalOut>,
 }
@@ -5870,16 +5872,27 @@ impl<'a, G: SignalSource> SweepStop<'a, G> {
     fn new(signal: &'a mut G, grace: std::time::Duration) -> Self {
         Self {
             signal,
-            from: std::time::Instant::now() + grace,
+            grace,
+            from: None,
             seen: None,
         }
     }
 
     /// True from the first counted signal on. A broken signal source counts.
+    /// The first question comes once the inputs are read: a signal shows when
+    /// it is read, not when it came, so with a grace what waits is dropped.
     fn asked(&mut self) -> bool {
+        if self.from.is_none() && !self.grace.is_zero() {
+            while self.signal.check().state == "pending" {}
+            self.from = Some(std::time::Instant::now() + self.grace);
+            return false;
+        }
         if self.seen.is_none() {
             let out = self.signal.check();
-            if out.state != "none" && std::time::Instant::now() >= self.from {
+            let counts = self
+                .from
+                .is_none_or(|from| std::time::Instant::now() >= from);
+            if out.state != "none" && counts {
                 self.seen = Some(out);
             }
         }
@@ -15053,15 +15066,35 @@ mod tests {
 
     #[test]
     fn closing_sweep_ignores_the_echo_of_its_own_stop() {
+        // Reading the inputs outlasts the grace, and the echo is already there.
+        let grace = std::time::Duration::from_millis(100);
         let mut signal = ScriptSignal::new();
+        for state in ["pending", "pending", "none", "pending", "none", "pending"] {
+            signal.add(state);
+        }
+        let mut stop = super::SweepStop::new(&mut signal, grace);
+        std::thread::sleep(2 * grace);
+        assert!(!stop.asked(), "what waited belongs to the first stop");
+        std::thread::sleep(2 * grace);
+        assert!(stop.asked(), "a later signal ends the sweep");
+        assert!(stop.asked(), "one signal is enough");
+        assert_eq!(signal.checks, 4);
+        // An echo that comes while the sweep already runs.
+        let mut stop = super::SweepStop::new(&mut signal, std::time::Duration::from_secs(3600));
+        assert!(!stop.asked());
+        assert!(!stop.asked());
+        assert_eq!(signal.checks, 6);
+        // The opening sweep counts a signal that already waits.
         signal.add("pending");
-        signal.add("pending");
-        let mut early = super::SweepStop::new(&mut signal, std::time::Duration::from_secs(3600));
-        assert!(!early.asked());
-        let mut late = super::SweepStop::new(&mut signal, std::time::Duration::ZERO);
-        assert!(late.asked());
-        assert!(late.asked(), "one signal is enough");
-        assert_eq!(signal.checks, 2);
+        assert!(super::SweepStop::new(&mut signal, std::time::Duration::ZERO).asked());
+        // A broken source ends the wait for "none", and later the sweep.
+        for _ in 0..2 {
+            signal.add_error("read failed");
+        }
+        let mut stop = super::SweepStop::new(&mut signal, grace);
+        assert!(!stop.asked());
+        std::thread::sleep(2 * grace);
+        assert!(stop.asked());
     }
 
     #[test]
