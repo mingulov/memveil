@@ -48,7 +48,7 @@
   "verdict": {
     "name": "partial_unknown_loss",
     "loss_ratio_bps": "0",
-    "delivered": "0"
+    "delivered": "2"
   },
   "metrics": [],
   "findings": [],

@@ -365,12 +365,17 @@ impl JournalAnalyzer {
         // No counter/detail comparison is performed: counters and
         // detail events are alternative measurements, so the counters
         // leg is vacuously agreed and the verdict ranges over the
-        // detail and terminal legs only. Mixed evidence refuses at
-        // consume, so only journal-only reductions reach here and
-        // delivered stays zero.
+        // detail and terminal legs only. Every consumed event is one
+        // delivered record, a request or an unmatched exit.
+        out.detail_delivered = self.requests + self.unmatched;
         let term = terminal_loss_leg(&self.session.q_terminal.status, &self.session.stop);
-        let detail_known =
-            self.session.q_detail.has_loss_count && !detail_loss_is_lower_bound(&self.session);
+        // Beside other sources the detail channel counts their
+        // losses, not the journal's, which stays unknown.
+        let alone =
+            !self.session.has_exposure && self.session.cap_bounce_attempts.status == "unavailable";
+        let detail_known = alone
+            && self.session.q_detail.has_loss_count
+            && !detail_loss_is_lower_bound(&self.session);
         out.verdict = verdict_for_counts(
             true,
             detail_known,
@@ -379,7 +384,7 @@ impl JournalAnalyzer {
             term.0,
             term.1,
             term.2,
-            0,
+            out.detail_delivered,
         );
         let (findings, findings_truncated) = journal_findings(
             &self.failed_refs,

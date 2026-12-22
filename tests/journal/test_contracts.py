@@ -238,7 +238,7 @@ class ReportValidation(unittest.TestCase):
             (['environment', 'mode'], 'sev_snp', 'report provenance'),
             (['engine_version'], 'real-qualified-build', 'report provenance'),
             (['verdict', 'name'], 'complete', 'report verdict'),
-            (['verdict', 'delivered'], '1', 'report verdict'),
+            (['verdict', 'delivered'], '9', 'report verdict'),
             (['verdict', 'loss_ratio_bps'], '1', 'report verdict'),
         ]:
             with self.subTest(path=path):
