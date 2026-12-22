@@ -481,7 +481,9 @@ embedded object for that channel; the winning profile
 must declare each requested capability supported (or
 candidate) and either bind the matching object bytes
 or pass the live check, else the run refuses naming
-the capability. Extra channels never run partial:
+the capability. census, mapping-inventory and
+exposure-context attach no hook and need no declaration.
+Extra channels never run partial:
 without full narrow binding or a passing live check
 the run refuses.
 

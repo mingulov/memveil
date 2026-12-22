@@ -33,10 +33,11 @@ use crate::capture::dma::{DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight};
 use crate::capture::lifetimes::{LIFETIMES_PROFILE_NOT_ADMITTED, lifetimes_preflight};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
-    CapsOut, ScanDecision, attempt_program_names, collection_selection, copy_program_names,
-    decide_record, lifecycle_program_names, lifetimes_pre_decision, lifetimes_runtime_decision,
-    lifetimes_selected_required, loadcheck_bridge_sha, parse_requested_caps,
-    resolve_channel_object, resolve_host_object, resolve_journal_object, resolve_object,
+    CapsOut, HOOKLESS_CAPS, ScanDecision, attempt_program_names, collection_selection,
+    copy_program_names, decide_record, lifecycle_program_names, lifetimes_pre_decision,
+    lifetimes_runtime_decision, lifetimes_selected_required, loadcheck_bridge_sha,
+    parse_requested_caps, resolve_channel_object, resolve_host_object, resolve_journal_object,
+    resolve_object,
 };
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
@@ -1901,19 +1902,26 @@ fn assess_doctor_inner(
                 continue;
             }
         }
-        let pick = decide_record(
-            &opts.root,
-            &env.kernel,
-            &profiles,
-            &opts.profile,
-            opts.has_profile,
-            &object_path,
-            &lc_path,
-            &cp_path,
-            &want,
-            &opts.profiles_dir,
-            &bridge_sha,
-        );
+        // A hookless row of an admitted request is that request's
+        // decision: judged alone it could refuse what record admits.
+        let whole_admits = whole.ok && !whole.profile.profile_id.is_empty();
+        let pick = if whole_admits && HOOKLESS_CAPS.contains(&cap.as_str()) {
+            whole.clone()
+        } else {
+            decide_record(
+                &opts.root,
+                &env.kernel,
+                &profiles,
+                &opts.profile,
+                opts.has_profile,
+                &object_path,
+                &lc_path,
+                &cp_path,
+                &want,
+                &opts.profiles_dir,
+                &bridge_sha,
+            )
+        };
         if !pick.ok {
             if is_unsupported_declaration(&pick.refusal, cap) {
                 entry.status = "unsupported".to_string();
@@ -2045,11 +2053,7 @@ fn assess_doctor_inner(
         // The row names the profile record would write for the whole
         // request, or the one that admits the row alone when the
         // request as a whole refuses.
-        let named = if whole.ok && !whole.profile.profile_id.is_empty() {
-            &whole
-        } else {
-            &pick
-        };
+        let named = if whole_admits { &whole } else { &pick };
         // Inventory and context read guest files only. Keep the BPF
         // prechecks visible, but apply them only to rows that use BPF.
         // Census can require BPF_PROG_RUN and stays gated.
