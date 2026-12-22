@@ -27,6 +27,9 @@ but the reader refused:
 - Every recording prints the `ready` line once all its sources listen. A
   recording of the conversion journal alone, or of host interfaces, printed
   none.
+- `--duration` counts from the `ready` line. It counted from the attach, so a
+  slow start took part of it. The recorded window can now be longer than the
+  duration by the time the start takes.
 - The journal summary gives the time the journal itself was open instead of the
   recording's length. It adds the recording's length when the two differ, and
   names a late opening. See

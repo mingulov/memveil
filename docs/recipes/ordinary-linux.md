@@ -196,7 +196,8 @@ substitution step is needed.
        done
        grep "ready session=" /tmp/rec/record.out
 
-   The `ready session=` line proves the window is open;
+   The `ready session=` line proves the window is open, and
+   `--duration` counts from it;
    run no workload before it appears. Without `--profile`,
    the first covering reference admits through the live
    checks; extra channels never run partial, so an

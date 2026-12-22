@@ -66,6 +66,8 @@ and plain `sudo` works:
 
 Expected: `ready session=...`, then `end=duration
 outcome=finalized exit=0`.
+`--duration` counts from the `ready` line. The recorded window can start before
+it, so it can be longer by the time the start takes.
 **Exit 0 does not mean complete measurement. Read the `verdict:` line, or pass `--strict` in scripts.**
 Normal exit 0 includes finalized output with partial terminal evidence,
 including zero-event and signal stops; inspect the recorded verdict. With

@@ -1270,6 +1270,14 @@ impl Collector {
         self.stop_ctl.mark_ready();
     }
 
+    /// When the duration ends. `listening_ns` is the poll loop's first
+    /// clock read, right after the ready line, so a slow start takes
+    /// nothing from the duration. The window still starts at attach.
+    fn duration_deadline(&self, listening_ns: u64) -> u64 {
+        let dur_ns = self.cfg.duration_s.saturating_mul(1_000_000_000);
+        checked_add(listening_ns, dur_ns)
+    }
+
     /// Construct a collector over an admitted configuration.
     pub fn new(cfg: CollectorConfig) -> Self {
         let dma_scope = super::dma::DmaScope::for_profile(&cfg.dma_profile);
@@ -2890,11 +2898,7 @@ impl Collector {
         signal: &mut G,
         writer: &mut W,
     ) -> String {
-        let mut dur_ns = u64::MAX;
-        if self.cfg.duration_s <= u64::MAX / 1000000000 {
-            dur_ns = self.cfg.duration_s * 1000000000;
-        }
-        let deadline = checked_add(self.attach_ns, dur_ns);
+        let mut deadline = None;
         loop {
             let sig = signal.check();
             if sig.state == "pending" {
@@ -2908,7 +2912,7 @@ impl Collector {
                 return "closed".to_string();
             }
             let now = clock.now();
-            if now >= deadline {
+            if now >= *deadline.get_or_insert_with(|| self.duration_deadline(now)) {
                 self.latch("duration".to_string());
                 return "closed".to_string();
             }
@@ -5368,14 +5372,7 @@ impl Collector {
         signal: &mut G,
         writer: &mut W,
     ) -> String {
-        let mut dur_ns = u64::MAX;
-        if self.cfg.duration_s <= u64::MAX / 1000000000 {
-            dur_ns = self.cfg.duration_s * 1000000000;
-        }
-        // The duration budget starts at readiness (attach),
-        // not at pre-init: init latency must not burn it.
-        let hard_deadline = checked_add(self.attach_ns, dur_ns);
-        let mut deadline = hard_deadline;
+        let mut first_ns = None;
         // After an admitted frame its gate has just checked signals.
         let mut gated = false;
         loop {
@@ -5394,6 +5391,8 @@ impl Collector {
             }
             gated = false;
             let now = clock.now();
+            let hard_deadline = self.duration_deadline(*first_ns.get_or_insert(now));
+            let mut deadline = hard_deadline;
             if let Some(workload) = &mut self.workload {
                 workload.tick(&self.session_id, now, hard_deadline, clock);
                 deadline = workload.deadline(hard_deadline);
@@ -13041,7 +13040,16 @@ mod tests {
     /// dwell pairs would shift by one.
     fn clock_vals(dwells: &[u64]) -> Vec<u64> {
         let base = 1000000000u64;
-        let mut out = vec![base, base + 1, base + 2, base + 3, base + 4, base + 4];
+        let mut out = vec![
+            base,
+            base + 1,
+            base + 2,
+            base + 3,
+            base + 4,
+            base + 4,
+            base + 4,
+            base + 4,
+        ];
         for dwell in dwells {
             out.push(*dwell);
             out.push(*dwell);
@@ -15096,11 +15104,11 @@ mod tests {
         };
         let mut kernel = ScriptKernel::new();
         // 34 collecting polls, two draining polls, and 100 confirmation polls.
-        kernel.add_poll(timeout_poll(), 136);
+        kernel.add_poll(timeout_poll(), 137);
         zeros(&mut kernel, 5, 4);
         let mut clock = ScriptClock::new();
         let base = 1000000000u64;
-        for offset in [0, 1, 2, 3, 4, 4] {
+        for offset in [0, 1, 2, 3, 4, 4, 4] {
             clock.add(base + offset);
         }
         for tick in 1..36 {

@@ -1259,3 +1259,83 @@ fn host_only_recording_prints_ready_after_it_opens() {
         "{order:?}"
     );
 }
+
+/// A host channel whose attach takes 9.8 s.
+struct SlowHost {
+    inner: FixtureHost,
+    time: Rc<Cell<u64>>,
+}
+
+impl HostKernel for SlowHost {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        self.inner.prepare(control)
+    }
+    fn attach(&mut self) -> OpOut {
+        self.time.set(self.time.get() + 9_800_000_000);
+        self.inner.attach()
+    }
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        self.inner.control(value)
+    }
+    fn poll(&mut self, timeout_ms: i64) -> HostPoll {
+        self.inner.poll(timeout_ms)
+    }
+    fn counters(&mut self) -> HostCounters {
+        self.inner.counters()
+    }
+    fn detach(&mut self) -> OpOut {
+        self.inner.detach()
+    }
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+/// Records the clock at the moment the ready line is written.
+struct StampSink(Rc<Cell<u64>>, Rc<Cell<u64>>);
+
+impl std::io::Write for StampSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.1.set(self.0.get());
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_slow_host_attach_keeps_the_whole_duration() {
+    let time = Rc::new(Cell::new(0));
+    let ready = Rc::new(Cell::new(0));
+    let out = scratch("slow").join("cap");
+    let readiness = ghcb_ready();
+    let mut config = host_config(
+        out.to_str().expect("utf-8"),
+        HostLoader::Ghcb,
+        &readiness.cell.clone(),
+        &readiness.profile_id.clone(),
+    );
+    config.duration_s = 10;
+    let mut collector = Collector::new(config);
+    collector.set_ready_out(Box::new(StampSink(Rc::clone(&time), Rc::clone(&ready))));
+    let mut host = SlowHost {
+        inner: FixtureHost::new_relative(Vec::new(), vec![0u64; HOST_NATIVE_COUNTERS]),
+        time: Rc::clone(&time),
+    };
+    let result = collector.run_with_host(
+        &mut host,
+        readiness,
+        &mut SharedClock(Rc::clone(&time)),
+        &mut QuietSignal,
+        &mut LiveWriter::new(),
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("host session parses");
+    let after = session.window_end_ns - ready.get();
+    assert!(
+        (10_000_000_000..10_500_000_000).contains(&after),
+        "{after} ns after ready"
+    );
+}
