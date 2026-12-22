@@ -1509,52 +1509,61 @@ fn journal_verdict_counts_delivered_records() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A recording of `attempt-trace,conversion-journal`, as the
-/// collector writes it (scripted sources, marked synthetic).
-const MIXED: &str = "tests/fixtures/reader/journal-attempts-synthetic";
+/// A recording of the journal with attempts, lifecycle and one
+/// pool-private copy, as the collector writes it (scripted sources,
+/// marked synthetic).
+const MIXED: &str = "tests/fixtures/reader/journal-mixed-synthetic";
 
 #[test]
-fn report_reads_journal_plus_attempts() {
+fn report_reads_journal_plus_every_ordinary_source() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(MIXED);
-    let [text, markdown, json, _] = {
-        let body = |extra: &[&str]| {
-            let out = run_report_dir(&dir, extra);
-            assert_eq!(
-                out.status.code(),
-                Some(0),
-                "{extra:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8(out.stdout).expect("utf-8 report")
-        };
-        [
-            body(&[]),
-            body(&["--format", "markdown"]),
-            body(&["--format", "json"]),
-            String::new(),
-        ]
+    let body = |extra: &[&str]| {
+        let out = run_report_dir(&dir, extra);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{extra:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).expect("utf-8 report")
     };
+    let [text, markdown, json] = [
+        body(&[]),
+        body(&["--format", "markdown"]),
+        body(&["--format", "json"]),
+    ];
     for wanted in [
         "verdict: partial_unknown_loss (loss >=0.00%, 2 delivered)",
         "summary: conversion journal 2 requests (1 successes, 1 failures)",
         "summary: attempts 3, requested bytes 16 KiB (16384 bytes)",
+        "summary copies: original-to-bounce 4 KiB (4096 bytes)",
+        "2 map_result/unmap events persisted",
+        "copy_private_pool_bytes = 4096 bytes",
     ] {
         assert!(text.contains(wanted), "text: {wanted}\n{text}");
     }
-    assert!(
-        markdown.contains("conversion journal 2 requests"),
-        "{markdown}"
-    );
-    assert!(markdown.contains("attempts 3"), "{markdown}");
+    for wanted in [
+        "conversion journal 2 requests",
+        "attempts 3",
+        "original-to-bounce 4 KiB",
+        r"2 map\_result/unmap events persisted",
+        r"| copy\_private\_pool\_bytes | all | 4096 |",
+    ] {
+        assert!(markdown.contains(wanted), "markdown: {wanted}\n{markdown}");
+    }
     let script = r#"
 import json, sys
 doc = json.loads(sys.argv[1])
 assert sorted(doc) == ["journal", "ordinary"]
 assert doc["journal"]["journal"]["requests"] == "2"
 assert doc["journal"]["journal"]["failures"] == "1"
-rows = [m for m in doc["ordinary"]["metrics"]
-        if m["name"] == "bounce_attempts" and "device_id" not in m.get("scope", {})]
-assert any(m["value"] == "3" for m in rows), rows
+def total(name):
+    rows = [m for m in doc["ordinary"]["metrics"]
+            if m["name"] == name and "device_id" not in m.get("scope", {})]
+    return sorted({m["value"] for m in rows})
+assert total("bounce_attempts") == ["3"], total("bounce_attempts")
+assert total("copy_original_to_bounce_bytes") == ["4096"], total("copy_original_to_bounce_bytes")
+assert total("copy_private_pool_bytes") == ["4096"], total("copy_private_pool_bytes")
 "#;
     let out = Command::new("python3")
         .args(["-c", script, &json])
