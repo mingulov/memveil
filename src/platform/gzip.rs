@@ -1,212 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Single-member gzip inflation via the system zlib.
+//! Single-member gzip inflation.
 //!
 //! `/proc/config.gz` is gzip-framed deflate; the config
-//! binding hashes the INFLATED bytes. Decompression runs
-//! through raw `inflate` (-15 window) from `libz.so.1`,
-//! opened with `dlopen` at call time: no link-time
-//! dependency, and a missing zlib reports uncheckable
-//! instead of failing the run. Framing is strict-parsed
-//! (magic, method, flags, name/comment terminators, header
-//! CRC when present, stream CRC32, ISIZE); only trailing
-//! bytes after the first member are ignored.
+//! binding hashes the INFLATED bytes. The program is static,
+//! so the inflater is linked in: a host library could not be
+//! opened. Framing is strict-parsed (magic, method, flags,
+//! name/comment terminators, header CRC when present, stream
+//! CRC32, ISIZE), and the stream must fill the whole member.
+
+use miniz_oxide::inflate::TINFLStatus;
+use miniz_oxide::inflate::core::DecompressorOxide;
+use miniz_oxide::inflate::core::decompress;
+use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
 
 const MAX_GUNZIP_BYTES: u32 = 16_777_216;
-const Z_FINISH: libc::c_int = 4;
-const Z_STREAM_END: libc::c_int = 1;
-
-/// Raw `z_stream` layout (LP64, 112 bytes).
-///
-/// Only the transfer fields are touched: `next_in`@0, `avail_in`@8,
-/// `next_out`@24, `avail_out`@32, `total_out`@40; the rest stays zero
-/// for default allocation. The behavioral ABI probe below re-verifies
-/// this layout against the loaded zlib on every call.
-#[repr(C)]
-struct ZStream {
-    next_in: *const u8,
-    avail_in: u32,
-    _pad0: u32,
-    total_in: u64,
-    next_out: *mut u8,
-    avail_out: u32,
-    _pad1: u32,
-    total_out: u64,
-    msg: *mut u8,
-    state: *mut u8,
-    zalloc: *mut u8,
-    zfree: *mut u8,
-    opaque: *mut u8,
-    data_type: libc::c_int,
-    _pad2: u32,
-    adler: u64,
-    reserved: u64,
-}
-
-const _: () = assert!(size_of::<ZStream>() == 112);
-const _: () = assert!(std::mem::offset_of!(ZStream, next_in) == 0);
-const _: () = assert!(std::mem::offset_of!(ZStream, avail_in) == 8);
-const _: () = assert!(std::mem::offset_of!(ZStream, next_out) == 24);
-const _: () = assert!(std::mem::offset_of!(ZStream, avail_out) == 32);
-const _: () = assert!(std::mem::offset_of!(ZStream, total_out) == 40);
-
-impl ZStream {
-    fn zeroed() -> Self {
-        // SAFETY: all-zero is valid: null pointers, zero counts.
-        unsafe { std::mem::zeroed() }
-    }
-}
-
-type Crc32Fn = unsafe extern "C" fn(u64, *const u8, u32) -> u64;
-type InflateInit2Fn = unsafe extern "C" fn(
-    *mut ZStream,
-    libc::c_int,
-    *const libc::c_char,
-    libc::c_int,
-) -> libc::c_int;
-type InflateFn = unsafe extern "C" fn(*mut ZStream, libc::c_int) -> libc::c_int;
-type InflateEndFn = unsafe extern "C" fn(*mut ZStream) -> libc::c_int;
-
-/// One `dlopen`ed zlib with its four resolved symbols.
-///
-/// Never leaves the opening thread: the handle opens, probes,
-/// inflates, and closes inside one `gunzip_member` call.
-struct Zlib {
-    _handle: *mut libc::c_void,
-    crc32: Crc32Fn,
-    inflate_init: InflateInit2Fn,
-    inflate: InflateFn,
-    inflate_end: InflateEndFn,
-}
-
-impl Zlib {
-    /// Open `lib_name` without resolving symbols yet.
-    fn open_handle(lib_name: &str) -> Option<*mut libc::c_void> {
-        use std::ffi::CString;
-        let soname = CString::new(lib_name).ok()?;
-        // SAFETY: NUL-terminated soname; NULL return means unavailable.
-        let handle = unsafe { libc::dlopen(soname.as_ptr(), libc::RTLD_NOW) };
-        if handle.is_null() {
-            return None;
-        }
-        Some(handle)
-    }
-
-    /// Resolve the inflate entry points of an open handle.
-    ///
-    /// A miss closes the handle and reports `None`: like the
-    /// ABI probe, a present library without zlib symbols is an
-    /// ABI mismatch, never an unavailable library.
-    fn resolve(handle: *mut libc::c_void) -> Option<Self> {
-        use std::mem::transmute_copy;
-        // SAFETY: dlsym on a live handle with NUL-terminated names;
-        // a NULL result means the symbol is absent.
-        unsafe fn lookup<T>(handle: *mut libc::c_void, name: &[u8]) -> Option<T> {
-            // SAFETY: caller holds a live dlopen handle.
-            let sym = unsafe { libc::dlsym(handle, name.as_ptr().cast::<libc::c_char>()) };
-            if sym.is_null() {
-                return None;
-            }
-            // SAFETY: a non-NULL dlsym result converts to the
-            // caller's function-pointer type by construction.
-            Some(unsafe { transmute_copy::<*mut libc::c_void, T>(&sym) })
-        }
-        // SAFETY: as above; on any miss the handle closes here.
-        unsafe {
-            match (
-                lookup::<Crc32Fn>(handle, b"crc32\0"),
-                lookup::<InflateInit2Fn>(handle, b"inflateInit2_\0"),
-                lookup::<InflateFn>(handle, b"inflate\0"),
-                lookup::<InflateEndFn>(handle, b"inflateEnd\0"),
-            ) {
-                (Some(crc32), Some(init), Some(inflate), Some(end)) => Some(Self {
-                    _handle: handle,
-                    crc32,
-                    inflate_init: init,
-                    inflate,
-                    inflate_end: end,
-                }),
-                _ => {
-                    libc::dlclose(handle);
-                    None
-                }
-            }
-        }
-    }
-
-    /// Probe the hand-built `z_stream` layout against this zlib.
-    ///
-    /// Inflates a fixed raw-deflate vector through freshly
-    /// hand-poked fields and checks the bytes, `total_out`, and
-    /// the crc32 check value. Any deviation (field layout,
-    /// endianness, signature) fails closed before real input
-    /// runs.
-    fn abi_ok(&self) -> bool {
-        // SAFETY: all calls below use resolved zlib symbols with live
-        // buffers; lengths fit u32 and the stream is freshly zeroed.
-        unsafe {
-            let check = (self.crc32)(0, b"123456789".as_ptr(), 9);
-            if check != 0xCBF43926 {
-                return false;
-            }
-            let probe_in: [u8; 27] = [
-                203, 77, 205, 45, 75, 205, 204, 209, 173, 202, 201, 76, 210, 77, 76, 202, 212, 45,
-                40, 202, 79, 74, 213, 45, 51, 4, 0,
-            ];
-            let want = b"memveil-zlib-abi-probe-v1";
-            let mut probe_out = [0u8; 64];
-            let mut zs = ZStream::zeroed();
-            zs.next_in = probe_in.as_ptr();
-            zs.avail_in = probe_in.len() as u32;
-            zs.next_out = probe_out.as_mut_ptr();
-            zs.avail_out = probe_out.len() as u32;
-            let versa = b"1.2.0\0";
-            let init_rc = (self.inflate_init)(
-                &mut zs,
-                -15,
-                versa.as_ptr().cast::<libc::c_char>(),
-                size_of::<ZStream>() as libc::c_int,
-            );
-            if init_rc != 0 {
-                return false;
-            }
-            let frc = (self.inflate)(&mut zs, Z_FINISH);
-            let _ = (self.inflate_end)(&mut zs);
-            if frc != Z_STREAM_END {
-                return false;
-            }
-            if zs.total_out != want.len() as u64 {
-                return false;
-            }
-            if probe_out[..want.len()] != want[..] {
-                return false;
-            }
-            // All input consumed, none mutated: inflate reads its
-            // input exactly once. These reads also keep the input
-            // buffer alive across the FFI calls above.
-            if zs.avail_in != 0 {
-                return false;
-            }
-            if probe_in
-                != [
-                    203, 77, 205, 45, 75, 205, 204, 209, 173, 202, 201, 76, 210, 77, 76, 202, 212,
-                    45, 40, 202, 79, 74, 213, 45, 51, 4, 0,
-                ]
-            {
-                return false;
-            }
-            true
-        }
-    }
-}
-
-impl Drop for Zlib {
-    fn drop(&mut self) {
-        // SAFETY: handle from a successful dlopen, closed once.
-        unsafe {
-            libc::dlclose(self._handle);
-        }
-    }
-}
 
 /// One inflation outcome (`data` valid only when `ok`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,12 +45,8 @@ fn fail(message: &str) -> GunzipOut {
     }
 }
 
-/// Inflate the first gzip member of `data`.
-///
-/// `lib_name` is the zlib soname (normally `libz.so.1`);
-/// callers pass a bogus name only to prove the
-/// missing-library path stays uncheckable, never fatal.
-pub fn gunzip_member(data: &[u8], lib_name: &str) -> GunzipOut {
+/// Inflate the one gzip member of `data`.
+pub fn gunzip_member(data: &[u8]) -> GunzipOut {
     let total = data.len();
     if total < 18 {
         return fail("gzip too short");
@@ -310,75 +113,40 @@ pub fn gunzip_member(data: &[u8], lib_name: &str) -> GunzipOut {
     if isize > MAX_GUNZIP_BYTES {
         return fail("gzip output too big");
     }
-    if isize == 0 {
-        if want_crc != 0 {
-            return fail("gzip crc mismatch");
+    if flg & 0x02 != 0 {
+        let header_crc = crc32fast::hash(&data[..header_end]);
+        if (header_crc & 0xFFFF) as usize != u16le(data, header_end) {
+            return fail("gzip header crc mismatch");
         }
-        return GunzipOut {
-            ok: true,
-            data: Vec::new(),
-            message: String::new(),
-        };
     }
-    let handle = match Zlib::open_handle(lib_name) {
-        Some(handle) => handle,
-        None => return fail("zlib unavailable"),
-    };
-    let lib = match Zlib::resolve(handle) {
-        Some(lib) => lib,
-        None => return fail("zlib ABI mismatch"),
-    };
-    if !lib.abi_ok() {
-        return fail("zlib ABI mismatch");
+    let payload = &data[pos..total - 8];
+    let size = isize as usize;
+    // One spare byte, so a longer stream shows as a length mismatch.
+    let mut out = vec![0u8; size + 1];
+    let (status, used, written) = decompress(
+        &mut DecompressorOxide::new(),
+        payload,
+        &mut out,
+        0,
+        TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+    );
+    if written > size || (status == TINFLStatus::Done && written != size) {
+        return fail("gzip length mismatch");
     }
-    // SAFETY: resolved zlib symbols with live buffers; the ABI probe
-    // above already verified layout, endianness, and signatures.
-    unsafe {
-        if flg & 0x02 != 0 {
-            let header_crc = (lib.crc32)(0, data.as_ptr(), header_end as u32);
-            if (header_crc & 0xFFFF) as usize != u16le(data, header_end) {
-                return fail("gzip header crc mismatch");
-            }
-        }
-        // Raw inflate through a hand-built z_stream (LP64
-        // layout, 112 bytes; inflateInit2_ checks only
-        // version[0] ('1') and the struct size, so the
-        // abi_ok probe above guards the field layout,
-        // endianness, and signatures behaviorally on every
-        // call before real input runs.
-        let mut out = vec![0u8; isize as usize];
-        let mut zs = ZStream::zeroed();
-        zs.next_in = data.as_ptr().add(pos);
-        zs.avail_in = (total - 8 - pos) as u32;
-        zs.next_out = out.as_mut_ptr();
-        zs.avail_out = isize;
-        let versa = b"1.2.0\0";
-        let init_rc = (lib.inflate_init)(
-            &mut zs,
-            -15,
-            versa.as_ptr().cast::<libc::c_char>(),
-            size_of::<ZStream>() as libc::c_int,
-        );
-        if init_rc != 0 {
-            return fail(&format!("zlib init error {init_rc}"));
-        }
-        let frc = (lib.inflate)(&mut zs, Z_FINISH);
-        let _ = (lib.inflate_end)(&mut zs);
-        if frc != Z_STREAM_END {
-            return fail(&format!("zlib inflate error {frc}"));
-        }
-        if zs.total_out != u64::from(isize) {
-            return fail("gzip length mismatch");
-        }
-        let got_crc = (lib.crc32)(0, out.as_ptr(), isize);
-        if (got_crc & 0xFFFF_FFFF) as u32 != want_crc {
-            return fail("gzip crc mismatch");
-        }
-        GunzipOut {
-            ok: true,
-            data: out,
-            message: String::new(),
-        }
+    if status != TINFLStatus::Done {
+        return fail(&format!("gzip inflate error {status:?}"));
+    }
+    if used != payload.len() {
+        return fail("gzip data after the stream");
+    }
+    out.truncate(size);
+    if crc32fast::hash(&out) != want_crc {
+        return fail("gzip crc mismatch");
+    }
+    GunzipOut {
+        ok: true,
+        data: out,
+        message: String::new(),
     }
 }
 
@@ -386,8 +154,6 @@ pub fn gunzip_member(data: &[u8], lib_name: &str) -> GunzipOut {
 mod tests {
     use super::gunzip_member;
     use crate::platform::hash::sha256_hex;
-
-    const ZLIB: &str = "libz.so.1";
 
     /// CPython-gzip blob inflating to 51 bytes (sha c7fae0d6...).
     fn basic_blob() -> Vec<u8> {
@@ -402,7 +168,7 @@ mod tests {
     #[test]
     fn basic_roundtrip() {
         let blob = basic_blob();
-        let out = gunzip_member(&blob, ZLIB);
+        let out = gunzip_member(&blob);
         assert!(out.ok, "unexpected failure: {}", out.message);
         assert_eq!(out.data.len(), 51);
         assert_eq!(
@@ -417,7 +183,7 @@ mod tests {
         let blob = vec![
             31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ];
-        let out = gunzip_member(&blob, ZLIB);
+        let out = gunzip_member(&blob);
         assert!(out.ok, "unexpected failure: {}", out.message);
         assert_eq!(out.data.len(), 0);
     }
@@ -430,7 +196,7 @@ mod tests {
             140, 128, 32, 127, 103, 219, 74, 46, 101, 133, 146, 212, 226, 18, 133, 228, 252, 188,
             180, 204, 116, 46, 0, 45, 1, 240, 222, 51, 0, 0, 0,
         ];
-        let out = gunzip_member(&blob, ZLIB);
+        let out = gunzip_member(&blob);
         assert!(out.ok, "unexpected failure: {}", out.message);
         assert_eq!(out.data.len(), 51);
         assert_eq!(
@@ -443,7 +209,7 @@ mod tests {
     #[test]
     fn bad_magic() {
         let blob = vec![0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
-        let out = gunzip_member(&blob, ZLIB);
+        let out = gunzip_member(&blob);
         assert!(!out.ok);
     }
 
@@ -451,7 +217,7 @@ mod tests {
     fn truncated() {
         let blob = basic_blob();
         let cut = &blob[..blob.len() - 8];
-        let out = gunzip_member(cut, ZLIB);
+        let out = gunzip_member(cut);
         assert!(!out.ok);
     }
 
@@ -459,7 +225,7 @@ mod tests {
     fn corrupt() {
         let mut blob = basic_blob();
         blob[12] ^= 0xFF;
-        let out = gunzip_member(&blob, ZLIB);
+        let out = gunzip_member(&blob);
         assert!(!out.ok);
     }
 
@@ -471,26 +237,54 @@ mod tests {
         blob[n - 3] = 0;
         blob[n - 2] = 16;
         blob[n - 1] = 1;
-        let out = gunzip_member(&blob, ZLIB);
+        let out = gunzip_member(&blob);
         assert!(!out.ok);
         assert_eq!(out.message, "gzip output too big");
     }
 
-    #[test]
-    fn missing_library_uncheckable() {
-        let blob = basic_blob();
-        let out = gunzip_member(&blob, "libmemveil-no-such-soname.so.6");
-        assert!(!out.ok);
-        assert_eq!(out.message, "zlib unavailable");
+    /// The basic blob with a header CRC.
+    fn header_crc_blob(crc: u16) -> Vec<u8> {
+        let mut blob = basic_blob();
+        blob[3] = 0x02;
+        blob.splice(10..10, crc.to_le_bytes());
+        blob
     }
 
     #[test]
-    fn abi_guard_refuses_fake_zlib() {
-        // libc has no zlib symbols, so the ABI probe must refuse it
-        // exactly like the Mojo suite's fake-zlib library.
-        let blob = basic_blob();
-        let out = gunzip_member(&blob, "libc.so.6");
-        assert!(!out.ok);
-        assert_eq!(out.message, "zlib ABI mismatch");
+    fn header_crc_is_checked() {
+        let mut header = basic_blob()[..10].to_vec();
+        header[3] = 0x02;
+        let crc = (crc32fast::hash(&header) & 0xFFFF) as u16;
+        let out = gunzip_member(&header_crc_blob(crc));
+        assert!(out.ok, "unexpected failure: {}", out.message);
+        assert_eq!(out.data.len(), 51);
+        let out = gunzip_member(&header_crc_blob(crc ^ 1));
+        assert_eq!(out.message, "gzip header crc mismatch");
+    }
+
+    #[test]
+    fn wrong_checksum_and_length_refuse() {
+        let n = basic_blob().len();
+        for (at, message) in [
+            (n - 8, "gzip crc mismatch"),
+            (n - 4, "gzip length mismatch"),
+        ] {
+            for delta in [1u8, 255] {
+                let mut blob = basic_blob();
+                blob[at] = blob[at].wrapping_add(delta);
+                let out = gunzip_member(&blob);
+                assert!(!out.ok);
+                assert_eq!(out.message, message, "byte {at} {delta}");
+            }
+        }
+    }
+
+    #[test]
+    fn data_after_the_stream_refuses() {
+        let mut blob = basic_blob();
+        let at = blob.len() - 8;
+        blob.insert(at, 0);
+        let out = gunzip_member(&blob);
+        assert_eq!(out.message, "gzip data after the stream");
     }
 }

@@ -277,7 +277,7 @@ fn lockdown_mode(level: i64) -> String {
 /// CONFIG_FORCE_NONE without securityfs reports
 /// unknown: root may have raised the level since boot.
 /// Silence everywhere reports unknown. Never mounts.
-pub fn read_lockdown(reader: &EvidenceReader, release: &str, zlib: &str) -> LockdownState {
+pub fn read_lockdown(reader: &EvidenceReader, release: &str) -> LockdownState {
     let mut out = LockdownState::new();
     let mut notes: Vec<String> = Vec::new();
     let secfs = mounts_state(reader, "/sys/kernel/security", "securityfs");
@@ -333,7 +333,7 @@ pub fn read_lockdown(reader: &EvidenceReader, release: &str, zlib: &str) -> Lock
     let mut force_level: i64 = 0;
     let mut force_none = false;
     let mut lsm_absent = false;
-    let cfg = read_live_config_text(reader, release, zlib);
+    let cfg = read_live_config_text(reader, release);
     if cfg.state == "text" {
         for line in cfg.text.split('\n') {
             if line == "CONFIG_LOCK_DOWN_KERNEL_FORCE_CONFIDENTIALITY=y" {
@@ -549,16 +549,11 @@ fn config_has_line(text: &str, line: &str) -> bool {
 /// first match wins and the facts always fill in for
 /// doctor. Unhealthy BTF bytes are recorded, never
 /// refused here: the live path reports them.
-pub fn kernel_gate(
-    reader: &EvidenceReader,
-    release: &str,
-    zlib: &str,
-    caps: &[String],
-) -> GateVerdict {
+pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> GateVerdict {
     let mut out = GateVerdict::new();
-    out.lockdown = read_lockdown(reader, release, zlib);
+    out.lockdown = read_lockdown(reader, release);
     out.tracefs = probe_tracefs(reader);
-    let cfg = read_live_config_text(reader, release, zlib);
+    let cfg = read_live_config_text(reader, release);
     let mut cfg_text = String::new();
     if cfg.state == "text" {
         cfg_text = cfg.text.clone();
@@ -759,12 +754,12 @@ mod tests {
 
     fn lockdown_of(name: &str) -> LockdownState {
         let r = open_evidence_reader(&gate_fixture(name)).expect("fixture opens");
-        read_lockdown(&r, &r.release.clone(), "libz.so.1")
+        read_lockdown(&r, &r.release.clone())
     }
 
     fn gate_of(name: &str, caps: &[String]) -> GateVerdict {
         let r = open_evidence_reader(&gate_fixture(name)).expect("fixture opens");
-        kernel_gate(&r, &r.release.clone(), "libz.so.1", caps)
+        kernel_gate(&r, &r.release.clone(), caps)
     }
 
     fn one_cap(cap_id: &str) -> Vec<String> {
@@ -1160,7 +1155,7 @@ mod tests {
         std::os::unix::fs::symlink("../notes", &vmlinux).expect("link vmlinux");
         let r = open_evidence_reader(tmp.as_str()).expect("scratch opens");
         let caps = vec!["attempt-trace".to_string(), "mapping-lifecycle".to_string()];
-        let g = kernel_gate(&r, &r.release.clone(), "libz.so.1", &caps);
+        let g = kernel_gate(&r, &r.release.clone(), &caps);
         assert!(!g.ok);
         assert!(g.unknown);
         assert_eq!(g.code, "btf-unreadable");

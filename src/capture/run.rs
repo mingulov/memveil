@@ -98,7 +98,6 @@ pub const MAX_PROFILE_DOC_BYTES: usize = 1048576;
 pub const HOOKLESS_CAPS: [&str; 3] = [CAP_CENSUS, CAP_MAPPING_INVENTORY, CAP_EXPOSURE_CONTEXT];
 /// The capabilities one recording of shared memory takes together.
 pub const SHARED_CAPS: &str = "census,object-lifetimes,mapping-inventory,exposure-context";
-pub(crate) const ZLIB: &str = "libz.so.1";
 const PROGRAM: &str = "mv_swiotlb_attempt";
 // Capability ids and family classifiers import from the model
 // contract, the single owner (see `model::exposure`). The
@@ -849,7 +848,7 @@ fn check_binding(
     }
     let bind = parsed.bindings;
     let mut live = NarrowLive::new();
-    let cfg = read_live_config(root, release, ZLIB);
+    let cfg = read_live_config(root, release);
     live.config = cfg.value;
     live.config_src = cfg.src;
     live.btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", MAX_NARROW_BTF_BYTES);
@@ -943,7 +942,7 @@ fn check_binding(
 fn measure_binding(root: &str, release: &str, format_bytes: Option<&[u8]>) -> BindingOut {
     let mut out = BindingOut::default();
     let mut live = NarrowLive::new();
-    let cfg = read_live_config(root, release, ZLIB);
+    let cfg = read_live_config(root, release);
     live.config = cfg.value;
     live.config_src = cfg.src;
     live.btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", MAX_NARROW_BTF_BYTES);
@@ -1029,7 +1028,6 @@ fn receipt_covers(
             kernel,
             bridge_sha,
             root,
-            ZLIB,
             obj_attempt,
             obj_lc,
             obj_cp,
@@ -1944,7 +1942,7 @@ pub fn decide_record(
             return refuse_scan("no profile satisfies requested capabilities".to_string());
         }
     }
-    let gated = kernel_gate(&gate_reader, &kernel.release, ZLIB, &ask.caps);
+    let gated = kernel_gate(&gate_reader, &kernel.release, &ask.caps);
     if !gated.ok {
         return refuse_scan_gate(&gated);
     }

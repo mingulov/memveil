@@ -2935,7 +2935,6 @@ fn check_receipt(
     doc: &Profile,
     kernel: &KernelInfo,
     root: &str,
-    zlib: &str,
     pdir: &str,
     bridge_sha: &str,
 ) -> ReceiptHit {
@@ -2958,7 +2957,7 @@ fn check_receipt(
         // against fresh live measurements; the passive
         // path resolves no objects, so artifact hashes are
         // presence-checked only.
-        let v = verify_live_receipt(&raw, doc, kernel, bridge_sha, root, zlib, "", "", "");
+        let v = verify_live_receipt(&raw, doc, kernel, bridge_sha, root, "", "", "");
         if !v.ok {
             if v.bridge_mismatch && bridge_sha.is_empty() {
                 out.note = format!(
@@ -2994,7 +2993,6 @@ fn check_receipt(
         root,
         &kernel.release,
         &doc.identity.source.note,
-        zlib,
         &sel.hook.format_path,
     );
     if b.state != "bound" {
@@ -3029,7 +3027,6 @@ pub fn select_profile_bound(
     kernel: &KernelInfo,
     profiles: &[Profile],
     root: &str,
-    zlib: &str,
     pdir: &str,
     bridge_sha: &str,
 ) -> ProfileDecision {
@@ -3067,7 +3064,6 @@ pub fn select_profile_bound(
                     root,
                     &kernel.release,
                     &p.identity.source.note,
-                    zlib,
                     &sel.hook.format_path,
                 );
                 (v.state, v.key)
@@ -3103,7 +3099,7 @@ pub fn select_profile_bound(
         if p.status == "validated" {
             continue;
         }
-        let hit = check_receipt(p, kernel, root, zlib, pdir, bridge_sha);
+        let hit = check_receipt(p, kernel, root, pdir, bridge_sha);
         if hit.note.is_empty() {
             return ProfileDecision {
                 matched: true,
@@ -3142,7 +3138,7 @@ pub fn select_profile_bound(
             receipt_caps: Vec::new(),
         };
     }
-    let receipt_hit = check_receipt(first, kernel, root, zlib, pdir, bridge_sha);
+    let receipt_hit = check_receipt(first, kernel, root, pdir, bridge_sha);
     let mut reason = format!(
         "profile {} covers this identity but is reference-unvalidated",
         first.profile_id
@@ -3949,7 +3945,6 @@ pub fn verify_live_receipt(
     kernel: &KernelInfo,
     bridge_sha: &str,
     root: &str,
-    zlib: &str,
     obj_attempt: &str,
     obj_lc: &str,
     obj_cp: &str,
@@ -3975,13 +3970,7 @@ pub fn verify_live_receipt(
         return out;
     }
     let mut live = NarrowBindings::new();
-    let unmeasured = measure_live_bindings(
-        root,
-        &kernel.release,
-        zlib,
-        &sel.hook.format_path,
-        &mut live,
-    );
+    let unmeasured = measure_live_bindings(root, &kernel.release, &sel.hook.format_path, &mut live);
     if !unmeasured.is_empty() {
         out.message = unmeasured;
         return out;
@@ -5122,7 +5111,6 @@ mod tests {
             &env.kernel,
             &ps,
             &fx("bound-host"),
-            "libz.so.1",
             &fx("profiles-bound"),
             "",
         );
@@ -5144,7 +5132,6 @@ mod tests {
             &env.kernel,
             &ps,
             &fx("bound-host"),
-            "libz.so.1",
             &fx("profiles-bound"),
             "",
         );
@@ -5171,7 +5158,6 @@ mod tests {
             &env.kernel,
             &ps,
             &fx("bound-host"),
-            "libz.so.1",
             &fx("profiles-bound-ref"),
             MINT_BRIDGE,
         );
@@ -5190,7 +5176,6 @@ mod tests {
             &env.kernel,
             &ps,
             &fx("bound-host"),
-            "libz.so.1",
             &fx("profiles-bound-ref"),
             MINT_BRIDGE,
         );
@@ -5209,7 +5194,6 @@ mod tests {
             &env.kernel,
             &ps,
             &fx("ordinary-7.0"),
-            "libz.so.1",
             &fx("profiles-bound-ref"),
             MINT_BRIDGE,
         );
@@ -5236,7 +5220,6 @@ mod tests {
             &env.kernel,
             &ps,
             &fx("bound-host"),
-            "libz.so.1",
             &fx("profiles-bound-ref"),
             FOREIGN_BRIDGE,
         );
@@ -5264,7 +5247,6 @@ mod tests {
             &env.kernel,
             &ps,
             &fx("bound-host"),
-            "libz.so.1",
             &fx("profiles-bound-ref"),
             "",
         );
@@ -5292,7 +5274,6 @@ mod tests {
             &env.kernel,
             &ps,
             &fx("ordinary-7.0"),
-            "libz.so.1",
             &fx("profiles-bound"),
             "",
         );
@@ -5366,7 +5347,6 @@ mod tests {
             &env.kernel,
             &ps,
             &fx("bound-host"),
-            "libz.so.1",
             &fx("profiles-bound-ref"),
             MINT_BRIDGE,
         );
@@ -5385,7 +5365,6 @@ mod tests {
             &env.kernel,
             &ps,
             &fx("bound-host"),
-            "libz.so.1",
             &fx("profiles-bound"),
             "",
         );
@@ -6909,7 +6888,6 @@ mod tests {
         let unmeasured = measure_live_bindings(
             &fx("kernel-38"),
             &env.kernel.release,
-            "libz.so.1",
             &sel.hook.format_path,
             &mut bind,
         );
@@ -6948,7 +6926,6 @@ mod tests {
             &env.kernel,
             MINT_BRIDGE,
             &fx("kernel-38"),
-            "libz.so.1",
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "",
@@ -6972,7 +6949,6 @@ mod tests {
             &env.kernel,
             MINT_BRIDGE,
             &fx("kernel-38-73"),
-            "libz.so.1",
             "",
             "",
             "",
@@ -6993,7 +6969,6 @@ mod tests {
             &env.kernel,
             MINT_BRIDGE,
             &fx("kernel-38"),
-            "libz.so.1",
             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "",
             "",

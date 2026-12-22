@@ -98,7 +98,6 @@ const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[
     b"--host-object",
     b"--host-profile",
 ];
-const ZLIB: &str = "libz.so.1";
 const OBJECT_BYTES_CAP: usize = 67108864;
 const CMDLINE_CAP: usize = 65536;
 const NSLABS_CAP: usize = 64;
@@ -1549,14 +1548,7 @@ fn assess_doctor_inner(
                 }
             }
         };
-    let decision = select_profile_bound(
-        &env.kernel,
-        &profiles,
-        &opts.root,
-        ZLIB,
-        &opts.profiles_dir,
-        "",
-    );
+    let decision = select_profile_bound(&env.kernel, &profiles, &opts.root, &opts.profiles_dir, "");
     out.matched = decision.matched;
     out.has_profile = decision.has_profile;
     if decision.has_profile {
@@ -1565,10 +1557,10 @@ fn assess_doctor_inner(
     }
     out.profile_reason = decision.reason.clone();
     out.requested.clone_from(&ask.caps);
-    let gated = kernel_gate(&reader, &env.kernel.release, ZLIB, &ask.caps);
+    let gated = kernel_gate(&reader, &env.kernel.release, &ask.caps);
     out.btf = gated.btf.clone();
     out.lockdown = gated.lockdown.clone();
-    out.preflight = collect_preflight(&reader, &env.kernel.release, &out.lockdown, ZLIB);
+    out.preflight = collect_preflight(&reader, &env.kernel.release, &out.lockdown);
     let object_path = resolve_object(&opts.object);
     let lc_path = resolve_object(&opts.lc_object);
     let cp_path = resolve_object(&opts.cp_object);

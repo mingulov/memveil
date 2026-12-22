@@ -17,7 +17,6 @@
 
 use super::collector::EXIT_REFUSAL;
 use super::lifetimes::resolve_birth_offset;
-use super::run::ZLIB as GUNZIP_LIB;
 use crate::bpf::attach::{
     AttachKind, AttachSpec, host_ghcb_specs, host_tdx_specs, host_vmbus_specs,
 };
@@ -1084,7 +1083,7 @@ pub fn gather_host_evidence(
     } else {
         0
     };
-    let config = read_live_config(root, &release, GUNZIP_LIB);
+    let config = read_live_config(root, &release);
     let config_sha256 = if config.src.is_empty() || config.value.state != "value" {
         String::new()
     } else {
