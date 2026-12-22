@@ -6,9 +6,8 @@
 //! inside it; only addresses of kernel variables go in, only page counts
 //! come out. Each part that could not be measured is absent, never zero.
 
-use super::direct_map::{KALLSYMS_CAP, P_KALLSYMS};
 use crate::bpf::offsets::resolve_pool_offsets_from_btf;
-use crate::platform::reader::{EvidenceReader, LineSink, read_evidence, stream_evidence_lines};
+use crate::platform::reader::{EvidenceReader, read_evidence};
 
 /// Kernel BTF and its read cap; the live file is about 7 MiB.
 const P_BTF: &str = "/sys/kernel/btf/vmlinux";
@@ -34,6 +33,13 @@ pub const IMAGE_CLASS: &str = "image-shared-slots";
 pub const MORE_THAN_ONE_POOL: &str = "more-than-one-pool";
 /// No split: the pool or its range could not be read.
 pub const POOL_RANGE_NOT_FOUND: &str = "pool-range-not-found";
+
+/// Not found: the kernel's symbol list has no default pool.
+pub(super) const NO_POOL_SYMBOL: &str = "no symbol";
+/// Not found: kernel BTF is unreadable or has an unknown layout.
+pub(super) const NO_POOL_LAYOUT: &str = "its layout in kernel BTF is not usable";
+/// Not found: the probe did not accept the range.
+pub(super) const NO_POOL_RANGE: &str = "there is none or its range does not hold";
 
 /// Pages of the bounce pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,24 +111,22 @@ impl std::fmt::Debug for PoolAddresses {
 }
 
 /// What does not change while the kernel runs.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FixedPlaces {
-    /// Where the pool is described.
-    pub pool: Option<PoolAddresses>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FixedPlaces {
+    /// Where the pool is described, or why that is not known.
+    pub pool: Result<PoolAddresses, &'static str>,
     /// Used pages of the kernel image's decrypted section.
     pub image_slots: Option<u64>,
 }
 
 /// Find the pool's variables and the image section.
-pub fn fixed_places(reader: &EvidenceReader) -> FixedPlaces {
-    let mut symbols = PlaceSymbols::default();
-    // A list that was not read to its end cannot say what is missing.
-    if stream_evidence_lines(reader, P_KALLSYMS, KALLSYMS_CAP, &mut symbols).is_err() {
-        return FixedPlaces::default();
-    }
+pub(super) fn fixed_places(reader: &EvidenceReader, symbols: &PlaceSymbols) -> FixedPlaces {
     let [pool, start, unused, end] = symbols.found;
     FixedPlaces {
-        pool: pool.and_then(|at| pool_addresses(reader, at)),
+        pool: match pool {
+            None | Some(0) => Err(NO_POOL_SYMBOL),
+            Some(at) => pool_addresses(reader, at).ok_or(NO_POOL_LAYOUT),
+        },
         image_slots: image_slots(start, unused, end),
     }
 }
@@ -136,20 +140,33 @@ const PLACE_SYMBOLS: [&str; 4] = [
 ];
 
 /// The kernel's own symbols found so far; an address of 0 is a hidden one.
-#[derive(Default)]
-struct PlaceSymbols {
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct PlaceSymbols {
     found: [Option<u64>; PLACE_SYMBOLS.len()],
+    done: bool,
 }
 
-impl LineSink for PlaceSymbols {
-    fn feed(&mut self, line: Vec<u8>) -> String {
+/// Shows no address.
+impl std::fmt::Debug for PlaceSymbols {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PlaceSymbols")
+    }
+}
+
+impl PlaceSymbols {
+    /// Look at one line of the symbol list; true when no more is needed.
+    pub(super) fn see(&mut self, line: &[u8]) -> bool {
+        if self.done {
+            return true;
+        }
         let mut fields = line
             .split(|b| b.is_ascii_whitespace())
             .filter(|field| !field.is_empty());
         let (addr, _kind, name) = (fields.next(), fields.next(), fields.next());
         // Modules come after the kernel and may reuse its names.
         if fields.next().is_some() {
-            return "end of the kernel's symbols".to_string();
+            self.done = true;
+            return true;
         }
         if let (Some(addr), Some(name)) = (addr, name)
             && let Some(i) = PLACE_SYMBOLS
@@ -161,19 +178,13 @@ impl LineSink for PlaceSymbols {
             let addr = addr.and_then(|text| u64::from_str_radix(text, 16).ok());
             self.found[i] = Some(addr.unwrap_or(0));
         }
-        if self.found.contains(&None) {
-            String::new()
-        } else {
-            "every symbol found".to_string()
-        }
+        self.done = !self.found.contains(&None);
+        self.done
     }
 }
 
 /// Addresses inside the pool's description at `at`.
 fn pool_addresses(reader: &EvidenceReader, at: u64) -> Option<PoolAddresses> {
-    if at == 0 {
-        return None;
-    }
     let btf = read_evidence(reader, P_BTF, BTF_CAP).ok()?;
     let offsets = resolve_pool_offsets_from_btf(&btf).ok()?;
     let field = |offset: u32| at.checked_add(u64::from(offset));

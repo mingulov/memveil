@@ -83,6 +83,8 @@ fn a_mismatch_of_one_block_is_not_near() {
 #[ignore = "needs root in a throwaway VM"]
 fn live_sweep_is_complete_and_matches_the_witness() {
     let witness = std::path::Path::new(WITNESS).exists();
+    // Set by tools/vm-sweep --pool.
+    let pool_asked = std::env::var_os("MEMVEIL_VM_POOL").is_some();
     let reader = open_evidence_reader("").expect("live reader");
     let levels = resolve_inputs(&reader).expect("inputs resolve").levels;
     let mut backend = NativeTraversal::new(embedded_object("direct-map"));
@@ -128,6 +130,7 @@ fn live_sweep_is_complete_and_matches_the_witness() {
                 assert!(at.counts.enc_marked > 0 || pool.shared == pool.slots);
             }
             (Err(why), Some(1..)) => assert_eq!(why, "more-than-one-pool"),
+            (_, None) if pool_asked => panic!("the kernel's pool counter is unreadable"),
             _ => {}
         }
         if let (Some(before), Some(after)) = (before, after) {

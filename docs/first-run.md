@@ -97,11 +97,11 @@ The lines below the total say where that memory is:
   the kernel reports their size in debugfs. When debugfs is not mounted or
   kernel lockdown hides it, the line says `not measured` and these pages are in
   `other`.
-- `kernel image`: the used part of the image's decrypted section, from the
-  addresses of its symbols. These pages are shared in the kernel image mapping
-  and look private in the direct map, so they add to the sweep's count. When the
-  symbols are missing or hidden, the line says `not counted` and the total does
-  not hold them.
+- `kernel image`: the used part of the image's decrypted section, counted
+  from its size: the distance between its symbols. These pages are shared in the
+  kernel image mapping and look private in the direct map, so they add to the
+  sweep's count. When the symbols are missing or hidden, the line says
+  `not counted` and the total does not hold them.
 - `other`: what is left. The evidence does not say who shared it.
 
 JSON carries them as `bounce-pool-bytes`, `dma-pool-bytes`,
@@ -114,7 +114,7 @@ reason and only the total and the kernel image are shown:
 | Reason | Meaning |
 |---|---|
 | `more-than-one-pool` | The kernel uses more than one bounce pool. It can add some when the first is full. |
-| `pool-range-not-found` | There is no default bounce pool, or the kernel's description of it could not be read or does not add up. Some kernels, such as Ubuntu's mainline build of 6.0, describe the pool's structure several times in their BTF; MemVeil does not pick one. |
+| `pool-range-not-found` | There is no default bounce pool, or the kernel's description of it could not be read or does not add up. The session evidence has a `bounce pool not found` line that says which. |
 | `parts-exceed-total` | The parts together are larger than the memory the sweep found shared. |
 
 The row does not cover everything the host can read:

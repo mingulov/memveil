@@ -206,9 +206,10 @@ included. Limits:
   (`coverage-mismatch`, `memory-changed`). Such a
   sweep has no counts.
 
-A complete sweep also records, when it can measure
-them, `shared-pool-slots` and `pool-slots` (the
-default bounce pool, its shared and all pages),
+A complete sweep that saw the encryption mark also
+records, when it can measure them,
+`shared-pool-slots` and `pool-slots` (the default
+bounce pool, its shared and all pages),
 `dma-pool-slots` (the size of the DMA pools in
 debugfs, the same before and after the sweep) and
 `image-shared-slots` (the used part of the kernel
@@ -218,8 +219,12 @@ kernel BTF, checks its range against its slot count
 at the start and end of every call, and cuts large
 entries at the pool's ends. With more than one pool
 in the kernel's list, or a range that does not hold,
-there are no pool counts. After a repeated sweep all
-of them are from the last try.
+there are no pool counts, and session evidence holds a
+`no split` or `bounce pool not found` line with the
+reason. Without any page with the mark, as on TDX and
+on ordinary guests, none of the four is recorded: no
+mark does not mean shared there. After a repeated
+sweep all of them are from the last try.
 
 A sweep that faulted or did not add up is repeated at
 most twice. Session evidence then holds a

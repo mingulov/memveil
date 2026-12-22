@@ -8,8 +8,9 @@ wrong tables must not be. With --witness the counts of 3 of 5 sweeps must
 equal the walk of memveil_shared_witness.ko, built for that kernel, and
 the others must be within a few pages of it, and shares and returns of
 the module must be recorded with their pages. --pool gives the guest an
-I/O bounce pool, which every sweep must find and count in full. --la57 emulates a CPU
-with 5-level page tables (slow, no /dev/kvm needed). Needs vng and qemu.
+I/O bounce pool, which every sweep must find with the size that the
+kernel's own counter in debugfs has. --la57 emulates a CPU with 5-level
+page tables (slow, no /dev/kvm needed). Needs vng and qemu.
 
 Exit 0 when the tests pass with the asked page-table levels, 1 when
 not, 2 on bad usage.
@@ -61,6 +62,8 @@ def main(argv):
             ap.error("no such file: %s" % path)
     guest = "%s --ignored --nocapture --test-threads=1" % (
         shlex.quote(build_test()))
+    if args.pool:
+        guest = "MEMVEIL_VM_POOL=1 " + guest
     if args.witness:
         guest = "insmod %s arm=1 && %s" % (
             shlex.quote(os.path.abspath(args.witness)), guest)

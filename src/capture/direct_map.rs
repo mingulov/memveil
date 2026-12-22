@@ -26,8 +26,8 @@
 use super::collector::ClockSource;
 use super::exposure_census::{CensusDelta, Quality, is_blank};
 use super::shared_places::{
-    MORE_THAN_ONE_POOL, POOL_RANGE_NOT_FOUND, PoolAddresses, PoolPages, SharedPlaces,
-    dma_pool_slots, fixed_places,
+    MORE_THAN_ONE_POOL, NO_POOL_RANGE, POOL_RANGE_NOT_FOUND, PlaceSymbols, PoolAddresses,
+    PoolPages, SharedPlaces, dma_pool_slots, fixed_places,
 };
 use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource, UNITS};
 use crate::model::session::SessionExposure;
@@ -377,7 +377,8 @@ pub fn build_traversal_coverage(
 
 /// Build the sample for one traversal outcome: the five classes
 /// exact over the planned span, the known places of shared pages
-/// when the sweep is complete, the bound bit exactly when a
+/// when the sweep is complete and saw the encryption mark (without
+/// one, "shared" has no meaning), the bound bit exactly when a
 /// limit gapped the remainder, and `interval` atomicity. With a
 /// gap inside the span there are no counts and nothing returned:
 /// what is missing would tell at which page the sweep failed.
@@ -403,7 +404,7 @@ pub fn build_traversal_sample(outcome: &TraversalOutcome, sample_id: &str) -> Ba
     } else {
         outcome.visited_slots
     };
-    if outcome.complete && outcome.gaps.is_empty() {
+    if outcome.complete && outcome.gaps.is_empty() && outcome.counts.enc_marked > 0 {
         counts.extend(outcome.places.classes());
     }
     let bounded = outcome.gaps.iter().any(|gap| gap.reason == "over-budget");
@@ -724,7 +725,7 @@ pub const P_KALLSYMS: &str = "/proc/kallsyms";
 /// iomem/cpuinfo read cap in bytes.
 const TEXT_CAP: usize = 1_048_576;
 /// kallsyms read cap in bytes.
-pub(super) const KALLSYMS_CAP: usize = 268_435_456;
+const KALLSYMS_CAP: usize = 268_435_456;
 
 /// Resolved traversal inputs: the table symbol addresses plus
 /// the RAM slot span. Addresses are transient probe config,
@@ -745,6 +746,8 @@ pub struct TraversalInputs {
     pub ram: Vec<(u64, u64)>,
     /// Page-table levels, 4 or 5.
     pub levels: u16,
+    /// Symbols of the known places of shared memory; may be missing.
+    places: PlaceSymbols,
 }
 
 /// One input-resolution refusal: the coarse row reason plus the
@@ -884,10 +887,12 @@ const TABLE_SYMBOLS: [&str; 3] = ["init_top_pgt", "page_offset_base", "sme_me_ma
 struct SymbolScan {
     found: [u64; TABLE_SYMBOLS.len()],
     hidden: bool,
+    places: PlaceSymbols,
 }
 
 impl LineSink for SymbolScan {
     fn feed(&mut self, line: Vec<u8>) -> String {
+        let places_done = self.places.see(&line);
         let mut fields = line
             .split(|b| b.is_ascii_whitespace())
             .filter(|field| !field.is_empty());
@@ -903,7 +908,7 @@ impl LineSink for SymbolScan {
             self.found[i] = addr;
             self.hidden |= addr == 0;
         }
-        if self.found.contains(&0) {
+        if self.found.contains(&0) || !places_done {
             String::new()
         } else {
             "every symbol found".to_string()
@@ -968,9 +973,16 @@ pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, Traver
         detail: format!("direct-map-census: {why}"),
     })?;
     let mut symbols = SymbolScan::default();
-    read_input(reader, P_KALLSYMS, || {
+    let read = read_input(reader, P_KALLSYMS, || {
         stream_evidence_lines(reader, P_KALLSYMS, KALLSYMS_CAP, &mut symbols)
-    })?;
+    });
+    if let Err(refusal) = read {
+        if symbols.found.contains(&0) {
+            return Err(refusal);
+        }
+        // A list that was not read to its end cannot say what is missing.
+        symbols.places = PlaceSymbols::default();
+    }
     // Address 0 is never a legitimate symbol address: any
     // unresolved table symbol refuses here (hidden reads as
     // access-denied, missing as no-safe-source).
@@ -995,6 +1007,7 @@ pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, Traver
         ram_max_slot: span.1,
         ram,
         levels,
+        places: symbols.places,
     })
 }
 
@@ -1162,7 +1175,7 @@ pub fn capture_traversal(
         Ok(inputs) => inputs,
         Err(refusal) => return refused(refusal.reason, refusal.detail, clock.now()),
     };
-    let fixed = fixed_places(reader);
+    let fixed = fixed_places(reader, &inputs.places);
     let mut repeated: Vec<String> = Vec::new();
     let (plan, mut outcome) = loop {
         let mut plan = match plan_traversal(inputs.ram_min_slot, inputs.ram_max_slot) {
@@ -1180,7 +1193,7 @@ pub fn capture_traversal(
         plan.root = inputs.root;
         plan.base = inputs.base;
         plan.mask = inputs.mask;
-        plan.pool = fixed.pool;
+        plan.pool = fixed.pool.ok();
         if (control.stopped)() {
             break (plan.clone(), unusable(&plan, "stopped", 0));
         }
@@ -1244,8 +1257,15 @@ pub fn capture_traversal(
     }
     // These lines come first: the rest may be folded.
     let mut lines = Vec::new();
-    if outcome.places.pool == Err(MORE_THAN_ONE_POOL) {
-        lines.push(format!("{handle}: no split: {MORE_THAN_ONE_POOL}"));
+    if outcome.complete && outcome.gaps.is_empty() && outcome.counts.enc_marked > 0 {
+        lines.extend(match outcome.places.pool {
+            Ok(_) => None,
+            Err(MORE_THAN_ONE_POOL) => Some(format!("{handle}: no split: {MORE_THAN_ONE_POOL}")),
+            Err(_) => {
+                let why = fixed.pool.err().unwrap_or(NO_POOL_RANGE);
+                Some(format!("{handle}: bounce pool not found: {why}"))
+            }
+        });
     }
     if !repeated.is_empty() {
         lines.push(format!(

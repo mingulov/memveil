@@ -569,6 +569,7 @@ fn stored_sweeps_compare_only_when_exact() {
             complete: true,
             start_ns: at,
             end_ns: at + 10,
+            places: Default::default(),
         },
         profile_id: String::new(),
         platform_cell: String::new(),

@@ -907,7 +907,10 @@ fn span_above_32_gib_is_complete() {
 #[test]
 fn kallsyms_stops_after_the_last_needed_symbol() {
     // The symbols come first; what follows is longer than any read cap.
-    let guest = Guest::new("long-kallsyms", SMALL_RAM, "pse");
+    let guest = placed_guest("long-kallsyms");
+    let list = std::fs::read_to_string(guest.0.join("proc/kallsyms")).expect("list");
+    let pool = "ffffffff9e000000 d io_tlb_default_mem\n";
+    guest.write("proc/kallsyms", &format!("{list}{pool}"));
     std::fs::OpenOptions::new()
         .write(true)
         .open(guest.0.join("proc/kallsyms"))
@@ -1975,13 +1978,114 @@ fn classes(record: &TraversalRecord) -> Vec<(String, u64)> {
     sample.counts.get(5..).unwrap_or_default().to_vec()
 }
 
+/// One sweep that saw `marked` pages with the mark and this pool.
+fn capture_pool(
+    guest: &Guest,
+    marked: u64,
+    pool: Result<PoolPages, &'static str>,
+) -> TraversalRecord {
+    guest.capture(&mut Scripted {
+        sweeps: 0,
+        edit: |_, outcome: &mut TraversalOutcome| {
+            outcome.counts.enc_marked = marked;
+            outcome.places.pool = pool;
+        },
+    })
+}
+
+#[test]
+fn without_the_mark_no_place_is_recorded_as_shared() {
+    // Not SNP: every page lacks the mark, shared or not.
+    let guest = placed_guest("places-no-mark");
+    let record = capture_pool(&guest, 0, Ok(ONE_POOL));
+    assert_eq!(record.outcome.places.pool, Ok(ONE_POOL));
+    assert!(classes(&record).is_empty());
+    for why in ["more-than-one-pool", "pool-range-not-found"] {
+        let record = capture_pool(&guest, 0, Err(why));
+        assert!(record.gap_evidence.is_empty(), "{why}");
+    }
+}
+
+#[test]
+fn a_pool_that_is_not_found_says_why() {
+    let guest = placed_guest("places-why");
+    let line = |guest: &Guest| {
+        let record = capture_pool(guest, 1, Err("pool-range-not-found"));
+        assert_eq!(record.gap_evidence.len(), 1);
+        record.gap_evidence[0].clone()
+    };
+    let not_found = "direct-map-close: bounce pool not found:";
+    assert_eq!(line(&guest), format!("{not_found} no symbol"));
+    let symbols = format!("{SYMBOLS}ffffffff9e000000 d io_tlb_default_mem\n");
+    guest.write("proc/kallsyms", &symbols);
+    assert_eq!(
+        line(&guest),
+        format!("{not_found} its layout in kernel BTF is not usable")
+    );
+    std::fs::create_dir_all(guest.0.join("sys/kernel/btf")).expect("btf dir");
+    std::fs::write(guest.0.join("sys/kernel/btf/vmlinux"), pool_btf()).expect("btf");
+    assert_eq!(
+        line(&guest),
+        format!("{not_found} there is none or its range does not hold")
+    );
+}
+
+/// Kernel BTF with `io_tlb_mem` as in 6.1.
+fn pool_btf() -> Vec<u8> {
+    let strings = b"\0u64\0io_tlb_slot\0io_tlb_mem\0start\0end\0nslabs\0slots\0";
+    let name = |text: &str| {
+        let whole = format!("\0{text}\0");
+        let at = strings
+            .windows(whole.len())
+            .position(|w| w == whole.as_bytes());
+        at.expect("name") as u32 + 1
+    };
+    let types: Vec<u8> = [
+        [name("u64"), 1 << 24, 8, 1].as_slice(),
+        &[name("io_tlb_slot"), 4 << 24, 24],
+        &[0, 2 << 24, 2],
+        &[name("io_tlb_mem"), 4 << 24 | 4, 72],
+        &[name("start"), 1, 0],
+        &[name("end"), 1, 64],
+        &[name("nslabs"), 1, 192],
+        &[name("slots"), 3, 512],
+    ]
+    .concat()
+    .iter()
+    .flat_map(|word| word.to_le_bytes())
+    .collect();
+    let len = types.len() as u32;
+    let mut out = vec![0x9f, 0xeb, 1, 0];
+    for word in [24, 0, len, len, strings.len() as u32] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    out.extend(types);
+    out.extend_from_slice(strings);
+    out
+}
+
+#[test]
+fn a_symbol_list_cut_short_costs_only_the_places() {
+    let guest = Guest::new("cut-kallsyms", SMALL_RAM, "pse");
+    // Without the unused part the section would count in full.
+    let image = "ffffffff9f200000 B __start_bss_decrypted\n\
+        ffffffff9f400000 B __end_bss_decrypted\n";
+    guest.write("proc/kallsyms", &format!("{SYMBOLS}{image}"));
+    let image_slots = || guest.capture(&mut whole_span()).outcome.places.image_slots;
+    assert_eq!(image_slots(), Some(512));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(guest.0.join("proc/kallsyms"))
+        .and_then(|file| file.set_len(1 << 30))
+        .expect("longer than the read cap");
+    assert_eq!(image_slots(), None);
+    assert!(guest.capture(&mut whole_span()).outcome.complete);
+}
+
 #[test]
 fn a_complete_sweep_records_every_place() {
     let guest = placed_guest("places");
-    let record = guest.capture(&mut Scripted {
-        sweeps: 0,
-        edit: |_, outcome: &mut TraversalOutcome| outcome.places.pool = Ok(ONE_POOL),
-    });
+    let record = capture_pool(&guest, 1, Ok(ONE_POOL));
     let want = [
         ("shared-pool-slots", 1000),
         ("pool-slots", 2000),
@@ -2001,6 +2105,7 @@ fn an_incomplete_sweep_records_no_place() {
     let record = guest.capture(&mut Scripted {
         sweeps: 0,
         edit: |_, outcome: &mut TraversalOutcome| {
+            outcome.counts.enc_marked = 1;
             outcome.places.pool = Ok(ONE_POOL);
             fail_with(outcome, "over-budget");
         },
@@ -2060,10 +2165,7 @@ fn a_repeated_sweep_holds_only_the_pool_pages_of_its_last_try() {
 #[test]
 fn a_second_pool_is_named_in_the_evidence() {
     let guest = placed_guest("places-two");
-    let record = guest.capture(&mut Scripted {
-        sweeps: 0,
-        edit: |_, outcome: &mut TraversalOutcome| outcome.places.pool = Err("more-than-one-pool"),
-    });
+    let record = capture_pool(&guest, 1, Err("more-than-one-pool"));
     assert_eq!(
         record.gap_evidence,
         ["direct-map-close: no split: more-than-one-pool"]
