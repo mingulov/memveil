@@ -355,6 +355,7 @@ fn page_activity_persists_only_comparable_kernel_view_intervals() {
         sources: vec![coverage],
         objects: vec![],
         samples: vec![sample],
+        sharing: None,
     };
     let wire = encode_session(&session).expect("encode");
     let back = parse_session(wire.as_bytes()).expect("replay");
@@ -433,6 +434,7 @@ fn missing_source_provenance_survives_coverage_counts() {
         sources: vec![coverage],
         objects: vec![],
         samples: vec![sample],
+        sharing: None,
     };
     let text = encode_session(&session).expect("encodes");
     let back = parse_session(text.as_bytes()).expect("replays");
@@ -1304,6 +1306,7 @@ fn coverage_sample_persists_gap_accounting() {
         sources: vec![coverage],
         objects: vec![],
         samples: vec![sample],
+        sharing: None,
     };
     let text = encode_session(&session).expect("encodes");
     assert!(text.contains("\"gap-intervals\""), "{text}");
@@ -1529,6 +1532,7 @@ fn scan_skipped_swap_tick_persists_boundaries_for_that_control() {
         sources: vec![coverage],
         objects: vec![],
         samples: vec![sample],
+        sharing: None,
     };
     let text = encode_session(&session).expect("encodes");
     let back = parse_session(text.as_bytes()).expect("parses");
@@ -1604,6 +1608,7 @@ fn all_unknown_resample_mints_nothing_usable() {
         sources: vec![coverage],
         objects: vec![],
         samples: vec![sample],
+        sharing: None,
     };
     let text = encode_session(&session).expect("encodes");
     let back = parse_session(text.as_bytes()).expect("parses");
@@ -1650,6 +1655,7 @@ fn gap_boundaries_round_trip_at_the_replay_limit() {
         sources: vec![coverage],
         objects: vec![],
         samples: vec![sample],
+        sharing: None,
     };
     let text = encode_session(&session).expect("encodes");
     let back = parse_session(text.as_bytes()).expect("replays at the limit");

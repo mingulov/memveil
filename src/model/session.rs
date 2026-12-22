@@ -26,6 +26,7 @@ use super::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
     parse_id_field, parse_nullable_string, parse_u64_field,
 };
+use super::sharing::{Sharing, parse_sharing};
 use super::validate::{ValidationError, check_bounded_text, check_opaque_id, checked_add};
 use super::workload::{COPY_BINDING_VERSION, WorkloadBoundary, parse_workload_boundary};
 
@@ -172,6 +173,8 @@ pub struct SessionExposure {
     pub objects: Vec<ExposureObject>,
     /// Bounded baseline samples.
     pub samples: Vec<BaselineSample>,
+    /// What was shared and came back; recorded with object-lifetimes.
+    pub sharing: Option<Sharing>,
 }
 
 /// Terminal stop evidence: the six stages, proved or not.
@@ -2053,6 +2056,11 @@ fn parse_exposure(scan: &mut Scanner) -> Result<SessionExposure, ValidationError
                 }
                 scan.end_array(WHAT)?;
                 has_samples = true;
+            } else if key == "sharing" {
+                if out.sharing.is_some() {
+                    return Err(ValidationError::new(WHAT, "duplicate"));
+                }
+                out.sharing = Some(parse_sharing(scan)?);
             } else {
                 return Err(ValidationError::new(WHAT, "unknown exposure field"));
             }

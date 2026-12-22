@@ -9539,7 +9539,10 @@ impl Collector {
                 let verdict = if self.assembling_checkpoint {
                     "unknown".to_string()
                 } else {
-                    self.sharing().crosscheck
+                    let sharing = self.sharing();
+                    let word = sharing.crosscheck.clone();
+                    out.exposure.sharing = Some(sharing);
+                    word
                 };
                 // The row spans lifetime observation, not the
                 // session: stamped control transitions while
@@ -13863,6 +13866,10 @@ mod tests {
             let mut c = swept_lifetimes(gained, &calls);
             let session = c.assemble().expect("close");
             assert_eq!(crosscheck_words(&session), [word]);
+            let sharing = session.exposure.sharing.expect("stored");
+            assert!(sharing.complete, "{}", sharing.reason);
+            assert_eq!((sharing.shared_pages, sharing.returned_pages), (4, 4));
+            assert_eq!(sharing.crosscheck, word);
         }
         // Any lost record, and an open recording, are unknown.
         let mut c = swept_lifetimes(0, &calls);
@@ -13870,7 +13877,9 @@ mod tests {
         assert_eq!(crosscheck_words(&c.assemble().expect("close")), ["unknown"]);
         let mut c = swept_lifetimes(0, &calls);
         c.assembling_checkpoint = true;
-        assert_eq!(crosscheck_words(&c.assemble().expect("open")), ["unknown"]);
+        let open = c.assemble().expect("open");
+        assert_eq!(crosscheck_words(&open), ["unknown"]);
+        assert_eq!(open.exposure.sharing, None);
     }
 
     #[test]

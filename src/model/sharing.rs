@@ -2,6 +2,10 @@
 //! Memory the guest shared with the host while recording, and what it took
 //! back. Counts and times only: page numbers stay in the recorder's memory.
 
+use super::scan::{
+    Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
+    parse_u64_field,
+};
 use super::validate::ValidationError;
 
 /// Most ranges one capture keeps.
@@ -201,5 +205,335 @@ impl Sharer {
             return Err(bad("module state without module"));
         }
         Ok(())
+    }
+}
+
+/// Read one object: `each` reads the value of the key with that index.
+/// Every key exactly once.
+fn parse_object(
+    scan: &mut Scanner,
+    keys: &[&str],
+    mut each: impl FnMut(&mut Scanner, usize) -> Result<(), ValidationError>,
+) -> Result<(), ValidationError> {
+    scan.skip_ws();
+    scan.begin_object(FIELD)?;
+    let mut seen = vec![false; keys.len()];
+    if !object_is_empty(scan, FIELD)? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string(FIELD)?;
+            expect_colon(scan, FIELD)?;
+            let index = keys
+                .iter()
+                .position(|k| *k == key)
+                .ok_or_else(|| bad("unknown field"))?;
+            if std::mem::replace(&mut seen[index], true) {
+                return Err(bad("duplicate field"));
+            }
+            scan.skip_ws();
+            each(scan, index)?;
+            if !object_next(scan, FIELD)? {
+                break;
+            }
+        }
+    }
+    scan.end_object(FIELD)?;
+    if seen.contains(&false) {
+        return Err(bad("missing field"));
+    }
+    Ok(())
+}
+
+/// Read null as `None`, anything else with `read`.
+fn parse_optional<T>(
+    scan: &mut Scanner,
+    read: impl FnOnce(&mut Scanner) -> Result<T, ValidationError>,
+) -> Result<Option<T>, ValidationError> {
+    if scan.peek(FIELD)? == b'n' {
+        scan.parse_null(FIELD)?;
+        return Ok(None);
+    }
+    read(scan).map(Some)
+}
+
+fn parse_interval(scan: &mut Scanner) -> Result<(u64, u64), ValidationError> {
+    let mut out = (0, 0);
+    parse_object(scan, &["entry_ns", "exit_ns"], |scan, index| {
+        let value = parse_u64_field(scan, FIELD)?;
+        if index == 0 {
+            out.0 = value;
+        } else {
+            out.1 = value;
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// A signed count is a canonical decimal string, like the unsigned ones.
+fn parse_signed(scan: &mut Scanner) -> Result<i64, ValidationError> {
+    let text = scan.parse_string(FIELD)?;
+    text.parse::<i64>()
+        .ok()
+        .filter(|value| value.to_string() == text)
+        .ok_or_else(|| bad("invalid signed count"))
+}
+
+fn parse_sharer(scan: &mut Scanner) -> Result<Sharer, ValidationError> {
+    let mut out = Sharer {
+        function: String::new(),
+        module: None,
+        module_loaded_at_end: None,
+        reason: String::new(),
+    };
+    let keys = ["function", "module", "module_loaded_at_end", "reason"];
+    parse_object(scan, &keys, |scan, index| {
+        match index {
+            0 => out.function = scan.parse_string(FIELD)?,
+            1 => out.module = parse_optional(scan, |scan| scan.parse_string(FIELD))?,
+            2 => out.module_loaded_at_end = parse_optional(scan, |scan| scan.parse_bool(FIELD))?,
+            _ => out.reason = scan.parse_string(FIELD)?,
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+fn parse_range(scan: &mut Scanner) -> Result<SharedRange, ValidationError> {
+    let mut out = SharedRange {
+        range_id: String::new(),
+        pages: 0,
+        returned_pages: 0,
+        failed_pages: 0,
+        opened: (0, 0),
+        last_return: None,
+        sharer: None,
+    };
+    let keys = [
+        "range_id",
+        "pages",
+        "returned_pages",
+        "failed_pages",
+        "opened",
+        "last_return",
+        "sharer",
+    ];
+    parse_object(scan, &keys, |scan, index| {
+        match index {
+            0 => out.range_id = scan.parse_string(FIELD)?,
+            1 => out.pages = parse_u64_field(scan, FIELD)?,
+            2 => out.returned_pages = parse_u64_field(scan, FIELD)?,
+            3 => out.failed_pages = parse_u64_field(scan, FIELD)?,
+            4 => out.opened = parse_interval(scan)?,
+            5 => out.last_return = parse_optional(scan, parse_interval)?,
+            _ => out.sharer = parse_optional(scan, parse_sharer)?,
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Read and check one section.
+pub(crate) fn parse_sharing(scan: &mut Scanner) -> Result<Sharing, ValidationError> {
+    let mut out = Sharing {
+        complete: false,
+        reason: String::new(),
+        ranges: Vec::new(),
+        shared_pages: 0,
+        returned_pages: 0,
+        returned_unseen_pages: 0,
+        crosscheck: String::new(),
+        crosscheck_reason: String::new(),
+        crosscheck_pages: None,
+    };
+    let keys = [
+        "complete",
+        "reason",
+        "ranges",
+        "shared_pages",
+        "returned_pages",
+        "returned_unseen_pages",
+        "crosscheck",
+        "crosscheck_reason",
+        "crosscheck_pages",
+    ];
+    parse_object(scan, &keys, |scan, index| {
+        match index {
+            0 => out.complete = scan.parse_bool(FIELD)?,
+            1 => out.reason = scan.parse_string(FIELD)?,
+            2 => {
+                scan.begin_array(FIELD)?;
+                if !array_is_empty(scan, FIELD)? {
+                    loop {
+                        out.ranges.push(parse_range(scan)?);
+                        if out.ranges.len() > MAX_SHARED_RANGES {
+                            return Err(bad("too many ranges"));
+                        }
+                        if !array_next(scan, FIELD)? {
+                            break;
+                        }
+                    }
+                }
+                scan.end_array(FIELD)?;
+            }
+            3 => out.shared_pages = parse_u64_field(scan, FIELD)?,
+            4 => out.returned_pages = parse_u64_field(scan, FIELD)?,
+            5 => out.returned_unseen_pages = parse_u64_field(scan, FIELD)?,
+            6 => out.crosscheck = scan.parse_string(FIELD)?,
+            7 => out.crosscheck_reason = scan.parse_string(FIELD)?,
+            _ => out.crosscheck_pages = parse_optional(scan, parse_signed)?,
+        }
+        Ok(())
+    })?;
+    out.validate()?;
+    Ok(out)
+}
+
+#[cfg(test)]
+impl Sharing {
+    /// Four pages shared and two returned, then three of which one was tried.
+    pub(crate) fn example() -> Self {
+        Self {
+            complete: true,
+            reason: COMPLETE.to_string(),
+            ranges: vec![
+                SharedRange {
+                    range_id: "r-1".to_string(),
+                    pages: 4,
+                    returned_pages: 2,
+                    failed_pages: 0,
+                    opened: (1100, 1200),
+                    last_return: Some((1300, 1400)),
+                    sharer: None,
+                },
+                SharedRange {
+                    range_id: "r-2".to_string(),
+                    pages: 3,
+                    returned_pages: 0,
+                    failed_pages: 1,
+                    opened: (1500, 1600),
+                    last_return: None,
+                    sharer: Some(Sharer {
+                        function: "example_alloc".to_string(),
+                        module: Some("example".to_string()),
+                        module_loaded_at_end: Some(false),
+                        reason: "named".to_string(),
+                    }),
+                },
+            ],
+            shared_pages: 7,
+            returned_pages: 2,
+            returned_unseen_pages: 5,
+            crosscheck: "differs".to_string(),
+            crosscheck_reason: COMPARED.to_string(),
+            crosscheck_pages: Some(-3),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incoherent_sections_refuse() {
+        Sharing::example().validate().expect("coherent");
+        type Edit = fn(&mut Sharing);
+        let edits: [(&str, Edit); 21] = [
+            ("complete with a reason", |s| {
+                s.reason = "records-lost".into()
+            }),
+            ("incomplete without one", |s| s.complete = false),
+            ("free reason", |s| {
+                s.complete = false;
+                s.reason = "page 0x47".into();
+            }),
+            ("sum of shares", |s| s.shared_pages = 8),
+            ("sum of returns", |s| s.returned_pages = 1),
+            ("range id", |s| s.ranges[1].range_id = "r-3".into()),
+            ("no pages", |s| s.ranges[0].pages = 0),
+            ("more returned than shared", |s| {
+                s.ranges[0].returned_pages = 5
+            }),
+            ("more failed than left", |s| s.ranges[1].failed_pages = 4),
+            ("share ends before it starts", |s| {
+                s.ranges[0].opened = (2, 1)
+            }),
+            ("return before the share", |s| {
+                s.ranges[0].last_return = Some((1, 2))
+            }),
+            ("return without a time", |s| s.ranges[0].last_return = None),
+            ("time without a return", |s| {
+                s.ranges[1].last_return = Some((1700, 1800))
+            }),
+            ("agrees with a number", |s| s.crosscheck = "agrees".into()),
+            ("differs by zero", |s| s.crosscheck_pages = Some(0)),
+            ("unknown with a number", |s| s.crosscheck = "unknown".into()),
+            ("free crosscheck reason", |s| {
+                s.crosscheck_reason = "why".into()
+            }),
+            ("offset in a name", |s| {
+                s.ranges[1].sharer.as_mut().unwrap().function = "f+0x10".into()
+            }),
+            ("address as a name", |s| {
+                s.ranges[1].sharer.as_mut().unwrap().function = "ffffffff81000000".into()
+            }),
+            ("path as a module", |s| {
+                s.ranges[1].sharer.as_mut().unwrap().module = Some("/lib/a".into())
+            }),
+            ("state of no module", |s| {
+                s.ranges[1].sharer.as_mut().unwrap().module = None
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut bad = Sharing::example();
+            edit(&mut bad);
+            assert!(bad.validate().is_err(), "{what}");
+        }
+    }
+
+    #[test]
+    fn schemas_list_the_same_reasons() {
+        let section = |text: &'static str| {
+            let start = text
+                .find("\"sharing\": {\n      \"type\"")
+                .expect("defined");
+            &text[start..]
+        };
+        let old = section(include_str!("../../schemas/session-v0.3.2.schema.json"));
+        let new = section(include_str!("../../schemas/session-v0.3.3.schema.json"));
+        assert_eq!(old, new);
+        let list = |key: &str, first: &str, rest: &[&str]| {
+            let words: Vec<_> = std::iter::once(&first)
+                .chain(rest)
+                .map(|word| format!("            \"{word}\""))
+                .collect();
+            format!(
+                "\"{key}\": {{\n          \"enum\": [\n{}\n          ]",
+                words.join(",\n")
+            )
+        };
+        assert!(new.contains(&list("reason", COMPLETE, &INCOMPLETE_REASONS)));
+        assert!(new.contains(&list("crosscheck_reason", COMPARED, &CROSSCHECK_REASONS)));
+    }
+
+    #[test]
+    fn parser_refuses_what_the_encoder_never_writes() {
+        let good = r#"{"complete":false,"reason":"records-lost","ranges":[],"shared_pages":"0","returned_pages":"0","returned_unseen_pages":"0","crosscheck":"unknown","crosscheck_reason":"records-lost","crosscheck_pages":null}"#;
+        let parse = |text: &str| parse_sharing(&mut Scanner::new(text.as_bytes()));
+        assert!(!parse(good).expect("parses").complete);
+        for (from, to) in [
+            (r#""ranges":[],"#, ""),
+            (r#""ranges":[]"#, r#""ranges":[],"start_page":"7""#),
+            (r#""ranges":[]"#, r#""ranges":[],"ranges":[]"#),
+            (r#""shared_pages":"0""#, r#""shared_pages":0"#),
+            (r#""shared_pages":"0""#, r#""shared_pages":"-1""#),
+            (r#""crosscheck_pages":null"#, r#""crosscheck_pages":"+0""#),
+            (r#""crosscheck_pages":null"#, r#""crosscheck_pages":"-0""#),
+        ] {
+            let bad = good.replace(from, to);
+            assert_ne!(bad, good);
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
     }
 }

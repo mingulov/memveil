@@ -4609,5 +4609,37 @@ def test_unknown_coverage_fields_cannot_satisfy():
                                 session_schema_for(persisted["session"]))
 
 
+@pytest.mark.parametrize("version", ["0.3.2", "0.3.3"])
+def test_sharing_section_schema(version):
+    schema = load_schema("session-v%s.schema.json" % version)
+    check = jsonschema.Draft202012Validator(
+        {"$ref": "#/$defs/sharing", "$defs": schema["$defs"]})
+    section = {
+        "complete": True, "reason": "complete",
+        "ranges": [{
+            "range_id": "r-1", "pages": "4", "returned_pages": "1",
+            "failed_pages": "0",
+            "opened": {"entry_ns": "10", "exit_ns": "20"},
+            "last_return": {"entry_ns": "30", "exit_ns": "40"},
+            "sharer": None}],
+        "shared_pages": "4", "returned_pages": "1",
+        "returned_unseen_pages": "3", "crosscheck": "differs",
+        "crosscheck_reason": "compared", "crosscheck_pages": "-2"}
+    check.validate(section)
+    exposure = schema["properties"]["exposure"]
+    assert exposure["properties"]["sharing"] == {"$ref": "#/$defs/sharing"}
+    assert "sharing" not in exposure["required"]
+    first = section["ranges"][0]
+    for bad in (dict(section, start_page="7"),
+                dict(section, reason="page 7"),
+                dict(section, crosscheck_pages="+2"),
+                dict(section, crosscheck_pages=2),
+                dict(section, ranges=[dict(first, address="7")]),
+                dict(section, ranges=[dict(first, sharer={
+                    "function": "f+0x10", "module": None,
+                    "module_loaded_at_end": None, "reason": "named"})])):
+        assert not check.is_valid(bad)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

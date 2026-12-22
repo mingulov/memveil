@@ -537,6 +537,9 @@
           "items": {
             "$ref": "#/$defs/baseline_sample"
           }
+        },
+        "sharing": {
+          "$ref": "#/$defs/sharing"
         }
       }
     }
@@ -1334,6 +1337,218 @@
         },
         "quality": {
           "$ref": "#/$defs/exposure_quality"
+        }
+      }
+    },
+    "sharing": {
+      "type": "object",
+      "required": [
+        "complete",
+        "reason",
+        "ranges",
+        "shared_pages",
+        "returned_pages",
+        "returned_unseen_pages",
+        "crosscheck",
+        "crosscheck_reason",
+        "crosscheck_pages"
+      ],
+      "additionalProperties": false,
+      "description": "Memory the guest shared with the host while recording, and what it took back. Page counts and times only: no page number or address, and no order or distance of pages. Recorded with object-lifetimes; absent in open checkpoints.",
+      "properties": {
+        "complete": {
+          "type": "boolean",
+          "description": "False when the ranges cannot say what was not given back."
+        },
+        "reason": {
+          "enum": [
+            "complete",
+            "table-full",
+            "records-lost",
+            "call-start-unknown",
+            "call-at-the-window-edge",
+            "page-count-invalid",
+            "overlapping-operations",
+            "share-failed",
+            "other-mapping",
+            "direct-map-unknown",
+            "too-many-ranges"
+          ]
+        },
+        "ranges": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "$ref": "#/$defs/shared_range"
+          }
+        },
+        "shared_pages": {
+          "$ref": "#/$defs/u64"
+        },
+        "returned_pages": {
+          "$ref": "#/$defs/u64"
+        },
+        "returned_unseen_pages": {
+          "$ref": "#/$defs/u64",
+          "description": "Pages returned whose share was not seen: shared before the recording."
+        },
+        "crosscheck": {
+          "enum": [
+            "agrees",
+            "differs",
+            "unknown"
+          ]
+        },
+        "crosscheck_reason": {
+          "enum": [
+            "compared",
+            "table-full",
+            "records-lost",
+            "call-start-unknown",
+            "page-count-invalid",
+            "overlapping-operations",
+            "operation-during-a-sweep",
+            "other-mapping",
+            "direct-map-unknown",
+            "failed-call",
+            "sweep-missing",
+            "sweep-incomplete",
+            "sweep-outside-the-window",
+            "sweeps-differ-in-extent",
+            "no-encrypted-pages-seen"
+          ]
+        },
+        "crosscheck_pages": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(0|-?[1-9][0-9]{0,18})$",
+          "description": "Pages the page tables gained in shared memory beyond the calls; negative when they lost more; null when unknown."
+        }
+      }
+    },
+    "shared_range": {
+      "type": "object",
+      "required": [
+        "range_id",
+        "pages",
+        "returned_pages",
+        "failed_pages",
+        "opened",
+        "last_return",
+        "sharer"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "range_id": {
+          "type": "string",
+          "pattern": "^r-[1-9][0-9]{0,3}$"
+        },
+        "pages": {
+          "$ref": "#/$defs/u64",
+          "description": "Pages this call newly shared."
+        },
+        "returned_pages": {
+          "$ref": "#/$defs/u64"
+        },
+        "failed_pages": {
+          "$ref": "#/$defs/u64",
+          "description": "Pages not returned whose return was tried and failed."
+        },
+        "opened": {
+          "type": "object",
+          "required": [
+            "entry_ns",
+            "exit_ns"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "entry_ns": {
+              "$ref": "#/$defs/u64"
+            },
+            "exit_ns": {
+              "$ref": "#/$defs/u64"
+            }
+          },
+          "description": "Entry and exit of the share; entry 0 is unknown."
+        },
+        "last_return": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "entry_ns",
+                "exit_ns"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "entry_ns": {
+                  "$ref": "#/$defs/u64"
+                },
+                "exit_ns": {
+                  "$ref": "#/$defs/u64"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sharer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sharer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "sharer": {
+      "type": "object",
+      "required": [
+        "function",
+        "module",
+        "module_loaded_at_end",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "description": "Where the share was called from: plain names, never an offset or address.",
+      "properties": {
+        "function": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[A-Za-z0-9_.-]+$"
+        },
+        "module": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[A-Za-z0-9_.-]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "module_loaded_at_end": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[A-Za-z0-9_.-]+$"
         }
       }
     }
