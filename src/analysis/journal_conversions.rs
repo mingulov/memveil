@@ -371,9 +371,7 @@ impl JournalAnalyzer {
         let term = terminal_loss_leg(&self.session.q_terminal.status, &self.session.stop);
         // Beside other sources the detail channel counts their
         // losses, not the journal's, which stays unknown.
-        let alone =
-            !self.session.has_exposure && self.session.cap_bounce_attempts.status == "unavailable";
-        let detail_known = alone
+        let detail_known = self.session.journal_only()
             && self.session.q_detail.has_loss_count
             && !detail_loss_is_lower_bound(&self.session);
         out.verdict = verdict_for_counts(

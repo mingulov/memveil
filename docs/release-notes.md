@@ -15,8 +15,11 @@ but the reader refused:
 - Captures with only the conversion journal or only host interfaces record the
   guest technology the recorder identified instead of `unknown`.
 - `report` reads a capture that holds the conversion journal together with
-  attempts, lifecycle or copies, including pool-private copy markers. Replay
-  with `top` still refuses such a capture.
+  attempts, lifecycle or copies, including pool-private copy markers.
+- `top` shows the journal only on its own. Live `top` refuses the journal with
+  other capabilities before recording, instead of failing after it; replay of
+  such a capture points to `report`.
+- Journal verdicts count the delivered records instead of always saying 0.
 - `record` and `top` refuse `--device` together with the conversion journal.
   They used to finish a capture that could not be opened.
 - Help and documentation give one statement of where live collection stands,
