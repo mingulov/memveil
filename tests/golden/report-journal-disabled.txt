@@ -1,4 +1,4 @@
-summary: conversion journal 1 requests (1 successes, 0 failures), 0 unmatched exits in 1.50 s
+summary: conversion journal 1 requests (1 successes, 0 failures), 0 unmatched exits in 1.00 s (journal opened 0.00 s after the start of the 1.50 s recording)
 summary scope: proves conversion requests were counted; does not prove conversions took effect, state changed, or bytes were shared
 verdict: partial_unknown_loss (loss >=0.00%, 1 delivered)
 integrity: verified (verified bytes=683, events=1); literal capture bytes match SHA-256; no authenticity claim; commitment=absent

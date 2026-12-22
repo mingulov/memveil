@@ -17,6 +17,7 @@ use super::journal_regions::JournalRegions;
 use super::journal_timing::JournalTiming;
 use crate::ENGINE_VERSION;
 use crate::model::event::Event;
+use crate::model::journal_session::JournalSession;
 use crate::model::report::{
     Report, ReportCap, ReportEnv, detail_loss_is_lower_bound, terminal_loss_leg, verdict_for_counts,
 };
@@ -103,6 +104,38 @@ pub struct JournalSummary {
     pub requested_bytes_reason: String,
     /// Nonzero loss counters by name; empty when none is known lost.
     pub losses: Vec<(&'static str, u64)>,
+    /// When the journal itself was open.
+    pub open: JournalOpen,
+}
+
+/// The journal's own admission window, which may be shorter than the recording's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JournalOpen {
+    /// Admission open; `None` when the journal never opened.
+    pub start_ns: Option<u64>,
+    /// Admission close; `None` when not recorded.
+    pub end_ns: Option<u64>,
+    /// Why a time is missing; empty when both are recorded.
+    pub reason: String,
+}
+
+impl JournalOpen {
+    /// Read the admission times of one journal block.
+    pub fn of(journal: &JournalSession) -> Self {
+        let start = &journal.admission_start_ns;
+        let end = &journal.admission_end_ns;
+        Self {
+            start_ns: start.has.then_some(start.value),
+            end_ns: end.has.then_some(end.value),
+            reason: if !start.has {
+                journal.admission_start_reason.clone()
+            } else if !end.has {
+                journal.admission_end_reason.clone()
+            } else {
+                String::new()
+            },
+        }
+    }
 }
 
 /// One finished journal reduction: report shell plus journal measurements.
@@ -303,6 +336,7 @@ impl JournalAnalyzer {
             requested_bytes: self.bytes_reason.is_empty().then_some(self.bytes),
             requested_bytes_reason: self.bytes_reason.clone(),
             losses: self.session.journal.losses(),
+            open: JournalOpen::of(&self.session.journal),
         }
     }
 

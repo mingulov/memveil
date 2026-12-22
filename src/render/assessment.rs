@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! First-run view of the existing checked report and authored-policy result.
 use crate::analysis::first_run::{AssessmentRow, BlockDevice, SHARED_WITH_HOST};
+use crate::analysis::journal_conversions::JournalOpen;
 use crate::analysis::shared_total::closing_row;
 use crate::capture::direct_map::TRAVERSAL_SOURCE_ID;
 use crate::model::exposure::{CoverageSource, DETAIL, PolicyResult, SOURCE_CAPABILITIES, TERMINAL};
 use crate::model::report::Report;
 use crate::model::session::Session;
 use crate::model::workload::{BOUNDARY_CLOCK, WorkloadBoundary};
+use crate::render::text::journal_open_time;
 use crate::render::{escape_json as q, escape_text};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -356,11 +358,17 @@ pub(crate) fn render(
         }
         out.push('\n');
         if session.has_journal {
+            let open = JournalOpen::of(&session.journal);
+            let open = match journal_open_time(rep.window_start_ns, rep.window_end_ns, &open) {
+                Ok(time) => format!("open for {time}"),
+                Err(why) => format!("open time {why}"),
+            };
             writeln!(
                 out,
-                "Conversion journal declaration: profile {}; closure {}.",
+                "Conversion journal declaration: profile {}; closure {}; {}.",
                 e(&session.journal.profile_id),
-                e(&session.journal.closure)
+                e(&session.journal.closure),
+                e(&open)
             )
             .unwrap();
         }

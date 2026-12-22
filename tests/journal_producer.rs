@@ -14,10 +14,15 @@
 //! `tests/journal/producer_reference.py`, which consumes the corpus
 //! this suite dumps (see `dump_wire_corpus`).
 
+use memveil::capture::buffers::{
+    BUFFERS_NATIVE_COUNTERS, BuffersCounters, BuffersKernel, BuffersPoll, BuffersScan,
+    FixtureBuffers,
+};
 use memveil::capture::collector::{
     ClockSource, Collector, CollectorConfig, EXIT_ERROR, GeomOut, KernelSource, MAP_TYPE_ARRAY,
     MAP_TYPE_RINGBUF, MissOut, PollOut, SignalSource, SnapOut, StatsOut,
 };
+use memveil::capture::dma::{DMA_NATIVE_COUNTERS, DmaCounters, DmaKernel, DmaPoll, FixtureDma};
 use memveil::capture::journal_callers::{CallerRange, encode_caller_range, resolve_caller_ranges};
 use memveil::capture::journal_capture::{
     JOURNAL_NATIVE_COUNTERS, JournalCapture, JournalCounters, JournalKernel, JournalPoll,
@@ -25,6 +30,9 @@ use memveil::capture::journal_capture::{
 };
 use memveil::capture::journal_kernel::{
     JournalKernel as NativeJournalKernel, journal_attach_specs,
+};
+use memveil::capture::lifetimes::{
+    FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LifetimesCounters, LifetimesKernel, LifetimesPoll,
 };
 use memveil::capture::live::{AppendOut, CreateOut, FinalOut, GroupOut, WriterSource};
 use memveil::capture::run::{
@@ -41,7 +49,9 @@ use memveil::platform::narrow::MV_OFFSETS_TABLE_LEN;
 use memveil::platform::outcome::OpOut;
 use memveil::platform::profiles::load_profiles;
 use memveil::platform::signal::SignalOut;
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 fn ok_out() -> OpOut {
     OpOut {
@@ -54,11 +64,16 @@ fn ok_out() -> OpOut {
 /// leave it untouched.
 struct ScriptKernel {
     calls: Vec<String>,
+    /// Shared order log; attach only.
+    log: Option<Log>,
 }
 
 impl ScriptKernel {
     fn new() -> Self {
-        Self { calls: Vec::new() }
+        Self {
+            calls: Vec::new(),
+            log: None,
+        }
     }
 }
 
@@ -124,6 +139,9 @@ impl KernelSource for ScriptKernel {
 
     fn attach(&mut self) -> OpOut {
         self.calls.push("attach".to_string());
+        if let Some(log) = &self.log {
+            log.borrow_mut().push("kernel:attach".to_string());
+        }
         ok_out()
     }
 
@@ -1755,4 +1773,226 @@ fn unadmitted_profile_refuses_after_wiring() {
     assert!(!out.exists());
     assert!(!writer.finalized);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Source calls and the ready line, in the order they happened.
+type Log = Rc<RefCell<Vec<String>>>;
+
+struct ReadySink(Log);
+
+impl std::io::Write for ReadySink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .borrow_mut()
+            .push(String::from_utf8_lossy(buf).into_owned());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One source that notes its attach and control writes; the first
+/// control write of a source is its admission open.
+struct Logged<T> {
+    inner: T,
+    name: &'static str,
+    log: Log,
+}
+
+impl<T> Logged<T> {
+    fn new(inner: T, name: &'static str, log: &Log) -> Self {
+        Self {
+            inner,
+            name,
+            log: Rc::clone(log),
+        }
+    }
+
+    fn note(&self, what: &str) {
+        self.log.borrow_mut().push(format!("{}:{what}", self.name));
+    }
+}
+
+impl JournalKernel for Logged<JournalFixture> {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        self.inner.prepare(control)
+    }
+    fn attach(&mut self) -> OpOut {
+        self.note("attach");
+        self.inner.attach()
+    }
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        self.note("control");
+        self.inner.control(value)
+    }
+    fn poll(&mut self, timeout_ms: i64) -> JournalPoll {
+        self.inner.poll(timeout_ms)
+    }
+    fn counters(&mut self) -> JournalCounters {
+        self.inner.counters()
+    }
+    fn detach(&mut self) -> OpOut {
+        self.inner.detach()
+    }
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+macro_rules! logged_source {
+    ($source:ident, $fixture:ty, $poll:ty, $counters:ty $(, $scan:item)?) => {
+        impl $source for Logged<$fixture> {
+            fn prepare(&mut self, control: &[u8]) -> OpOut {
+                self.inner.prepare(control)
+            }
+            fn attach(&mut self) -> OpOut {
+                self.note("attach");
+                self.inner.attach()
+            }
+            fn control(&mut self, value: &[u8]) -> OpOut {
+                self.note("control");
+                self.inner.control(value)
+            }
+            fn poll(&mut self, timeout_ms: i64) -> $poll {
+                self.inner.poll(timeout_ms)
+            }
+            fn counters(&mut self) -> $counters {
+                self.inner.counters()
+            }
+            fn detach(&mut self) -> OpOut {
+                self.inner.detach()
+            }
+            fn close(&mut self) -> OpOut {
+                self.inner.close()
+            }
+            $($scan)?
+        }
+    };
+}
+
+logged_source!(
+    LifetimesKernel,
+    FixtureLifetimes,
+    LifetimesPoll,
+    LifetimesCounters
+);
+logged_source!(DmaKernel, FixtureDma, DmaPoll, DmaCounters);
+logged_source!(
+    BuffersKernel,
+    FixtureBuffers,
+    BuffersPoll,
+    BuffersCounters,
+    fn scan(&mut self) -> BuffersScan {
+        self.inner.scan()
+    }
+);
+
+/// Run one collector over logged sources and return the order of
+/// events and the parsed final session.
+fn run_logged(cfg: CollectorConfig) -> (Vec<String>, memveil::model::session::Session) {
+    let log = Log::default();
+    let mut collector = Collector::new(cfg);
+    collector.set_ready_out(Box::new(ReadySink(Rc::clone(&log))));
+    let mut kernel = ScriptKernel::new();
+    kernel.log = Some(Rc::clone(&log));
+    let mut journal = Logged::new(JournalFixture::new(), "journal", &log);
+    let mut lifetimes = Logged::new(
+        FixtureLifetimes::new(Vec::new(), vec![0u64; LIFETIMES_NATIVE_COUNTERS]),
+        "lifetimes",
+        &log,
+    );
+    let mut dma = Logged::new(
+        FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]),
+        "dma",
+        &log,
+    );
+    let mut buffers = Logged::new(
+        FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], Vec::new()),
+        "buffers",
+        &log,
+    );
+    let mut clock = ScriptClock::new(1000, 100_000_000);
+    let mut signal = ScriptSignal;
+    let mut writer = MemWriter::new();
+    let result = collector.run_with_journal(
+        &mut kernel,
+        &mut journal,
+        &mut lifetimes,
+        &mut dma,
+        &mut buffers,
+        &mut clock,
+        &mut signal,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    let session = parse_session(&writer.session_bytes).expect("session parses");
+    let order = log.borrow().clone();
+    (order, session)
+}
+
+/// Position of the one ready line; its text is checked on the way.
+fn ready_at(order: &[String], session_id: &str) -> usize {
+    let lines: Vec<usize> = (0..order.len())
+        .filter(|i| order[*i].starts_with("ready "))
+        .collect();
+    assert_eq!(lines.len(), 1, "one ready line: {order:?}");
+    assert_eq!(
+        order[lines[0]],
+        format!("ready session={session_id} start_ns=1000\n")
+    );
+    lines[0]
+}
+
+#[test]
+fn journal_only_recording_prints_ready_after_it_opens() {
+    let (order, session) = run_logged(journal_only_config());
+    let ready = ready_at(&order, &session.session_id);
+    assert_eq!(
+        order[..ready],
+        ["journal:attach", "journal:control"],
+        "attached and opened before ready: {order:?}"
+    );
+    // The close writes follow it.
+    assert!(order[ready..].contains(&"journal:control".to_string()));
+}
+
+#[test]
+fn ready_comes_after_every_selected_source() {
+    let (order, session) = run_logged(CollectorConfig {
+        has_attempt: true,
+        has_journal: true,
+        journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
+        journal_evidence_class: "source_reviewed_provisional".to_string(),
+        has_lifetimes: true,
+        lifetimes_cell: "sev-snp".to_string(),
+        lifetimes_profile: "matrix-lifetimes".to_string(),
+        has_dma: true,
+        dma_cell: "sev-snp".to_string(),
+        dma_profile: "matrix-dma".to_string(),
+        has_buffers: true,
+        buffers_cell: "sev-snp".to_string(),
+        buffers_profile: "matrix-buffers".to_string(),
+        profile_id: "matrix-capture".to_string(),
+        duration_s: 1,
+        ..Default::default()
+    });
+    let before = &order[..ready_at(&order, &session.session_id)];
+    for wanted in [
+        "kernel:attach",
+        "journal:attach",
+        "journal:control",
+        "lifetimes:attach",
+        "lifetimes:control",
+        "dma:attach",
+        "dma:control",
+        "buffers:attach",
+        "buffers:control",
+    ] {
+        assert!(
+            before.contains(&wanted.to_string()),
+            "{wanted} before ready: {order:?}"
+        );
+    }
 }

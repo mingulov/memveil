@@ -1908,3 +1908,137 @@ fn journal_top_refreshes_claim_no_loss_floor() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// A staged capture with no events, its admission times edited.
+fn stage_admission(tag: &str, edits: &[(&str, &str)]) -> PathBuf {
+    stage_journal(tag, &format!("journal-{tag}"), "", edits)
+}
+
+/// Text, Markdown and assessment renderings of one capture.
+fn open_time_renderings(dir: &std::path::Path) -> [String; 3] {
+    [&[][..], &["--format", "markdown"], &["--assessment"]].map(|extra| {
+        let out = run_report_dir(dir, extra);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{extra:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).expect("utf-8 report")
+    })
+}
+
+/// The template records [1.0 s, 2.5 s) with the journal open [1.0 s, 2.0 s).
+const ADMISSION_END: &str = "\"admission_end_ns\": \"2000000000\"";
+/// Recording [1.0 s, 21.31 s), as long as the slow open seen live.
+const LONG_WINDOW: [(&str, &str); 2] = [
+    ("\"end_ns\": \"2500000000\"", "\"end_ns\": \"21310000000\""),
+    (
+        "\"observation_end_ns\": \"2500000000\"",
+        "\"observation_end_ns\": \"21310000000\"",
+    ),
+];
+const LATE_START: (&str, &str) = (
+    "\"admission_start_ns\": \"1000000000\"",
+    "\"admission_start_ns\": \"10720000000\"",
+);
+
+#[test]
+fn journal_summary_states_its_own_open_time() {
+    // Within 100 ms of the recording: the journal's time, no remark.
+    for (tag, end, wanted) in [
+        ("near", "2450000000", "unmatched exits in 1.45 s"),
+        ("edge", "2400000000", "unmatched exits in 1.40 s"),
+    ] {
+        let edit = format!("\"admission_end_ns\": \"{end}\"");
+        let dir = stage_admission(tag, &[(ADMISSION_END, &edit)]);
+        let [text, markdown, assessment] = open_time_renderings(&dir);
+        for body in [&text, &markdown] {
+            assert!(body.contains(wanted), "{tag}: {body}");
+            assert!(!body.contains("journal opened"), "{tag}: {body}");
+        }
+        let open = wanted.trim_start_matches("unmatched exits in ");
+        assert!(
+            assessment.contains(&format!("; open for {open}.")),
+            "{tag}: {assessment}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn late_journal_names_the_delay() {
+    let dir = stage_admission(
+        "late",
+        &[
+            LONG_WINDOW[0],
+            LONG_WINDOW[1],
+            LATE_START,
+            (ADMISSION_END, "\"admission_end_ns\": \"21000000000\""),
+        ],
+    );
+    let [text, markdown, assessment] = open_time_renderings(&dir);
+    let wanted = "10.28 s (journal opened 9.72 s after the start of the 20.31 s recording)";
+    for body in [&text, &markdown] {
+        assert!(
+            body.contains(&format!("unmatched exits in {wanted}")),
+            "{body}"
+        );
+    }
+    assert!(
+        assessment.contains(&format!("; open for {wanted}.")),
+        "{assessment}"
+    );
+    // 100 ms and 1 ns short of the recording is already named.
+    let short = stage_admission(
+        "short",
+        &[(ADMISSION_END, "\"admission_end_ns\": \"2399999999\"")],
+    );
+    let [text, ..] = open_time_renderings(&short);
+    assert!(
+        text.contains("in 1.40 s (journal opened 0.00 s after the start of the 1.50 s recording)"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&short);
+}
+
+#[test]
+fn journal_without_open_time_says_so() {
+    let unproved = [
+        (ADMISSION_END, "\"admission_end_ns\": null"),
+        (
+            "\"admission_end_reason\": null",
+            "\"admission_end_reason\": \"close_unproved\"",
+        ),
+    ];
+    let dir = stage_admission("noend", &unproved);
+    let [text, markdown, assessment] = open_time_renderings(&dir);
+    assert!(
+        text.contains("unmatched exits (journal open time unavailable: close_unproved)\n"),
+        "{text}"
+    );
+    assert!(
+        markdown.contains(r"(journal open time unavailable: close\_unproved)"),
+        "{markdown}"
+    );
+    assert!(
+        assessment.contains("; open time unavailable: close_unproved."),
+        "{assessment}"
+    );
+    // The recording's length is never claimed for the journal.
+    assert!(!text.contains("unmatched exits in "), "{text}");
+    // A late open is still named when the close is unknown.
+    let mut late = vec![LONG_WINDOW[0], LONG_WINDOW[1], LATE_START];
+    late.extend(unproved);
+    let late = stage_admission("noend-late", &late);
+    let [text, ..] = open_time_renderings(&late);
+    assert!(
+        text.contains(
+            "(journal open time unavailable: close_unproved; opened 9.72 s after the start)"
+        ),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&late);
+}
