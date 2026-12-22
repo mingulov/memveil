@@ -140,6 +140,42 @@ fn rpm_header() {
 }
 
 #[test]
+fn rpm_format_and_digests() {
+    // Format 4 reads natively on rpm 4.14 and newer; the SHA-256
+    // digests let a FIPS system check it without MD5 or SHA-1.
+    if !need_rpm() {
+        return;
+    }
+    let rpm = h::ensure_rpm();
+    let db = scratch_db("rpm-format");
+    let tags = h::run_ok("rpm", &["--querytags"], None);
+    let known = |tag: &str| tags.lines().any(|line| line == tag);
+    // rpm 6 renamed the tag of the compressed payload's digest.
+    let payload = if known("PAYLOADSHA256") {
+        "PAYLOADSHA256"
+    } else {
+        "PAYLOADDIGEST"
+    };
+    let query = |format: &str| {
+        let out = h::rpm_query(&rpm, &db, &["-qp", "--queryformat", format]);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    if known("RPMFORMAT") {
+        assert_eq!(query("%{RPMFORMAT}"), "4");
+    }
+    assert_eq!(query("%{PAYLOADCOMPRESSOR}"), "gzip");
+    assert_eq!(query("%{FILEDIGESTALGO}"), "8", "file digests: SHA-256");
+    for tag in ["SHA256HEADER", payload] {
+        let digest = query(&format!("%{{{tag}}}"));
+        assert!(
+            digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{tag} is {digest}"
+        );
+    }
+}
+
+#[test]
 fn rpm_requires_nothing() {
     if !need_rpm() {
         return;

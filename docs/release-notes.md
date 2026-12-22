@@ -52,6 +52,8 @@ Every download now holds the same static program:
   `memveil-VERSION-linux-x86_64-musl.tar.gz`.
 - The program runs on any 64-bit x86 CPU; the packages no longer ask for
   x86-64-v3.
+- The RPM is in format 4 with SHA-256 digests, so Enterprise Linux 8 and
+  newer read it without extra tools.
 - `gh attestation verify` works on all six release files, `SHA256SUMS` and
   the SBOM included.
 
