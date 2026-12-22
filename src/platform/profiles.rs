@@ -117,19 +117,38 @@ pub fn document_source(path: &str, data: &[u8], origin: &str) -> String {
 /// The `--profile` value to resolve: a bare id under `explicit/` becomes
 /// its path, anything else stays as given.
 ///
-/// A readable file and a manifest entry with that id both win. The
-/// shipped manifest leaves `explicit/` out, so automatic selection
-/// never takes those profiles.
+/// A manifest entry with that id wins. The shipped manifest leaves
+/// `explicit/` out, so automatic selection never takes those profiles.
 pub fn explicit_profile(dir: &str, profiles: &[Profile], value: &str) -> String {
     let path = format!("{dir}/explicit/{value}.json");
     let named = check_profile_id(value).is_ok()
         && !profiles.iter().any(|doc| doc.profile_id == value)
-        && read_host_file(value, "profile", PROFILE_CAP).is_err()
         && read_profile_file(&path, "profile", PROFILE_CAP)
             .ok()
             .and_then(|data| parse_profile_bytes(&data).ok())
             .is_some_and(|doc| doc.profile_id == value);
     if named { path } else { value.to_string() }
+}
+
+/// The document `--profile` names, after [`explicit_profile`]; `None`
+/// when there is none.
+///
+/// A shipped id never means a file of that name in the current
+/// directory: a file is named with a path, such as `./name`.
+pub fn named_profile(
+    profiles: &[Profile],
+    value: &str,
+) -> Result<Option<Profile>, ValidationError> {
+    if let Some(doc) = profiles.iter().find(|doc| doc.profile_id == value) {
+        return Ok(Some(doc.clone()));
+    }
+    if built_in_profiles::is_id(value) {
+        return Ok(None);
+    }
+    match read_profile_file(value, "profile", PROFILE_CAP) {
+        Ok(data) => parse_profile_from(value, &data, ORIGIN_FILE).map(Some),
+        Err(_) => Ok(None),
+    }
 }
 
 /// One hook named by a profile: tracepoint paths or tracing binding.

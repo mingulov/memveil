@@ -502,7 +502,8 @@ def check_error_session(events, raw, session, tag,
     want_decision = ("candidate record3-ephemeral: "
                      "bindings hold (profile unvalidated)") \
         if expect_decision is None else expect_decision
-    if decision != want_decision:
+    # The rest of the item is the source and digest of the profile.
+    if str(decision).split("; profile ")[0] != want_decision:
         bad.append("%s: profile decision %r" % (tag, decision))
     integrity = capture["integrity"]
     if integrity.get("algorithm") != "sha256":

@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Mint a bound profile document from live evidence (bind-profile verb).
 
-use crate::capture::run::{MAX_PROFILE_DOC_BYTES, parse_requested_caps, resolve_object};
+use crate::capture::run::{parse_requested_caps, resolve_object};
 use crate::cli::doctor::resolve_profiles_dir;
 use crate::cli::qualify::publish_receipt;
 use crate::cli::report::{
-    CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq,
-    invalid_capability_message, sanitize_diagnostic, write_stderr,
+    CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, PROFILES_LOAD_PREFIX,
+    expand_flag_eq, invalid_capability_message, no_object_fix, profiles_refused,
+    sanitize_diagnostic, write_stderr, write_stderr_trusted,
 };
 use crate::model::exposure::{
     CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE,
@@ -21,8 +22,8 @@ use crate::platform::narrow::{
     read_live_object, tracefs_format_path,
 };
 use crate::platform::profiles::{
-    NamedProfiles, ORIGIN_FILE, PROFILE_SCHEMA_VERSION, Profile, ProfileHook, explicit_profile,
-    load_profiles, load_profiles_named, parse_profile_from, read_profile_file, select_profile,
+    PROFILE_SCHEMA_VERSION, Profile, ProfileHook, explicit_profile, load_profiles, named_profile,
+    select_profile,
 };
 use crate::platform::reader::{open_evidence_reader, read_host_file, readlink_self};
 use crate::platform::stdout::write_stdout;
@@ -218,6 +219,8 @@ pub fn bind_usage() -> String {
         "--object is required: without it the run refuses.\n",
         "Extra channels need --lc-object and --cp-object\n",
         "together.\n",
+        "--profile takes a shipped id, else a file. Name a file with a\n",
+        "path: ./my-host.json.\n",
         "\n",
         "Example:\n",
         "  sudo memveil bind-profile --output my-host.json --object attempt.bpf.o\n",
@@ -229,7 +232,11 @@ pub fn bind_usage() -> String {
 /// Report one cannot-mint outcome; return EXIT_REFUSAL.
 fn bind_failed(detail: &str) -> i64 {
     let line = format!("memveil bind-profile: {}\n", sanitize_diagnostic(detail));
-    match write_stderr(&line) {
+    let wrote = write_stderr(&line).and_then(|()| match detail.starts_with("no object: ") {
+        true => write_stderr_trusted(&no_object_fix("bind-profile")),
+        false => Ok(()),
+    });
+    match wrote {
         Ok(()) => EXIT_REFUSAL,
         Err(_) => EXIT_INTERNAL,
     }
@@ -299,7 +306,7 @@ pub fn min_kernel_for(release: &str) -> String {
 
 /// Resolve the base document; returns the refusal, or "" resolved.
 ///
-/// An explicit --profile wins by file then id; otherwise the first
+/// An explicit --profile names an id, else a file; otherwise the first
 /// covering manifest document wins, exactly like record admission.
 fn resolve_base(
     explicit: &str,
@@ -307,29 +314,18 @@ fn resolve_base(
     profiles_dir: &str,
     kernel: &KernelInfo,
 ) -> Result<Profile, String> {
-    if has_explicit {
-        let named: NamedProfiles = match load_profiles_named(profiles_dir) {
-            Ok(named) => named,
-            Err(e) => return Err(format!("cannot load profiles: {e}")),
-        };
-        let path = explicit_profile(profiles_dir, &named.profiles, explicit);
-        if let Ok(raw) = read_profile_file(&path, "profile", MAX_PROFILE_DOC_BYTES) {
-            match parse_profile_from(&path, &raw, ORIGIN_FILE) {
-                Ok(base) => return Ok(base),
-                Err(e) => return Err(format!("cannot parse --profile: {e}")),
-            }
-        }
-        for profile in &named.profiles {
-            if profile.profile_id == explicit {
-                return Ok(profile.clone());
-            }
-        }
-        return Err(format!("unknown --profile: {explicit}"));
-    }
     let docs = match load_profiles(profiles_dir) {
         Ok(docs) => docs,
-        Err(e) => return Err(format!("cannot load profiles: {e}")),
+        Err(e) => return Err(format!("{PROFILES_LOAD_PREFIX}{e}")),
     };
+    if has_explicit {
+        let value = explicit_profile(profiles_dir, &docs, explicit);
+        return match named_profile(&docs, &value) {
+            Ok(Some(base)) => Ok(base),
+            Ok(None) => Err(format!("unknown --profile: {explicit}")),
+            Err(e) => Err(format!("cannot parse --profile: {e}")),
+        };
+    }
     let decision = select_profile(kernel, &docs);
     if !decision.has_profile {
         return Err(format!("no covering profile: {}", decision.reason));
@@ -691,6 +687,9 @@ pub fn run_bind_with(root: &str, exe_path: &str, profiles_dir: &str, opts: &Bind
     }
     let base = match resolve_base(&opts.profile, opts.has_profile, profiles_dir, &env.kernel) {
         Ok(base) => base,
+        Err(err) if err.starts_with(PROFILES_LOAD_PREFIX) => {
+            return profiles_refused("bind-profile", profiles_dir, &err);
+        }
         Err(err) => return bind_failed(&err),
     };
     let minted = mint_bound_profile(

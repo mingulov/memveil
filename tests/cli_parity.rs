@@ -475,6 +475,8 @@ profile whose receipt verifies, else the first covering
 reference profile verifies its interfaces live; an
 explicit --profile that fails binding (or the live
 check) refuses. Diagnostics go to stderr.
+--profile takes a shipped id, else a file. Name a file with a
+path: ./my-host.json.
 
 --capability selects extra channels as a comma-separated
 list without spaces (default: attempt-trace).
@@ -619,6 +621,8 @@ Journal-only uses no attempts. The journal rejects --device.
 Live top and replay show the journal only on its own; record it
 with other capabilities and read it with memveil report.
 Journal callers are off by default; provisional profiles refuse.
+--profile takes a shipped id, else a file. Name a file with a
+path: ./my-host.json.
 
 Replay the capture in DIR: the common case is memveil top DIR,
 printing one short headline block per interval of capture time
@@ -714,8 +718,8 @@ environment and capability report on stdout.
 Diagnostics go to stderr. Exit 0 when the requested
 capabilities are available, 3 when requested collection
 is unavailable or unknown, 2 on usage or internal errors.
-Profiles resolve from the executable location, never from
-the caller's working directory.
+Profiles come from the package this program is in, else from
+inside the program, never from the caller's working directory.
 Passive by default: no BPF load, no bridge access;
 --load-check checks attempt, lifecycle and copy objects without attaching.
 DMA, buffers, object-lifetimes, journal and host objects stay load-unchecked.
@@ -732,8 +736,8 @@ admission semantics. Host selections stay load-unchecked.
 
   --json            print the doctor-v0.1.1 JSON report.
   --profiles-dir DIR
-                    profiles directory (default:
-                    executable-relative).
+                    profiles directory (default: the
+                    installed one, else built-in).
   --capability LIST
                     comma-separated capability ids, or all
                     (default all).
@@ -750,8 +754,8 @@ artifact overrides (rarely needed):
                     embedded).
   --bridge PATH     bridge file hashed into load-check
                     receipt binding (default: linked loader).
-  --profile ID|PATH journal profile selection (default:
-                    provisional candidate).
+  --profile ID|PATH shipped profile id, else a file (name
+                    a file with a path: ./my-host.json).
   --journal-object PATH
                     journal channel object (default:
                     embedded).
@@ -792,6 +796,8 @@ detaches once; an idle ring is honest success and
 still qualifies.
 Receipts never claim
 validated. Diagnostics go to stderr.
+--profile takes a shipped id, else a file. Name a file with a
+path: ./my-host.json.
 
 --capability selects channels as a comma-separated
 list without spaces (default: attempt-trace).
@@ -804,7 +810,7 @@ before the smoke.
 
 Example:
   sudo memveil qualify --output /tmp/q1 --object attempt.bpf.o --bridge ./memveil
-  sudo memveil qualify --output /tmp/q1 --profile my-host.json --object attempt.bpf.o --bridge ./memveil
+  sudo memveil qualify --output /tmp/q1 --profile ./my-host.json --object attempt.bpf.o --bridge ./memveil
 "#;
     const BIND_HELP: &str = r#"usage: memveil bind-profile --output PATH [--profile ID|PATH]
        [--profiles-dir DIR] [--object PATH] [--lc-object PATH]
@@ -827,6 +833,8 @@ smoke checks still apply, layout pins do not.
 --object is required: without it the run refuses.
 Extra channels need --lc-object and --cp-object
 together.
+--profile takes a shipped id, else a file. Name a file with a
+path: ./my-host.json.
 
 Example:
   sudo memveil bind-profile --output my-host.json --object attempt.bpf.o
@@ -1438,7 +1446,8 @@ fn qualify_no_object_refusal() {
     assert_eq!(out.status.code(), Some(3));
     assert_eq!(
         out.stderr,
-        b"memveil qualify: no object: pass --object PATH\n"
+        b"memveil qualify: no object: pass --object PATH\n\
+          memveil qualify: fix: the object files are in bpf/ of the release archive\n"
     );
     assert!(!outdir.exists());
     let _ = std::fs::remove_dir_all(&tmp);

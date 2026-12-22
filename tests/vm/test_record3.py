@@ -107,7 +107,8 @@ def check_capture_session(events, session, record, tag,
                      "bindings hold (profile unvalidated)"
                      % profile_id) if expect_decision is None \
         else expect_decision
-    if decision != want_decision:
+    # The rest of the item is the source and digest of the profile.
+    if str(decision).split("; profile ")[0] != want_decision:
         bad.append("%s: profile decision %r" % (tag, decision))
     if session["capture"].get("end_reason") != end_reason:
         bad.append("%s: end_reason %r want %r"

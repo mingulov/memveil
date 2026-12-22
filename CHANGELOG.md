@@ -37,6 +37,13 @@ journal's counters, which a report names when nonzero. The assessment
 pool row renames `used-bytes` to `in-use-bytes` and adds `pool-total-bytes`.
 The development version is 0.6.0-dev.
 
+The single file works on its own: download it, `chmod +x`, run. The program
+carries the shipped profiles and uses them when it is in no package. `doctor`
+and captures name the source and the digest of the profile. A program reads
+`../profiles` only from a `bin/` directory, and only if its owner or root put
+them there. `--profile` with a shipped id never reads a file of that name in the
+current directory. See [profiles](docs/profiles.md#where-profiles-come-from).
+
 The first run works without root on confidential guests. When the attestation
 device is readable only by root, `mapping-inventory` and `exposure-context`
 record with the platform label `unverified` instead of refusing, and every

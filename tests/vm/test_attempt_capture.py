@@ -396,7 +396,7 @@ def check_correctness(tmp, sel):
     assert ledger["record_exit"] == 0
     assert session["capture"]["end_reason"] == "duration"
     assert (
-        evidence(session, "profile.decision")
+        evidence(session, "profile.decision").split("; profile ")[0]
         == sel.decision(sel.gate_doc)
     )
     check_identity_against_doc(ledger, sel.gate_doc)
@@ -496,7 +496,7 @@ def check_saturation(tmp, sel):
     assert ledger["record_exit"] == 0
     assert session["capture"]["end_reason"] == "signal"
     assert (
-        evidence(session, "profile.decision")
+        evidence(session, "profile.decision").split("; profile ")[0]
         == sel.decision(sel.sat_doc)
     )
     check_identity_against_doc(ledger, sel.sat_doc)

@@ -31,9 +31,9 @@ use crate::cli::doctor::default_profiles_dir;
 use crate::cli::doctor::resolve_profiles_dir;
 use crate::cli::durations::parse_duration_s;
 use crate::cli::report::{
-    CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq,
-    final_capture_summary, invalid_capability_message, no_profiles_lines,
-    profiles_manifest_missing, refusal_stderr_lines, sanitize_diagnostic, write_stderr,
+    CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, PROFILES_LOAD_PREFIX,
+    expand_flag_eq, final_capture_summary, invalid_capability_message, profiles_manifest_missing,
+    profiles_refused, refusal_stderr_lines, sanitize_diagnostic, write_stderr,
     write_stderr_trusted,
 };
 use crate::platform::stdout::write_stdout;
@@ -80,6 +80,8 @@ pub fn record_usage() -> String {
         "reference profile verifies its interfaces live; an\n",
         "explicit --profile that fails binding (or the live\n",
         "check) refuses. Diagnostics go to stderr.\n",
+        "--profile takes a shipped id, else a file. Name a file with a\n",
+        "path: ./my-host.json.\n",
         "\n",
         "--capability selects extra channels as a comma-separated\n",
         "list without spaces (default: attempt-trace).\n",
@@ -535,9 +537,6 @@ fn record_done_line(end_reason: &str, outcome: &str, exit_code: i64) -> String {
 /// and is never root-joined). Refusals print one
 /// diagnostic and exit 3 before any BPF or output
 /// resource exists.
-/// Prefix of the collector diagnostic when profiles fail to load.
-const PROFILES_LOAD_PREFIX: &str = "cannot load profiles: ";
-
 pub fn run_record_with(root: &str, profiles_dir: &str, opts: RecordOptions) -> i64 {
     let mut writer = LiveWriter::new();
     let output = opts.output.clone();
@@ -547,18 +546,9 @@ pub fn run_record_with(root: &str, profiles_dir: &str, opts: RecordOptions) -> i
         && result.diagnostic.starts_with(PROFILES_LOAD_PREFIX)
         && profiles_manifest_missing(profiles_dir)
     {
-        // The collector refused on the profiles load and the
-        // manifest is absent, so name the searched directory by
-        // basename and the fix.
         // Matching on the refused load keeps every earlier gate
-        // (budget, floor, evidence) ahead of this shape,
-        // exactly as before.
-        for line in no_profiles_lines("record", profiles_dir) {
-            if write_stderr_trusted(&line).is_err() {
-                return EXIT_INTERNAL;
-            }
-        }
-        return EXIT_REFUSAL;
+        // (budget, floor, evidence) ahead of this shape.
+        return profiles_refused("record", profiles_dir, &result.diagnostic);
     }
     if result.outcome == "finalized" {
         // A published capture lands root-owned under sudo;

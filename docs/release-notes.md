@@ -94,10 +94,16 @@ Every download now holds the same static program:
   shipped profiles. A packaged directory still comes first, and a broken one
   refuses. `doctor` and captures say which source was used, with the digest of
   the profile. See [profiles](profiles.md#where-profiles-come-from).
-- A program outside a `bin/` directory no longer reads `../profiles`. Pass
-  `--profiles-dir` if you relied on that.
+- A program outside a `bin/` directory no longer reads `../profiles`, and one
+  inside reads it only if the directory belongs to the program's owner or to
+  root and others cannot write to it. Pass `--profiles-dir` if you relied on
+  that.
 - `--profile ID` also accepts the ids of the two profiles under
-  `profiles/explicit`.
+  `profiles/explicit`. A shipped id always means the shipped profile, also when
+  the current directory has a file of that name; name a file with a path.
+- `doctor --profile` shows the source and digest of the named document, also
+  when the answer is `unavailable`.
+- A capture that has more evidence items than fit says how many were dropped.
 - The doctor JSON has two new fields, `profile.source` and
   `profile.profile_sha256`.
 - `gh attestation verify` works on all six release files, `SHA256SUMS` and

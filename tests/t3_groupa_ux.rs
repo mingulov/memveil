@@ -288,7 +288,8 @@ fn t37_doctor_text_next_and_grouped_remedy() {
         assert_eq!(nexts.len(), 1, "{stdout}");
         assert!(
             stdout.ends_with("next: sudo memveil record --output /tmp/cap1 --duration 10\n")
-                || stdout.ends_with("next: memveil report examples/real-capture\n"),
+                || (stdout.ends_with("/examples/real-capture\n")
+                    && nexts[0].starts_with("next: memveil report /")),
             "{stdout}"
         );
     } else {

@@ -500,7 +500,7 @@ def main():
         check("live-profiles-missing", p.returncode == 3,
               "exit %d" % p.returncode)
         check("live-profiles-missing-msg",
-              "cannot load profiles" in p.stderr,
+              "no profiles found: " in p.stderr,
               repr(p.stderr[:160]))
         check("live-profiles-missing-clean",
               not os.path.exists(live_out), live_out)

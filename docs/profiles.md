@@ -45,7 +45,9 @@ It uses the first of these that applies:
 2. The packaged directory: `/usr/share/memveil/profiles` for
    `/usr/bin/memveil`, else `profiles/` beside the `bin/`
    directory that holds the program. A build in a source
-   checkout uses the checkout's `profiles/`.
+   checkout uses the checkout's `profiles/`. The directory
+   counts only if it belongs to the program's owner or to
+   root, and others cannot write to it.
 3. The set inside the program.
 
 A directory that was chosen but is missing, incomplete or
@@ -54,16 +56,19 @@ MemVeil does not look at `profiles/` in the current
 directory, or near a program outside a `bin/` directory.
 
 `doctor` prints `profile-source` and `profile-sha256`; its JSON
-has `profile.source` and `profile.profile_sha256`. A capture has one
-`profile.source` evidence item with both, such as
-`built-in sha256:...` (`journal.profile.source` and
-`host.profile.source` when a journal or host profile was
-named). The source is `built-in`, `directory`, or `file` for a
-`--profile` path. The profile id and digest do not depend on
-the source, and `report` and `compare` treat such captures as
-the same profile.
+has `profile.source` and `profile.profile_sha256`. With
+`--profile` they describe the named document. A capture ends its
+`profile.decision` evidence with both, such as
+`; profile built-in sha256:...` (`journal.profile_id` and
+`host.profile_id` do so when a journal or host profile was
+named). The source is `built-in`, `directory` for a document the
+manifest lists, or `file`. The profile id and digest do not
+depend on the source, and `report` and `compare` treat such
+captures as the same profile.
 
-`--profile` takes a file first, then a profile id. Ids under
+`--profile` takes the id of a shipped profile, else a file. Name
+a file with a path, such as `./my-host.json`: a file in the
+current directory never stands in for a shipped id. Ids under
 `explicit/` work too, although the manifest leaves them out:
 they are never selected automatically.
 
@@ -765,13 +770,14 @@ host.
 | `<hook>: frozen signature malformed` | frozen text is not `<ret> <name>(...)` | repair the signature spelling |
 | `unknown --profile: ...` | no such id or path | correct the argument |
 | `bad capability list` | malformed `--capability` | comma-separated, no spaces |
-| `cannot load profiles: ...` | missing/unreadable manifest dir | fix dir and manifest |
+| `no profiles found: ...` | missing directory or manifest | pass a complete `--profiles-dir`, or leave it out |
+| `cannot load profiles: ...` | unreadable or malformed manifest or profile | fix dir and manifest |
 | `manifest ... blank line` | blank manifest line | remove it |
 | `manifest ... duplicate entry` | repeated manifest file | list once |
 | `receipt names another kernel` | receipt kernel is not this kernel | re-qualify after upgrade |
 | `receipt bindings differ from note` | doc refreshed past the receipt | re-qualify |
 | `receipt bridge unchecked: ...` | passive path binds no bridge | use record/live top |
-| `no object: pass --object PATH` | `--object` flag missing | pass the object path |
+| `no object: pass --object PATH` | `--object` flag missing | pass the object path; the release archive has the files in `bpf/` |
 | `output exists: output exists` | output dir already holds a capture | use a fresh unused `--output` dir |
 
 ## Boundaries

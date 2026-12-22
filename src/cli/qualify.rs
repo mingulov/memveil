@@ -17,13 +17,14 @@ use std::os::unix::fs::DirBuilderExt;
 use crate::ENGINE_VERSION;
 use crate::capture::live::{LiveWriter, WriterSource};
 use crate::capture::run::{
-    MAX_PROFILE_DOC_BYTES, RecordOptions, collection_selection, parse_requested_caps,
-    repair_warning_for, resolve_bridge, resolve_object, run_collector_with,
+    RecordOptions, collection_selection, parse_requested_caps, repair_warning_for, resolve_bridge,
+    resolve_object, run_collector_with,
 };
 use crate::cli::doctor::resolve_profiles_dir;
 use crate::cli::report::{
-    CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq,
-    invalid_capability_message, sanitize_diagnostic, write_capture_location, write_stderr,
+    CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, PROFILES_LOAD_PREFIX,
+    expand_flag_eq, invalid_capability_message, no_object_fix, profiles_refused,
+    sanitize_diagnostic, write_capture_location, write_stderr, write_stderr_trusted,
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
@@ -43,10 +44,9 @@ use crate::platform::narrow::{
     parse_narrow_note,
 };
 use crate::platform::profiles::{
-    CapQualification, NamedProfiles, ORIGIN_FILE, Profile, SigVerdict, default_receipts_dir,
-    explicit_profile, load_profiles_named, mint_qualification_receipt, parse_profile_from,
-    read_profile_file, select_attempt_hook, select_profile, verify_hook_signatures,
-    verify_live_interfaces,
+    CapQualification, NamedProfiles, Profile, SigVerdict, default_receipts_dir, explicit_profile,
+    load_profiles_named, mint_qualification_receipt, named_profile, select_attempt_hook,
+    select_profile, verify_hook_signatures, verify_live_interfaces,
 };
 use crate::platform::reader::{open_evidence_reader, read_host_file};
 use crate::platform::stdout::write_stdout;
@@ -274,6 +274,8 @@ pub fn qualify_usage() -> String {
         "still qualifies.\n",
         "Receipts never claim\n",
         "validated. Diagnostics go to stderr.\n",
+        "--profile takes a shipped id, else a file. Name a file with a\n",
+        "path: ./my-host.json.\n",
         "\n",
         "--capability selects channels as a comma-separated\n",
         "list without spaces (default: attempt-trace).\n",
@@ -286,7 +288,7 @@ pub fn qualify_usage() -> String {
         "\n",
         "Example:\n",
         "  sudo memveil qualify --output /tmp/q1 --object attempt.bpf.o --bridge ./memveil\n",
-        "  sudo memveil qualify --output /tmp/q1 --profile my-host.json --object attempt.bpf.o --bridge ./memveil\n",
+        "  sudo memveil qualify --output /tmp/q1 --profile ./my-host.json --object attempt.bpf.o --bridge ./memveil\n",
     )
     .to_string()
 }
@@ -351,29 +353,25 @@ fn covers(kernel: &KernelInfo, doc: &Profile) -> bool {
     select_profile(kernel, std::slice::from_ref(doc)).has_profile
 }
 
-/// Resolve --profile by file then id; `doc_source` reports the exact
+/// Resolve --profile by id then file; `doc_source` reports the exact
 /// file the smoke must resolve. Returns the refusal, or "" resolved.
 fn explicit_doc(
     explicit: &str,
     named: &NamedProfiles,
     profiles_dir: &str,
 ) -> Result<(Profile, String), String> {
-    let path = explicit_profile(profiles_dir, &named.profiles, explicit);
-    if let Ok(doc_bytes) = read_profile_file(&path, "profile", MAX_PROFILE_DOC_BYTES) {
-        match parse_profile_from(&path, &doc_bytes, ORIGIN_FILE) {
-            Ok(doc) => return Ok((doc, path)),
-            Err(e) => return Err(format!("cannot parse --profile: {e}")),
-        }
-    }
-    for (i, profile) in named.profiles.iter().enumerate() {
-        if profile.profile_id == explicit {
-            return Ok((
-                profile.clone(),
-                format!("{profiles_dir}/{}", named.names[i]),
-            ));
-        }
-    }
-    Err(format!("unknown --profile: {explicit}"))
+    let value = explicit_profile(profiles_dir, &named.profiles, explicit);
+    let doc = match named_profile(&named.profiles, &value) {
+        Ok(Some(doc)) => doc,
+        Ok(None) => return Err(format!("unknown --profile: {explicit}")),
+        Err(e) => return Err(format!("cannot parse --profile: {e}")),
+    };
+    let listed = named.profiles.iter().position(|p| p.profile_id == value);
+    let source = match listed {
+        Some(i) => format!("{profiles_dir}/{}", named.names[i]),
+        None => value,
+    };
+    Ok((doc, source))
 }
 
 /// Plan from live interfaces for a noteless doc; never fails.
@@ -485,7 +483,7 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
     let env = detect_environment(&reader);
     let named = match load_profiles_named(profiles_dir) {
         Ok(named) => named,
-        Err(e) => return refuse_plan(format!("cannot load profiles: {e}")),
+        Err(e) => return refuse_plan(format!("{PROFILES_LOAD_PREFIX}{e}")),
     };
     let (doc, source) = if opts.has_profile {
         match explicit_doc(&opts.profile, &named, profiles_dir) {
@@ -787,6 +785,15 @@ fn qualify_failed(detail: &str) -> i64 {
     }
 }
 
+/// Report a missing object file and where to get one.
+fn qualify_no_object(detail: &str) -> i64 {
+    let rc = qualify_failed(detail);
+    match write_stderr_trusted(&no_object_fix("qualify")) {
+        Ok(()) => rc,
+        Err(_) => EXIT_INTERNAL,
+    }
+}
+
 /// Report one usage failure; return EXIT_INVALID.
 fn qualify_misused(detail: &str) -> i64 {
     let line = format!("memveil qualify: {}\n", sanitize_diagnostic(detail));
@@ -1035,7 +1042,7 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
     let snap = open_bridge_snapshot(&bridge);
     let object_path = resolve_object(&opts.object);
     if object_path.is_empty() {
-        return qualify_failed("no object: pass --object PATH");
+        return qualify_no_object("no object: pass --object PATH");
     }
     // Pin the objects before the smoke, like the bridge: the smoke
     // reads through the snapshot aliases and the receipt binds the
@@ -1047,6 +1054,9 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
     let want_caps = opts.capabilities.clone();
     let plan = plan_qualification(root, profiles_dir, opts);
     if !plan.ok {
+        if plan.refusal.starts_with(PROFILES_LOAD_PREFIX) {
+            return profiles_refused("qualify", profiles_dir, &plan.refusal);
+        }
         return qualify_failed(&plan.refusal);
     }
     let mut want_lc = false;
@@ -1067,7 +1077,7 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
     }
     let missing = missing_channel_object(want_lc, want_cp, &lc_object, &cp_object);
     if !missing.is_empty() {
-        return qualify_failed(&missing);
+        return qualify_no_object(&missing);
     }
     let lc_snap = open_object_snapshot(&lc_object);
     let cp_snap = open_object_snapshot(&cp_object);

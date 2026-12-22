@@ -49,6 +49,15 @@ shipped! {
 /// hold no NUL.
 pub const DIR: &str = "\0built-in";
 
+/// True when `value` is the id of a shipped profile: files are named
+/// after their id.
+pub fn is_id(value: &str) -> bool {
+    FILES.iter().any(|(file, _)| {
+        let name = file.rsplit('/').next().unwrap_or(file);
+        name.strip_suffix(".json") == Some(value)
+    })
+}
+
 /// The bytes of `path` when it names a file of this set.
 pub fn read(path: &str) -> Option<&'static [u8]> {
     let name = path.strip_prefix(DIR)?.strip_prefix('/')?;
