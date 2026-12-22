@@ -168,8 +168,8 @@ hooks; an omitted capability keeps the current attempt-only default. Lists
 containing existing capabilities preserve their implicit attempt requirement,
 including mixed journal/ordinary lists. `--journal-object PATH` is an optional
 object override, with normal discovery when absent. An explicitly requested
-unavailable journal refuses with exit 3; journal-only `--device` is invalid
-(exit 2) because conversion scope is global. The flags ship in current help;
+unavailable journal refuses with exit 3; `--device` with any journal selection
+is invalid (exit 2) because conversion scope is global. The flags ship in current help;
 admission of a live journal profile stays planned.
 
 The journal observes admitted `set_memory_decrypted`/`set_memory_encrypted`
