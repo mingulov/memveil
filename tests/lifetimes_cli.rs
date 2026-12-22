@@ -186,6 +186,11 @@ fn live_top_forwards_confidential_profile_selectors() {
     let missing = missing.to_str().expect("profile path is UTF-8");
     for (cap, flag, expected) in [
         (
+            "conversion-journal",
+            "--journal-profile",
+            "journal_profile_not_admitted",
+        ),
+        (
             "host-interfaces",
             "--host-profile",
             "host_profile_not_admitted",
@@ -223,6 +228,14 @@ fn live_top_forwards_confidential_profile_selectors() {
             }
             let result = run(&bin(), &args);
             let stderr = String::from_utf8_lossy(&result.stderr);
+            // Live top has no combined view: it refuses the mixed
+            // journal selection before profile discovery.
+            if verb == "top" && cap == "conversion-journal,object-lifetimes" {
+                assert_eq!(result.status.code(), Some(2), "{stderr}");
+                assert!(stderr.contains("only on its own"), "{stderr}");
+                assert!(!Path::new(output).exists(), "{verb} {cap} created output");
+                continue;
+            }
             assert_eq!(result.status.code(), Some(3), "{verb} {cap}: {stderr}");
             assert!(
                 stderr.contains(&format!("memveil {verb}: {expected}")),
