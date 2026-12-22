@@ -262,7 +262,7 @@ fn nothing_kept_is_a_measured_zero_only_when_complete() {
     assert_eq!(got[0].1, "every-page-shared-while-recording-was-returned");
     assert_eq!(
         got[2].1,
-        "no-return-after-the-end-of-pages-shared-while-recording"
+        "no-page-shared-while-recording-and-before-the-end-was-returned-after-it"
     );
     // Nothing shared is not everything returned.
     let mut none = sharing(Vec::new());

@@ -249,7 +249,8 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
         given_back_late.observed("last-return-after-the-workload-ended");
         if late.ranges == 0 {
             given_back_late.outcome = "measured-zero";
-            given_back_late.reason = "no-return-after-the-end-of-pages-shared-while-recording";
+            given_back_late.reason =
+                "no-page-shared-while-recording-and-before-the-end-was-returned-after-it";
         } else {
             given_back_late.add("returned-pages-in-these-ranges", late.pages);
             given_back_late.add("longest-delay-lower-ns", late.lower_ns);
