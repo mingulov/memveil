@@ -1442,10 +1442,10 @@ fn traversal_readiness_lines(reader: &EvidenceReader, lockdown_mode: &str) -> Ve
         ];
     }
     match crate::capture::direct_map::resolve_inputs(reader) {
-        Ok(_) => vec![
-            "traversal ready: iomem span, 4-level paging, and page-table symbols resolvable"
-                .to_string(),
-        ],
+        Ok(inputs) => vec![format!(
+            "traversal ready: iomem span, {}-level paging, and page-table symbols resolvable",
+            inputs.levels
+        )],
         Err(refusal) => {
             let specific = refusal
                 .detail

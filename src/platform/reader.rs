@@ -657,6 +657,11 @@ fn read_bounded_contained(
     what: &str,
     cap: usize,
 ) -> Result<Vec<u8>, EvidenceError> {
+    drain_fp(open_contained(root, path, what)?, what, cap)
+}
+
+/// Open one contained fixture file as a stream.
+fn open_contained(root: &str, path: &str, what: &str) -> Result<*mut libc::FILE, EvidenceError> {
     let fd = contained_fd(root, path)?;
     // SAFETY: fdopen takes the fd on success; on NULL the fd closes here.
     let fp = unsafe { libc::fdopen(fd, c"rb".as_ptr()) };
@@ -664,7 +669,7 @@ fn read_bounded_contained(
         close_quiet_local(fd);
         return Err(EvidenceError::new(E_IO, format!("{what}: cannot open")));
     }
-    drain_fp(fp, what, cap)
+    Ok(fp)
 }
 
 /// Read one live path, opening first, symlinks followed.
@@ -673,13 +678,18 @@ fn read_bounded_contained(
 /// errno classifies absent versus denied with no access()
 /// probe, so no race sits between check and use.
 fn read_bounded_mapped(path: &str, what: &str, cap: usize) -> Result<Vec<u8>, EvidenceError> {
+    drain_fp(open_mapped(path, what)?, what, cap)
+}
+
+/// Open one live path as a stream; errno classifies failure.
+fn open_mapped(path: &str, what: &str) -> Result<*mut libc::FILE, EvidenceError> {
     let cpath = to_cstr_local(path);
     // SAFETY: NUL-terminated path and mode; errno classifies failure.
     let fp = unsafe { libc::fopen(cpath.as_ptr().cast::<libc::c_char>(), c"rb".as_ptr()) };
     if fp.is_null() {
         return Err(open_errno_error(what));
     }
-    drain_fp(fp, what, cap)
+    Ok(fp)
 }
 
 /// One streamed line consumer: fixed-chunk file reuse.
@@ -716,6 +726,35 @@ pub fn stream_host_lines<S: LineSink>(
     if fp.is_null() {
         return Err(EvidenceError::new(E_IO, format!("{what}: cannot open")));
     }
+    feed_fp_lines(fp, what, cap, sink)
+}
+
+/// Stream one evidence file to a line sink: the opens of
+/// `read_evidence`, the lines and limits of `stream_host_lines`.
+pub fn stream_evidence_lines<S: LineSink>(
+    reader: &EvidenceReader,
+    path: &str,
+    cap: usize,
+    sink: &mut S,
+) -> Result<(), EvidenceError> {
+    if is_denied(reader, path) {
+        return Err(EvidenceError::new(E_DENIED, format!("{path}: denied")));
+    }
+    let fp = if reader.root.is_empty() {
+        open_mapped(path, path)?
+    } else {
+        open_contained(&reader.root, path, path)?
+    };
+    feed_fp_lines(fp, path, cap, sink)
+}
+
+/// Feed one open stream to a line sink; the stream closes on every path.
+fn feed_fp_lines<S: LineSink>(
+    fp: *mut libc::FILE,
+    what: &str,
+    cap: usize,
+    sink: &mut S,
+) -> Result<(), EvidenceError> {
     let mut chunk = [0u8; CHUNK_BYTES];
     let mut acc = Vec::new();
     let mut total = 0usize;

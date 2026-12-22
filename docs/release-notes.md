@@ -9,6 +9,12 @@ SEV-SNP guest shares with the host at the end of a recording that selected
 shows none. Memory shared only through another mapping, such as the kernel
 image, is not counted. See [first run](first-run.md).
 
+The direct-map sweep behind the total covers exactly the RAM of the guest, up to
+16 TiB; it stopped at 32 GiB and counted memory outside RAM at both ends. It
+takes one step per page-table entry instead of one per page, supports 5-level
+page tables, and repeats a sweep, at most twice, when the page tables or the
+memory changed under it. A sweep that still does not add up gives no number.
+
 Fixes to statements that were not true, and to captures the recorder wrote
 but the reader refused:
 

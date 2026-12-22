@@ -190,8 +190,9 @@ fn sweep_step(exposure: &SessionExposure) -> &'static str {
     let Some((row, close)) = closing_row(exposure) else {
         return "The recording has no usable closing sweep. Record again and let it finish.";
     };
-    if close.bounded {
-        return "The sweep reached its limit before the end of this guest's memory. Recording again will not help.";
+    // A sweep that never started has a better reason than its limit.
+    if close.bounded && row.status != "unavailable" {
+        return "The sweep reached its limit, 16 TiB or 30 seconds, before the end of this guest's memory. Recording again under the same load will not help.";
     }
     match (row.status.as_str(), row.reason.as_str()) {
         (_, "access-denied") => {
@@ -201,7 +202,7 @@ fn sweep_step(exposure: &SessionExposure) -> &'static str {
             "The sweep does not support this kernel's page-table layout or cannot find its symbols. Recording again will not help; doctor --capability census names the cause."
         }
         ("unavailable", _) => {
-            "The sweep could not run. Check doctor --capability census before recording again."
+            "The sweep could not run or gave no usable counts. Check doctor --capability census before recording again."
         }
         _ => {
             "The closing sweep has gaps or counts that do not add up. Record again; if it repeats, check doctor --capability census."

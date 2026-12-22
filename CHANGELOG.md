@@ -10,8 +10,11 @@ as the kernel image, is not counted. Other guests are not supported there yet.
 See [first run](docs/first-run.md).
 
 The direct-map sweep refuses when the kernel masks `/proc/iomem`. It used to
-sweep 1 GiB and call the result complete. The assessment's source declarations
-show the closing sweep for `direct-map-census` instead of `ambiguous-source`.
+sweep 1 GiB and call the result complete. It now covers exactly the RAM span,
+up to 16 TiB instead of 32 GiB, takes one step per page-table entry instead of
+one per page, supports 5-level page tables, and repeats a sweep that did not
+add up. The assessment's source declarations show the closing sweep for
+`direct-map-census` instead of `ambiguous-source`.
 
 The conversion journal says it is synthetic only when it is, journal-only and
 host-only captures keep the identified guest technology, and `report` reads a

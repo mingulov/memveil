@@ -5,11 +5,10 @@
 //! missing module fails the build, by design).
 
 use memveil::capture::direct_map::{
-    ClassCounts, SweepPlan, TRAVERSAL_CHUNK_SLOTS, TRAVERSAL_CLASSES, TRAVERSAL_MAX_CALLS,
-    TRAVERSAL_MAX_SLOTS, TRAVERSAL_NAMESPACE, TRAVERSAL_PHASE, TRAVERSAL_SCOPE,
-    TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID, TRAVERSAL_UNIT, TraversalBackend, TraversalGap,
-    TraversalOutcome, build_traversal_coverage, build_traversal_sample, plan_traversal,
-    reconcile_traversals,
+    ClassCounts, SweepPlan, TRAVERSAL_CLASSES, TRAVERSAL_MAX_SLOTS, TRAVERSAL_NAMESPACE,
+    TRAVERSAL_PHASE, TRAVERSAL_SCOPE, TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID, TRAVERSAL_UNIT,
+    TraversalBackend, TraversalGap, TraversalOutcome, build_traversal_coverage,
+    build_traversal_sample, plan_traversal, reconcile_traversals,
 };
 
 fn counts(v4k: u64, v2m: u64, v1g: u64, unmapped: u64, enc: u64) -> ClassCounts {
@@ -204,60 +203,32 @@ fn denied_traversal_omits_unknowns_never_zeroes() {
 
 #[test]
 fn over_budget_span_gaps_honestly() {
-    // Ranges past the visited cap sweep up to the cap and record
-    // the remainder as an explicit quarantined gap: counts stay
-    // exact over visited slots.
-    assert_eq!(TRAVERSAL_CHUNK_SLOTS, 4096);
-    assert_eq!(TRAVERSAL_MAX_CALLS, 2048);
-    assert_eq!(TRAVERSAL_MAX_SLOTS, 8_388_608);
-    assert_eq!(
-        TRAVERSAL_MAX_SLOTS,
-        TRAVERSAL_MAX_CALLS * TRAVERSAL_CHUNK_SLOTS
-    );
-    let plan = plan_traversal(0, TRAVERSAL_MAX_SLOTS + 4096).expect("plan");
-    assert_eq!(plan.end_slot, TRAVERSAL_MAX_SLOTS + 262_144);
-    assert_eq!(plan.end_slot % 262_144, 0);
+    // Ranges past the cap sweep up to the cap; the remainder is
+    // an explicit gap and counts stay exact over visited slots.
+    assert_eq!(TRAVERSAL_MAX_SLOTS * 4096, 16 << 40);
+    let plan = plan_traversal(1, TRAVERSAL_MAX_SLOTS + 1).expect("plan");
+    assert!(!plan.capped);
+    let plan = plan_traversal(1, TRAVERSAL_MAX_SLOTS + 2).expect("plan");
+    assert_eq!(plan.end_slot, TRAVERSAL_MAX_SLOTS + 2);
     assert!(plan.capped);
 }
 
 #[test]
-fn plan_aligns_range_to_pud_and_chunks() {
-    // Range ends round up to PUD alignment and chunks divide the
-    // span, so 2M leaves never straddle a call boundary and 1G
-    // leaves count on the PUD-aligned sighting only.
-    let plan = plan_traversal(0, 1_310_720).expect("plan");
-    assert_eq!(plan.start_slot, 0);
-    assert!(plan.end_slot >= 1_310_720);
-    assert_eq!(plan.end_slot % 262_144, 0);
-    assert_eq!((plan.end_slot - plan.start_slot) % TRAVERSAL_CHUNK_SLOTS, 0);
-    assert_eq!(
-        plan.calls,
-        (plan.end_slot - plan.start_slot) / TRAVERSAL_CHUNK_SLOTS
-    );
+fn plan_keeps_the_exact_range() {
+    let plan = plan_traversal(1, 1_272_321).expect("plan");
+    assert_eq!((plan.start_slot, plan.end_slot), (1, 1_272_321));
+    assert!(plan_traversal(5, 5).is_err());
+    assert!(plan_traversal(0, u64::MAX).is_err());
 }
 
 struct FixtureBackend {
     outcome: TraversalOutcome,
-    calls: u64,
 }
 
 impl TraversalBackend for FixtureBackend {
-    fn sweep(&mut self, plan: &SweepPlan) -> TraversalOutcome {
-        self.calls += plan.calls;
+    fn sweep(&mut self, _plan: &SweepPlan) -> TraversalOutcome {
         self.outcome.clone()
     }
-}
-
-#[test]
-fn backend_drives_planned_chunks() {
-    let plan = plan_traversal(0, 1_310_720).expect("plan");
-    let mut backend = FixtureBackend {
-        outcome: outcome_at(counts(1, 2, 3, 4, 5), 1_000, 2_000),
-        calls: 0,
-    };
-    let got = backend.sweep(&plan);
-    assert_eq!(backend.calls, plan.calls);
-    assert_eq!(got.counts.slots_4k, 1);
 }
 
 #[test]
@@ -786,7 +757,6 @@ fn traversal_window_stamps_both_capture_clock_endpoints() {
     let reader = open_evidence_reader(root.to_str().expect("utf8")).expect("reader opens");
     let mut backend = FixtureBackend {
         outcome: outcome_at(counts(18_906, 2_011, 0, 262_182, 0), 0, 0),
-        calls: 0,
     };
     let mut clock = ScriptedClock {
         next: vec![1_000, 9_000],
@@ -839,4 +809,674 @@ fn join_keys_present_on_rows() {
             "direct-unmapped-slots",
         ]
     );
+}
+
+/// Evidence tree of one synthetic guest; removed on drop.
+struct Guest(std::path::PathBuf);
+
+impl Guest {
+    fn new(name: &str, iomem: &str, flags: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("memveil-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("proc")).expect("proc dir");
+        let guest = Self(root);
+        guest.write("meta.txt", "arch=x86_64\nrelease=7.2.13\neuid=0\n");
+        guest.write("proc/iomem", iomem);
+        guest.write(
+            "proc/cpuinfo",
+            &format!("processor\t: 0\nflags\t\t: fpu {flags}\n\n"),
+        );
+        guest.write("proc/kallsyms", SYMBOLS);
+        guest
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.0.join(name), text).expect(name);
+    }
+
+    fn reader(&self) -> memveil::platform::reader::EvidenceReader {
+        memveil::platform::reader::open_evidence_reader(self.0.to_str().expect("utf8"))
+            .expect("reader opens")
+    }
+
+    fn capture(
+        &self,
+        backend: &mut impl TraversalBackend,
+    ) -> memveil::capture::direct_map::TraversalRecord {
+        memveil::capture::direct_map::capture_traversal(
+            &self.reader(),
+            backend,
+            "prof-1",
+            "ordinary-linux",
+            "direct-map-close",
+            &mut Ticks(0),
+        )
+        .0
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Ticks(u64);
+
+impl memveil::capture::collector::ClockSource for Ticks {
+    fn now(&mut self) -> u64 {
+        self.0 += 1_000;
+        self.0
+    }
+    fn sleep_ms(&mut self, _ms: i64) {}
+}
+
+const SYMBOLS: &str = "ffffffff9a01b000 t init_top_pgt\n\
+    ffffffff9c234000 d page_offset_base\n\
+    ffffffff9d345000 d sme_me_mask\n";
+const SMALL_RAM: &str = "00001000-0009fbff : System RAM\n00100000-13fffffff : System RAM\n";
+
+/// Answers each sweep of the planned span from a script, then in full.
+struct Scripted<F: FnMut(u64, &mut TraversalOutcome)> {
+    sweeps: u64,
+    edit: F,
+}
+
+impl<F: FnMut(u64, &mut TraversalOutcome)> TraversalBackend for Scripted<F> {
+    fn sweep(&mut self, plan: &SweepPlan) -> TraversalOutcome {
+        let span = plan.end_slot - plan.start_slot;
+        let mut outcome = outcome_at(counts(span, 0, 0, 0, 0), 0, 0);
+        outcome.visited_slots = span;
+        outcome.range_slots = span;
+        self.sweeps += 1;
+        (self.edit)(self.sweeps, &mut outcome);
+        outcome
+    }
+}
+
+fn whole_span() -> Scripted<impl FnMut(u64, &mut TraversalOutcome)> {
+    Scripted {
+        sweeps: 0,
+        edit: |_, _| {},
+    }
+}
+
+fn fail_with(outcome: &mut TraversalOutcome, reason: &str) {
+    outcome.complete = false;
+    outcome.gaps.push(TraversalGap {
+        start_slot: 0,
+        end_slot: 512,
+        reason: reason.to_string(),
+    });
+}
+
+#[test]
+fn span_is_exactly_the_ram_span() {
+    let guest = Guest::new("exact-span", SMALL_RAM, "pse");
+    let record = guest.capture(&mut whole_span());
+    assert!(record.outcome.complete);
+    assert_eq!(record.outcome.range_slots, 0x14_0000 - 1);
+}
+
+#[test]
+fn span_above_32_gib_is_complete() {
+    // 16 TiB from the first RAM page, the largest span of one sweep.
+    let guest = Guest::new(
+        "large-span",
+        "00001000-0009fbff : System RAM\n00100000-100000000fff : System RAM\n",
+        "pse",
+    );
+    let record = guest.capture(&mut whole_span());
+    assert!(record.outcome.complete, "{:?}", record.outcome.gaps);
+    assert_eq!(record.outcome.range_slots, 1 << 32);
+    let sample = build_traversal_sample(&record.outcome, "ev-1");
+    sample.validate().expect("sample validates");
+    assert!(!sample.bounded);
+}
+
+#[test]
+fn kallsyms_stops_after_the_last_needed_symbol() {
+    // The symbols come first; what follows is longer than any read cap.
+    let guest = Guest::new("long-kallsyms", SMALL_RAM, "pse");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(guest.0.join("proc/kallsyms"))
+        .and_then(|file| file.set_len(1 << 30))
+        .expect("sparse tail");
+    let inputs = memveil::capture::direct_map::resolve_inputs(&guest.reader()).expect("resolves");
+    assert_eq!(inputs.root, 0xffff_ffff_9a01_b000);
+    assert_eq!(inputs.base, 0xffff_ffff_9c23_4000);
+    assert_eq!(inputs.mask, 0xffff_ffff_9d34_5000);
+}
+
+#[test]
+fn sweep_is_retried_at_most_twice() {
+    let guest = Guest::new("retry", SMALL_RAM, "pse");
+    for reason in ["coverage-mismatch", "chunk-read-failed"] {
+        let mut never = Scripted {
+            sweeps: 0,
+            edit: |_, outcome: &mut TraversalOutcome| fail_with(outcome, reason),
+        };
+        let record = guest.capture(&mut never);
+        assert_eq!(never.sweeps, 3, "{reason}");
+        assert!(!record.outcome.complete);
+        assert!(
+            record
+                .gap_evidence
+                .iter()
+                .any(|line| line.contains("sweep retries: 2")),
+            "{:?}",
+            record.gap_evidence
+        );
+        let mut third = Scripted {
+            sweeps: 0,
+            edit: |n, outcome: &mut TraversalOutcome| {
+                if n < 3 {
+                    fail_with(outcome, reason)
+                }
+            },
+        };
+        let record = guest.capture(&mut third);
+        assert!(record.outcome.complete, "{reason}");
+        assert_eq!(record.gap_evidence, ["direct-map-census: sweep retries: 2"]);
+    }
+    // Neither a clean sweep nor one that ran out of time is repeated.
+    let mut clean = whole_span();
+    assert!(guest.capture(&mut clean).gap_evidence.is_empty());
+    assert_eq!(clean.sweeps, 1);
+    let mut late = Scripted {
+        sweeps: 0,
+        edit: |_, outcome: &mut TraversalOutcome| fail_with(outcome, "over-budget"),
+    };
+    guest.capture(&mut late);
+    assert_eq!(late.sweeps, 1);
+}
+
+#[test]
+fn memory_added_during_the_sweep_is_not_missed() {
+    // A sweep of the old span is not the state of the grown guest.
+    let guest = Guest::new("hotplug", SMALL_RAM, "pse");
+    let grow = |to: u64| {
+        guest.write(
+            "proc/iomem",
+            &format!("00001000-0009fbff : System RAM\n00100000-{to:x} : System RAM\n"),
+        )
+    };
+    let mut once = Scripted {
+        sweeps: 0,
+        edit: |n, _: &mut TraversalOutcome| {
+            if n == 1 {
+                grow(0x1_7fff_ffff)
+            }
+        },
+    };
+    let record = guest.capture(&mut once);
+    assert_eq!(once.sweeps, 2);
+    assert!(record.outcome.complete);
+    assert_eq!(record.outcome.range_slots, 0x18_0000 - 1);
+    let mut always = Scripted {
+        sweeps: 0,
+        edit: |n, _: &mut TraversalOutcome| grow(0x1_ffff_ffff + (n << 30)),
+    };
+    let record = guest.capture(&mut always);
+    assert_eq!(always.sweeps, 3);
+    assert!(!record.outcome.complete);
+    let sample = build_traversal_sample(&record.outcome, "ev-1");
+    assert!(sample.counts.is_empty(), "no number for a moving guest");
+}
+
+use memveil::capture::direct_map::{CounterRestore, SweepProbe, drive_sweep};
+use memveil_ebpf_common::{
+    DmConfig, DmLevel, DmStep, DmWalk, MV_DM_CHUNK_SLOTS, MV_DM_CNT_1G, MV_DM_CNT_2M, MV_DM_CNT_4K,
+    MV_DM_CNT_CALLS, MV_DM_CNT_ENC, MV_DM_CNT_LEN, MV_DM_CNT_UNMAPPED, dm_advance, dm_step,
+};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+const MARK: u64 = 1 << 51;
+const TABLE: u64 = 0x63;
+const LARGE: u64 = 0x80;
+const PAGES_2M: u64 = 512;
+const PAGES_1G: u64 = 512 * 512;
+const PAGES_512G: u64 = 512 * PAGES_1G;
+const LEVELS: [(DmLevel, u32); 5] = [
+    (DmLevel::Pgd, 48),
+    (DmLevel::P4d, 39),
+    (DmLevel::Pud, 30),
+    (DmLevel::Pmd, 21),
+    (DmLevel::Pte, 12),
+];
+
+/// Page tables of one synthetic guest, in plain memory.
+struct Tables {
+    walk: DmWalk,
+    pages: HashSet<u64>,
+    words: HashMap<u64, u64>,
+    next: u64,
+}
+
+impl Tables {
+    /// `slide` moves the direct map by whole GiB, as KASLR does.
+    fn new(levels: u16, slide: u64) -> Self {
+        let base = if levels == 5 {
+            0xff11_0000_0000_0000
+        } else {
+            0xffff_8880_0000_0000
+        } + (slide << 30);
+        let root = 0xffff_ffff_9a01_b000;
+        Self {
+            walk: DmWalk {
+                root,
+                base,
+                mask: MARK,
+                levels,
+            },
+            pages: HashSet::from([root]),
+            words: HashMap::new(),
+            next: 0x2000_0000_0000,
+        }
+    }
+
+    /// Address of the entry for `slot` at `level`; tables above are made.
+    fn at(&mut self, slot: u64, level: DmLevel) -> u64 {
+        let vaddr = self.walk.base + slot * 4096;
+        let mut table = self.walk.root;
+        for (here, shift) in LEVELS {
+            if here == DmLevel::Pgd && self.walk.levels == 4 {
+                continue;
+            }
+            let at = table + (vaddr >> shift & 511) * 8;
+            if here == level {
+                return at;
+            }
+            let entry = self.words.get(&at).copied().unwrap_or(0);
+            table = if entry == 0 {
+                self.next += 4096;
+                self.words.insert(at, self.next | TABLE | MARK);
+                self.pages.insert(self.walk.base + self.next);
+                self.walk.base + self.next
+            } else {
+                self.walk.base + (entry & !MARK & !0xfff)
+            };
+        }
+        unreachable!("no such level");
+    }
+
+    fn map(&mut self, slot: u64, level: DmLevel, marked: bool) {
+        let at = self.at(slot, level);
+        let large = if level == DmLevel::Pte { 0 } else { LARGE };
+        let mark = if marked { MARK } else { 0 };
+        self.words.insert(at, (slot * 4096) | TABLE | large | mark);
+    }
+
+    fn read(&self, addr: u64) -> Option<u64> {
+        self.pages
+            .contains(&(addr & !0xfff))
+            .then(|| self.words.get(&addr).copied().unwrap_or(0))
+    }
+
+    fn step(&self, slot: u64, end: u64) -> Option<DmStep> {
+        dm_advance(&self.walk, slot, end, |addr| self.read(addr))
+    }
+
+    /// Class totals of `[start, end)`, `stride` pages at a time at most.
+    fn count(&self, start: u64, end: u64, stride: u64) -> [u64; MV_DM_CNT_LEN] {
+        let mut totals = [0; MV_DM_CNT_LEN];
+        let mut slot = start;
+        while slot < end {
+            let step = self
+                .step(slot, end.min(slot.saturating_add(stride)))
+                .expect("readable");
+            totals[step.class] += step.pages;
+            if step.marked {
+                totals[MV_DM_CNT_ENC] += step.pages;
+            }
+            totals[MV_DM_CNT_CALLS] += 1;
+            slot += step.pages;
+        }
+        assert_eq!(slot, end);
+        totals
+    }
+}
+
+/// 2 GiB: a hole, 4K pages, 2M leaves, a missing table and a 1G leaf.
+fn mixed(levels: u16, slide: u64) -> Tables {
+    let mut tables = Tables::new(levels, slide);
+    for slot in 0..PAGES_2M {
+        if slot % 7 != 0 {
+            tables.map(slot, DmLevel::Pte, slot % 3 != 0);
+        }
+    }
+    for leaf in 1..400 {
+        if leaf % 5 != 0 {
+            tables.map(leaf * PAGES_2M, DmLevel::Pmd, leaf % 4 != 0);
+        }
+    }
+    tables.map(PAGES_1G, DmLevel::Pud, true);
+    tables
+}
+
+#[test]
+fn leaf_step_matches_slot_step() {
+    for (levels, slide) in [(4, 0), (4, 3), (5, 0), (5, 700)] {
+        let tables = mixed(levels, slide);
+        for (start, end) in [
+            (0, 3 * PAGES_2M),
+            (700, 21 * PAGES_2M + 1),
+            (399 * PAGES_2M + 9, 401 * PAGES_2M + 9),
+            (511 * PAGES_2M + 3, PAGES_1G + 700),
+            (2 * PAGES_1G - 5, 2 * PAGES_1G + 700),
+        ] {
+            let (fast, slow) = (
+                tables.count(start, end, u64::MAX),
+                tables.count(start, end, 1),
+            );
+            let mapped = |t: &[u64]| t[MV_DM_CNT_4K] + t[MV_DM_CNT_2M] + t[MV_DM_CNT_1G];
+            assert_eq!(mapped(&fast), mapped(&slow));
+            assert_eq!(fast[MV_DM_CNT_UNMAPPED], slow[MV_DM_CNT_UNMAPPED]);
+            assert_eq!(fast[MV_DM_CNT_ENC], slow[MV_DM_CNT_ENC]);
+            assert_eq!(mapped(&fast) + fast[MV_DM_CNT_UNMAPPED], end - start);
+            assert_eq!(slow[MV_DM_CNT_CALLS], end - start);
+            assert!(fast[MV_DM_CNT_CALLS] < 1200, "{}", fast[MV_DM_CNT_CALLS]);
+        }
+        // Counted by hand from the layout above.
+        let all = tables.count(0, 2 * PAGES_1G, u64::MAX);
+        assert_eq!(all[MV_DM_CNT_4K], 512 - 74);
+        assert_eq!(all[MV_DM_CNT_2M], (399 - 79) * PAGES_2M);
+        assert_eq!(all[MV_DM_CNT_1G], PAGES_1G);
+        assert_eq!(all[MV_DM_CNT_UNMAPPED], 74 + (79 + 112) * PAGES_2M);
+    }
+}
+
+#[test]
+fn step_from_the_middle_of_a_leaf_counts_only_the_rest() {
+    assert_eq!(dm_step(0, DmLevel::Pte), 1);
+    assert_eq!(dm_step(511, DmLevel::Pte), 1);
+    assert_eq!(dm_step(0, DmLevel::Pmd), 512);
+    assert_eq!(dm_step(100, DmLevel::Pmd), 412);
+    assert_eq!(dm_step(0, DmLevel::Pud), 262_144);
+    assert_eq!(dm_step(262_143, DmLevel::Pud), 1);
+    for level in [DmLevel::P4d, DmLevel::Pgd] {
+        assert_eq!(dm_step(0, level), 134_217_728);
+        assert_eq!(dm_step(134_217_728 * 3 + 5, level), 134_217_723);
+    }
+    let mut tables = Tables::new(4, 1);
+    tables.map(0, DmLevel::Pmd, true);
+    tables.map(PAGES_1G, DmLevel::Pud, true);
+    // A leaf cut by either end is not a whole leaf: its pages count one by one.
+    let cut = |slot, end, pages| {
+        let step = tables.step(slot, end).expect("mapped");
+        assert_eq!(
+            (step.class, step.pages, step.marked),
+            (MV_DM_CNT_4K, pages, true)
+        );
+    };
+    cut(100, PAGES_1G, 412);
+    cut(0, 511, 511);
+    cut(100, 101, 1);
+    cut(PAGES_1G + 1, 2 * PAGES_1G, PAGES_1G - 1);
+    cut(PAGES_1G, 2 * PAGES_1G - 1, PAGES_1G - 1);
+    let whole = tables.step(PAGES_1G, 2 * PAGES_1G).expect("mapped");
+    assert_eq!((whole.class, whole.pages), (MV_DM_CNT_1G, PAGES_1G));
+}
+
+#[test]
+fn a_hole_ends_where_its_entry_ends() {
+    // The direct map slides by whole GiB, so a 512 GiB entry does not end at a
+    // multiple of 512 GiB of memory. The page after the hole must be seen.
+    for (levels, slide) in [(4, 0), (4, 3), (4, 511), (5, 3)] {
+        let mut tables = Tables::new(levels, slide);
+        tables.map(0, DmLevel::Pud, true);
+        let after = PAGES_512G - slide * PAGES_1G;
+        tables.map(after, DmLevel::Pte, false);
+        if after > PAGES_1G {
+            tables.map(after - PAGES_1G, DmLevel::Pud, true);
+        }
+        // Leave one whole upper entry empty, then map again.
+        let far = after + 2 * PAGES_512G;
+        tables.map(far, DmLevel::Pmd, false);
+        let totals = tables.count(0, far + PAGES_2M, u64::MAX);
+        assert_eq!(totals[MV_DM_CNT_4K], 1, "slide {slide}");
+        assert_eq!(totals[MV_DM_CNT_2M], PAGES_2M, "slide {slide}");
+    }
+}
+
+#[test]
+fn five_level_index_uses_the_extra_table() {
+    let five = mixed(5, 3);
+    assert_eq!(
+        five.count(0, 2 * PAGES_1G, u64::MAX),
+        mixed(4, 3).count(0, 2 * PAGES_1G, u64::MAX)
+    );
+    // The same tables read with one level too few never give a page.
+    let mut wrong = mixed(5, 3);
+    wrong.walk.levels = 4;
+    for slot in [0, 1, PAGES_2M, PAGES_1G] {
+        let step = wrong.step(slot, 2 * PAGES_1G);
+        assert!(step.is_none_or(|s| s.class == MV_DM_CNT_UNMAPPED));
+    }
+}
+
+#[test]
+fn a_table_freed_while_it_is_read_is_not_counted() {
+    // Whichever read the change comes before, the answer is the old state, the
+    // new state or none. An emptied table must not read as memory not mapped.
+    for levels in [4, 5] {
+        for change_at in 0..12 {
+            let mut old = Tables::new(levels, 3);
+            old.map(5, DmLevel::Pte, true);
+            let pte = old.at(5, DmLevel::Pte);
+            let pmd = old.at(5, DmLevel::Pmd);
+            let reads = Cell::new(0);
+            let read = |addr: u64| {
+                let n = reads.replace(reads.get() + 1);
+                if n < change_at {
+                    return old.read(addr);
+                }
+                match addr {
+                    // The range became one large leaf; its old table is zeroed.
+                    at if at == pmd => Some(TABLE | LARGE | MARK),
+                    at if at == pte => Some(0),
+                    at => old.read(at),
+                }
+            };
+            if let Some(step) = dm_advance(&old.walk, 5, PAGES_2M, read) {
+                assert_ne!(step.class, MV_DM_CNT_UNMAPPED, "change at {change_at}");
+                assert!(step.marked);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_entry_for_another_page_is_not_counted() {
+    // A reused table holds entries of someone else.
+    let mut tables = Tables::new(4, 0);
+    tables.map(5, DmLevel::Pte, true);
+    let at = tables.at(5, DmLevel::Pte);
+    tables.words.insert(at, (6 * 4096) | TABLE | MARK);
+    assert!(tables.step(5, 6).is_none());
+    // The attribute bit of a large leaf is not part of its address.
+    tables.map(PAGES_2M, DmLevel::Pmd, true);
+    let at = tables.at(PAGES_2M, DmLevel::Pmd);
+    *tables.words.get_mut(&at).unwrap() |= 1 << 12;
+    assert!(tables.step(PAGES_2M, 2 * PAGES_2M).is_some());
+    // The upper levels have no large leaves.
+    for (levels, level) in [(4, DmLevel::P4d), (5, DmLevel::P4d), (5, DmLevel::Pgd)] {
+        let mut tables = Tables::new(levels, 0);
+        tables.map(5, DmLevel::Pte, true);
+        assert!(tables.step(5, 6).is_some());
+        let at = tables.at(0, level);
+        *tables.words.get_mut(&at).unwrap() |= LARGE;
+        assert!(tables.step(5, 6).is_none(), "{levels} {level:?}");
+    }
+}
+
+/// Runs the probe's step over synthetic tables behind the driver.
+struct FakeProbe {
+    tables: Tables,
+    cfg: Option<DmConfig>,
+    totals: [u64; MV_DM_CNT_LEN],
+    tick: Duration,
+    now: Duration,
+}
+
+impl FakeProbe {
+    fn new(tables: Tables) -> Self {
+        Self {
+            tables,
+            cfg: None,
+            totals: [0; MV_DM_CNT_LEN],
+            tick: Duration::ZERO,
+            now: Duration::ZERO,
+        }
+    }
+
+    fn sweep(&mut self, start: u64, end: u64) -> TraversalOutcome {
+        let plan = plan_traversal(start, end).expect("plan");
+        drive_sweep(&plan, self, &mut |_| {}).expect("sweep runs")
+    }
+}
+
+impl CounterRestore for FakeProbe {
+    fn restore(&mut self, snapshot: &[u64; MV_DM_CNT_LEN]) -> bool {
+        self.totals = *snapshot;
+        true
+    }
+}
+
+impl SweepProbe for FakeProbe {
+    fn totals(&mut self) -> Option<[u64; MV_DM_CNT_LEN]> {
+        Some(self.totals)
+    }
+    fn config(&mut self) -> Option<DmConfig> {
+        self.cfg
+    }
+    fn install(&mut self, cfg: &DmConfig) -> bool {
+        self.cfg = Some(*cfg);
+        true
+    }
+    fn run(&mut self) -> Option<u32> {
+        self.now += self.tick;
+        let cfg = self.cfg.as_mut()?;
+        let mut slot = cfg.cursor;
+        for _ in 0..MV_DM_CHUNK_SLOTS {
+            if slot >= cfg.end {
+                break;
+            }
+            let Some(step) = self.tables.step(slot, cfg.end) else {
+                cfg.fail_slot = slot;
+                return Some(u32::MAX);
+            };
+            self.totals[step.class] += step.pages;
+            if step.marked {
+                self.totals[MV_DM_CNT_ENC] += step.pages;
+            }
+            slot += step.pages;
+        }
+        cfg.cursor = slot;
+        self.totals[MV_DM_CNT_CALLS] += 1;
+        Some(u32::from(slot >= cfg.end))
+    }
+    fn elapsed(&mut self) -> Duration {
+        self.now
+    }
+}
+
+#[test]
+fn a_16_tib_guest_adds_up() {
+    let mut tables = Tables::new(4, 5);
+    for leaf in 0..16_384 {
+        tables.map(leaf * PAGES_1G, DmLevel::Pud, leaf % 2 == 0);
+    }
+    let end = 1 << 32;
+    let got = FakeProbe::new(tables).sweep(0, end);
+    assert!(got.complete);
+    assert_eq!((got.visited_slots, got.range_slots), (end, end));
+    assert_eq!(got.counts, counts(0, 0, 16_384, 0, 1 << 31));
+    // One page more is one page not swept.
+    let plan = plan_traversal(1, end + 2).expect("plan");
+    assert!(plan.capped);
+}
+
+#[test]
+fn unreadable_table_is_a_gap_and_the_rest_is_counted() {
+    // Block 0 fails on its first page, block 450 after a call counted others.
+    for block in [0, 450] {
+        let mut tables = mixed(4, 0);
+        tables.map(block * PAGES_2M, DmLevel::Pte, true);
+        let pte = tables.at(block * PAGES_2M, DmLevel::Pte);
+        tables.pages.remove(&(pte & !0xfff));
+        let got = FakeProbe::new(tables).sweep(1, 2 * PAGES_1G);
+        assert!(!got.complete);
+        assert_eq!(got.gaps.len(), 1);
+        assert_eq!(got.gaps[0].reason, "chunk-read-failed");
+        let gap_end = (block + 1) * PAGES_2M;
+        assert_eq!((got.gaps[0].start_slot, got.gaps[0].end_slot), (1, gap_end));
+        assert_eq!(got.visited_slots, 2 * PAGES_1G - gap_end);
+        assert_eq!(got.range_slots, 2 * PAGES_1G - 1);
+        assert_eq!(got.counts.leaves_1g, 1);
+    }
+}
+
+#[test]
+fn sweep_out_of_time_reports_the_rest() {
+    let mut tables = Tables::new(4, 0);
+    for slot in 0..5 * PAGES_2M * 8 {
+        tables.map(slot, DmLevel::Pte, true);
+    }
+    let end = 5 * PAGES_2M * 8;
+    let mut probe = FakeProbe::new(tables);
+    probe.tick = Duration::from_secs(11);
+    let got = probe.sweep(0, end);
+    assert!(!got.complete);
+    // Three calls start within 30 s.
+    assert_eq!(got.visited_slots, 3 * 4096);
+    assert_eq!(got.range_slots, 3 * 4096);
+    assert_eq!(got.gaps.len(), 1);
+    assert_eq!(got.gaps[0].reason, "over-budget");
+    assert_eq!(
+        (got.gaps[0].start_slot, got.gaps[0].end_slot),
+        (3 * 4096, end)
+    );
+    assert!(build_traversal_sample(&got, "ev-1").bounded);
+    let coverage = build_traversal_coverage(&got, "prof-1", "sev-snp", "ev-1");
+    assert_eq!(coverage.status, "partial");
+}
+
+#[test]
+fn hopeless_sweep_stops_early() {
+    // Every table is unreadable: do not try each 2 MiB of a large guest.
+    let mut tables = Tables::new(4, 0);
+    tables.pages.clear();
+    let mut probe = FakeProbe::new(tables);
+    probe.tick = Duration::from_millis(1);
+    let got = probe.sweep(0, 1 << 32);
+    assert!(!got.complete);
+    assert_eq!(got.visited_slots, 0);
+    assert!(probe.now < Duration::from_millis(100), "{:?}", probe.now);
+    let rest = got.gaps.last().expect("rest");
+    assert_eq!(
+        (rest.reason.as_str(), rest.end_slot),
+        ("too-many-gaps", 1 << 32)
+    );
+}
+
+#[test]
+fn nothing_mapped_is_not_a_result() {
+    let got = FakeProbe::new(Tables::new(4, 0)).sweep(0, PAGES_1G);
+    assert!(!got.complete);
+    assert_eq!(got.visited_slots, 0);
+    assert_eq!(got.gaps[0].reason, "coverage-mismatch");
+}
+
+#[test]
+fn whole_and_cut_leaves_add_up_in_the_recorded_classes() {
+    let got = FakeProbe::new(mixed(5, 9)).sweep(PAGES_2M + 12, 2 * PAGES_1G - 7);
+    assert!(got.complete);
+    let c = &got.counts;
+    assert_eq!(c.leaves_2m, 399 - 79 - 1);
+    assert_eq!(c.leaves_1g, 0);
+    assert_eq!(c.slots_4k, 500 + PAGES_1G - 7);
+    assert_eq!(c.slots_4k + c.leaves_2m * 512 + c.unmapped, got.range_slots);
 }
