@@ -38,9 +38,8 @@ pub const BPF_OBJECTS: [&str; 3] = [
 /// Installed destination of one bundle member in .deb/.rpm.
 ///
 /// Port of the deb packager mapping (and the reverse of the rpm
-/// spec check): binary, closure lib, BPF inspection copies,
-/// profiles, docs plus worked examples, and every license/notice
-/// text each have exactly one FHS destination. Anything else
+/// spec check): binary, BPF inspection copies, profiles, docs
+/// plus worked examples, and every license/notice text each have exactly one FHS destination. Anything else
 /// fails closed.
 pub fn installed_file_path(name: &str) -> Result<String, String> {
     if name.is_empty() || name.starts_with('/') {
@@ -67,7 +66,7 @@ pub fn installed_file_path(name: &str) -> Result<String, String> {
     {
         return Ok(format!("usr/share/doc/memveil/{name}"));
     }
-    if name == "bin/memveil" || name.starts_with("lib/memveil/") {
+    if name == "bin/memveil" {
         return Ok(format!("usr/{name}"));
     }
     if let Some(rest) = name.strip_prefix("bpf/") {
@@ -110,8 +109,8 @@ pub struct ManifestFacts {
     pub cargo_version: String,
     /// rustc version that built the release.
     pub rustc_version: String,
-    /// Host system library names.
-    pub system_libs: Vec<String>,
+    /// Runtime components linked in with the crates.
+    pub static_runtime: Vec<CratePin>,
     /// Staged file hashes (`files` map).
     pub files: BTreeMap<String, String>,
 }
@@ -682,7 +681,7 @@ pub fn manifest_facts(manifest_text: &str) -> Result<ManifestFacts, String> {
          print('rustc_ver=' + str(((d.get('toolchain') or {{}}).get('rustc') or {{}}).get('version') or ''))\n\
          [print('CRATE %s|%s|%s|%s' % (c.get('name'), c.get('version'), c.get('license'), c.get('source'))) for c in (d.get('cargo') or {{}}).get('crates', [])]\n\
          [print('ECRATE %s|%s|%s|%s' % (c.get('name'), c.get('version'), c.get('license'), c.get('source'))) for c in (d.get('cargo') or {{}}).get('ebpf_crates', [])]\n\
-         [print('SYS ' + s) for s in d.get('system_libraries', [])]\n\
+         [print('STATIC %s|%s|%s' % (c.get('name'), c.get('version'), c.get('license'))) for c in d.get('static_runtime', [])]\n\
          [print('FILE %s|%s' % (k, v)) for k, v in sorted((d.get('files') or {{}}).items())]\n"
     );
     let out = run("python3", &["-c", &probe], None);
@@ -702,7 +701,7 @@ pub fn manifest_facts(manifest_text: &str) -> Result<ManifestFacts, String> {
         ebpf_crates: Vec::new(),
         cargo_version: String::new(),
         rustc_version: String::new(),
-        system_libs: Vec::new(),
+        static_runtime: Vec::new(),
         files: BTreeMap::new(),
     };
     for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -724,8 +723,8 @@ pub fn manifest_facts(manifest_text: &str) -> Result<ManifestFacts, String> {
             facts.crates.push(parse_crate(value));
         } else if let Some(value) = line.strip_prefix("ECRATE ") {
             facts.ebpf_crates.push(parse_crate(value));
-        } else if let Some(value) = line.strip_prefix("SYS ") {
-            facts.system_libs.push(value.to_string());
+        } else if let Some(value) = line.strip_prefix("STATIC ") {
+            facts.static_runtime.push(parse_crate(value));
         } else if let Some(value) = line.strip_prefix("FILE ") {
             let mut parts = value.splitn(2, '|');
             if let (Some(key), Some(digest)) = (parts.next(), parts.next()) {
@@ -759,13 +758,17 @@ const SPDX_VERSION: &str = "SPDX-2.3";
 /// the packages copy from the bundle), reconciled with the
 /// full-closure verifier: a 12-entry subset would fail it. Like
 /// the retained port, only the creation timestamp varies between
-/// runs. Refuses to overwrite an existing output.
+/// runs. Refuses to overwrite an existing output. The document
+/// names the four published packages; `bundle` is only the input
+/// they were made from.
 #[allow(clippy::too_many_arguments)]
 pub fn emit_frozen(
     manifest_path: &Path,
     bundle: &Path,
     deb: &Path,
     rpm: &Path,
+    archive: &Path,
+    program: &Path,
     lock: &Path,
     ebpf_lock: &Path,
     out: &Path,
@@ -776,6 +779,8 @@ pub fn emit_frozen(
         (bundle, "--bundle"),
         (deb, "--deb"),
         (rpm, "--rpm"),
+        (archive, "--archive"),
+        (program, "--program"),
         (lock, "--lock"),
     ] {
         if !path.is_file() {
@@ -806,6 +811,9 @@ pub fn emit_frozen(
         ));
     }
     let payload = collect_full(bundle, deb, rpm, &text)?;
+    if payload.get("bundle/bin/memveil") != Some(&sha256_file(program)?) {
+        return Err("sbom: --program differs from the packaged program".to_string());
+    }
     let lock_entries = cargo_lock_packages(lock)?;
     let ebpf_entries = cargo_lock_packages(ebpf_lock)?;
     let mut checksums: BTreeMap<(String, String), String> = BTreeMap::new();
@@ -823,7 +831,18 @@ pub fn emit_frozen(
         }
     }
     let created = stamp_created(created)?;
-    let doc = render(&facts, &payload, &checksums, &created, bundle, deb, rpm)?;
+    let doc = render(
+        &facts,
+        &payload,
+        &checksums,
+        &created,
+        [
+            ("archive", archive),
+            ("program", program),
+            ("deb", deb),
+            ("rpm", rpm),
+        ],
+    )?;
     write_once_bytes(out, doc.as_bytes())
 }
 
@@ -976,15 +995,12 @@ fn checksum_entry(sha: &str) -> String {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render(
     facts: &ManifestFacts,
     payload: &BTreeMap<String, String>,
     checksums: &BTreeMap<(String, String), String>,
     created: &str,
-    bundle: &Path,
-    deb: &Path,
-    rpm: &Path,
+    containers: [(&str, &Path); 4],
 ) -> Result<String, String> {
     let doc_id = spdx_id(&["DOCUMENT"]);
     let root_id = spdx_id(&["Package", "memveil", &facts.engine]);
@@ -1094,39 +1110,27 @@ fn render(
             json_escape(&id)
         ));
     }
-    if !facts.system_libs.is_empty() {
-        let id = spdx_id(&["Package", "system-libraries"]);
-        let mut libs: Vec<String> = facts.system_libs.clone();
-        libs.sort();
-        let refs: Vec<String> = libs
-            .iter()
-            .map(|name| {
-                format!(
-                    "{{\"referenceCategory\": \"OTHER\", \"referenceType\": \
-                     \"soname\", \"referenceLocator\": {}}}",
-                    json_escape(name)
-                )
-            })
-            .collect();
+    for part in &facts.static_runtime {
+        let id = spdx_id(&["Package", "static", &part.name]);
         package_entries.push(format!(
-            "{{\"SPDXID\": {}, \"name\": \"system-libraries\", \
-             \"versionInfo\": \"NOASSERTION\", \"supplier\": \"NOASSERTION\", \
-             \"downloadLocation\": \"NOASSERTION\", \"filesAnalyzed\": false, \
-             \"licenseConcluded\": \"NOASSERTION\", \
-             \"licenseDeclared\": \"NOASSERTION\", \
-             \"copyrightText\": \"NOASSERTION\", \
-             \"externalRefs\": [{}]}}",
+            "{{\"SPDXID\": {}, \"name\": {}, \"versionInfo\": {}, \
+             \"supplier\": \"NOASSERTION\", \"downloadLocation\": \"NOASSERTION\", \
+             \"filesAnalyzed\": false, \"licenseConcluded\": {}, \
+             \"licenseDeclared\": {}, \"copyrightText\": \"NOASSERTION\"}}",
             json_escape(&id),
-            refs.join(", ")
+            json_escape(&part.name),
+            json_escape(&part.version),
+            json_escape(&part.license),
+            json_escape(&part.license)
         ));
         rel_entries.push(format!(
-            "{{\"spdxElementId\": {}, \"relationshipType\": \"DEPENDS_ON\", \
+            "{{\"spdxElementId\": {}, \"relationshipType\": \"STATIC_LINK\", \
              \"relatedSpdxElement\": {}}}",
             json_escape(&root_id),
             json_escape(&id)
         ));
     }
-    for (kind, path) in [("bundle", bundle), ("deb", deb), ("rpm", rpm)] {
+    for (kind, path) in containers {
         let id = spdx_id(&["Package", "container", kind]);
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(kind);
         package_entries.push(format!(
@@ -1174,7 +1178,6 @@ mod tests {
     fn installed_paths_match_packagers() {
         let cases = [
             ("bin/memveil", "usr/bin/memveil"),
-            ("lib/memveil/libx.so.1", "usr/lib/memveil/libx.so.1"),
             (
                 "bpf/swiotlb_attempt.bpf.o",
                 "usr/lib/memveil/swiotlb_attempt.bpf.o",
@@ -1213,6 +1216,7 @@ mod tests {
             "../escape",
             "a/../b",
             "lib/other.so",
+            "lib/memveil/libx.so.1",
         ] {
             assert!(installed_file_path(bad).is_err(), "{bad}");
         }
@@ -1252,7 +1256,8 @@ mod tests {
                                    "license": "MIT",
                                    "source": "registry+x"}],
                        "ebpf_crates": []},
-            "system_libraries": ["libc.so.6"],
+            "static_runtime": [{"name": "musl", "version": "1.2.5",
+                                "license": "MIT"}],
             "files": {"bin/memveil": "ff"}
         }"#;
         let facts = manifest_facts(text).expect("facts");
@@ -1260,7 +1265,9 @@ mod tests {
         assert_eq!(facts.revision, "abc");
         assert_eq!(facts.crates.len(), 1);
         assert_eq!(facts.crates[0].name, "aya");
-        assert_eq!(facts.system_libs, vec!["libc.so.6".to_string()]);
+        assert_eq!(facts.static_runtime.len(), 1);
+        assert_eq!(facts.static_runtime[0].name, "musl");
+        assert_eq!(facts.static_runtime[0].license, "MIT");
         assert_eq!(
             facts.files.get("bin/memveil").map(String::as_str),
             Some("ff")

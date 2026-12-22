@@ -32,9 +32,7 @@ library hiding fixture (no pixi toolchain on Rust main; the
 no-pixi test pins its absence instead), the missing-bridge
 denial (no bridge discovery in the Rust package), the
 shipped-manuals check (man pages ship in the FHS packages
-only, covered by the Rust suites), and the runtime
-provenance payload check (folded into the release-runtime
-provenance port to keep one owner).
+only, covered by the Rust suites).
 """
 
 import hashlib
@@ -60,7 +58,6 @@ VALID_EMPTY = os.environ.get(
 
 REQUIRED = (
     "bin/memveil",
-    "lib/memveil/libgcc_s.so.1",
     "bpf/swiotlb_attempt.bpf.o",
     "bpf/swiotlb_lifecycle.bpf.o",
     "bpf/swiotlb_copy.bpf.o",
@@ -85,6 +82,7 @@ REQUIRED = (
     "THIRD-PARTY-NOTICES.md",
     "licenses/GPL-3.0.txt",
     "licenses/RUNTIME.LIBRARY.EXCEPTION",
+    "licenses/toolchain/musl-COPYRIGHT",
     "MANIFEST.json",
 )
 
@@ -111,7 +109,6 @@ def bundle(tmp_path_factory):
         tar.extractall(dest)
     root = dest / top
     for rel in ("bin/memveil",
-                "lib/memveil/libgcc_s.so.1",
                 "bpf/swiotlb_attempt.bpf.o",
                 "MANIFEST.json"):
         assert (root / rel).exists(), "bundle lacks %s" % rel
@@ -281,21 +278,11 @@ def test_cleanroom_no_pixi():
 def test_replay_audited_cleanroom(bundle, tmp_path):
     if not shutil.which("strace"):
         pytest.fail("strace is required for the syscall audit")
-    if not shutil.which("ldd"):
-        pytest.fail("ldd is required for the closure proof")
     root, _ = bundle
     binary = str(root / "bin" / "memveil")
     cap = str(root / "examples" / "real-capture")
     trace = str(tmp_path / "trace.log")
     env = {"PATH": "/usr/bin:/bin"}
-    # ldd must resolve the closure lib from the bundle.
-    proc = run("ldd", binary, env=env, cwd="/")
-    assert proc.returncode == 0, proc.stderr
-    assert "not found" not in proc.stdout, proc.stdout
-    hits = [line for line in proc.stdout.splitlines()
-            if "libgcc_s.so.1" in line]
-    assert len(hits) == 1, proc.stdout
-    assert "/bin/../lib/" in hits[0], hits[0]
     # Replay under the audit: scrubbed env, foreign cwd.
     proc = run("strace", "-f", "-o", trace, "-e",
                "trace=openat,open,openat2,socket,connect,"
@@ -311,6 +298,8 @@ def test_replay_audited_cleanroom(bundle, tmp_path):
         "replay attempted a development runtime path"
     assert os.path.realpath(ROOT) not in text, \
         "replay attempted a checkout path"
+    # A static program opens no shared library at all.
+    assert ".so" not in text, "replay opened a shared library"
     violations = audit_trace(
         text, "/", os.path.realpath(ROOT))
     assert violations == [], violations

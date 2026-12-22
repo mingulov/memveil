@@ -13,9 +13,9 @@ runtime memory sharing for confidential computing research.
 Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
 See the [capability table](support.md#capabilities-by-mode) for each source.
 
-The GNU tarball below uses the host libc and dynamic loader plus
-bundled libgcc. The [portable bundle](portable-quickstart.md) needs
-no host libc. Both can replay offline without a compiler or root.
+The archive below holds one static program: no host libc, compiler
+or root is needed to replay offline. The [portable
+quickstart](portable-quickstart.md) shows how to verify it.
 See [package installation](install.md) for Debian and RPM.
 
 The first run needs no qualification: inspect the host
@@ -26,13 +26,13 @@ extra lifecycle/copy channels.
 
 ## 1. Extract and check the version
 
-    tar -xzf memveil-0.5.0.tar.gz
-    cd memveil-0.5.0
+    tar -xzf memveil-0.5.0-linux-x86_64-musl.tar.gz
+    cd memveil-0.5.0-linux-x86_64-musl
     ./bin/memveil version        # memveil-0.5.0, exit 0
     ./bin/memveil help           # verb list, exit 0
 
-`MANIFEST.json` records the source revisions and SHA-256 digest of
-each payload file. The [release notes](release-notes.md) describe
+`BUILD.json` records the source commit and the SHA-256 digest of the
+program and its BPF objects. The [release notes](release-notes.md) describe
 the evidence available for each build.
 
 ## 2. Inspect the host (unprivileged, passive)

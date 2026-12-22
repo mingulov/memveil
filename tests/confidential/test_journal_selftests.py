@@ -2024,7 +2024,6 @@ def test_selftest_loader_valid_wrong_source_refused(
         "bin/memveil": "cd" * 32,
         "profiles/journal-candidates/decoy.json": "ab" * 32,
         **_fixture_bpf_closure(),
-        "lib/memveil/libmemveil.so": "ab" * 32,
     }
     candidate_bytes = _loader_candidate_bytes("2" * 40, files)
     manifest, candidate, _ = _signed_manifest(
@@ -2149,7 +2148,6 @@ def test_selftest_checkout_candidate_bound_refuses_missing_object(
         closure["profiles/journal-candidates/%s.json"
                 % profile_id] = hashlib.sha256(stream.read()).hexdigest()
     closure.update(_fixture_bpf_closure())
-    closure["lib/memveil/libmemveil.so"] = "ab" * 32
     if loader_ok:
         candidate_bytes = _loader_candidate_bytes(
             "1" * 40, dict(closure))
@@ -2211,7 +2209,6 @@ def test_selftest_binary_outside_closure_refused(
         "bin/memveil": outside,
         "profiles/journal-candidates/decoy.json": "ab" * 32,
         **_fixture_bpf_closure(),
-        "lib/memveil/libmemveil.so": "ab" * 32,
     }
     candidate_bytes = _loader_candidate_bytes("1" * 40, files)
     manifest, candidate, _ = _signed_manifest(
@@ -2304,7 +2301,6 @@ def _bundle_case(tmp_path, monkeypatch, wrapper, arming, var,
         "profiles/journal-candidates/%s.json"
         % profile_id: profile_digest,
         **_fixture_bpf_closure(hashlib.sha256(_BUNDLE_OBJECT_BYTES).hexdigest()),
-        "lib/memveil/libmemveil.so": "ab" * 32,
     }
     for key in drop:
         del files[key]
@@ -2456,7 +2452,6 @@ def test_selftest_swapped_candidate_bytes_refused(
         "profiles/journal-candidates/%s.json"
         % profile_id: profile_digest,
         **_fixture_bpf_closure(hashlib.sha256(_BUNDLE_OBJECT_BYTES).hexdigest()),
-        "lib/memveil/libmemveil.so": "ab" * 32,
     }
     commit = "1" * 40
     stale = candidate_canonical({"source": {"commit": commit},
@@ -2564,7 +2559,6 @@ def test_selftest_tampered_profile_between_reads_refused(
         "profiles/journal-candidates/%s.json"
         % profile_id: hashlib.sha256(original).hexdigest(),
         **_fixture_bpf_closure(hashlib.sha256(_BUNDLE_OBJECT_BYTES).hexdigest()),
-        "lib/memveil/libmemveil.so": "ab" * 32,
     }
     commit = "1" * 40
     candidate_bytes = _loader_candidate_bytes(commit, files)

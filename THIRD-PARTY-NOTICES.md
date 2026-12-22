@@ -6,16 +6,13 @@ notices are generated at package time and enumerate the
 exact staged set; this file names the sources they come
 from. MemVeil's own texts are `LICENSE` and `LICENSES/`.
 
-- `packaging/libgcc/libgcc-s1_14.2.0-19_amd64.deb`
-  (Debian trixie, GCC 14.2.0): the bundle's one shipped
-  shared library, `libgcc_s.so.1`, for the Rust unwinder.
-  The packager takes it from this directory, never from
-  the build host, and refuses on any pin mismatch; see
-  `packaging/libgcc/PROVENANCE.txt` for the adoption
-  proofs.
-  GPL-3.0-only WITH GCC-exception-3.1; texts staged per
-  artifact as `licenses/GPL-3.0.txt` plus
-  `licenses/RUNTIME.LIBRARY.EXCEPTION`.
+- The static runtime inside every shipped program: musl
+  1.2.5 (MIT), LLVM libunwind (Apache-2.0 WITH
+  LLVM-exception), the Rust standard library (MIT OR
+  Apache-2.0) and GCC startup objects (GPL-3.0-or-later
+  WITH GCC-exception-3.1). They come from the pinned Rust
+  toolchain; `packaging/portable/README.md` names the
+  sources.
 
 - The crates.io dependency closure pinned by `Cargo.lock`
   and `crates/ebpf/Cargo.lock`: every Rust crate below
@@ -25,16 +22,13 @@ from. MemVeil's own texts are `LICENSE` and `LICENSES/`.
   a crate that ships no text. No vendored or patched
   dependencies.
 
-- Host system libraries (`libc`, `libm`, `libdl`,
-  `libpthread`, the dynamic loader) are not shipped: the
-  bundle links them from the host at run time.
-
-The Rust product links no libbpf, ships no toolchain
-runtime, and stages no bridge: the Aya loader is
-statically linked into the engine binary.
+The Rust product links no libbpf and stages no bridge:
+the Aya loader is statically linked into the engine
+binary. It loads no library from the host.
 
 License texts: `LICENSE`, `LICENSES/` (MemVeil);
-`packaging/libgcc/GPL-3.txt` plus
-`packaging/RUNTIME.LIBRARY.EXCEPTION` (GCC runtimes,
-staged per artifact); per-crate texts under the
-artifact's `licenses/crates/`.
+`packaging/portable/` (musl, libunwind, Rust);
+`packaging/GPL-3.0.txt` plus
+`packaging/RUNTIME.LIBRARY.EXCEPTION` (GCC startup
+objects); per-crate texts. All are staged per artifact
+under `licenses/`.

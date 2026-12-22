@@ -5,9 +5,9 @@
 //! the Rust-built owner bundle, adjusting only for the known
 //! deltas: no `libbpf_mojo.so.1` (the Aya loader links
 //! statically), the shipped `.bpf.o` files are inspection
-//! copies of the embedded Aya objects, the runtime closure is
-//! the single `libgcc_s.so.1`, and provenance binds the Cargo
-//! lockfiles instead of the pixi lock.
+//! copies of the embedded Aya objects, the program is one static
+//! executable, and provenance binds the Cargo lockfiles instead
+//! of the pixi lock.
 
 #[path = "package_helpers/mod.rs"]
 mod package_helpers;
@@ -56,7 +56,6 @@ fn tarball_layout() {
     );
     for rel in [
         "bin/memveil",
-        "lib/memveil/libgcc_s.so.1",
         "bpf/swiotlb_attempt.bpf.o",
         "bpf/swiotlb_lifecycle.bpf.o",
         "bpf/swiotlb_copy.bpf.o",
@@ -64,6 +63,7 @@ fn tarball_layout() {
         "LICENSE",
         "licenses/GPL-3.0.txt",
         "licenses/RUNTIME.LIBRARY.EXCEPTION",
+        "licenses/toolchain/musl-COPYRIGHT",
         "licenses/crates/bytes-1.12.2/LICENSE",
         "THIRD-PARTY-NOTICES.md",
         "MANIFEST.json",
@@ -159,7 +159,7 @@ fn tarball_layout() {
         }
     }
     assert!(bridge.is_empty(), "bridge residue: {bridge:?}");
-    assert!(!set.bundle.join("lib/memveil/libbpf_mojo.so.1").exists());
+    assert!(!set.bundle.join("lib").exists(), "bundled library dir");
 }
 
 #[test]
@@ -223,15 +223,11 @@ fn manifest_identity() {
         "false"
     );
     assert_eq!(h::json_probe(&manifest, "'source_inventory' in d"), "false");
-    // The engine normalization record carries no build-machine
-    // path: the in-flow build compiles into a fresh temporary
-    // target dir, so any path would name disposable build state.
+    // The program ships exactly as cargo built it.
+    assert_eq!(h::json_probe(&manifest, "d['userspace_target']"), h::TARGET);
     assert_eq!(
-        h::json_probe(
-            &manifest,
-            "'source_path' in d['normalization']['bin/memveil']"
-        ),
-        "false"
+        h::json_probe(&manifest, "d['files']['bin/memveil']"),
+        h::sha256_file(&h::ensure_release_binary())
     );
 }
 
@@ -258,45 +254,36 @@ fn manifest_files_verify() {
 }
 
 #[test]
-fn loader_layout() {
+fn program_is_static() {
     let set = h::ensure_tarball();
-    let binary = set.bundle.join("bin").join("memveil");
-    let dynamic = h::readelf_dynamic(&binary);
-    assert!(dynamic.contains("$ORIGIN/../lib/memveil"), "{dynamic}");
-    assert!(h::runpath_abspaths(&dynamic).is_empty(), "{dynamic}");
-    assert!(h::is_x86_64(&binary));
-    // NEEDED closure over the manifest's shipped set plus the
-    // packager's system allowlist (probed from the script itself).
-    let script = h::scripts_dir().join("package-tarball.py");
-    let probe = format!(
-        "import importlib.util; l = importlib.util.spec_from_file_location('m', {script:?}); \
-         m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
-         print('\\n'.join(sorted(m.SYSTEM_ALLOW)))"
+    h::assert_static(&set.bundle.join("bin/memveil"));
+    // The packager refuses the dynamic development build.
+    let dest = h::scratch("dynamic-binary");
+    let objects = Path::new(env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH"))
+        .parent()
+        .unwrap();
+    let out = h::run(
+        "python3",
+        &[
+            h::scripts_dir()
+                .join("package-tarball.py")
+                .to_str()
+                .unwrap(),
+            "--root",
+            h::pristine_root().to_str().unwrap(),
+            "--binary",
+            env!("CARGO_BIN_EXE_memveil"),
+            "--bpf-dir",
+            objects.to_str().unwrap(),
+            "--out",
+            dest.to_str().unwrap(),
+        ],
+        None,
     );
-    let allow: BTreeSet<String> = h::run_ok("python3", &["-B", "-c", &probe], None)
-        .lines()
-        .map(str::to_string)
-        .collect();
-    assert!(allow.contains("libc.so.6"), "{allow:?}");
-    let shipped: BTreeSet<String> = fs::read_dir(set.bundle.join("lib").join("memveil"))
-        .expect("lib dir")
-        .flatten()
-        .map(|e| e.file_name().to_str().unwrap().to_string())
-        .collect();
-    assert!(shipped.contains("libgcc_s.so.1"), "{shipped:?}");
-    let mut targets = vec![binary];
-    for name in &shipped {
-        targets.push(set.bundle.join("lib").join("memveil").join(name));
-    }
-    for target in &targets {
-        for name in h::readelf_needed(target) {
-            let leaf = target.file_name().unwrap().to_str().unwrap();
-            assert!(
-                shipped.contains(&name) || allow.contains(&name),
-                "{leaf} needs {name}"
-            );
-        }
-    }
+    assert!(!out.status.success(), "dynamic program packaged");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("PT_INTERP"), "{stderr}");
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0, "left outputs");
 }
 
 #[test]
@@ -801,12 +788,22 @@ fn planted_loadable_section_refuses() {
     // then extend PT_LOAD over its file range so the planted
     // bytes are genuinely loadable.
     let planted_path = tmp.join("memveil-planted");
+    // Filler keeps the plant clear of the last segment's
+    // zero-filled tail.
+    let filler = tmp.join("filler");
+    fs::write(&filler, vec![0u8; 1 << 16]).unwrap();
+    let add_filler = format!(".memveil_fill={}", filler.display());
     let add_section = format!(".memveil_plant={}", doctored_obj.display());
     let objcopy = h::run(
         "objcopy",
         &[
+            // objcopy puts the section added last first.
             "--add-section",
             &add_section,
+            "--add-section",
+            &add_filler,
+            "--set-section-flags",
+            ".memveil_fill=alloc,readonly",
             "--set-section-flags",
             ".memveil_plant=alloc,readonly",
             binary.to_str().unwrap(),
@@ -1290,20 +1287,15 @@ __attribute__((destructor)) static void report(void) {
 }
 "#;
 
-/// `SWAP_SHIM_C` plus a staged-probe marker: a constructor that
-/// appends to `MV_MARK_FILE` when this process is the staged
-/// binary (`/proc/self/exe == MV_MARK_STAGED`) invoked with
-/// `--embedded-manifest`. The validation probe runs the
-/// `--binary` path (a different exe) and `version` runs lack
-/// the flag, so the marker exists iff the seal re-dumped the
-/// staged copy — a deterministic execution signal, no timing
-/// involved. Without `MV_MARK_STAGED`/`MV_MARK_FILE` the
-/// constructor returns before any open, leaving the swap
-/// behavior (and its pinned counts) unchanged.
+/// `SWAP_SHIM_C` plus an exec marker: the exec calls append
+/// the path and the first argument to `MV_MARK_FILE` before they
+/// run. The packager's own process carries the shim, so the marker
+/// sees every program it starts, static ones included.
 const SWAP_MARK_SHIM_C: &str = r#"
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1408,56 +1400,44 @@ int openat64(int dirfd, const char *path, int flags, ...) {
     return do_open(dirfd, path, flags, 0, 0, 1);
 }
 
-/* Staged-probe marker: when this process IS the staged binary
-   invoked with --embedded-manifest, append one line to
-   MV_MARK_FILE. The validation probe runs the --binary path
-   (a different /proc/self/exe) and `version` runs lack the
-   flag, so the marker fires only for the seal re-dump. */
-__attribute__((constructor)) static void mark_staged_probe(void) {
-    static const char flag[] = "--embedded-manifest";
-    const char *want_exe = getenv("MV_MARK_STAGED");
+/* One "path argument" line per program this process starts. */
+static void mark_exec(const char *path, char *const argv[]) {
     const char *mark_file = getenv("MV_MARK_FILE");
-    char exe[4096];
-    char cmd[4096];
-    ssize_t got;
-    size_t i;
     int fd;
-    int seen = 0;
-    if (!want_exe || !*want_exe || !mark_file || !*mark_file)
+    if (!mark_file || !*mark_file || !argv || !argv[0])
         return;
     resolve();
-    if (!real_openat)
-        return;
-    got = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-    if (got <= 0 || (size_t)got >= sizeof(exe) - 1)
-        return;
-    exe[got] = '\0';
-    if (strcmp(exe, want_exe) != 0)
-        return;
-    fd = real_openat(AT_FDCWD, "/proc/self/cmdline", O_RDONLY);
-    if (fd < 0)
-        return;
-    got = read(fd, cmd, sizeof(cmd));
-    close(fd);
-    if (got <= 0)
-        return;
-    for (i = 0; i + sizeof(flag) - 1 <= (size_t)got; i++) {
-        if (memcmp(cmd + i, flag, sizeof(flag) - 1) == 0) {
-            seen = 1;
-            break;
-        }
-    }
-    if (!seen)
-        return;
     fd = real_openat(AT_FDCWD, mark_file,
                      O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0)
         return;
-    if (write(fd, "probed\n", 7) != 7) {
-        close(fd);
-        return;
-    }
+    dprintf(fd, "%s %s\n", path, argv[1] ? argv[1] : "");
     close(fd);
+}
+
+/* Newer Pythons start a program by full path this way. */
+int posix_spawn(pid_t *pid, const char *path,
+                const posix_spawn_file_actions_t *actions,
+                const posix_spawnattr_t *attr,
+                char *const argv[], char *const envp[]) {
+    int (*real)(pid_t *, const char *, const posix_spawn_file_actions_t *,
+                const posix_spawnattr_t *, char *const[], char *const[]) =
+        dlsym(RTLD_NEXT, "posix_spawn");
+    mark_exec(path, argv);
+    return real(pid, path, actions, attr, argv, envp);
+}
+
+int execve(const char *path, char *const argv[], char *const envp[]) {
+    int (*real)(const char *, char *const[], char *const[]) =
+        dlsym(RTLD_NEXT, "execve");
+    mark_exec(path, argv);
+    return real(path, argv, envp);
+}
+
+int execv(const char *path, char *const argv[]) {
+    int (*real)(const char *, char *const[]) = dlsym(RTLD_NEXT, "execv");
+    mark_exec(path, argv);
+    return real(path, argv);
 }
 
 __attribute__((destructor)) static void report(void) {
@@ -1860,8 +1840,7 @@ fn staged_binary_mismatch_skips_probe() {
     // rejected bytes. The shim serves the validated bytes for
     // the first staged read (the immediate check) and
     // same-behavior/different-digest bytes after (the seal
-    // walk), while its constructor marks MV_MARK_FILE iff the
-    // staged path is ever exec'd with --embedded-manifest.
+    // walk), and it records every program the packager starts.
     // Pre-fix the seal probed the mismatch (marker present);
     // post-fix the probe is skipped (marker absent) and the
     // refusal names the mismatch, never a probe error.
@@ -1912,8 +1891,7 @@ fn staged_binary_mismatch_skips_probe() {
     fs::create_dir_all(&dest).unwrap();
     // Swap spelling: absolute without resolving symlinks,
     // exactly as the script's abspath spells the staged path
-    // it opens. Marker spelling: canonical, exactly as
-    // /proc/self/exe spells the staged path at exec time.
+    // it opens and starts.
     // Staging is tag-scoped; this run derives its tag from
     // the engine version.
     let stage = format!(".stage-memveil-{}", h::engine_version());
@@ -1921,12 +1899,6 @@ fn staged_binary_mismatch_skips_probe() {
     if !target.is_absolute() {
         target = std::env::current_dir().unwrap().join(&target);
     }
-    let staged_exe = dest
-        .canonicalize()
-        .unwrap()
-        .join(&stage)
-        .join("bin")
-        .join("memveil");
     let mark = tmp.join("probe-marker.txt");
     assert!(!mark.exists(), "scratch marker already exists");
 
@@ -1976,7 +1948,6 @@ fn staged_binary_mismatch_skips_probe() {
         .env("MV_SWAP_V2", v2_path.to_str().unwrap())
         .env("MV_SWAP_AFTER", "1")
         .env("MV_SWAP_COUNTFILE", count.to_str().unwrap())
-        .env("MV_MARK_STAGED", staged_exe.to_str().unwrap())
         .env("MV_MARK_FILE", mark.to_str().unwrap())
         .output()
         .expect("cannot run package-tarball.py");
@@ -1995,7 +1966,16 @@ fn staged_binary_mismatch_skips_probe() {
         !stderr.contains("--embedded-manifest"),
         "probe error surfaced for an invalid staged binary: {stderr}"
     );
-    assert!(!mark.exists(), "seal probed an invalid staged binary");
+    let started = fs::read_to_string(&mark).expect("exec marker");
+    // Control: the marker does see the validation probe.
+    assert!(
+        started.contains(&format!("{} --embedded-manifest\n", binary.display())),
+        "{started}"
+    );
+    assert!(
+        !started.contains(&format!("{} --embedded-manifest\n", target.display())),
+        "seal probed an invalid staged binary: {started}"
+    );
     // Exactly the two production reads of the staged path
     // (immediate copy check, seal walk): the refusal is the
     // staged-vs-pinned binding firing on the post-check swap,
@@ -2024,11 +2004,9 @@ fn failed_rebuild_keeps_prior_bundle() {
     // A run that fails before staging (missing --binary) must
     // not delete the previous valid bundle for its tag: only
     // runs that reach staging own the tag outputs.
-    for tool in ["patchelf", "strip", "readelf"] {
-        if !h::tool_present(tool) {
-            eprintln!("skip: {tool} absent on this host");
-            return;
-        }
+    if !h::tool_present("readelf") {
+        eprintln!("skip: readelf absent on this host");
+        return;
     }
     let root = h::pristine_root();
     let tmp = h::scratch("rebuild-keeps");
@@ -2112,11 +2090,9 @@ fn explicit_tag_staging_is_tag_scoped() {
     // A run for one tag must not touch bare .stage: parallel
     // runs for separate tags share the output directory, so
     // each run stages under its own tag-scoped directory.
-    for tool in ["patchelf", "strip", "readelf"] {
-        if !h::tool_present(tool) {
-            eprintln!("skip: {tool} absent on this host");
-            return;
-        }
+    if !h::tool_present("readelf") {
+        eprintln!("skip: readelf absent on this host");
+        return;
     }
     let root = h::pristine_root();
     let binary = h::ensure_release_binary();
@@ -2158,10 +2134,6 @@ fn explicit_tag_staging_is_tag_scoped() {
     assert!(
         !dest.join(".stage-memveil-scope-probe").exists(),
         "tag staging survived the run"
-    );
-    assert!(
-        !dest.join(".libgcc-memveil-scope-probe").exists(),
-        "tag provider work survived the run"
     );
     assert!(dest.join(tag).join("MANIFEST.json").is_file());
     assert!(dest.join(format!("{tag}.tar.gz")).is_file());
@@ -2356,14 +2328,10 @@ fn bpf_marker_helpers() {
 }
 
 #[test]
-fn shipped_lib_stripped() {
-    let set = h::ensure_tarball();
-    let binary = set.bundle.join("bin").join("memveil");
-    let lib = set.bundle.join("lib").join("memveil").join("libgcc_s.so.1");
-    for path in [&binary, &lib] {
-        assert!(!h::has_symtab(path), "{} keeps a symtab", path.display());
-        assert!(!h::has_debug(path), "{} keeps debug", path.display());
-    }
+fn shipped_program_stripped() {
+    let binary = h::ensure_tarball().bundle.join("bin/memveil");
+    assert!(!h::has_symtab(&binary), "keeps a symtab");
+    assert!(!h::has_debug(&binary), "keeps debug");
 }
 
 #[test]
@@ -2405,12 +2373,11 @@ fn notices_cover_closure() {
     let text = fs::read_to_string(set.bundle.join("THIRD-PARTY-NOTICES.md")).unwrap();
     for token in [
         "aya",
-        "libgcc_s.so.1",
+        "musl 1.2.5",
+        "llvm-libunwind",
+        "rust-std",
         "GCC-exception",
         "Cargo.lock",
-        "libgcc-s1",
-        "14.2.0-19",
-        "PROVENANCE.txt",
     ] {
         assert!(text.contains(token), "notices lack {token}");
     }
@@ -2509,42 +2476,6 @@ fn absent_bpf_object_refused() {
 }
 
 #[test]
-fn corrupted_libgcc_fails_closed() {
-    // Port of the replaced-bridge boundary: the shipped lib is a
-    // loader input here, so corrupting it must fail the process
-    // (loader error) without producing a capture directory.
-    let set = h::ensure_tarball();
-    let tmp = h::scratch("corrupt-lib");
-    let trial = tmp.join("trial");
-    let out = h::run(
-        "cp",
-        &["-r", set.bundle.to_str().unwrap(), trial.to_str().unwrap()],
-        None,
-    );
-    assert!(out.status.success());
-    fs::write(
-        trial.join("lib").join("memveil").join("libgcc_s.so.1"),
-        b"not an elf",
-    )
-    .unwrap();
-    let cap = tmp.join("cap");
-    let binary = trial.join("bin").join("memveil");
-    let proc = h::run(
-        binary.to_str().unwrap(),
-        &[
-            "record",
-            "--output",
-            cap.to_str().unwrap(),
-            "--duration",
-            "1",
-        ],
-        Some(&tmp),
-    );
-    assert!(!proc.status.success(), "corrupted lib still ran");
-    assert!(!cap.exists(), "failed record left a capture dir");
-}
-
-#[test]
 fn bare_env_record_passes_discovery() {
     let set = h::ensure_tarball();
     let tmp = h::scratch("bare-env");
@@ -2578,24 +2509,6 @@ fn bare_env_record_passes_discovery() {
     } else {
         assert!(cap.exists(), "exit 0 left no capture dir");
     }
-}
-
-#[test]
-fn runpath_abspaths_parser() {
-    // Pure-helper probe against the script module (no packaging run).
-    let script = h::scripts_dir().join("package-tarball.py");
-    let probe = format!(
-        "import importlib.util; l = importlib.util.spec_from_file_location('m', {script:?}); \
-         m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
-         clean = ' 0x1 (RUNPATH) Library runpath: [$ORIGIN/../lib]'; \
-         assert m.runpath_abspaths(clean) == [], 'clean flagged'; \
-         hidden = ' 0x1 (RUNPATH) Library runpath: [/tmp/stage/lib]'; \
-         assert '/home/' not in hidden and '/work/' not in hidden; \
-         assert m.runpath_abspaths(hidden) == ['/tmp/stage/lib']; \
-         print('parser-ok')"
-    );
-    let text = h::run_ok("python3", &["-B", "-c", &probe], None);
-    assert!(text.contains("parser-ok"), "{text}");
 }
 
 #[test]
@@ -2709,119 +2622,11 @@ fn malformed_exposure_refuses() {
 }
 
 #[test]
-fn runtime_provenance_pinned() {
-    // Port of the release-runtime provenance binding minus the
-    // pixi archive fields (no lock packages, versions, or
-    // relocations survive): provenance keys equal the staged
-    // lib set, staged bytes bind both the record and files[],
-    // and the normalization entry bridges member to staged.
-    let set = h::ensure_tarball();
-    let manifest = set.bundle.join("MANIFEST.json");
-    let staged: BTreeSet<String> = fs::read_dir(set.bundle.join("lib").join("memveil"))
-        .expect("lib dir")
-        .flatten()
-        .map(|e| e.file_name().to_str().unwrap().to_string())
-        .filter(|n| n.contains(".so"))
-        .map(|n| format!("lib/memveil/{n}"))
-        .collect();
-    assert!(!staged.is_empty(), "no staged shared libraries");
-    let mut want: Vec<&String> = staged.iter().collect();
-    want.sort();
-    let expected = format!(
-        "[{}]",
-        want.iter()
-            .map(|k| format!("{k:?}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    assert_eq!(
-        h::json_probe(&manifest, "sorted(d['runtime_provenance'])"),
-        expected
-    );
-    let probe = format!(
-        "import json; d = json.load(open({manifest:?}));\n\
-         [print('|'.join([rel, d['runtime_provenance'][rel]['staged_sha256'], \
-         d['runtime_provenance'][rel]['member_sha256'], \
-         d['runtime_provenance'][rel]['pre_normalization_sha256'], \
-         d['normalization'][rel]['source_sha256'], \
-         d['normalization'][rel]['output_sha256'], d['files'][rel]])) \
-         for rel in sorted(d['runtime_provenance'])]"
-    );
-    let text = h::run_ok("python3", &["-c", &probe], None);
-    assert!(!text.trim().is_empty(), "provenance probe is empty");
-    for line in text.lines() {
-        let fields: Vec<&str> = line.split('|').collect();
-        assert_eq!(fields.len(), 7, "{line}");
-        let (rel, staged_sha, member, pre, norm_src, norm_out, files_sha) = (
-            fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6],
-        );
-        let digest = h::sha256_file(&set.bundle.join(rel));
-        assert_eq!(staged_sha, digest, "{rel}: staged != file bytes");
-        assert_eq!(files_sha, digest, "{rel}: files[] != file bytes");
-        assert_eq!(norm_src, member, "{rel}: normalization source != member");
-        assert_eq!(norm_out, digest, "{rel}: normalization output != staged");
-        assert_eq!(pre, member, "{rel}: pre-normalization != member");
-    }
-}
-
-#[test]
-fn vendored_libgcc_provenance() {
-    // The shipped lib is the pinned Debian provider: the manifest
-    // record names it, the .deb pin equals the vendored bytes in
-    // the pristine tree, and the member pin equals the
-    // pre-normalization bytes (the staged lib is stripped, so it
-    // binds through the normalization bridge instead).
-    let set = h::ensure_tarball();
-    let manifest = set.bundle.join("MANIFEST.json");
-    let rel = "lib/memveil/libgcc_s.so.1";
-    let field = |key: &str| {
-        h::json_probe(
-            &manifest,
-            &format!("d['runtime_provenance'][{rel:?}][{key:?}]"),
-        )
-    };
-    assert_eq!(field("provider"), "debian-stable-libgcc-s1");
-    assert_eq!(field("provider_version"), "14.2.0-19");
-    assert_eq!(field("member"), "usr/lib/x86_64-linux-gnu/libgcc_s.so.1");
-    assert_eq!(
-        field("source_path"),
-        "packaging/libgcc/libgcc-s1_14.2.0-19_amd64.deb"
-    );
-    let deb = h::pristine_root()
-        .join("packaging")
-        .join("libgcc")
-        .join("libgcc-s1_14.2.0-19_amd64.deb");
-    assert!(deb.is_file(), "pristine tree lacks the vendored .deb");
-    assert_eq!(field("deb_sha256"), h::sha256_file(&deb));
-    assert_eq!(
-        field("deb_sha256"),
-        "3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150"
-    );
-    assert_eq!(
-        field("member_sha256"),
-        "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
-    );
-    assert_eq!(
-        field("member_sha256"),
-        h::json_probe(
-            &manifest,
-            &format!("d['normalization'][{rel:?}]['source_sha256']")
-        ),
-        "member pin != normalization source"
-    );
-}
-
-#[test]
 fn staged_gpl3_is_vendored() {
-    // The GPL-3 text pairs with the vendored Debian binary and is
-    // identical on every build host: staged bytes must equal the
-    // vendored bytes in the pristine tree.
+    // Staged bytes equal the pinned text in the pristine tree.
     let set = h::ensure_tarball();
-    let vendored = h::pristine_root()
-        .join("packaging")
-        .join("libgcc")
-        .join("GPL-3.txt");
-    assert!(vendored.is_file(), "pristine tree lacks GPL-3.txt");
+    let vendored = h::pristine_root().join("packaging").join("GPL-3.0.txt");
+    assert!(vendored.is_file(), "pristine tree lacks GPL-3.0.txt");
     assert_eq!(
         fs::read(set.bundle.join("licenses").join("GPL-3.0.txt")).unwrap(),
         fs::read(&vendored).unwrap(),
@@ -2830,108 +2635,24 @@ fn staged_gpl3_is_vendored() {
 }
 
 #[test]
-fn vendored_libgcc_helpers() {
-    // Pure-helper probes against the script module (no packaging
-    // run): extraction returns the pinned member bytes, a doctored
-    // .deb refuses on the pin, and the unwinder gate passes the
-    // real pair while refusing an unsatisfiable one.
-    let script = h::scripts_dir().join("package-tarball.py");
-    let deb = h::pristine_root()
-        .join("packaging")
-        .join("libgcc")
-        .join("libgcc-s1_14.2.0-19_amd64.deb");
-    let probe = format!(
-        "import hashlib, importlib.util; \
-         l = importlib.util.spec_from_file_location('m', {script:?}); \
-         m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
-         raw = m.extract_deb_file({deb:?}, m.LIBGCC_SO_MEMBER); \
-         assert len(raw) == 182856, len(raw); \
-         assert hashlib.sha256(raw).hexdigest() == m.LIBGCC_SO_SHA256; \
-         assert m.sha256_file({deb:?}) == m.LIBGCC_DEB_SHA256; \
-         print('extract-ok')"
-    );
-    let text = h::run_ok("python3", &["-B", "-c", &probe], None);
-    assert!(text.contains("extract-ok"), "{text}");
-    let tmp = h::scratch("libgcc-doctor");
-    let mut bytes = fs::read(&deb).unwrap();
-    let last = bytes.len() - 1;
-    bytes[last] ^= 0x01;
-    // A doctored .deb under a scratch root refuses on the pin
-    // (vendored_libgcc resolves the .deb under the given root).
-    let root = tmp.join("root");
-    let staged_deb = root
-        .join("packaging")
-        .join("libgcc")
-        .join("libgcc-s1_14.2.0-19_amd64.deb");
-    fs::create_dir_all(staged_deb.parent().unwrap()).unwrap();
-    fs::write(&staged_deb, &bytes).unwrap();
-    let probe = format!(
-        "import importlib.util; \
-         l = importlib.util.spec_from_file_location('m', {script:?}); \
-         m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
-         m.vendored_libgcc({root:?}, {tmp:?})"
-    );
-    let out = h::run("python3", &["-B", "-c", &probe], None);
-    assert!(!out.status.success(), "doctored .deb verified");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("differs from its pin"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let set = h::ensure_tarball();
-    let binary = set.bundle.join("bin").join("memveil");
-    let lib = set.bundle.join("lib").join("memveil").join("libgcc_s.so.1");
-    let probe = format!(
-        "import importlib.util; \
-         l = importlib.util.spec_from_file_location('m', {script:?}); \
-         m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
-         m.check_libgcc_unwinder({binary:?}, {lib:?}); print('unwind-ok')"
-    );
-    let text = h::run_ok("python3", &["-B", "-c", &probe], None);
-    assert!(text.contains("unwind-ok"), "{text}");
-    let probe = format!(
-        "import importlib.util; \
-         l = importlib.util.spec_from_file_location('m', {script:?}); \
-         m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
-         m.check_libgcc_unwinder({binary:?}, {binary:?})"
-    );
-    let out = h::run("python3", &["-B", "-c", &probe], None);
-    assert!(!out.status.success(), "unsatisfiable pair passed");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("shipped libgcc lacks 12 symbol(s)"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-#[test]
 fn runtime_licenses_match() {
-    // Port of the release-runtime license binding: the two
-    // staged GCC texts bind record sha256 to file bytes to
-    // files[] (no compiler-vendor texts survive). The crates/
-    // subtree holds the per-crate texts (bound by
-    // crate_texts_match_locked_sources, not here).
+    // Every static-runtime text binds record sha256 to file bytes
+    // to files[]. The crates/ subtree holds the per-crate texts
+    // (bound by crate_texts_match_locked_sources, not here).
     let set = h::ensure_tarball();
     let manifest = set.bundle.join("MANIFEST.json");
     let mut staged = BTreeSet::new();
-    let mut dirs = BTreeSet::new();
-    for entry in fs::read_dir(set.bundle.join("licenses"))
-        .expect("licenses dir")
-        .flatten()
-    {
-        let name = entry.file_name().to_str().unwrap().to_string();
-        if entry.path().is_dir() {
-            dirs.insert(format!("licenses/{name}"));
-        } else {
-            staged.insert(format!("licenses/{name}"));
+    for dir in ["licenses", "licenses/toolchain"] {
+        for entry in fs::read_dir(set.bundle.join(dir)).expect(dir).flatten() {
+            let name = entry.file_name().to_str().unwrap().to_string();
+            if entry.path().is_file() {
+                staged.insert(format!("{dir}/{name}"));
+            } else {
+                assert!(["crates", "toolchain"].contains(&name.as_str()), "{name}");
+            }
         }
     }
-    assert_eq!(
-        dirs,
-        BTreeSet::from(["licenses/crates".to_string()]),
-        "{dirs:?}"
-    );
-    assert_eq!(staged.len(), 2, "{staged:?}");
+    assert_eq!(staged.len(), 8, "{staged:?}");
     let mut want: Vec<&String> = staged.iter().collect();
     want.sort();
     let expected = format!(
@@ -3190,12 +2911,10 @@ fn shared_grant_text_pinned() {
 #[test]
 fn vendored_exception_matches_host() {
     // The FSF exception grant is immutable: wherever the Fedora
-    // host text exists, the vendored fallback must be byte-identical
-    // to it (Debian builds stage the vendored copy, Fedora builds
-    // the host copy — the pin keeps them one text).
+    // host text exists, the shipped copy must be byte-identical.
     let host = std::path::Path::new("/usr/share/licenses/libgcc/COPYING.RUNTIME");
     if !host.is_file() {
-        eprintln!("skip: no Fedora host exception text here: this host stages the vendored copy");
+        eprintln!("skip: no Fedora host exception text to compare here");
         return;
     }
     let set = h::ensure_tarball();

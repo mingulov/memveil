@@ -2,24 +2,57 @@
 # Releasing
 
 Releases ship as GitHub Releases from version tags. The `release`
-workflow builds a static Linux x86-64 musl bundle and standalone
-executable as well as the GNU tar, Debian and RPM packages. It creates
-one checksum list and attaches the existing GNU SPDX SBOM. The build job
-attests these exact files with GitHub build provenance.
+workflow builds one static Linux x86-64 program and puts it in every
+download. A release has exactly six files:
 
-The publish job stages all assets on a draft, downloads them back, checks
-their bytes and verifies the portable tarball against the release workflow
-and exact tag commit. Only then does the release become visible. Build
-provenance is not live hardware qualification.
+| File | What it is |
+|---|---|
+| `memveil-VERSION-linux-x86_64-musl.tar.gz` | The program with profiles, schemas, examples and licences |
+| `memveil-VERSION-linux-x86_64-musl` | The program alone |
+| `memveil_VERSION-1_amd64.deb` | Debian and Ubuntu package |
+| `memveil-VERSION-1.x86_64.rpm` | Fedora and Enterprise Linux package |
+| `memveil.spdx.json` | SBOM: the four files above, their contents and the crates |
+| `SHA256SUMS` | Hashes of the other five files, names only |
+
+A version with a suffix, such as `0.6.0-pre`, is a pre-release. The packages
+write it as `0.6.0~pre` inside, and as `0.6.0.pre` in their file names,
+because GitHub does not keep `~` in a file name.
+
+All six files are attested, `SHA256SUMS` and the SBOM included, so
+`gh attestation verify FILE` works on each. `SHA256SUMS` is written last,
+after the SBOM and before the attestation: it lists what is attested and
+cannot list itself. An attestation says which workflow and commit built a
+file. It is not live hardware qualification.
+
+The workflow has four jobs:
+
+1. `build` makes the six files, attests them and uploads them.
+2. `install` runs `tests/package/install_matrix.sh`: every file is installed
+   or unpacked on Debian 13, Ubuntu 22.04 and 26.04, Fedora 45, and
+   AlmaLinux 9 and 10, then prints its version and replays an example.
+3. `attestation` runs `scripts/verify-candidate.sh` on every file.
+4. `publish` runs only for a pushed tag, and only after the other three.
+
+## Candidate run
+
+Start the `release` workflow by hand on `main`, with no inputs. It runs the
+first three jobs on that commit and stops. It can never publish. The build
+job prints the line the tag message needs:
+
+```text
+program-sha256: HEX
+```
+
+The files stay on the run as a workflow artifact for 90 days. They are
+attested too, so `gh attestation verify` works on them. Use that program for
+the live tests.
 
 ## Portable pull-request candidate
 
 The read-only `portable candidate` workflow on a pull request uploads a
 `portable-<version>` artifact, then qualifies the downloaded executable and
-tarball. It does not create GitHub Releases or release attestations. The
-release rebuilds those artifacts from the exact tag instead of promoting
-a pull-request artifact. The musl and GNU packages remain distinct:
-static Linux x86-64 baseline versus GNU x86-64-v3 with a glibc floor.
+tarball. It does not create GitHub Releases or release attestations, and a
+release never promotes its files.
 
 To build the same portable file layout locally from a clean checkout, use
 the pinned Rust and eBPF toolchains (see [build](docs/build.md)), binutils,
@@ -33,7 +66,7 @@ python3 scripts/package-portable.py
 (cd dist/portable && sha256sum -c SHA256SUMS)
 ```
 
-The packager builds offline from the locked inputs in a fresh target
+Without `--bundle` the packager builds offline from the locked inputs in a fresh target
 directory. The assets include the standalone executable and a tarball with
 the same executable, profiles, schemas, examples, and license notices.
 `BUILD.json` records the source revision. An existing output directory is
@@ -43,8 +76,8 @@ not replaced. See [the portable quickstart](docs/portable-quickstart.md).
 
 Every release records `git rev-parse HEAD` plus tree-clean,
 refuses on dirty, and rebuilds fresh. The workflow enforces
-it hosted (clean tag checkout, tag equals `v<Cargo version>`,
-fresh per-tag target dir); the operator enforces it locally
+it hosted (clean checkout, annotated tag equal to `v<Cargo version>`,
+a fresh target dir, the program hash in the tag message); the operator enforces it locally
 before tagging:
 
 ```sh
@@ -69,11 +102,20 @@ same build artifact.
    mismatch), release notes in `docs/release-notes.md`,
    everything green on CI.
 2. Apply the light rule above on the release commit.
-3. Tag the exact reviewed main commit and push that tag with an account
-   authorized to trigger the workflow:
-   `git tag vX.Y.Z <verified-main-commit> && git push origin refs/tags/vX.Y.Z`.
+3. Run the candidate workflow on that commit and test its program. Then make
+   an annotated tag whose message holds the program line, and push it with an
+   account authorized to trigger the workflow:
+
+   ```sh
+   git tag -a vX.Y.Z VERIFIED_MAIN_COMMIT -m "MemVeil X.Y.Z" -m "program-sha256: HEX"
+   git push origin refs/tags/vX.Y.Z
+   ```
+
+   The build is repeated from the tag. `publish` compares the new program with
+   this line and refuses a missing line, a second one or another hash. The
+   same commit and the same pinned toolchain give the same program.
 4. Watch the tag's `release` workflow. Confirm the publish job verified the
-   downloaded draft archive and the release is visible.
+   downloaded draft files and the release is visible.
 5. On a clean machine with current, authenticated GitHub CLI, verify a fresh download:
 
    ```sh
@@ -86,39 +128,44 @@ same build artifact.
      --source-ref "refs/tags/$tag" --source-digest "$source_commit" --deny-self-hosted-runners
    ```
 
-## Local GNU build
+## Local build of all six files
 
-Prerequisites: Rust 1.100.0 (`rust-toolchain.toml`),
-nightly-2026-05-20 plus bpf-linker 0.10.4 for the eBPF
-child build (`build.rs`), packaging tools (`binutils`,
-`cpio`, `dpkg-dev`, `patchelf`, `rpm`), and `gh`. Keep
+Prerequisites: Rust 1.100.0 (`rust-toolchain.toml`) with the
+`x86_64-unknown-linux-musl` target, nightly-2026-05-20 plus
+bpf-linker 0.10.4 for the eBPF child build (`build.rs`), and
+packaging tools (`binutils`, `cpio`, `dpkg-dev`, `rpm`). Keep
 scratch output under the ignored `dist/` tree.
 
 ```sh
 export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
 VERSION=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+ASSET="memveil-$VERSION-linux-x86_64-musl"
 python3 scripts/package-tarball.py --build --root . --out dist
 python3 scripts/package-deb.py \
   --bundle "dist/memveil-$VERSION" --out dist/deb
 python3 scripts/package-rpm.py --work dist/work/rpm \
   --out dist/rpm --bundle "dist/memveil-$VERSION"
+python3 scripts/package-portable.py --bundle "dist/memveil-$VERSION"
 mkdir -p dist/artifacts
-cp "dist/memveil-$VERSION.tar.gz" dist/artifacts/
-set -- dist/deb/*.deb; test $# -eq 1 && cp "$1" dist/artifacts/
-set -- dist/rpm/*.rpm; test $# -eq 1 && cp "$1" dist/artifacts/
+for package in dist/deb/*.deb dist/rpm/*.rpm; do
+  name=${package##*/}
+  cp "$package" "dist/artifacts/${name//\~/.}"
+done
+cp "dist/portable/$ASSET" "dist/portable/$ASSET.tar.gz" dist/artifacts/
 cargo build -p memveil-release-entry --locked --offline
-DEB=$(echo dist/artifacts/*.deb)
-RPM=$(echo dist/artifacts/*.rpm)
 target/debug/memveil-release-entry sbom-emit \
   --manifest "dist/memveil-$VERSION/MANIFEST.json" \
   --out dist/artifacts/memveil.spdx.json \
-  --bundle "dist/artifacts/memveil-$VERSION.tar.gz" \
-  --deb "$DEB" \
-  --rpm "$RPM" \
+  --bundle "dist/memveil-$VERSION.tar.gz" \
+  --archive "dist/artifacts/$ASSET.tar.gz" \
+  --program "dist/artifacts/$ASSET" \
+  --deb "$(echo dist/artifacts/*.deb)" \
+  --rpm "$(echo dist/artifacts/*.rpm)" \
   --lock Cargo.lock \
   --ebpf-lock crates/ebpf/Cargo.lock
-sha256sum dist/artifacts/* | tee dist/artifacts/SHA256SUMS
+(cd dist/artifacts && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .)
+python3 scripts/release-rules.py check-assets "$VERSION" dist/artifacts
+tests/package/install_matrix.sh dist/artifacts
 ```
 
-A Docker image may additionally be published per release;
-no Dockerfile ships yet.
+The install matrix needs `podman` or `docker` and pulls the images it lacks.

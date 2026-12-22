@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil installed packages (.deb and .rpm)
 
-For a standalone executable without an installed libc loader, use the
-[portable archive](portable-quickstart.md). The distribution dependencies
-below describe the GNU system packages, not portable replay.
+Both packages hold the same static program as the
+[portable archive](portable-quickstart.md). It needs no libc and no other
+package, so one file installs on old and new distributions alike.
 
 Third-party system packages for Debian/Ubuntu (`.deb`) and
 Fedora (`.rpm`). Both install the same FHS layout, so every
@@ -17,8 +17,8 @@ without package installs.
 
 | Path | Contents |
 |---|---|
-| `/usr/bin/memveil` | The CLI (RUNPATH `$ORIGIN/../lib/memveil`) |
-| `/usr/lib/memveil/` | Private closure: the vendored libgcc plus BPF inspection objects |
+| `/usr/bin/memveil` | The CLI, one static program |
+| `/usr/lib/memveil/` | BPF objects for inspection; the program carries its own copy |
 | `/usr/share/memveil/profiles/` | Profile manifest plus shipped profiles |
 | `/usr/share/memveil/docs/` | This manuals tree plus the worked example |
 | `/usr/share/doc/memveil/` | Copyright, licenses, and notices |
@@ -28,31 +28,28 @@ without package installs.
 
 No maintainer scripts run at install, no setuid bits or file
 capabilities ship, and no collection runs until you invoke
-it. The private libraries under `/usr/lib/memveil/` serve
-only this package's RUNPATH: the `.rpm` disables
-auto-provides so they never satisfy other packages, and
-both formats keep system dependencies manual. The payload
-ships only its binary, BPF objects, and the vendored
-libgcc, with the Aya loader statically linked, so it needs
-neither libelf nor zlib from the system: `libc6 >= 2.35`
-on Debian and `glibc >= 2.35` on Fedora, derived from the
-staged bytes and currently set by the pinned Debian
-libgcc's highest numeric GLIBC need (libgcc-s1
-14.2.0-19, GLIBC_2.35, no ABI nodes; see
-packaging/libgcc/PROVENANCE.txt). The pinned provider
-is deliberate: the build-host toolchain libgcc needs
-GLIBC_ABI_GNU2_TLS, which would raise the floor to 2.40
-and refuse still-compatible userlands, while the payload
-needs only twelve ancient _Unwind_* symbols any libgcc
-since GCC 4.2 (2007) provides.
-On a userland older than the floor the install fails
-closed at install time instead of breaking at load (Debian
-bookworm ships libc6 2.36, above the floor).
+it. The packages depend on no other package. A capability that
+needs a newer kernel or more privilege says so when you run it;
+it never blocks the install.
+
+The 0.5.0 packages are older: they need glibc 2.35 or later.
+
+## Check a download before you copy it
+
+`gh` needs a network and a GitHub login. Run the check on another
+machine and copy only the checked file into the VM:
+
+
+    gh release download v0.5.0 --repo mingulov/memveil --pattern '*.deb'
+    gh attestation verify memveil_0.5.0-1_amd64.deb --repo mingulov/memveil
+    scp memveil_0.5.0-1_amd64.deb VM:
+
+
+The check says which workflow and commit built the file. It says
+nothing about the machine you run it on.
 
 ## .deb: install, use, uninstall
 
-Install with no `--force` (the unforced install proves the
-`Depends` resolves on your system):
 
 
     sudo dpkg -i memveil_0.5.0-1_amd64.deb
@@ -113,8 +110,7 @@ owning checkout (tracked plus unignored-untracked files,
 never a parent's set) and refuses foreign or changed
 source inputs; no build fallback is permitted.
 
-Install on Fedora (dependency resolution proves `Requires`
-holds on the target distro):
+Install the file with `sudo dnf install ./FILE.rpm`:
 
 
     sudo dnf install ./memveil-0.5.0-1*.x86_64.rpm
@@ -145,7 +141,7 @@ When the containerized `rpm-journey` lane cannot run, the
 same flow by hand is the gate. On the build host, run the
 build above, then on (or in) a Fedora target run install,
 `rpm -V`, `memveil version`, zero-flag `memveil doctor`,
-`ldd` showing only the vendored libgcc plus host libc,
+`ldd` answering `not a dynamic executable`,
 zero-env `memveil record`, privileged
 `memveil qualify` (receipt under
 `/var/lib/memveil/receipts/` on a qualifying host, else a

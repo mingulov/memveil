@@ -49,13 +49,12 @@ pub const BPF_OBJECTS: [&str; 12] = [
 ];
 
 /// FHS payload members pinned literally, as root-relative paths:
-/// every member outside the lib/ closure extras, the docs/profiles
-/// mirrors, and format-only files. The single source both the .deb
+/// every member outside the docs/profiles mirrors, the notice
+/// directories, and format-only files. The single source both the .deb
 /// and the .rpm fixed-set gates consume, so the two formats cannot
 /// drift (the .rpm maps each entry to its /-rooted form).
-pub const FHS_FIXED_FILES: [&str; 65] = [
+pub const FHS_FIXED_FILES: [&str; 70] = [
     "usr/bin/memveil",
-    "usr/lib/memveil/libgcc_s.so.1",
     "usr/lib/memveil/swiotlb_attempt.bpf.o",
     "usr/lib/memveil/swiotlb_lifecycle.bpf.o",
     "usr/lib/memveil/swiotlb_copy.bpf.o",
@@ -76,6 +75,12 @@ pub const FHS_FIXED_FILES: [&str; 65] = [
     "usr/share/doc/memveil/LICENSES/GPL-2.0.txt",
     "usr/share/doc/memveil/licenses/GPL-3.0.txt",
     "usr/share/doc/memveil/licenses/RUNTIME.LIBRARY.EXCEPTION",
+    "usr/share/doc/memveil/licenses/toolchain/README.md",
+    "usr/share/doc/memveil/licenses/toolchain/Rust-COPYRIGHT",
+    "usr/share/doc/memveil/licenses/toolchain/Rust-LICENSE-APACHE",
+    "usr/share/doc/memveil/licenses/toolchain/Rust-LICENSE-MIT",
+    "usr/share/doc/memveil/licenses/toolchain/libunwind-LICENSE.TXT",
+    "usr/share/doc/memveil/licenses/toolchain/musl-COPYRIGHT",
     "usr/share/memveil/docs/examples/real-capture/README.md",
     "usr/share/memveil/docs/examples/real-capture/events.ndjson",
     "usr/share/memveil/docs/examples/real-capture/session.json",
@@ -148,9 +153,12 @@ pub fn target_dir() -> PathBuf {
         .unwrap_or_else(|_| rust_dir().join("target"))
 }
 
-/// Release binary path.
+/// The one shipped userspace target.
+pub const TARGET: &str = "x86_64-unknown-linux-musl";
+
+/// Release binary path: the static program every package carries.
 pub fn release_binary() -> PathBuf {
-    target_dir().join("release").join("memveil")
+    target_dir().join(TARGET).join("release").join("memveil")
 }
 
 /// Shared work directory for built packages and fixtures.
@@ -347,54 +355,33 @@ impl Drop for DirLock {
     }
 }
 
-/// `cargo build` with build-machine paths remapped out of the output.
-///
-/// Appends the home/checkout `--remap-path-prefix` pair (home first,
-/// checkout last, so checkout paths land under /build-root — the same pair
-/// the BPF build script applies to the objects it compiles). Starts from
-/// the flag set Cargo itself would use: the encoded spelling when set, else
-/// RUSTFLAGS when set (a set-but-empty channel still shadows the rest),
-/// else the config layer carried forward so this export shadows nothing.
-/// The remap pair lands exactly once at the end and leaves through the
-/// encoded channel alone. A missing or empty HOME contributes no remap.
-fn cargo_build_remapped(args: &[&str]) -> Output {
-    let root = rust_dir();
-    let mut env =
-        memveil_remap_flags::process_env().unwrap_or_else(|err| panic!("remap flags: {err}"));
-    memveil_remap_flags::remap_build_paths(&mut env, &root)
-        .unwrap_or_else(|err| panic!("remap flags: {err}"));
-    let encoded = env
-        .get("CARGO_ENCODED_RUSTFLAGS")
-        .expect("remap exports the encoded channel");
-    let mut command = Command::new("cargo");
-    command.args(args);
-    command.env_remove("RUSTUP_TOOLCHAIN");
-    command.env("CARGO_ENCODED_RUSTFLAGS", encoded);
-    command.env_remove("RUSTFLAGS");
-    command.current_dir(&root);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    spawn_output(&mut command, "cargo")
-}
-
 /// Ensure the release binary exists (builds it when missing).
 ///
-/// A build here carries the build-machine path remap, so the packaged
-/// binary names no checkout, home, user, or host path; a prebuilt
-/// binary from a plain `cargo build --release` is reused as-is and
-/// stays dirty, so a stale one must go before the packaging suites
-/// (a clean target dir is the reliable remedy).
+/// The packager's own build function runs, so the tests check the
+/// same recipe a release uses: static target, build-machine paths
+/// remapped, no ambient flags. A prebuilt binary is reused as-is,
+/// so a stale one must go before the packaging suites (a clean
+/// target dir is the reliable remedy).
 pub fn ensure_release_binary() -> PathBuf {
     let binary = release_binary();
-    let stale = !binary.is_file() || (rebuild_requested() && !BINARY_READY.load(Ordering::SeqCst));
-    if stale {
+    let stale =
+        || !binary.is_file() || (rebuild_requested() && !BINARY_READY.load(Ordering::SeqCst));
+    if stale() {
         let _lock = DirLock::acquire("cargo-build");
-        let stale =
-            !binary.is_file() || (rebuild_requested() && !BINARY_READY.load(Ordering::SeqCst));
-        if stale {
-            let out = cargo_build_remapped(&["build", "--release", "--locked", "--offline"]);
+        if stale() {
+            let probe = format!(
+                "import importlib.util; \
+                 l = importlib.util.spec_from_file_location('m', {:?}); \
+                 m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
+                 m.build_release_binary({:?}, {:?})",
+                scripts_dir().join("package-tarball.py"),
+                rust_dir(),
+                target_dir()
+            );
+            let out = run("python3", &["-B", "-c", &probe], None);
             assert!(
                 out.status.success(),
-                "cargo build --release failed: {}",
+                "static release build failed: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
         }
@@ -455,7 +442,12 @@ pub fn pinned_rustc_version() -> String {
 /// churn); all complete sets must agree byte-for-byte, and the
 /// newest wins. Divergent sets fail closed.
 pub fn bpf_out_dir() -> PathBuf {
-    let base = target_dir().join("release").join("build").join("memveil");
+    ensure_release_binary();
+    let base = target_dir()
+        .join(TARGET)
+        .join("release")
+        .join("build")
+        .join("memveil");
     let mut hits = Vec::new();
     let entries = fs::read_dir(&base).expect("release build dir readable");
     for entry in entries.flatten() {
@@ -791,6 +783,54 @@ pub fn ensure_rpm() -> PathBuf {
     rpms.pop().unwrap()
 }
 
+static PORTABLE_READY: AtomicBool = AtomicBool::new(false);
+
+/// Ensure the single program and its archive exist; returns both.
+pub fn ensure_portable() -> (PathBuf, PathBuf) {
+    let name = format!("memveil-{}-linux-x86_64-musl", engine_version());
+    let out_dir = out_root().join("portable");
+    let program = out_dir.join(&name);
+    let archive = out_dir.join(format!("{name}.tar.gz"));
+    let ready = || {
+        program.is_file()
+            && archive.is_file()
+            && artifact_fresh("portable")
+            && (!rebuild_requested() || PORTABLE_READY.load(Ordering::SeqCst))
+    };
+    if ready() {
+        return (program, archive);
+    }
+    let _lock = DirLock::acquire("pkg-portable");
+    if ready() {
+        return (program, archive);
+    }
+    let _ = fs::remove_dir_all(&out_dir);
+    let set = ensure_tarball();
+    let script = scripts_dir().join("package-portable.py");
+    let out = run(
+        "python3",
+        &[
+            script.to_str().unwrap(),
+            "--root",
+            pristine_root().to_str().unwrap(),
+            "--bundle",
+            set.bundle.to_str().unwrap(),
+            "--out",
+            out_dir.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert!(
+        out.status.success(),
+        "package-portable.py failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(program.is_file() && archive.is_file());
+    PORTABLE_READY.store(true, Ordering::SeqCst);
+    mark_artifact_built("portable");
+    (program, archive)
+}
+
 /// Fresh scratch directory under `target/package-test/tmp/`.
 pub fn scratch(name: &str) -> PathBuf {
     let dest = work_dir().join("tmp").join(format!(
@@ -810,121 +850,19 @@ fn scratch_counter() -> u64 {
     NEXT.fetch_add(1, Ordering::SeqCst)
 }
 
-/// `readelf -d` NEEDED entries of an ELF file.
-pub fn readelf_needed(path: &Path) -> Vec<String> {
-    let text = run_ok("readelf", &["-d", path_to_str(path).as_str()], None);
-    let mut names = Vec::new();
-    for line in text.lines() {
-        if line.contains("(NEEDED)") && line.contains('[') {
-            let name = line
-                .split('[')
-                .nth(1)
-                .unwrap_or("")
-                .split(']')
-                .next()
-                .unwrap_or("");
-            names.push(name.to_string());
-        }
-    }
-    names
-}
-
-/// `readelf -d` full dynamic section text.
-pub fn readelf_dynamic(path: &Path) -> String {
-    run_ok("readelf", &["-d", path_to_str(path).as_str()], None)
-}
-
-/// Non-`$ORIGIN` RUNPATH/RPATH entries (empty means relocatable).
-pub fn runpath_abspaths(dynamic: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for line in dynamic.lines() {
-        let Some(start) = line
-            .find("Library runpath: [")
-            .or_else(|| line.find("Library rpath: ["))
-        else {
-            continue;
-        };
-        let rest = &line[start..];
-        let Some(open) = rest.find('[') else { continue };
-        let Some(close) = rest.find(']') else {
-            continue;
-        };
-        for entry in rest[open + 1..close].split(':') {
-            if !entry.is_empty() && !entry.starts_with("$ORIGIN") {
-                found.push(entry.to_string());
-            }
-        }
-    }
-    found
-}
-
-/// Introducing release of a non-numeric libc ABI need (mirrors the
-/// packager's `GLIBC_ABI_FLOORS`; unknown nodes fail the suite until both
-/// tables learn them together).
-pub fn abi_floor(token: &str) -> (u32, u32) {
-    match token {
-        "GLIBC_ABI_GNU2_TLS" => (2, 40),
-        _ => panic!("unknown libc ABI need {token}: extend abi_floor"),
-    }
-}
-
-/// Every `GLIBC_ABI_*` token in `readelf -V` output, deduplicated.
-pub fn parse_glibc_abi_tokens(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut rest = text;
-    while let Some(pos) = rest.find("GLIBC_ABI_") {
-        rest = &rest[pos..];
-        let end = rest
-            .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-            .unwrap_or(rest.len());
-        let token = rest[..end].to_string();
-        rest = &rest[end..];
-        if !tokens.contains(&token) {
-            tokens.push(token);
-        }
-    }
-    tokens
-}
-
-/// Max libc need across ELF files: numeric `GLIBC_x.y` needs plus the
-/// introducing release of every `GLIBC_ABI_*` need.
-pub fn glibc_floor(paths: &[PathBuf]) -> (u32, u32) {
-    let mut floor = (0u32, 0u32);
-    for path in paths {
-        let text = run_ok("readelf", &["-V", path_to_str(path).as_str()], None);
-        for need in parse_glibc_floor(&text) {
-            floor = floor.max(need);
-        }
-        for token in parse_glibc_abi_tokens(&text) {
-            floor = floor.max(abi_floor(&token));
-        }
-    }
-    assert_ne!(floor, (0, 0), "no GLIBC need in {paths:?}");
-    floor
-}
-
-/// Every `GLIBC_x.y` token in `readelf -V` output.
-pub fn parse_glibc_floor(text: &str) -> Vec<(u32, u32)> {
-    let mut needs = Vec::new();
-    let mut rest = text;
-    while let Some(pos) = rest.find("GLIBC_") {
-        rest = &rest[pos + 6..];
-        let mut digits = String::new();
-        for ch in rest.chars() {
-            if ch.is_ascii_digit() || ch == '.' {
-                digits.push(ch);
-            } else {
-                break;
-            }
-        }
-        let mut parts = digits.split('.');
-        if let (Some(major), Some(minor)) = (parts.next(), parts.next())
-            && let (Ok(major), Ok(minor)) = (major.parse(), minor.parse())
-        {
-            needs.push((major, minor));
-        }
-    }
-    needs
+/// Assert the packager's own static check accepts an ELF file.
+pub fn assert_static(path: &Path) {
+    let script = scripts_dir().join("package-portable.py");
+    run_ok(
+        "python3",
+        &[
+            "-B",
+            script.to_str().unwrap(),
+            "--check-elf",
+            path.to_str().unwrap(),
+        ],
+        None,
+    );
 }
 
 /// True when the ELF header names X86-64.

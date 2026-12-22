@@ -40,8 +40,7 @@ the schema named by each record's own version. In the source checkout or
 portable archive, this example uses `schemas/session-v0.3.2.schema.json`
 for `session.json`, `schemas/event-v0.3.0.schema.json` for each
 `events.ndjson` row, and `schemas/report-v0.4.0.schema.json` for the JSON
-report. The GNU archive ships the report schema at
-`docs/schemas/report-v0.4.0.schema.json`; DEB and RPM install it under
+report. The DEB and RPM install the report schema under
 `/usr/share/memveil/docs/schemas/`. Use the source checkout or portable
 archive for the session and event schemas. Shape validation is not
 independent recomputation or proof of how an observation was acquired.

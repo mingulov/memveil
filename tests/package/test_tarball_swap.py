@@ -36,7 +36,7 @@ pkg = _load_script()
 
 
 def test_validate_tag_rejects_leading_dot():
-    for bad in (".stage-alpha", ".libgcc-alpha", ".tmp-x",
+    for bad in (".stage-alpha", ".tmp-x",
                 ".trash-x", ".swap-x", ".hidden", "."):
         with pytest.raises(ValueError):
             pkg.validate_tag(bad)
@@ -63,7 +63,7 @@ def test_namespaces_disjoint():
     for tag in ("alpha", "memveil-0.2.0", "x"):
         pkg.validate_tag(tag)
         finals = {tag, tag + ".tar.gz"}
-        scratch = {".stage-" + tag, ".libgcc-" + tag,
+        scratch = {".stage-" + tag,
                    ".tmp-" + tag + ".tar.gz",
                    ".trash-" + tag,
                    ".trash-" + tag + ".tar.gz",

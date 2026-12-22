@@ -9,10 +9,8 @@
 # nothing installed, nothing deleted), installs the given
 # .rpm with dnf (proving its Requires resolve on Fedora),
 # then drives the installed tree: rpm verify, version,
-# receipts-dir state, loader LOAD proof (ldd plus the private
-# libgcc through the FHS RUNPATH -- there is no bridge dlopen
-# in the Rust package, and no bridge ships), generalized
-# RUNPATH check, BPF placement, zero-flag doctor, zero-env
+# receipts-dir state, static program check, BPF placement,
+# zero-flag doctor, zero-env
 # record probe, privileged qualify with explicit objects
 # (receipt lands in /var/lib/memveil/receipts on a
 # qualifying host, else a past-resolution refusal),
@@ -81,40 +79,14 @@ ok "version"
     || die "fresh install ships receipts"
 ok "receipts-dir"
 
-# Loader LOAD proof: the binary's closure resolves, and the
-# private libgcc resolves through the FHS RUNPATH. The Rust
-# package ships no bridge: its presence is a failure.
-[ -e /usr/lib/memveil/libbpf_mojo.so.1 ] \
-    && die "bridge shipped in the bridgeless package"
-[ -f /usr/lib/memveil/libgcc_s.so.1 ] \
-    || die "missing /usr/lib/memveil/libgcc_s.so.1"
-ldd /usr/bin/memveil >/tmp/journey-ldd-bin.log 2>&1 \
-    || die "ldd binary failed"
-grep -q "not found" /tmp/journey-ldd-bin.log \
-    && die "binary closure broken: $(cat /tmp/journey-ldd-bin.log)"
-grep -q "lib/memveil/libgcc_s.so.1" /tmp/journey-ldd-bin.log \
-    || die "libgcc not RUNPATH-resolved: $(cat /tmp/journey-ldd-bin.log)"
-ok "lib-load"
-
-python3 - >/tmp/journey-runpath.log 2>&1 <<'EOF' || die "runpath check failed"
-import re
-import subprocess
-dyn = subprocess.run(["readelf", "-d", "/usr/bin/memveil"],
-                     capture_output=True, text=True)
-assert dyn.returncode == 0, dyn.stderr
-assert "$ORIGIN/../lib/memveil" in dyn.stdout, dyn.stdout
-found = []
-for line in dyn.stdout.splitlines():
-    match = re.search(r"Library (?:runpath|rpath): \[(.*)\]", line)
-    if match:
-        found += [entry for entry in match.group(1).split(":")
-                  if entry and not entry.startswith("$ORIGIN")]
-assert found == [], found
-print("runpath-ok")
-EOF
-grep -q "runpath-ok" /tmp/journey-runpath.log \
-    || die "runpath generalized: $(cat /tmp/journey-runpath.log)"
-ok "runpath"
+# One static program: no loader, no needed library, none shipped.
+headers=$(LC_ALL=C readelf -lW -dW /usr/bin/memveil 2>&1) \
+    || die "readelf failed: $headers"
+echo "$headers" | grep -Eq "INTERP|\(NEEDED\)" \
+    && die "program is not static: $headers"
+libs=$(find /usr/lib/memveil -name '*.so*')
+[ -z "$libs" ] || die "shared library shipped: $libs"
+ok "static-program"
 
 for obj in swiotlb_attempt.bpf.o swiotlb_lifecycle.bpf.o \
     swiotlb_copy.bpf.o; do

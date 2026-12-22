@@ -1482,10 +1482,6 @@ def run_bundle(gate):
         "cp": os.path.join(root, "bpf",
                            "swiotlb_copy.bpf.o"),
     }
-    libgcc = os.path.join(root, "lib", "memveil",
-                          "libgcc_s.so.1")
-    if not os.path.isfile(libgcc):
-        fail(f"missing {libgcc}")
     build_objs = {
         "attempt": os.path.join(
             gate.repo, "build", "bpf",
@@ -1627,7 +1623,6 @@ def run_bundle(gate):
         "attempt_sha": sha_file(bundle_objs["attempt"]),
         "lc_sha": sha_file(bundle_objs["lc"]),
         "cp_sha": sha_file(bundle_objs["cp"]),
-        "libgcc_sha": sha_file(libgcc),
         "report_exit": rep.returncode,
         "phases": phases,
         "console_tail": (ready + "\n" + tail())[-2048:],

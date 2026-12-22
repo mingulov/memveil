@@ -3,12 +3,10 @@
 //!
 //! Ports the artifact assertions of `tests/package/test_deb.py`
 //! to run against the Rust-built .deb, adjusting only for the
-//! known deltas: no `libbpf_mojo.so.1` (single `libgcc_s.so.1`
-//! closure), `licenses/` holds the GCC texts only, one
-//! generated `THIRD-PARTY-NOTICES.md`, `Depends: libc6` floor
-//! only, `X-Memveil-Cargo-Lock` instead of the bridge pin, and
-//! no bridge dlopen in the journey (ldd closure plus the
-//! RUNPATH-resolved private lib prove loading instead).
+//! known deltas: one static program and no shared library,
+//! `licenses/` holds the static runtime's texts, one generated
+//! `THIRD-PARTY-NOTICES.md`, no `Depends`, and
+//! `X-Memveil-Cargo-Lock` instead of the bridge pin.
 //! The generator frozen contract stays owned by the
 //! `generators.rs` suite; the spec contract lives in `package_rpm.rs`;
 //! the journey-helper unit tests of the Python file tested its
@@ -62,37 +60,12 @@ const FROZEN_VERBS: [&str; 11] = [
     "version",
 ];
 
-/// Every member outside lib/ and the docs mirror, from the one
+/// Every member outside the docs mirror, from the one
 /// shared pin (`package_helpers::FHS_FIXED_FILES`) both FHS formats
 /// consume; MAN_FILES/COMPLETION_FILES stay as the content-check
 /// subsets below.
 fn fixed_files() -> BTreeSet<String> {
     h::FHS_FIXED_FILES.iter().map(ToString::to_string).collect()
-}
-
-/// Staged payload ELF files (binary + lib/*.so*).
-fn payload_elfs(extracted: &std::path::Path) -> Vec<PathBuf> {
-    let libdir = extracted.join("usr").join("lib").join("memveil");
-    let mut elfs = vec![extracted.join("usr").join("bin").join("memveil")];
-    let mut libs: Vec<PathBuf> = fs::read_dir(&libdir)
-        .expect("libdir")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(".so"))
-        })
-        .collect();
-    libs.sort();
-    elfs.extend(libs);
-    assert!(elfs.len() > 1, "no shipped ELF to derive a floor from");
-    elfs
-}
-
-/// Max libc need across the extracted payload (binary + lib/*.so*).
-fn payload_glibc_floor(extracted: &std::path::Path) -> (u32, u32) {
-    h::glibc_floor(&payload_elfs(extracted))
 }
 
 /// Verified-manifest members under `prefix` with `suffix`.
@@ -147,12 +120,7 @@ fn control_fields() {
         "{desc}"
     );
     assert!(desc.lines().count() > 1, "long description missing");
-    let extracted = h::deb_extract(&deb, "deb-control");
-    let (major, minor) = payload_glibc_floor(&extracted);
-    assert_eq!(
-        h::deb_field(&deb, "Depends").trim(),
-        format!("libc6 (>= {major}.{minor})")
-    );
+    assert_eq!(h::deb_field(&deb, "Depends").trim(), "");
     let rev = h::deb_field(&deb, "X-Memveil-Revision");
     let rev = rev.trim();
     assert!(
@@ -164,7 +132,7 @@ fn control_fields() {
     let tools = h::deb_field(&deb, "X-Memveil-Build-Tools");
     let tools = tools.trim();
     assert!(
-        tools.starts_with("dpkg-deb=") && tools.contains("; patchelf="),
+        tools.starts_with("dpkg-deb=") && !tools.contains("patchelf"),
         "{tools}"
     );
     // No bridge pin survives in the Rust package (dpkg-deb -f
@@ -184,50 +152,6 @@ fn control_fields() {
     assert_eq!(
         deb.file_name().unwrap().to_str().unwrap(),
         format!("memveil_{version}-1_amd64.deb")
-    );
-}
-
-#[test]
-fn floor_without_abi_nodes() {
-    // The pinned Debian libgcc carries no non-numeric GLIBC_ABI_*
-    // nodes, so the derived floor is exactly the numeric max
-    // (2.35, from the shipped lib; the binary needs at most
-    // 2.34): the payload must carry no ABI token at all, and the
-    // packager's own parser must still map the known node while
-    // failing closed on unknown ones.
-    let deb = h::ensure_deb();
-    let extracted = h::deb_extract(&deb, "deb-abifloor");
-    let mut tokens = BTreeSet::new();
-    for elf in payload_elfs(&extracted) {
-        let text = h::run_ok("readelf", &["-V", elf.to_str().unwrap()], None);
-        tokens.extend(h::parse_glibc_abi_tokens(&text));
-    }
-    assert!(tokens.is_empty(), "payload gained ABI needs: {tokens:?}");
-    let floor = payload_glibc_floor(&extracted);
-    assert_eq!(floor, (2, 35), "floor {floor:?} is not the 2.35 pin");
-    let script = h::scripts_dir().join("package-deb.py");
-    let probe = format!(
-        "import importlib.util; l = importlib.util.spec_from_file_location('m', {script:?}); \
-         m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
-         assert m.parse_glibc_floor('Name: GLIBC_2.35  Flags: none') == (2, 35); \
-         assert m.parse_glibc_floor('Name: GLIBC_ABI_GNU2_TLS  Flags: none') == (2, 40); \
-         assert m.parse_glibc_floor('Name: GLIBC_2.35\\nName: GLIBC_ABI_GNU2_TLS') == (2, 40); \
-         assert m.parse_glibc_floor('Name: GCC_4.2.0  Flags: none') is None; \
-         print('abi-ok')"
-    );
-    let text = h::run_ok("python3", &["-B", "-c", &probe], None);
-    assert!(text.contains("abi-ok"), "{text}");
-    let probe = format!(
-        "import importlib.util; l = importlib.util.spec_from_file_location('m', {script:?}); \
-         m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
-         m.parse_glibc_floor('Name: GLIBC_ABI_FUTURE_X  Flags: none')"
-    );
-    let out = h::run("python3", &["-B", "-c", &probe], None);
-    assert!(!out.status.success(), "unknown ABI node passed");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("unknown libc ABI need GLIBC_ABI_FUTURE_X"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
     );
 }
 
@@ -264,25 +188,11 @@ fn file_list_exact() {
         .filter(|p| p.starts_with("usr/lib/memveil/"))
         .cloned()
         .collect();
-    assert!(libs.contains("usr/lib/memveil/libgcc_s.so.1"), "{libs:?}");
-    let bpf: BTreeSet<String> = libs
-        .iter()
-        .filter(|p| p.ends_with(".bpf.o"))
-        .cloned()
-        .collect();
     assert_eq!(
-        bpf,
+        libs,
         BTreeSet::from(h::BPF_OBJECTS.map(|n| format!("usr/lib/memveil/{n}"))),
-        "{libs:?}"
+        "only the BPF objects belong here"
     );
-    let rest: BTreeSet<String> = libs.difference(&bpf).cloned().collect();
-    assert!(!rest.is_empty(), "no shared libraries shipped");
-    for path in &rest {
-        let leaf = path.strip_prefix("usr/lib/memveil/").unwrap();
-        assert!(!leaf.contains('/'), "{path}");
-        assert!(leaf.contains(".so"), "{path}");
-        assert!(!path.contains('%') && !path.contains(' '), "{path}");
-    }
     // Per-crate notice files from the bundle manifest the .deb
     // consumed.
     let mut crates_files = BTreeSet::new();
@@ -393,9 +303,9 @@ fn md5sums_match_payload() {
 #[test]
 fn staged_payload_matches_bundle() {
     // Build-time binding oracle: the packager's own mapping
-    // must cover one member per category (binary, closure
-    // lib, BPF copy, profiles, docs, worked examples, and
-    // every license/notice text), the extracted .deb must
+    // must cover one member per category (binary, BPF copy,
+    // profiles, docs, worked examples, and every
+    // license/notice text) and refuse a library, the extracted .deb must
     // satisfy the packager's verify, and a hollow staging
     // must fail it.
     let deb = h::ensure_deb();
@@ -406,7 +316,6 @@ fn staged_payload_matches_bundle() {
         "import importlib.util; l = importlib.util.spec_from_file_location('m', {script:?}); \
          m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
          cases = {{'bin/memveil': 'usr/bin/memveil', \
-         'lib/memveil/libgcc_s.so.1': 'usr/lib/memveil/libgcc_s.so.1', \
          'bpf/swiotlb_attempt.bpf.o': 'usr/lib/memveil/swiotlb_attempt.bpf.o', \
          'profiles/manifest.txt': 'usr/share/memveil/profiles/manifest.txt', \
          'docs/quickstart.md': 'usr/share/memveil/docs/quickstart.md', \
@@ -421,10 +330,12 @@ fn staged_payload_matches_bundle() {
          'usr/share/doc/memveil/licenses/crates/bytes-1.12.2/LICENSE'}}; \
          bad = [k for k, v in cases.items() if m.installed_file_path(k) != v]; \
          assert not bad, bad; \
-         print('mapping-ok')"
+         print('mapping-ok'); \
+         m.installed_file_path('lib/memveil/libgcc_s.so.1')"
     );
-    let text = h::run_ok("python3", &["-B", "-c", &probe], None);
-    assert!(text.contains("mapping-ok"), "{text}");
+    let out = h::run("python3", &["-B", "-c", &probe], None);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("mapping-ok"));
+    assert!(!out.status.success(), "a shared library mapped");
     let probe = format!(
         "import importlib.util, json; \
          l = importlib.util.spec_from_file_location('m', {script:?}); \
@@ -471,28 +382,11 @@ fn bpf_objects_unstripped() {
 }
 
 #[test]
-fn shipped_elf_stripped() {
+fn shipped_program_stripped() {
     let deb = h::ensure_deb();
-    let extracted = h::deb_extract(&deb, "deb-strip");
-    let libdir = extracted.join("usr").join("lib").join("memveil");
-    let mut elfs = vec![extracted.join("usr").join("bin").join("memveil")];
-    let mut libs: Vec<PathBuf> = fs::read_dir(&libdir)
-        .expect("libdir")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(".so"))
-        })
-        .collect();
-    libs.sort();
-    elfs.extend(libs);
-    assert!(elfs.len() > 1);
-    for path in &elfs {
-        assert!(!h::has_symtab(path), "{} keeps a symtab", path.display());
-        assert!(!h::has_debug(path), "{} keeps debug", path.display());
-    }
+    let binary = h::deb_extract(&deb, "deb-strip").join("usr/bin/memveil");
+    assert!(!h::has_symtab(&binary), "keeps a symtab");
+    assert!(!h::has_debug(&binary), "keeps debug");
 }
 
 #[test]
@@ -707,52 +601,9 @@ fn installed_man_matches_current_help() {
 }
 
 #[test]
-fn loader_closure() {
+fn installed_program_is_static() {
     let deb = h::ensure_deb();
-    let extracted = h::deb_extract(&deb, "deb-loader");
-    let binary = extracted.join("usr").join("bin").join("memveil");
-    let dynamic = h::readelf_dynamic(&binary);
-    assert!(dynamic.contains("$ORIGIN/../lib/memveil"), "{dynamic}");
-    assert!(h::runpath_abspaths(&dynamic).is_empty(), "{dynamic}");
-    assert!(h::is_x86_64(&binary));
-    let script = h::scripts_dir().join("package-tarball.py");
-    let probe = format!(
-        "import importlib.util; l = importlib.util.spec_from_file_location('m', {script:?}); \
-         m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
-         print('\\n'.join(sorted(m.SYSTEM_ALLOW)))"
-    );
-    let allow: BTreeSet<String> = h::run_ok("python3", &["-B", "-c", &probe], None)
-        .lines()
-        .map(str::to_string)
-        .collect();
-    let libdir = extracted.join("usr").join("lib").join("memveil");
-    let mut libs: Vec<PathBuf> = fs::read_dir(&libdir)
-        .expect("libdir")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(".so"))
-        })
-        .collect();
-    libs.sort();
-    assert!(!libs.is_empty());
-    let shipped: BTreeSet<String> = libs
-        .iter()
-        .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
-        .collect();
-    let mut targets = vec![binary];
-    targets.extend(libs);
-    for target in &targets {
-        for name in h::readelf_needed(target) {
-            let leaf = target.file_name().unwrap().to_str().unwrap();
-            assert!(
-                shipped.contains(&name) || allow.contains(&name),
-                "{leaf} needs {name}"
-            );
-        }
-    }
+    h::assert_static(&h::deb_extract(&deb, "deb-static").join("usr/bin/memveil"));
 }
 
 #[test]
@@ -1020,25 +871,12 @@ fn install_doctor_uninstall_smoke() {
     let version = h::engine_version();
     let receipts = j::RECEIPTS;
     let _preexisting = preflight_fresh_state(receipts);
-    // Non-Debian hosts (this Fedora-based one) cannot resolve
-    // libc6 through dpkg: install with --force-depends there so
-    // the journey still exercises install/verify/run/uninstall,
-    // with the dependency-resolution proof staying on Debian CI.
-    let force_depends = !h::run("dpkg", &["-s", "libc6"], None).status.success();
-    if force_depends {
-        eprintln!("note: libc6 unresolvable on this host; journey installs with --force-depends");
-    }
     // Serialize with the sibling rpm journey: both drive the
     // same installed tree and cargo runs suites in parallel.
     let _lock = j::install_lock();
     let (tmp, qdirs) = j::journey_scratch("journey");
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut install = vec!["-n", "dpkg", "-i"];
-        if force_depends {
-            install.push("--force-depends");
-        }
-        install.push(deb.to_str().unwrap());
-        let proc = h::run("sudo", &install, None);
+        let proc = h::run("sudo", &["-n", "dpkg", "-i", deb.to_str().unwrap()], None);
         assert!(
             proc.status.success(),
             "{}",
@@ -1063,7 +901,7 @@ fn install_doctor_uninstall_smoke() {
             String::from_utf8_lossy(&verify.stdout)
         );
         j::assert_receipts_installed(receipts);
-        j::assert_loader_closure();
+        h::assert_static(std::path::Path::new(j::INSTALLED_BIN));
         j::assert_doctor_and_version(&version);
         j::record_probe(&tmp);
         j::qualify_legs(&tmp, &qdirs, receipts);

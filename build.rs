@@ -81,10 +81,9 @@ fn main() {
     // glibc loader refuses older CPUs before any constructor runs.
     // Code generation stays at the compiler default; only the link
     // adds the declaration. The repository cargo config links this
-    // target with GNU ld (rust-lld ignores `-z x86-64-v*`), and the
-    // packager refuses any binary without the mark, so an unmarked
-    // build can never seal. Other targets keep their default link:
-    // the flag is x86-64-ELF-only.
+    // target with GNU ld (rust-lld ignores `-z x86-64-v*`). Only this
+    // development target gets the mark: the shipped musl program
+    // stays at the x86-64 baseline and the packager refuses a mark.
     if env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu") {
         println!("cargo::rustc-link-arg=-Wl,-z,x86-64-v3");
     }

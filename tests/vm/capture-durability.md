@@ -33,7 +33,7 @@ MEMVEIL_VM_CAPTURE_FAILURES=1 python3 tests/vm/capture_durability.py \
   --binary /path/to/candidate/bin/memveil \
   --binary-sha256 ACTUAL_EXECUTABLE_SHA256 \
   --object /path/to/candidate/bpf/swiotlb_attempt.bpf.o \
-  --bridge /path/to/candidate/lib/memveil/libgcc_s.so.1 \
+  --bridge /path/to/candidate/MANIFEST.json \
   --profile /path/to/admitted-profile.json \
   --kernel /path/to/selected-vmlinuz --kernel-config /path/to/selected.config \
   --modules /path/to/selected-modules --expected-release EXPECTED_UNAME_RELEASE \

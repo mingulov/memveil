@@ -8,7 +8,8 @@ Rust, a libbpf bridge, network access, or a source checkout. The bare
 its license notices, reference profiles, schemas, and examples.
 
 For a GitHub Release, verify the downloaded tarball before unpacking
-with a current, authenticated GitHub CLI:
+with a current, authenticated GitHub CLI. Do it on another machine and
+copy only the checked file into the VM:
 
 ```sh
 gh attestation verify memveil-0.5.0-linux-x86_64-musl.tar.gz --repo mingulov/memveil
@@ -17,8 +18,9 @@ gh attestation verify memveil-0.5.0-linux-x86_64-musl.tar.gz --repo mingulov/mem
 Local and PR candidates have no release provenance.
 For candidate checksums, save both assets in one directory and use
 `sha256sum -c SHA256SUMS`. For downloaded release assets, the shared
-`SHA256SUMS` also lists the GNU packages; use `sha256sum -c --ignore-missing SHA256SUMS`
-if you downloaded only the portable files. The archive's `BUILD.json`
+`SHA256SUMS` lists every other file; use `sha256sum -c --ignore-missing SHA256SUMS`
+if you downloaded only some of them. The [DEB and RPM](install.md) hold
+the same executable. The archive's `BUILD.json`
 identifies the source commit, executable and embedded BPF objects.
 
 Unpack the verified bundle in a fresh directory. The extracted directory

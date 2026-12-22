@@ -14,7 +14,7 @@ This repository must be usable independently. Keep the source, tests, schemas, s
 - Read the README, relevant public contracts, and any more specific directory instructions. Inspect the branch, HEAD, worktrees, and existing changes; preserve unrelated work.
 - Establish the bounded task and its acceptance criteria. For bootstrap work, resolve toolchain pins and contracts before relying on them. Referenced files that do not exist are prerequisites to implement, not successful checks.
 - Use the pinned Rust toolchain's documentation and verify syntax/FFI against actual builds. Agent skills are development guidance, never build dependencies.
-- Keep changes and authorized commits scoped to this repository. Coordinate a pinned-input change (toolchain, lockfiles, libgcc provider) with the gates that pin it and matching tests; do not patch vendored inputs invisibly.
+- Keep changes and authorized commits scoped to this repository. Coordinate a pinned-input change (toolchain, lockfiles) with the gates that pin it and matching tests; do not patch vendored inputs invisibly.
 
 ## Architecture and ownership
 

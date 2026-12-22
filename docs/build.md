@@ -43,7 +43,7 @@ RUSTUP_TOOLCHAIN cargo ...`).
 | `crates/ebpf/` | Aya eBPF channel programs (attempt, lifecycle, copy) |
 | `crates/ebpf-common/` | Shared eBPF-side decode tables |
 | `scripts/` | `package-tarball.py`, `package-deb.py`, `package-rpm.py`, `gen-man.py`, `gen-completions.py`, `gen-docs.py` |
-| `packaging/` | deb templates, rpm spec, and the pinned libgcc provider |
+| `packaging/` | deb templates, rpm spec, and the static runtime's licence texts |
 | `tools/test <suite>` | Harness suite runner; `--help` lists suites |
 | `tools/validate-schemas` | Ordinary-capture attempts oracle (Python standard library); optional workload-contract mode uses a native binary and development jsonschema |
 | `bpf/include/memveil_events.h` | Shared wire-contract header for the C oracles |
@@ -149,12 +149,10 @@ manifests (see `deny.toml` and
 libbpf: Aya loads through its own statically linked
 runtime.
 
-The one shipped shared library, `libgcc_s.so.1` for the
-Rust unwinder, comes from the pinned Debian archive in
-`packaging/libgcc/` (see `PROVENANCE.txt` there), never
-from the build host. The packager refuses on any pin
-mismatch. See the root `THIRD-PARTY-NOTICES.md` for the
-full third-party inventory.
+No shared library ships: musl, libunwind and the Rust
+standard library are linked into the program from the
+pinned toolchain. See the root `THIRD-PARTY-NOTICES.md`
+for the full third-party inventory.
 
 ## Staged verification
 
@@ -173,10 +171,10 @@ git revision.
 
 ## Runtime provenance
 
-The bundle carries no toolchain runtime: the only
-shipped shared object is the pinned libgcc above, and
-the manifest records its provider archive, member, and
-digests. Crate provenance comes from the locked
+The program is static. The manifest lists the runtime
+parts linked into it (`static_runtime`), and the packager
+refuses a toolchain other than the one their versions and
+texts belong to. Crate provenance comes from the locked
 registries (`Cargo.lock` shas), not from archives. Staged
 symlinks fail; staged license texts must equal their
 locked sources.
@@ -199,7 +197,6 @@ drift or qualify a resulting artifact.
 | Crate closures | `Cargo.lock` plus `crates/ebpf/Cargo.lock` with `--locked` builds | `cargo build`, provenance gate |
 | `bpf-linker` | Version pin in `build.rs` | Build refusal |
 | `cargo-deny` | 0.21.0, validated in-tree | CI deny jobs |
-| libgcc provider | `.deb` plus member pins in `packaging/libgcc/PROVENANCE.txt` | Packager refusal |
 | rpm Source0 | Owned selection: an owning checkout contributes tracked plus unignored-untracked files, never a parent's set | Packager refusal |
 | Native `cc` and linker | Ambient, availability checked | Tests compile shims and oracles on demand |
 | Packaging helpers (`dpkg-deb`, `rpmbuild`, `readelf`, `sha256sum`) | Ambient, availability checked | Packager refusal, manifest records versions |
@@ -214,9 +211,6 @@ lanes re-run:
 - Toolchains, crates, linker: update the pins, locks,
   and recorded hashes together; the build and the
   provenance gate re-verify each side.
-- libgcc: re-run the adoption proofs in
-  `packaging/libgcc/PROVENANCE.txt`, then update the
-  pins; the packager refuses anything else.
 - Ambient tools: re-qualify the new versions; builds
   keep refusing absences.
 
@@ -232,11 +226,11 @@ Build the canonical bundle once from clean source, then
 pass its directory to both package adapters:
 
 ```sh
-cargo build --release --locked
-python3 scripts/package-tarball.py --out dist
+python3 scripts/package-tarball.py --build --out dist
 python3 scripts/package-deb.py --bundle "$PWD/dist/memveil-0.6.0-dev" --out dist
 python3 scripts/package-rpm.py --work build/rpm --out dist \
     --bundle "$PWD/dist/memveil-0.6.0-dev"
+python3 scripts/package-portable.py --bundle "$PWD/dist/memveil-0.6.0-dev"
 ```
 
 These commands prepare local, unqualified artifacts and
@@ -244,36 +238,28 @@ do not publish them. Release runs the same commands fresh
 from a version tag (see `RELEASING.md`) and publishes the
 result as a GitHub Release with stock SLSA provenance.
 
-The runtime uses `bin/memveil`, `lib/memveil/*.so*`,
-`bpf/`, and `profiles/`. The executable RUNPATH is
-`$ORIGIN/../lib/memveil`. Debian and RPM map the same
-bytes to `/usr/bin`, `/usr/lib/memveil` and
+`--build` compiles for `x86_64-unknown-linux-musl`, so
+that target of the pinned Rust toolchain must be
+installed. The bundle is an internal step: releases
+publish the archive, the single program, the DEB and
+the RPM made from it, and all four hold the same
+program bytes.
+
+The runtime uses `bin/memveil`, `bpf/`, and
+`profiles/`. Debian and RPM map the same bytes to `/usr/bin`, `/usr/lib/memveil` and
 `/usr/share/memveil/profiles`. The manifest's file
 inventory contains all runtime entries with normalized
 path, type, size and SHA-256. Verification rejects
 missing, added, changed and escaping entries. The current report JSON
-schema is under `docs/schemas/` in the GNU archive and
+schema is under `docs/schemas/` in the bundle and
 `/usr/share/memveil/docs/schemas/` in installed native packages.
 The portable archive carries the source `schemas/` directory instead.
 
-The minimum GNU runtime CPU eligibility is **x86-64-v3**.
-Code generation stays at the compiler default, which is
-x86-64 baseline for the pinned toolchain (rustc 1.100.0
-enables fxsr/sse/sse2 only, per `--print cfg`); the v3
-eligibility is a loader declaration, separate from the
-emitted instruction set. Its single link adds the
-`GNU_PROPERTY_X86_ISA_1_NEEDED` v3 declaration. The build
-and bundle verifier inspect the actual loadable property
-and refuse an absent, weaker or stronger declaration. A compatible glibc loader checks the
-declaration before library constructors execute. An
-incompatible CPU produces `CPU ISA level is lower than
-required` and exits 127 on the verified loaders. This
-is a pre-CLI loader refusal, separate from MemVeil
-command exits. CPU eligibility and recorded tool
-identities do not qualify an artifact or environment.
-The artifact's libc floor is derived from its complete
-ELF closure; the vendor's development-system minimum
-alone is insufficient.
+The program runs on the x86-64 baseline. The packager
+refuses one that has an interpreter, needs a shared
+library, or declares a higher CPU level. CPU level and
+recorded tool identities do not qualify an artifact or
+environment.
 
 `--bundle DIR` is the package-adapter interface for a
 retained canonical tree. Adapters retain its verified

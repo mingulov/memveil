@@ -187,8 +187,9 @@ before installing or extracting it.
 
 - [Debian and RPM](docs/install.md) install `memveil` on your PATH.
   For Debian, run `sudo dpkg -i memveil_0.5.0-1_amd64.deb`.
-- The [GNU tarball](docs/quickstart.md) uses the same commands as the
-  portable bundle after `tar -xzf memveil-0.5.0.tar.gz && cd memveil-0.5.0`.
+
+From 0.6.0 on, every download holds the same static program: the archive,
+the single file, the DEB and the RPM.
 
 ## Build and test (from source)
 

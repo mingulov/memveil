@@ -268,9 +268,7 @@ def test_shipped_binary_needs_no_bridge_lib(tmp_path):
                 if "/" in entry.name}
         assert len(tops) == 1, tops
         top = next(iter(tops))
-        for member in (top + "/bin/memveil",
-                       top + "/lib/memveil/libgcc_s.so.1"):
-            archive.extract(member, path=root)
+        archive.extract(top + "/bin/memveil", path=root)
     binary = root / top / "bin" / "memveil"
     assert b"libbpf_mojo" not in binary.read_bytes()
     proc = subprocess.run(

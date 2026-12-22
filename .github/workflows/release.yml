@@ -1,19 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Tag-triggered release pipeline: build fresh from the tag,
-# publish a GitHub Release, attest the subjects with stock
-# SLSA provenance. No seals, no custody, no per-commit
-# ceremony: the light rule is record HEAD plus tree-clean,
-# refuse on dirty, rebuild fresh. See RELEASING.md.
+# Release pipeline: build one static program from the checkout,
+# put it in every download, attest the six files, install them on
+# six distributions, and publish a GitHub Release. See RELEASING.md.
 #
-# Trust rule: checkouts persist no credentials; gh carries
-# its own GH_TOKEN. The tag must equal v<Cargo version>
-# and the checkout must be clean (fresh tag checkouts
-# always are; anything else refuses before building).
+# A manual run on a branch is the candidate run: it does all of the
+# above except publishing. Only a pushed tag can publish.
+#
+# Trust rule: checkouts persist no credentials; gh carries its own
+# GH_TOKEN. A tag must be annotated, equal v<Cargo version>, and
+# name the hash of the program this workflow then builds.
 name: release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions: {}
 
@@ -37,31 +38,47 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Light rule - record HEAD, refuse dirty, match tag
+      - name: Record the commit, refuse a dirty tree or a wrong tag
         id: rule
         run: |
-          set -eu
+          set -euo pipefail
           HEAD=$(git rev-parse 'HEAD^{commit}')
-          test "$GITHUB_REF_TYPE" = tag
           test "$HEAD" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
-          test "$HEAD" = "$(git rev-parse "$GITHUB_REF^{commit}")"
           test -z "$(git status --porcelain)" \
             || { echo "refusing dirty tree at $HEAD"; exit 1; }
           VERSION=$(grep -m1 '^version = ' Cargo.toml \
             | cut -d'"' -f2)
           test -n "$VERSION"
-          test "v$VERSION" = "$GITHUB_REF_NAME" \
-            || { echo "tag $GITHUB_REF_NAME != v$VERSION"; exit 1; }
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF_TYPE" in
+            push:tag)
+              test "v$VERSION" = "$GITHUB_REF_NAME" \
+                || { echo "tag $GITHUB_REF_NAME != v$VERSION"; exit 1; }
+              # The checkout keeps only the commit: fetch the tag itself.
+              git fetch --force --no-tags origin "$GITHUB_REF:$GITHUB_REF"
+              test "$(git cat-file -t "$GITHUB_REF")" = tag \
+                || { echo "refusing a tag without a message"; exit 1; }
+              test "$HEAD" = "$(git rev-parse "$GITHUB_REF^{commit}")"
+              git for-each-ref --format='%(contents)' "$GITHUB_REF" \
+                | python3 scripts/release-rules.py program-hash
+              ;;
+            workflow_dispatch:branch)
+              echo "candidate run: builds and checks, never publishes"
+              ;;
+            *)
+              echo "refusing $GITHUB_EVENT_NAME on a $GITHUB_REF_TYPE"
+              exit 1
+              ;;
+          esac
           echo "HEAD=$HEAD" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "source_commit=$HEAD" >> "$GITHUB_OUTPUT"
-          echo "source_commit=$HEAD tree_clean=true tag=$GITHUB_REF_NAME"
+          echo "source_commit=$HEAD tree_clean=true ref=$GITHUB_REF"
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            binutils cpio dpkg-dev file patchelf python3 rpm \
+            binutils cpio dpkg-dev file python3 rpm \
             zsh
           sudo rm -f /etc/dpkg/dpkg.cfg.d/excludes
       - name: Install Rust toolchains
@@ -84,7 +101,7 @@ jobs:
         run: |
           env -u RUSTUP_TOOLCHAIN cargo fetch --locked
           env -u RUSTUP_TOOLCHAIN cargo fetch --locked --manifest-path crates/ebpf/Cargo.toml
-      - name: Build the bundle, deb, and rpm fresh
+      - name: Build the static program, the deb and the rpm
         run: |
           set -eu
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
@@ -95,24 +112,23 @@ jobs:
           python3 scripts/package-rpm.py --work dist/work/rpm \
             --out dist/rpm --bundle "dist/memveil-$VERSION"
           mkdir -p dist/artifacts
-          cp "dist/memveil-$VERSION.tar.gz" dist/artifacts/
-          set -- dist/deb/*.deb
-          test "$#" -eq 1
-          cp "$1" dist/artifacts/
-          set -- dist/rpm/*.rpm
-          test "$#" -eq 1
-          cp "$1" dist/artifacts/
-          ls dist/artifacts
-      - name: Build and verify the portable files from the same tag
+          # GitHub renames "~" in an asset to ".": do it here, so
+          # SHA256SUMS and the SBOM name the published files.
+          for package in dist/deb/*.deb dist/rpm/*.rpm; do
+            name=${package##*/}
+            cp "$package" "dist/artifacts/${name//\~/.}"
+          done
+      - name: Pack the same program as archive and single file
         run: |
           set -euo pipefail
           asset="memveil-$VERSION-linux-x86_64-musl"
-          python3 scripts/package-portable.py
-          (cd dist/portable && sha256sum --strict -c SHA256SUMS)
+          python3 scripts/package-portable.py \
+            --bundle "dist/memveil-$VERSION"
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
           tar -xzf "dist/portable/$asset.tar.gz" -C "$scratch" --strip-components=1
           cmp "dist/portable/$asset" "$scratch/bin/memveil"
+          cmp "dist/portable/$asset" "dist/memveil-$VERSION/bin/memveil"
           python3 - "$scratch/BUILD.json" "$HEAD" "$VERSION" <<'PY_CHECK'
           import json, sys
           with open(sys.argv[1], encoding="utf-8") as file:
@@ -120,34 +136,39 @@ jobs:
           if (build["source_commit"], build["version"], build["userspace_target"]) != (
               sys.argv[2], sys.argv[3], "x86_64-unknown-linux-musl"
           ):
-              raise SystemExit("portable BUILD.json does not match the release tag")
+              raise SystemExit("portable BUILD.json does not match the checkout")
           PY_CHECK
           python3 tests/package/verify_portable.py "$scratch"
           cp "dist/portable/$asset" "dist/portable/$asset.tar.gz" dist/artifacts/
-      - name: Emit the GNU SBOM and release checksums
+      - name: Emit the SBOM, then the checksums of the other five files
         run: |
           set -eu
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
           env -u RUSTUP_TOOLCHAIN cargo build -p memveil-release-entry \
             --locked --offline
+          asset="memveil-$VERSION-linux-x86_64-musl"
           DEB=$(echo dist/artifacts/*.deb)
           RPM=$(echo dist/artifacts/*.rpm)
           target/debug/memveil-release-entry sbom-emit \
             --manifest "dist/memveil-$VERSION/MANIFEST.json" \
             --out dist/artifacts/memveil.spdx.json \
-            --bundle "dist/artifacts/memveil-$VERSION.tar.gz" \
+            --bundle "dist/memveil-$VERSION.tar.gz" \
+            --archive "dist/artifacts/$asset.tar.gz" \
+            --program "dist/artifacts/$asset" \
             --deb "$DEB" \
             --rpm "$RPM" \
             --lock Cargo.lock \
             --ebpf-lock crates/ebpf/Cargo.lock
           (
             cd dist/artifacts
-            sha256sum -- * > SHA256SUMS
+            sha256sum -- * > ../SHA256SUMS
+            mv ../SHA256SUMS SHA256SUMS
             cat SHA256SUMS
-            set -- *
-            test "$#" -eq 7
           )
-      - name: Attest the exact release files in the build job
+          python3 scripts/release-rules.py check-assets "$VERSION" dist/artifacts
+          PROGRAM_SHA=$(sha256sum "dist/artifacts/$asset" | cut -d' ' -f1)
+          echo "program-sha256: $PROGRAM_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Attest all six files in the build job
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/artifacts/*
@@ -160,8 +181,52 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  publish:
+  install:
     needs: build
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Download the release payload
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: dist/artifacts
+      - name: Install every file on every distribution
+        run: tests/package/install_matrix.sh dist/artifacts
+
+  attestation:
+    needs: [build, install]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Download the release payload
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: dist/artifacts
+      - name: Check the attestation of every file
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SOURCE_REF: ${{ github.ref }}
+          SOURCE_DIGEST: ${{ needs.build.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release-rules.py check-assets "$VERSION" dist/artifacts
+          scripts/verify-candidate.sh dist/artifacts "$GITHUB_REPOSITORY"
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, install, attestation]
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -184,16 +249,21 @@ jobs:
         run: |
           set -euo pipefail
           tag=$GITHUB_REF_NAME
-          portable="memveil-$VERSION-linux-x86_64-musl.tar.gz"
+          program="dist/artifacts/memveil-$VERSION-linux-x86_64-musl"
           test "$GITHUB_REF_TYPE" = tag
           test "$tag" = "v$VERSION"
           test "$SOURCE_COMMIT" = "$(git rev-parse 'HEAD^{commit}')"
           test "$SOURCE_COMMIT" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
           gh attestation verify --help >/dev/null
-          (cd dist/artifacts && sha256sum --strict -c SHA256SUMS)
-          test -f "dist/artifacts/$portable"
-          set -- dist/artifacts/*
-          test "$#" -eq 7
+          python3 scripts/release-rules.py check-assets "$VERSION" dist/artifacts
+
+          # The tag message names the program its author tested. The
+          # checkout keeps only the commit: fetch the tag itself.
+          git fetch --force --no-tags origin "$GITHUB_REF:$GITHUB_REF"
+          test "$(git cat-file -t "$GITHUB_REF")" = tag
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$SOURCE_COMMIT"
+          git for-each-ref --format='%(contents)' "$GITHUB_REF" |
+            python3 scripts/release-rules.py program-hash "$program"
 
           # Check the originating remote, including annotated tags, before
           # creating the draft and again before making it public.
@@ -212,10 +282,8 @@ jobs:
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
           pre=()
-          prerelease=false
-          case "$tag" in
-            v0.*|*-pre) pre=(--prerelease); prerelease=true ;;
-          esac
+          prerelease=$(python3 scripts/release-rules.py prerelease "$GITHUB_REF_NAME")
+          if [ "$prerelease" = true ]; then pre=(--prerelease); fi
           release_state() {
             gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
               --json isDraft,isPrerelease,tagName \
@@ -253,11 +321,9 @@ jobs:
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
             --pattern '*' --dir "$scratch/downloaded"
           cmp dist/artifacts/SHA256SUMS "$scratch/downloaded/SHA256SUMS"
-          (cd "$scratch/downloaded" && sha256sum --strict -c SHA256SUMS)
-          cmp "dist/artifacts/$portable" "$scratch/downloaded/$portable"
-          gh attestation verify "$scratch/downloaded/$portable" --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
-            --source-ref "$GITHUB_REF" --source-digest "$SOURCE_COMMIT" --deny-self-hosted-runners
+          python3 scripts/release-rules.py check-assets "$VERSION" "$scratch/downloaded"
+          SOURCE_REF=$GITHUB_REF SOURCE_DIGEST=$SOURCE_COMMIT \
+            scripts/verify-candidate.sh "$scratch/downloaded" "$GITHUB_REPOSITORY"
           test "$(release_state)" = "$(printf 'true\t%s\t%s' "$prerelease" "$tag")"
           verify_remote_tag
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft=false
