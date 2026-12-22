@@ -296,9 +296,9 @@ fn calls_at_the_window_edge_are_unknown() {
 fn pages_of_other_mappings_stay_apart() {
     let at = |give: bool, page: u64, pages, at| call(!give, VMALLOC_PAGE + page, pages, at, at + 5);
     // Shared and returned at the same address: exact.
-    let out = run(&[at(false, 0, 4, 400), at(true, 0, 2, 500), share(8, 1, 600)]);
+    let out = run(&[at(false, 0, 4, 400), at(true, 0, 2, 500)]);
     assert!(out.complete);
-    assert_eq!(rows(&out), [(4, 2, 0), (1, 0, 0)]);
+    assert_eq!(rows(&out), [(4, 2, 0)]);
     // A return at another address may be the open share's.
     for calls in [
         [at(false, 0, 4, 400), give(8, 4, 500)],
@@ -346,6 +346,16 @@ fn pages_of_other_mappings_stay_apart() {
         let out = run(&calls);
         assert_eq!((out.complete, &*out.reason), (false, "other-mapping"));
     }
+    // Two open ranges can be the same memory, counted twice.
+    for calls in [
+        [at(false, 0, 4, 400), share(8, 4, 500)],
+        [share(8, 4, 400), at(false, 0, 4, 500)],
+        [at(false, 0, 4, 400), at(false, 90, 4, 500)],
+    ] {
+        let out = run(&calls);
+        assert_eq!((out.complete, &*out.reason), (false, "other-mapping"));
+    }
+    assert!(run(&[share(8, 4, 400), share(90, 4, 500)]).complete);
     // Parts of one share come back by themselves.
     let out = run(&[
         at(false, 0, 4, 400),

@@ -309,19 +309,16 @@ impl Book {
         !call.share && open > own
     }
 
-    /// A page can have two addresses: a return at the other one looks like a
+    /// A page can have two addresses. Two open ranges can then be the same
+    /// memory, counted twice; and a return at the other address looks like a
     /// return of something else, and leaves the share open.
-    fn may_hide_a_return(&self) -> bool {
-        let mut open = self
-            .ranges
-            .iter()
-            .zip(&self.places)
-            .filter(|(row, _)| row.returned_pages < row.pages)
-            .map(|(_, place)| *place)
-            .peekable();
-        self.unseen > 0
-            && open.peek().is_some()
-            && (self.unseen_elsewhere || open.any(|place| place != Place::Direct))
+    fn open_ranges_unclear(&self) -> bool {
+        let open = self.ranges.iter().filter(|r| r.returned_pages < r.pages);
+        match open.count() {
+            0 => false,
+            1 => self.unseen > 0 && (self.unseen_elsewhere || self.open_elsewhere > 0),
+            _ => self.open_elsewhere > 0 || self.unseen_elsewhere,
+        }
     }
 }
 
@@ -454,7 +451,7 @@ impl PageLedger {
             }
             comparison.add(call, book.apply(call));
         }
-        if book.ambiguous || book.may_hide_a_return() {
+        if book.ambiguous || book.open_ranges_unclear() {
             gap.get_or_insert(elsewhere(if self.direct.is_some() {
                 Place::Other
             } else {
