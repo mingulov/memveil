@@ -36,6 +36,16 @@
 //!   malformed content keeps the conflict. With no guest node at
 //!   all, a readable or denied vmpl node means unknown plus a
 //!   conflict, never ordinary.
+//! - The `sev-guest` platform device ([`P_SEV_DEVICE`]) is the same
+//!   kernel's proof where `sev/vmpl` does not exist (existence only):
+//!   with a sev-guest node, no technology flags and no vmpl node,
+//!   it affirms snp. It never overrules a denied or malformed vmpl.
+//!   Without a sev-guest node it means unknown plus a conflict,
+//!   never ordinary; the module that creates the node is not loaded.
+//!   Beside a tdx-guest node or a `tdx_guest` flag it contradicts.
+//!   Denied, it affirms nothing: a bare node stays a conflict, and
+//!   without any node the guest is unknown. A guest identified by
+//!   flags or vmpl does not consult it.
 //! - Denied nodes or cpuinfo mean unknown, and the path lands in
 //!   `denied_paths` so a privilege restriction reads differently
 //!   from an absent kernel feature.
@@ -69,6 +79,16 @@ pub const P_TDX_NODE: &str = "/dev/tdx_guest";
 pub const P_TSM_REPORT: &str = "/sys/kernel/config/tsm/report";
 /// SNP vmpl sysfs node.
 pub const P_SEV_VMPL: &str = "/sys/devices/system/cpu/sev/vmpl";
+/// SNP guest platform device.
+///
+/// Registered as `sev-guest` by `snp_init_platform_device()` only when
+/// `cc_platform_has(CC_ATTR_GUEST_SEV_SNP)`: v5.19 to v6.10
+/// `arch/x86/kernel/sev.c`, then `arch/x86/coco/sev/core.c`. With no
+/// parent and no id, `platform_device_add()` puts it at this path.
+/// Loading the sev-guest driver does not create it, and no user
+/// interface does. It proves that the guest kernel says it runs as SNP;
+/// it is no attestation, and a hostile kernel or module can fake it.
+pub const P_SEV_DEVICE: &str = "/sys/devices/platform/sev-guest";
 /// Boot config filename prefix.
 pub const P_BOOT_CONFIG_PREFIX: &str = "/boot/config-";
 
@@ -410,7 +430,7 @@ pub fn platform_cell_for_environment(
     None
 }
 
-/// The unreadable guest device node behind an unknown verdict.
+/// The unreadable guest device path behind an unknown verdict.
 ///
 /// `None` when the verdict resolved, contradicts itself, or is
 /// unknown for any other reason.
@@ -423,6 +443,8 @@ fn denied_guest_node(guest: &GuestInfo, hyperv: &HypervInfo) -> Option<&'static 
         Some(P_SEV_NODE)
     } else if denied("tdx-node:denied") {
         Some(P_TDX_NODE)
+    } else if denied("sev-device:denied") {
+        Some(P_SEV_DEVICE)
     } else {
         None
     }
@@ -452,6 +474,18 @@ pub fn unknown_cell_remedy(guest: &GuestInfo, hyperv: &HypervInfo) -> String {
     denied_guest_node(guest, hyperv).map_or_else(String::new, |node| {
         format!("rerun with sudo: this user cannot read {node}, so the guest type is unverified")
     })
+}
+
+/// How an SNP-only source names a guest whose type is unknown.
+///
+/// Root cannot settle contradicting evidence, so a conflict is named
+/// instead of asking for `sudo`.
+pub fn unknown_guest_hint(conflict: &str) -> String {
+    if conflict.is_empty() {
+        "run as root (sudo) so the guest can be identified".to_string()
+    } else {
+        conflict.to_string()
+    }
 }
 
 /// True when the observed Hyper-V verdict binds one declared
@@ -1066,6 +1100,15 @@ fn vmpl_is_level(sig: &str) -> bool {
     sig.starts_with("sev-vmpl:") && sig.len() == 10
 }
 
+/// One platform device signal, or `""` when absent. Existence only.
+fn sev_device_signal(reader: &EvidenceReader) -> &'static str {
+    match file_state(reader, P_SEV_DEVICE) {
+        EVIDENCE_OK => "sev-device:present",
+        EVIDENCE_ABSENT => "",
+        _ => "sev-device:denied",
+    }
+}
+
 /// Decide the guest technology from nodes, flags, and assertion.
 ///
 /// Never fails: every unreadable input becomes an explicit
@@ -1095,6 +1138,8 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
         signals.push("tsm:present".to_string());
     }
     let vmpl_sig = vmpl_signal(reader);
+    let device_sig = sev_device_signal(reader);
+    let device_present = device_sig == "sev-device:present";
     let cpu = scan.cpu;
     let flags_ok = scan.flags_ok;
     let has_sev = scan.hits.sev;
@@ -1151,14 +1196,23 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
         } else if vmpl_is_level(&vmpl_sig) {
             tech = "snp".to_string();
             signals.push(vmpl_sig.clone());
+        } else if vmpl_sig.is_empty() && device_present {
+            tech = "snp".to_string();
+            signals.push(device_sig.to_string());
         } else {
             conflict = "sev-guest node present but cpu flags lack sev".to_string();
             if !vmpl_sig.is_empty() {
                 signals.push(vmpl_sig.clone());
             }
+            if !device_sig.is_empty() {
+                signals.push(device_sig.to_string());
+            }
         }
     } else if tdx == EVIDENCE_OK {
-        if !flags_ok {
+        if device_present {
+            conflict = "tdx-guest node present with sev-guest platform device".to_string();
+            signals.push(device_sig.to_string());
+        } else if !flags_ok {
             conflict = String::new();
         } else if has_sev || has_snp {
             conflict = "tdx-guest node present with sev cpu flags".to_string();
@@ -1179,6 +1233,15 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
              \u{20}SNP guest with attestation device absent"
             .to_string();
         signals.push(vmpl_sig.clone());
+    } else if device_present {
+        conflict = if has_tdx {
+            "sev-guest platform device present with tdx_guest cpu flag".to_string()
+        } else {
+            "sev-guest platform device present without sev-guest node:\
+             \u{20}SNP guest with attestation device absent, load the sev-guest module"
+                .to_string()
+        };
+        signals.push(device_sig.to_string());
     } else if flags_ok {
         if has_hypervisor && has_snp {
             tech = "unknown".to_string();
@@ -1194,10 +1257,15 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
                  \u{20}absent, or flags spoofed"
                 .to_string();
             signals.push("cc-flags:without-node:tdx_guest".to_string());
+        } else if !device_sig.is_empty() {
+            // Denied: absence is unproven, so ordinary is withheld.
+            signals.push(device_sig.to_string());
         } else {
             tech = "ordinary".to_string();
             signals.push("ordinary:absent-nodes-inference".to_string());
         }
+    } else if !device_sig.is_empty() {
+        signals.push(device_sig.to_string());
     }
     let mut used_assertion = false;
     if !asserted.is_empty() {
@@ -1249,6 +1317,8 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
             denied.push(P_SEV_NODE.to_string());
         } else if s == "tdx-node:denied" {
             denied.push(P_TDX_NODE.to_string());
+        } else if s == "sev-device:denied" {
+            denied.push(P_SEV_DEVICE.to_string());
         } else if s == "cpu-flags:denied" {
             denied.push(P_CPUINFO.to_string());
         }
@@ -1344,9 +1414,9 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
 #[cfg(test)]
 mod tests {
     use super::{
-        CpuScan, FlagHits, GuestInfo, HypervInfo, cross_assertion_conflict, detect_environment,
-        detect_hyperv, evidence_btf_cap, parse_kernel_triple, platform_cell_for_environment,
-        platform_cell_for_guest, topology_matches,
+        CpuScan, FlagHits, GuestInfo, HypervInfo, P_SEV_DEVICE, cross_assertion_conflict,
+        detect_environment, detect_hyperv, evidence_btf_cap, parse_kernel_triple,
+        platform_cell_for_environment, platform_cell_for_guest, topology_matches,
     };
     use crate::platform::reader::{
         EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceReader, open_evidence_reader,
@@ -2567,6 +2637,163 @@ mod tests {
              \u{20}SNP guest with attestation device absent"
         );
         assert!(has_signal(&denied.guest.signals, "sev-vmpl:denied"));
+    }
+
+    #[test]
+    fn snp_without_vmpl_is_identified_by_the_platform_device() {
+        let r = open_evidence_reader(&fx("snp-device-6.1")).expect("fixture opens");
+        let env = detect_environment(&r);
+        assert_eq!(env.guest.tech, "snp");
+        assert_eq!(env.guest.conflict, "");
+        assert!(has_signal(&env.guest.signals, "sev-device:present"));
+        assert!(has_signal(&env.guest.signals, "cpu-flags:ok:none"));
+        assert_eq!(
+            platform_cell_for_environment(&env.guest, &env.hyperv),
+            Some("sev-snp")
+        );
+    }
+
+    #[test]
+    fn a_bare_node_is_still_a_conflict() {
+        let mut r = open_evidence_reader(&fx("conflicting-flags")).expect("fixture opens");
+        let bare = detect_environment(&r);
+        r.denied.push(P_SEV_DEVICE.to_string());
+        let denied = detect_environment(&r);
+        for env in [&bare, &denied] {
+            assert_eq!(env.guest.tech, "unknown");
+            assert_eq!(
+                env.guest.conflict,
+                "sev-guest node present but cpu flags lack sev"
+            );
+        }
+        assert!(
+            !bare
+                .guest
+                .signals
+                .iter()
+                .any(|s| s.starts_with("sev-device"))
+        );
+        assert!(has_signal(&denied.guest.signals, "sev-device:denied"));
+        assert_eq!(denied.denied, [P_SEV_DEVICE]);
+    }
+
+    #[test]
+    fn platform_device_without_node_is_never_ordinary() {
+        let mut r = open_evidence_reader(&fx("snp-device-no-node")).expect("fixture opens");
+        let env = detect_environment(&r);
+        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(
+            env.guest.conflict,
+            "sev-guest platform device present without sev-guest node:\
+             \u{20}SNP guest with attestation device absent, load the sev-guest module"
+        );
+        assert!(has_signal(&env.guest.signals, "sev-device:present"));
+        assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
+        // Unreadable flags do not hide it either.
+        r.denied.push(super::P_CPUINFO.to_string());
+        let blind = detect_environment(&r);
+        assert_eq!(blind.guest.tech, "unknown");
+        assert_eq!(blind.guest.conflict, env.guest.conflict);
+    }
+
+    #[test]
+    fn denied_platform_device_without_node_withholds_ordinary() {
+        use super::{platform_cell_for_capability, unknown_cell_remedy};
+        let mut r = open_evidence_reader(&fx("ordinary-7.0")).expect("fixture opens");
+        r.denied.push(P_SEV_DEVICE.to_string());
+        let env = detect_environment(&r);
+        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.conflict, "");
+        assert!(has_signal(&env.guest.signals, "sev-device:denied"));
+        assert_eq!(env.denied, [P_SEV_DEVICE]);
+        assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
+        assert_eq!(
+            platform_cell_for_capability("mapping-inventory", &env.guest, &env.hyperv),
+            Some("unverified")
+        );
+        assert!(unknown_cell_remedy(&env.guest, &env.hyperv).contains(P_SEV_DEVICE));
+        // Reported beside unreadable flags too.
+        r.denied.push(super::P_CPUINFO.to_string());
+        let blind = detect_environment(&r);
+        assert_eq!(blind.guest.tech, "unknown");
+        assert!(has_signal(&blind.guest.signals, "sev-device:denied"));
+    }
+
+    #[test]
+    fn platform_device_with_tdx_is_a_conflict() {
+        for (root, conflict) in [
+            (
+                "snp-device-tdx-node",
+                "tdx-guest node present with sev-guest platform device",
+            ),
+            (
+                "snp-device-tdx-flag",
+                "sev-guest platform device present with tdx_guest cpu flag",
+            ),
+        ] {
+            let env = detect_environment(&open_evidence_reader(&fx(root)).expect("fixture opens"));
+            assert_eq!(env.guest.tech, "unknown", "{root}");
+            assert_eq!(env.guest.conflict, conflict, "{root}");
+            assert!(has_signal(&env.guest.signals, "sev-device:present"));
+        }
+    }
+
+    #[test]
+    fn malformed_or_denied_vmpl_is_not_overruled() {
+        let mut r = open_evidence_reader(&fx("snp-device-vmpl-bad")).expect("fixture opens");
+        let malformed = detect_environment(&r);
+        r.denied.push(super::P_SEV_VMPL.to_string());
+        let denied = detect_environment(&r);
+        for (env, signal) in [
+            (malformed, "sev-vmpl:malformed"),
+            (denied, "sev-vmpl:denied"),
+        ] {
+            assert_eq!(env.guest.tech, "unknown", "{signal}");
+            assert_eq!(
+                env.guest.conflict,
+                "sev-guest node present but cpu flags lack sev"
+            );
+            assert!(has_signal(&env.guest.signals, signal));
+            assert!(has_signal(&env.guest.signals, "sev-device:present"));
+        }
+    }
+
+    #[test]
+    fn identified_guests_ignore_the_platform_device() {
+        // Same verdict and signals whatever the device reads.
+        for root in [
+            fx("snp-7.0"),
+            fx("sev-classic-7.0"),
+            fx("tdx-7.0"),
+            fx("denied-guest-node"),
+            gate("cc-snp-vmpl"),
+            fx("snp-device-vmpl"),
+        ] {
+            let mut r = open_evidence_reader(&root).expect("fixture opens");
+            let before = detect_environment(&r);
+            r.denied.push(P_SEV_DEVICE.to_string());
+            assert_eq!(detect_environment(&r), before, "{root}");
+            assert!(
+                !before
+                    .guest
+                    .signals
+                    .iter()
+                    .any(|s| s.starts_with("sev-device")),
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn platform_device_on_hyperv_is_never_the_plain_snp_cell() {
+        let r = open_evidence_reader(&fx("snp-device-hyperv")).expect("fixture opens");
+        let env = detect_environment(&r);
+        assert_eq!(env.guest.tech, "snp");
+        assert_eq!(env.hyperv.isolation, "snp");
+        assert_eq!(
+            platform_cell_for_environment(&env.guest, &env.hyperv),
+            Some("hyper-v")
+        );
     }
 
     #[test]

@@ -2564,6 +2564,8 @@ fn translate_signal(code: &str) -> Option<String> {
         ("tsm:present", "TSM report interface present"),
         ("sev-vmpl:denied", "SEV VMPL level unreadable"),
         ("sev-vmpl:malformed", "SEV VMPL level malformed"),
+        ("sev-device:present", "SEV-SNP platform device present"),
+        ("sev-device:denied", "SEV-SNP platform device unreadable"),
         ("cpu-flags:denied", "CPU flags unreadable"),
         ("cpu-flags:absent", "CPU info absent"),
         ("cpu-flags:read-error", "CPU info read failed"),
@@ -3815,6 +3817,8 @@ mod tests {
             ("tdx-node:present", "TDX guest device present"),
             ("tsm:present", "TSM report interface present"),
             ("sev-vmpl:2", "SEV VMPL level 2"),
+            ("sev-device:present", "SEV-SNP platform device present"),
+            ("sev-device:denied", "SEV-SNP platform device unreadable"),
             ("cpu-flags:ok:none", "no confidential-computing CPU flags"),
             ("cpu-flags:ok:sev+sev_snp", "CPU flags: sev, sev_snp"),
             (

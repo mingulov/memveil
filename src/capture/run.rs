@@ -62,7 +62,7 @@ use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, detect_environment,
-    platform_cell_for_capability, topology_matches, unknown_cell_remedy,
+    platform_cell_for_capability, topology_matches, unknown_cell_remedy, unknown_guest_hint,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
@@ -1510,13 +1510,13 @@ pub(crate) fn lifetimes_runtime_decision(
                     tech => tech,
                 };
                 let fix = if found == "unknown" {
-                    "run as root (sudo) so the guest can be identified"
+                    unknown_guest_hint(&guest.conflict)
                 } else {
-                    "run inside an SEV-SNP guest"
+                    "run inside an SEV-SNP guest".to_string()
                 };
                 (
                     format!("needs an identified SEV-SNP guest (found: {found})"),
-                    fix.to_string(),
+                    fix,
                 )
             }
             "tdx" => (
@@ -4552,6 +4552,15 @@ mod tests {
             };
             assert_eq!(refusal.fix, fix);
         }
+        // Root cannot settle a contradiction: the fix names it.
+        let guest = GuestInfo {
+            tech: "unknown".to_string(),
+            signals: Vec::new(),
+            asserted: false,
+            conflict: "load the sev-guest module".to_string(),
+        };
+        let refusal = lifetimes_runtime_decision(&guest, &absent, "snp", "").expect("refuses");
+        assert_eq!(refusal.fix, "load the sev-guest module");
     }
 
     #[test]

@@ -203,6 +203,52 @@ mkdir -p "$ROOT/conflicting-flags-tdx-sev/dev"
 write_cpuinfo "$ROOT/conflicting-flags-tdx-sev/proc/cpuinfo" \
   " sme sev tdx_guest"
 
+# SEV-SNP platform device: node and flag shapes around it.
+sev_device() {
+  mkdir -p "$ROOT/$1/sys/devices/platform/sev-guest"
+  : > "$ROOT/$1/sys/devices/platform/sev-guest/.gitkeep"
+}
+
+base_fixture snp-device-6.1
+mkdir -p "$ROOT/snp-device-6.1/dev"
+: > "$ROOT/snp-device-6.1/dev/sev-guest"
+sev_device snp-device-6.1
+write_meta "$ROOT/snp-device-6.1/meta.txt" "x86_64" "6.1.0-test" "0"
+
+base_fixture snp-device-no-node
+sev_device snp-device-no-node
+
+base_fixture snp-device-tdx-node
+mkdir -p "$ROOT/snp-device-tdx-node/dev"
+: > "$ROOT/snp-device-tdx-node/dev/tdx_guest"
+write_cpuinfo "$ROOT/snp-device-tdx-node/proc/cpuinfo" " tdx_guest"
+sev_device snp-device-tdx-node
+
+base_fixture snp-device-tdx-flag
+write_cpuinfo "$ROOT/snp-device-tdx-flag/proc/cpuinfo" " tdx_guest"
+sev_device snp-device-tdx-flag
+
+base_fixture snp-device-vmpl-bad
+mkdir -p "$ROOT/snp-device-vmpl-bad/dev" \
+  "$ROOT/snp-device-vmpl-bad/sys/devices/system/cpu/sev"
+: > "$ROOT/snp-device-vmpl-bad/dev/sev-guest"
+printf 'x\n' > "$ROOT/snp-device-vmpl-bad/sys/devices/system/cpu/sev/vmpl"
+sev_device snp-device-vmpl-bad
+
+base_fixture snp-device-vmpl
+mkdir -p "$ROOT/snp-device-vmpl/dev" \
+  "$ROOT/snp-device-vmpl/sys/devices/system/cpu/sev"
+: > "$ROOT/snp-device-vmpl/dev/sev-guest"
+printf '0\n' > "$ROOT/snp-device-vmpl/sys/devices/system/cpu/sev/vmpl"
+sev_device snp-device-vmpl
+
+base_fixture snp-device-hyperv
+mkdir -p "$ROOT/snp-device-hyperv/dev" \
+  "$ROOT/snp-device-hyperv/sys/bus/vmbus"
+: > "$ROOT/snp-device-hyperv/dev/sev-guest"
+: > "$ROOT/snp-device-hyperv/sys/bus/vmbus/.gitkeep"
+sev_device snp-device-hyperv
+
 base_fixture ready-validated
 
 # 17-19. identity fixtures

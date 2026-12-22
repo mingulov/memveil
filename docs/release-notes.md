@@ -41,6 +41,15 @@ but the reader refused:
   declaration in the profile.
 - A default selection that no profile can record says which capability is
   missing for this guest, instead of naming a profile for another platform.
+- An AMD SEV-SNP guest is identified on kernels without the `sev/vmpl` file,
+  such as Amazon Linux 2023 with kernel 6.1, by the `sev-guest` platform device
+  that the kernel registers only when it runs as SNP. It used to be `unknown`
+  and recordings that need a known platform were refused. `doctor` shows it as
+  `sev-device:present`. If that device exists but `/dev/sev-guest` does not,
+  the guest is no longer called `ordinary`; the message says to load the
+  `sev-guest` module. See [guest identification](support.md#guest-identification).
+- A refusal on a guest with contradicting evidence names the contradiction
+  instead of asking for root.
 - Help and documentation give one statement of where live collection stands,
   and the [exposure coverage](exposure-coverage.md) page matches what ships.
 

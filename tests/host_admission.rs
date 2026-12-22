@@ -199,6 +199,14 @@ fn built_in_binding_refuses_each_failed_live_leg() {
         );
         assert!(fix.contains(word), "{fix}");
     }
+    // Root cannot settle a contradiction: the refusal names it.
+    let mut evidence = good.clone();
+    evidence.guest_tech = "unknown".to_string();
+    evidence.guest_conflict = "load the sev-guest module".to_string();
+    assert_eq!(
+        refusal(&binding, &evidence).1,
+        "needs an identified SEV-SNP guest (found: unknown; load the sev-guest module)"
+    );
     let mut evidence = good;
     evidence.hyperv = present_hyperv("present");
     assert_eq!(refusal(&binding, &evidence).0, TOPOLOGY_CODE);
