@@ -40,9 +40,12 @@ pub const JOURNAL_TOKEN_RESOURCE_LIMIT: &str = "journal_token_resource_limit";
 /// the schema bound with the incomplete-coverage finding retained,
 /// and failure counts stay exact past it.
 pub const JOURNAL_MAX_FAILURE_REFS: usize = 2048;
-/// Limitation carried on every journal report: request-only scope.
-pub const JOURNAL_REQUEST_ONLY_LIMITATION: &str =
+/// Request-only scope limitation over synthetic evidence.
+pub const JOURNAL_SYNTHETIC_LIMITATION: &str =
     "Synthetic request/results only; no persistent region identity, baseline or global closure.";
+/// Request-only scope limitation over live evidence.
+pub const JOURNAL_LIVE_LIMITATION: &str =
+    "Request/results only; no persistent region identity, baseline or global closure.";
 /// The four constant conversion-path exclusions on every journal report.
 pub const JOURNAL_EXCLUSIONS: [&str; 4] = [
     "Boot and pre-attach conversions are excluded.",
@@ -386,8 +389,12 @@ impl JournalAnalyzer {
             out.verdict.loss_ratio_bps,
         );
         out.findings = findings;
-        out.limitations
-            .push(JOURNAL_REQUEST_ONLY_LIMITATION.to_string());
+        let request_only = if self.session.synthetic {
+            JOURNAL_SYNTHETIC_LIMITATION
+        } else {
+            JOURNAL_LIVE_LIMITATION
+        };
+        out.limitations.push(request_only.to_string());
         for exclusion in JOURNAL_EXCLUSIONS {
             out.limitations.push(exclusion.to_string());
         }

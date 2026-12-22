@@ -1411,3 +1411,121 @@ fn journal_empty_capture_reports_zero() {
     assert_eq!(body.as_bytes(), report.stdout.as_slice(), "final block");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every rendering of one capture directory, after a clean exit.
+fn every_rendering(dir: &std::path::Path) -> [(&'static str, String); 4] {
+    let body = |verb: &'static str, out: std::process::Output| {
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{verb}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).expect("utf-8 report")
+    };
+    [
+        ("text", body("text", run_report_dir(dir, &[]))),
+        (
+            "markdown",
+            body("markdown", run_report_dir(dir, &["--format", "markdown"])),
+        ),
+        (
+            "json",
+            body("json", run_report_dir(dir, &["--format", "json"])),
+        ),
+        ("top", body("top", run_top_dir(dir, &[]))),
+    ]
+}
+
+#[test]
+fn live_journal_report_never_says_synthetic() {
+    let session_id = "journal-live-staged";
+    let mut failed = StagedLine::admitted(1, 2);
+    failed.native_result = -5;
+    let mut events = StagedLine::admitted(0, 1).render(session_id);
+    events.push_str(&failed.render(session_id));
+    let live = stage_journal(
+        "live-wording",
+        session_id,
+        &events,
+        &[
+            ("\"synthetic\": true", "\"synthetic\": false"),
+            ("\"mode\": \"synthetic\"", "\"mode\": \"live\""),
+            // The template's one authored capital-S sentence.
+            (
+                "Synthetic contract fixture only.",
+                "Native wrapper requests/results.",
+            ),
+        ],
+    );
+    for (verb, body) in every_rendering(&live) {
+        assert!(!body.contains("Synthetic"), "{verb}: {body}");
+        assert!(
+            body.contains("no persistent region identity, baseline or global closure."),
+            "{verb} keeps the request-only limit"
+        );
+    }
+    let synthetic = stage_journal("synthetic-wording", session_id, &events, &[]);
+    for (verb, body) in every_rendering(&synthetic) {
+        assert!(body.contains("Synthetic request/results only"), "{verb}");
+    }
+    let _ = std::fs::remove_dir_all(&live);
+    let _ = std::fs::remove_dir_all(&synthetic);
+}
+
+/// A recording of `attempt-trace,conversion-journal`, as the
+/// collector writes it (scripted sources, marked synthetic).
+const MIXED: &str = "tests/fixtures/reader/journal-attempts-synthetic";
+
+#[test]
+fn report_reads_journal_plus_attempts() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(MIXED);
+    let [text, markdown, json, _] = {
+        let body = |extra: &[&str]| {
+            let out = run_report_dir(&dir, extra);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{extra:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).expect("utf-8 report")
+        };
+        [
+            body(&[]),
+            body(&["--format", "markdown"]),
+            body(&["--format", "json"]),
+            String::new(),
+        ]
+    };
+    for wanted in [
+        "summary: conversion journal 2 requests (1 successes, 1 failures)",
+        "summary: attempts 3, requested bytes 16 KiB (16384 bytes)",
+    ] {
+        assert!(text.contains(wanted), "text: {wanted}\n{text}");
+    }
+    assert!(
+        markdown.contains("conversion journal 2 requests"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("attempts 3"), "{markdown}");
+    let script = r#"
+import json, sys
+doc = json.loads(sys.argv[1])
+assert sorted(doc) == ["journal", "ordinary"]
+assert doc["journal"]["journal"]["requests"] == "2"
+assert doc["journal"]["journal"]["failures"] == "1"
+rows = [m for m in doc["ordinary"]["metrics"]
+        if m["name"] == "bounce_attempts" and "device_id" not in m.get("scope", {})]
+assert any(m["value"] == "3" for m in rows), rows
+"#;
+    let out = Command::new("python3")
+        .args(["-c", script, &json])
+        .output()
+        .expect("python3");
+    assert!(
+        out.status.success(),
+        "{}\n{json}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
