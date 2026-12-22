@@ -40,7 +40,8 @@ use super::kernel::AyaKernel;
 use super::lifetimes::NativeLifetimes;
 use super::lifetimes::{
     LIFETIMES_PEER_TOPOLOGY_NOT_BOUND, LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RETAINED_SNP_ID,
-    LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_preflight,
+    LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_preflight, lifetimes_required_binding,
+    lifetimes_runtime_ok,
 };
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
@@ -60,8 +61,8 @@ use crate::platform::artifact_files::{join_root, open_bridge_snapshot, restore_c
 use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
-    GuestInfo, HypervInfo, KernelInfo, detect_environment, platform_cell_for_capability,
-    topology_matches, unknown_cell_remedy,
+    EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, detect_environment,
+    platform_cell_for_capability, topology_matches, unknown_cell_remedy,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
@@ -93,6 +94,10 @@ pub const MIN_RECORD_BYTES: u64 = 131072;
 pub const MAX_RECORD_BYTES: u64 = 4294967296;
 /// Profile document read cap in bytes.
 pub const MAX_PROFILE_DOC_BYTES: usize = 1048576;
+/// Capabilities that attach no hook, so a profile need not declare them.
+pub const HOOKLESS_CAPS: [&str; 3] = [CAP_CENSUS, CAP_MAPPING_INVENTORY, CAP_EXPOSURE_CONTEXT];
+/// The capabilities one recording of shared memory takes together.
+pub const SHARED_CAPS: &str = "census,object-lifetimes,mapping-inventory,exposure-context";
 pub(crate) const ZLIB: &str = "libz.so.1";
 const PROGRAM: &str = "mv_swiotlb_attempt";
 // Capability ids and family classifiers import from the model
@@ -1130,11 +1135,13 @@ fn admit_hook(root: &str, doc: &Profile) -> Result<AdmittedHook, String> {
 /// Every requested extra capability needs a supported
 /// or candidate declaration whose named hooks all
 /// exist in the doc; the message names the capability
-/// and the document. The attempt channel keeps its
-/// legacy hook selection and refusals below.
+/// and the document. A hookless capability the doc does
+/// not declare is no gap: nothing attaches, so there is
+/// nothing for the doc to bind. The attempt channel keeps
+/// its legacy hook selection and refusals below.
 fn selection_gap(doc: &Profile, caps: &[String]) -> String {
     for cap in caps {
-        if cap == CAP_ATTEMPT_TRACE {
+        if cap == CAP_ATTEMPT_TRACE || undeclared_hookless(doc, cap) {
             continue;
         }
         if !cap_selectable(doc, cap) {
@@ -1146,6 +1153,91 @@ fn selection_gap(doc: &Profile, caps: &[String]) -> String {
         }
     }
     String::new()
+}
+
+/// True for a hookless capability the doc says nothing about.
+fn undeclared_hookless(doc: &Profile, cap: &str) -> bool {
+    HOOKLESS_CAPS.contains(&cap) && !doc.caps.iter().any(|decl| decl.id == cap)
+}
+
+/// Scan order: docs with a gap first, so their verdict never wins, then
+/// docs declaring the whole request, then docs silent on a hookless part.
+fn scan_rank(doc: &Profile, caps: &[String]) -> u8 {
+    if !selection_gap(doc, caps).is_empty() {
+        0
+    } else if !caps.iter().any(|cap| undeclared_hookless(doc, cap)) {
+        1
+    } else {
+        2
+    }
+}
+
+/// True when the doc is bound to no platform, or to this guest's.
+fn fits_guest(doc: &Profile, env: &EnvironmentEvidence) -> bool {
+    let (technology, topology) = lifetimes_required_binding(doc);
+    (technology.is_empty() && topology.is_empty())
+        || (lifetimes_runtime_ok(&env.guest.tech, &env.guest.conflict, &technology)
+            && topology_matches(&topology, &env.hyperv))
+}
+
+/// True when both platform axes are read and nothing contradicts them.
+fn guest_known(env: &EnvironmentEvidence) -> bool {
+    env.guest.tech != "unknown"
+        && env.guest.conflict.is_empty()
+        && env.hyperv.conflict.is_empty()
+        && (env.hyperv.present == "absent"
+            || (env.hyperv.present == "present" && env.hyperv.paravisor != "unknown"))
+}
+
+/// Why no doc of a default scan takes the request, and the doc judged.
+///
+/// Judges the doc for this guest that takes most of the request, the last
+/// one on a tie. A doc for another platform is never judged or named; on
+/// an unknown platform all are judged and no platform's doc is named.
+fn scan_gap<'a>(
+    docs: &[&'a Profile],
+    caps: &[String],
+    env: &EnvironmentEvidence,
+) -> (String, &'a Profile) {
+    let known = guest_known(env);
+    let whose = if known { " for this guest" } else { "" };
+    let takes = |doc: &Profile| -> Vec<&str> {
+        caps.iter()
+            .filter(|cap| *cap != CAP_ATTEMPT_TRACE && !HOOKLESS_CAPS.contains(&cap.as_str()))
+            .filter(|cap| selection_gap(doc, std::slice::from_ref(*cap)).is_empty())
+            .map(String::as_str)
+            .collect()
+    };
+    let best = docs
+        .iter()
+        .copied()
+        .filter(|doc| !known || fits_guest(doc, env))
+        .max_by_key(|doc| (takes(doc).len(), selection_gap(doc, caps).is_empty()));
+    let doc = best.unwrap_or(docs[docs.len() - 1]);
+    let missing = caps
+        .iter()
+        .find(|cap| !selection_gap(doc, std::slice::from_ref(*cap)).is_empty());
+    let judged = best.is_some();
+    if judged {
+        let Some(cap) = missing else {
+            return (tracing_gap(doc, caps), doc);
+        };
+        // The doc's own words, unless they would name a doc for a
+        // platform this guest is not known to be.
+        let silent = !doc.caps.iter().any(|decl| decl.id == *cap);
+        if cap_selectable(doc, cap) || (!silent && fits_guest(doc, env)) {
+            return (selection_gap(doc, caps), doc);
+        }
+    }
+    let cap = missing
+        .or_else(|| caps.iter().find(|cap| *cap != CAP_ATTEMPT_TRACE))
+        .unwrap_or(&caps[0]);
+    let mut reason = format!("capability {cap} unsupported: no usable profile{whose} declares it");
+    let with = takes(doc);
+    if judged && !with.is_empty() {
+        reason += &format!(" together with {}", with.join(", "));
+    }
+    (reason, doc)
 }
 
 /// First privilege-independent selection gap, else "".
@@ -1365,7 +1457,7 @@ pub(crate) fn lifetimes_selected_required(
         if !selection_gap(&doc, &single).is_empty() || !tracing_gap(&doc, &single).is_empty() {
             return None;
         }
-        let (technology, topology) = super::lifetimes::lifetimes_required_binding(&doc);
+        let (technology, topology) = lifetimes_required_binding(&doc);
         return Some((technology, topology, doc.profile_id.clone()));
     }
     // A validated document first, else the packaged SNP document.
@@ -1380,7 +1472,7 @@ pub(crate) fn lifetimes_selected_required(
                 .filter(usable)
                 .find(|doc| doc.profile_id == LIFETIMES_RETAINED_SNP_ID)
         })?;
-    let (technology, topology) = super::lifetimes::lifetimes_required_binding(doc);
+    let (technology, topology) = lifetimes_required_binding(doc);
     Some((technology, topology, doc.profile_id.clone()))
 }
 
@@ -1407,7 +1499,7 @@ pub(crate) fn lifetimes_runtime_decision(
             trusted: true,
         });
     }
-    if !super::lifetimes::lifetimes_runtime_ok(&guest.tech, &guest.conflict, required_technology) {
+    if !lifetimes_runtime_ok(&guest.tech, &guest.conflict, required_technology) {
         // The SNP strings are exact history; TDX mirrors
         // them. The parser closes the technology, so the
         // fallback arm is unreachable defense.
@@ -1825,27 +1917,12 @@ pub fn decide_record(
         }
         let bridge_open = bridge_drop && bridge_sha.is_empty();
         if !pool.is_empty() {
-            // Verdict precedence is last-wins: docs that
-            // declare the requested caps judge after docs
-            // that omit them, so a manifest-listed doc with
-            // a narrower declaration (the packaged SNP doc)
-            // never shadows the declaring docs' verdicts in
-            // default scans. Stable within each group, and a
-            // no-op when every pool doc declares the caps.
-            pool.sort_by_key(|r| selection_gap(&candidates[*r], &ask.caps).is_empty());
-            let mut last_gap = String::new();
-            let mut last_doc = 0usize;
-            let mut all_gapped = true;
-            for r in pool {
-                let g = static_gap(&candidates[r], &ask.caps);
-                if g.is_empty() {
-                    all_gapped = false;
-                    break;
-                }
-                last_gap = g;
-                last_doc = r;
-            }
-            if all_gapped {
+            // One doc without a gap goes on to the live checks.
+            let docs: Vec<&Profile> = pool.iter().map(|r| &candidates[*r]).collect();
+            if docs
+                .iter()
+                .all(|doc| !static_gap(doc, &ask.caps).is_empty())
+            {
                 if bridge_open {
                     return refuse_scan_live(
                         "bridge unchecked: cannot verify receipts".to_string(),
@@ -1853,7 +1930,8 @@ pub fn decide_record(
                         true,
                     );
                 }
-                return refuse_binding(&candidates[last_doc], &ask.caps, last_gap);
+                let (gap, doc) = scan_gap(&docs, &ask.caps, &detect_environment(&gate_reader));
+                return refuse_binding(doc, &ask.caps, gap);
             }
         } else if !denied_drop {
             if bridge_open {
@@ -1947,7 +2025,7 @@ pub fn decide_record(
     // each group; success still binds the first doc that
     // clears, and explicit selection is a single doc.
     let mut slots: Vec<usize> = (0..order.len()).collect();
-    slots.sort_by_key(|oi| selection_gap(&candidates[order[*oi]], &ask.caps).is_empty());
+    slots.sort_by_key(|oi| scan_rank(&candidates[order[*oi]], &ask.caps));
     let order: Vec<usize> = slots.iter().map(|oi| order[*oi]).collect();
     let order_receipt: Vec<bool> = slots.iter().map(|oi| order_receipt[*oi]).collect();
     let order_live: Vec<bool> = slots.iter().map(|oi| order_live[*oi]).collect();
@@ -2046,6 +2124,8 @@ pub fn decide_record(
                 }
                 evidence.extend(dm.evidence);
             }
+            // An undeclared hookless capability has no interface to verify.
+            other_caps.retain(|cap| !undeclared_hookless(&doc, cap));
             if !other_caps.is_empty() {
                 let live = verify_live_interfaces(root, &doc, &other_caps);
                 if !live.ok {
@@ -2224,6 +2304,13 @@ pub fn decide_record(
         if skip_reason.is_empty() {
             return refuse_scan("no profile satisfies requested capabilities".to_string());
         }
+        let docs: Vec<&Profile> = order.iter().map(|i| &candidates[*i]).collect();
+        if docs
+            .iter()
+            .all(|doc| !selection_gap(doc, &ask.caps).is_empty())
+        {
+            skip_reason = scan_gap(&docs, &ask.caps, &detect_environment(&gate_reader)).0;
+        }
         // Default lifetimes binding needs validated
         // standing: when nothing bound and the leg was
         // requested by default, the lifetimes leg is
@@ -2240,12 +2327,12 @@ pub fn decide_record(
     // The fallback admits the first doc without the
     // in-loop checks: re-verify declarations and tracing
     // bindings here, or a hookless request would record
-    // under a profile that never declared it (or declared
+    // under a profile that marks it unsupported (or declares
     // it with hooks that bind nothing). Attempt-trace
     // never gaps either check (legacy hook selection
     // below), so its fallback is unchanged.
-    let gap = static_gap(&first, &ask.caps);
-    if !gap.is_empty() {
+    if !static_gap(&first, &ask.caps).is_empty() {
+        let (gap, _) = scan_gap(&[&first], &ask.caps, &detect_environment(&gate_reader));
         return refuse_binding(&first, &ask.caps, gap);
     }
     let admitted: Option<AdmittedHook> = if want_attempt_hook {
@@ -2908,6 +2995,77 @@ fn exposure_cell(
     }
 }
 
+/// Platform cell of each exposure channel, empty when not requested.
+struct ExposureCells {
+    census: String,
+    mapping: String,
+    context: String,
+    lifetimes: String,
+    dma: String,
+    buffers: String,
+}
+
+/// Collector settings for one admitted selection: every channel records
+/// the admitted profile and the platform cell the guest maps to.
+fn collector_config(
+    root: &str,
+    opts: &RecordOptions,
+    caps: &[String],
+    decision: &ScanDecision,
+    cells: ExposureCells,
+    lifetimes_profile: String,
+) -> CollectorConfig {
+    // Live captures sample the default SWIOTLB pool counters at
+    // start, periodically, and close; unreadable counters stay
+    // in the samples as unavailable halves, never as failed runs.
+    CollectorConfig {
+        duration_s: opts.duration_s,
+        max_events_bytes: opts.max_events_bytes,
+        output: opts.output.clone(),
+        profile_id: decision.profile.profile_id.clone(),
+        grade: decision.kind.clone(),
+        off_loc: decision.off_loc,
+        off_size: decision.off_size,
+        off_force: decision.off_force,
+        off_fixed_end: decision.off_fixed_end,
+        has_pool_sample: true,
+        pid: std::process::id() as i64,
+        has_ring_bytes: true,
+        ring_bytes: decision.ring_bytes as u32,
+        has_lifecycle: decision.channel("lc").present,
+        lifecycle_ring_bytes: decision.channel("lc").ring_bytes as u32,
+        has_copy: decision.channel("cp").present,
+        copy_ring_bytes: decision.channel("cp").ring_bytes as u32,
+        has_device_filter: opts.has_device,
+        device_filter: opts.device.clone(),
+        strict: opts.strict,
+        census_cell: cells.census,
+        mapping_cell: cells.mapping,
+        // The scan follows the evidence root the cell
+        // came from: a fixture root must never receive
+        // live-host facts under its guest cell.
+        mapping_root: root.to_string(),
+        context_cell: cells.context,
+        // The resample follows the same root for the
+        // same reason.
+        context_root: root.to_string(),
+        // The traversal follows the same root for the
+        // same reason.
+        direct_map_root: root.to_string(),
+        has_attempt: caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
+        has_lifetimes: caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES),
+        lifetimes_cell: cells.lifetimes,
+        lifetimes_profile,
+        has_dma: caps.iter().any(|cap| cap == CAP_DMA_PATHS),
+        dma_cell: cells.dma,
+        dma_profile: decision.profile.profile_id.clone(),
+        has_buffers: caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS),
+        buffers_cell: cells.buffers,
+        buffers_profile: decision.profile.profile_id.clone(),
+        ..Default::default()
+    }
+}
+
 /// True when a journal-ready request takes the ordinary
 /// path (journal armed): attempts always do, as does the
 /// combined journal-plus-lifetimes envelope. Other exposure
@@ -3558,9 +3716,6 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
-    // Live captures sample the default SWIOTLB pool counters at
-    // start, periodically, and close; unreadable counters stay
-    // in the samples as unavailable halves, never as failed runs.
     // The lifetimes channel carries the SELECTED lifetimes
     // document id: the doc the runtime leg judged is the doc
     // coverage names. Unrequested selections keep the
@@ -3572,54 +3727,24 @@ pub fn run_collector_with<W: WriterSource>(
         &opts.profile,
         opts.has_profile,
     );
-    let mut cfg = CollectorConfig {
-        duration_s: opts.duration_s,
-        max_events_bytes: opts.max_events_bytes,
-        output: opts.output.clone(),
-        profile_id: decision.profile.profile_id.clone(),
-        grade: decision.kind.clone(),
-        off_loc: decision.off_loc,
-        off_size: decision.off_size,
-        off_force: decision.off_force,
-        off_fixed_end: decision.off_fixed_end,
-        has_pool_sample: true,
-        pid: std::process::id() as i64,
-        has_ring_bytes: true,
-        ring_bytes: decision.ring_bytes as u32,
-        has_lifecycle: decision.channel("lc").present,
-        lifecycle_ring_bytes: decision.channel("lc").ring_bytes as u32,
-        has_copy: decision.channel("cp").present,
-        copy_ring_bytes: decision.channel("cp").ring_bytes as u32,
-        has_device_filter: opts.has_device,
-        device_filter: opts.device.clone(),
-        strict: opts.strict,
-        census_cell,
-        mapping_cell,
-        // The scan follows the evidence root the cell
-        // came from: a fixture root must never receive
-        // live-host facts under its guest cell.
-        mapping_root: root.to_string(),
-        context_cell,
-        // The resample follows the same root for the
-        // same reason.
-        context_root: root.to_string(),
-        // The traversal follows the same root for the
-        // same reason.
-        direct_map_root: root.to_string(),
-        has_attempt: precheck.caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
-        has_lifetimes: precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES),
-        lifetimes_cell,
-        lifetimes_profile: lifetimes_selected
+    let cells = ExposureCells {
+        census: census_cell,
+        mapping: mapping_cell,
+        context: context_cell,
+        lifetimes: lifetimes_cell,
+        dma: dma_cell,
+        buffers: buffers_cell,
+    };
+    let mut cfg = collector_config(
+        root,
+        &opts,
+        &precheck.caps,
+        &decision,
+        cells,
+        lifetimes_selected
             .map(|selected| selected.2)
             .unwrap_or_else(|| decision.profile.profile_id.clone()),
-        has_dma: precheck.caps.iter().any(|cap| cap == CAP_DMA_PATHS),
-        dma_cell,
-        dma_profile: decision.profile.profile_id.clone(),
-        has_buffers: precheck.caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS),
-        buffers_cell,
-        buffers_profile: decision.profile.profile_id.clone(),
-        ..Default::default()
-    };
+    );
     if let Some(armed) = &journal_armed {
         cfg.has_journal = true;
         cfg.journal_only = false;
@@ -5196,11 +5321,166 @@ mod tests {
     }
 
     #[test]
-    fn service_fallback_refuses_undeclared_census() {
-        // Scan mode without an explicit profile: the only
-        // manifest profile never declared census, so the
-        // partial fallback must refuse instead of
-        // recording under it.
+    fn hookless_capabilities_need_no_profile() {
+        // Each alone is admitted under a profile that never declared
+        // it, named or not; one that says `unsupported` still refuses.
+        let snp = packaged_snp_doc();
+        let mut denies = snp.clone();
+        denies.profile_id = "denies-hookless".to_string();
+        for cap in super::HOOKLESS_CAPS {
+            assert!(!snp.caps.iter().any(|decl| decl.id == cap), "{cap}");
+            denies
+                .caps
+                .push(crate::platform::profiles::ProfileCapability {
+                    id: cap.to_string(),
+                    status: "unsupported".to_string(),
+                    hooks: Vec::new(),
+                    reason: "synthetic".to_string(),
+                });
+        }
+        let decide = |doc: &crate::platform::profiles::Profile, explicit: bool, cap: &str| {
+            decide_record(
+                &fixture("tests/fixtures/scan/notracing"),
+                &scan_kernel(),
+                std::slice::from_ref(doc),
+                if explicit { &doc.profile_id } else { "" },
+                explicit,
+                "",
+                "",
+                "",
+                cap,
+                &fixture("tests/fixtures/scan/profiles"),
+                "",
+            )
+        };
+        for cap in super::HOOKLESS_CAPS {
+            for explicit in [false, true] {
+                let decision = decide(&snp, explicit, cap);
+                assert!(decision.ok, "{cap} {explicit}: {}", decision.refusal);
+                assert_eq!(decision.kind, "candidate", "{cap} {explicit}");
+                assert_eq!(decision.profile.profile_id, snp.profile_id);
+                let refused = decide(&denies, explicit, cap);
+                assert!(!refused.ok, "{cap} {explicit}");
+                assert_eq!(
+                    refused.refusal,
+                    format!("capability {cap} unsupported by denies-hookless")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn four_way_rows_name_the_selected_profile_and_platform() {
+        // Every coverage row of the shared-memory selection carries the
+        // SNP profile that admitted it and the SNP cell, although that
+        // profile declares only one of the four.
+        use crate::capture::buffers::{BUFFERS_NATIVE_COUNTERS, FixtureBuffers};
+        use crate::capture::dma::{DMA_NATIVE_COUNTERS, FixtureDma};
+        use crate::capture::lifetimes::{FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS};
+        use crate::model::exposure::{
+            CAP_CENSUS, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_OBJECT_LIFETIMES,
+        };
+        use crate::platform::evidence::detect_environment;
+        use crate::platform::reader::open_evidence_reader;
+        let root = fixture("tests/fixtures/capabilities/snp-7.0");
+        let env = detect_environment(&open_evidence_reader(&root).expect("root opens"));
+        let caps = parse_requested_caps(super::SHARED_CAPS).caps;
+        let cell = |cap: &str| {
+            super::exposure_cell(&caps, cap, &env.guest, &env.hyperv).expect("cell maps")
+        };
+        let cells = super::ExposureCells {
+            census: cell(CAP_CENSUS),
+            mapping: cell(CAP_MAPPING_INVENTORY),
+            context: cell(CAP_EXPOSURE_CONTEXT),
+            lifetimes: cell(CAP_OBJECT_LIFETIMES),
+            dma: String::new(),
+            buffers: String::new(),
+        };
+        let decision = ScanDecision {
+            ok: true,
+            kind: "candidate".to_string(),
+            profile: packaged_snp_doc(),
+            ..Default::default()
+        };
+        let tmp = TestDir::create("memveil-four-way").expect("scratch");
+        let opts = RecordOptions {
+            duration_s: 1,
+            output: format!("{}/cap", tmp.as_str()),
+            ..Default::default()
+        };
+        let cfg = super::collector_config(
+            &root,
+            &opts,
+            &caps,
+            &decision,
+            cells,
+            LIFETIMES_RETAINED_SNP_ID.to_string(),
+        );
+        let mut clock = ScriptClock::new();
+        clock.add(0);
+        let mut signal = ScriptSignal::new();
+        signal.add("pending");
+        let result = Collector::new(cfg).run_with_journal(
+            &mut ScriptKernel::new(),
+            &mut super::NativeJournalKernel::new(),
+            &mut FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]),
+            &mut FixtureDma::new(Vec::new(), vec![0; DMA_NATIVE_COUNTERS]),
+            &mut FixtureBuffers::new(Vec::new(), vec![0; BUFFERS_NATIVE_COUNTERS], Vec::new()),
+            &mut clock,
+            &mut signal,
+            &mut ScriptWriter::new(),
+        );
+        assert_eq!(result.exit_code, EXIT_OK, "{}", result.diagnostic);
+        let raw = std::fs::read(format!("{}/cap/session.json", tmp.as_str())).expect("session");
+        let session = crate::model::session::parse_session(&raw).expect("session parses");
+        for cap in &caps {
+            assert!(
+                session
+                    .exposure
+                    .sources
+                    .iter()
+                    .any(|row| row.capability == *cap),
+                "{cap} has a row"
+            );
+        }
+        for row in &session.exposure.sources {
+            assert_eq!(
+                row.profile_id, LIFETIMES_RETAINED_SNP_ID,
+                "{}",
+                row.source_id
+            );
+            assert_eq!(row.platform_cell, "sev-snp", "{}", row.source_id);
+        }
+    }
+
+    #[test]
+    fn hookless_selection_prefers_a_declaring_profile() {
+        // Admission without a declaration never takes a recording
+        // away from a profile that declares the capability.
+        let raw = std::fs::read(fixture("tests/fixtures/scan/profiles/census-ref.json"))
+            .expect("read doc");
+        let declares = crate::platform::profiles::parse_profile_bytes(&raw).expect("parse doc");
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &[packaged_snp_doc(), declares.clone()],
+            "",
+            false,
+            "",
+            "",
+            "",
+            "census",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(decision.ok, "{}", decision.refusal);
+        assert_eq!(decision.profile.profile_id, declares.profile_id);
+    }
+
+    #[test]
+    fn service_fallback_admits_undeclared_census() {
+        // The only manifest profile never declared the capability;
+        // it attaches no hook, so the fallback records under it.
         let profiles = scan_profiles();
         let decision = decide_record(
             &fixture("tests/fixtures/scan/notracing"),
@@ -5215,20 +5495,15 @@ mod tests {
             &fixture("tests/fixtures/scan/profiles"),
             "",
         );
-        assert!(!decision.ok);
-        assert!(
-            decision.refusal.contains("unsupported by"),
-            "{}",
-            decision.refusal
-        );
+        assert!(decision.ok, "{}", decision.refusal);
+        assert_eq!(decision.kind, "partial");
+        assert_eq!(decision.profile.profile_id, profiles[0].profile_id);
     }
 
     #[test]
-    fn service_fallback_refuses_undeclared_mapping() {
-        // Scan mode without an explicit profile: the only
-        // manifest profile never declared
-        // mapping-inventory, so the partial fallback must
-        // refuse instead of recording under it.
+    fn service_fallback_admits_undeclared_mapping() {
+        // The only manifest profile never declared the capability;
+        // it attaches no hook, so the fallback records under it.
         let profiles = scan_profiles();
         let decision = decide_record(
             &fixture("tests/fixtures/scan/notracing"),
@@ -5243,12 +5518,9 @@ mod tests {
             &fixture("tests/fixtures/scan/profiles"),
             "",
         );
-        assert!(!decision.ok);
-        assert!(
-            decision.refusal.contains("unsupported by"),
-            "{}",
-            decision.refusal
-        );
+        assert!(decision.ok, "{}", decision.refusal);
+        assert_eq!(decision.kind, "partial");
+        assert_eq!(decision.profile.profile_id, profiles[0].profile_id);
     }
 
     #[test]
@@ -5313,11 +5585,9 @@ mod tests {
     }
 
     #[test]
-    fn service_fallback_refuses_undeclared_context() {
-        // Scan mode without an explicit profile: the only
-        // manifest profile never declared
-        // exposure-context, so the partial fallback must
-        // refuse instead of recording under it.
+    fn service_fallback_admits_undeclared_context() {
+        // The only manifest profile never declared the capability;
+        // it attaches no hook, so the fallback records under it.
         let profiles = scan_profiles();
         let decision = decide_record(
             &fixture("tests/fixtures/scan/notracing"),
@@ -5332,12 +5602,9 @@ mod tests {
             &fixture("tests/fixtures/scan/profiles"),
             "",
         );
-        assert!(!decision.ok);
-        assert!(
-            decision.refusal.contains("unsupported by"),
-            "{}",
-            decision.refusal
-        );
+        assert!(decision.ok, "{}", decision.refusal);
+        assert_eq!(decision.kind, "partial");
+        assert_eq!(decision.profile.profile_id, profiles[0].profile_id);
     }
 
     #[test]

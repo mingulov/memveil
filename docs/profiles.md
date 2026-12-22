@@ -315,7 +315,10 @@ receipt verification refuses.
 Author one JSON file per kernel, profile schema `0.1.3`,
 `status` always `reference-unvalidated`, capabilities
 `candidate` (or `unsupported` when the document carries
-no source for a channel). The checked-in
+no source for a channel). `census`, `mapping-inventory`
+and `exposure-context` attach no hook and need no
+declaration; when declared, their hook list must be
+empty. The checked-in
 `tests/fixtures/qualify/profiles/qual-ref.json` is a
 complete specimen of this shape. An attempt-only
 document for a new host follows the same skeleton:

@@ -567,10 +567,12 @@ fn is_object_refusal(refusal: &str) -> bool {
     refusal.contains(" object ring too large")
 }
 
-/// True for 'capability <cap> unsupported by <doc>'.
+/// True for 'capability <cap> unsupported by <doc>', and for
+/// 'capability <cap> unsupported: <why>' when no doc declares it.
 fn is_unsupported_declaration(refusal: &str, cap: &str) -> bool {
-    let head = format!("capability {cap} unsupported by ");
-    refusal.len() >= head.len() && refusal.starts_with(&head)
+    refusal
+        .strip_prefix(&format!("capability {cap} unsupported"))
+        .is_some_and(|rest| rest.starts_with(" by ") || rest.starts_with(": "))
 }
 
 /// One machine code for a record refusal.
@@ -1638,6 +1640,26 @@ fn assess_doctor_inner(
     if unp.state != "pass" && plines.len() < 64 {
         plines.push(clip_n(&precheck_line(&unp), 512));
     }
+    // The verdict judges the requested set as one record admission;
+    // per-capability rows are display only.
+    let whole_want = ask.caps.join(",");
+    let whole = decide_doctor_whole(
+        &opts.root,
+        &env.kernel,
+        &env.guest,
+        &env.hyperv,
+        &profiles,
+        &object_path,
+        &lc_path,
+        &cp_path,
+        &whole_want,
+        &opts.profiles_dir,
+        &bridge_sha,
+        &opts.profile,
+        opts.has_profile,
+        journal_dispatch.as_ref(),
+        host_dispatch.as_ref(),
+    );
     for cap in &ask.caps {
         let mut entry = DoctorCap {
             id: cap.clone(),
@@ -2020,6 +2042,14 @@ fn assess_doctor_inner(
                 continue;
             }
         }
+        // The row names the profile record would write for the whole
+        // request, or the one that admits the row alone when the
+        // request as a whole refuses.
+        let named = if whole.ok && !whole.profile.profile_id.is_empty() {
+            &whole
+        } else {
+            &pick
+        };
         // Inventory and context read guest files only. Keep the BPF
         // prechecks visible, but apply them only to rows that use BPF.
         // Census can require BPF_PROG_RUN and stays gated.
@@ -2031,7 +2061,7 @@ fn assess_doctor_inner(
             entry.remedy = clip_n(&remedy_for(&fail_code), 512);
         } else {
             entry.status = "available-load-unchecked".to_string();
-            entry.reason = clip_n(&pick.reason, 512);
+            entry.reason = clip_n(&named.reason, 512);
             entry.reason_code = "available".to_string();
             entry.remedy = String::new();
         }
@@ -2041,12 +2071,11 @@ fn assess_doctor_inner(
             }
         }
         if entry.id == CAP_CENSUS && entry.evidence.len() < 64 {
-            // Per-row profile attribution: the row names the
-            // profile that admitted it (explicit or default),
-            // never just the summary's first covering profile.
+            // Per-row profile attribution, never just the
+            // summary's first covering profile.
             entry.evidence.push(format!(
                 "admitted under profile {} ({})",
-                pick.profile.profile_id, pick.kind
+                named.profile.profile_id, named.kind
             ));
             for line in traversal_readiness_lines(&reader, &out.lockdown.mode) {
                 if entry.evidence.len() < 64 {
@@ -2056,26 +2085,6 @@ fn assess_doctor_inner(
         }
         out.caps.push(entry);
     }
-    // The verdict judges the requested set as one record admission;
-    // per-capability rows are display only.
-    let whole_want = ask.caps.join(",");
-    let whole = decide_doctor_whole(
-        &opts.root,
-        &env.kernel,
-        &env.guest,
-        &env.hyperv,
-        &profiles,
-        &object_path,
-        &lc_path,
-        &cp_path,
-        &whole_want,
-        &opts.profiles_dir,
-        &bridge_sha,
-        &opts.profile,
-        opts.has_profile,
-        journal_dispatch.as_ref(),
-        host_dispatch.as_ref(),
-    );
     // The displayed profile follows the effective ordinary
     // admission decision, like the rows and the verdict: a
     // ready report names the profile that admitted the
