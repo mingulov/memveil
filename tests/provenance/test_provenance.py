@@ -27,6 +27,7 @@ nor shrink the enumerated file set.
 
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -414,6 +415,16 @@ def _cargo_version(text):
     return match.group(1) if match else ""
 
 
+def _package_version(engine):
+    """An engine version as the package scripts write it."""
+    spec = importlib.util.spec_from_file_location(
+        "memveil_package_deb",
+        os.path.join(ROOT, "scripts", "package-deb.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.package_version(engine)
+
+
 def _toolchain_channel(text):
     match = re.search(r'^channel\s*=\s*"([^"]+)"', text, re.M)
     return match.group(1) if match else ""
@@ -587,7 +598,7 @@ def main(argv):
         spec = handle.read()
     mspec = re.search(r"^Version:\s*(\S+)", spec, re.M)
     check("spec-version-matches-cargo",
-          bool(mspec) and mspec.group(1) == product_version,
+          bool(mspec) and mspec.group(1) == _package_version(product_version),
           mspec.group(1) if mspec else "no Version line")
 
     missing = [rel for rel in STATIC_INPUTS
