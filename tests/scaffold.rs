@@ -86,3 +86,49 @@ fn usage_paths_exit_invalid() {
         "unknown verb must print the same usage text"
     );
 }
+
+#[test]
+fn support_text_is_one_sentence() {
+    let line = memveil::SUPPORT_LINE;
+    let help = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_memveil"))
+            .args(args)
+            .output()
+            .expect("run memveil binary");
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).expect("utf-8 help")
+    };
+    let doc = |name: &str| {
+        std::fs::read_to_string(format!("{}/{name}", env!("CARGO_MANIFEST_DIR")))
+            .unwrap_or_else(|e| panic!("read {name}: {e}"))
+    };
+    let surfaces = [
+        ("docs/support.md", doc("docs/support.md")),
+        (
+            "docs/exposure-coverage.md",
+            doc("docs/exposure-coverage.md"),
+        ),
+        ("docs/quickstart.md", doc("docs/quickstart.md")),
+        ("README.md", doc("README.md")),
+        ("--help", help(&["--help"])),
+        ("record --help", help(&["record", "--help"])),
+        ("report --help", help(&["report", "--help"])),
+        ("top --help", help(&["top", "--help"])),
+    ];
+    for (name, text) in surfaces {
+        assert!(text.contains(line), "{name} lacks the support line");
+        for stale in [
+            "None of the capabilities ship yet",
+            "No confidential cell is admitted yet",
+            "Live collection is\nunqualified",
+            "remains unqualified",
+            "still unqualified",
+        ] {
+            let flat = text.replace('\n', " ");
+            assert!(
+                !text.contains(stale) && !flat.contains(&stale.replace('\n', " ")),
+                "{name} still says {stale:?}"
+            );
+        }
+    }
+}

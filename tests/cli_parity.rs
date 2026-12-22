@@ -367,8 +367,8 @@ advanced:
 Start: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
 
-Research preview for ordinary Linux guests. Live collection is
-unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.
+Research preview for ordinary Linux guests.
+Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -391,8 +391,8 @@ advanced:
 Start: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
 
-Research preview for ordinary Linux guests. Live collection is
-unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.
+Research preview for ordinary Linux guests.
+Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -513,8 +513,8 @@ verdict), 4 under --strict unless the verdict is
 complete, 3 when the run cannot start, 2 on
 usage errors, 1 on error or unfinalizable output.
 
-Research preview for ordinary Linux guests. Live collection is
-unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.
+Research preview for ordinary Linux guests.
+Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -579,8 +579,8 @@ source-quality independently exits 0 when requested channels
 qualify, or 4 when withheld. It does not use --strict, --policy,
 --allow-partial or --long-lived-after.
 
-Research preview for ordinary Linux guests. Live collection is
-unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.
+Research preview for ordinary Linux guests.
+Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -675,8 +675,8 @@ verdict field), 4 under --strict unless the verdict is
 complete, 2 for invalid input or usage. Live mode
 adds 3 for unavailable collection and 1 for errors.
 
-Research preview for ordinary Linux guests. Live collection is
-unqualified on SEV-SNP, TDX and Hyper-V confidential VMs.
+Research preview for ordinary Linux guests.
+Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial

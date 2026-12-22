@@ -11,6 +11,14 @@
 //! by-construction state) or where Mojo traps on the same
 //! input. Tests use `expect` freely.
 
+/// The support sentence as a literal, for `concat!` help texts.
+#[macro_export]
+macro_rules! support_line {
+    () => {
+        "Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs."
+    };
+}
+
 pub mod analysis;
 pub mod bpf;
 pub mod capture;
@@ -23,3 +31,6 @@ pub mod render;
 ///
 /// Single-sourced from the package manifest (name plus version).
 pub const ENGINE_VERSION: &str = concat!(env!("CARGO_PKG_NAME"), "-", env!("CARGO_PKG_VERSION"));
+
+/// The one statement of where live collection stands, for help and docs.
+pub const SUPPORT_LINE: &str = support_line!();
