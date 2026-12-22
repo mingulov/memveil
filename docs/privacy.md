@@ -84,8 +84,11 @@ Page numbers may be held in memory while recording and are
 never stored, logged or shown. `object-lifetimes` needs them
 to match a return with its share, and needs the start of the
 kernel's direct map to compare the calls with the page tables.
-Only page counts, times and a verdict leave the recorder: no
-order, distance or alignment of pages.
+Only page counts, times and a verdict leave the recorder.
+They show how calls relate, not where the pages are: a share
+with fewer new pages than its call named overlaps an earlier
+one, and shares whose last return has the same time were
+returned by one call, so they lie within its page count.
 
 ## Never persisted
 
