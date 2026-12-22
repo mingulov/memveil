@@ -111,9 +111,18 @@ same build artifact.
    git push origin refs/tags/vX.Y.Z
    ```
 
-   The build is repeated from the tag. `publish` compares the new program with
-   this line and refuses a missing line, a second one or another hash. The
-   same commit and the same pinned toolchain give the same program.
+   The build is repeated from the tag. `build` compares the new program with
+   this line before it attests anything, and `publish` compares it again. Both
+   refuse a missing line, a second one or another hash. The same commit and
+   the same pinned toolchain give the same program.
+
+   If the hash differs, nothing is attested or published. First rerun the
+   candidate workflow on the same commit: another hash there means that the
+   runner's tools changed since the first candidate. The pushed tag stays
+   where it is, unused: never move, delete or reuse it. Raise the version to
+   the next patch version (`0.6.0` becomes `0.6.1`, `0.6.0-pre` becomes
+   `0.6.0-pre.2`), land that commit, run the candidate workflow on it, test
+   the new program and tag it with the new hash.
 4. Watch the tag's `release` workflow. Confirm the publish job verified the
    downloaded draft files and the release is visible.
 5. On a clean machine with current, authenticated GitHub CLI, verify a fresh download:
@@ -169,3 +178,6 @@ tests/package/install_matrix.sh dist/artifacts
 ```
 
 The install matrix needs `podman` or `docker` and pulls the images it lacks.
+Give it a second directory with the DEB and RPM of the previous release to
+check the upgrade and the removal too. The release workflow does not do that:
+a release must not depend on downloading an older one.

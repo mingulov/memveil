@@ -168,6 +168,12 @@ jobs:
           python3 scripts/release-rules.py check-assets "$VERSION" dist/artifacts
           PROGRAM_SHA=$(sha256sum "dist/artifacts/$asset" | cut -d' ' -f1)
           echo "program-sha256: $PROGRAM_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare the program with the one the tag names
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          git for-each-ref --format='%(contents)' "$GITHUB_REF" |
+            python3 scripts/release-rules.py program-hash "dist/artifacts/memveil-$VERSION-linux-x86_64-musl"
       - name: Attest all six files in the build job
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -300,7 +306,7 @@ jobs:
             {
               echo "Source commit: $SOURCE_COMMIT."
               echo
-              echo "Verify a downloaded asset with \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
+              echo "Verify a downloaded asset with \`gh attestation verify <file> --repo $GITHUB_REPOSITORY --source-ref $GITHUB_REF\`."
               echo
               cat docs/release-notes.md
             } > "$scratch/notes"

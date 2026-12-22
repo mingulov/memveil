@@ -6,7 +6,7 @@ Both packages hold the same static program as the
 package, so one file installs on old and new distributions alike.
 
 Third-party system packages for Debian/Ubuntu (`.deb`) and
-Fedora (`.rpm`). Both install the same FHS layout, so every
+Fedora and Enterprise Linux 9 or newer (`.rpm`). Both install the same FHS layout, so every
 installed run needs zero flags and zero environment: BPF
 objects are embedded in the binary with the loader
 statically linked, profiles resolve from the installed
@@ -41,15 +41,19 @@ machine and copy only the checked file into the VM:
 
 
     gh release download v0.5.0 --repo mingulov/memveil --pattern '*.deb'
-    gh attestation verify memveil_0.5.0-1_amd64.deb --repo mingulov/memveil
+    gh attestation verify memveil_0.5.0-1_amd64.deb --repo mingulov/memveil \
+        --source-ref refs/tags/v0.5.0
     scp memveil_0.5.0-1_amd64.deb VM:
 
 
-The check says which workflow and commit built the file. It says
+Keep `--source-ref`: builds made to test a commit are attested too, and
+only the tag marks a release. The check says which workflow
+and commit built the file. It says
 nothing about the machine you run it on.
 
 ## .deb: install, use, uninstall
 
+Install the file on Debian or Ubuntu:
 
 
     sudo dpkg -i memveil_0.5.0-1_amd64.deb
@@ -99,18 +103,19 @@ contributor toolchain from [build](build.md) plus
 `rpmbuild`:
 
 
-    cargo build --release --locked
-    python3 scripts/package-rpm.py --out dist
+    python3 scripts/package-tarball.py --build --out dist
+    python3 scripts/package-rpm.py --work build/rpm --out dist \
+        --bundle "$PWD/dist/memveil-0.6.0-dev"
 
 
-Expected: `Wrote: dist/memveil-0.5.0-1*.x86_64.rpm`
-(the release may carry a distro suffix on Fedora
-builders). The packager assembles its Source0 from the
+The last line names the `.rpm` in `dist/` (the release may
+carry a distro suffix on Fedora builders). The packager assembles its Source0 from the
 owning checkout (tracked plus unignored-untracked files,
 never a parent's set) and refuses foreign or changed
 source inputs; no build fallback is permitted.
 
-Install the file with `sudo dnf install ./FILE.rpm`:
+On Fedora, AlmaLinux and other Enterprise Linux systems,
+install the file with `sudo dnf install ./FILE.rpm`:
 
 
     sudo dnf install ./memveil-0.5.0-1*.x86_64.rpm
@@ -130,7 +135,7 @@ with `--profile`, `memveil record --output`, and offline
                                # all absent
 
 
-Fedora container images set `tsflags=nodocs`, which skips
+Fedora and AlmaLinux container images set `tsflags=nodocs`, which skips
 the man pages and license texts at install; real Fedora
 installs ship them. Pass `--setopt=tsflags=` to `dnf
 install` in a container to prove the full payload.

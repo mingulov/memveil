@@ -12,7 +12,8 @@ with a current, authenticated GitHub CLI. Do it on another machine and
 copy only the checked file into the VM:
 
 ```sh
-gh attestation verify memveil-0.5.0-linux-x86_64-musl.tar.gz --repo mingulov/memveil
+gh attestation verify memveil-0.5.0-linux-x86_64-musl.tar.gz --repo mingulov/memveil \
+  --source-ref refs/tags/v0.5.0
 ```
 
 Local and PR candidates have no release provenance.
