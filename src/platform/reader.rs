@@ -858,8 +858,8 @@ fn live_cpuid(_leaf: u32) -> Option<[u32; 4]> {
 
 /// One CPUID leaf as `[eax, ebx, ecx, edx]`, or `None` where there is none.
 ///
-/// The caller checks that the leaf exists: past the maximum, a CPU may
-/// answer with another leaf's values. A fixture answers from `cpuid.txt`
+/// Past the maximum leaf the answer is whatever the hypervisor or the
+/// CPU returns, so the caller decides what it may read. A fixture answers from `cpuid.txt`
 /// only, never from the CPU the test runs on.
 pub fn cpuid(reader: &EvidenceReader, leaf: u32) -> Option<[u32; 4]> {
     if reader.root.is_empty() {

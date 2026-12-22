@@ -2,15 +2,20 @@
 //! Captured context only; these strings never admit the current host.
 
 use crate::model::report::Report;
-use crate::model::session::EvidenceItem;
+use crate::model::session::{EvidenceItem, HYPERVISOR_ISOLATION};
 use crate::model::validate::format_u64;
 
 /// The environment line's isolation part, `""` when the capture holds
 /// no hypervisor statement.
 pub fn hypervisor_isolation(evidence: &[EvidenceItem]) -> String {
-    const SOURCE: &str = "guest.hypervisor_isolation";
-    if evidence.iter().any(|item| item.source == SOURCE) {
-        format!(" hypervisor-isolation={}", recorded_value(evidence, SOURCE))
+    if evidence
+        .iter()
+        .any(|item| item.source == HYPERVISOR_ISOLATION)
+    {
+        format!(
+            " hypervisor-isolation={}",
+            recorded_value(evidence, HYPERVISOR_ISOLATION)
+        )
     } else {
         String::new()
     }

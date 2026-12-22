@@ -55,15 +55,15 @@ use crate::model::exposure::{
 };
 use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
-use crate::model::session::EvidenceItem;
+use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
 use crate::model::validate::check_opaque_id;
 use crate::platform::artifact_files::{join_root, open_bridge_snapshot, restore_capture_ownership};
 use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, detect_environment,
-    guest_conflict_detail, platform_cell_for_capability, stated_isolation, topology_matches,
-    unknown_cell_reason, unknown_cell_remedy, unknown_guest_hint,
+    guest_conflict_detail, guest_source_unread, platform_cell_for_capability, stated_isolation,
+    topology_matches, unknown_cell_reason, unknown_cell_remedy, unknown_guest_hint,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
@@ -1522,7 +1522,11 @@ pub(crate) fn lifetimes_runtime_decision(
             }
             "tdx" => (
                 "tdx runtime evidence is not bound by the profile".to_string(),
-                "run inside a TDX guest with the TDX lifetimes profile".to_string(),
+                if guest.tech == "unknown" {
+                    unknown_guest_hint(&guest_conflict_detail(guest), hyperv)
+                } else {
+                    "run inside a TDX guest with the TDX lifetimes profile".to_string()
+                },
             ),
             other => (
                 format!("{other} runtime evidence is not bound by the profile"),
@@ -2991,9 +2995,14 @@ fn push_host_evidence(
 /// What the hypervisor states about isolation, for the capture.
 fn stated_isolation_item(guest: &GuestInfo) -> Option<EvidenceItem> {
     let stated = stated_isolation(guest)?;
+    let unread = if guest_source_unread(guest) {
+        GUEST_SOURCE_UNREAD
+    } else {
+        ""
+    };
     Some(value_item(
-        "guest.hypervisor_isolation".to_string(),
-        format!("{stated} (stated by the hypervisor, not attested)"),
+        HYPERVISOR_ISOLATION.to_string(),
+        format!("{stated} (stated by the hypervisor, not attested){unread}"),
     ))
 }
 
@@ -4597,9 +4606,11 @@ mod tests {
                 assert_eq!(refusal.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
                 // Root cannot identify this guest, so sudo is no fix.
                 assert!(!refusal.fix.contains("sudo"), "{}", refusal.fix);
-                if tech == "snp" {
-                    assert!(refusal.fix.contains("states snp isolation"));
-                }
+                assert!(
+                    refusal.fix.contains(&format!("states {tech} isolation")),
+                    "{}",
+                    refusal.fix
+                );
             }
             // Kernel-proven technology with a stated paravisor binds none either.
             let mut proven = env.guest.clone();
@@ -4609,6 +4620,49 @@ mod tests {
                     .is_some()
             );
         }
+    }
+
+    /// Record hookless sources over one fixture and read the capture back.
+    fn hookless_capture(root: &str, name: &str) -> crate::model::session::Session {
+        use crate::capture::live::LiveWriter;
+        let tmp = TestDir::create(name).expect("mkdtemp");
+        let opts = RecordOptions {
+            output: format!("{}/cap", tmp.as_str()),
+            capabilities: "exposure-context".to_string(),
+            duration_s: 1,
+            ..Default::default()
+        };
+        let mut writer = LiveWriter::new();
+        let out = run_collector_with(root, &fixture("profiles"), opts, &mut writer);
+        assert_eq!(out.exit_code, EXIT_OK, "{} {}", out.diagnostic, out.fix);
+        let bytes = std::fs::read(format!("{}/cap/session.json", tmp.as_str())).expect("session");
+        crate::model::session::parse_session(&bytes).expect("parses")
+    }
+
+    #[test]
+    fn a_capture_of_an_isolated_guest_holds_the_statement() {
+        let stated = |name: &str| {
+            let root = fixture(&format!("tests/fixtures/capabilities/{name}"));
+            let session = hookless_capture(&root, "memveil-stated-isolation");
+            let items: Vec<String> = session
+                .evidence
+                .iter()
+                .filter(|item| item.source == "guest.hypervisor_isolation")
+                .map(|item| item.interpretation.clone())
+                .collect();
+            (session.env_mode, session.env_detection, items)
+        };
+        assert_eq!(
+            stated("hyperv-isolated-snp"),
+            (
+                "unknown".to_string(),
+                "unverified".to_string(),
+                vec!["snp paravisor=present (stated by the hypervisor, not attested)".to_string()]
+            )
+        );
+        let (mode, _, items) = stated("hyperv-ordinary-7.0");
+        assert_eq!(mode, "none");
+        assert!(items.is_empty(), "{items:?}");
     }
 
     #[test]
@@ -4629,6 +4683,16 @@ mod tests {
         );
         assert_eq!(item("hyperv-ordinary-7.0"), None);
         assert_eq!(item("snp-7.0"), None);
+        // Beside an unread guest source the capture says so.
+        let root = fixture("tests/fixtures/capabilities/hyperv-isolated-snp");
+        let mut reader = open_evidence_reader(&root).expect("fixture opens");
+        reader.denied.push("/dev/sev-guest".to_string());
+        let unread = super::stated_isolation_item(&detect_environment(&reader).guest);
+        assert_eq!(
+            unread.expect("recorded").interpretation,
+            "snp paravisor=present (stated by the hypervisor, not attested); \
+             some guest evidence unreadable"
+        );
     }
 
     #[test]

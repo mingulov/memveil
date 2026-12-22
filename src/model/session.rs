@@ -91,6 +91,11 @@ pub(crate) fn truncate_codepoints(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
+/// Evidence source of the isolation the hypervisor states.
+pub const HYPERVISOR_ISOLATION: &str = "guest.hypervisor_isolation";
+/// How its text ends when a guest source was unreadable.
+pub const GUEST_SOURCE_UNREAD: &str = "; some guest evidence unreadable";
+
 /// One environment evidence record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EvidenceItem {
