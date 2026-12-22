@@ -273,6 +273,7 @@ fn guest_asserted_root_assembles_synthetic_session() {
         isolation: "unknown".to_string(),
         paravisor: "unknown".to_string(),
         asserted: false,
+        isolation_stated: false,
         conflict: String::new(),
     };
     evidence.hook_inventory = ok_inventory();
@@ -345,6 +346,7 @@ fn unasserted_run_assembles_live_session() {
             isolation: "unknown".to_string(),
             paravisor: "unknown".to_string(),
             asserted: false,
+            isolation_stated: false,
             conflict: String::new(),
         },
         hook_inventory: ok_inventory(),

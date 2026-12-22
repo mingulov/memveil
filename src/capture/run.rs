@@ -4535,6 +4535,7 @@ mod tests {
             isolation: "unknown".to_string(),
             paravisor: "unknown".to_string(),
             asserted: false,
+            isolation_stated: false,
             conflict: String::new(),
         };
         let snp = GuestInfo {
@@ -4715,6 +4716,7 @@ mod tests {
             isolation: "tdx".to_string(),
             paravisor: paravisor.to_string(),
             asserted: true,
+            isolation_stated: false,
             conflict: String::new(),
         };
         let absent = HypervInfo {
@@ -4722,6 +4724,7 @@ mod tests {
             isolation: "unknown".to_string(),
             paravisor: "unknown".to_string(),
             asserted: false,
+            isolation_stated: false,
             conflict: String::new(),
         };
         assert!(lifetimes_runtime_decision(&guest("tdx"), &absent, "tdx", "").is_none());
@@ -6033,6 +6036,7 @@ mod tests {
             isolation: "snp".to_string(),
             paravisor: "present".to_string(),
             asserted: true,
+            isolation_stated: false,
             conflict: String::new(),
         };
         let absent = HypervInfo {
@@ -6040,6 +6044,7 @@ mod tests {
             isolation: "unknown".to_string(),
             paravisor: "unknown".to_string(),
             asserted: false,
+            isolation_stated: false,
             conflict: String::new(),
         };
         let caps = vec![CAP_CENSUS.to_string()];

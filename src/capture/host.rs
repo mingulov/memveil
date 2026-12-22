@@ -3293,6 +3293,7 @@ mod tests {
             isolation: "unknown".to_string(),
             paravisor: "unknown".to_string(),
             asserted: false,
+            isolation_stated: false,
             conflict: String::new(),
         };
         let mandatory: Vec<HostHookVerdict> = VMBUS_HOOKS

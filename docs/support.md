@@ -94,7 +94,8 @@ isolation, so nothing changes there.
 | `hyperv-isolation:none` | No isolation stated; the guest is identified as before |
 | `hyperv-isolation:snp`, `:tdx` | SNP or TDX isolation stated |
 | `hyperv-isolation:vbs` | VBS isolation stated. It is not memory encryption |
-| `hyperv-isolation:unknown:N` | A type MemVeil does not know |
+| `hyperv-isolation:unknown:N` | A type MemVeil does not know; `0` when a paravisor is stated without a type |
+| `hyperv-isolation:unknown:unread` | Isolation stated, but Hyper-V does not offer the leaf with its type |
 | `hyperv-paravisor:present`, `:absent` | Whether a paravisor is stated |
 
 The hypervisor states this. It is not the guest kernel's own evidence and it is

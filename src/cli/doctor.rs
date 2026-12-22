@@ -55,8 +55,8 @@ use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
 use crate::platform::btf::read_object_map_bytes;
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, PreflightFacts, detect_environment,
-    guest_source_unread, platform_cell_for_capability, stated_isolation, unknown_cell_reason,
-    unknown_cell_remedy,
+    guest_source_unread, platform_cell_for_capability, stated_isolation, undefined_isolation,
+    unknown_cell_reason, unknown_cell_remedy,
 };
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
@@ -2629,7 +2629,7 @@ fn translate_signal(code: &str) -> Option<String> {
     }
     if let Some(rest) = code.strip_prefix("hyperv-isolation:") {
         let what = match rest.strip_prefix("unknown:") {
-            Some(kind) => format!("an unknown isolation type ({kind})"),
+            Some(kind) => undefined_isolation(kind),
             None if rest == "none" => "no isolation".to_string(),
             None => format!("{rest} isolation"),
         };
@@ -3913,6 +3913,14 @@ mod tests {
             (
                 "hyperv-isolation:unknown:9",
                 "hypervisor states an unknown isolation type (9), not attested",
+            ),
+            (
+                "hyperv-isolation:unknown:unread",
+                "hypervisor states isolation but not its type, not attested",
+            ),
+            (
+                "hyperv-isolation:unknown:0",
+                "hypervisor states a paravisor but no isolation type, not attested",
             ),
             (
                 "hyperv-paravisor:absent",
