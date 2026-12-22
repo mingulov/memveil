@@ -34,7 +34,6 @@
 
 use super::collector::EXIT_REFUSAL;
 use super::journal_kernel::journal_attach_specs;
-use super::run::ZLIB as GUNZIP_LIB;
 use crate::bpf::attach::AttachKind;
 use crate::model::journal::{
     JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_HOOKS_NOT_USABLE,
@@ -373,7 +372,7 @@ pub fn gather_journal_evidence(
     } else {
         0
     };
-    let config = read_live_config(root, &release, GUNZIP_LIB);
+    let config = read_live_config(root, &release);
     let config_sha256 = if config.src.is_empty() || config.value.state != "value" {
         String::new()
     } else {

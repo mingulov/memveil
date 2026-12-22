@@ -607,13 +607,17 @@ fn valued(hex: String) -> LiveValue {
 }
 
 /// First available config source, hashed (bytes, gunzipped).
-pub fn read_live_config(root: &str, release: &str, zlib: &str) -> ConfigLive {
+///
+/// /boot/config-<release> stands in only when /proc/config.gz
+/// cannot be read. A damaged one refuses: it is the running
+/// kernel's own statement, and a file on disk is weaker.
+pub fn read_live_config(root: &str, release: &str) -> ConfigLive {
     let mut out = ConfigLive::new();
     let gz_path = join(root, "/proc/config.gz");
     if let Ok(gz) = read_host_file(&gz_path, "config", MAX_NARROW_CONFIG_BYTES) {
         out.src = "gz".to_string();
         if gz.len() >= 2 && gz[0] == 0x1F && gz[1] == 0x8B {
-            let inflated = gunzip_member(&gz, zlib);
+            let inflated = gunzip_member(&gz);
             if !inflated.ok {
                 out.value = uncheckable(inflated.message);
                 return out;
@@ -641,7 +645,7 @@ pub fn read_live_config(root: &str, release: &str, zlib: &str) -> ConfigLive {
 /// then /boot/config-<release>) but stays denied-aware:
 /// denied evidence is never read through, and a denied
 /// source with no readable fallback reports denied.
-pub fn read_live_config_text(reader: &EvidenceReader, release: &str, zlib: &str) -> ConfigText {
+pub fn read_live_config_text(reader: &EvidenceReader, release: &str) -> ConfigText {
     let mut out = ConfigText::new();
     let gz_path = "/proc/config.gz".to_string();
     let boot_path = format!("/boot/config-{release}");
@@ -653,7 +657,7 @@ pub fn read_live_config_text(reader: &EvidenceReader, release: &str, zlib: &str)
         out.src = "gz".to_string();
         let is_gz = gz.len() >= 2 && gz[0] == 0x1F && gz[1] == 0x8B;
         if is_gz {
-            let inflated = gunzip_member(&gz, zlib);
+            let inflated = gunzip_member(&gz);
             if !inflated.ok {
                 out.state = "unreadable".to_string();
                 return out;
@@ -807,11 +811,10 @@ pub fn read_live_bid(root: &str) -> LiveValue {
 pub fn measure_live_bindings(
     root: &str,
     release: &str,
-    zlib: &str,
     format_path: &str,
     bindings: &mut NarrowBindings,
 ) -> String {
-    let cfg = read_live_config(root, release, zlib);
+    let cfg = read_live_config(root, release);
     if cfg.src.is_empty() || cfg.value.state != "value" {
         return "live bindings unmeasurable: config".to_string();
     }
@@ -953,7 +956,6 @@ pub fn check_identity_bindings(
     root: &str,
     release: &str,
     note: &str,
-    zlib: &str,
     format_path: &str,
 ) -> NarrowVerdict {
     let mut out = NarrowVerdict::new();
@@ -964,7 +966,7 @@ pub fn check_identity_bindings(
         return out;
     }
     let bind = parsed.bindings;
-    let cfg = read_live_config(root, release, zlib);
+    let cfg = read_live_config(root, release);
     if cfg.src.is_empty() {
         out.state = "uncheckable".to_string();
         out.key = "config".to_string();
@@ -2067,7 +2069,6 @@ mod tests {
     use crate::platform::test_support::{gate_fixture, repo_root};
 
     const REL: &str = "7.0.0-test";
-    const ZLIB: &str = "libz.so.1";
     const CONFIG: &str = "a5af36b05630b51bb596bc68f955ab97bb8802e857cd2fc1de05c0628e398fbb";
     const BTF: &str = "785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9";
     const FORMAT: &str = "039a1a6bc665b91c4f846f735f9b2f9ec89d106d7d63a5e9d0b35e20213e80fb";
@@ -2126,7 +2127,7 @@ mod tests {
 
     fn read_live(root: &str) -> NarrowLive {
         let mut live = NarrowLive::new();
-        let cfg = read_live_config(root, REL, ZLIB);
+        let cfg = read_live_config(root, REL);
         live.config = cfg.value;
         live.config_src = cfg.src;
         live.btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", 67_108_864);
@@ -2329,16 +2330,48 @@ mod tests {
     #[test]
     fn live_nogz_root() {
         let root = narrow_root("nogz");
-        let cfg = read_live_config(&root, REL, ZLIB);
+        let cfg = read_live_config(&root, REL);
         assert_eq!(cfg.src, "file");
         assert_eq!(cfg.value.state, "value");
         assert_eq!(cfg.value.value, CONFIG);
     }
 
     #[test]
+    fn damaged_gz_does_not_fall_back_to_boot() {
+        let root = std::env::temp_dir().join(format!("memveil-config-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("proc")).unwrap();
+        std::fs::create_dir_all(root.join("boot")).unwrap();
+        std::fs::write(root.join(format!("boot/config-{REL}")), "CONFIG_X=y\n").unwrap();
+        std::fs::write(root.join("proc/config.gz"), [0x1F, 0x8B, 8, 0]).unwrap();
+        std::fs::write(
+            root.join("meta.txt"),
+            format!("arch=x86_64\nrelease={REL}\neuid=0\n"),
+        )
+        .unwrap();
+        let path = root.to_str().unwrap();
+        let cfg = read_live_config(path, REL);
+        assert_eq!(
+            (cfg.src.as_str(), cfg.value.state.as_str()),
+            ("gz", "uncheckable")
+        );
+        let reader = open_evidence_reader(path).unwrap();
+        let text = read_live_config_text(&reader, REL);
+        assert_eq!(
+            (text.src.as_str(), text.state.as_str()),
+            ("gz", "unreadable")
+        );
+        // Not readable as a file at all: the boot file stands in.
+        std::fs::remove_file(root.join("proc/config.gz")).unwrap();
+        std::fs::create_dir(root.join("proc/config.gz")).unwrap();
+        assert_eq!(read_live_config(path, REL).src, "file");
+        assert_eq!(read_live_config_text(&reader, REL).src, "file");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn live_none_root() {
         let root = narrow_root("none");
-        let cfg = read_live_config(&root, REL, ZLIB);
+        let cfg = read_live_config(&root, REL);
         assert_eq!(cfg.src, "");
         assert_eq!(cfg.value.state, "uncheckable");
         let btf = read_live_bytes(&root, "/sys/kernel/btf/vmlinux", "btf", 67_108_864);
@@ -2396,7 +2429,7 @@ mod tests {
     #[test]
     fn identity_bindings_hold() {
         let note = join(&fields("gz", "8388608"));
-        let v = check_identity_bindings(&narrow_root("ok"), REL, &note, ZLIB, FMT_PATH);
+        let v = check_identity_bindings(&narrow_root("ok"), REL, &note, FMT_PATH);
         assert_eq!(v.state, "bound");
         assert_eq!(v.key, "");
     }
@@ -2404,7 +2437,7 @@ mod tests {
     #[test]
     fn identity_bindings_mismatch() {
         let note = join(&fields("gz", "8388608"));
-        let v = check_identity_bindings(&narrow_root("skew"), REL, &note, ZLIB, FMT_PATH);
+        let v = check_identity_bindings(&narrow_root("skew"), REL, &note, FMT_PATH);
         assert_eq!(v.state, "mismatch");
         assert_eq!(v.key, "image");
     }
@@ -2412,14 +2445,14 @@ mod tests {
     #[test]
     fn identity_bindings_uncheckable() {
         let note = join(&fields("gz", "8388608"));
-        let v = check_identity_bindings(&narrow_root("missing-root"), REL, &note, ZLIB, FMT_PATH);
+        let v = check_identity_bindings(&narrow_root("missing-root"), REL, &note, FMT_PATH);
         assert_eq!(v.state, "uncheckable");
         assert_eq!(v.key, "config");
     }
 
     #[test]
     fn identity_bindings_bad_note() {
-        let v = check_identity_bindings(&narrow_root("ok"), REL, "not a note", ZLIB, FMT_PATH);
+        let v = check_identity_bindings(&narrow_root("ok"), REL, "not a note", FMT_PATH);
         assert_eq!(v.state, "uncheckable");
         assert_eq!(v.key, "note");
     }
@@ -3599,7 +3632,7 @@ mod tests {
         // The qualify host root measures the same six files
         // the mint path hashes; object and ring stay empty.
         let mut bindings = NarrowBindings::new();
-        let err = measure_live_bindings(&narrow_root("ok"), REL, ZLIB, FMT_PATH, &mut bindings);
+        let err = measure_live_bindings(&narrow_root("ok"), REL, FMT_PATH, &mut bindings);
         assert_eq!(err, "");
         assert_eq!(bindings.config, CONFIG);
         assert_eq!(bindings.config_src, "gz");
@@ -3614,13 +3647,7 @@ mod tests {
     #[test]
     fn measure_live_bindings_missing_config() {
         let mut bindings = NarrowBindings::new();
-        let err = measure_live_bindings(
-            &narrow_root("missing-root"),
-            REL,
-            ZLIB,
-            FMT_PATH,
-            &mut bindings,
-        );
+        let err = measure_live_bindings(&narrow_root("missing-root"), REL, FMT_PATH, &mut bindings);
         assert_eq!(err, "live bindings unmeasurable: config");
     }
 
@@ -3628,7 +3655,7 @@ mod tests {
     fn config_text_gate_base() {
         let reader = open_evidence_reader(&gate_fixture("base")).expect("fixture opens");
         let release = reader.release.clone();
-        let cfg = read_live_config_text(&reader, &release, ZLIB);
+        let cfg = read_live_config_text(&reader, &release);
         assert_eq!(cfg.state, "text");
         assert_eq!(cfg.src, "gz");
         assert!(cfg.text.contains("CONFIG_"));
@@ -3638,7 +3665,7 @@ mod tests {
     fn config_text_denied_stays_denied() {
         let reader = open_evidence_reader(&gate_fixture("denied-all")).expect("fixture opens");
         let release = reader.release.clone();
-        let cfg = read_live_config_text(&reader, &release, ZLIB);
+        let cfg = read_live_config_text(&reader, &release);
         assert_eq!(cfg.state, "denied");
     }
 

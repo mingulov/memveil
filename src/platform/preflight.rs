@@ -1323,12 +1323,11 @@ pub fn collect_preflight(
     reader: &EvidenceReader,
     release: &str,
     lockdown: &LockdownState,
-    zlib: &str,
 ) -> PreflightFacts {
     let mut out = PreflightFacts::default();
     out.lockdown.mode = lockdown.mode.clone();
     out.lockdown.src = lockdown.src.clone();
-    let config = read_live_config_text(reader, release, zlib);
+    let config = read_live_config_text(reader, release);
     let config_text = if config.state == "text" {
         Some(config.text.as_str())
     } else {

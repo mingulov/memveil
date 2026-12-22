@@ -140,6 +140,12 @@ jobs:
         run: |
           export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
           cargo test --workspace --locked
+      # Packages ship the musl build: a static program opens no
+      # host library, so the unit tests also run on that target.
+      - name: Run the unit tests of the shipped target
+        run: |
+          export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
+          cargo test --locked --target x86_64-unknown-linux-musl --lib
       - name: Diagnose package verify failures
         if: failure()
         run: |

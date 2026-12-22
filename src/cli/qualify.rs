@@ -51,7 +51,6 @@ const BTF_PATH: &str = "/sys/kernel/btf/vmlinux";
 const SMOKE_DURATION_S: u64 = 3;
 const SMOKE_NOTE: &str = "smoke: attach/poll/detach, no traffic required";
 const SMOKE_NOTE_HOOKLESS: &str = "smoke: window elapsed, nothing attached; no traffic required";
-const ZLIB: &str = "libz.so.1";
 
 /// Parsed qualify arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -394,13 +393,8 @@ fn plan_live(
         return refuse_plan(sel.refusal.clone());
     }
     let mut bindings = NarrowBindings::new();
-    let unmeasured = measure_live_bindings(
-        root,
-        &kernel.release,
-        ZLIB,
-        &sel.hook.format_path,
-        &mut bindings,
-    );
+    let unmeasured =
+        measure_live_bindings(root, &kernel.release, &sel.hook.format_path, &mut bindings);
     if !unmeasured.is_empty() {
         return refuse_plan(unmeasured);
     }
@@ -534,7 +528,6 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
         root,
         &env.kernel.release,
         &doc.identity.source.note,
-        ZLIB,
         &sel.hook.format_path,
     );
     if bound.state != "bound" {

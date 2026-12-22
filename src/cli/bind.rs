@@ -28,7 +28,6 @@ use crate::platform::reader::{open_evidence_reader, read_host_file, readlink_sel
 use crate::platform::stdout::write_stdout;
 use crate::render::json::escape_json;
 
-const ZLIB: &str = "libz.so.1";
 const RING_ATTEMPT: &str = "8388608";
 const RING_EXTRA: &str = "33554432";
 const MAX_FORMAT_TEXT: usize = 65536;
@@ -562,13 +561,8 @@ pub fn mint_bound_profile(
         }
     };
     let mut bindings = NarrowBindings::new();
-    let measure_err = measure_live_bindings(
-        root,
-        release,
-        ZLIB,
-        &attempt_hook.format_path,
-        &mut bindings,
-    );
+    let measure_err =
+        measure_live_bindings(root, release, &attempt_hook.format_path, &mut bindings);
     if !measure_err.is_empty() {
         out.err = measure_err;
         return out;
