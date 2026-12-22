@@ -43,6 +43,9 @@ def main():
                     ("journal_runtime_technology_not_bound",
                      "journal_hooks_not_usable",
                      "journal_peer_topology_not_bound"))
+            # Live top has no combined view, so it refuses a mixed
+            # selection before admission.
+            mixed = (2, "only on its own") if verb == "top" else (3, live)
             for extra, expected, reason in [
                 (["--capability", "conversion-journal"], 3, live),
                 (["--capability", "conversion-journal", "--journal-callers"],
@@ -51,7 +54,7 @@ def main():
                   "absent.o"], 3,
                  ("journal_profile_not_admitted", "journal_hooks_not_usable")),
                 (["--capability", "attempt-trace,conversion-journal",
-                  "--journal-callers"], 3, live),
+                  "--journal-callers"], *mixed),
                 (["--journal-callers"], 2, "requires conversion-journal"),
                 (["--journal-object", "absent.o"], 2,
                  "requires conversion-journal"),
