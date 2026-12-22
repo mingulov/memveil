@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check the direct-map sweep in a throwaway guest.
+
+Boots one kernel image with virtme-ng and runs the root-only tests
+tests/direct_map_live.rs there: every sweep must be complete, a sweep of
+wrong tables must not be, and with --witness the counts must equal the
+walk of memveil_shared_witness.ko, built for that kernel. --la57
+emulates a CPU with 5-level page tables (slow, no /dev/kvm needed).
+Needs vng and qemu.
+
+Exit 0 when the tests pass with the asked page-table levels, 1 when
+not, 2 on bad usage.
+"""
+
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BOOT_TIMEOUT = 900
+
+
+def build_test():
+    """Build the live test binary and return its path."""
+    cmd = ["cargo", "test", "--locked", "--test", "direct_map_live",
+           "--no-run", "--message-format=json"]
+    proc = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, text=True)
+    if proc.returncode != 0:
+        raise SystemExit("vm-sweep: build failed")
+    for line in proc.stdout.splitlines():
+        msg = json.loads(line) if line.startswith("{") else {}
+        if (msg.get("executable")
+                and msg["target"]["name"] == "direct_map_live"):
+            return msg["executable"]
+    raise SystemExit("vm-sweep: test binary not found")
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(
+        description="Check the direct-map sweep in a throwaway guest.")
+    ap.add_argument("kernel", help="kernel image to boot")
+    ap.add_argument("--witness", help="witness module built for that kernel")
+    ap.add_argument("--la57", action="store_true",
+                    help="emulate a CPU with 5-level page tables")
+    ap.add_argument("--append", action="append", default=[],
+                    help="kernel command line argument, such as no5lvl")
+    ap.add_argument("--memory", default="2G", help="guest memory")
+    ap.add_argument("--vng", default="vng", help="virtme-ng launcher")
+    args = ap.parse_args(argv)
+    for path in filter(None, (args.kernel, args.witness)):
+        if not os.path.isfile(path):
+            ap.error("no such file: %s" % path)
+    guest = "%s --ignored --nocapture --test-threads=1" % (
+        shlex.quote(build_test()))
+    if args.witness:
+        guest = "insmod %s arm=1 && %s" % (
+            shlex.quote(os.path.abspath(args.witness)), guest)
+    cmd = [args.vng, "-r", os.path.abspath(args.kernel),
+           "--disable-microvm", "--memory", args.memory, "--cpus", "2",
+           "--user", "root"]
+    if args.la57:
+        cmd += ["--disable-kvm", "--qemu-opts=-cpu max,la57=on"]
+    for item in args.append:
+        cmd += ["--append", item]
+    try:
+        proc = subprocess.run(cmd + ["--", guest], cwd=ROOT,
+                              stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True,
+                              timeout=BOOT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        print("vm-sweep: FAIL: boot timed out")
+        return 1
+    print(proc.stdout)
+    levels = 5 if args.la57 and "no5lvl" not in args.append else 4
+    lines = [line for line in proc.stdout.splitlines()
+             if "vm-sweep: levels=" in line]
+    ok = (proc.returncode == 0 and "test result: ok. 2 passed" in proc.stdout
+          and lines
+          and all("levels=%d " % levels in line for line in lines)
+          and not (args.witness and any("witness=None.." in x for x in lines)))
+    print("vm-sweep: %s: %d-level page tables, %s"
+          % ("PASS" if ok else "FAIL", levels,
+             "compared with the witness" if args.witness else "no witness"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
