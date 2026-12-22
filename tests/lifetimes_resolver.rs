@@ -70,7 +70,6 @@ fn input(
         window_end_ns: 1000,
         transport_loss: false,
         census_windows: Vec::new(),
-        enc_delta: None,
     }
 }
 
@@ -277,47 +276,6 @@ fn census_containment_cites_sample_windows() {
 }
 
 #[test]
-fn crosscheck_consistent_when_signs_oppose() {
-    // Shares clear enc markings, restores set them: net shares
-    // and the enc delta carry opposite signs when both sides
-    // agree, and a quiet window agrees on zero.
-    let mut shares = input(
-        vec![
-            obs(7, 1, 0, 1, 1, 100, 150, 0),
-            obs(7, 1, 1, 2, 1, 200, 250, 0),
-        ],
-        vec![],
-    );
-    shares.enc_delta = Some(-50);
-    assert_eq!(resolve_lifetimes(&shares).crosscheck, "consistent");
-    let mut quiet = input(vec![], vec![]);
-    quiet.enc_delta = Some(0);
-    assert_eq!(resolve_lifetimes(&quiet).crosscheck, "consistent");
-}
-
-#[test]
-fn crosscheck_diverged_when_signs_agree() {
-    // Same nonzero sign on both sides is failure evidence,
-    // never a proved transition; census motion with no
-    // lifetimes evidence diverges too.
-    let mut shares = input(vec![obs(7, 1, 0, 1, 1, 100, 150, 0)], vec![]);
-    shares.enc_delta = Some(50);
-    assert_eq!(resolve_lifetimes(&shares).crosscheck, "diverged");
-    let mut silent = input(vec![], vec![]);
-    silent.enc_delta = Some(5);
-    assert_eq!(resolve_lifetimes(&silent).crosscheck, "diverged");
-}
-
-#[test]
-fn crosscheck_unknown_without_delta() {
-    // No enc delta (incomplete census sides): unknown, never a
-    // forced verdict in either direction.
-    let mut shares = input(vec![obs(7, 1, 0, 1, 1, 100, 150, 0)], vec![]);
-    shares.enc_delta = None;
-    assert_eq!(resolve_lifetimes(&shares).crosscheck, "unknown");
-}
-
-#[test]
 fn reresolve_preserves_facts_and_objects_modulo_refs() {
     // Census inputs only add containment references: facts stay
     // byte-identical and objects differ solely by cited samples,
@@ -332,7 +290,6 @@ fn reresolve_preserves_facts_and_objects_modulo_refs() {
     let plain = resolve_lifetimes(&base);
     let mut enriched = base.clone();
     enriched.census_windows = vec![window(50, 1000, "census-sweep-bytes")];
-    enriched.enc_delta = Some(0);
     let with_census = resolve_lifetimes(&enriched);
     assert_eq!(with_census.facts, plain.facts);
     assert_eq!(with_census.objects.len(), plain.objects.len());

@@ -72,6 +72,7 @@ use super::normalize::{
     DecodedAttempt, DeviceTable, NormalizedAttempt, PAYLOAD_LEN, decode_payload, is_pci_scope,
     normalize_attempt, selection_matches,
 };
+use super::page_ledger;
 use super::pools::{
     NormalizedPoolSample, POOL_SWIOTLB_ALLOCATOR, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT,
     pool_sample_pressured, sample_default_pool,
@@ -91,6 +92,7 @@ use crate::model::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, MAX_BASELINE_SAMPLES, MAX_EVIDENCE_ITEMS,
     Session,
 };
+use crate::model::sharing::Sharing;
 use crate::model::validate::format_u64;
 use crate::platform::block_stack::read_block_stack;
 use crate::platform::clock::MonoClock;
@@ -1024,6 +1026,12 @@ pub struct Collector {
     direct_map: Option<direct_map::DirectMapStored>,
     /// Stop signal read during the opening sweep, for the poll loop.
     early_stop: Option<SignalOut>,
+    /// First and end slot that the opening and the closing sweep read.
+    swept: [Option<(u64, u64)>; 2],
+    /// RAM slots before the sweeps, for a recording without them.
+    ram_slots: Option<(u64, u64)>,
+    /// Direct map's base. Memory only: never stored, logged or shown.
+    lifetimes_base: Option<u64>,
     context_records: Vec<context_scan::TickRecord>,
     context_samples: u64,
     context_next_ts: u64,
@@ -1347,6 +1355,9 @@ impl Collector {
             context: None,
             direct_map: None,
             early_stop: None,
+            swept: [None; 2],
+            ram_slots: None,
+            lifetimes_base: None,
             context_records: Vec::new(),
             context_block: None,
             context_samples: 0,
@@ -1946,6 +1957,9 @@ impl Collector {
             self.close_journal(journal, clock, writer);
         }
         if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
+            if stop != "unfinalizable" {
+                self.sweep_before_lifetimes_close(clock, signal);
+            }
             self.close_lifetimes(lifetimes, clock, writer);
         }
         if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
@@ -2319,6 +2333,7 @@ impl Collector {
             close.drain_ok = false;
         }
         self.lifetimes_counts = final_counters.values.clone();
+        self.lifetimes_base = lifetimes.direct_map_base();
         self.lifetimes_data.fold_counters(&final_counters);
         close.drain_ok = close.drain_ok && self.lifetimes_close.drain_ok;
         self.lifetimes_close = close;
@@ -2352,9 +2367,48 @@ impl Collector {
             window_end_ns: self.lifetimes_window_end(u64::MAX),
             transport_loss: self.lifetimes_data.transport_loss,
             census_windows: Vec::new(),
-            enc_delta: None,
         };
         self.lifetimes_resolved = Some(resolve_lifetimes(&input));
+    }
+
+    /// Tell the probe where the direct map's base is kept. Without it, pages
+    /// of other mappings cannot be told apart, and the ledger says so.
+    fn name_direct_map(&mut self, lifetimes: &mut dyn LifetimesKernel) {
+        let inputs = open_evidence_reader(&self.cfg.direct_map_root)
+            .ok()
+            .and_then(|reader| direct_map::resolve_inputs(&reader).ok());
+        if let Some(inputs) = inputs {
+            self.ram_slots = Some((inputs.ram_min_slot, inputs.ram_max_slot));
+            lifetimes.set_base_symbol(inputs.base);
+        }
+    }
+
+    /// What was shared and came back, over the lifetime observation window.
+    fn sharing(&self) -> Sharing {
+        let count = |id: usize| self.lifetimes_counts.get(id).copied().unwrap_or(0);
+        let table_full = count(super::lifetimes::LT_CNT_RANGE_EXHAUSTION) != 0
+            || count(super::lifetimes::LT_CNT_OP_EXHAUSTION) != 0;
+        let sweeps = page_ledger::Sweeps::from_stored(self.direct_map.as_ref(), self.swept);
+        // The slots the sweeps read; the first reading only without them.
+        let slots = sweeps.map_or(self.ram_slots, |s| Some(s.slots));
+        let direct = self
+            .lifetimes_base
+            .zip(slots)
+            .and_then(|(base, slots)| page_ledger::DirectMap::new(base, slots));
+        let mut ledger = page_ledger::PageLedger::new()
+            .with_direct_map(direct)
+            .with_sweeps(sweeps);
+        for obs in &self.lifetimes_data.observations {
+            ledger.apply(obs);
+        }
+        ledger.finish(
+            (
+                self.lifetimes_window_start(),
+                self.lifetimes_window_end(u64::MAX),
+            ),
+            self.lifetimes_data.transport_loss || !self.lifetimes_done,
+            table_full,
+        )
     }
 
     /// Persist resolved fact lines in one closing group. Any
@@ -4909,8 +4963,11 @@ impl Collector {
                 return attached.message;
             }
         }
-        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() && !lifetimes.attach().ok {
-            return "lifetimes attach failed".to_string();
+        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
+            self.name_direct_map(lifetimes);
+            if !lifetimes.attach().ok {
+                return "lifetimes attach failed".to_string();
+            }
         }
         if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() && !dma.attach().ok {
             return "dma attach failed".to_string();
@@ -4918,6 +4975,15 @@ impl Collector {
         self.dma_data.unrecorded = dma.unrecorded();
         if self.cfg.has_buffers && !self.cfg.buffers_cell.is_empty() && !buffers.attach().ok {
             return "buffers attach failed".to_string();
+        }
+        // Admission opens before the opening sweep and closes after the
+        // closing one: a call neither sees would look like a difference.
+        let lifetimes_on = self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty();
+        if lifetimes_on && self.sweeps_direct_map() {
+            let note = self.open_lifetimes(lifetimes, clock);
+            if !note.is_empty() {
+                return note;
+            }
         }
         // The attach baseline anchors the late-attach census
         // before readiness is declared: no workload precedes
@@ -4939,7 +5005,7 @@ impl Collector {
                 return note;
             }
         }
-        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
+        if lifetimes_on && !self.sweeps_direct_map() {
             let note = self.open_lifetimes(lifetimes, clock);
             if !note.is_empty() {
                 return note;
@@ -6960,7 +7026,7 @@ impl Collector {
         stop: &mut SweepStop<G>,
         baseline: bool,
     ) {
-        if self.cfg.census_cell.is_empty() || self.cfg.journal_only {
+        if !self.sweeps_direct_map() {
             return;
         }
         let handle = if baseline {
@@ -6988,7 +7054,9 @@ impl Collector {
                 return;
             }
         };
-        let mut backend = direct_map::NativeTraversal::new(embedded_object("direct-map"));
+        let mut backend = page_ledger::SpanNoted::new(direct_map::NativeTraversal::new(
+            embedded_object("direct-map"),
+        ));
         let (record, _) = direct_map::capture_traversal(
             &reader,
             &mut backend,
@@ -7005,7 +7073,27 @@ impl Collector {
                 stopped: &mut || stop.asked(),
             },
         );
+        self.swept[usize::from(!baseline)] = backend.span;
         self.store_direct_map(record, baseline);
+    }
+
+    /// The closing sweep, while the lifetimes admission is still open. Without
+    /// a complete opening sweep there is nothing to compare, and the closing
+    /// one waits until no events do.
+    fn sweep_before_lifetimes_close<C: ClockSource, G: SignalSource>(
+        &mut self,
+        clock: &mut C,
+        signal: &mut G,
+    ) {
+        let opening = self.direct_map.as_ref().and_then(|s| s.baseline.as_ref());
+        if opening.is_some_and(|record| record.outcome.complete) {
+            self.run_direct_map_close(clock, signal);
+        }
+    }
+
+    /// Whether this capture reads the direct map at both ends.
+    fn sweeps_direct_map(&self) -> bool {
+        !self.cfg.census_cell.is_empty() && !self.cfg.journal_only
     }
 
     /// Store one traversal point beside its sibling.
@@ -7051,6 +7139,10 @@ impl Collector {
         clock: &mut C,
         signal: &mut G,
     ) {
+        // Already done before the lifetimes admission closed.
+        if self.direct_map.as_ref().is_some_and(|s| s.close.is_some()) {
+            return;
+        }
         let mut stop = SweepStop::new(signal, CLOSING_SWEEP_GRACE);
         self.run_direct_map_point(clock, &mut stop, false);
     }
@@ -9394,14 +9486,13 @@ impl Collector {
             } else {
                 // Census reconciliation (interval fallback):
                 // census samples assemble before this block, so
-                // their windows read here; the enc delta needs
-                // both stored traversal sides. Without census the
+                // their windows read here. Without census the
                 // close-time resolution stands unchanged; with
                 // census the resolution re-runs deterministically
                 // (same observations, journal, window, and loss:
-                // only containment references and the verdict
-                // differ) and the verdict persists as one bounded
-                // evidence item. Diverged never forces either side.
+                // only containment references differ). The page
+                // ledger's comparison with the sweeps persists as
+                // one bounded evidence item.
                 let census_windows: Vec<CensusWindow> = out
                     .exposure
                     .samples
@@ -9416,32 +9507,21 @@ impl Collector {
                         evidence_id: sample.sample_id.clone(),
                     })
                     .collect();
-                let enc_delta = match self.direct_map.as_ref() {
-                    Some(stored) => match (stored.baseline.as_ref(), stored.close.as_ref()) {
-                        (Some(baseline), Some(close)) => {
-                            direct_map::enc_marked_delta(baseline, close)
-                        }
-                        _ => None,
-                    },
-                    None => None,
-                };
-                let census_present = !census_windows.is_empty() || enc_delta.is_some();
+                let census_present = !census_windows.is_empty();
                 // Re-resolution reuses the lifetime observation
                 // window, never the session window.
                 let cached = self.lifetimes_resolved.as_ref().filter(|_| !census_present);
-                let (dropped, verdict) = if let Some(resolved) = cached {
+                let dropped = if let Some(resolved) = cached {
                     if !self.assembling_checkpoint {
                         out.exposure.objects.extend_from_slice(&resolved.objects);
                     }
-                    (resolved.dropped_out_of_window, resolved.crosscheck.clone())
+                    resolved.dropped_out_of_window
                 } else if self.assembling_checkpoint {
-                    let (dropped, verdict) = super::lifetime_resolver::checkpoint_projection(
+                    super::lifetime_resolver::dropped_out_of_window(
                         &self.lifetimes_data.observations,
                         self.lifetimes_window_start(),
                         self.lifetimes_window_end(u64::MAX),
-                        enc_delta,
-                    );
-                    (dropped, verdict.to_owned())
+                    )
                 } else {
                     let input = ResolverInput {
                         observations: self.lifetimes_data.observations.clone(),
@@ -9450,11 +9530,16 @@ impl Collector {
                         window_end_ns: self.lifetimes_window_end(u64::MAX),
                         transport_loss: self.lifetimes_data.transport_loss,
                         census_windows,
-                        enc_delta,
                     };
                     let resolved = resolve_lifetimes(&input);
                     out.exposure.objects.extend(resolved.objects);
-                    (resolved.dropped_out_of_window, resolved.crosscheck)
+                    resolved.dropped_out_of_window
+                };
+                // An open recording has nothing to compare yet.
+                let verdict = if self.assembling_checkpoint {
+                    "unknown".to_string()
+                } else {
+                    self.sharing().crosscheck
                 };
                 // The row spans lifetime observation, not the
                 // session: stamped control transitions while
@@ -13682,6 +13767,179 @@ mod tests {
         let closed = c.assemble().expect("close");
         assert_eq!(closed.exposure.objects.len(), 1);
         assert_eq!(c.lifetimes_resolved.as_ref().unwrap().facts.len(), 1);
+    }
+
+    /// A collector whose lifetimes window is 1000..9000, with exact sweeps at
+    /// both ends that gained `gained` shared pages.
+    fn swept_lifetimes(gained: u64, calls: &[(bool, u64, i32, u64)]) -> Collector {
+        use crate::capture::direct_map;
+        use crate::capture::direct_map::{ClassCounts, TraversalOutcome, TraversalRecord};
+        use crate::capture::lifetime_resolver::{
+            LT_CREATED, LT_DIR_RESTORE, LT_DIR_SHARE, LifetimeObservation,
+        };
+        const BASE: u64 = 0xffff_8880_0000_0000;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.has_lifetimes = true;
+        cfg.lifetimes_cell = "sev-snp".into();
+        cfg.lifetimes_profile = "matrix-lifetimes".into();
+        cfg.census_cell = "sev-snp".into();
+        let mut c = Collector::new(cfg);
+        c.attach_ns = 900;
+        c.lifetimes_open_ns = 1000;
+        c.lifetimes_close_ns = 9000;
+        c.end_ns = 10_000;
+        c.lifetimes_done = true;
+        c.lifetimes_counts = vec![0; crate::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS];
+        c.lifetimes_base = Some(BASE);
+        c.swept = [Some((0, 1000)); 2];
+        let sweep = |enc_marked, at: u64, handle: &str| TraversalRecord {
+            outcome: TraversalOutcome {
+                counts: ClassCounts {
+                    slots_4k: 1000,
+                    leaves_2m: 0,
+                    leaves_1g: 0,
+                    unmapped: 0,
+                    enc_marked,
+                },
+                visited_slots: 1000,
+                range_slots: 1000,
+                gaps: Vec::new(),
+                wall_ms: 1,
+                complete: true,
+                start_ns: at,
+                end_ns: at + 100,
+            },
+            profile_id: "probe".to_string(),
+            platform_cell: "sev-snp".to_string(),
+            evidence_id: handle.to_string(),
+            gap_evidence: Vec::new(),
+        };
+        c.direct_map = Some(direct_map::DirectMapStored {
+            baseline: Some(sweep(900, 1100, direct_map::TRAVERSAL_BASELINE_HANDLE)),
+            close: Some(sweep(
+                900 - gained,
+                8000,
+                direct_map::TRAVERSAL_CLOSE_HANDLE,
+            )),
+        });
+        for (i, (share, slot, pages, at)) in calls.iter().enumerate() {
+            let i = i as u64;
+            c.lifetimes_data.observations.push(LifetimeObservation {
+                epoch: 1,
+                direction: if *share { LT_DIR_SHARE } else { LT_DIR_RESTORE },
+                pages: *pages,
+                entry_ns: *at,
+                exit_ns: at + 5,
+                native_result: 0,
+                token: 1 + i,
+                generation: 1,
+                transition: LT_CREATED,
+                seq: i,
+                ordinal: i,
+                start_page: (BASE >> 12) + slot,
+            });
+        }
+        c
+    }
+
+    fn crosscheck_words(session: &Session) -> Vec<&str> {
+        session
+            .evidence
+            .iter()
+            .filter(|e| e.item_type == "lifetimes-census-crosscheck")
+            .map(|e| e.interpretation.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn page_table_check_counts_pages_not_calls() {
+        // One share of four pages, then two returns of two: nothing is left.
+        let calls = [
+            (true, 8, 4, 2000),
+            (false, 8, 2, 3000),
+            (false, 10, 2, 3100),
+        ];
+        for (gained, word) in [(0, "agrees"), (1, "differs")] {
+            let mut c = swept_lifetimes(gained, &calls);
+            let session = c.assemble().expect("close");
+            assert_eq!(crosscheck_words(&session), [word]);
+        }
+        // Any lost record, and an open recording, are unknown.
+        let mut c = swept_lifetimes(0, &calls);
+        c.lifetimes_data.transport_loss = true;
+        assert_eq!(crosscheck_words(&c.assemble().expect("close")), ["unknown"]);
+        let mut c = swept_lifetimes(0, &calls);
+        c.assembling_checkpoint = true;
+        assert_eq!(crosscheck_words(&c.assemble().expect("open")), ["unknown"]);
+    }
+
+    #[test]
+    fn both_sweeps_lie_inside_the_lifetimes_window() {
+        use crate::capture::lifetimes::{FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS};
+        let twin = QRun::base("lifetimes-order");
+        let tmp = TestDir::create("memveil-lifetimes-order").expect("mkdtemp");
+        let mut cfg = twin.config(&tmp);
+        cfg.has_lifetimes = true;
+        cfg.lifetimes_cell = "sev-snp".to_string();
+        cfg.lifetimes_profile = "matrix-lifetimes".to_string();
+        cfg.census_cell = "sev-snp".to_string();
+        cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
+        let mut collector = Collector::new(cfg);
+        let result = collector.run_with_journal(
+            &mut twin.kernel(),
+            &mut SilentJournal,
+            &mut FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]),
+            &mut NativeDma::new(),
+            &mut NativeBuffers::new(),
+            &mut twin.clock(),
+            &mut ScriptSignal::new(),
+            &mut ScriptWriter::new(),
+        );
+        let stored = collector.direct_map.as_ref().expect("both sweeps ran");
+        let first = &stored.baseline.as_ref().expect("opening").outcome;
+        let last = &stored.close.as_ref().expect("closing").outcome;
+        assert!(collector.lifetimes_open_ns != 0, "{}", result.diagnostic);
+        assert!(collector.lifetimes_open_ns <= first.start_ns);
+        // This opening sweep failed: the closing one waits for the hooks to go.
+        assert!(!first.complete);
+        assert!(last.start_ns >= collector.lifetimes_close_ns);
+        // After a complete one it runs at once.
+        let mut c = swept_lifetimes(0, &[]);
+        c.cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
+        c.direct_map.as_mut().unwrap().close = None;
+        c.sweep_before_lifetimes_close(&mut twin.clock(), &mut ScriptSignal::new());
+        assert!(c.direct_map.as_ref().unwrap().close.is_some());
+    }
+
+    #[test]
+    fn a_stopped_or_late_opening_sweep_is_never_compared() {
+        use crate::capture::direct_map::TraversalOutcome;
+        for reason in ["stopped", "over-budget"] {
+            let mut c = swept_lifetimes(0, &[(true, 8, 4, 2000)]);
+            let opening = &mut c.direct_map.as_mut().unwrap().baseline;
+            opening.as_mut().unwrap().outcome = TraversalOutcome::refused(reason, 1100, 1200);
+            let sharing = c.sharing();
+            assert_eq!(sharing.crosscheck, "unknown");
+            assert_eq!(sharing.crosscheck_reason, "sweep-incomplete");
+            // The calls stand alone: only the first reading names the slots.
+            assert_eq!(sharing.shared_pages, 4);
+        }
+    }
+
+    #[test]
+    fn a_ring_that_overflowed_during_a_sweep_is_lost_records() {
+        use crate::capture::lifetimes::{
+            LIFETIMES_NATIVE_COUNTERS, LT_CNT_RING_DROPS, LifetimesCounters,
+        };
+        let mut c = swept_lifetimes(0, &[]);
+        let mut values = vec![0; LIFETIMES_NATIVE_COUNTERS];
+        values[LT_CNT_RING_DROPS] = 1;
+        c.lifetimes_data
+            .fold_counters(&LifetimesCounters { ok: true, values });
+        let sharing = c.sharing();
+        assert!(!sharing.complete);
+        assert_eq!(sharing.reason, "records-lost");
+        assert_eq!(sharing.crosscheck, "unknown");
     }
 
     #[test]

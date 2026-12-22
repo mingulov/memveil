@@ -19,5 +19,6 @@ pub mod regions;
 pub mod report;
 pub(crate) mod scan;
 pub mod session;
+pub mod sharing;
 pub mod validate;
 pub mod workload;

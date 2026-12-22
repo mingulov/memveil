@@ -171,19 +171,7 @@ pub struct ResolverInput {
     /// Co-recorded census sample windows (empty when census did
     /// not co-record or close ran before census completed).
     pub census_windows: Vec<CensusWindow>,
-    /// Exact traversal enc-marked-slot delta over the capture;
-    /// `None` when either side is incomplete (unknown, never a
-    /// netted partial).
-    pub enc_delta: Option<i64>,
 }
-
-/// Directional cross-check verdict: both sides agree.
-pub const CROSSCHECK_CONSISTENT: &str = "consistent";
-/// Directional cross-check verdict: sides disagree (failure
-/// evidence, never a proved transition).
-pub const CROSSCHECK_DIVERGED: &str = "diverged";
-/// Directional cross-check verdict: no enc delta to judge by.
-pub const CROSSCHECK_UNKNOWN: &str = "unknown";
 
 /// Resolved identity lines plus detail facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,8 +182,6 @@ pub struct ResolvedLifetimes {
     pub facts: Vec<ExposureFact>,
     /// Observations dropped outside the window.
     pub dropped_out_of_window: u64,
-    /// Directional cross-check verdict over kept observations.
-    pub crosscheck: String,
 }
 
 /// Session-opaque token rendering.
@@ -282,44 +268,23 @@ fn journal_key(row: &JournalCorroboration) -> PairKey {
     (row.epoch, row.direction, row.pages)
 }
 
-// These are the only two resolver outputs an open checkpoint publishes.
-// Keep window membership and the directional fold identical to final close.
+// The only resolver output an open checkpoint publishes.
+// Keep window membership identical to final close.
 fn in_window(obs: &LifetimeObservation, start: u64, end: u64) -> bool {
     // An unmatched exit has entry zero, i.e. unknown, not before start.
     (obs.entry_ns == 0 || obs.entry_ns >= start) && obs.exit_ns >= start && obs.exit_ns < end
 }
-fn add_direction(net: i64, obs: &LifetimeObservation) -> i64 {
-    match obs.direction {
-        LT_DIR_SHARE => net.saturating_add(1),
-        LT_DIR_RESTORE => net.saturating_sub(1),
-        _ => net,
-    }
-}
-fn directional_verdict(net: i64, enc_delta: Option<i64>) -> &'static str {
-    match enc_delta {
-        None => CROSSCHECK_UNKNOWN,
-        Some(delta) if net.signum() == -delta.signum() => CROSSCHECK_CONSISTENT,
-        Some(_) => CROSSCHECK_DIVERGED,
-    }
-}
 
-/// Project only the provenance used before closing facts are committed.
-/// No identity, pairing, evidence or terminal state is reconstructed.
-pub(super) fn checkpoint_projection(
+/// Observations outside the window, before closing facts are committed.
+pub(super) fn dropped_out_of_window(
     observations: &[LifetimeObservation],
     start: u64,
     end: u64,
-    enc_delta: Option<i64>,
-) -> (u64, &'static str) {
-    let (mut dropped, mut net) = (0, 0);
-    for obs in observations {
-        if in_window(obs, start, end) {
-            net = add_direction(net, obs);
-        } else {
-            dropped += 1;
-        }
-    }
-    (dropped, directional_verdict(net, enc_delta))
+) -> u64 {
+    observations
+        .iter()
+        .filter(|obs| !in_window(obs, start, end))
+        .count() as u64
 }
 
 /// Per-fact quality: clean windows measure zero loss; transport
@@ -541,13 +506,10 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
     // per line iterate by exit time then ordinal); the
     // producer feeds ring order and tests pin per-line order
     // only.
-    let net = kept.iter().fold(0, |net, obs| add_direction(net, obs));
-    let crosscheck = directional_verdict(net, input.enc_delta).to_string();
     ResolvedLifetimes {
         objects,
         facts,
         dropped_out_of_window: dropped,
-        crosscheck,
     }
 }
 
@@ -592,7 +554,6 @@ mod tests {
             window_end_ns: 1000,
             transport_loss: false,
             census_windows: Vec::new(),
-            enc_delta: None,
         }
     }
 
@@ -896,7 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn retained_checkpoint_projection_matches_full_resolution_at_every_cut() {
+    fn checkpoint_drops_match_full_resolution_at_every_cut() {
         let observations = [
             obs(7, 1, 0, LT_LIVE, LT_DIR_SHARE, 49, 50, 0),
             obs(7, 1, 1, LT_LIVE, LT_DIR_SHARE, 0, 50, 0),
@@ -907,34 +868,17 @@ mod tests {
         ];
         for count in 0..=observations.len() {
             for end in [50, 51, 150, 200, 202] {
-                for delta in [None, Some(-2), Some(0), Some(2)] {
-                    let mut data = input(observations[..count].to_vec());
-                    data.window_end_ns = end;
-                    data.enc_delta = delta;
-                    data.journal.push(jr_like(100, 200));
-                    let full = resolve_lifetimes(&data);
-                    let projected = checkpoint_projection(&data.observations, 50, end, delta);
-                    assert_eq!(
-                        projected,
-                        (full.dropped_out_of_window, full.crosscheck.as_str())
-                    );
-                }
+                let mut data = input(observations[..count].to_vec());
+                data.window_end_ns = end;
+                data.journal.push(jr_like(100, 200));
+                assert_eq!(
+                    dropped_out_of_window(&data.observations, 50, end),
+                    resolve_lifetimes(&data).dropped_out_of_window
+                );
             }
         }
         // Independent expected cut: reject a straddling entry and an exit
         // at the right boundary; keep the unknown entry and unknown direction.
-        assert_eq!(
-            checkpoint_projection(&observations[..4], 50, 150, Some(-1)),
-            (2, "consistent")
-        );
-    }
-
-    #[test]
-    fn unknown_directions_never_move_the_net() {
-        let mut input = input(vec![obs(7, 1, 0, LT_LIVE, 9, 100, 150, 0)]);
-        input.enc_delta = Some(0);
-        assert_eq!(resolve_lifetimes(&input).crosscheck, "consistent");
-        input.enc_delta = Some(3);
-        assert_eq!(resolve_lifetimes(&input).crosscheck, "diverged");
+        assert_eq!(dropped_out_of_window(&observations[..4], 50, 150), 2);
     }
 }
