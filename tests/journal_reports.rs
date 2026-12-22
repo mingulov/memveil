@@ -1845,3 +1845,66 @@ fn journal_only_dropped_records_are_shown() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn journal_top_refreshes_claim_no_loss_floor() {
+    // Six records spread over the window: refreshes see 2, 4 and 5.
+    let session_id = "journal-refresh-staged";
+    let events: String = (0..6u64)
+        .map(|i| {
+            let mut line = StagedLine::admitted(i, i + 1);
+            line.ts_ns = 1_000_000_100 + i * 150_000_000;
+            line.entry_ns = line.ts_ns - 90;
+            line.render(session_id)
+        })
+        .collect();
+    // (tag, session edits, final percentage, counters in the final block)
+    let dropped = [("\"ring_drops\": \"0\"", "\"ring_drops\": \"7\"")];
+    let stated = [
+        (
+            "\"status\": \"complete_for_scope\"",
+            "\"status\": \"partial\"",
+        ),
+        ("\"loss_count\": \"0\"", "\"loss_count\": \"7\""),
+    ];
+    for (tag, edits, last, counters) in [
+        ("dropped", &dropped[..], "53.84", true),
+        ("stated", &stated[..], "53.84", false),
+    ] {
+        let dir = stage_journal(tag, session_id, &events, edits);
+        for extra in [&[][..], &["--full"][..]] {
+            let out = Command::new(replay_bin())
+                .args(["top", "--no-wait", "--interval", "250ms"])
+                .args(extra)
+                .arg(&dir)
+                .output()
+                .expect("run memveil top");
+            assert_eq!(out.status.code(), Some(0), "{tag}");
+            let text = String::from_utf8(out.stdout).expect("utf-8 top");
+            let verdicts: Vec<&str> = text
+                .lines()
+                .filter(|l| l.starts_with("verdict: "))
+                .collect();
+            let want: Vec<String> = [("0.00", 2), ("0.00", 4), ("0.00", 5), (last, 6)]
+                .iter()
+                .map(|(pct, n)| {
+                    format!("verdict: partial_unknown_loss (loss >={pct}%, {n} delivered)")
+                })
+                .collect();
+            assert_eq!(verdicts, want, "{tag} {extra:?}: {text}");
+            // Only the final block names the whole capture's counters.
+            let (refreshes, finale) =
+                text.split_at(text.rfind("--- refresh ").expect("refresh headers"));
+            assert!(!refreshes.contains("loss counters"), "{tag}: {refreshes}");
+            assert!(!refreshes.contains("loss 7"), "{tag}: {refreshes}");
+            assert_eq!(finale.contains("loss counters: ring_drops=7"), counters);
+            if extra.is_empty() {
+                // A refresh header and the six lines `top --help` names.
+                for block in refreshes.split("--- refresh ").skip(1) {
+                    assert_eq!(block.lines().count(), 7, "{tag}: {block}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

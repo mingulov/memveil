@@ -433,7 +433,9 @@ its lower bound, and the journal block names each nonzero counter (`losses` in
 JSON). Live capture does not read `missed_callbacks`, so a live journal's loss
 is never a known zero. Beside other sources, the journal block's detail,
 aggregate, correlation and baseline channels describe the journal only; the
-other sources report their own.
+other sources report their own. An interim `top` refresh of a replay cannot
+place the losses in time, so it claims no lower bound and leaves the counters
+to the final block.
 
 The report's journal summary separates requests, native successes/failures,
 unmatched exits and censored calls. Nullable `censored` and `requested_bytes`

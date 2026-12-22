@@ -274,16 +274,16 @@ impl JournalAnalyzer {
     /// the horizon is reported as given, never re-checked
     /// against the session window.
     pub fn snapshot(&mut self, end_ns: u64, partial: bool) -> Result<JournalReport, JournalError> {
-        Ok(self.assemble(end_ns, partial))
+        Ok(self.assemble(end_ns, partial, false))
     }
 
     /// Reduce the whole capture over its final horizon.
     ///
     /// Called with the session window end once the capture
-    /// finishes; shares [`JournalAnalyzer::snapshot`]'s path so
-    /// the live and final reductions cannot drift.
+    /// finishes; shares [`JournalAnalyzer::snapshot`]'s assembly.
+    /// Only here do the whole capture's loss figures apply.
     pub fn finish(&mut self, end_ns: u64, partial: bool) -> Result<JournalReport, JournalError> {
-        self.snapshot(end_ns, partial)
+        Ok(self.assemble(end_ns, partial, true))
     }
 
     /// Admitted request totals plus session terminal evidence.
@@ -318,8 +318,11 @@ impl JournalAnalyzer {
 
     /// Build one reduction: counts, verbatim quality echo, verdict,
     /// findings, and the constant journal limitations.
-    fn assemble(&self, end_ns: u64, _partial: bool) -> JournalReport {
-        let summary = self.summary();
+    fn assemble(&self, end_ns: u64, _partial: bool, whole: bool) -> JournalReport {
+        let mut summary = self.summary();
+        if !whole {
+            summary.losses.clear();
+        }
         let mut out = Report {
             session_id: self.session.session_id.clone(),
             synthetic: self.session.synthetic,
@@ -386,8 +389,13 @@ impl JournalAnalyzer {
         } else {
             0
         });
+        // A prefix cannot place the capture's losses, so it shows none.
+        let unplaced = !whole && lost > 0;
         if !own {
             journal_channels(&mut out, loss_free);
+        } else if unplaced && loss_free {
+            out.q_detail.has_loss_count = false;
+            out.q_detail.loss_count = 0;
         } else if !loss_free {
             // No loss figure stands. An unfinalized prefix keeps its
             // status for the checkpoint demotion to word.
@@ -403,7 +411,8 @@ impl JournalAnalyzer {
         out.verdict = verdict_for_counts(
             true,
             stated || !own || !loss_free,
-            lost,
+            // When the loss happened is unknown: no floor for a prefix.
+            if whole { lost } else { 0 },
             out.q_detail.status != "complete_for_scope",
             term.0,
             term.1,
@@ -411,7 +420,7 @@ impl JournalAnalyzer {
             out.detail_delivered,
         );
         // With a counter nonzero or missing, the ratio is only a floor.
-        if !loss_free {
+        if !loss_free || unplaced {
             out.verdict.name = "partial_unknown_loss".to_string();
         }
         // The finding reads the same detail channel the block shows.
