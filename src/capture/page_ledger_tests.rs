@@ -627,3 +627,42 @@ fn the_span_is_the_one_of_the_last_sweep() {
         assert_eq!(noted.span, Some((from, to)));
     }
 }
+
+#[test]
+fn any_records_give_a_section_that_can_be_stored() {
+    let mut seed = 0x1234_5678_9abc_def1u64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    for _ in 0..3000 {
+        let mut ledger = PageLedger::new();
+        if next(3) > 0 {
+            ledger = ledger.with_direct_map(DirectMap::new(BASE, (4, 20)));
+        }
+        if next(3) > 0 {
+            ledger = ledger.with_sweeps(Ok(Sweeps {
+                opening: (120 + next(100), 150 + next(100)),
+                closing: (300 + next(100), 330 + next(100)),
+                slots: SLOTS,
+                gained: next(9) as i64 - 4,
+            }));
+        }
+        for ordinal in 0..next(25) {
+            let first = [0, dm(0), VMALLOC_PAGE, u64::MAX - 12][next(4) as usize] + next(12);
+            let pages = [1, 2, 7, 0, -3, i32::MAX, i32::MIN][next(7) as usize];
+            let entry = [0, 80 + next(400)][usize::from(next(6) > 0)];
+            let mut obs = call(next(2) == 0, first, pages, entry, 90 + next(400));
+            obs.native_result = [0, 0, 0, -5][next(4) as usize];
+            obs.ordinal = ordinal;
+            ledger.apply(&obs);
+        }
+        let out = ledger.finish((100, 450), next(8) == 0, next(8) == 0);
+        out.validate().expect("coherent");
+        // Nothing is complete or compared past a gap.
+        assert_eq!(out.complete, out.reason == COMPLETE);
+        assert_eq!(out.crosscheck == "unknown", out.crosscheck_pages.is_none());
+    }
+}

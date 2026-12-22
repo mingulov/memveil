@@ -117,6 +117,52 @@ the limits of the sweep. The next check in the row tells these cases apart:
   with `CAP_SYS_ADMIN` and `CAP_SYSLOG`, and `kernel.kptr_restrict` must not
   be 2.
 
+## What was given back?
+
+A recording with `object-lifetimes` on an AMD SEV-SNP guest adds four rows about
+the calls that share memory with the host and take it back. Record `census` too,
+so that the calls can be compared with the page tables:
+
+```sh
+caps=census,object-lifetimes,mapping-inventory,exposure-context
+sudo "$MV" record --capability "$caps" --duration 60 --output "$work/shared"
+sudo "$MV" report --assessment "$work/shared"
+```
+
+| Row | Says |
+|---|---|
+| `not-given-back` | Ranges and pages shared while recording and still shared at the end. `pages-with-a-failed-return` counts those whose return was tried and failed. |
+| `given-back` | Pages shared and returned. Pages returned that were shared before the recording are counted apart. |
+| `given-back-late` | Ranges shared before the workload ended whose last return came after it, with bounds on the longest delay. It needs a recording with a workload boundary. |
+| `page-table-check` | Whether the calls explain the change in the page tables between the first and the last sweep, or by how many pages they differ. |
+
+"Not given back" is a fact, not a fault: a driver keeps shared memory while it
+works. The rows do not say who shared the memory, and memory shared before the
+recording that did not come back appears only in `shared-with-host`.
+
+Any gap makes a row `unknown` with the reason and no number:
+
+| Reason | Meaning |
+|---|---|
+| `records-lost`, `table-full` | Not every call was recorded. |
+| `call-start-unknown`, `call-at-the-window-edge` | A call was running when recording started or ended. |
+| `overlapping-operations` | Two calls named the same page at the same time, so their order is unknown. |
+| `share-failed` | A share failed. The kernel may have shared some of its pages. |
+| `page-count-invalid` | A call named an impossible number of pages. |
+| `other-mapping` | A call named pages outside the direct map, which can be the same memory at another address. |
+| `direct-map-unknown` | The start of the direct map could not be read, so other mappings could not be told apart. |
+| `too-many-ranges` | More than 4096 ranges were shared. |
+| `page-tables-differ` | The page tables changed in a way the calls do not explain. `page-table-check` has the number of pages. |
+| `workload-end-not-recorded`, `workload-end-rejected` | There is no usable end of a workload to compare with. |
+| `shared-while-the-workload-ended`, `returned-while-the-workload-ended` | The call overlaps the end, so before or after is unknown. |
+
+`page-table-check` is also `unknown` when a sweep is missing, incomplete or
+covers other memory (`sweep-missing`, `sweep-incomplete`,
+`sweeps-differ-in-extent`, `sweep-outside-the-window`), when no page carries the
+encryption mark (`no-encrypted-pages-seen`), when a call ran during a sweep
+(`operation-during-a-sweep`), and when the two sides differ but a failed call
+could explain it (`failed-call`).
+
 ## Which disks can the host read?
 
 A confidential guest keeps its memory private, but disk blocks leave it. The

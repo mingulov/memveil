@@ -3,6 +3,7 @@
 //! neither run policy nor turn local consistency into producer authenticity.
 use super::profile_copy::{CopyReadout, CopyRefusal};
 use super::shared_total::{NOT_COUNTED, next_step, shared_total};
+use super::sharing;
 use crate::capture::{block_facts, buffer_ledger::BF_SOURCE};
 use crate::model::{
     exposure::{AGGREGATE, BLOCK_SCANNER, BaselineSample, CoverageSource, SOURCE_REASONS},
@@ -38,7 +39,7 @@ pub(crate) struct AssessmentRow {
 }
 
 impl AssessmentRow {
-    fn new(
+    pub(super) fn new(
         question: &'static str,
         scope: &'static str,
         evidence: &'static str,
@@ -58,17 +59,17 @@ impl AssessmentRow {
         }
     }
 
-    fn unknown(mut self, reason: &'static str) -> Self {
+    pub(super) fn unknown(mut self, reason: &'static str) -> Self {
         self.reason = reason;
         self
     }
 
-    fn observed(&mut self, reason: &'static str) {
+    pub(super) fn observed(&mut self, reason: &'static str) {
         self.outcome = "observed";
         self.reason = reason;
     }
 
-    fn add(&mut self, key: &'static str, number: u64) {
+    pub(super) fn add(&mut self, key: &'static str, number: u64) {
         self.observations.push((key, u128::from(number)));
     }
 }
@@ -91,7 +92,7 @@ pub(super) fn sealed(rep: &Report, session: &Session) -> bool {
         && matches!(session.commitment.version.as_str(), "3" | "4")
 }
 
-fn source<'a>(rep: &'a Report, id: &str) -> Result<&'a CoverageSource, &'static str> {
+pub(super) fn source<'a>(rep: &'a Report, id: &str) -> Result<&'a CoverageSource, &'static str> {
     let mut found = rep.exposure.sources.iter().filter(|s| s.source_id == id);
     let s = found.next().ok_or("source-not-recorded")?;
     if found.next().is_some() {
@@ -562,6 +563,14 @@ pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
             .any(|s| s.source_id == BF_SOURCE)
     {
         rows.push(buffer_handoff(rep, session));
+    }
+    if session
+        .exposure
+        .sources
+        .iter()
+        .any(|s| s.source_id == sharing::SOURCE)
+    {
+        rows.extend(sharing::rows(rep, session));
     }
     rows
 }

@@ -9,6 +9,14 @@ the reason there is no total. Memory shared only through another mapping, such
 as the kernel image, is not counted. Other guests are not supported there yet.
 See [first run](docs/first-run.md).
 
+Recordings with `object-lifetimes` keep an exact account of memory shared and
+returned: a return can cover part of a share or several shares. The assessment
+of an SEV-SNP recording adds `not-given-back`, `given-back`, `given-back-late`
+and `page-table-check`, which compares the calls with the page tables when
+`census` is recorded too. It replaces a check that counted calls and could
+report a difference where there was none. Any gap in the evidence makes a row
+`unknown` with the reason. Page numbers stay in memory and are never stored.
+
 The direct-map sweep refuses when the kernel masks `/proc/iomem`. It used to
 sweep 1 GiB and call the result complete. It now covers exactly the RAM span,
 up to 16 TiB instead of 32 GiB, takes one step per page-table entry instead of

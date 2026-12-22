@@ -68,7 +68,7 @@ pub(crate) fn shared_total(rep: &Report, session: &Session) -> Result<SharedTota
 }
 
 /// SNP under a Hyper-V paravisor also says `sev_snp`; only the cell tells.
-fn identified_snp(session: &Session) -> bool {
+pub(crate) fn identified_snp(session: &Session) -> bool {
     session.env_mode == "sev_snp"
         && session.env_detection == "kernel_reported"
         && session

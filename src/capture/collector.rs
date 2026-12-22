@@ -13883,6 +13883,42 @@ mod tests {
     }
 
     #[test]
+    fn driver_reload_reads_back_from_the_session() {
+        // Order of a real SEV-SNP recording, with synthetic pages: a module
+        // shares 4, returns 2 and 2, shares 1 and 3, returns 1; a driver is
+        // unloaded (pages shared before the recording) and loaded again.
+        let mut calls = vec![
+            (true, 0x100, 4, 2000),
+            (false, 0x100, 2, 2100),
+            (false, 0x102, 2, 2200),
+            (true, 0x200, 1, 2300),
+            (true, 0x300, 3, 2400),
+            (false, 0x301, 1, 2500),
+        ];
+        for (i, slot) in [0x40, 0x50, 0x60].into_iter().enumerate() {
+            calls.push((false, slot, 1, 3000 + 10 * i as u64));
+            calls.push((true, slot + 1, 1, 4000 + 10 * i as u64));
+        }
+        let mut c = swept_lifetimes(3, &calls);
+        c.session_id = "cap-900-4242".to_string();
+        c.stop_reason = "duration".to_string();
+        let mut session = c.assemble().expect("close");
+        session.has_integrity = true;
+        session.integrity = c.committed_stream.snapshot();
+        let text = crate::model::encode::encode_session(&session).expect("encodes");
+        let back = parse_session(text.as_bytes()).expect("parses");
+        let sharing = back.exposure.sharing.expect("stored");
+        assert!(sharing.complete, "{}", sharing.reason);
+        let left = |r: &crate::model::sharing::SharedRange| r.pages - r.returned_pages;
+        let module: u64 = sharing.ranges[..3].iter().map(left).sum();
+        let driver: u64 = sharing.ranges[3..].iter().map(left).sum();
+        assert_eq!((module, driver, sharing.ranges.len()), (3, 3, 6));
+        assert_eq!(sharing.returned_unseen_pages, 3);
+        assert_eq!(sharing.crosscheck, "agrees");
+        assert_eq!(sharing.crosscheck_pages, Some(0));
+    }
+
+    #[test]
     fn both_sweeps_lie_inside_the_lifetimes_window() {
         use crate::capture::lifetimes::{FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS};
         let twin = QRun::base("lifetimes-order");

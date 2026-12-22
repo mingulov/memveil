@@ -73,10 +73,19 @@ activity on the recording machine.
   filesystem type, guest-mode signals. These identify the
   toolchain and kernel, never captured traffic.
 
+- With `object-lifetimes`: for each share, how many pages it
+  covered, how many came back or failed to, and the times of
+  the share and its last return. Rows follow the order of the
+  calls and carry an opaque name (`r-1`).
+
 ## In memory only
 
 Page numbers may be held in memory while recording and are
-never stored, logged or shown.
+never stored, logged or shown. `object-lifetimes` needs them
+to match a return with its share, and needs the start of the
+kernel's direct map to compare the calls with the page tables.
+Only page counts, times and a verdict leave the recorder: no
+order, distance or alignment of pages.
 
 ## Never persisted
 
