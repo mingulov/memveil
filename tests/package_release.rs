@@ -391,12 +391,26 @@ fn install_matrix_fails_when_the_program_fails() {
     // the container paths moved to scratch directories.
     let script = h::rust_dir().join("tests/package/install_matrix.sh");
     let name = "memveil-0.6.0-linux-x86_64-musl";
-    for (report, want) in [("exit 0", "PASS"), ("exit 1", "FAIL")] {
+    let verdict = "echo 'verdict: unavailable'; echo 'profile-sha256: ab'";
+    let found = format!("{verdict}; echo \"profile-source: $source\"; exit 3");
+    let lone_without = format!("test $source = directory || exit 3; {found}");
+    let lone_writes = format!("test $source = directory || touch left; {found}");
+    let never_built_in = format!("{verdict}; echo 'profile-source: directory'; exit 3");
+    // What the program does, then the result for the bare file and the archive.
+    for (report, doctor, program_want, archive_want) in [
+        ("exit 0", found.as_str(), "PASS", "PASS"),
+        ("exit 1", &found, "FAIL", "FAIL"),
+        ("exit 0", "exit 3", "FAIL", "FAIL"),
+        ("exit 0", &lone_without, "FAIL", "PASS"),
+        ("exit 0", &lone_writes, "FAIL", "PASS"),
+        ("exit 0", &never_built_in, "FAIL", "PASS"),
+    ] {
         let dir = h::scratch("matrix-run");
         let tree = h::scratch("matrix-tree");
         let program = format!(
             "#!/bin/sh\necho 'memveil-0.6.0'\necho '  bounce_attempts = 30'\n\
-             case $1 in report) {report};; esac\n"
+             case $0 in */empty/*) source=built-in;; *) source=directory;; esac\n\
+             case $1 in report) {report};; doctor) {doctor};; esac\n"
         );
         fs::create_dir_all(tree.join("top/bin")).unwrap();
         fs::write(tree.join("top/bin/memveil"), &program).unwrap();
@@ -431,9 +445,15 @@ fn install_matrix_fails_when_the_program_fails() {
         );
         let out = with_stub(&bin, &script, &[dir.to_str().unwrap()]);
         let text = stdout(&out);
-        for file in [name.to_string(), format!("{name}.tar.gz")] {
-            let line = format!("{want} debian:13 {file}");
-            assert!(text.contains(&line), "want {line} in {text}");
+        for line in [
+            format!("{program_want} debian:13 {name}"),
+            format!("{archive_want} debian:13 {name}.tar.gz"),
+        ] {
+            // A name ends the line, or a reason follows it.
+            let hit = text
+                .lines()
+                .any(|got| got == line || got.starts_with(&format!("{line} ")));
+            assert!(hit, "{doctor}: want {line} in {text}");
         }
     }
 }
