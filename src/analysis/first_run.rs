@@ -420,17 +420,22 @@ fn pool(rep: &Report, session: &Session) -> AssessmentRow {
     if !sealed(rep, session) {
         return r.unknown("capture-or-metadata-unverified");
     }
-    let gauge = rep.metrics.iter().find(|m| {
-        m.name == "pool_used_bytes"
-            && m.has_pool_id
-            && m.pool_id == "swiotlb-default"
-            && m.has_value
-            && m.unit == "bytes"
-            && m.measurement == "observed"
-            && m.aggregation == "gauge"
-    });
-    if let Some(gauge) = gauge {
-        r.add("used-bytes", gauge.value);
+    let gauge = |name: &str| {
+        rep.metrics.iter().find(|m| {
+            m.name == name
+                && m.has_pool_id
+                && m.pool_id == "swiotlb-default"
+                && m.has_value
+                && m.unit == "bytes"
+                && m.measurement == "observed"
+                && m.aggregation == "gauge"
+        })
+    };
+    if let Some(used) = gauge("pool_used_bytes") {
+        r.add("in-use-bytes", used.value);
+        if let Some(total) = gauge("pool_capacity_bytes") {
+            r.add("pool-total-bytes", total.value);
+        }
         r.observed("gauge-not-continuous-state-or-copy-activity");
         // The native metric has no exact timestamp. Never substitute
         // either the capture end or the last unrelated sampler tick.

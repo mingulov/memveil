@@ -536,7 +536,8 @@ fn check_tdx_example(out: &std::path::Path) {
         .expect("report");
     assert_eq!(report.status.code(), Some(0), "{:?}", report.stderr);
     let report = String::from_utf8(report.stdout).expect("report UTF-8");
-    assert!(report.contains("summary: attempts withheld"));
+    assert!(report.starts_with("summary: window "), "{report}");
+    assert!(!report.contains("summary: attempts"), "{report}");
     assert!(report.contains("attempts uncounted"));
     assert!(!report.contains("proves bounce attempts were counted"));
     assert!(report.contains("tdx-conversions/host-interfaces: available"));

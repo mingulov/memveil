@@ -3,6 +3,7 @@ use super::*;
 use crate::model::{
     exposure::{BaselineSample, CoverageSource},
     integrity::Commitment,
+    metric::Metric,
     session::SessionExposure,
 };
 
@@ -303,4 +304,43 @@ fn block_row_never_turns_a_gap_into_encrypted() {
     // Facts missing from the report are counted, not hidden.
     let r = with_block(&[], &[("block-plain", 2)]);
     assert!(r.observations.contains(&("not-named", 2)));
+}
+
+#[test]
+fn pool_row_says_in_use_next_to_total() {
+    let (mut rep, session) = site();
+    let gauge = |name: &str, value| Metric {
+        name: name.into(),
+        has_pool_id: true,
+        pool_id: "swiotlb-default".into(),
+        has_value: true,
+        value,
+        unit: "bytes".into(),
+        measurement: "observed".into(),
+        has_aggregation: true,
+        aggregation: "gauge".into(),
+        ..Metric::default()
+    };
+    rep.metrics = vec![
+        gauge("pool_used_bytes", 8 << 20),
+        gauge("pool_capacity_bytes", 256 << 20),
+    ];
+    let rows = project(&rep, &session);
+    assert_eq!(
+        row(&rows, "pool-occupancy").observations,
+        vec![("in-use-bytes", 8 << 20), ("pool-total-bytes", 256 << 20)]
+    );
+    // A missing total is absent, not zero.
+    for total in [None, Some("swiotlb-other")] {
+        let mut other = rep.clone();
+        match total {
+            None => other.metrics[1].has_value = false,
+            Some(pool) => other.metrics[1].pool_id = pool.into(),
+        }
+        let rows = project(&other, &session);
+        assert_eq!(
+            row(&rows, "pool-occupancy").observations,
+            vec![("in-use-bytes", 8 << 20)]
+        );
+    }
 }
