@@ -214,6 +214,8 @@ const HV_ISOLATION_TYPE: u32 = 0xF;
 /// not attested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HypervIsolation {
+    /// False only when Hyper-V says that there is no isolation.
+    pub isolated: bool,
     /// `enum hv_isolation_type`: 0 none, 1 VBS, 2 SNP, 3 TDX.
     pub kind: u8,
     /// True when a paravisor runs below this guest's kernel.
@@ -224,7 +226,7 @@ impl HypervIsolation {
     /// `none`, `vbs`, `snp`, `tdx`, or `unknown`.
     fn name(self) -> &'static str {
         match self.kind {
-            0 => "none",
+            0 if !self.isolated => "none",
             1 => "vbs",
             2 => "snp",
             3 => "tdx",
@@ -232,7 +234,7 @@ impl HypervIsolation {
         }
     }
 
-    /// `present`, `absent`, or `unknown` without isolation.
+    /// `present`, `absent`, or `unknown` without an isolation type.
     fn paravisor_state(self) -> &'static str {
         match (self.kind, self.paravisor) {
             (_, true) => "present",
@@ -244,6 +246,9 @@ impl HypervIsolation {
     /// The verdict signals that name this statement.
     fn signals(self) -> Vec<String> {
         let mut out = vec![match self.name() {
+            "unknown" if self.kind == 0 && !self.paravisor => {
+                "hyperv-isolation:unknown:unread".to_string()
+            }
             "unknown" => format!("hyperv-isolation:unknown:{}", self.kind),
             name => format!("hyperv-isolation:{name}"),
         }];
@@ -272,16 +277,23 @@ fn hyperv_isolation(reader: &EvidenceReader) -> Option<HypervIsolation> {
     let [_, features, ..] = cpuid(reader, HV_LEAF_FEATURES)?;
     if features & HV_ISOLATION == 0 {
         return Some(HypervIsolation {
+            isolated: false,
             kind: 0,
             paravisor: false,
         });
     }
-    // Linux reads this leaf without comparing it with the maximum. An
-    // incomplete fixture answers zeros, like a leaf that is not there.
-    let [a, b, ..] = cpuid(reader, HV_LEAF_ISOLATION).unwrap_or_default();
+    // Linux reads this leaf without comparing it with the maximum, so a
+    // type it holds counts. Zeros past the maximum, or a leaf a fixture
+    // lacks, are no statement; within it, type 0 means none. A paravisor
+    // alone is not none: Linux then sets up vTOM (`hv_vtom_init()`).
+    let leaf = cpuid(reader, HV_LEAF_ISOLATION);
+    let [a, b, ..] = leaf.unwrap_or_default();
+    let kind = (b & HV_ISOLATION_TYPE) as u8;
+    let paravisor = a & HV_PARAVISOR_PRESENT != 0;
     Some(HypervIsolation {
-        kind: (b & HV_ISOLATION_TYPE) as u8,
-        paravisor: a & HV_PARAVISOR_PRESENT != 0,
+        isolated: kind != 0 || paravisor || leaf.is_none() || max < HV_LEAF_ISOLATION,
+        kind,
+        paravisor,
     })
 }
 
@@ -307,6 +319,9 @@ pub struct HypervInfo {
     pub paravisor: String,
     /// True when a fixture assertion contributed.
     pub asserted: bool,
+    /// Hyper-V states isolation, whatever its type, over guest sources
+    /// that were all read; never set beside an assertion.
+    pub isolation_stated: bool,
     /// The contradiction, or `""`.
     pub conflict: String,
 }
@@ -319,6 +334,7 @@ impl Default for HypervInfo {
             isolation: "unknown".to_string(),
             paravisor: "unknown".to_string(),
             asserted: false,
+            isolation_stated: false,
             conflict: String::new(),
         }
     }
@@ -408,9 +424,9 @@ fn detect_hyperv(
     // Stated isolation fills axes only over a guest verdict that no
     // contradiction and no unreadable source leaves open.
     let stated = scan.isolation.filter(|stated| {
-        stated.kind != 0 && guest.conflict.is_empty() && !guest_source_unread(guest)
+        stated.isolated && guest.conflict.is_empty() && !guest_source_unread(guest)
     });
-    let isolated = scan.isolation.is_some_and(|stated| stated.kind != 0);
+    let isolated = scan.isolation.is_some_and(|stated| stated.isolated);
     // Evidence rows E1-E10 in row order; only stated isolation
     // fills the paravisor axis.
     let (mut present, mut isolation, mut conflict) = ("unknown", "unknown", String::new());
@@ -463,6 +479,7 @@ fn detect_hyperv(
                 isolation: isolation.to_string(),
                 paravisor: paravisor.to_string(),
                 asserted: false,
+                isolation_stated: stated.is_some() && present == "present",
                 conflict,
             },
             signals,
@@ -478,6 +495,7 @@ fn detect_hyperv(
                 isolation: "unknown".to_string(),
                 paravisor: "unknown".to_string(),
                 asserted: true,
+                isolation_stated: false,
                 conflict: format!("{conflict}; asserted {asserted} unresolved"),
             },
             signals,
@@ -492,6 +510,7 @@ fn detect_hyperv(
                 isolation: "unknown".to_string(),
                 paravisor: "unknown".to_string(),
                 asserted: true,
+                isolation_stated: false,
                 conflict: cross,
             },
             signals,
@@ -514,6 +533,7 @@ fn detect_hyperv(
                 isolation: "unknown".to_string(),
                 paravisor: "unknown".to_string(),
                 asserted: true,
+                isolation_stated: false,
                 conflict: format!(
                     "evidence says {present}/{isolation}/{paravisor}, asserted {asserted}"
                 ),
@@ -535,6 +555,7 @@ fn detect_hyperv(
             isolation: isolation.to_string(),
             paravisor: asserted_paravisor.to_string(),
             asserted: true,
+            isolation_stated: false,
             conflict: String::new(),
         },
         signals,
@@ -640,6 +661,15 @@ pub fn guest_conflict_detail(guest: &GuestInfo) -> String {
     }
 }
 
+/// In words, what follows `hyperv-isolation:unknown:` in a signal.
+pub fn undefined_isolation(kind: &str) -> String {
+    match kind {
+        "unread" => "isolation but not its type".to_string(),
+        "0" => "a paravisor but no isolation type".to_string(),
+        _ => format!("an unknown isolation type ({kind})"),
+    }
+}
+
 /// Why no platform cell covers `cap`, contradiction included.
 pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo) -> String {
     let reason = format!("platform cell unknown for {cap}: guest tech {}", guest.tech);
@@ -650,7 +680,7 @@ pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo) -> String {
     if let Some(kind) = undefined
         && guest.conflict.is_empty()
     {
-        format!("{reason}, hypervisor states an unknown isolation type ({kind})")
+        format!("{reason}, hypervisor states {}", undefined_isolation(kind))
     } else if guest.conflict.is_empty() {
         reason
     } else {
@@ -666,7 +696,7 @@ pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo) -> String {
 pub fn unknown_guest_hint(conflict: &str, hyperv: &HypervInfo) -> String {
     if !conflict.is_empty() {
         conflict.to_string()
-    } else if !hyperv.asserted && hyperv.paravisor != "unknown" {
+    } else if hyperv.isolation_stated {
         let what = match hyperv.isolation.as_str() {
             "unknown" => "an unknown type of",
             name => name,
@@ -1484,7 +1514,7 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
         } else if !device_sig.is_empty() {
             // Denied: absence is unproven, so ordinary is withheld.
             signals.push(device_sig.to_string());
-        } else if scan.isolation.is_some_and(|stated| stated.kind != 0) {
+        } else if scan.isolation.is_some_and(|stated| stated.isolated) {
             // Isolation is stated: never ordinary, and no technology
             // the guest kernel does not show.
             tech = "unknown".to_string();
@@ -1749,6 +1779,7 @@ mod tests {
             isolation: isolation.to_string(),
             paravisor: paravisor.to_string(),
             asserted,
+            isolation_stated: !asserted && paravisor != "unknown",
             conflict: String::new(),
         }
     }
@@ -3246,14 +3277,65 @@ mod tests {
         r.cpuid[0].1[0] = 0x4000_000B;
         let env = detect_environment(&r);
         assert_eq!(env.hyperv, hyperv("present", "snp", "present", false));
-        // A leaf that answers zeros states no isolation, as in Linux.
-        r.cpuid[2].1 = [0; 4];
-        let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "ordinary");
-        assert!(has_signal(&env.guest.signals, "hyperv-isolation:none"));
-        // An incomplete fixture answers zeros too.
-        r.cpuid.pop();
-        assert_eq!(detect_environment(&r), env);
+        // Within the maximum, type 0 is Hyper-V's word for none.
+        let mut r = stating(&fx("hyperv-ordinary-7.0"), 0, 0);
+        assert_eq!(detect_environment(&r).guest.tech, "ordinary");
+        // Past it, zeros are no statement; a leaf a fixture lacks neither.
+        r.cpuid[0].1[0] = 0x4000_000B;
+        let mut missing = stating(&fx("hyperv-ordinary-7.0"), 0, 0);
+        missing.cpuid.pop();
+        for r in [r, missing] {
+            let env = undefined_isolation(&r, "unread", "isolation but not its type");
+            assert_eq!(env.hyperv.paravisor, "unknown");
+            assert!(
+                !env.guest
+                    .signals
+                    .iter()
+                    .any(|s| s.starts_with("hyperv-paravisor:"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_paravisor_without_an_isolation_type_is_unknown() {
+        // Linux sets up vTOM for any paravisor, whatever the type.
+        for max in [0x4000_000C, 0x4000_000B] {
+            let mut r = stating(&fx("hyperv-ordinary-7.0"), 1, 0);
+            r.cpuid[0].1[0] = max;
+            let env = undefined_isolation(&r, "0", "a paravisor but no isolation type");
+            assert_eq!(env.hyperv.paravisor, "present");
+            assert!(has_signal(&env.guest.signals, "hyperv-paravisor:present"));
+        }
+    }
+
+    /// Isolation of no defined type: unknown guest, no cell, no sudo.
+    fn undefined_isolation(
+        r: &EvidenceReader,
+        code: &str,
+        words: &str,
+    ) -> super::EnvironmentEvidence {
+        use super::{unknown_cell_reason, unknown_guest_hint};
+        let env = detect_environment(r);
+        assert_eq!(env.guest.tech, "unknown", "{code}");
+        assert_eq!(env.guest.conflict, "", "{code}");
+        assert!(has_signal(
+            &env.guest.signals,
+            &format!("hyperv-isolation:unknown:{code}")
+        ));
+        assert_eq!(env.hyperv.present, "present");
+        assert_eq!(env.hyperv.isolation, "unknown");
+        assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
+        let reason = unknown_cell_reason("census", &env.guest);
+        assert!(reason.contains(words), "{reason}");
+        let hint = unknown_guest_hint("", &env.hyperv);
+        assert!(hint.contains("the hypervisor states"), "{hint}");
+        assert!(!hint.contains("root"), "{hint}");
+        // Root may still settle a source this user could not read.
+        let mut denied = r.clone();
+        denied.denied.push("/dev/sev-guest".to_string());
+        let hint = unknown_guest_hint("", &detect_environment(&denied).hyperv);
+        assert!(hint.contains("root"), "{hint}");
+        env
     }
 
     #[test]
@@ -3294,8 +3376,8 @@ mod tests {
             ("snp-device-6.1", "snp", "sev-snp", 2),
             ("tdx-7.0", "tdx", "tdx-standalone", 3),
         ] {
-            let read = |kind| {
-                let env = detect_environment(&stating(&fx(root), 1, kind));
+            let read = |paravisor, kind| {
+                let env = detect_environment(&stating(&fx(root), paravisor, kind));
                 assert_eq!(env.guest.tech, tech, "{root}");
                 assert_eq!(env.guest.conflict, "", "{root}");
                 (
@@ -3304,11 +3386,14 @@ mod tests {
                 )
             };
             // No VMBus directory, but the hypervisor is Hyper-V.
-            let (cell, verdict) = read(kind);
-            assert_eq!(verdict, hyperv("present", tech, "present", false));
-            assert_eq!(cell, Some("hyper-v"), "{root}");
+            // An undefined type, or a paravisor alone, says as much.
+            for kind in [kind, 9, 0] {
+                let (cell, verdict) = read(1, kind);
+                assert_eq!(verdict, hyperv("present", tech, "present", false));
+                assert_eq!(cell, Some("hyper-v"), "{root} {kind}");
+            }
             // KVM states none: the plain cell stays.
-            let (cell, verdict) = read(0);
+            let (cell, verdict) = read(0, 0);
             assert_eq!(verdict, hyperv("absent", "unknown", "unknown", false));
             assert_eq!(cell, Some(plain), "{root}");
         }
@@ -3327,7 +3412,7 @@ mod tests {
         ] {
             let before = detect_environment(&open_evidence_reader(&fx(root)).expect("opens"));
             for kind in kinds {
-                let mut env = detect_environment(&stating(&fx(root), 1, kind));
+                let mut env = detect_environment(&stating(&fx(root), kind.min(1), kind));
                 env.guest.signals.retain(|s| {
                     !s.starts_with("hyperv-isolation:") && !s.starts_with("hyperv-paravisor:")
                 });

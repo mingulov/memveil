@@ -422,6 +422,7 @@ mod tests {
             isolation: "unknown".to_string(),
             paravisor: "unknown".to_string(),
             asserted: false,
+            isolation_stated: false,
             conflict: String::new(),
         }
     }
@@ -791,6 +792,7 @@ mod tests {
                 isolation: "snp".to_string(),
                 paravisor: paravisor.to_string(),
                 asserted: true,
+                isolation_stated: false,
                 conflict: String::new(),
             }
         }
