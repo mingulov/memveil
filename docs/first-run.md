@@ -114,8 +114,7 @@ reason and only the total and the kernel image are shown:
 | Reason | Meaning |
 |---|---|
 | `more-than-one-pool` | The kernel uses more than one bounce pool. It can add some when the first is full. |
-| `pool-range-not-found` | There is no default bounce pool, or the kernel's description of it could not be read or does not add up. |
-| `sweep-retried` | The memory or its page tables changed and the sweep was repeated. The total is from the last, complete sweep. |
+| `pool-range-not-found` | There is no default bounce pool, or the kernel's description of it could not be read or does not add up. Some kernels, such as Ubuntu's mainline build of 6.0, describe the pool's structure several times in their BTF; MemVeil does not pick one. |
 | `parts-exceed-total` | The parts together are larger than the memory the sweep found shared. |
 
 The row does not cover everything the host can read:

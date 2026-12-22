@@ -776,13 +776,11 @@ fn second_pool_withholds_the_split() {
 }
 
 #[test]
-fn a_repeated_sweep_has_no_split() {
+fn a_repeated_sweep_keeps_its_split() {
     let line = "direct-map-close: sweep retries: 1 (chunk-read-failed)";
-    assert_eq!(no_split(&with_evidence(placed(&[]), line)), "sweep-retried");
-    assert_eq!(
-        no_split(&with_evidence(placed(&REAL), line)),
-        "sweep-retried"
-    );
+    let (rep, session) = with_evidence(placed(&REAL), line);
+    let split = shared_total(&rep, &session).unwrap().split;
+    assert_eq!(split.unwrap().other, 42);
 }
 
 #[test]

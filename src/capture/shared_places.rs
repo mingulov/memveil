@@ -34,8 +34,6 @@ pub const IMAGE_CLASS: &str = "image-shared-slots";
 pub const MORE_THAN_ONE_POOL: &str = "more-than-one-pool";
 /// No split: the pool or its range could not be read.
 pub const POOL_RANGE_NOT_FOUND: &str = "pool-range-not-found";
-/// No split: the page tables changed under an earlier try of the sweep.
-pub const SWEEP_RETRIED: &str = "sweep-retried";
 
 /// Pages of the bounce pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

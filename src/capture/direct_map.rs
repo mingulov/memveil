@@ -26,8 +26,8 @@
 use super::collector::ClockSource;
 use super::exposure_census::{CensusDelta, Quality, is_blank};
 use super::shared_places::{
-    MORE_THAN_ONE_POOL, POOL_RANGE_NOT_FOUND, PoolAddresses, PoolPages, SWEEP_RETRIED,
-    SharedPlaces, dma_pool_slots, fixed_places,
+    MORE_THAN_ONE_POOL, POOL_RANGE_NOT_FOUND, PoolAddresses, PoolPages, SharedPlaces,
+    dma_pool_slots, fixed_places,
 };
 use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource, UNITS};
 use crate::model::session::SessionExposure;
@@ -1123,8 +1123,7 @@ pub struct SweepControl<'a> {
 /// and assemble the record. A sweep that faulted, does not add
 /// up, or outlived the RAM span it was planned for is repeated
 /// up to [`TRAVERSAL_MAX_RETRIES`] times within one budget; only
-/// the last sweep is recorded, with why each one before it failed,
-/// and it says nothing about the bounce pool.
+/// the last sweep is recorded, with why each one before it failed.
 /// A stop ends the sweep, which is then never complete.
 /// Total: every failure reads as an unavailable row with its
 /// coarse reason plus evidence specifics. The outcome window spans exactly the capture,
@@ -1242,8 +1241,6 @@ pub fn capture_traversal(
     }
     if !outcome.complete || !outcome.gaps.is_empty() {
         outcome.places = SharedPlaces::default();
-    } else if !repeated.is_empty() {
-        outcome.places.pool = Err(SWEEP_RETRIED);
     }
     // These lines come first: the rest may be folded.
     let mut lines = Vec::new();

@@ -7,7 +7,7 @@ use crate::capture::direct_map::{
 };
 use crate::capture::shared_places::{
     DMA_POOL_CLASS, IMAGE_CLASS, MORE_THAN_ONE_POOL, POOL_CLASS, POOL_RANGE_NOT_FOUND,
-    POOL_SHARED_CLASS, SWEEP_RETRIED,
+    POOL_SHARED_CLASS,
 };
 use crate::model::{
     exposure::{BaselineSample, CoverageSource, Quality},
@@ -128,9 +128,6 @@ fn recorded_refusal(session: &Session) -> Option<&'static str> {
         .filter(|item| item.source == TRAVERSAL_SOURCE_ID)
         .find_map(|item| {
             let line = item.interpretation.strip_prefix(TRAVERSAL_CLOSE_HANDLE)?;
-            if line.starts_with(": sweep retries:") {
-                return Some(SWEEP_RETRIED);
-            }
             (line.strip_prefix(": no split: ") == Some(MORE_THAN_ONE_POOL))
                 .then_some(MORE_THAN_ONE_POOL)
         })
