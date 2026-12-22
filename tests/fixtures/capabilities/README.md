@@ -42,6 +42,11 @@ flag tokens.
 | `snp-device-tdx-flag/` | `tdx_guest` flag plus the sev-guest platform device, no nodes |
 | `snp-device-vmpl-bad/` | sev-guest node and platform device with a malformed vmpl |
 | `snp-device-vmpl/` | sev-guest node and platform device with vmpl level 0 |
+| `snp-device-vmpl-no-node/` | sev-guest platform device and vmpl level 0 without the node |
+| `snp-device-flags/` | `snp-7.0` plus the sev-guest platform device |
+| `snp-device-sev-classic/` | `sev-classic-7.0` plus the sev-guest platform device |
+| `snp-vmpl-tdx-node/` | tdx_guest node and flag plus vmpl level 0 |
+| `snp-vmpl-tdx-flag/` | `tdx_guest` flag plus vmpl level 0, no nodes |
 | `snp-device-hyperv/` | sev-guest node and platform device on a VMBus guest |
 | `ready-validated/` | format bytes match `profiles-test` |
 | `kernel-6.8/` | release 6.8.0, hooks present |

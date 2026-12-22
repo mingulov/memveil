@@ -46,10 +46,10 @@ but the reader refused:
   that the kernel registers only when it runs as SNP. It used to be `unknown`
   and recordings that need a known platform were refused. `doctor` shows it as
   `sev-device:present`. If that device exists but `/dev/sev-guest` does not,
-  the guest is no longer called `ordinary`; the message says to load the
-  `sev-guest` module. See [guest identification](support.md#guest-identification).
-- A refusal on a guest with contradicting evidence names the contradiction
-  instead of asking for root.
+  the guest is no longer called `ordinary`; `doctor` and `record` say to load
+  the `sev-guest` module. See [guest identification](support.md#guest-identification).
+- A refusal on a guest with contradicting evidence names the contradiction. It
+  asks for root only when some of the guest evidence was unreadable.
 - Help and documentation give one statement of where live collection stands,
   and the [exposure coverage](exposure-coverage.md) page matches what ships.
 

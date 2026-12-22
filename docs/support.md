@@ -53,7 +53,8 @@ erasure or reprivatization.
 
 `doctor` and `record` identify the guest from files the running kernel exposes,
 never from its version. An SEV-SNP guest needs `/dev/sev-guest`, readable, plus
-one of these:
+one of these. Flags that show `sev` without `sev_snp` are the exception: that
+guest is `sev-classic`, whatever the other two say.
 
 | Evidence beside `/dev/sev-guest` | Where it exists |
 | --- | --- |
@@ -68,15 +69,16 @@ about the host, and a hostile guest kernel can fake them.
 
 Incomplete or contradicting evidence is `unknown`, never a guess:
 
-- `/dev/sev-guest` with none of the three (or `sev-classic`, if the flags show
-  only `sev`), or with a `vmpl` file that cannot be
-  read or holds something else.
+- `/dev/sev-guest` with none of the three, or with a `vmpl` file that cannot be
+  read or holds something else, unless the flags settle it.
 - The platform device or the `vmpl` file without `/dev/sev-guest`. Usually the
   `sev-guest` module is not loaded; load it with `sudo modprobe sev-guest`.
 - SNP evidence together with TDX evidence.
 - An evidence file this user cannot read. Run the command as root.
 
-An SNP guest on Hyper-V is recorded as Hyper-V, not as plain SEV-SNP.
+A Hyper-V guest whose own kernel shows this SNP evidence is recorded as
+Hyper-V, not as plain SEV-SNP. An SNP guest behind a paravisor may show none of
+it: today it may be reported as `ordinary`.
 
 ## Confidence and device scope
 
