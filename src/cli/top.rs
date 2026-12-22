@@ -231,6 +231,8 @@ pub fn top_usage() -> String {
         "\n",
         "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
         "Journal-only uses no attempts. The journal rejects --device.\n",
+        "Live top and replay show the journal only on its own; record it\n",
+        "with other capabilities and read it with memveil report.\n",
         "Journal callers are off by default; provisional profiles refuse.\n",
         "\n",
         "Replay the capture in DIR: the common case is memveil top DIR,\n",
@@ -678,15 +680,22 @@ pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
         // selection rejects device filtering here too. The
         // live parser already accepted its own words, so only the
         // top-owned device combination can fail this check.
-        if let Err(e) = collection_selection(
+        let selection = collection_selection(
             &opts.live.capabilities,
             opts.live.journal_callers,
             opts.has_device,
             !opts.live.journal_object.is_empty(),
             opts.live.has_host_profile || !opts.live.host_object.is_empty(),
-        ) {
+        )
+        .map_err(|e| CliError {
+            message: e.to_string(),
+        })?;
+        // Refuse before recording: the final block would fail after.
+        if selection.journal && opts.live.capabilities != "conversion-journal" {
             return Err(CliError {
-                message: e.to_string(),
+                message: "live top shows the conversion journal only on its own; \
+                          with other capabilities use record, then report"
+                    .to_string(),
             });
         }
     } else if has_stash {
@@ -1903,6 +1912,12 @@ fn run_replay(reader: &mut CaptureReader, opts: &TopOptions, device_unrenderable
         return compare_at::run(reader, &opts.compare_at_ns);
     }
     if reader.session.has_journal {
+        if !reader.session.journal_only() {
+            return top_failed(
+                "memveil top: ",
+                "a journal recorded with other sources has no replay here; use memveil report",
+            );
+        }
         return run_journal_replay(reader, opts, device_unrenderable);
     }
     let mut signal = LiveSignalSource::new();

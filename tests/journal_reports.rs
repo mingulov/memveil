@@ -1566,3 +1566,35 @@ assert any(m["value"] == "3" for m in rows), rows
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn top_refuses_a_journal_recorded_with_other_sources() {
+    // Live top has no combined view, so it refuses before it
+    // records anything, never after.
+    for selection in [
+        "attempt-trace,conversion-journal",
+        "conversion-journal,copy-actual",
+        "object-lifetimes,conversion-journal",
+    ] {
+        let words: Vec<String> = ["--output", "out", "--capability", selection]
+            .iter()
+            .map(|w| w.to_string())
+            .collect();
+        let refused = memveil::cli::top::parse_top_args(&words)
+            .err()
+            .unwrap_or_else(|| panic!("live top admits {selection}"));
+        assert!(refused.message.contains("report"), "{}", refused.message);
+    }
+    let alone: Vec<String> = ["--output", "out", "--capability", "conversion-journal"]
+        .iter()
+        .map(|w| w.to_string())
+        .collect();
+    assert!(memveil::cli::top::parse_top_args(&alone).is_ok());
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(MIXED);
+    let out = run_top_dir(&dir, &[]);
+    let diagnostic = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{diagnostic}");
+    assert!(out.stdout.is_empty(), "no block before the refusal");
+    assert!(diagnostic.contains("memveil report"), "{diagnostic}");
+}

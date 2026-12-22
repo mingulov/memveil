@@ -156,7 +156,9 @@ path offers.
 
 `record --capability conversion-journal` and the equivalent live `top` request
 select only the journal. Ordinary capabilities still select attempt-trace, and
-a journal plus ordinary-channel selection records both. A device filter applies
+a journal plus ordinary-channel selection records both. `top`, live or replay,
+shows the journal only on its own: it refuses the other selections before
+recording, and `report` reads such a capture. A device filter applies
 only to ordinary DMA: every selection with the journal rejects it before the run
 starts, because the journal is global and its capture cannot record a filter. The
 combined journal-and-lifetimes selection produces a combined session; other

@@ -1342,13 +1342,6 @@ fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
     exit_for_report(&reduced.report, opts.strict)
 }
 
-/// A journal capture that recorded nothing else.
-fn journal_only(session: &crate::model::session::Session) -> bool {
-    session.has_journal
-        && !session.has_exposure
-        && session.cap_bounce_attempts.status == "unavailable"
-}
-
 /// Run the combined report pipeline: a journal plus attempts or
 /// exposure sources in one capture.
 ///
@@ -1627,7 +1620,7 @@ fn prepare_policy(
     })?;
     let policy = match policy {
         ReportPolicy::Copy(rule) => {
-            if journal_only(&reader.session) {
+            if reader.session.journal_only() {
                 return Err("cannot evaluate copy policy on a journal-only capture".into());
             }
             return Ok(PreparedPolicy::Copy(rule));
@@ -1801,7 +1794,7 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
             Err(detail) => return report_failed("memveil report: ", &detail),
         },
     };
-    if reader.session.has_journal && !journal_only(&reader.session) {
+    if reader.session.has_journal && !reader.session.journal_only() {
         return run_combined_report(&mut reader, opts, policy, exposure_timing);
     }
     if reader.session.has_journal {

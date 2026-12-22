@@ -607,6 +607,8 @@ kernel fingerprints. See docs/support.md.
 
 Only mapping-lifecycle and copy-actual imply attempt-trace.
 Journal-only uses no attempts. The journal rejects --device.
+Live top and replay show the journal only on its own; record it
+with other capabilities and read it with memveil report.
 Journal callers are off by default; provisional profiles refuse.
 
 Replay the capture in DIR: the common case is memveil top DIR,

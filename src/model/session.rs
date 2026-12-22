@@ -374,6 +374,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// A journal capture that recorded nothing else.
+    pub fn journal_only(&self) -> bool {
+        self.has_journal && !self.has_exposure && self.cap_bounce_attempts.status == "unavailable"
+    }
+
     /// True when any source was recorded without an identified platform.
     pub fn has_unverified_source(&self) -> bool {
         self.has_exposure
