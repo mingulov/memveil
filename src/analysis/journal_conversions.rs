@@ -369,9 +369,10 @@ impl JournalAnalyzer {
         // delivered record, a request or an unmatched exit.
         out.detail_delivered = self.requests + self.unmatched;
         let term = terminal_loss_leg(&self.session.q_terminal.status, &self.session.stop);
-        // Beside other sources the detail channel counts their
-        // losses, not the journal's, which stays unknown.
-        let detail_known = self.session.journal_only()
+        // Beside other sources a nonzero loss count is theirs,
+        // not the journal's: withhold it.
+        let borrowed = !self.session.journal_only() && self.session.q_detail.loss_count > 0;
+        let detail_known = !borrowed
             && self.session.q_detail.has_loss_count
             && !detail_loss_is_lower_bound(&self.session);
         out.verdict = verdict_for_counts(
