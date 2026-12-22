@@ -9,11 +9,11 @@ shared-buffers and host-interfaces shipped in 0.4.0. The
 machine-readable companion is the
 [exposure catalog](../profiles/exposure/catalog.json):
 capability, source, platform, record, reason, reservation,
-exit and scenario entries. The catalog is the planning
-freeze made for 0.3.0 and no reader consumes it: it still
-marks as planned some capabilities that record today. The
-[support table](support.md#capabilities-by-mode) says what
-records now.
+exit and scenario entries. No reader consumes the catalog.
+Its capability statuses follow the product; the source rows
+and platform lists are the planning freeze made for 0.3.0.
+The [support table](support.md#capabilities-by-mode) says
+what records now.
 
 Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
 
