@@ -317,10 +317,10 @@ def test_doctor_doc_refuses_error_exit():
 def test_live_gaps_require_available_and_live_verified():
     passive = {"id": "copy-actual",
                "status": "available-load-unchecked",
-               "reason": "candidate x: live interfaces verified"
+               "reason": "candidate x: hooks match this kernel"
                          " (profile unvalidated)"}
     loaded = {"id": "mapping-lifecycle", "status": "available",
-              "reason": "candidate x: live interfaces verified"
+              "reason": "candidate x: hooks match this kernel"
                         " (profile unvalidated)"}
     doc = {"capabilities": [
         passive,

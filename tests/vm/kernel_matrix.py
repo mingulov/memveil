@@ -42,7 +42,7 @@ CLASS_CODES = {
 LIVE_CODES = frozenset(CLASS_CODES["live-refused"])
 LOAD_CODES = frozenset(("load-eperm", "load-enomem",
                         "verifier-rejected", "load-failed"))
-_VERIFIED_ROUTES = ("live interfaces verified", "bindings hold",
+_VERIFIED_ROUTES = ("hooks match this kernel", "bindings hold",
                     "receipt verified")
 
 KINDS = {

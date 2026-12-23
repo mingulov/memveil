@@ -1162,16 +1162,19 @@ fn undeclared_hookless(doc: &Profile, cap: &str) -> bool {
 }
 
 /// Scan order: docs with a gap first, so their verdict never wins, then
-/// docs declaring the whole request, then docs silent on a hookless part.
-fn scan_rank(doc: &Profile, caps: &[String]) -> u8 {
+/// docs for this guest before docs for another platform; within each, docs
+/// declaring the whole request, then docs silent on a hookless part.
+fn scan_rank(doc: &Profile, caps: &[String], env: &EnvironmentEvidence) -> u8 {
     if !selection_gap(doc, caps).is_empty() {
-        0
-    } else if !caps.iter().any(|cap| undeclared_hookless(doc, cap)) {
-        1
-    } else {
-        2
+        return 0;
     }
+    let silent = caps.iter().any(|cap| undeclared_hookless(doc, cap));
+    let foreign = guest_known(env) && !fits_guest(doc, env);
+    1 + u8::from(silent) + if foreign { FOREIGN_RANK } else { 0 }
 }
+
+/// What `scan_rank` adds for a doc of another platform.
+const FOREIGN_RANK: u8 = 2;
 
 /// True when the doc is bound to no platform, or to this guest's.
 fn fits_guest(doc: &Profile, env: &EnvironmentEvidence) -> bool {
@@ -1411,52 +1414,6 @@ pub(crate) fn lifetimes_pre_decision(
         }
     }
     None
-}
-
-/// Resolve the selected lifetimes document's required
-/// runtime binding: the (technology, topology, profile id)
-/// triple the runtime legs judge. `None` exactly when the
-/// lifetimes cap is unrequested or pre-decision already
-/// refused.
-///
-/// Selection mirrors pre-decision exactly: an explicit
-/// selector resolves its document (a loaded or shipped id
-/// first, else a file, else nothing); default selection binds
-/// through the first covering `validated` document with no
-/// lifetimes gap in manifest order.
-pub(crate) fn lifetimes_selected_required(
-    caps: &[String],
-    kernel: &KernelInfo,
-    profiles: &[Profile],
-    explicit: &str,
-    has_explicit: bool,
-) -> Option<(String, String, String)> {
-    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
-        return None;
-    }
-    if has_explicit {
-        let doc = resolve_explicit_doc(explicit, profiles, kernel).ok()?;
-        let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
-        if !selection_gap(&doc, &single).is_empty() || !tracing_gap(&doc, &single).is_empty() {
-            return None;
-        }
-        let (technology, topology) = lifetimes_required_binding(&doc);
-        return Some((technology, topology, doc.profile_id.clone()));
-    }
-    // A validated document first, else the packaged SNP document.
-    let usable = |doc: &&Profile| covers(kernel, doc) && !lifetimes_gap(doc, caps);
-    let doc = profiles
-        .iter()
-        .filter(usable)
-        .find(|doc| doc.status == "validated")
-        .or_else(|| {
-            profiles
-                .iter()
-                .filter(usable)
-                .find(|doc| doc.profile_id == LIFETIMES_RETAINED_SNP_ID)
-        })?;
-    let (technology, topology) = lifetimes_required_binding(doc);
-    Some((technology, topology, doc.profile_id.clone()))
 }
 
 /// Lifetimes runtime-technology decision, refusing case
@@ -2011,15 +1968,31 @@ pub fn decide_record(
     // shadows the declaring docs' verdicts. Stable within
     // each group; success still binds the first doc that
     // clears, and explicit selection is a single doc.
+    // A doc for another platform judges after all of them, and its
+    // verdict never replaces that of a doc for this guest.
+    let env = detect_environment(&gate_reader);
+    let ranks: Vec<u8> = order
+        .iter()
+        .map(|i| scan_rank(&candidates[*i], &ask.caps, &env))
+        .collect();
     let mut slots: Vec<usize> = (0..order.len()).collect();
-    slots.sort_by_key(|oi| scan_rank(&candidates[order[*oi]], &ask.caps));
+    slots.sort_by_key(|oi| ranks[*oi]);
+    let own_docs = ranks
+        .iter()
+        .filter(|rank| (1..=FOREIGN_RANK).contains(*rank))
+        .count();
+    let first_foreign = ranks.iter().filter(|rank| **rank <= FOREIGN_RANK).count();
     let order: Vec<usize> = slots.iter().map(|oi| order[*oi]).collect();
     let order_receipt: Vec<bool> = slots.iter().map(|oi| order_receipt[*oi]).collect();
     let order_live: Vec<bool> = slots.iter().map(|oi| order_live[*oi]).collect();
     let mut skip_reason = String::new();
     let mut skip_code = "profile".to_string();
     let mut skip_unknown = false;
+    let mut own_skip = None;
     for oi in 0..order.len() {
+        if own_docs > 0 && oi == first_foreign {
+            own_skip = Some((skip_reason.clone(), skip_code.clone(), skip_unknown));
+        }
         let doc = candidates[order[oi]].clone();
         let gap = selection_gap(&doc, &ask.caps);
         if !gap.is_empty() {
@@ -2153,10 +2126,17 @@ pub fn decide_record(
             );
             out.ok = true;
             out.kind = "candidate".to_string();
-            out.reason = format!(
-                "candidate {}: live interfaces verified (profile unvalidated)",
-                doc.profile_id
-            );
+            out.reason = if want_attempt_hook || want_extra {
+                format!(
+                    "candidate {}: hooks match this kernel (profile unvalidated)",
+                    doc.profile_id
+                )
+            } else {
+                format!(
+                    "candidate {}: nothing attaches, no hook checked (profile unvalidated)",
+                    doc.profile_id
+                )
+            };
             out.profile = doc;
             apply_hook(&mut out, &admitted);
             out.object_sha = sha.clone();
@@ -2296,6 +2276,9 @@ pub fn decide_record(
         return out;
     }
     // Scan mode only: explicit always returns inside the loop.
+    if let Some(own) = own_skip {
+        (skip_reason, skip_code, skip_unknown) = own;
+    }
     if want_extra {
         if bridge_sha.is_empty() && saw_noted_bridge_mismatch {
             return refuse_scan_live(
@@ -2312,7 +2295,7 @@ pub fn decide_record(
             .iter()
             .all(|doc| !selection_gap(doc, &ask.caps).is_empty())
         {
-            skip_reason = scan_gap(&docs, &ask.caps, &detect_environment(&gate_reader)).0;
+            skip_reason = scan_gap(&docs, &ask.caps, &env).0;
         }
         // Default lifetimes binding needs validated
         // standing: when nothing bound and the leg was
@@ -2327,18 +2310,20 @@ pub fn decide_record(
         return refuse_scan_live(skip_reason, &code, skip_unknown);
     }
     // The fallback skips the in-loop checks, so it takes the
-    // first doc whose declarations and tracing bindings hold:
+    // first doc whose declarations and tracing bindings hold, one
+    // for this guest before one for another platform:
     // never one that marks a hookless capability unsupported or
     // declares it with hooks that bind nothing. Attempt-trace
     // never gaps either check (legacy hook selection below),
     // so its fallback is the first doc.
     let Some(first) = candidates
         .iter()
-        .find(|doc| static_gap(doc, &ask.caps).is_empty())
+        .filter(|doc| static_gap(doc, &ask.caps).is_empty())
+        .min_by_key(|doc| guest_known(&env) && !fits_guest(doc, &env))
         .cloned()
     else {
         let docs: Vec<&Profile> = candidates.iter().collect();
-        let (gap, doc) = scan_gap(&docs, &ask.caps, &detect_environment(&gate_reader));
+        let (gap, doc) = scan_gap(&docs, &ask.caps, &env);
         return refuse_binding(doc, &ask.caps, gap);
     };
     let admitted: Option<AdmittedHook> = if want_attempt_hook {
@@ -3728,19 +3713,12 @@ pub fn run_collector_with<W: WriterSource>(
     // binding clears: a binding failure above already
     // refused case (i), so reaching here with evidence the
     // selected document does not bind refuses case (ii)
-    // before any loader call. An unselected document fails
-    // closed through the undeclared arm.
+    // before any loader call. The document judged is the one the
+    // decision bound: one that failed to bind lends nothing.
     if precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
-        let required = lifetimes_selected_required(
-            &precheck.caps,
-            &env.kernel,
-            &profiles,
-            &opts.profile,
-            opts.has_profile,
-        )
-        .unwrap_or((String::new(), String::new(), String::new()));
+        let (technology, topology) = lifetimes_required_binding(&decision.profile);
         if let Some(refusal) =
-            lifetimes_runtime_decision(&env.guest, &env.hyperv, &required.0, &required.1)
+            lifetimes_runtime_decision(&env.guest, &env.hyperv, &technology, &topology)
         {
             return refusal;
         }
@@ -3840,17 +3818,6 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
-    // The lifetimes channel carries the SELECTED lifetimes
-    // document id: the doc the runtime leg judged is the doc
-    // coverage names. Unrequested selections keep the
-    // ordinary decision's id, harmless with the channel off.
-    let lifetimes_selected = lifetimes_selected_required(
-        &precheck.caps,
-        &env.kernel,
-        &profiles,
-        &opts.profile,
-        opts.has_profile,
-    );
     let cells = ExposureCells {
         census: census_cell,
         mapping: mapping_cell,
@@ -3865,9 +3832,7 @@ pub fn run_collector_with<W: WriterSource>(
         &precheck.caps,
         &decision,
         cells,
-        lifetimes_selected
-            .map(|selected| selected.2)
-            .unwrap_or_else(|| decision.profile.profile_id.clone()),
+        decision.profile.profile_id.clone(),
     );
     if let Some(armed) = &journal_armed {
         cfg.has_journal = true;
@@ -4157,9 +4122,9 @@ mod tests {
     use super::{
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
         is_load_errno_failure, journal_owned_module_stable, journal_takes_ordinary_path,
-        lifetimes_pre_decision, lifetimes_runtime_decision, lifetimes_selected_required,
-        load_fail_channel, loadcheck_bridge_sha, ownership_warning, parse_requested_caps,
-        refusal_fix, render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
+        lifetimes_pre_decision, lifetimes_runtime_decision, load_fail_channel,
+        loadcheck_bridge_sha, ownership_warning, parse_requested_caps, refusal_fix,
+        render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
         resolve_explicit_doc, resolve_object, run_collector_with, split_site,
         stamp_load_refusal_code,
     };
@@ -4473,16 +4438,6 @@ mod tests {
         let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
         let caps = vec![CAP_OBJECT_LIFETIMES.to_string()];
         assert!(lifetimes_pre_decision(&caps, &scan_kernel(), &profiles, "", false).is_none());
-        let selected = lifetimes_selected_required(&caps, &scan_kernel(), &profiles, "", false)
-            .expect("selects");
-        assert_eq!(
-            selected,
-            (
-                "snp".to_string(),
-                String::new(),
-                LIFETIMES_RETAINED_SNP_ID.to_string()
-            )
-        );
         let others: Vec<crate::platform::profiles::Profile> = profiles
             .into_iter()
             .filter(|doc| doc.profile_id != LIFETIMES_RETAINED_SNP_ID)
@@ -4873,33 +4828,6 @@ mod tests {
         assert_eq!(
             refusal.fix,
             "run outside Hyper-V or select a Hyper-V lifetimes profile"
-        );
-    }
-
-    #[test]
-    fn lifetimes_selected_required_resolves_selected_doc() {
-        // The selector names the required pair plus the doc
-        // id: explicit selections resolve their document,
-        // the packaged SNP document resolves the retained
-        // pair, and unrequested caps resolve nothing.
-        use crate::model::exposure::CAP_OBJECT_LIFETIMES;
-        let doc = packaged_snp_doc();
-        let caps = vec![CAP_OBJECT_LIFETIMES.to_string()];
-        let kernel = scan_kernel();
-        let found = lifetimes_selected_required(
-            &caps,
-            &kernel,
-            std::slice::from_ref(&doc),
-            &fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json"),
-            true,
-        )
-        .expect("explicit SNP resolves");
-        assert_eq!(found.0, "snp");
-        assert!(found.1.is_empty());
-        assert_eq!(found.2, "linux-7.0.14-x86-lifetimes-snp");
-        assert!(
-            lifetimes_selected_required(&[], &kernel, std::slice::from_ref(&doc), "", false)
-                .is_none()
         );
     }
 
@@ -5625,6 +5553,13 @@ mod tests {
                 assert!(decision.ok, "{cap} {explicit}: {}", decision.refusal);
                 assert_eq!(decision.kind, "candidate", "{cap} {explicit}");
                 assert_eq!(decision.profile.profile_id, snp.profile_id);
+                assert_eq!(
+                    decision.reason,
+                    format!(
+                        "candidate {}: nothing attaches, no hook checked (profile unvalidated)",
+                        snp.profile_id
+                    )
+                );
                 let refused = decide(&denies, explicit, cap);
                 assert!(!refused.ok, "{cap} {explicit}");
                 assert_eq!(

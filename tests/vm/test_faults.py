@@ -85,7 +85,7 @@ PROFILE_ID = "linux-x86_64-7.0-reference"
 PROFILE_SHA256 = "cc9db3c96dea2c99c7849bd3e979ac54d2" \
     "e4c3738911846291ccd0ee5dca27c9"
 PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
-                    "live interfaces verified "
+                    "hooks match this kernel "
                     "(profile unvalidated)")
 
 CAPTURES = ("f3a", "f3b", "f5a", "f5b", "f5c", "f6")

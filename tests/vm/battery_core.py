@@ -91,7 +91,7 @@ PROFILE_REL = os.path.join(
 PROFILE_SHA256 = "512f1400856c7c04e33e23cf5628c28605889b8c994f09423d6d20a27e07d385"
 PROFILE_ID = "linux-x86_64-7.0-reference"
 PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
-                    "live interfaces verified "
+                    "hooks match this kernel "
                     "(profile unvalidated)")
 
 # Saturation test objects: separately hashed 4 KiB

@@ -321,8 +321,8 @@ def live_gaps(doc, caps):
 
     Both doctors report a live-checked capability as
     available-load-unchecked (passive doctor) or available
-    (load-check doctor) with reason "candidate <id>: live
-    interfaces verified (profile unvalidated)". That reason
+    (load-check doctor) with reason "candidate <id>: hooks
+    match this kernel (profile unvalidated)". That reason
     is emitted only after record admission's
     verify_live_interfaces passes, the same predicate the
     pre-3a51aed "live-verified ..." reason named, so the
@@ -336,7 +336,7 @@ def live_gaps(doc, caps):
         if (entry.get("status") not in ("available",
                                         "available-load-unchecked")
                 or not reason.startswith("candidate ")
-                or not reason.endswith(": live interfaces verified"
+                or not reason.endswith(": hooks match this kernel"
                                        " (profile unvalidated)")):
             gaps.append("%s (%s)" % (cap, entry.get("reason", "absent")))
     return gaps

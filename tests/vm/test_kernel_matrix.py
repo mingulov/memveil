@@ -195,7 +195,7 @@ def test_parse_rejects_bad_omitted_probe(tmp_path):
 
 
 def _verified_reason(cap):
-    return "%s: live interfaces verified (profile unvalidated)" % cap
+    return "%s: hooks match this kernel (profile unvalidated)" % cap
 
 
 def _doctor(caps):

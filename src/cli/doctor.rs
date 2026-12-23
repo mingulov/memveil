@@ -30,14 +30,15 @@ use crate::capture::journal_admission::{
 
 use crate::capture::buffers::{BUFFERS_PROFILE_NOT_ADMITTED, BuffersScope, buffers_gate};
 use crate::capture::dma::{DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight};
-use crate::capture::lifetimes::{LIFETIMES_PROFILE_NOT_ADMITTED, lifetimes_preflight};
+use crate::capture::lifetimes::{
+    LIFETIMES_PROFILE_NOT_ADMITTED, lifetimes_preflight, lifetimes_required_binding,
+};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
     CapsOut, HOOKLESS_CAPS, ScanDecision, attempt_program_names, collection_selection,
     copy_program_names, decide_record, lifecycle_program_names, lifetimes_pre_decision,
-    lifetimes_runtime_decision, lifetimes_selected_required, loadcheck_bridge_sha,
-    parse_requested_caps, resolve_channel_object, resolve_host_object, resolve_journal_object,
-    resolve_object,
+    lifetimes_runtime_decision, loadcheck_bridge_sha, parse_requested_caps, resolve_channel_object,
+    resolve_host_object, resolve_journal_object, resolve_object,
 };
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
@@ -1188,7 +1189,8 @@ fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
 /// selections).
 /// Judge the lifetimes runtime leg after a successful
 /// whole-set decision, mirroring record: unbound SNP
-/// evidence demotes the verdict with case (ii). Selections
+/// evidence demotes the verdict with case (ii). The document
+/// judged is the one the decision bound. Selections
 /// without lifetimes, and decisions that already refused,
 /// pass through untouched.
 fn apply_lifetimes_runtime(
@@ -1196,8 +1198,6 @@ fn apply_lifetimes_runtime(
     caps: &[String],
     guest: &GuestInfo,
     hyperv: &HypervInfo,
-    required_technology: &str,
-    required_topology: &str,
 ) -> ScanDecision {
     if !decision.ok {
         return decision;
@@ -1205,7 +1205,8 @@ fn apply_lifetimes_runtime(
     if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
         return decision;
     }
-    match lifetimes_runtime_decision(guest, hyperv, required_technology, required_topology) {
+    let (technology, topology) = lifetimes_required_binding(&decision.profile);
+    match lifetimes_runtime_decision(guest, hyperv, &technology, &topology) {
         Some(legs) => ScanDecision {
             ok: false,
             refusal: legs.diagnostic,
@@ -1372,11 +1373,6 @@ fn decide_doctor_whole(
         || !ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL)
         || !ask.unwired.is_empty()
     {
-        // An unselected document fails closed through the
-        // undeclared arm, exactly like record.
-        let required =
-            lifetimes_selected_required(&ask.caps, kernel, profiles, profile, has_profile)
-                .unwrap_or((String::new(), String::new(), String::new()));
         return apply_lifetimes_runtime(
             apply_buffers_preflight(
                 apply_dma_preflight(
@@ -1406,8 +1402,6 @@ fn decide_doctor_whole(
             &ask.caps,
             guest,
             hyperv,
-            &required.0,
-            &required.1,
         );
     }
     if ask.caps.iter().any(|cap| {
@@ -1448,11 +1442,6 @@ fn decide_doctor_whole(
                     ..Default::default()
                 };
             }
-            // An unselected document fails closed through the
-            // undeclared arm, exactly like record.
-            let required =
-                lifetimes_selected_required(&stripped, kernel, profiles, profile, has_profile)
-                    .unwrap_or((String::new(), String::new(), String::new()));
             apply_lifetimes_runtime(
                 apply_buffers_preflight(
                     apply_dma_preflight(
@@ -1482,8 +1471,6 @@ fn decide_doctor_whole(
                 &stripped,
                 guest,
                 hyperv,
-                &required.0,
-                &required.1,
             )
         }
         // Unreachable: the helper always decides journal
@@ -2126,19 +2113,9 @@ fn assess_doctor_inner(
             }
         }
         if cap == CAP_OBJECT_LIFETIMES {
-            // An unselected document fails closed through the
-            // undeclared arm, exactly like record.
-            let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
-            let required = lifetimes_selected_required(
-                &single,
-                &env.kernel,
-                &profiles,
-                &explicit,
-                opts.has_profile,
-            )
-            .unwrap_or((String::new(), String::new(), String::new()));
+            let (technology, topology) = lifetimes_required_binding(&pick.profile);
             if let Some(legs) =
-                lifetimes_runtime_decision(&env.guest, &env.hyperv, &required.0, &required.1)
+                lifetimes_runtime_decision(&env.guest, &env.hyperv, &technology, &topology)
             {
                 // The runtime leg judges after live binding
                 // clears, exactly like record: unbound SNP

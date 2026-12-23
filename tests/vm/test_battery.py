@@ -838,12 +838,12 @@ def self_test_gate_constants():
                   / "run.rs").read_text()
         ok = check(
             "const-decision-phrase",
-            "candidate {}: live interfaces verified "
+            "candidate {}: hooks match this kernel "
             "(profile unvalidated)" in run_rs) and ok
         ok = check(
             "const-decision-shape",
             core.PROFILE_DECISION
-            == "candidate %s: live interfaces verified "
+            == "candidate %s: hooks match this kernel "
                "(profile unvalidated)" % core.PROFILE_ID) \
             and ok
     except OSError as exc:

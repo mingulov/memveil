@@ -196,10 +196,10 @@ def test_release_single_sourced_across_runners():
 
 def test_decision_shape_matches_product():
     assert faults.PROFILE_DECISION == \
-        "candidate %s: live interfaces verified " \
+        "candidate %s: hooks match this kernel " \
         "(profile unvalidated)" % faults.PROFILE_ID
     run_rs = Path(REPO, "src", "capture", "run.rs").read_text()
-    assert "candidate {}: live interfaces verified " \
+    assert "candidate {}: hooks match this kernel " \
         "(profile unvalidated)" in run_rs
 
 

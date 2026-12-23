@@ -1000,7 +1000,7 @@ fn packaged_lifecycle_selection_binds_passively() {
         "linux-7.0.14-x86-lifetimes-snp"
     );
     assert!(
-        decision.reason.contains("live interfaces verified"),
+        decision.reason.contains("hooks match this kernel"),
         "live legs judge: {}",
         decision.reason
     );
@@ -1030,7 +1030,7 @@ fn packaged_copy_selection_binds_passively() {
         "linux-7.0.14-x86-lifetimes-snp"
     );
     assert!(
-        decision.reason.contains("live interfaces verified"),
+        decision.reason.contains("hooks match this kernel"),
         "live legs judge: {}",
         decision.reason
     );
@@ -1372,5 +1372,119 @@ fn census_joins_the_dma_and_buffers_selections() {
         assert_eq!(mixed.refusal, alone.refusal, "{hooked}");
         assert_eq!(mixed.refusal_code, alone.refusal_code, "{hooked}");
     }
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+/// One shipped profile, parsed.
+fn shipped_doc(name: &str) -> memveil::platform::profiles::Profile {
+    let raw = std::fs::read(repo_root().join("profiles").join(name)).expect("doc reads");
+    parse_profile_bytes(&raw).expect("doc parses")
+}
+
+#[test]
+fn a_profile_that_fits_the_guest_goes_before_one_that_does_not() {
+    // The TDX profile is listed first and its hooks exist here too: on an
+    // SNP guest the SNP profile is taken, by the scan and by the fallback.
+    let guest = packaged_binding_root("fits-first");
+    let kernel = KernelInfo {
+        release: "7.0.0-test".to_string(),
+        arch: "x86_64".to_string(),
+    };
+    let decide = |docs: &[memveil::platform::profiles::Profile], caps: &str| {
+        let decision = decide_record(
+            guest.to_str().expect("utf-8"),
+            &kernel,
+            docs,
+            "",
+            false,
+            "",
+            "",
+            "",
+            caps,
+            repo_root().join("profiles").to_str().expect("utf-8"),
+            "",
+        );
+        assert!(decision.ok, "{caps}: {}", decision.refusal);
+        decision
+    };
+    let mut docs = [
+        shipped_doc("linux-7.0.14-x86-lifetimes-tdx.json"),
+        shipped_doc("linux-7.0.14-x86-lifetimes-snp.json"),
+    ];
+    let scanned = decide(&docs, "copy-actual");
+    assert_eq!(scanned.kind, "candidate", "{}", scanned.reason);
+    assert_eq!(scanned.profile.profile_id, SNP_PROFILE);
+    // A usable note takes both off the live checks: only the fallback is left.
+    let noted = std::fs::read(repo_root().join("tests/fixtures/scan/profiles/valid-lc.json"))
+        .expect("noted doc reads");
+    let noted = parse_profile_bytes(&noted).expect("noted doc parses");
+    for doc in &mut docs {
+        doc.identity.source.has_note = true;
+        doc.identity.source.note = noted.identity.source.note.clone();
+    }
+    let fallback = decide(&docs, "attempt-trace");
+    assert_eq!(fallback.kind, "partial", "{}", fallback.reason);
+    assert_eq!(fallback.profile.profile_id, SNP_PROFILE);
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+#[test]
+fn a_validated_profile_that_fails_to_bind_lends_nothing() {
+    // The validated TDX document declares the leg but cannot bind. The
+    // packaged SNP document is taken, so its platform is the one required.
+    let guest = packaged_binding_root("validated-fails");
+    let dir = guest.parent().expect("scratch parent").join("profiles");
+    std::fs::create_dir_all(&dir).expect("profiles dir");
+    let (snp, tdx) = (
+        "linux-7.0.14-x86-lifetimes-snp.json",
+        "linux-7.0.14-x86-lifetimes-tdx.json",
+    );
+    std::fs::copy(repo_root().join("profiles").join(snp), dir.join(snp)).expect("doc copies");
+    let text = std::fs::read_to_string(repo_root().join("profiles").join(tdx)).expect("doc reads");
+    let validated = text.replacen("\"reference-unvalidated\"", "\"validated\"", 1);
+    assert_ne!(validated, text);
+    std::fs::write(dir.join(tdx), validated).expect("doc writes");
+    std::fs::write(dir.join("manifest.txt"), format!("{tdx}\n{snp}\n")).expect("manifest writes");
+    let mut opts = shipped_doctor(&guest, "object-lifetimes", "");
+    opts.profiles_dir = dir.to_str().expect("utf-8").to_string();
+    let report = assess_doctor(&opts);
+    let row = &report.caps[0];
+    assert_eq!(row.status, "available-load-unchecked", "{}", row.reason);
+    assert!(row.reason.contains(SNP_PROFILE), "{}", row.reason);
+    assert_eq!(report.verdict, "ready-load-unchecked", "{}", report.summary);
+    assert_eq!(report.profile_id, SNP_PROFILE);
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+#[test]
+fn a_refusal_gives_the_reason_of_the_profile_for_this_guest() {
+    // Neither can record copies here: the SNP profile for lack of a usable
+    // binding, the TDX profile for lack of the hook. The first one counts.
+    let guest = packaged_routing_root("own-verdict");
+    let mut snp = shipped_doc("linux-7.0.14-x86-lifetimes-snp.json");
+    snp.status = "validated".to_string();
+    let docs = [snp, shipped_doc("linux-7.0.14-x86-lifetimes-tdx.json")];
+    let decision = decide_record(
+        guest.to_str().expect("utf-8"),
+        &KernelInfo {
+            release: "7.0.0-test".to_string(),
+            arch: "x86_64".to_string(),
+        },
+        &docs,
+        "",
+        false,
+        "",
+        "",
+        "",
+        "copy-actual",
+        repo_root().join("profiles").to_str().expect("utf-8"),
+        "",
+    );
+    assert!(!decision.ok);
+    assert!(
+        decision.refusal.starts_with("binding failed: "),
+        "{}",
+        decision.refusal
+    );
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
