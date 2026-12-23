@@ -55,6 +55,9 @@ CHANGED SINCE LAST
   on Hyper-V. The sharers need two recordings without lost records or full
   tables, with the probes attached throughout. The session itself need not be
   complete.
+- The size of the I/O bounce pool comes from the sweeps. If neither recording has
+  it there, it comes from their pool samples, when all samples of a recording
+  agree. A sweep is never compared with samples.
 - When the total was read but not where it is, or not the kernel image, that is a
   gap: pages can move between places without changing the total.
 - Not compared: boot id, times, and numbers of calls or events. A device of a
