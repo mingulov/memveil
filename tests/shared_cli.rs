@@ -154,7 +154,8 @@ fn bad_since_or_output_refuses_before_recording() {
             &["--", "touch", marker.to_str().unwrap()],
         );
         assert_eq!(got.status.code(), Some(3), "{}", err(&got));
-        let why = "memveil shared: cannot create the output: this user cannot write to the directory above it\n";
+        let why =
+            "memveil shared: cannot create the output: cannot write to the directory above it\n";
         assert_eq!(err(&got), why);
     }
     assert!(start.elapsed() < Duration::from_secs(8));
@@ -197,6 +198,43 @@ fn prints_the_screen_and_names_what_needs_root() {
         &["--duration", "1", "--strict"],
     );
     assert_eq!(strict.status.code(), Some(4), "{}", err(&strict));
+}
+
+/// The program starts itself again as the recorder. That must work without
+/// anything beside it, by a relative path, through a link and from `PATH`.
+#[test]
+fn the_lone_file_records_from_any_place() {
+    if !records() {
+        return;
+    }
+    let at = dir("lone");
+    let (home, work) = (at.join("home"), at.join("work"));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&work).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_memveil"), home.join("memveil")).unwrap();
+    symlink("../home/memveil", work.join("link")).unwrap();
+    for (tag, program) in [
+        ("relative", "../home/memveil"),
+        ("by-link", "./link"),
+        ("path", "memveil"),
+    ] {
+        // Through a shell, so that the program sees the name as it is typed.
+        let got = Command::new("sh")
+            .args([
+                "-c",
+                "\"$0\" shared --duration 1 --output \"$1\"",
+                program,
+                tag,
+            ])
+            .current_dir(&work)
+            .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
+            .stdin(Stdio::null())
+            .output()
+            .expect("runs");
+        assert_eq!(got.status.code(), Some(0), "{tag}: {}", err(&got));
+        assert!(out(&got).contains("DEVICE MEMORY"), "{tag}: {}", out(&got));
+        assert!(work.join(tag).join("session.json").is_file(), "{tag}");
+    }
 }
 
 #[test]

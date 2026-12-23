@@ -2,16 +2,18 @@
 //! The one-screen answer of `memveil shared`, from a finished capture.
 //! It says nothing that the capture does not hold.
 use crate::analysis::first_run::{AssessmentRow, BlockDevice, SHARED_WITH_HOST, project};
-use crate::analysis::sharing::{self, DOUBTFUL, FAILED_CALL};
+use crate::analysis::shared_total::only_hypervisor_states;
+use crate::analysis::sharing::{self, DOUBTFUL, FAILED_CALL, SharerGroup};
+use crate::model::report::Report;
 use crate::model::session::{HYPERVISOR_ISOLATION, Session};
-use crate::model::{report::Report, sharing::SharedRange};
+use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN};
 use crate::render::assessment::{no_split_text, size_rounded, size_text, total_text};
 use crate::render::{escape_json, escape_text};
 use std::fmt::Write as _;
 
 const PAGE_BYTES: u64 = 4096;
 /// Most disks or callers named in the text; JSON has all.
-const NAMED: usize = 6;
+const NAMED_IN_TEXT: usize = 6;
 const LIMITS: [&str; 2] = [
     "This shows what the host CAN read. It cannot show what the host DID read.",
     "It trusts the guest kernel. It is not attestation and not a verdict.",
@@ -152,12 +154,23 @@ fn evidence<'a>(session: &'a Session, source: &str) -> Option<&'a str> {
     found.map(|item| item.interpretation.as_str())
 }
 
+fn on_hyperv(session: &Session) -> bool {
+    let sources = &session.exposure.sources;
+    sources.iter().any(|s| s.platform_cell == "hyper-v")
+}
+
+/// Whether a recording as root would give a total that this one does not.
+pub(crate) fn root_helps(session: &Session) -> bool {
+    let guest = match session.env_detection.as_str() {
+        "kernel_reported" => session.env_mode == "sev_snp",
+        "unverified" => !only_hypervisor_states(session),
+        _ => false,
+    };
+    guest && !on_hyperv(session)
+}
+
 fn guest(session: &Session) -> Fact {
-    let hyperv = session
-        .exposure
-        .sources
-        .iter()
-        .any(|s| s.platform_cell == "hyper-v");
+    let hyperv = on_hyperv(session);
     let platform = match session.env_mode.as_str() {
         "sev_snp" => "AMD SEV-SNP",
         "sev" | "sev_es" => "AMD SEV without SNP",
@@ -307,8 +320,7 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
             fact = fact.with("open-at-least-ns", end.saturating_sub(since));
         }
         out.push(fact);
-        let callers = callers(&open, |r| sharing::kept_pages(s, r));
-        out.extend(callers.into_iter().map(|fact| fact.lower_bound(doubt)));
+        out.extend(callers(s).into_iter().map(|fact| fact.lower_bound(doubt)));
     } else {
         out.push(withheld("not-given-back", &kept, session));
     }
@@ -324,6 +336,8 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
             (_, None) => None,
         };
         let held: Option<Vec<u64>> = s.ranges.iter().filter_map(held).collect();
+        // A page in doubt can be shared for longer.
+        let held = held.filter(|_| !doubt);
         if let Some(longest) = held.and_then(|all| all.into_iter().max()) {
             fact = fact.with("held-at-most-ns", longest);
         }
@@ -400,16 +414,14 @@ fn late_fact(late: &AssessmentRow, session: &Session) -> Fact {
     )
 }
 
-/// Who shared these ranges, most pages first; empty when nobody was named.
-fn callers(ranges: &[&SharedRange], pages: impl Fn(&SharedRange) -> u64) -> Vec<Fact> {
-    let mut all: Vec<(Fact, u64)> = Vec::new();
-    for range in ranges {
-        let Some(who) = &range.sharer else { continue };
-        let fact = if who.reason == "named" {
+/// Where the ranges that are still shared were called from.
+fn callers(s: &Sharing) -> Vec<Fact> {
+    let fact = |group: SharerGroup| {
+        let who = group.sharer;
+        let fact = if who.reason == NAMED {
             Fact::known("called-from", &who.reason)
         } else {
-            let why = "not every name could be read";
-            Fact::unknown("called-from", &who.reason, why)
+            Fact::unknown("called-from", &who.reason, name_words(&who.reason))
         };
         let mut fact = fact.with("function", &who.function);
         if let Some(module) = &who.module {
@@ -418,15 +430,27 @@ fn callers(ranges: &[&SharedRange], pages: impl Fn(&SharedRange) -> u64) -> Vec<
         if let Some(loaded) = who.module_loaded_at_end {
             fact = fact.with("module-loaded-at-end", loaded);
         }
-        match all.iter_mut().find(|(known, _)| *known == fact) {
-            Some((_, sum)) => *sum += pages(range),
-            None => all.push((fact, pages(range))),
+        fact.with("ranges", group.ranges).pages(group.pages)
+    };
+    let groups = sharing::by_sharer(s).unwrap_or_default();
+    groups.into_iter().map(fact).collect()
+}
+
+/// Why a caller has no name, in words.
+fn name_words(reason: &str) -> &'static str {
+    match reason {
+        "names-refused-by-the-kernel" => "this kernel lets nobody read call stacks here",
+        "stack-not-read" => "the call stack could not be read",
+        "stack-not-kept" => "too many different call stacks to keep this one",
+        "stack-too-deep" => "the call stack is longer than what is read",
+        "symbol-not-found" => "the kernel has no name for a caller",
+        "name-not-plain" => "a name is too long or has unusual characters",
+        "only-shared-layers" => "the call stack shows only common kernel layers",
+        "module-function-not-known" => {
+            "start-up or exit code of the module, which has no name of its own"
         }
+        _ => "the reason is not known",
     }
-    all.sort_by_key(|(_, pages)| std::cmp::Reverse(*pages));
-    all.into_iter()
-        .map(|(fact, pages)| fact.pages(pages))
-        .collect()
 }
 
 fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
@@ -540,8 +564,12 @@ fn plural(n: u128, one: &str) -> String {
 }
 
 fn capped(names: Vec<String>) -> String {
-    let more = names.len().saturating_sub(NAMED);
-    let mut out = names.into_iter().take(NAMED).collect::<Vec<_>>().join(", ");
+    let more = names.len().saturating_sub(NAMED_IN_TEXT);
+    let mut out = names
+        .into_iter()
+        .take(NAMED_IN_TEXT)
+        .collect::<Vec<_>>()
+        .join(", ");
     if more > 0 {
         write!(out, " and {more} more (--format json lists all)").unwrap();
     }
@@ -723,30 +751,7 @@ fn call_lines(page: &mut Page<'_>) {
             at_least(open.unwrap_or(0))
         )
     });
-    let callers: Vec<&Fact> = page.all("called-from").collect();
-    for fact in callers.iter().take(NAMED) {
-        let module = match (fact.get("module"), fact.get("module-loaded-at-end")) {
-            (None, _) => String::new(),
-            (Some(name), Some("true")) => format!(", module {name} (still loaded)"),
-            (Some(name), Some(_)) => format!(", module {name} (no longer loaded)"),
-            (Some(name), None) => format!(", module {name}"),
-        };
-        let gap = if fact.status == Status::Unknown {
-            format!(": {}", fact.reason.replace('-', " "))
-        } else {
-            String::new()
-        };
-        let text = format!(
-            "{}{gap}{module}, {}",
-            fact.get("function").unwrap_or("unknown"),
-            fact.size()
-        );
-        page.line("    called from", &text);
-    }
-    if callers.len() > NAMED {
-        let more = callers.len() - NAMED;
-        page.line("", &format!("and {more} more (--format json lists all)"));
-    }
+    caller_lines(page);
     page.fact("given-back", "  given back", |f| {
         let mut out = match f.number("pages") {
             Some(0) if f.is_lower_bound() => "none for certain".to_string(),
@@ -778,6 +783,44 @@ fn call_lines(page: &mut Page<'_>) {
             }
         }
     });
+}
+
+fn caller_lines(page: &mut Page<'_>) {
+    let callers: Vec<&Fact> = page.all("called-from").collect();
+    let ranges = |f: &Fact| f.number("ranges").unwrap_or(0);
+    let of = |size: String, n: u128, f: &Fact| {
+        let more = if f.is_lower_bound() { " or more" } else { "" };
+        format!("{size} in {}{more}", plural(n, "range"))
+    };
+    let (shown, rest) = callers.split_at(callers.len().min(NAMED_IN_TEXT));
+    for fact in shown {
+        let function = fact.get("function").unwrap_or(UNKNOWN);
+        let mut text = function.to_string();
+        if let Some(module) = fact.get("module") {
+            write!(text, ", module {module}").unwrap();
+        }
+        write!(text, ", {}", of(fact.size(), ranges(fact), fact)).unwrap();
+        if let Some(why) = fact.get("why") {
+            // The function is known, the first module of the stack is not.
+            let what = if function == UNKNOWN {
+                ""
+            } else {
+                ", module unknown"
+            };
+            write!(text, "{what}: {why}").unwrap();
+        }
+        page.line("    called from", &text);
+        if fact.get("module-loaded-at-end") == Some("false") {
+            page.line("", "the module in this call stack is no longer loaded");
+        }
+    }
+    let Some(first) = rest.first() else { return };
+    let pages = rest.iter().filter_map(|f| f.number("pages")).sum::<u128>();
+    let mut sum = Fact::known("called-from", NAMED).with("bytes", pages * u128::from(PAGE_BYTES));
+    sum = sum.lower_bound(first.is_lower_bound());
+    let all = of(sum.size(), rest.iter().map(|f| ranges(f)).sum(), first);
+    let count = plural(rest.len() as u128, "more caller");
+    page.line("", &format!("and {count}, {all} (--format json lists all)"));
 }
 
 /// Pages that came back without a share seen, when there are any.

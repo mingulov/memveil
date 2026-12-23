@@ -32,6 +32,7 @@ SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
 
 SHARED DURING THE RECORDING
   not given back      8 KiB in 1 range, open for at least 16.9 s
+    called from       snp_msg_alloc, module sev_guest, 8 KiB in 1 range
   given back          20 KiB, held for at most 4.00 s
   could not be undone none seen
   page tables         agree with the recorded calls
@@ -52,7 +53,7 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 | `kernel image` | The part of the kernel's own image that it shares, such as clock data. | |
 | `other` | The rest of the total. | Who owns it. |
 | `where it is` | Only when the total cannot be split into these parts: the reason. The total itself still holds. | |
-| `not given back` | Memory shared during the recording and still shared at its end. `at least` stands there when a return failed and nobody can say whether the kernel took those pages back: they are left out and named in `could not be undone`. | That this is a fault. A driver keeps shared memory while it works. Memory shared before the recording is only in the total. |
+| `not given back` | Memory shared during the recording and still shared at its end. `at least` stands there when a return failed and nobody can say whether the kernel took those pages back: they are left out and named in `could not be undone`, and `given back` shows no time. | That this is a fault. A driver keeps shared memory while it works. Memory shared before the recording is only in the total. |
 | `given back` | Memory shared during the recording and returned, and the longest time any of it was shared. | That the contents were erased. |
 | `could not be undone` | Returns that the kernel tried and that failed. | |
 | `page tables` | Whether the recorded calls explain how the page tables changed. If not, memory was shared or returned in a way that was not recorded, and the lines above are withheld. | |
@@ -61,9 +62,25 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 | `DISKS` | Mounted filesystems and swap without dm-crypt below them. | Whether something above encrypts, such as fscrypt or ZFS. See [first run](first-run.md#which-disks-can-the-host-read). |
 | `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. |
 
-A capture that names who shared the memory adds `called from` lines. "Called
-from" is where the call came from, not who wanted it: a kernel worker can act
-for somebody else.
+### Who shared it
+
+```text
+    called from       snp_msg_alloc, module sev_guest, 8 KiB in 1 range
+    called from       vring_alloc_queue, 12 KiB in 1 range, module unknown: the call stack is longer than what is read
+    called from       example_ring_alloc, module example_net, 4 KiB in 1 range
+                      the module in this call stack is no longer loaded
+```
+
+These lines say where the memory that is still shared was shared from: the
+kernel function, and the first module in the call stack. Without `module` there
+is none. It is where the call came from, not who wanted it: a kernel worker can
+act for somebody else.
+
+`unknown` in place of a name, or `module unknown`, means that the name could not
+be read or is not certain; the reason follows. The memory is counted all the
+same. [First run](first-run.md#what-was-given-back) explains each reason and
+what a name can miss. The text shows the six callers with the most memory and
+sums up the rest; `--format json` has all.
 
 Every number is right for what was recorded, or not shown. Times that are a
 limit are rounded away from the claim.
@@ -166,8 +183,9 @@ recording stops, but the command runs on.
 ## Without root
 
 Two sources need no root: the disks and the device memory. The screen shows
-them and says `The shared total needs root: sudo memveil shared`. On an ordinary
-guest it does not say so, because root gives no total there either.
+them and says `The shared total needs root: sudo memveil shared`. It does not say
+so where root gives no total either, such as on an ordinary guest, on Intel TDX
+or on Hyper-V.
 
 ## What it cannot show
 

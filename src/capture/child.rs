@@ -31,6 +31,7 @@ enum Fault {
     Groups,
     Ids,
     RootAgain,
+    Capabilities,
     NotFound,
     NotExecutable,
     Exec,
@@ -38,7 +39,7 @@ enum Fault {
 
 impl Fault {
     fn text(code: u8) -> &'static str {
-        const ALL: [(Fault, &str); 7] = [
+        const ALL: [(Fault, &str); 8] = [
             (
                 Fault::Files,
                 "cannot close the open files before the command",
@@ -46,6 +47,10 @@ impl Fault {
             (Fault::Groups, "cannot take the groups of the user"),
             (Fault::Ids, "cannot become the user who called sudo"),
             (Fault::RootAgain, "the command could become root again"),
+            (
+                Fault::Capabilities,
+                "cannot give up the capabilities of root",
+            ),
             (
                 Fault::NotFound,
                 "the command after -- was not found; sudo can change PATH, so give its full path",
@@ -474,7 +479,7 @@ fn give_up_root(caller: &Caller) -> Result<(), Fault> {
             return Err(Fault::Ids);
         }
         if !drop_capabilities() {
-            return Err(Fault::RootAgain);
+            return Err(Fault::Capabilities);
         }
         if libc::setresuid(0, 0, 0) == 0 || libc::setuid(0) == 0 || libc::seteuid(0) == 0 {
             return Err(Fault::RootAgain);
@@ -632,6 +637,14 @@ mod tests {
         }
         assert!(ids(Some("5"), None).is_err());
         assert!(ids(None, Some("5")).is_err());
+    }
+
+    #[test]
+    fn a_refused_capability_call_is_named_as_that() {
+        assert_eq!(
+            Fault::text(Fault::Capabilities as u8),
+            "cannot give up the capabilities of root"
+        );
     }
 
     #[test]
