@@ -49,8 +49,9 @@ that module. On your guest it names your drivers, or the line is missing.
 
 Most of the total is usually the I/O bounce pool: the kernel shares it at boot
 and copies disk and network data through it. That is normal. Look at what is
-`not given back` or `GIVEN BACK LATE`, and at disks without dm-crypt. These are
-facts to check, not faults: a driver keeps shared memory while it works.
+`not given back` or `GIVEN BACK LATE`, and at disks without dm-crypt, the disk
+encryption of the Linux kernel. These are facts to check, not faults: a driver
+keeps shared memory while it works.
 [What the host can read](docs/shared.md) explains every line.
 
 ## What it cannot show
@@ -62,8 +63,13 @@ facts to check, not faults: a driver keeps shared memory while it works.
 - **Whether the VM is secure.** The result is not attestation and not a verdict.
 - **What was in the memory.** MemVeil never records contents, and it blocks
   nothing.
-- **Everything that is shared.** Memory shared only through another mapping than
-  the kernel's direct map can be missing from the total.
+- **Who shared memory earlier.** A name is shown only for memory that was shared
+  during the recording and is still shared at its end. What was shared before,
+  for example at boot, is in the total without a name.
+- **Everything that is shared.** The kernel can reach the same memory through
+  more than one address. MemVeil reads the main list, the direct map. Memory
+  that is marked as shared only under another address can be missing from the
+  total.
 - **Whether network traffic is encrypted.** The kernel cannot see that.
 
 A number that MemVeil cannot be sure of is shown as `unknown` with the reason,
@@ -74,9 +80,10 @@ never as zero.
 Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
 
 - **Tested:** Ubuntu 22.04, 24.04 and 26.04, AlmaLinux 9 and 10, and Amazon
-  Linux 2023. The total was the same as an independent count on each. The guests
-  were small: 2 CPUs and 4 GiB.
-- **Not tested on real hardware:** large guests.
+  Linux 2023. The total was the same as an independent count on each. Every
+  system was tested with 4 GiB of memory, and Ubuntu 24.04 also with 128 GiB.
+- **Not tested on real hardware:** more than 128 GiB, and guests with several
+  memory nodes (NUMA).
 - **Not supported yet:** the total on Intel TDX and on Hyper-V, which includes
   Azure confidential VMs. The program gives no total there, says why, and shows
   the rest.
@@ -116,6 +123,10 @@ are `SHA256SUMS` and the SBOM. See [packages](docs/install.md) and the
 
 ## Next steps
 
+The commands from here on use an installed `memveil`. With the single file, write
+`sudo "./$file" shared ...` instead, and in the directory of the archive
+`sudo ./bin/memveil shared ...`.
+
 ```sh
 sudo memveil shared -- ./my-workload     # record while a command runs
 sudo memveil shared --output monday      # keep a recording under a name
@@ -128,8 +139,10 @@ example `memveil report --assessment DIR`. It holds no memory contents, keys or
 addresses, but it does hold names of kernel functions and modules, and facts
 about the VM. [Read what is stored](docs/privacy.md) before you share one.
 
-`memveil doctor` checks what can be observed on this machine. It needs no root
-and loads nothing.
+`memveil doctor` checks whether this machine allows I/O tracing. It loads nothing
+and runs without root, but then it usually ends with `verdict: unavailable`,
+because only root can read the tracing files. That verdict is not about
+`memveil shared`.
 
 ## Look deeper
 
@@ -173,6 +186,11 @@ to make memory private again fails with `-5`.
 sudo memveil record --output ./io-capture --duration 10 \
   --capability attempt-trace,mapping-lifecycle,copy-actual
 ```
+
+`mapping-lifecycle` (how long a buffer was mapped) and `copy-actual` (what the
+kernel really copied) need kernel functions that the mainline kernel has since
+6.11. Some distributions have them in older kernels too. When `record` refuses
+and names one of the two, leave both out: `--capability attempt-trace`.
 
 Start your workload when `ready` appears. Then read the recording:
 

@@ -24,9 +24,9 @@ See [package installation](install.md) for Debian and RPM.
 
 The first run needs no qualification: inspect the host
 (step 2), record attempts (step 3), and replay offline
-(step 4). Qualification (step 6) is advanced setup for
-hosts whose capabilities report `unknown` or for the
-extra lifecycle/copy channels.
+(step 4). Qualification (step 6) is optional, also for the
+extra lifecycle/copy channels: it checks the sources on this
+machine once and lets later recordings say so.
 
 ## 1. Extract and check the version
 
