@@ -11,18 +11,16 @@
 
 const VERSION: &str = "0.2.0";
 
-const VERBS: [&str; 7] = [
+const VERBS: [&str; 5] = [
     "shared",
     "record",
     "report",
     "top",
     "doctor",
-    "qualify",
-    "bind-profile",
 ];
 
 const TOP_HELP: &str = "\
-usage: memveil <shared|record|report|top|doctor|qualify|bind-profile|help|version>
+usage: memveil <shared|record|report|top|doctor|help|version>
 
 synthetic seal fixture Verbs:
   shared synthetic shared verb
@@ -30,8 +28,6 @@ synthetic seal fixture Verbs:
   report synthetic report verb
   top synthetic top verb
   doctor synthetic doctor verb
-  qualify synthetic qualify verb
-  bind-profile synthetic bind-profile verb
 ";
 
 fn verb_help(verb: &str) -> String {

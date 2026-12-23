@@ -1,3 +1,0 @@
-arch=aarch64
-release=7.0.0-test
-euid=0

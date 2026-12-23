@@ -21,10 +21,9 @@ use super::btf::MAX_KERNEL_BTF_BYTES;
 use super::gzip::gunzip_member;
 use super::hash::{bytes_to_hex, sha256_hex};
 use super::reader::{
-    EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, file_state, open_evidence_reader,
-    read_evidence, read_host_file,
+    EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, file_state, read_evidence,
+    read_host_file,
 };
-use super::tracefs::{probe_tracefs, tracefs_translate};
 
 /// Kernel-config read cap: 8 MiB.
 pub const MAX_NARROW_CONFIG_BYTES: usize = 8_388_608;
@@ -234,24 +233,6 @@ impl NarrowVerdict {
     }
 }
 
-/// Trace-format layout verdict against the program pins.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LayoutCheck {
-    /// True when the layout matches the pins.
-    pub ok: bool,
-    /// Refusal detail; empty on success.
-    pub message: String,
-}
-
-impl LayoutCheck {
-    fn new() -> Self {
-        Self {
-            ok: false,
-            message: String::new(),
-        }
-    }
-}
-
 /// BPF object admission verdict (static ELF checks only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectCheck {
@@ -290,27 +271,6 @@ impl ConfigText {
         }
     }
 }
-
-/// Note assembly failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoteError {
-    /// What went wrong.
-    pub message: String,
-}
-
-impl NoteError {
-    fn new(message: String) -> Self {
-        Self { message }
-    }
-}
-
-impl std::fmt::Display for NoteError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "NoteError(message={})", self.message)
-    }
-}
-
-impl std::error::Error for NoteError {}
 
 fn is_hex_byte(b: u8) -> bool {
     b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
@@ -503,86 +463,6 @@ pub fn parse_narrow_note(note: &str) -> NarrowParse {
     out
 }
 
-/// Assemble the section 5 grammar note from bindings.
-///
-/// Fixed order, exact keys, single spaces: the 8 base
-/// fields, plus the lc/cp pairs when extra is True. The
-/// grammar admits 8 or 12 fields only, so extra channels
-/// bind together: extra with any extended binding empty
-/// raises instead of minting an unparseable note.
-pub fn format_narrow_note(bind: &NarrowBindings, extra: bool) -> Result<String, NoteError> {
-    let mut parts: Vec<String> = Vec::new();
-    parts.push(format!("config=sha256:{}", bind.config));
-    parts.push(format!("config_src={}", bind.config_src));
-    parts.push(format!("btf=sha256:{}", bind.btf));
-    parts.push(format!("format=sha256:{}", bind.format));
-    parts.push(format!("object=sha256:{}", bind.object));
-    parts.push(format!("image=sha256:{}", bind.image));
-    parts.push(format!("image_bid={}", bind.image_bid));
-    parts.push(format!("ring_bytes={}", bind.ring));
-    if extra {
-        if bind.lc_object.is_empty()
-            || bind.lc_ring.is_empty()
-            || bind.cp_object.is_empty()
-            || bind.cp_ring.is_empty()
-        {
-            return Err(NoteError::new("extended bindings incomplete".to_string()));
-        }
-        parts.push(format!("lc_object=sha256:{}", bind.lc_object));
-        parts.push(format!("lc_ring_bytes={}", bind.lc_ring));
-        parts.push(format!("cp_object=sha256:{}", bind.cp_object));
-        parts.push(format!("cp_ring_bytes={}", bind.cp_ring));
-    }
-    Ok(parts.join(" "))
-}
-
-/// Return the note with exactly one object binding replaced.
-///
-/// `binding` names one grammar key: `object` for the
-/// attempt channel, `lc_object` for mapping-lifecycle,
-/// `cp_object` for copy-actual. `sha` is the bare-hex
-/// replacement. The note must parse, the binding must be
-/// known, the sha must be 64 lowercase hex, and the
-/// lifecycle/copy bindings require a 12-field note; anything
-/// else raises and no note is returned. Siblings are never
-/// touched: a stale object hash rebinds only its own
-/// binding, so one rebuilt object cannot silently drift
-/// another channel's qualification. The result always
-/// re-parses (it round-trips through parse and format).
-pub fn rebind_note_object(note: &str, binding: &str, sha: &str) -> Result<String, NoteError> {
-    let parsed = parse_narrow_note(note);
-    if !parsed.ok {
-        return Err(NoteError::new(format!("rebind: {}", parsed.message)));
-    }
-    if !is_sha256_value(&format!("sha256:{sha}")) {
-        return Err(NoteError::new(
-            "rebind: sha must be 64 lowercase hex digits".to_string(),
-        ));
-    }
-    let mut bind = parsed.bindings;
-    if binding == "object" {
-        bind.object = sha.to_string();
-    } else if binding == "lc_object" {
-        if bind.lc_object.is_empty() {
-            return Err(NoteError::new(
-                "rebind: lc_object needs a 12-field note".to_string(),
-            ));
-        }
-        bind.lc_object = sha.to_string();
-    } else if binding == "cp_object" {
-        if bind.cp_object.is_empty() {
-            return Err(NoteError::new(
-                "rebind: cp_object needs a 12-field note".to_string(),
-            ));
-        }
-        bind.cp_object = sha.to_string();
-    } else {
-        return Err(NoteError::new(format!("rebind: unknown binding {binding}")));
-    }
-    let extra = !bind.lc_object.is_empty();
-    format_narrow_note(&bind, extra)
-}
-
 fn join(root: &str, path: &str) -> String {
     if root == "/" || root.is_empty() {
         return path.to_string();
@@ -706,34 +586,6 @@ pub fn read_live_bytes(root: &str, path: &str, what: &str, cap: usize) -> LiveVa
     }
 }
 
-/// Translate one profile format path onto the live tracefs root.
-///
-/// An unopenable root keeps the profile path: the read
-/// itself still fails closed downstream.
-pub fn tracefs_format_path(root: &str, format_path: &str) -> String {
-    match open_evidence_reader(root) {
-        Ok(reader) => tracefs_translate(&probe_tracefs(&reader), format_path),
-        Err(_) => format_path.to_string(),
-    }
-}
-
-/// Hash the BPF object file bytes (explicit path).
-pub fn read_live_object(path: &str) -> LiveValue {
-    match read_host_file(path, "object", MAX_NARROW_OBJECT_BYTES) {
-        Ok(raw) => valued(sha256_hex(&raw)),
-        Err(_) => uncheckable("object unreadable".to_string()),
-    }
-}
-
-/// Hash BPF object bytes already in hand (embedded lane).
-///
-/// The embedded Aya artifacts hash here instead of through
-/// the filesystem: same sha256 over the same bytes the
-/// loader consumes, so bound-vs-live comparison is unchanged.
-pub fn read_live_object_bytes(data: &[u8]) -> LiveValue {
-    valued(sha256_hex(data))
-}
-
 fn notes_u32(data: &[u8], at: i64) -> i64 {
     let at = at as usize;
     i64::from(data[at])
@@ -797,60 +649,6 @@ pub fn read_live_bid(root: &str) -> LiveValue {
         Ok(raw) => parse_notes_bid(&raw),
         Err(_) => uncheckable("notes unreadable".to_string()),
     }
-}
-
-/// Measure live identity values; "" when all six read.
-///
-/// Reads config, BTF, trace format, image, and build-id
-/// from the evidence tree under root into bindings.
-/// Object and ring bindings stay empty: object bytes come
-/// from an explicit path and ring sizes from the loaded
-/// object, neither of which measuring owns. Shared by
-/// qualify planning and live receipt verification so both
-/// read the same six files the same way.
-pub fn measure_live_bindings(
-    root: &str,
-    release: &str,
-    format_path: &str,
-    bindings: &mut NarrowBindings,
-) -> String {
-    let cfg = read_live_config(root, release);
-    if cfg.src.is_empty() || cfg.value.state != "value" {
-        return "live bindings unmeasurable: config".to_string();
-    }
-    let btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", MAX_NARROW_BTF_BYTES);
-    if btf.state != "value" {
-        return "live bindings unmeasurable: btf".to_string();
-    }
-    let form = read_live_bytes(
-        root,
-        &tracefs_format_path(root, format_path),
-        "format",
-        MAX_NARROW_FORMAT_BYTES,
-    );
-    if form.state != "value" {
-        return "live bindings unmeasurable: format".to_string();
-    }
-    let image = read_live_bytes(
-        root,
-        &format!("/boot/vmlinuz-{release}"),
-        "image",
-        MAX_NARROW_IMAGE_BYTES,
-    );
-    if image.state != "value" {
-        return "live bindings unmeasurable: image".to_string();
-    }
-    let bid = read_live_bid(root);
-    if bid.state != "value" {
-        return "live bindings unmeasurable: image_bid".to_string();
-    }
-    bindings.config = cfg.value.value.clone();
-    bindings.config_src = cfg.src.clone();
-    bindings.btf = btf.value.clone();
-    bindings.format = form.value.clone();
-    bindings.image = image.value.clone();
-    bindings.image_bid = bid.value.clone();
-    String::new()
 }
 
 /// Compare live values against bindings (grammar order).
@@ -937,108 +735,6 @@ pub fn check_narrow(bind: &NarrowBindings, live: &NarrowLive) -> NarrowVerdict {
     if live.ring.value != bind.ring {
         out.state = "mismatch".to_string();
         out.key = "ring_bytes".to_string();
-        return out;
-    }
-    out.state = "bound".to_string();
-    out.key = String::new();
-    out
-}
-
-/// Check identity bindings against live reads (no object/ring).
-///
-/// Compares config_src, config, btf, format, image, and
-/// image_bid from the note against the evidence tree under
-/// root, in grammar order with first failure winning. The
-/// object and ring bindings stay record-time checks: object
-/// bytes come from an explicit path and ring sizes from the
-/// loaded object, neither of which passive selection owns.
-pub fn check_identity_bindings(
-    root: &str,
-    release: &str,
-    note: &str,
-    format_path: &str,
-) -> NarrowVerdict {
-    let mut out = NarrowVerdict::new();
-    let parsed = parse_narrow_note(note);
-    if !parsed.ok {
-        out.state = "uncheckable".to_string();
-        out.key = "note".to_string();
-        return out;
-    }
-    let bind = parsed.bindings;
-    let cfg = read_live_config(root, release);
-    if cfg.src.is_empty() {
-        out.state = "uncheckable".to_string();
-        out.key = "config".to_string();
-        return out;
-    }
-    if cfg.src != bind.config_src {
-        out.state = "mismatch".to_string();
-        out.key = "config_src".to_string();
-        return out;
-    }
-    if cfg.value.state != "value" {
-        out.state = "uncheckable".to_string();
-        out.key = "config".to_string();
-        return out;
-    }
-    if cfg.value.value != bind.config {
-        out.state = "mismatch".to_string();
-        out.key = "config".to_string();
-        return out;
-    }
-    let btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", MAX_NARROW_BTF_BYTES);
-    if btf.state != "value" {
-        out.state = "uncheckable".to_string();
-        out.key = "btf".to_string();
-        return out;
-    }
-    if btf.value != bind.btf {
-        out.state = "mismatch".to_string();
-        out.key = "btf".to_string();
-        return out;
-    }
-    let form = read_live_bytes(
-        root,
-        &tracefs_format_path(root, format_path),
-        "format",
-        MAX_NARROW_FORMAT_BYTES,
-    );
-    if form.state != "value" {
-        out.state = "uncheckable".to_string();
-        out.key = "format".to_string();
-        return out;
-    }
-    if form.value != bind.format {
-        out.state = "mismatch".to_string();
-        out.key = "format".to_string();
-        return out;
-    }
-    let image = read_live_bytes(
-        root,
-        &format!("/boot/vmlinuz-{release}"),
-        "image",
-        MAX_NARROW_IMAGE_BYTES,
-    );
-    if image.state != "value" {
-        out.state = "uncheckable".to_string();
-        out.key = "image".to_string();
-        return out;
-    }
-    if image.value != bind.image {
-        out.state = "mismatch".to_string();
-        out.key = "image".to_string();
-        return out;
-    }
-    let bid = read_live_bid(root);
-    if bid.state != "value" {
-        out.state = "uncheckable".to_string();
-        out.key = "image_bid".to_string();
-        return out;
-    }
-    if bid.value != bind.image_bid {
-        out.state = "mismatch".to_string();
-        out.key = "image_bid".to_string();
         return out;
     }
     out.state = "bound".to_string();
@@ -1284,63 +980,6 @@ fn parse_format_field(line: &[u8]) -> FormatField {
     out
 }
 
-/// Verify the live format against the pinned program layout.
-///
-/// Non-field lines are skipped and leading blanks are
-/// tolerated (tracefs indents field lines); every pinned
-/// field must appear exactly once with the pinned type,
-/// offset, and size. Anything else refuses: the program
-/// would read the wrong bytes.
-pub fn check_trace_layout(data: &[u8]) -> LayoutCheck {
-    let mut out = LayoutCheck::new();
-    let pins = layout_pins();
-    let mut seen = vec![false; pins.len()];
-    for line in split_lines(data) {
-        let mut s = 0;
-        while s < line.len() && (line[s] == 9 || line[s] == 0x20) {
-            s += 1;
-        }
-        if s >= line.len() {
-            continue;
-        }
-        let body = &line[s..line.len()];
-        if !starts_with(body, "field:") {
-            continue;
-        }
-        let f = parse_format_field(body);
-        if !f.ok {
-            out.message = "format line unparseable".to_string();
-            return out;
-        }
-        for (i, pin) in pins.iter().enumerate() {
-            if f.name == pin.name {
-                if seen[i] {
-                    out.message = format!("duplicate field {}", f.name);
-                    return out;
-                }
-                seen[i] = true;
-                if f.ftype != pin.ftype {
-                    out.message = format!("field {}: want type {}", f.name, pin.ftype);
-                    return out;
-                }
-                if f.offset != pin.offset || f.size != pin.size {
-                    out.message = format!("field {}: want @{}:{}", f.name, pin.offset, pin.size);
-                    return out;
-                }
-            }
-        }
-    }
-    for i in 0..pins.len() {
-        if !seen[i] {
-            out.message = format!("missing field {}", pins[i].name);
-            return out;
-        }
-    }
-    out.ok = true;
-    out.message = String::new();
-    out
-}
-
 /// One discovered tracefs format field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceField {
@@ -1440,64 +1079,6 @@ pub fn parse_trace_format(data: &[u8]) -> TraceFormat {
     out.ok = true;
     out.message = String::new();
     out
-}
-
-/// Known-good attempt layout, as the program pins it.
-pub fn known_trace_format() -> TraceFormat {
-    let mut out = TraceFormat::new();
-    let pins = layout_pins();
-    for pin in &pins {
-        out.fields.push(TraceField::new(
-            pin.name.clone(),
-            pin.ftype.clone(),
-            pin.offset,
-            pin.size,
-        ));
-    }
-    out.ok = true;
-    out.message = String::new();
-    out
-}
-
-/// First structural difference of live against want, else "".
-///
-/// Every wanted field must exist in live with the same type,
-/// offset, and size; extra live fields are tolerated because
-/// kernels may extend the record. The message names exact
-/// wanted and live values so diagnostics can quote it.
-pub fn diff_trace_format(want: &TraceFormat, live: &TraceFormat) -> String {
-    if !want.ok {
-        return "want layout invalid".to_string();
-    }
-    if !live.ok {
-        return format!("live layout invalid: {}", live.message);
-    }
-    for w in &want.fields {
-        let mut found: i64 = -1;
-        for (j, field) in live.fields.iter().enumerate() {
-            if field.name == w.name {
-                found = j as i64;
-                break;
-            }
-        }
-        if found < 0 {
-            return format!("missing field {}", w.name);
-        }
-        let got = &live.fields[found as usize];
-        if got.ftype != w.ftype {
-            return format!(
-                "field {}: want type {}, live {}",
-                w.name, w.ftype, got.ftype
-            );
-        }
-        if got.offset != w.offset || got.size != w.size {
-            return format!(
-                "field {}: want @{}:{}, live @{}:{}",
-                w.name, w.offset, w.size, got.offset, got.size
-            );
-        }
-    }
-    String::new()
 }
 
 /// Offsets-table magic ("MFO5" little-endian).
@@ -2057,13 +1638,10 @@ fn verify_object_inner(data: &[u8], want_program: &str, prefix: &str) -> ObjectC
 mod tests {
     use super::{
         MAX_NARROW_OBJECT_BYTES, MV_FIXED_MAX, MV_OFF_TABLE_MAGIC, MV_OFF_TABLE_VERSION,
-        MV_OFFSETS_TABLE_LEN, NarrowBindings, NarrowLive, check_identity_bindings, check_narrow,
-        check_narrow_extra, check_trace_layout, diff_trace_format, encode_offsets_table,
-        format_narrow_note, known_trace_format, measure_live_bindings, parse_narrow_note,
-        parse_notes_bid, parse_trace_format, probe_trace_offsets, read_live_bid, read_live_bytes,
-        read_live_config, read_live_config_text, read_live_object, read_live_object_bytes,
-        rebind_note_object, tracefs_format_path, validate_table_extents, verify_object,
-        verify_object_program,
+        MV_OFFSETS_TABLE_LEN, NarrowLive, check_narrow, check_narrow_extra, encode_offsets_table,
+        parse_narrow_note, parse_notes_bid, parse_trace_format, probe_trace_offsets, read_live_bid,
+        read_live_bytes, read_live_config, read_live_config_text, validate_table_extents,
+        verify_object, verify_object_program,
     };
     use crate::platform::reader::open_evidence_reader;
     use crate::platform::test_support::{gate_fixture, repo_root};
@@ -2132,7 +1710,7 @@ mod tests {
         live.config_src = cfg.src;
         live.btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", 67_108_864);
         live.format = read_live_bytes(root, FMT_PATH, "format", 1_048_576);
-        live.object = read_live_object(&format!("{root}/object.o"));
+        live.object = read_live_bytes(root, "/object.o", "object", MAX_NARROW_OBJECT_BYTES);
         live.image = read_live_bytes(root, &format!("/boot/vmlinuz-{REL}"), "image", 268_435_456);
         live.image_bid = read_live_bid(root);
         live.ring.state = "value".to_string();
@@ -2165,38 +1743,6 @@ mod tests {
         assert_eq!(p.bindings.image, IMAGE);
         assert_eq!(p.bindings.image_bid, BID);
         assert_eq!(p.bindings.ring, "8388608");
-    }
-
-    #[test]
-    fn format_round_trip_eight() {
-        // Parse then format is the identity on 8-field notes.
-        let note = join(&fields("gz", "8388608"));
-        let parsed = parse_narrow_note(&note);
-        assert!(parsed.ok);
-        assert_eq!(format_narrow_note(&parsed.bindings, false).unwrap(), note);
-    }
-
-    #[test]
-    fn format_round_trip_twelve() {
-        // Parse then format is the identity on 12-field notes.
-        let mut f = fields("file", "8388608");
-        f.push(format!("lc_object=sha256:{LC_OBJECT}"));
-        f.push("lc_ring_bytes=33554432".to_string());
-        f.push(format!("cp_object=sha256:{CP_OBJECT}"));
-        f.push("cp_ring_bytes=33554432".to_string());
-        let note = join(&f);
-        let parsed = parse_narrow_note(&note);
-        assert!(parsed.ok);
-        assert_eq!(format_narrow_note(&parsed.bindings, true).unwrap(), note);
-    }
-
-    #[test]
-    fn format_extra_incomplete_raises() {
-        // Extra with a missing extended binding raises instead
-        // of minting an unparseable 10-field note.
-        let parsed = parse_narrow_note(&join(&fields("gz", "8388608")));
-        assert!(parsed.ok);
-        assert!(format_narrow_note(&parsed.bindings, true).is_err());
     }
 
     #[test]
@@ -2378,7 +1924,7 @@ mod tests {
         assert_eq!(btf.state, "uncheckable");
         assert_eq!(read_live_bid(&root).state, "uncheckable");
         assert_eq!(
-            read_live_object(&format!("{root}/object.o")).state,
+            read_live_bytes(&root, "/object.o", "object", MAX_NARROW_OBJECT_BYTES).state,
             "uncheckable"
         );
     }
@@ -2424,37 +1970,6 @@ mod tests {
         let w = check_narrow(&parsed.bindings, &live2);
         assert_eq!(w.state, "mismatch");
         assert_eq!(w.key, "ring_bytes");
-    }
-
-    #[test]
-    fn identity_bindings_hold() {
-        let note = join(&fields("gz", "8388608"));
-        let v = check_identity_bindings(&narrow_root("ok"), REL, &note, FMT_PATH);
-        assert_eq!(v.state, "bound");
-        assert_eq!(v.key, "");
-    }
-
-    #[test]
-    fn identity_bindings_mismatch() {
-        let note = join(&fields("gz", "8388608"));
-        let v = check_identity_bindings(&narrow_root("skew"), REL, &note, FMT_PATH);
-        assert_eq!(v.state, "mismatch");
-        assert_eq!(v.key, "image");
-    }
-
-    #[test]
-    fn identity_bindings_uncheckable() {
-        let note = join(&fields("gz", "8388608"));
-        let v = check_identity_bindings(&narrow_root("missing-root"), REL, &note, FMT_PATH);
-        assert_eq!(v.state, "uncheckable");
-        assert_eq!(v.key, "config");
-    }
-
-    #[test]
-    fn identity_bindings_bad_note() {
-        let v = check_identity_bindings(&narrow_root("ok"), REL, "not a note", FMT_PATH);
-        assert_eq!(v.state, "uncheckable");
-        assert_eq!(v.key, "note");
     }
 
     fn append_u32(blob: &mut Vec<u8>, v: u32) {
@@ -2505,123 +2020,8 @@ mod tests {
         assert_eq!(w.detail, "build-id malformed");
     }
 
-    #[test]
-    fn layout_ok() {
-        let raw = layout_fixture("ok.format");
-        let v = check_trace_layout(&raw);
-        assert!(v.ok);
-        assert_eq!(v.message, "");
-    }
-
-    #[test]
-    fn layout_drift() {
-        let raw = layout_fixture("moved.format");
-        let v = check_trace_layout(&raw);
-        assert!(!v.ok);
-        assert_eq!(v.message, "field size: want @32:8");
-    }
-
-    #[test]
-    fn layout_missing() {
-        let raw = layout_fixture("missing.format");
-        let v = check_trace_layout(&raw);
-        assert!(!v.ok);
-        assert_eq!(v.message, "missing field force");
-    }
-
-    #[test]
-    fn layout_badtype() {
-        let raw = layout_fixture("badtype.format");
-        let v = check_trace_layout(&raw);
-        assert!(!v.ok);
-        assert_eq!(v.message, "field force: want type bool");
-    }
-
-    #[test]
-    fn layout_garbage() {
-        let raw = layout_fixture("garbage.format");
-        let v = check_trace_layout(&raw);
-        assert!(!v.ok);
-        assert_eq!(v.message, "missing field common_type");
-    }
-
-    #[test]
-    fn layout_inline_edges() {
-        let v = check_trace_layout(b"field:bogus\n");
-        assert!(!v.ok);
-        assert_eq!(v.message, "format line unparseable");
-        let line = "field:size_t size;\toffset:32;\tsize:8;\tsigned:0;\n";
-        let dup = line.to_string() + line;
-        let w = check_trace_layout(dup.as_bytes());
-        assert!(!w.ok);
-        assert_eq!(w.message, "duplicate field size");
-    }
-
-    #[test]
-    fn layout_legacy_geometry_before_duplicate() {
-        // Characterization: the legacy checker validates each
-        // pinned field at first sighting in file order, so a
-        // drifted geometry reports before the duplicate is seen.
-        let line = "field:size_t size;\toffset:40;\tsize:8;\tsigned:0;\n";
-        let dup = line.to_string() + line;
-        let v = check_trace_layout(dup.as_bytes());
-        assert!(!v.ok);
-        assert_eq!(v.message, "field size: want @32:8");
-    }
-
-    #[test]
-    fn layout_legacy_duplicate_unpinned_passes() {
-        // Characterization: the legacy checker tracks duplicates
-        // for pinned fields only; a repeated unpinned field is
-        // ignored. The strict discovery parser refuses this input.
-        let mut raw = layout_fixture("ok.format");
-        raw.extend_from_slice(
-            b"\tfield:unsigned char common_flags;\toffset:2;\tsize:1;\tsigned:0;\n",
-        );
-        let v = check_trace_layout(&raw);
-        assert!(v.ok);
-        assert_eq!(v.message, "");
-    }
-
     fn pin_line(ftype: &str, name: &str, off: i64, size: i64) -> String {
         format!("field:{ftype} {name};\toffset:{off};\tsize:{size};\tsigned:0;\n")
-    }
-
-    fn pin_format(moved: usize) -> String {
-        // The four pinned fields, intact except pin `moved`
-        // (0 common_type, 1 dev_name, 2 size, 3 force), whose
-        // offset shifts by 8. The strict checker names every
-        // such move; admission instead probes offsets and
-        // admits tabled-pin moves.
-        // NOTE: pin 2 (+8) lands size@40, colliding with
-        // force@40; the strict checker reports the size diff
-        // before any overlap notion applies.
-        let mut offs = [0i64, 8, 32, 40];
-        offs[moved] += 8;
-        pin_line("unsigned short", "common_type", offs[0], 2)
-            + &pin_line("__data_loc char[]", "dev_name", offs[1], 4)
-            + &pin_line("size_t", "size", offs[2], 8)
-            + &pin_line("bool", "force", offs[3], 1)
-    }
-
-    #[test]
-    fn layout_strict_each_pin_drift_names_diff() {
-        // Characterization: the strict pinned-layout checker
-        // names every pin offset move. This pins the strict
-        // primitive only; admission behavior for drifted
-        // layouts lives in the offsets tests.
-        let wants = [
-            "field common_type: want @0:2",
-            "field dev_name: want @8:4",
-            "field size: want @32:8",
-            "field force: want @40:1",
-        ];
-        for (i, want) in wants.iter().enumerate() {
-            let body = pin_format(i);
-            let v = check_trace_layout(body.as_bytes());
-            assert!(!v.ok);
-            assert_eq!(v.message, *want);
-        }
     }
 
     #[test]
@@ -3053,120 +2453,6 @@ mod tests {
         assert_eq!(w.message, "no tracepoint section");
     }
 
-    const NEW_OBJECT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const NEW_LC: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    const NEW_CP: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
-
-    fn eight() -> String {
-        join(&fields("gz", "8388608"))
-    }
-
-    fn twelve() -> String {
-        join(&fields12())
-    }
-
-    fn assert_base_siblings(bind_old: &str, bind_new: &str) {
-        // Every non-object binding survives the rebind byte-identical.
-        let old = parse_narrow_note(bind_old).bindings;
-        let new = parse_narrow_note(bind_new).bindings;
-        assert_eq!(new.config, old.config);
-        assert_eq!(new.config_src, old.config_src);
-        assert_eq!(new.btf, old.btf);
-        assert_eq!(new.format, old.format);
-        assert_eq!(new.image, old.image);
-        assert_eq!(new.image_bid, old.image_bid);
-        assert_eq!(new.ring, old.ring);
-    }
-
-    #[test]
-    fn rebind_attempt_only() {
-        let note = eight();
-        let rebound = rebind_note_object(&note, "object", NEW_OBJECT).unwrap();
-        let parsed = parse_narrow_note(&rebound);
-        assert!(parsed.ok);
-        assert_eq!(parsed.bindings.object, NEW_OBJECT);
-        assert_eq!(parsed.bindings.lc_object, "");
-        assert_eq!(parsed.bindings.cp_object, "");
-        assert_base_siblings(&note, &rebound);
-        assert_eq!(
-            format_narrow_note(&parsed.bindings, false).unwrap(),
-            rebound
-        );
-    }
-
-    #[test]
-    fn rebind_lifecycle_only() {
-        let note = twelve();
-        let rebound = rebind_note_object(&note, "lc_object", NEW_LC).unwrap();
-        let parsed = parse_narrow_note(&rebound);
-        assert!(parsed.ok);
-        assert_eq!(parsed.bindings.lc_object, NEW_LC);
-        assert_eq!(parsed.bindings.object, OBJECT);
-        assert_eq!(parsed.bindings.cp_object, CP_OBJECT);
-        assert_eq!(parsed.bindings.lc_ring, "8388608");
-        assert_eq!(parsed.bindings.cp_ring, "8388608");
-        assert_base_siblings(&note, &rebound);
-        assert_eq!(format_narrow_note(&parsed.bindings, true).unwrap(), rebound);
-    }
-
-    #[test]
-    fn rebind_copy_only() {
-        let note = twelve();
-        let rebound = rebind_note_object(&note, "cp_object", NEW_CP).unwrap();
-        let parsed = parse_narrow_note(&rebound);
-        assert!(parsed.ok);
-        assert_eq!(parsed.bindings.cp_object, NEW_CP);
-        assert_eq!(parsed.bindings.object, OBJECT);
-        assert_eq!(parsed.bindings.lc_object, LC_OBJECT);
-        assert_eq!(parsed.bindings.lc_ring, "8388608");
-        assert_eq!(parsed.bindings.cp_ring, "8388608");
-        assert_base_siblings(&note, &rebound);
-        assert_eq!(format_narrow_note(&parsed.bindings, true).unwrap(), rebound);
-    }
-
-    #[test]
-    fn rebind_attempt_on_twelve_keeps_extra() {
-        let note = twelve();
-        let rebound = rebind_note_object(&note, "object", NEW_OBJECT).unwrap();
-        let parsed = parse_narrow_note(&rebound);
-        assert!(parsed.ok);
-        assert_eq!(parsed.bindings.object, NEW_OBJECT);
-        assert_eq!(parsed.bindings.lc_object, LC_OBJECT);
-        assert_eq!(parsed.bindings.cp_object, CP_OBJECT);
-        assert_eq!(format_narrow_note(&parsed.bindings, true).unwrap(), rebound);
-    }
-
-    #[test]
-    fn rebind_refusals() {
-        let eight = eight();
-        let mut refused = 0;
-        if rebind_note_object(&eight, "image", NEW_OBJECT).is_err() {
-            refused += 1;
-        }
-        if rebind_note_object(&eight, "object", "abc").is_err() {
-            refused += 1;
-        }
-        if rebind_note_object(
-            &eight,
-            "object",
-            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        )
-        .is_err()
-        {
-            refused += 1;
-        }
-        if rebind_note_object("not a note", "object", NEW_OBJECT).is_err() {
-            refused += 1;
-        }
-        if rebind_note_object(&eight, "lc_object", NEW_LC).is_err() {
-            refused += 1;
-        }
-        if rebind_note_object(&eight, "cp_object", NEW_CP).is_err() {
-            refused += 1;
-        }
-        assert_eq!(refused, 6);
-    }
-
     fn good_format() -> String {
         let mut out = "name: swiotlb_bounced\nID: 382\nformat:\n".to_string();
         out += "\tfield:unsigned short common_type;\toffset:0;\tsize:2;\tsigned:0;\n";
@@ -3180,32 +2466,6 @@ mod tests {
         out += "\tfield:size_t size;\toffset:32;\tsize:8;\tsigned:0;\n";
         out += "\tfield:bool force;\toffset:40;\tsize:1;\tsigned:0;\n";
         out += "\nprint fmt: \"dev_name: %s\"\n";
-        out
-    }
-
-    fn without_force() -> String {
-        let mut out = "name: swiotlb_bounced\nID: 382\nformat:\n".to_string();
-        out += "\tfield:unsigned short common_type;\toffset:0;\tsize:2;\tsigned:0;\n";
-        out += "\tfield:__data_loc char[] dev_name;\toffset:8;\tsize:4;\tsigned:0;\n";
-        out += "\tfield:size_t size;\toffset:32;\tsize:8;\tsigned:0;\n";
-        out
-    }
-
-    fn moved_size() -> String {
-        let mut out = "name: swiotlb_bounced\nID: 382\nformat:\n".to_string();
-        out += "\tfield:unsigned short common_type;\toffset:0;\tsize:2;\tsigned:0;\n";
-        out += "\tfield:__data_loc char[] dev_name;\toffset:8;\tsize:4;\tsigned:0;\n";
-        out += "\tfield:size_t size;\toffset:40;\tsize:8;\tsigned:0;\n";
-        out += "\tfield:bool force;\toffset:48;\tsize:1;\tsigned:0;\n";
-        out
-    }
-
-    fn retyped_force() -> String {
-        let mut out = "name: swiotlb_bounced\nID: 382\nformat:\n".to_string();
-        out += "\tfield:unsigned short common_type;\toffset:0;\tsize:2;\tsigned:0;\n";
-        out += "\tfield:__data_loc char[] dev_name;\toffset:8;\tsize:4;\tsigned:0;\n";
-        out += "\tfield:size_t size;\toffset:32;\tsize:8;\tsigned:0;\n";
-        out += "\tfield:u8 force;\toffset:40;\tsize:1;\tsigned:0;\n";
         out
     }
 
@@ -3237,48 +2497,6 @@ mod tests {
         let layout = parse_trace_format(text.as_bytes());
         assert!(!layout.ok);
         assert_eq!(layout.message, "duplicate field force");
-    }
-
-    #[test]
-    fn diff_identical_is_empty() {
-        let text = good_format();
-        let live = parse_trace_format(text.as_bytes());
-        assert!(live.ok);
-        let known = known_trace_format();
-        assert_eq!(diff_trace_format(&known, &live), "");
-    }
-
-    #[test]
-    fn diff_missing_field() {
-        let text = without_force();
-        let live = parse_trace_format(text.as_bytes());
-        assert!(live.ok);
-        let known = known_trace_format();
-        assert_eq!(diff_trace_format(&known, &live), "missing field force");
-    }
-
-    #[test]
-    fn diff_moved_offset() {
-        let text = moved_size();
-        let live = parse_trace_format(text.as_bytes());
-        assert!(live.ok);
-        let known = known_trace_format();
-        assert_eq!(
-            diff_trace_format(&known, &live),
-            "field size: want @32:8, live @40:8"
-        );
-    }
-
-    #[test]
-    fn diff_retyped_field() {
-        let text = retyped_force();
-        let live = parse_trace_format(text.as_bytes());
-        assert!(live.ok);
-        let known = known_trace_format();
-        assert_eq!(
-            diff_trace_format(&known, &live),
-            "field force: want type bool, live u8"
-        );
     }
 
     #[test]
@@ -3321,38 +2539,6 @@ mod tests {
         let layout = parse_trace_format(&raw);
         assert!(!layout.ok);
         assert_eq!(layout.message, "format line unparseable");
-    }
-
-    #[test]
-    fn diff_size_only_drift() {
-        let mut text = "name: swiotlb_bounced\nID: 382\nformat:\n".to_string();
-        text += "\tfield:unsigned short common_type;\toffset:0;\tsize:2;\tsigned:0;\n";
-        text += "\tfield:__data_loc char[] dev_name;\toffset:8;\tsize:4;\tsigned:0;\n";
-        text += "\tfield:size_t size;\toffset:32;\tsize:4;\tsigned:0;\n";
-        text += "\tfield:bool force;\toffset:40;\tsize:1;\tsigned:0;\n";
-        let live = parse_trace_format(text.as_bytes());
-        assert!(live.ok);
-        let known = known_trace_format();
-        assert_eq!(
-            diff_trace_format(&known, &live),
-            "field size: want @32:8, live @32:4"
-        );
-    }
-
-    #[test]
-    fn diff_invalid_inputs() {
-        let bad = super::TraceFormat::new();
-        let text = good_format();
-        let live = parse_trace_format(text.as_bytes());
-        assert!(live.ok);
-        assert_eq!(diff_trace_format(&bad, &live), "want layout invalid");
-        let broken = parse_trace_format(b"field:bogus\n");
-        assert!(!broken.ok);
-        let known = known_trace_format();
-        assert_eq!(
-            diff_trace_format(&known, &broken),
-            "live layout invalid: format line unparseable"
-        );
     }
 
     fn offset_pin_format(moved: usize) -> String {
@@ -3628,30 +2814,6 @@ mod tests {
     }
 
     #[test]
-    fn measure_live_bindings_ok() {
-        // The qualify host root measures the same six files
-        // the mint path hashes; object and ring stay empty.
-        let mut bindings = NarrowBindings::new();
-        let err = measure_live_bindings(&narrow_root("ok"), REL, FMT_PATH, &mut bindings);
-        assert_eq!(err, "");
-        assert_eq!(bindings.config, CONFIG);
-        assert_eq!(bindings.config_src, "gz");
-        assert_eq!(bindings.btf, BTF);
-        assert_eq!(bindings.format, FORMAT);
-        assert_eq!(bindings.image, IMAGE);
-        assert_eq!(bindings.image_bid, BID);
-        assert_eq!(bindings.object, "");
-        assert_eq!(bindings.ring, "");
-    }
-
-    #[test]
-    fn measure_live_bindings_missing_config() {
-        let mut bindings = NarrowBindings::new();
-        let err = measure_live_bindings(&narrow_root("missing-root"), REL, FMT_PATH, &mut bindings);
-        assert_eq!(err, "live bindings unmeasurable: config");
-    }
-
-    #[test]
     fn config_text_gate_base() {
         let reader = open_evidence_reader(&gate_fixture("base")).expect("fixture opens");
         let release = reader.release.clone();
@@ -3670,52 +2832,11 @@ mod tests {
     }
 
     #[test]
-    fn format_path_translation() {
-        // A live tracefs tree keeps sys profile paths; an
-        // unopenable root keeps the profile path verbatim.
-        let got = tracefs_format_path(&narrow_root("ok"), FMT_PATH);
-        assert_eq!(got, FMT_PATH);
-        assert_eq!(tracefs_format_path("no-such-root", FMT_PATH), FMT_PATH);
-        let dbg = tracefs_format_path(&gate_fixture("debugfs-root"), FMT_PATH);
-        assert_eq!(
-            dbg,
-            "/sys/kernel/debug/tracing/events/swiotlb/swiotlb_bounced/format"
-        );
-    }
-
-    #[test]
     fn narrow_cap_single() {
         assert_eq!(MAX_NARROW_OBJECT_BYTES, 67_108_864);
         assert_eq!(
             super::MAX_NARROW_BTF_BYTES,
             crate::platform::btf::MAX_KERNEL_BTF_BYTES
         );
-    }
-
-    #[test]
-    fn live_object_bytes_hashes() {
-        // Embedded-lane hashing: the sha256 of b"abc" is the
-        // FIPS vector, independent of any fixture.
-        let v = read_live_object_bytes(b"abc");
-        assert_eq!(v.state, "value");
-        assert_eq!(
-            v.value,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        assert_eq!(v.detail, "");
-    }
-
-    #[test]
-    fn embedded_attempt_object_binds() {
-        // Retarget seam: the embedded attempt ELF hashes to a
-        // well-formed live value and verifies fail-closed.
-        let bytes =
-            crate::platform::runtime::embedded_object("attempt").expect("attempt ELF embedded");
-        let live = read_live_object_bytes(bytes);
-        assert_eq!(live.state, "value");
-        assert_eq!(live.value.len(), 64);
-        assert_eq!(live.value, crate::platform::hash::sha256_hex(bytes));
-        let v = verify_object(bytes, PROG);
-        assert_eq!(v.ok, v.message.is_empty());
     }
 }

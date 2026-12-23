@@ -69,8 +69,7 @@ MemVeil trusts the guest kernel and cannot show what the host read.
 Third-party binary package: built outside the archive from the
 MemVeil sources with the pinned Rust toolchain. Installed
 runs need no flags or environment: profiles resolve from the
-installed share dir and qualify receipts land under
-/var/lib/memveil/receipts.
+installed share dir.
 
 %prep
 %setup -q
@@ -154,7 +153,6 @@ install -D -m0644 completions/memveil \
     "%{buildroot}/usr/share/bash-completion/completions/memveil"
 install -D -m0644 completions/_memveil \
     "%{buildroot}/usr/share/zsh/vendor-completions/_memveil"
-mkdir -p "%{buildroot}/var/lib/memveil/receipts"
 # Five octal digits clear inherited directory setgid bits.
 find "%{buildroot}" -type d -exec chmod 00755 {} +
 find "%{buildroot}" -type f -exec chmod 0644 {} +
@@ -245,12 +243,8 @@ EOF
 /usr/share/man/man1/memveil-activity.1
 /usr/share/man/man1/memveil-top.1
 /usr/share/man/man1/memveil-doctor.1
-/usr/share/man/man1/memveil-qualify.1
-/usr/share/man/man1/memveil-bind-profile.1
 /usr/share/bash-completion/completions/memveil
 /usr/share/zsh/vendor-completions/_memveil
-%dir /var/lib/memveil
-%dir /var/lib/memveil/receipts
 
 %changelog
 * Wed Dec 23 2026 MemVeil contributors <noreply@github.com> - 0.6.1~dev-1

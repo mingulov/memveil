@@ -67,7 +67,7 @@ tested less than the shared total. A source that cannot be used says why.
 | --- | --- | --- |
 | Bounce attempts/requested bytes | `swiotlb_bounced` attempts on an admitted profile; attempts are not successful DMA or actual copies | Report and replay `top` reduce captured attempts/counters without adding alternative measurements |
 | Default-pool capacity/used/high-water | Readable debugfs samples at start, on a best-effort 1 s cadence (cap 4,096; missed ticks skipped), and close; unreadable reads persist as unavailable, never failed runs | Pool reducers require matching generation/scope; samples are opportunistic reads with possible gaps, so they cannot establish sustained pressure alone |
-| Allocation occupancy, copy, sync, lifetimes | Eligible only on source-admitted profiles, with runtime attachment plus exact-artifact evidence (see Kernel generations); a machine-local `local-auto` receipt from `memveil qualify` supplies bounded local admission; collect with `--capability` (with `--lc-object`/`--cp-object` as optional overrides). Exact bindings and live checks refuse anything else | Offline reducers accept corresponding records; laboratory probes and scripted DMA comparisons do not qualify packaged lifecycle collection |
+| Allocation occupancy, copy, sync, lifetimes | Eligible only on source-admitted profiles, with runtime attachment plus exact-artifact evidence (see Kernel generations); collect with `--capability` (with `--lc-object`/`--cp-object` as optional overrides). Exact bindings and live checks refuse anything else | Offline reducers accept corresponding records; laboratory probes and scripted DMA comparisons do not qualify packaged lifecycle collection |
 | Sharing census (0.3.0 exposure) | `record --capability census` runs a hookless sweep under any admitted profile (candidate): pool byte classes plus attempt/map/unmap/copy count classes from 6.0 up with no hook or BTF requirement, plus a direct-map traversal (attach baseline and close re-measurement with exact per-class deltas; needs BPF plus readable kallsyms, 4- or 5-level paging, degrades per source). Exposure-only runs attach nothing and record no attempts. Unknown classes stay omitted, never zeroed | Point samples with interval atomicity; a sample never proves absence over the capture window. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)); compared census values refuse across differing windows, profiles, or bounded scans |
 | Mapping inventory (0.3.0 exposure) | `record --capability mapping-inventory` runs a hookless scan under any admitted profile (candidate): one fact event per label-matched MMIO/DAX `/proc/iomem` entry (classes match kernel label keywords; unmatched labels are out of scope and uncounted) plus PCI/DAX count classes from 6.0 up with no hook or BTF requirement. Exposure-only runs attach nothing and record no attempts. Unknown classes stay omitted, never zeroed | Point scans with interval atomicity; a scan never proves absence over the capture window. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)) |
 | Egress context (0.4.0 exposure) | `record --capability exposure-context` runs a hookless resample under any admitted profile (candidate): one fact event per swap/dump/hibernation/module control sample at open, one-second resamples, and close from 6.0 up with no hook or BTF requirement. Exposure-only runs attach nothing and record no attempts. Denied reads stay unknown, never interpolated; channel/nic/device controls have no live source and stay explicit gaps. One reading at open also lists mounted filesystems and swap areas with their dm-crypt state, without mount paths | Point resamples with interval atomicity; samples never prove absence over the capture window, and missed ticks read as explicit interval gaps. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)) |
@@ -337,32 +337,20 @@ preflight notes.
   config hash and config source, BTF, event-format, and
   object bindings; a rebuilt BPF object can fail those
   bindings. Building/packaging/offline replay does
-  not earn collection qualification. A machine-local receipt
-  from `memveil qualify` admits a covering reference profile as
-  `local-auto`. A document with a usable narrow note must match its recorded
-  identity, format and object bindings. A nonvalidated reference without a
-  usable narrow note instead plans against live interfaces and measures its
-  bindings from that host; this does not make its semantics release-qualified.
-  See the [bound-reference recipe](profiles.md). A receipt
-  binds kernel identity and the admitted profile bindings, bridge and
-  requested object hashes, and records the product version and smoke workload.
-  It does not hash the executable or the entire profile document, and never
-  claims `validated`. See [receipt limits](policy.md#qualify-receipts-no-expiry-date-binding-bound-life).
+  not earn collection qualification. The shipped profiles record no hashes:
+  the live checks on the running kernel admit them as `candidate`, which does
+  not make their semantics release-qualified. See [profiles](profiles.md).
   Automatic selection sees only documents the manifest
   lists: register a new reference file in the active
   profiles directory's `manifest.txt` first, or name it with
   `--profile`. Without
   `--profile`, the first validated profile passing full
-  binding wins, then the first reference profile whose
-  receipt verifies, else the first covering profile
-  records with partial diagnostics; an explicit `--profile` that fails binding
+  binding wins, then the first covering profile that
+  passes the live checks; else attempt-only recording
+  continues with partial diagnostics. An explicit `--profile` that fails binding
   refuses; requested extra channels must pass their own recorded or live
-  signature, layout, attachment and artifact checks. `record` re-verifies the receipt at
-  every start; a change to a checked kernel, object, bridge or profile binding
-  loses `local-auto` admission until the bindings are refreshed and `qualify`
-  re-proves the host. A same-version executable rebuild or unrelated profile
-  text change is not automatically detected by the receipt. Attempt-only
-  recording can fall back to partial diagnostics.
+  signature, layout, attachment and artifact checks. `record` repeats these checks at every start and stores no
+  result between runs.
 - Every download carries the same static program, built for the
   x86-64 baseline: any 64-bit x86 CPU, no host libc and no
   dynamic loader. Each release is installed and run on Debian 13,
@@ -379,8 +367,7 @@ preflight notes.
   `record`, live `top`, and `doctor --load-check` take
   explicit `--object`/`--lc-object`/`--cp-object` paths and
   `--bridge` verbatim, defaulting to the embedded objects
-  and the linked loader; `qualify` and `bind-profile` mint
-  explicit artifacts only and refuse without them.
+  and the linked loader.
 
 ## Kernel generations
 
@@ -414,11 +401,10 @@ Counts are exact only when it was; otherwise they are a lower bound
 and the quality rows say so. Mainline counts these skips from 6.7.
 7.3 is a qualification ceiling, not a code refusal ceiling.
 Kernels above
-it still need live semantic admission and a machine-local `local-auto`
-receipt, and never become support claims without exact-artifact booted
-evidence. The conversion journal requires BTF;
+it still need live semantic admission, and never become support claims
+without exact-artifact booted evidence. The conversion journal requires BTF;
 its production profile admits only with matching runtime
-evidence, and no ordinary-channel receipt admits it.
+evidence.
 
 Booted 2026-11-23 with the sealed 0.2.0 build
 (seal `08bdeaed2e8646c28b1a6dda760ae9071f603816ab8e219600cb465749b890c9`,
@@ -487,9 +473,8 @@ Notes:
   [kernel issues](kernel-issues.md).
 - Admission is not qualification: booted matrix evidence
   stays on the tested kernel and artifact. Other
-  builds additionally need a machine-local `local-auto`
-  receipt from `memveil qualify` plus the independent
-  oracle comparison before results are trusted.
+  builds need the independent oracle comparison before
+  results are trusted.
 
 ### Boot verification
 
@@ -631,7 +616,6 @@ Historical notes (0.1.0 rows only):
 | report | read access to the capture directory       | exit 2 on invalid input               |
 | top    | replay: read access to the capture directory; live: root like `record` | replay: exit 2 on invalid input; live: exit 3 on refusal |
 | record | root: BPF load plus tracefs                | exit 3 naming profile/bridge/privilege|
-| qualify | root: smoke capture plus receipt write in `/var/lib/memveil/receipts`, or under the profiles dir of an unpacked archive | exit 3 with the exact cause |
 
 Captures are created mode 0600 (session, events) inside a mode
 0700 directory. A capture recorded under `sudo` is handed
@@ -655,12 +639,7 @@ details live in `permissions.md`; surprises go to
   with all three channels). `record` loads the embedded
   channel objects with the statically linked loader;
   explicit `--bridge`/`--object`/`--lc-object`/`--cp-object`
-  paths win verbatim. `qualify` and `bind-profile` take
-  explicit artifacts only: a missing `--object` refuses
-  with exit 3 `no object: pass --object PATH`, and
-  requested extra channels refuse with
-  `no object: pass --lc-object PATH` and
-  `no object: pass --cp-object PATH`.
+  paths win verbatim.
   Extra channels are opt-in per run (`--capability`,
   with `--lc-object`/`--cp-object` as optional
   overrides); see
@@ -720,8 +699,6 @@ cases are defined separately in [capture integrity](capture-integrity.md).
   failures; printed prefixes remain provisional when the run fails.
 - `doctor`: 0 attempt-trace available; 3 unavailable/unknown;
   2 usage/internal error; 1 stdout write failure.
-- `qualify`: 0 receipt minted; 3 planning/smoke refusal; 2 usage error;
-  1 internal, mint or publish failure.
 
 Exit codes never stand alone: every non-zero outcome carries a
 structured reason (stderr diagnostic, JSON field, or both).

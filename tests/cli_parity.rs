@@ -104,7 +104,7 @@ fn no_verb_prints_usage_to_stderr() {
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with(
-        "usage: memveil <shared|record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]\n"
+        "usage: memveil <shared|record|report|compare|profile|activity|top|doctor|help|version> [args]\n"
     ));
 }
 
@@ -134,15 +134,7 @@ fn help_verbs_print_usage_to_stdout() {
 
 #[test]
 fn verb_help_flags_exit_zero() {
-    for verb in [
-        "shared",
-        "record",
-        "report",
-        "top",
-        "doctor",
-        "qualify",
-        "bind-profile",
-    ] {
+    for verb in ["shared", "record", "report", "top", "doctor"] {
         for flag in ["--help", "-h"] {
             let out = run(&bin(), &[verb, flag]);
             assert_eq!(out.status.code(), Some(0), "{verb} {flag}");
@@ -187,6 +179,27 @@ fn the_removed_profile_modes_are_usage_errors() {
             err.contains("usage: memveil profile save "),
             "{args:?}: {err}"
         );
+    }
+}
+
+#[test]
+fn the_removed_commands_are_usage_errors() {
+    // Without words, with --help, with the options they took, and as a help topic.
+    let usage = run(&bin(), &["--help"]).stdout;
+    for verb in ["qualify", "bind-profile"] {
+        for rest in [
+            vec![],
+            vec!["--help"],
+            vec!["--output", "/nonexistent/out", "--object", "attempt.bpf.o"],
+        ] {
+            let args: Vec<&str> = [vec![verb], rest].concat();
+            let out = run(&bin(), &args);
+            assert_eq!(out.status.code(), Some(2), "{args:?}");
+            assert!(out.stdout.is_empty(), "{args:?}");
+            assert_eq!(out.stderr, usage, "{args:?}");
+        }
+        assert_eq!(run(&bin(), &["help", verb]).stdout, usage, "help {verb}");
+        assert!(!String::from_utf8_lossy(&usage).contains(verb), "{verb}");
     }
 }
 
@@ -386,7 +399,7 @@ fn help_bytes_pinned_rust() {
     // --version byte-pinned. Help prose describes the shipped
     // product (embedded objects, linked loader, explicit-only
     // minting); any wording change re-pins here deliberately.
-    const TOP_HELP: &str = r#"usage: memveil <shared|record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]
+    const TOP_HELP: &str = r#"usage: memveil <shared|record|report|compare|profile|activity|top|doctor|help|version> [args]
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   shared        show what memory the host can read, on one screen
@@ -397,9 +410,6 @@ Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   profile       save and compare a local workload reference
   activity      find bounce and copy bursts, including between pool samples
   top           watch live, or replay a capture over time
-advanced:
-  qualify       run a local smoke test and save a receipt for extra channels
-  bind-profile  create a host-bound profile for qualify
 Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
 More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
@@ -412,7 +422,7 @@ evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
-    const HELP_VERB: &str = r#"usage: memveil <shared|record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]
+    const HELP_VERB: &str = r#"usage: memveil <shared|record|report|compare|profile|activity|top|doctor|help|version> [args]
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   shared        show what memory the host can read, on one screen
@@ -423,9 +433,6 @@ Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   profile       save and compare a local workload reference
   activity      find bounce and copy bursts, including between pool samples
   top           watch live, or replay a capture over time
-advanced:
-  qualify       run a local smoke test and save a receipt for extra channels
-  bind-profile  create a host-bound profile for qualify
 Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
 More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
@@ -533,8 +540,7 @@ then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.
 The normal duration and size limits still apply. The marker is
 controller-declared, and follow-up does not prove source coverage.
 Without --profile, the first validated profile passing
-full identity binding wins, then the first reference
-profile whose receipt verifies, else the first covering
+full identity binding wins, else the first covering
 reference profile verifies its interfaces live; an
 explicit --profile that fails binding (or the live
 check) refuses. Diagnostics go to stderr.
@@ -569,12 +575,11 @@ The conversion journal is global and rejects --device.
 --strict exits 4 unless the record verdict is complete.
 
 artifact overrides (rarely needed):
-Without --bridge, the statically linked loader runs
-and bridge-bound receipt checks stay unverified: a
-local-auto receipt that needs a bridge hash refuses
-as bridge-unchecked. Without --object, --lc-object,
-or --cp-object, each channel loads its embedded
-object bytes; explicit paths win verbatim.
+--bridge only names a file whose hash the session
+keeps: the statically linked loader reads none.
+Without --object, --lc-object, or --cp-object, each
+channel loads its embedded object bytes; explicit
+paths win verbatim.
 
 Example:
   sudo memveil record --output /tmp/cap1 --duration 10
@@ -818,8 +823,8 @@ artifact overrides (rarely needed):
                     embedded).
   --cp-object PATH  copy channel object (default:
                     embedded).
-  --bridge PATH     bridge file hashed into load-check
-                    receipt binding (default: linked loader).
+  --bridge PATH     accepted without effect: the loader is
+                    linked in.
   --profile ID|PATH shipped profile id, else a file (name
                     a file with a path: ./my-host.json).
   --journal-object PATH
@@ -831,80 +836,6 @@ artifact overrides (rarely needed):
 Example:
   memveil doctor
   memveil doctor --load-check
-"#;
-    const QUALIFY_HELP: &str = r#"usage: memveil qualify --output DIR [--object PATH]
-       [--bridge PATH] [--profile ID|PATH]
-       [--profiles-dir DIR] [--capability IDS]
-       [--lc-object PATH] [--cp-object PATH]
-       [--journal-object PATH] [--journal-callers]
-
-conversion-journal selects only global wrapper requests/results.
-Mixed lists also select attempts. Journal callers are off by default.
-Without a journal profile the running kernel itself is checked.
-Qualify mints local receipts for ordinary channels only:
-journal requests refuse with exit 3 (judge journal admission
-with record or doctor instead). Receipts stay machine-local;
-they never claim broader qualification.
-
-Prove this host can be measured (needs root): the common
-case is sudo memveil qualify --output DIR --object PATH
---bridge PATH, which runs a short smoke capture into DIR
-and, when it proves the requested channels, publishes a
-machine-local local-auto receipt under
-<profiles-dir>/receipts (/var/lib/memveil/receipts
-for an installed package or the program alone).
---object and --bridge are required explicit files (the
-release archive has the objects): without --object the run
-refuses before the smoke, and the receipt binds both
-hashes. The smoke loads explicit files only, never
-embedded bytes. The smoke attaches, polls, and
-detaches once; an idle ring is honest success and
-still qualifies.
-Receipts never claim
-validated. Diagnostics go to stderr.
---profile takes a shipped id, else a file. Name a file with a
-path: ./my-host.json.
-
---capability selects channels as a comma-separated
-list without spaces (default: attempt-trace).
-Only mapping-lifecycle and copy-actual imply attempt-trace.
-Snapshot and journal channels do not add attempt tracing.
-mapping-lifecycle needs
---lc-object and copy-actual needs --cp-object when
-those channels are wanted, else the run refuses
-before the smoke.
-
-Example:
-  sudo memveil qualify --output /tmp/q1 --object attempt.bpf.o --bridge ./memveil
-  sudo memveil qualify --output /tmp/q1 --profile ./my-host.json --object attempt.bpf.o --bridge ./memveil
-"#;
-    const BIND_HELP: &str = r#"usage: memveil bind-profile --output PATH [--profile ID|PATH]
-       [--profiles-dir DIR] [--object PATH] [--lc-object PATH]
-       [--cp-object PATH] [--capability LIST] [--profile-id ID]
-
-Create a host-bound profile for qualify (needs root): the
-common case is sudo memveil bind-profile --output PATH
---object PATH, which mints a bound reference-unvalidated
-profile document for this host: hook definitions come from the
-covering reference, identity bindings and tracepoint format
-text are measured live. Register the minted file first in
-the profiles manifest, then run qualify against it.
-Format text and the kernel image need root reads; run
-under sudo when they deny the current user.
-Attempt-trace is the mandatory base channel; extra
-channels bind together (both objects required) with
-the canonical ring sizes, verified live at qualify.
-Minted documents carry no BTF layouts: signature and
-smoke checks still apply, layout pins do not.
---object is required: without it the run refuses.
-Extra channels need --lc-object and --cp-object
-together.
---profile takes a shipped id, else a file. Name a file with a
-path: ./my-host.json.
-
-Example:
-  sudo memveil bind-profile --output my-host.json --object attempt.bpf.o
-  sudo memveil bind-profile --output my-host.json --object attempt.bpf.o --profile-id my-host
 "#;
     const VERSION_OUT: &str = r#"memveil-0.6.1-dev
 "#;
@@ -918,8 +849,6 @@ Example:
         (&["report", "--help"], REPORT_HELP, 0),
         (&["top", "--help"], TOP_VERB_HELP, 0),
         (&["doctor", "--help"], DOCTOR_HELP, 0),
-        (&["qualify", "--help"], QUALIFY_HELP, 0),
-        (&["bind-profile", "--help"], BIND_HELP, 0),
         (&["--version"], VERSION_OUT, 0),
     ];
     for (args, want, code) in cases {
@@ -1475,125 +1404,6 @@ fn doctor_usage_errors() {
 }
 
 #[test]
-fn qualify_bind_usage_errors() {
-    for args in [
-        vec!["qualify"],
-        vec!["qualify", "--bogus", "--output", "o"],
-        vec!["qualify", "--output"],
-        vec!["bind-profile"],
-        vec!["bind-profile", "--output", "x", "--bogus"],
-        vec!["bind-profile", "--output", "x", "stray"],
-        vec!["bind-profile", "--output", "x", "--profile-id"],
-    ] {
-        let out = run(&bin(), &args);
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert!(out.stdout.is_empty(), "{args:?}");
-    }
-    let out = run(&bin(), &["qualify"]);
-    assert_eq!(out.stderr, b"memveil qualify: missing --output\n");
-    let out = run(&bin(), &["bind-profile", "--output", "x", "stray"]);
-    assert_eq!(
-        out.stderr,
-        b"memveil bind-profile: unexpected argument: stray\n"
-    );
-}
-
-#[test]
-fn qualify_no_object_refusal() {
-    let tmp = std::env::temp_dir().join(format!("memveil-qual-{}", std::process::id()));
-    let outdir = tmp.join("cap");
-    let out = run(
-        &bin(),
-        &[
-            "qualify",
-            "--output",
-            outdir.to_str().expect("tmp path is UTF-8"),
-        ],
-    );
-    assert_eq!(out.status.code(), Some(3));
-    assert_eq!(
-        out.stderr,
-        b"memveil qualify: no object: pass --object PATH\n\
-          memveil qualify: fix: the object files are in bpf/ of the release archive\n"
-    );
-    assert!(!outdir.exists());
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[test]
-fn bind_refusals() {
-    let tmp = std::env::temp_dir().join(format!("memveil-bind-{}", std::process::id()));
-    let out = tmp.join("x.json");
-    let path = out.to_str().expect("tmp path is UTF-8");
-    // Unknown base profile refuses.
-    let refused = run(
-        &bin(),
-        &[
-            "bind-profile",
-            "--output",
-            path,
-            "--profile",
-            "no-such-id",
-            "--profiles-dir",
-            "profiles",
-        ],
-    );
-    assert_eq!(refused.status.code(), Some(3));
-    assert_eq!(
-        refused.stderr,
-        b"memveil bind-profile: unknown --profile: no-such-id\n"
-    );
-    // A bad profile id is a usage error.
-    let misused = run(
-        &bin(),
-        &["bind-profile", "--output", path, "--profile-id", "bad id"],
-    );
-    assert_eq!(misused.status.code(), Some(2));
-    assert_eq!(
-        misused.stderr,
-        b"memveil bind-profile: bad --profile-id: bad id\n"
-    );
-    // A malformed capability list is a usage error listing the
-    // valid ids; a wellformed id without a record channel
-    // refuses admission.
-    let bad = run(
-        &bin(),
-        &[
-            "bind-profile",
-            "--output",
-            path,
-            "--capability",
-            "bogus-cap",
-        ],
-    );
-    assert_eq!(bad.status.code(), Some(2));
-    assert_eq!(
-        bad.stderr,
-        b"memveil bind-profile: unknown capability: bogus-cap; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all\n"
-    );
-    // The inline spelling shares the spaced error path.
-    let output_eq = format!("--output={path}");
-    let inline = run(
-        &bin(),
-        &["bind-profile", &output_eq, "--capability=bogus-cap"],
-    );
-    assert_eq!(inline.status.code(), Some(2));
-    assert_eq!(inline.stderr, bad.stderr);
-    let bad = run(
-        &bin(),
-        &[
-            "bind-profile",
-            "--output",
-            path,
-            "--capability",
-            "conversion-observe",
-        ],
-    );
-    assert_eq!(bad.status.code(), Some(3));
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[test]
 fn task2_errors_equal_mojo() {
     let Some(mojo) = mojo_bin() else {
         eprintln!("skip: Mojo control retired at cutover");
@@ -1625,33 +1435,6 @@ fn task2_errors_equal_mojo() {
             "--profiles-dir",
             "profiles",
         ],
-        vec!["qualify"],
-        vec!["qualify", "--bogus", "--output", "o"],
-        vec!["qualify", "--output"],
-        vec!["qualify", "--output", "o", "--capability", "bogus"],
-        vec!["qualify", "--output", "o"],
-        vec!["bind-profile"],
-        vec!["bind-profile", "--output", "x", "--bogus"],
-        vec!["bind-profile", "--output", "x", "stray"],
-        vec!["bind-profile", "--output", "x", "--profile-id"],
-        vec!["bind-profile", "--output", "x", "--profile-id", "bad id"],
-        vec![
-            "bind-profile",
-            "--output",
-            "x",
-            "--profile",
-            "no-such-id",
-            "--profiles-dir",
-            "profiles",
-        ],
-        vec!["bind-profile", "--output", "x", "--capability", "bogus-cap"],
-        vec![
-            "bind-profile",
-            "--output",
-            "x",
-            "--capability",
-            "conversion-observe",
-        ],
     ] {
         let ours = run(&bin(), &args);
         let want = run(&mojo, &args);
@@ -1659,32 +1442,6 @@ fn task2_errors_equal_mojo() {
         assert_eq!(ours.stdout, want.stdout, "{args:?} stdout bytes");
         assert_eq!(ours.stderr, want.stderr, "{args:?} stderr bytes");
     }
-    // The bind success path mints its output file, so it runs
-    // against a temp dir: the shared path keeps both binaries
-    // byte-comparable while the repo root stays clean.
-    let bind_tmp = std::env::temp_dir().join(format!("memveil-cli-bind-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&bind_tmp);
-    std::fs::create_dir_all(&bind_tmp).expect("bind temp dir");
-    let bind_out = bind_tmp.join("x").to_string_lossy().into_owned();
-    let args = [
-        "bind-profile",
-        "--output",
-        bind_out.as_str(),
-        "--object",
-        "tests/fixtures/elf/ok.o",
-        "--profiles-dir",
-        "profiles",
-    ];
-    let ours = run(&bin(), &args);
-    let want = run(&mojo, &args);
-    assert_eq!(ours.status.code(), want.status.code(), "{args:?} exit");
-    assert_eq!(ours.stdout, want.stdout, "{args:?} stdout bytes");
-    assert_eq!(ours.stderr, want.stderr, "{args:?} stderr bytes");
-    assert!(
-        !repo_root().join("x").exists(),
-        "parity suite must not mint ./x"
-    );
-    let _ = std::fs::remove_dir_all(&bind_tmp);
 }
 
 #[test]

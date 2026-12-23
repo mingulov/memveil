@@ -509,7 +509,7 @@ fn check_capability_status(value: &str) -> Result<(), ValidationError> {
 }
 
 fn check_capability_grade(value: &str) -> Result<(), ValidationError> {
-    if value == "validated" || value == "local-auto" || value == "candidate" || value == "partial" {
+    if value == "validated" || value == "candidate" || value == "partial" {
         return Ok(());
     }
     Err(ValidationError::new("capability.grade", "bad enum"))
@@ -3466,11 +3466,18 @@ mod tests {
         let s = parse(&graded).unwrap();
         assert!(s.cap_bounce_attempts.has_grade);
         assert_eq!(s.cap_bounce_attempts.grade, "validated");
-        let bad_grade = graded.replace("\"grade\": \"validated\"", "\"grade\": \"bogus\"");
-        assert_eq!(
-            err_of(&bad_grade),
-            ("capability.grade".to_string(), "bad enum".to_string())
-        );
+        // `local-auto` was the grade of a qualification receipt.
+        for grade in ["bogus", "local-auto"] {
+            let bad = graded.replace(
+                "\"grade\": \"validated\"",
+                &format!("\"grade\": \"{grade}\""),
+            );
+            assert_eq!(
+                err_of(&bad),
+                ("capability.grade".to_string(), "bad enum".to_string()),
+                "{grade}"
+            );
+        }
     }
 
     #[test]

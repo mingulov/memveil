@@ -48,7 +48,7 @@ jobs:
           path: dist/portable/*
           if-no-files-found: error
 
-  qualify:
+  check-archive:
     if: github.event.action != 'closed'
     needs: build
     runs-on: ubuntu-24.04

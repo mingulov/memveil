@@ -956,23 +956,6 @@ pub fn file_state(reader: &EvidenceReader, path: &str) -> i32 {
     }
 }
 
-/// True when a host path exists but reads as denied.
-///
-/// Host paths (profiles, receipts) are never
-/// fixture-mapped: access() decides, with errno telling
-/// absence from refusal, mirroring `file_state`.
-pub fn host_file_denied(path: &str) -> bool {
-    let cpath = to_cstr_local(path);
-    // SAFETY: NUL-terminated host path.
-    let r = unsafe { libc::access(cpath.as_ptr().cast::<libc::c_char>(), libc::F_OK) };
-    if r == 0 {
-        // SAFETY: as above.
-        let r2 = unsafe { libc::access(cpath.as_ptr().cast::<libc::c_char>(), libc::R_OK) };
-        return r2 != 0;
-    }
-    errno_now() != libc::ENOENT
-}
-
 /// Mirror faccessat(path, F_OK, AT_EACCESS): existence with teeth.
 ///
 /// True when the mapped path exists. A fixture strict
@@ -1786,21 +1769,6 @@ mod tests {
         let mut itself = r.clone();
         itself.denied.push("/proc/cpuinfo".to_string());
         assert!(exists_f_ok(&itself, "/proc/cpuinfo"));
-    }
-
-    #[test]
-    fn host_file_denied_split() {
-        assert!(!host_file_denied("/nonexistent-memveil-host-file-xyz"));
-        let tmp = TestDir::create("memveil-hostdeny").expect("mkdtemp");
-        let f = tmp.path().join("f");
-        std::fs::write(&f, b"x").expect("write f");
-        let path = f.to_str().unwrap().to_string();
-        assert!(!host_file_denied(&path));
-        if geteuid_live() != 0 {
-            set_mode(&f, 0);
-            assert!(host_file_denied(&path));
-            set_mode(&f, 0o644);
-        }
     }
 
     #[test]

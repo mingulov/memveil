@@ -148,7 +148,7 @@ BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 # Cargo.toml [package] version is the truth, and every
 # pattern must match at least once, so a reworded copy
 # fails loudly instead of escaping the gate. Format
-# versions (session/event/report/profile/doctor/receipt),
+# versions (session/event/report/profile/doctor),
 # history (CHANGELOG, older %changelog entries, recorded
 # captures), and the internal 0.0.0 crate versions are
 # separate namespaces and are not copies.
@@ -256,8 +256,6 @@ PUBLISHED_COPIES = (
      r"# memveil-(" + VERSION + r")-1"),
     ("docs/lifecycle-hooks.md",
      r"^# .* \((" + VERSION + r")\)$"),
-    ("docs/profiles.md",
-     r"The (" + VERSION + r") bundle ships"),
     ("docs/quickstart.md",
      r"^# .* \((" + VERSION + r")\)$"),
     ("docs/quickstart.md",
@@ -496,8 +494,8 @@ def main():
     check("verbs-from-source", bool(match))
     verbs = set(match.group(1).split("|"))
     check("verbs-known", verbs == {
-        "shared", "record", "report", "compare", "activity", "top", "doctor", "qualify",
-        "bind-profile", "profile", "help", "version"},
+        "shared", "record", "report", "compare", "activity", "top", "doctor",
+        "profile", "help", "version"},
         " ".join(sorted(verbs)))
 
     odd = version_forms()

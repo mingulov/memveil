@@ -124,7 +124,7 @@ Implemented in `src/` with owning tests per feature:
   closed instead of wrapping.
 - A statically linked Aya loader: offline commands work
   with no bridge library, and `--bridge` names only a
-  file whose bytes bind receipt checks.
+  file whose hash the session keeps.
 - Atomic no-replace publication: if the target already
   exists the run refuses to overwrite it instead of
   replacing it.

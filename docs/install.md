@@ -20,7 +20,6 @@ environment variables afterwards.
 | `/usr/share/doc/memveil/` | Copyright, licenses, and notices |
 | `/usr/share/man/man1/` | `memveil.1` plus one page per verb |
 | completions dirs | Static bash and zsh completions |
-| `/var/lib/memveil/receipts/` | Empty state dir; `qualify` publishes here |
 
 No maintainer scripts run at install, no setuid bits or file
 capabilities ship, and no collection runs until you invoke
@@ -60,7 +59,7 @@ Install the file on Debian or Ubuntu:
 
 
 Then run with zero flags. `doctor` is passive and needs no
-privilege; `shared`, `record` and `qualify` need root for live
+privilege; `shared` and `record` need root for live
 collection:
 
 
@@ -75,28 +74,23 @@ ready, 3 unavailable). Without root it usually ends with
 `verdict: unavailable`, because only root can read the
 tracing files. That verdict is about I/O tracing, not about
 `shared`. `record` writes a capture directory;
-`report` replays it offline. Machine-local qualification
-(`memveil qualify`) needs a bound document authored for
-this host (see the [bound-reference recipe](profiles.md));
-the bundle ships reference profiles only.
-Pick `--profile` from the installed profiles (list
-`/usr/share/memveil/profiles/`); on a host no profile
-covers, `record` refuses with exit 3 and the exact cause,
-leaving no capture directory.
+`report` replays it offline. The [profile](profiles.md)
+is selected automatically; on a host no profile covers,
+`record` refuses with exit 3 and the exact cause, leaving
+no capture directory.
 
 Uninstall and confirm nothing remains:
 
 
     sudo dpkg -r memveil
     dpkg -s memveil            # not installed, exit 1
-    ls /usr/lib/memveil /usr/share/memveil /var/lib/memveil
+    ls /usr/lib/memveil /usr/share/memveil
                                # all absent
 
 
-Receipts you published are runtime state, not package
-files: remove `/var/lib/memveil/receipts/*.json` before
-uninstalling if you qualified this host, else the
-directory stays behind with your receipts.
+Versions up to 0.6.0 could keep files of `memveil qualify` in
+`/var/lib/memveil/receipts`. Nothing reads them now. An upgrade
+or a removal leaves them there; you can delete `/var/lib/memveil`.
 
 ## .rpm: build, install, use, uninstall
 
@@ -133,14 +127,13 @@ read its repositories. The package needs nothing from them:
 
 
 Use exactly like the `.deb` (same layout, same zero-flag
-verbs): `memveil doctor`, then `memveil qualify --output`
-with `--profile`, `memveil record --output`, and offline
+verbs): `memveil doctor`, `memveil record --output`, and offline
 `memveil report --format`. Uninstall and confirm:
 
 
     sudo dnf remove memveil
     rpm -q memveil            # package memveil is not installed
-    ls /usr/lib/memveil /usr/share/memveil /var/lib/memveil
+    ls /usr/lib/memveil /usr/share/memveil
                                # all absent
 
 
@@ -156,26 +149,18 @@ same flow by hand is the gate. On the build host, run the
 build above, then on (or in) a Fedora target run install,
 `rpm -V`, `memveil version`, zero-flag `memveil doctor`,
 `ldd` answering `not a dynamic executable`,
-zero-env `memveil record`, privileged
-`memveil qualify` (receipt under
-`/var/lib/memveil/receipts/` on a qualifying host, else a
-past-resolution exit 3), uninstall, and the residue check.
+zero-env `memveil record`, uninstall, and the residue check.
 Expected outputs are the ones inline above; every step
 must pass with no `--bridge`, `--object`, or
-`--profiles-dir` anywhere. Record the `.rpm` sha256, the
-Fedora release, and the qualify branch (receipt or
-refusal) with the result.
+`--profiles-dir` anywhere. Record the `.rpm` sha256 and the
+Fedora release with the result.
 
 ## Overrides
 
 `--profiles-dir DIR` still selects another profiles tree
-for development; receipts then stay beside it at
-`DIR/receipts/`, and `record` and `doctor` must use the
-same flag to see them. The installed
-`/usr/share/memveil/profiles` and the profiles [inside the
-program](profiles.md#where-profiles-come-from) map to
-`/var/lib/memveil/receipts`. `--bridge` and `--object`
-likewise select non-shipped artifacts explicitly;
+for development; see [where profiles come
+from](profiles.md#where-profiles-come-from). `--object`
+likewise selects non-shipped artifacts explicitly;
 without them the embedded objects and the linked loader
 run with no environment (under `sudo` the environment is
 ignored by design). See [support](support.md) for the

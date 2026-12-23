@@ -2611,7 +2611,7 @@ mod tests {
             name: "bounce_attempts".to_string(),
             status: "partial".to_string(),
             has_grade: true,
-            grade: "local-auto".to_string(),
+            grade: "candidate".to_string(),
             reason: "capture ok".to_string(),
         });
         rep.caps.push(ReportCap {
@@ -2627,7 +2627,7 @@ mod tests {
     fn capabilities_matrix_text() {
         let text = render_text(&capabilities_probe(), "");
         assert!(text.contains(
-            "capabilities:\n  bounce_attempts: partial [local-auto] - capture ok\n  mapping_lifecycle: unavailable - no source\n"
+            "capabilities:\n  bounce_attempts: partial [candidate] - capture ok\n  mapping_lifecycle: unavailable - no source\n"
         ));
     }
 

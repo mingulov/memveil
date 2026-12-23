@@ -17,7 +17,7 @@ use memveil::cli::doctor::{DoctorOptions, DoctorReport2, assess_doctor};
 use memveil::platform::evidence::{KernelInfo, detect_environment};
 use memveil::platform::hash::sha256_hex;
 use memveil::platform::narrow::{read_live_bid, read_live_bytes, read_live_config};
-use memveil::platform::profiles::{load_profiles, parse_profile_bytes, verify_live_receipt};
+use memveil::platform::profiles::{load_profiles, parse_profile_bytes};
 use memveil::platform::reader::open_evidence_reader;
 use memveil::platform::runtime::embedded_object;
 
@@ -981,8 +981,6 @@ fn decide_packaged(guest: &std::path::Path, caps: &str) -> memveil::capture::run
         "",
         "",
         caps,
-        repo_root().join("profiles").to_str().expect("utf-8"),
-        "",
     )
 }
 
@@ -1064,8 +1062,6 @@ fn decide_shipped(guest: &std::path::Path, caps: &str, profile: &str) -> ScanDec
         "",
         "",
         caps,
-        profiles_dir,
-        "",
     )
 }
 
@@ -1223,8 +1219,6 @@ fn doctor_and_record_agree_on_hookless_selections() {
                 "",
                 "",
                 caps,
-                dir,
-                "",
             );
             let leg = format!("{caps} under {profile:?}");
             assert!(record.ok, "{leg}: {}", record.refusal);
@@ -1326,8 +1320,6 @@ fn refusal_names_no_other_platform_when_a_profile_says_unsupported() {
         "",
         "",
         "copy-actual",
-        repo_root().join("profiles").to_str().expect("utf-8"),
-        "",
     );
     assert!(!decision.ok);
     assert_eq!(
@@ -1404,8 +1396,6 @@ fn a_profile_that_fits_the_guest_goes_before_one_that_does_not() {
             "",
             "",
             caps,
-            repo_root().join("profiles").to_str().expect("utf-8"),
-            "",
         );
         assert!(decision.ok, "{caps}: {}", decision.refusal);
         decision
@@ -1480,8 +1470,6 @@ fn a_refusal_gives_the_reason_of_the_profile_for_this_guest() {
         "",
         "",
         "copy-actual",
-        repo_root().join("profiles").to_str().expect("utf-8"),
-        "",
     );
     assert!(!decision.ok);
     assert!(
@@ -1552,19 +1540,7 @@ fn selection(root: &str, profiles_dir: &std::path::Path, caps: &str) -> String {
     let dir = profiles_dir.to_str().expect("utf-8");
     let env = detect_environment(&open_evidence_reader(root).expect("root opens"));
     let profiles = load_profiles(dir).expect("profiles load");
-    let decision = decide_record(
-        root,
-        &env.kernel,
-        &profiles,
-        "",
-        false,
-        "",
-        "",
-        "",
-        caps,
-        dir,
-        RECEIPT_BRIDGE,
-    );
+    let decision = decide_record(root, &env.kernel, &profiles, "", false, "", "", "", caps);
     if !decision.ok {
         return format!("refused {}: {}", decision.refusal_code, decision.refusal);
     }
@@ -1651,25 +1627,6 @@ fn selection_is_the_same_with_and_without_receipts() {
         let env = detect_environment(&open_evidence_reader(root).expect("root opens"));
         for doc in load_profiles(shipped.to_str().expect("utf-8")).expect("profiles load") {
             leave_receipt(&left, &doc.profile_id, root, &env.kernel.release);
-            // The first kernel has every bound file, so its receipts verify.
-            let raw = std::fs::read(left.join(format!("receipts/{}.json", doc.profile_id)))
-                .expect("receipt reads");
-            let verdict = verify_live_receipt(
-                &raw,
-                &doc,
-                &env.kernel,
-                RECEIPT_BRIDGE,
-                root,
-                &sha256_hex(embedded_object("attempt").expect("embedded")),
-                "",
-                "",
-            );
-            assert!(
-                n > 0 || verdict.ok,
-                "{}: {}",
-                doc.profile_id,
-                verdict.message
-            );
         }
         for (caps, want) in SELECTIONS.iter().zip(want) {
             assert_eq!(selection(root, &shipped, caps), *want, "{root} {caps}");

@@ -37,8 +37,8 @@ use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_fo
 use crate::capture::run::{
     CapsOut, HOOKLESS_CAPS, ScanDecision, attempt_program_names, collection_selection,
     copy_program_names, decide_record, lifecycle_program_names, lifetimes_pre_decision,
-    lifetimes_runtime_decision, loadcheck_bridge_sha, parse_requested_caps, resolve_channel_object,
-    resolve_host_object, resolve_journal_object, resolve_object,
+    lifetimes_runtime_decision, parse_requested_caps, resolve_channel_object, resolve_host_object,
+    resolve_journal_object, resolve_object,
 };
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
@@ -66,7 +66,7 @@ use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_f
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
 use crate::platform::profiles::{
-    Profile, explicit_profile, load_profiles, named_profile, profiles_present, select_profile_bound,
+    Profile, explicit_profile, load_profiles, named_profile, profiles_present, select_profile,
 };
 use crate::platform::reader::{
     EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceError, EvidenceReader, bytes_to_text, file_state,
@@ -163,8 +163,8 @@ pub fn doctor_usage() -> String {
         "                    embedded).\n",
         "  --cp-object PATH  copy channel object (default:\n",
         "                    embedded).\n",
-        "  --bridge PATH     bridge file hashed into load-check\n",
-        "                    receipt binding (default: linked loader).\n",
+        "  --bridge PATH     accepted without effect: the loader is\n",
+        "                    linked in.\n",
         "  --profile ID|PATH shipped profile id, else a file (name\n",
         "                    a file with a path: ./my-host.json).\n",
         "  --journal-object PATH\n",
@@ -187,7 +187,7 @@ pub fn doctor_usage() -> String {
 /// executable installed at `/usr/bin` instead reads the FHS profiles
 /// dir. [`resolve_profiles_dir`] decides whether that place counts.
 ///
-/// This is the canonical copy: record, top, qualify, and bind-profile
+/// This is the canonical copy: record, top and doctor
 /// all resolve through it.
 pub fn default_profiles_dir(prog: &str) -> String {
     let parts: Vec<&str> = prog.split('/').collect();
@@ -494,7 +494,7 @@ pub struct DoctorReport2 {
     pub kernel: KernelInfo,
     /// Guest-technology verdict.
     pub guest: GuestInfo,
-    /// True on a validated or local-auto match.
+    /// True on a validated match.
     pub matched: bool,
     /// True when a profile covers the identity.
     pub has_profile: bool,
@@ -1324,8 +1324,6 @@ fn decide_doctor_whole(
     lc_path: &str,
     cp_path: &str,
     want: &str,
-    profiles_dir: &str,
-    bridge_sha: &str,
     profile: &str,
     has_profile: bool,
     journal: Option<&JournalDispatch>,
@@ -1397,8 +1395,6 @@ fn decide_doctor_whole(
                             lc_path,
                             cp_path,
                             want,
-                            profiles_dir,
-                            bridge_sha,
                         ),
                         root,
                         &ask.caps,
@@ -1466,8 +1462,6 @@ fn decide_doctor_whole(
                                 lc_path,
                                 cp_path,
                                 &stripped.join(","),
-                                profiles_dir,
-                                bridge_sha,
                             ),
                             root,
                             &stripped,
@@ -1517,9 +1511,7 @@ fn decide_doctor_whole(
 /// facts append `preflight ...` notes after the existing ones, so
 /// the JSON keeps its schema and empty facts render nothing.
 ///
-/// The loader links statically, so an empty bridge is the normal case,
-/// not a load failure: the bridge override only binds receipts through
-/// the admission hash.
+/// The loader links statically, so the bridge override has no effect.
 /// Census traversal readiness lines (passive): input
 /// resolvability plus the lockdown hard block. Display only:
 /// unreadiness degrades the traversal row at capture time,
@@ -1645,7 +1637,7 @@ fn assess_doctor_inner(
     };
     out.example = find_example(&opts.profiles_dir);
     out.program = typed_program();
-    let decision = select_profile_bound(&env.kernel, &profiles, &opts.root, &opts.profiles_dir, "");
+    let decision = select_profile(&env.kernel, &profiles);
     if opts.has_profile {
         // Every row judges the named document, so the report names it too.
         if let Some(named) = named_document(&opts.profiles_dir, &profiles, &explicit) {
@@ -1731,11 +1723,6 @@ fn assess_doctor_inner(
         fail_reason = mem.reason.clone();
     }
     let loading = opts.load_check && opts.root.is_empty();
-    let bridge_sha = if loading {
-        loadcheck_bridge_sha(&opts.bridge, opts.has_bridge)
-    } else {
-        String::new()
-    };
     let mut plines: Vec<String> = Vec::new();
     if privc.state != "pass" && plines.len() < 64 {
         plines.push(clip_n(&precheck_line(&privc), 512));
@@ -1759,13 +1746,13 @@ fn assess_doctor_inner(
         &lc_path,
         &cp_path,
         &whole_want,
-        &opts.profiles_dir,
-        &bridge_sha,
         &explicit,
         opts.has_profile,
         journal_dispatch.as_ref(),
         host_dispatch.as_ref(),
     );
+    // Set when a row admits the default profile as validated.
+    let mut default_holds = false;
     for cap in &ask.caps {
         let mut entry = DoctorCap {
             id: cap.clone(),
@@ -2016,8 +2003,6 @@ fn assess_doctor_inner(
                 &lc_path,
                 &cp_path,
                 &want,
-                &opts.profiles_dir,
-                &bridge_sha,
             )
         };
         if !pick.ok {
@@ -2040,6 +2025,8 @@ fn assess_doctor_inner(
             out.caps.push(entry);
             continue;
         }
+        default_holds |=
+            pick.kind == "validated" && pick.profile.profile_id == decision.profile.profile_id;
         if cap == CAP_OBJECT_LIFETIMES {
             // The layout/object preflight judges after
             // live binding clears and before the runtime
@@ -2186,6 +2173,14 @@ fn assess_doctor_inner(
         }
         out.caps.push(entry);
     }
+    // A validated status alone is no match: its bindings must hold here.
+    if out.matched && !default_holds {
+        out.matched = false;
+        out.profile_reason = format!(
+            "profile {} covers this identity but admits no requested capability",
+            out.profile_id
+        );
+    }
     // The displayed profile follows the effective ordinary
     // admission decision, like the rows and the verdict: a
     // ready report names the profile that admitted the
@@ -2195,7 +2190,7 @@ fn assess_doctor_inner(
     // match for diagnosis; journal-only admissions carry no
     // ordinary profile.
     if whole.ok && !whole.profile.profile_id.is_empty() {
-        out.matched = whole.kind == "validated" || whole.kind == "local-auto";
+        out.matched = whole.kind == "validated";
         out.has_profile = true;
         out.profile_id = whole.profile.profile_id.clone();
         out.profile_status = whole.profile.status.clone();
@@ -2255,9 +2250,7 @@ fn assess_doctor_inner(
             targets.push(target);
         }
         // The loader links statically, so loads never depend on a
-        // bridge file: an empty bridge is the normal case here, and
-        // the --bridge override only binds receipts through the
-        // admission hash above.
+        // bridge file.
         let results: Vec<LoadResult> = if targets.is_empty() {
             Vec::new()
         } else {
@@ -3016,9 +3009,7 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
 /// admission-judging pipeline with discovery for every object and
 /// capabilities `all`. Doctor is bridge-independent: it never
 /// discovers, opens, or hashes the bridge or any
-/// environment-selected stream, so receipt checks run with an
-/// unchecked bridge identity and report it as such; bridge admission
-/// checks belong on collection paths. The report goes to stdout;
+/// environment-selected stream. The report goes to stdout;
 /// failures go to stderr with exit 2.
 pub fn run_doctor_with(root: &str, profiles_dir: &str, as_json: bool) -> i64 {
     run_doctor_opts(&DoctorOptions {
@@ -3040,7 +3031,7 @@ pub fn run_doctor_with(root: &str, profiles_dir: &str, as_json: bool) -> i64 {
 /// matching record; a present but malformed tree keeps the
 /// loader diagnostic with exit 2. Otherwise the report goes to
 /// stdout with exit 0 when the requested set is ready and 3 when
-/// it is unavailable. Passive runs never touch the bridge.
+/// it is unavailable. No run touches the bridge.
 pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     let ask = parse_requested_caps(&opts.capabilities);
     if !ask.ok {
@@ -3646,6 +3637,19 @@ mod tests {
     }
 
     #[test]
+    fn doctor2_validated_status_alone_is_no_match() {
+        // The document is validated, its bindings do not hold on this kernel.
+        let drep = drep2_for("ordinary-7.0", &fx("profiles-test"));
+        assert_eq!(drep.profile_id, "test-validated");
+        assert_eq!(drep.profile_status, "validated");
+        assert!(!drep.matched);
+        assert_eq!(
+            drep.profile_reason,
+            "profile test-validated covers this identity but admits no requested capability"
+        );
+    }
+
+    #[test]
     fn doctor2_denied_merge() {
         let drep = drep2_for("denied-tracepoint", &profiles_dir());
         assert_eq!(drep.verdict, "unavailable");
@@ -3735,8 +3739,7 @@ mod tests {
         let js = render_doctor_json2(&drep);
         assert!(js.contains("\"schema_version\": \"0.1.1\""));
         assert!(js.contains(
-            "profile linux-x86_64-7.0-reference covers this identity but is reference-unvalidated;\
-             \u{20}test-narrow-validated identity uncheckable: config"
+            "profile linux-x86_64-7.0-reference covers this identity but is reference-unvalidated\""
         ));
         assert!(js.contains("\"verdict\": \"unavailable\""));
     }
@@ -4736,8 +4739,6 @@ mod tests {
             &repo("tests/fixtures/elf/lc-ok.o"),
             &repo("tests/fixtures/elf/cp-ok.o"),
             "attempt-trace",
-            &profiles,
-            "",
         );
         assert!(!record.ok, "record refuses the unknown explicit id");
         assert!(
@@ -4786,8 +4787,6 @@ mod tests {
             &repo("tests/fixtures/elf/lc-ok.o"),
             &repo("tests/fixtures/elf/cp-ok.o"),
             "attempt-trace",
-            &profiles,
-            "",
         );
         assert!(!record.ok, "record refuses the unknown explicit id");
         let rep = assess_doctor(&opts);
@@ -5145,8 +5144,6 @@ mod tests {
             "",
             "",
             "attempt-trace",
-            &pdir,
-            "",
         );
         assert!(
             admitted.ok,
@@ -5163,8 +5160,6 @@ mod tests {
             "",
             "",
             "attempt-trace",
-            &pdir,
-            "",
         );
         assert!(!refused.ok, "default must refuse");
         // ...and doctor agrees on the row, the verdict, and
@@ -5773,8 +5768,6 @@ mod tests {
                 &lc_o,
                 &cp_o,
                 "all",
-                &profiles_dir,
-                "",
             );
             let opts = doctor2_opts(root, profiles_dir.clone(), "all", &ok_o, &lc_o, &cp_o);
             let drep = assess_doctor(&opts);
@@ -5908,8 +5901,6 @@ mod tests {
             &elf("lc-ok.o"),
             &elf("cp-ok.o"),
             "attempt-trace,mapping-lifecycle,copy-actual",
-            &pdir,
-            "",
         );
         assert!(!whole.ok);
         assert_eq!(drep.summary, format!("unavailable: {}", whole.refusal));
@@ -6042,42 +6033,6 @@ mod tests {
         assert!(!precheck_demotes("no-bpf-privilege", true));
         assert!(!precheck_demotes("", false));
         assert!(!precheck_demotes("", true));
-    }
-
-    #[test]
-    fn doctor2_bridge_unchecked_unknown() {
-        let tmp = TestDir::create("memveil-doctor-i8").expect("scratch");
-        let doc = std::fs::read(repo("tests/fixtures/scan/profiles/ref-lc.json")).expect("doc");
-        write_tmp_bytes(&tmp.path().join("ref-lc.json"), &doc);
-        write_tmp_bytes(&tmp.path().join("manifest.txt"), b"ref-lc.json\n");
-        let rec = std::fs::read(repo(
-            "tests/fixtures/scan/profiles/receipts/scan-ref-lc.json",
-        ))
-        .expect("receipt");
-        write_tmp_bytes(&tmp.path().join("receipts/scan-ref-lc.json"), &rec);
-        let opts = doctor2_opts(
-            repo("tests/fixtures/scan/ok"),
-            tmp.as_str().to_string(),
-            "all",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
-        let drep = assess_doctor(&opts);
-        for cap in &drep.caps {
-            if cap.id == "conversion-observe" {
-                continue;
-            }
-            if cap.id == "attempt-trace" {
-                assert_eq!(cap.status, "available-load-unchecked");
-            } else {
-                assert_eq!(cap.status, "unknown");
-                assert_eq!(cap.reason_code, "bridge-unchecked");
-                assert!(cap.reason.contains("bridge unchecked"), "{}", cap.reason);
-            }
-        }
-        assert_eq!(drep.verdict, "unavailable");
-        assert!(drep.summary.contains("bridge unchecked"));
     }
 
     #[test]
@@ -7089,15 +7044,10 @@ mod tests {
             "object flow must be reached, got: {}",
             routed.summary
         );
-        // Profiles, bridge, and capability stand-ins refuse identically.
+        // Profiles and capability stand-ins refuse identically.
         let a = load_profiles("\0").expect_err("nul profiles must refuse");
         let b = load_profiles(missing).expect_err("missing profiles must refuse");
         assert_eq!(a.to_string(), b.to_string());
-        assert_eq!(crate::capture::run::loadcheck_bridge_sha("\0", true), "");
-        assert_eq!(
-            crate::capture::run::loadcheck_bridge_sha("\0", true),
-            crate::capture::run::loadcheck_bridge_sha(missing, true)
-        );
         let caps = crate::capture::run::parse_requested_caps(",");
         assert!(!caps.ok);
         assert_eq!(caps.err, "bad capability list");

@@ -45,8 +45,6 @@ fn owned_dirs() -> BTreeSet<String> {
             "/usr/share/doc/memveil",
             "/usr/share/doc/memveil/LICENSES",
             "/usr/share/doc/memveil/licenses",
-            "/var/lib/memveil",
-            "/var/lib/memveil/receipts",
         ]
         .map(str::to_string),
     )
@@ -405,17 +403,15 @@ fn rpm_install_doctor_uninstall_smoke() {
     }
     let rpm = h::ensure_rpm();
     let version = h::engine_version();
-    let receipts = j::RECEIPTS;
     let probe = h::run("rpm", &["-q", "memveil"], None);
     assert!(
         !probe.status.success(),
         "memveil is already installed: remove it and rerun"
     );
-    let _preexisting = j::refuse_retained_receipts(receipts);
     // Serialize with the sibling deb journey: both drive the
     // same installed tree and cargo runs suites in parallel.
     let _lock = j::install_lock();
-    let (tmp, qdirs) = j::journey_scratch("rpm-journey");
+    let tmp = h::scratch("rpm-journey");
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let proc = h::run("sudo", &["-n", "rpm", "-i", rpm.to_str().unwrap()], None);
         assert!(
@@ -433,15 +429,11 @@ fn rpm_install_doctor_uninstall_smoke() {
             "rpm -V failed:\nstdout:\n{verify_stdout}\nstderr:\n{verify_stderr}"
         );
         assert!(verify_stdout.is_empty());
-        j::assert_receipts_installed(receipts);
         h::assert_static(std::path::Path::new(j::INSTALLED_BIN));
         j::assert_doctor_and_version(&version);
         j::record_probe(&tmp);
-        j::qualify_legs(&tmp, &qdirs, receipts);
     }));
-    // Teardown always runs: remove run residue, then uninstall.
-    j::clear_receipts(receipts);
-    j::remove_qualify_scratch(&qdirs);
+    // Teardown always runs.
     let uninst = h::run("sudo", &["-n", "rpm", "-e", "memveil"], None);
     if failed.is_err() {
         assert!(uninst.status.success(), "teardown rpm -e failed");
@@ -462,7 +454,6 @@ const JOURNEY_STEPS: [&str; 11] = [
     "dnf-install",
     "rpm-verify",
     "version",
-    "receipts-dir",
     "static-program",
     "bpf",
     "no-elf-share",
@@ -470,6 +461,7 @@ const JOURNEY_STEPS: [&str; 11] = [
     "doctor",
     "record-probe",
     "uninstall-clean",
+    "old-state-kept",
 ];
 
 fn docker_usable() -> bool {
@@ -577,11 +569,6 @@ fn rpm_fedora_journey() {
             "journey skipped {step}"
         );
     }
-    assert!(
-        stdout.contains("journey qualify receipt: ")
-            || stdout.contains("journey qualify refusal: "),
-        "journey never qualified"
-    );
     assert!(stdout.contains("journey: all steps passed"));
 }
 
@@ -680,8 +667,6 @@ fn spec_files_cover_fhs() {
             "%dir /usr/share/doc/memveil/licenses",
             "/usr/share/bash-completion/completions/memveil",
             "/usr/share/zsh/vendor-completions/_memveil",
-            "%dir /var/lib/memveil",
-            "%dir /var/lib/memveil/receipts",
             "/usr/share/doc/memveil/licenses/crates/",
             "/usr/share/doc/memveil/licenses/toolchain/",
         ]

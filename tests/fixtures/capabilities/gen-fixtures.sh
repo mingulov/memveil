@@ -312,32 +312,15 @@ write_meta "$ROOT/malformed-release/meta.txt" "x86_64" "not-a-kernel-release" \
 mkdir -p "$ROOT/profiles-test"
 printf 'test-validated.json\n' > "$ROOT/profiles-test/manifest.txt"
 
-# Binding-selection fixtures. bound-host replays the narrow/ok
-# identity tree (single source of truth) under release 7.0.0-test;
 # ready-validated gains boot and notes files so the
-# hand-maintained test-validated.json note binds. The
-# *-bound-validated.json notes are hand-maintained like
-# test-validated.json; the profiles suites verify their hashes.
+# hand-maintained test-validated.json note binds.
 NARROW_OK="$ROOT/../narrow/ok"
-rm -rf "$ROOT/bound-host"
-mkdir -p "$ROOT/bound-host"
-cp -r "$NARROW_OK/." "$ROOT/bound-host/"
-write_meta "$ROOT/bound-host/meta.txt" "x86_64" "7.0.0-test" "0"
 mkdir -p "$ROOT/ready-validated/boot" "$ROOT/ready-validated/sys/kernel"
 cp "$NARROW_OK/boot/config-7.0.0-test" \
   "$ROOT/ready-validated/boot/config-7.0.0-34-generic"
 cp "$NARROW_OK/boot/vmlinuz-7.0.0-test" \
   "$ROOT/ready-validated/boot/vmlinuz-7.0.0-34-generic"
 cp "$NARROW_OK/sys/kernel/notes" "$ROOT/ready-validated/sys/kernel/notes"
-mkdir -p "$ROOT/profiles-bound" "$ROOT/profiles-bound-multi"
-cp "$ROOT/../../../profiles/linux-x86_64-7.0-reference.json" \
-  "$ROOT/profiles-bound/linux-x86_64-7.0-reference.json"
-cp "$ROOT/../../../profiles/linux-x86_64-7.0-reference.json" \
-  "$ROOT/profiles-bound-multi/linux-x86_64-7.0-reference.json"
-printf 'linux-x86_64-7.0-reference.json\ntest-bound-validated.json\n' \
-  > "$ROOT/profiles-bound/manifest.txt"
-printf 'linux-x86_64-7.0-reference.json\ntest-bound-multi.json\n' \
-  > "$ROOT/profiles-bound-multi/manifest.txt"
 
 # Narrow gate-shape selection fixture. The manifest and the
 # reference copy regenerate here; test-narrow-validated.json

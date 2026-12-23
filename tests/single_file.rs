@@ -137,27 +137,13 @@ fn single_file_runs_doctor_and_record_admission() {
         assert!(!err.contains("profiles"), "{args:?} {err}");
         let _ = std::fs::remove_dir_all(program.with_file_name("census"));
     }
-    let out = run(&program, &["bind-profile", "--output", "bound.json"]);
-    assert!(!stderr(&out).contains("profiles"), "{}", stderr(&out));
-    let err = stderr(&run(&program, &["qualify", "--output", "q"]));
-    assert!(err.contains("no object: pass --object PATH\n"), "{err}");
-    assert!(err.contains("release archive"), "{err}");
 }
 
 #[test]
 fn help_names_no_file_that_a_lone_program_lacks() {
     let program = Path::new(env!("CARGO_BIN_EXE_memveil"));
     for verb in [
-        "help",
-        "doctor",
-        "record",
-        "report",
-        "top",
-        "compare",
-        "activity",
-        "profile",
-        "qualify",
-        "bind-profile",
+        "help", "doctor", "record", "report", "top", "compare", "activity", "profile",
     ] {
         let text = stdout(&run(program, &[verb, "--help"]));
         assert!(!text.is_empty(), "{verb}");
@@ -277,17 +263,11 @@ fn a_directory_others_can_write_is_not_the_packaged_one() {
         let note = format!("memveil record: {why}");
         let said = text.lines().filter(|line| *line == note).count();
         assert_eq!(said, usize::from(ignored), "{text}");
-        // An output that exists ends these before any profile is judged.
+        // An output that exists ends this before any profile is judged.
         let here = tree.0.to_str().expect("utf-8");
-        for args in [
-            ["qualify", "--object", "no-such.o", "--output", here].as_slice(),
-            &["bind-profile", "--output", here],
-            &["top", "--output", here],
-        ] {
-            let text = stderr(&run(&program, args));
-            let note = format!("memveil {}: {why}", args[0]);
-            assert_eq!(text.lines().any(|line| line == note), ignored, "{text}");
-        }
+        let text = stderr(&run(&program, &["top", "--output", here]));
+        let note = format!("memveil top: {why}");
+        assert_eq!(text.lines().any(|line| line == note), ignored, "{text}");
     }
 }
 
@@ -316,7 +296,6 @@ fn an_unreadable_profiles_directory_says_what_to_do() {
                 "--output",
                 out,
             ],
-            &["qualify", "--object", "no-such.o", "--output", out],
         ] {
             let ran = run(&program, args);
             let text = stderr(&ran);
@@ -374,31 +353,6 @@ fn explicit_missing_directory_still_refuses() {
         vec!["doctor", "--profiles-dir", "missing"],
         vec!["record", "--profiles-dir", "missing", "--output", "out"],
         vec!["top", "--profiles-dir", "missing", "--output", "out"],
-        vec![
-            "bind-profile",
-            "--profiles-dir",
-            "missing",
-            "--output",
-            "out",
-        ],
-        vec![
-            "bind-profile",
-            "--profiles-dir",
-            "missing",
-            "--output",
-            "out",
-            "--profile",
-            "x",
-        ],
-        vec![
-            "qualify",
-            "--profiles-dir",
-            "missing",
-            "--output",
-            "out",
-            "--object",
-            "memveil",
-        ],
     ] {
         let out = run(&program, &args);
         assert_eq!(out.status.code(), Some(3), "{args:?} {}", stderr(&out));

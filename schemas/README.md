@@ -27,7 +27,6 @@ reader. Families version independently of the product and BPF wire version.
 | Report | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (observation summaries) | None (output only) |
 | Profile | 0.1.3 | None |
 | Doctor | 0.1.1 | None (output only) |
-| Receipt | 0.1.0 | None |
 | Policy | 0.3.0 (copy cap), 0.2.0 (exposure policy) | 0.1.0 (exposure policy) |
 
 Never reuse a schema number. Every session carries the integrity record
