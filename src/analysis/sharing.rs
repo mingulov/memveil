@@ -5,9 +5,12 @@ use super::shared_total::{identified_snp, next_step};
 use crate::model::{
     report::Report,
     session::Session,
-    sharing::{COMPARED, CROSSCHECK_REASONS, INCOMPLETE_REASONS, SharedRange, Sharing},
+    sharing::{
+        COMPARED, CROSSCHECK_REASONS, INCOMPLETE_REASONS, SharedRange, Sharer, Sharing, UNKNOWN,
+    },
     workload::WorkloadBoundary,
 };
+use std::collections::BTreeMap;
 
 /// The source that records shares and returns.
 pub(crate) const SOURCE: &str = "object-lineage";
@@ -21,6 +24,15 @@ pub(crate) struct Late {
     /// Bounds on the longest delay.
     pub lower_ns: u64,
     pub upper_ns: u64,
+}
+
+/// Ranges still shared when the recording ended, by who shared them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SharerGroup {
+    pub sharer: Sharer,
+    pub ranges: u64,
+    /// Pages known to be still shared.
+    pub pages: u64,
 }
 
 /// The ranges when they can be relied on.
@@ -74,6 +86,36 @@ pub(crate) fn not_given_back(s: &Sharing) -> Result<Vec<&SharedRange>, &'static 
         return Err(FAILED_CALL);
     }
     Ok(kept)
+}
+
+/// [`not_given_back`] grouped by function and module, most pages first. The
+/// order does not depend on the order of the calls.
+pub(crate) fn by_sharer(s: &Sharing) -> Result<Vec<SharerGroup>, &'static str> {
+    let mut groups: BTreeMap<_, SharerGroup> = BTreeMap::new();
+    for range in not_given_back(s)? {
+        let sharer = range.sharer.clone().unwrap_or_else(|| Sharer {
+            function: UNKNOWN.into(),
+            module: None,
+            module_loaded_at_end: None,
+            reason: "stack-not-read".into(),
+        });
+        let key = (
+            sharer.function.clone(),
+            sharer.module.clone(),
+            sharer.reason.clone(),
+        );
+        let group = groups.entry(key).or_insert(SharerGroup {
+            sharer,
+            ranges: 0,
+            pages: 0,
+        });
+        group.ranges += 1;
+        group.pages += kept_pages(s, range);
+    }
+    let mut out: Vec<_> = groups.into_values().collect();
+    // Stable: equal sizes stay in the order of their names.
+    out.sort_by_key(|group| std::cmp::Reverse(group.pages));
+    Ok(out)
 }
 
 /// What was shared before the workload ended and came back after it.
@@ -200,6 +242,7 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
             ),
             pages => not_given_back.add(DOUBTFUL, pages),
         }
+        not_given_back.sharers = by_sharer(s).ok();
         not_given_back.observed("shared-while-recording-and-not-returned");
         if kept.is_empty() {
             not_given_back.outcome = "measured-zero";

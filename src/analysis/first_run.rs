@@ -4,6 +4,7 @@
 use super::profile_copy::{CopyReadout, CopyRefusal};
 use super::shared_total::{NOT_COUNTED, NOT_COUNTED_ELSEWHERE, next_step, shared_total};
 use super::sharing;
+use super::sharing::SharerGroup;
 use crate::capture::{block_facts, buffer_ledger::BF_SOURCE};
 use crate::model::{
     exposure::{AGGREGATE, BLOCK_SCANNER, BaselineSample, CoverageSource, SOURCE_REASONS},
@@ -38,6 +39,8 @@ pub(crate) struct AssessmentRow {
     pub devices: Option<Vec<BlockDevice>>,
     /// Set only on the shared row: why it has no parts.
     pub no_split: Option<&'static str>,
+    /// Set only on `not-given-back`.
+    pub sharers: Option<Vec<SharerGroup>>,
 }
 
 impl AssessmentRow {
@@ -59,6 +62,7 @@ impl AssessmentRow {
             profile: None,
             devices: None,
             no_split: None,
+            sharers: None,
         }
     }
 

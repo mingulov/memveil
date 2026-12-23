@@ -169,8 +169,42 @@ sudo "$MV" report --assessment "$work/shared"
 | `page-table-check` | Whether the calls explain the net change in the page tables between the first and the last sweep, or by how many pages they differ. |
 
 "Not given back" is a fact, not a fault: a driver keeps shared memory while it
-works. The rows do not say who shared the memory, and memory shared before the
-recording that did not come back appears only in `shared-with-host`.
+works. Memory shared before the recording that did not come back appears only in
+`shared-with-host`.
+
+`not-given-back` also lists where the shares were called from, most pages first:
+
+```text
+not-given-back: observed [guest-wide.pages-shared-while-recording] ranges=3 pages=11 pages-with-a-failed-return=0
+  called from example_ring_alloc [example_net]: ranges=2 pages=8
+    the module that shared this is no longer loaded
+  called from vring_alloc_queue: ranges=1 pages=3
+```
+
+The name is the first kernel function in the call stack that is not a common
+layer such as `dma_alloc_attrs` or `set_memory_decrypted`. In brackets is the
+first module in the stack; without brackets there is none. It says where the
+call came from, not why. The text lists ten callers, the JSON all of them in
+`sharers`. A module that was unloaded and loaded again counts as loaded.
+
+A name that is in doubt is `unknown`, with a reason. The pages are counted all
+the same:
+
+| Reason | Meaning |
+|---|---|
+| `names-refused-by-the-kernel` | This kernel does not let the recorder read call stacks here. |
+| `stack-not-read` | The call stack could not be read for this share. |
+| `stack-not-kept` | More than 1024 different call stacks were seen, or this one could not be read back. |
+| `stack-too-deep` | The stack has more callers than are read: 16, or fewer with a low `kernel.perf_event_max_stack`. The first module can be beyond them. |
+| `symbol-not-found` | A caller has no name in the kernel's symbol table. |
+| `name-not-plain` | A name has unusual characters or is too long. |
+| `only-shared-layers` | Only common layers are in the stack. |
+| `module-function-not-known` | The module is known. The function is start-up or exit code, for which the kernel prints a common name. |
+
+`module unknown` with a reason means that the function is known, and that a
+module further up may be missing. Start-up code of a module is gone by the end
+of its loading, so its shares can carry the name of a neighbouring function of
+the same module.
 
 Any gap makes a row `unknown` with the reason and no number:
 

@@ -3,10 +3,12 @@
 use crate::analysis::first_run::{AssessmentRow, BlockDevice, SHARED_WITH_HOST};
 use crate::analysis::journal_conversions::JournalOpen;
 use crate::analysis::shared_total::closing_row;
+use crate::analysis::sharing::SharerGroup;
 use crate::capture::direct_map::TRAVERSAL_SOURCE_ID;
 use crate::model::exposure::{CoverageSource, DETAIL, PolicyResult, SOURCE_CAPABILITIES, TERMINAL};
 use crate::model::report::Report;
 use crate::model::session::Session;
+use crate::model::sharing::{NAMED, UNKNOWN};
 use crate::model::workload::{BOUNDARY_CLOCK, WorkloadBoundary};
 use crate::render::text::journal_open_time;
 use crate::render::{escape_json as q, escape_text};
@@ -45,6 +47,65 @@ fn device_text(d: &BlockDevice) -> String {
         .as_ref()
         .map_or_else(String::new, |why| format!(", {why}"));
     format!("{} on {} ({}{why})", d.role, d.device, d.fstype)
+}
+
+/// Most callers listed as text; JSON lists all.
+const SHARERS_SHOWN: usize = 10;
+
+fn sharers_json(groups: &[SharerGroup]) -> String {
+    let null = || "null".to_string();
+    let rows: Vec<String> = groups
+        .iter()
+        .map(|g| {
+            format!(
+                "{{\"function\":{},\"module\":{},\"module_loaded_at_end\":{},\"reason\":{},\"ranges\":\"{}\",\"pages\":\"{}\"}}",
+                q(&g.sharer.function),
+                g.sharer.module.as_deref().map_or_else(null, q),
+                g.sharer.module_loaded_at_end.map_or_else(null, |b| b.to_string()),
+                q(&g.sharer.reason),
+                g.ranges,
+                g.pages
+            )
+        })
+        .collect();
+    format!(",\"sharers\":[{}]", rows.join(","))
+}
+
+fn sharers_text(groups: &[SharerGroup]) -> String {
+    let e = escape_text;
+    let (shown, rest) = groups.split_at(groups.len().min(SHARERS_SHOWN));
+    let mut out = String::new();
+    for g in shown {
+        let s = &g.sharer;
+        write!(out, "\n  called from {}", e(&s.function)).unwrap();
+        if let Some(module) = &s.module {
+            write!(out, " [{}]", e(module)).unwrap();
+        }
+        if s.reason != NAMED {
+            let what = if s.function == UNKNOWN {
+                ""
+            } else {
+                "module unknown: "
+            };
+            write!(out, " ({what}{})", e(&s.reason)).unwrap();
+        }
+        write!(out, ": ranges={} pages={}", g.ranges, g.pages).unwrap();
+        if s.module_loaded_at_end == Some(false) {
+            out.push_str("\n    the module that shared this is no longer loaded");
+        }
+    }
+    if !rest.is_empty() {
+        let sum = |of: fn(&SharerGroup) -> u64| rest.iter().map(of).sum::<u64>();
+        write!(
+            out,
+            "\n  and {} more callers: ranges={} pages={}",
+            rest.len(),
+            sum(|g| g.ranges),
+            sum(|g| g.pages)
+        )
+        .unwrap();
+    }
+    out
 }
 
 fn size_text(bytes: u128) -> String {
@@ -324,6 +385,9 @@ pub(crate) fn render(
             if let Some(why) = row.no_split {
                 write!(out, ",\"no_split\":{}", q(why)).unwrap();
             }
+            if let Some(sharers) = &row.sharers {
+                out.push_str(&sharers_json(sharers));
+            }
             out.push('}');
         }
         out.push_str("],\"policy\":");
@@ -445,6 +509,7 @@ pub(crate) fn render(
                     write!(out, "\n  {state}: {}", names.join("; ")).unwrap();
                 }
             }
+            out.push_str(&sharers_text(row.sharers.as_deref().unwrap_or_default()));
             writeln!(
                 out,
                 "\n  Evidence: {}; reason: {}. Next: {}",

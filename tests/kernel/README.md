@@ -167,6 +167,10 @@ make -C /path/to/guest/kernel/build M="$PWD/tests/kernel" memveil_shared_witness
 python3 tests/kernel/test_shared_witness.py
 ```
 
+`tools/vm-sweep --witness` loads it in a throwaway guest. It compares the
+sweep with these counts, and checks that a recording names this module, also
+after it was unloaded.
+
 The build asks the kernel tree whether modules can call `cc_mkdec()` and
 falls back to `sme_me_mask`; it does not look at the kernel version.
 

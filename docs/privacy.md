@@ -83,6 +83,11 @@ activity on the recording machine.
   covered, how many came back or failed to, and the times of
   the share and its last return. Rows follow the order of the
   calls and carry an opaque name (`r-1`).
+- For each of those shares, who made it: the name of a kernel
+  function, the name of the first kernel module in the call
+  stack, and whether that module was still loaded at the end.
+  Addresses and offsets are not stored. The names tell which
+  drivers the guest uses, including modules of your own.
 
 ## In memory only
 
@@ -90,11 +95,20 @@ Page numbers may be held in memory while recording and are
 never stored, logged or shown. `object-lifetimes` needs them
 to match a return with its share, and needs the start of the
 kernel's direct map to compare the calls with the page tables.
-Only page counts, times and a verdict leave the recorder.
+Only page counts, times, names and a verdict leave the recorder.
 They show how calls relate, not where the pages are: a share
 with fewer new pages than its call named overlaps an earlier
 one, and shares whose last return has the same time were
 returned by one call, so they lie within its page count.
+
+To name who shared memory, a probe takes the addresses of up to
+17 callers inside the kernel, and the kernel turns 16 of them into
+text. A caller without a symbol comes out as an address: such
+text stays in memory, is dropped, and gives the reason
+`symbol-not-found`. So does every name that is not made of plain
+letters, digits, `_`, `.` or, for a module, `-` (`name-not-plain`).
+The list of loaded modules is read once at the end, and only the
+answer for the named modules is kept.
 
 ## Never persisted
 

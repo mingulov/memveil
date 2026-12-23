@@ -393,3 +393,161 @@ fn unproved_captures_and_other_guests_withhold_everything() {
     assert_eq!(got[2].1, "workload-end-not-recorded");
     assert_eq!(got[0].0, "observed");
 }
+
+/// `range`, shared by `function` in `module`.
+fn shared_by(
+    mut range: SharedRange,
+    function: &str,
+    module: Option<&str>,
+    reason: &str,
+) -> SharedRange {
+    range.sharer = Some(Sharer {
+        function: function.into(),
+        module: module.map(str::to_string),
+        module_loaded_at_end: module.map(|name| name != "gone_module"),
+        reason: reason.into(),
+    });
+    range
+}
+
+fn open(pages: u64) -> SharedRange {
+    range(pages, 0, (100, 110), None)
+}
+
+/// Two sharers of the same size, one with two ranges, one not named, one
+/// that took everything back.
+fn several() -> Vec<SharedRange> {
+    vec![
+        shared_by(open(2), "vring_alloc_queue", None, "named"),
+        shared_by(open(3), "gve_alloc", Some("gone_module"), "named"),
+        shared_by(
+            range(4, 1, (120, 130), Some((300, 310))),
+            "snp_msg_alloc",
+            Some("sev_guest"),
+            "named",
+        ),
+        shared_by(open(1), "gve_alloc", Some("gone_module"), "named"),
+        shared_by(open(2), "vring_alloc_queue", None, "stack-too-deep"),
+        shared_by(
+            range(9, 9, (120, 130), Some((300, 310))),
+            "returned_all",
+            None,
+            "named",
+        ),
+        open(1),
+    ]
+}
+
+#[test]
+fn open_ranges_are_grouped_by_who_shared_them() {
+    let of = |ranges: Vec<SharedRange>| {
+        let groups = by_sharer(&sharing(ranges)).expect("complete");
+        groups
+            .into_iter()
+            .map(|g| {
+                let s = g.sharer;
+                (s.function, s.module, s.reason, g.ranges, g.pages)
+            })
+            .collect::<Vec<_>>()
+    };
+    let row = |f: &str, m: Option<&str>, r: &str, n, p| {
+        (f.to_string(), m.map(str::to_string), r.to_string(), n, p)
+    };
+    let want = [
+        row("gve_alloc", Some("gone_module"), "named", 2, 4),
+        row("snp_msg_alloc", Some("sev_guest"), "named", 1, 3),
+        // A module that is not known is not "no module".
+        row("vring_alloc_queue", None, "named", 1, 2),
+        row("vring_alloc_queue", None, "stack-too-deep", 1, 2),
+        row("unknown", None, "stack-not-read", 1, 1),
+    ];
+    assert_eq!(of(several()), want);
+    let mut other_way = several();
+    other_way.reverse();
+    assert_eq!(of(other_way), want);
+    // What withholds the ranges withholds who shared them.
+    let mut s = sharing(several());
+    s.crosscheck = "differs".into();
+    assert_eq!(by_sharer(&s), Err("page-tables-differ"));
+}
+
+fn rendered(sharing: Sharing, json: bool) -> String {
+    let (rep, session) = pair(Some(sharing));
+    crate::render::assessment::render(&rep, &session, &rows(&rep, &session), json, false)
+}
+
+#[test]
+fn assessment_says_where_open_ranges_were_called_from() {
+    let text = rendered(sharing(several()), false);
+    let from = text.find("not-given-back:").expect("row");
+    let row = &text[from..from + text[from..].find("Evidence:").expect("end")];
+    let lines: Vec<&str> = row.lines().skip(1).map(str::trim_start).collect();
+    assert_eq!(
+        lines[..6],
+        [
+            "called from gve_alloc [gone_module]: ranges=2 pages=4",
+            "the module that shared this is no longer loaded",
+            "called from snp_msg_alloc [sev_guest]: ranges=1 pages=3",
+            "called from vring_alloc_queue: ranges=1 pages=2",
+            "called from vring_alloc_queue (module unknown: stack-too-deep): ranges=1 pages=2",
+            "called from unknown (stack-not-read): ranges=1 pages=1",
+        ]
+    );
+    let json = rendered(sharing(several()), true);
+    assert!(json.contains(concat!(
+        r#""sharers":[{"function":"gve_alloc","module":"gone_module","#,
+        r#""module_loaded_at_end":false,"reason":"named","ranges":"2","pages":"4"},"#
+    )));
+    assert!(json.contains(concat!(
+        r#"{"function":"unknown","module":null,"module_loaded_at_end":null,"#,
+        r#""reason":"stack-not-read","ranges":"1","pages":"1"}]"#
+    )));
+    assert_eq!(json.matches("\"sharers\"").count(), 1);
+}
+
+#[test]
+fn module_state_not_known_says_nothing_about_it() {
+    let mut one = shared_by(open(1), "f_a", Some("m_a"), "named");
+    one.sharer.as_mut().unwrap().module_loaded_at_end = None;
+    let mut inner = shared_by(open(1), "unknown", Some("m_b"), "module-function-not-known");
+    inner.sharer.as_mut().unwrap().module_loaded_at_end = Some(true);
+    let text = rendered(sharing(vec![one, inner]), false);
+    assert!(text.contains("called from f_a [m_a]: ranges=1"));
+    assert!(text.contains("called from unknown [m_b] (module-function-not-known): ranges=1"));
+    assert!(!text.contains("no longer loaded"));
+}
+
+#[test]
+fn a_long_list_of_sharers_is_cut_in_the_text_only() {
+    let many: Vec<_> = (0..12)
+        .map(|i| shared_by(open(20 - i), &format!("caller_{i}"), None, "named"))
+        .collect();
+    let text = rendered(sharing(many.clone()), false);
+    assert_eq!(text.matches("called from").count(), 10);
+    assert!(text.contains("and 2 more callers: ranges=2 pages=19\n"));
+    let json = rendered(sharing(many), true);
+    assert_eq!(json.matches("\"function\"").count(), 12);
+}
+
+#[test]
+fn names_are_untrusted_text() {
+    // The parser refuses such a name; the renderer does not rely on it.
+    let mut row = AssessmentRow::new("not-given-back", RECORDED, CALLS, "");
+    row.sharers = Some(vec![SharerGroup {
+        sharer: Sharer {
+            function: "f\u{1b}[2J\nx\"".into(),
+            module: Some("m\u{1b}]0;t\u{7}".into()),
+            module_loaded_at_end: Some(false),
+            reason: "named".into(),
+        },
+        ranges: 1,
+        pages: 1,
+    }]);
+    let (rep, session) = pair(None);
+    for json in [false, true] {
+        let out = crate::render::assessment::render(&rep, &session, &[row.clone()], json, false);
+        assert!(out.contains("[2J"), "shown: {out}");
+        assert!(!out.contains(['\u{1b}', '\u{7}']) && !out.contains("[2J\n"));
+        assert!(!json || out.contains(r#"[2J\nx\""#));
+    }
+}
