@@ -3885,18 +3885,250 @@ fn class_only_violation_survives_unresolved_scope() {
     };
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(only(&out.results).result, "violates");
-    // A source without a row has no profile to match: the rule
-    // is inconclusive and still names the miss.
+    // Sources without a row change nothing: there is no evidence
+    // whose profile could be wrong.
     let input = input_bundle(true, true, &[SOURCE], vec![], vec![object("tok-1", "live")]);
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
-    assert_eq!(result.result, "inconclusive");
-    assert!(
-        result.reason.contains("capture binding missing")
-            && result.reason.contains("1 missing 'released'"),
-        "{}",
-        result.reason
-    );
+    assert_eq!(result.result, "violates");
+    assert_eq!(result.evidence_ids, vec!["obj-tok-1-1".to_string()]);
+}
+
+/// Rules of every kind that can reason over a source other than
+/// the one with evidence: selector, and whether it is an
+/// obligation.
+const WIDE_RULES: [(&[(&str, &str)], bool); 4] = [
+    (&[("semantics", "request")], false),
+    (&[("peer_class", "host-hypervisor")], false),
+    (&[("clock_domain", CLOCK)], false),
+    (&[("object_class", "queue")], true),
+];
+
+fn rule_policy(selector: &[(&str, &str)], obligation: bool) -> crate::model::policy::Policy {
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].selector = selector
+        .iter()
+        .map(|(field, value)| (field.to_string(), value.to_string()))
+        .collect();
+    if obligation {
+        policy.exceptions.clear();
+        policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+            status: "released".to_string(),
+            within: None,
+            clock: None,
+        });
+    }
+    policy
+}
+
+/// One usable source, and what the recording holds for a second one.
+fn scope_beside(other: &str, row: Option<Option<&str>>, usable: bool) -> VerifiedScope {
+    let mut profiles = vec![(SOURCE.to_string(), Some("synthetic-offline".to_string()))];
+    let mut rows = vec![evidence(SOURCE, true)];
+    if let Some(profile) = row {
+        profiles.push((other.to_string(), profile.map(str::to_string)));
+        rows.push(evidence(other, usable));
+    }
+    VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        &seal_report(true),
+        "complete_for_scope",
+        Some(0),
+        true,
+        "ordinary-linux".to_string(),
+        profiles,
+        rows,
+    )
+    .expect("scope attests")
+}
+
+/// The profile of a source without usable evidence never hides a
+/// violation, whether the source is required or not.
+#[test]
+fn source_without_usable_evidence_never_blocks_a_violation() {
+    let other = "sharing-census";
+    for (selector, obligation) in WIDE_RULES {
+        for required in [false, true] {
+            for row in [
+                None,
+                Some(None),
+                Some(Some("other-profile")),
+                Some(Some("synthetic-offline")),
+            ] {
+                let mut policy = rule_policy(selector, obligation);
+                if required {
+                    policy.required_sources.push(other.to_string());
+                }
+                let input = EvalInput {
+                    scope: scope_beside(other, row, false),
+                    facts: vec![fact("ev-9", "host-hypervisor")],
+                    objects: vec![object("tok-1", "live")],
+                };
+                let out = evaluate(&policy, &input).expect("evaluate");
+                let result = only(&out.results);
+                assert_eq!(
+                    result.result, "violates",
+                    "{selector:?} required={required} row={row:?}: {}",
+                    result.reason
+                );
+            }
+        }
+    }
+}
+
+/// A usable source still blocks every rule that reasons over it
+/// when either side has no profile, the rows disagree or the
+/// profiles differ.
+#[test]
+fn usable_source_without_a_matching_profile_blocks() {
+    let other = "sharing-census";
+    let no_profile = |scope: &mut VerifiedScope| {
+        scope.source_profiles.retain(|(source, _)| source != other);
+    };
+    for (selector, obligation) in WIDE_RULES {
+        for (case, cause) in [
+            ("authored", "authored binding missing"),
+            ("capture", "capture binding missing"),
+            ("ambiguous", "ambiguous across rows"),
+            ("mismatch", "profile mismatch"),
+        ] {
+            let mut policy = rule_policy(selector, obligation);
+            if case == "authored" {
+                policy.source_profiles.retain(|(source, _)| source != other);
+            }
+            let profile = match case {
+                "ambiguous" => None,
+                "mismatch" => Some("other-profile"),
+                _ => Some("synthetic-offline"),
+            };
+            let mut scope = scope_beside(other, Some(profile), true);
+            if case == "capture" {
+                no_profile(&mut scope);
+            }
+            let input = EvalInput {
+                scope,
+                facts: vec![fact("ev-9", "host-hypervisor")],
+                objects: vec![object("tok-1", "live")],
+            };
+            let out = evaluate(&policy, &input).expect("evaluate");
+            let result = only(&out.results);
+            assert_eq!(result.result, "inconclusive", "{selector:?} {case}");
+            assert!(
+                result
+                    .reason
+                    .contains(&format!("binding blocked for '{other}' ({cause})")),
+                "{selector:?}: {}",
+                result.reason
+            );
+            assert!(result.reason.contains("; 1 "), "{}", result.reason);
+        }
+    }
+}
+
+/// An absent source never lets a rule pass: every kind of rule
+/// stays inconclusive, or unavailable when the source is required,
+/// with no record, an admitted record or an object that conforms.
+#[test]
+fn absent_source_never_passes_any_rule_kind() {
+    let kinds: [(&[(&str, &str)], bool); 8] = [
+        (&[("source_id", "sharing-census")], false),
+        (&[("capability", "census")], false),
+        (
+            &[("capability", "census"), ("source_id", "sharing-census")],
+            false,
+        ),
+        (&[("semantics", "request")], false),
+        (&[("peer_class", "host-device")], false),
+        (&[("object_class", "queue")], true),
+        (&[("source_id", "sharing-census")], true),
+        (
+            &[("object_class", "queue"), ("source_id", "sharing-census")],
+            true,
+        ),
+    ];
+    for (selector, obligation) in kinds {
+        // Every other source is complete and bound, so the absent
+        // one is the only thing between the rule and a pass.
+        for row in [false, true] {
+            for authored in ["synthetic-offline", "other-profile"] {
+                for required in [false, true] {
+                    for records in [false, true] {
+                        let mut policy = rule_policy(selector, obligation);
+                        bind_all(&mut policy);
+                        bind(&mut policy, "sharing-census", authored);
+                        if required {
+                            policy.required_sources.push("sharing-census".to_string());
+                        }
+                        let rows: Vec<(&str, bool, bool)> = EXPOSURE_SOURCES
+                            .iter()
+                            .filter(|source| row || **source != "sharing-census")
+                            .map(|source| {
+                                let here = *source != "sharing-census";
+                                (*source, here, here)
+                            })
+                            .collect();
+                        let input = EvalInput {
+                            scope: scope_bundle_detail(true, true, &rows),
+                            facts: if records {
+                                vec![fact("ev-1", "host-device")]
+                            } else {
+                                vec![]
+                            },
+                            objects: if records {
+                                vec![object("tok-1", "released")]
+                            } else {
+                                vec![]
+                            },
+                        };
+                        let out = evaluate(&policy, &input).expect("evaluate");
+                        let want = if required {
+                            "unavailable"
+                        } else {
+                            "inconclusive"
+                        };
+                        assert_eq!(
+                            only(&out.results).result,
+                            want,
+                            "{selector:?} row={row} authored={authored} records={records}"
+                        );
+                        assert_eq!(strict_exit(&out.overall), 4);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A rule over a missing required source and a source with another
+/// profile names both.
+#[test]
+fn unavailable_reason_names_the_blocked_binding() {
+    for obligation in [false, true] {
+        let mut policy = if obligation {
+            obligation_policy(SOURCE, "queue", "released", None, 0)
+        } else {
+            parse_policy_text(CLOSED_POLICY).expect("parse")
+        };
+        policy.required_sources = vec![SOURCE.to_string(), "sharing-census".to_string()];
+        bind(&mut policy, SOURCE, "other-profile");
+        let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+        let out = evaluate(&policy, &input).expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, "unavailable");
+        for part in [
+            "required sources unavailable: [sharing-census]",
+            "binding blocked for 'dma-virtio-paths' (profile mismatch)",
+        ] {
+            assert!(result.reason.contains(part), "{}", result.reason);
+        }
+        // The missing source itself is not a blocked binding.
+        assert!(
+            !result.reason.contains("for 'sharing-census'"),
+            "{}",
+            result.reason
+        );
+    }
 }
 
 #[test]

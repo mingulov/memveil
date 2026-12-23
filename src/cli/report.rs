@@ -1149,8 +1149,13 @@ fn report_failed(prefix: &str, detail: &str) -> i64 {
 /// current one.
 fn report_policy_failed(detail: &str) -> i64 {
     let failed = report_failed("memveil report: ", detail);
-    if failed != EXIT_INVALID || !detail.starts_with("invalid policy: bad-version: schema_version ")
-    {
+    let old_form = [
+        "invalid policy: bad-version: schema_version ",
+        "invalid policy: single-profile: ",
+    ]
+    .iter()
+    .any(|start| detail.starts_with(start));
+    if failed != EXIT_INVALID || !old_form {
         return failed;
     }
     // Fixed text: the page keeps its directory.

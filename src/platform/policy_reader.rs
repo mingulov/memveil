@@ -594,6 +594,20 @@ fn plain_note(
 
 fn build_policy(root: &Json) -> Result<Policy, ReadError> {
     let top = obj(root, "policy")?;
+    // The version comes first: the known keys depend on it.
+    if text(field(top, "schema", "policy")?, "schema")? != POLICY_SCHEMA {
+        return Err(ReadError::new(
+            "bad-version",
+            "schema must be \"policy\"".to_string(),
+        ));
+    }
+    let version = text(field(top, "schema_version", "policy")?, "schema_version")?;
+    if version != POLICY_SCHEMA_VERSION {
+        return Err(ReadError::new(
+            "bad-version",
+            format!("schema_version must be {POLICY_SCHEMA_VERSION:?}"),
+        ));
+    }
     unknown_fields(
         top,
         &[
@@ -612,19 +626,6 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         ],
         "policy",
     )?;
-    if text(field(top, "schema", "policy")?, "schema")? != POLICY_SCHEMA {
-        return Err(ReadError::new(
-            "bad-version",
-            "schema must be \"policy\"".to_string(),
-        ));
-    }
-    let version = text(field(top, "schema_version", "policy")?, "schema_version")?;
-    if version != POLICY_SCHEMA_VERSION {
-        return Err(ReadError::new(
-            "bad-version",
-            format!("schema_version must be {POLICY_SCHEMA_VERSION:?}"),
-        ));
-    }
     let policy_id = identifier(field(top, "policy_id", "policy")?, "policy_id")?;
     // Scope identity reads as text; the model backstop owns its
     // shape, like every structural check.
@@ -634,6 +635,13 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
     // shapes and vocabularies, so file and code-built
     // policies report the same first code in document order.
     let platform = text(field(applies, "platform", "applies_to")?, "platform")?.to_string();
+    // Its own code: the report says what to write instead.
+    if applies.iter().any(|(key, _)| key == "profile") {
+        return Err(ReadError::new(
+            "single-profile",
+            "applies_to carries unknown field \"profile\"".to_string(),
+        ));
+    }
     unknown_fields(applies, &["platform", "source_profiles"], "applies_to")?;
     let bindings = obj(
         field(applies, "source_profiles", "applies_to")?,

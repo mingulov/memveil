@@ -51,12 +51,17 @@
 - An exposure policy has one format, 0.2.0, with a profile for each source. A
   policy file 0.1.0 is refused with exit 2. Change `schema_version` to `0.2.0`
   and replace `"profile": "P"` in `applies_to` with
-  `"source_profiles": {"SOURCE": "P"}`, one entry for each source that the
-  rules use. A profile that does not match no longer refuses the whole report:
-  the rules over that source are `inconclusive`, and `--strict` exits 4.
-- A missing required source no longer hides a proved violation in a policy
-  0.2.0. The rule is `violates` with the missing source named, not
-  `unavailable`, and `--strict` exits 5.
+  `"source_profiles": {"SOURCE": "P"}`: one entry for each source in
+  `required_sources`, and one for each other source that a rule covers. A rule
+  covers its `source_id`, or all sources of its `capability`, or all sources
+  when it names neither. A profile that does not match no longer refuses the
+  whole report. A rule over that source is `inconclusive`, or `unavailable` if
+  a required source is missing as well; for a required source this holds for
+  every rule. `--strict` then exits 4, or 5 if another rule is violated.
+- A source without usable evidence no longer hides a proved violation in a
+  policy 0.2.0. The rule is `violates` and `--strict` exits 5; a missing
+  required source is still named. Without a violation such a rule stays
+  `inconclusive` or `unavailable`, as before.
 
 ## 0.6.0 - What the host can read, on one screen
 

@@ -24,12 +24,12 @@ fn five_authored_examples_preserve_scope_and_missing_evidence() {
         }
     }
     let _cleanup = Cleanup(temp.clone());
-    for (name, sources, expected) in [
-        ("cleanup-quarantine", 1, "unavailable"),
-        ("healthy-sharing", 1, "unavailable"),
-        ("incomplete-observation", 2, "unavailable"),
-        ("pre-attach-baseline", 1, "inconclusive"),
-        ("seeded-sharing", 1, "unavailable"),
+    for (name, sources, expected, observed) in [
+        ("cleanup-quarantine", 1, "unavailable", false),
+        ("healthy-sharing", 1, "unavailable", false),
+        ("incomplete-observation", 2, "unavailable", true),
+        ("pre-attach-baseline", 1, "inconclusive", true),
+        ("seeded-sharing", 1, "unavailable", false),
     ] {
         let authored = root
             .join("examples/exposure")
@@ -64,11 +64,11 @@ fn five_authored_examples_preserve_scope_and_missing_evidence() {
                     "{name}: {out}"
                 );
                 assert!(!out.contains("\"result\": \"conforms\""));
-                // The placeholder matches no source; a missing
-                // source is named before its profile is compared.
+                // The placeholder matches no source. Only a
+                // required source that the capture has can mismatch.
                 assert_eq!(
                     out.contains("(profile mismatch)"),
-                    !pinned && expected == "inconclusive",
+                    !pinned && observed,
                     "{name}: {out}"
                 );
             }
