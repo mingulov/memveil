@@ -53,11 +53,9 @@ matter their version.
 - Rollback reinstalls the older package; a
   rerun of a release tag never replaces
   published files (rollback is a new tag).
-- A release is supported until the next minor
-  release supersedes it; 0.1.x versions are
-  development prereleases with no long-term
-  branch. End of life is announced in the
-  release notes of the superseding release.
+- Only the newest release is supported. A fix
+  comes in a new release; there is no long-term
+  branch.
 
 ## Capture retention
 
@@ -72,10 +70,11 @@ newer qualified run supersedes them.
 
 ## Security response
 
-Report vulnerabilities privately to the
-maintainer address recorded in the package
-metadata (Debian control `Maintainer` field;
-currently Denis Mingulov
+Report vulnerabilities privately through the
+[form on GitHub](https://github.com/mingulov/memveil/security/advisories/new),
+or to the maintainer address recorded in the
+package metadata (Debian control `Maintainer`
+field; currently Denis Mingulov
 <denis@mingulov.com>). Do not file public
 issues for unpatched disclosures. Each report
 gets a private fix with a regression test, a

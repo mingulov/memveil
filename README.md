@@ -69,7 +69,10 @@ faults: a driver keeps shared memory while it works.
 - **Everything that is shared.** The kernel can reach the same memory through
   more than one address. MemVeil reads the main list, the direct map. Memory
   that is marked as shared only under another address can be missing from the
-  total.
+  total. So can memory that the kernel maps as shared with `memremap()`: that
+  makes no call that MemVeil watches.
+- **What is left in the bounce pool.** The part that is not in use is shared too,
+  and still holds old data until something overwrites it.
 - **Whether network traffic is encrypted.** The kernel cannot see that.
 
 A number that MemVeil cannot be sure of is shown as `unknown` with the reason,
@@ -89,9 +92,22 @@ Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not sup
   Azure confidential VMs. The program gives no total there, says why, and shows
   the rest.
 - **An ordinary VM** has no memory encryption: the host can read all of it. The
-  program says that too.
+  program says that in one line. On a machine that is no VM it says that there is
+  no host. It lists the disks on both.
 
 [Support](docs/support.md) lists the kernels and what was compared on each.
+
+## Is this more than a bpftrace script?
+
+One line shows which kernel code shares memory from now on, in pages of 4 KiB:
+
+```sh
+sudo bpftrace -e 'fentry:set_memory_decrypted { @[kstack(8)] = sum(args->numpages); }'
+```
+
+If that is your question, use it. It does not show how much is shared in total,
+what was shared before it started, what was given back, or the disks.
+`memveil shared` shows these where it is supported, and says what it does not know.
 
 ## Get it
 

@@ -132,7 +132,10 @@ reason and only the total and the kernel image are shown:
 The row does not cover everything the host can read:
 
 - Memory shared only through another mapping than the direct map and the kernel
-  image is not counted.
+  image is not counted. An example is memory that the kernel maps as shared with
+  `memremap()`; it makes no call that MemVeil watches either.
+- The slots of the bounce pool that are not in use are shared too, and still hold
+  old data until something overwrites them.
 - The row reads the guest's own page tables, not the host's page state.
 
 When the evidence does not carry a total, the row is `unknown` with one of
@@ -309,7 +312,8 @@ sudo ./bin/memveil shared -- ./my-workload
 This records while the command runs and for a while after. The screen then says
 what was shared during the recording and not given back, and what came back
 after the command ended. These lines need root and an AMD SEV-SNP guest that is
-not on Hyper-V. See [what can the host read](shared.md).
+not on Hyper-V. A machine without memory encryption gets one line instead. See
+[what can the host read](shared.md).
 
 A mapping can outlive its original file descriptor. This is a guest resource
 lifetime, not proof of page residence, physical sharing or host access.

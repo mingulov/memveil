@@ -3,19 +3,18 @@
 
 ## Supported versions
 
-A release is supported until the next minor release
-supersedes it (see [policy](docs/policy.md)). The
-0.1.x line are development prereleases; end of life
-is announced in the release notes of the superseding
-release.
+Only the newest [release](https://github.com/mingulov/memveil/releases)
+is supported. A fix comes in a new release, not in
+an older one (see [policy](docs/policy.md)).
 
 ## Reporting a vulnerability
 
-Report privately to the maintainer address recorded
-in the package metadata (Debian control `Maintainer`
-field; currently Denis Mingulov
-<denis@mingulov.com>). Do not file public issues
-for unpatched disclosures.
+Report privately through the
+[form on GitHub](https://github.com/mingulov/memveil/security/advisories/new),
+or to the maintainer address recorded in the package
+metadata (Debian control `Maintainer` field;
+currently Denis Mingulov <denis@mingulov.com>). Do
+not file public issues for unpatched disclosures.
 
 Each report gets a private fix with a regression
 test, a release-notes entry crediting the reporter
