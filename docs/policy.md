@@ -127,6 +127,7 @@ without a home is removed, not shipped.
 
 | Verb | Help | Doc home |
 | --- | --- | --- |
+| `shared` | `shared --help` | [what the host can read](shared.md) |
 | `record` | `record --help` | [recording selection](recording-selection.md), [profiles](profiles.md) |
 | `report` | `report --help` | [format compatibility](format-compatibility.md), [oracles](oracles.md) |
 | `top` | `top --help` | [quickstart](quickstart.md), [recording selection](recording-selection.md) |

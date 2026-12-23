@@ -3,6 +3,12 @@
 
 ## Unreleased
 
+`sudo memveil shared` answers on one screen what memory the host can read, what
+was given back or came back late, and what is not known, with the reason. `--
+COMMAND` records while a command runs, as the user who called `sudo`; its words
+are never stored. `--strict` exits 4 when a line is unknown. See
+[what the host can read](docs/shared.md). `doctor` names it as the next step.
+
 The assessment opens with `shared-with-host`: how much mapped memory an AMD
 SEV-SNP guest shares with the host at the end of a recording with `census`, or
 the reason there is no total. It splits the total into the I/O bounce pool, the

@@ -2823,7 +2823,7 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
     if blocked {
         return Some(replay);
     }
-    Some("next: sudo memveil record --output /tmp/cap1 --duration 10\n".to_string())
+    Some("next: sudo memveil shared\n".to_string())
 }
 
 /// Render one DoctorReport2 as human-readable text.
@@ -3800,10 +3800,7 @@ mod tests {
         rep.has_profile = true;
         let text = render_doctor_text2(&rep);
         assert_eq!(text.matches("next: ").count(), 1, "{text}");
-        assert!(
-            text.ends_with("next: sudo memveil record --output /tmp/cap1 --duration 10\n"),
-            "{text}"
-        );
+        assert!(text.ends_with("next: sudo memveil shared\n"), "{text}");
         rep.has_profile = false;
         let text = render_doctor_text2(&rep);
         assert!(
@@ -3845,10 +3842,7 @@ mod tests {
         // sudo overcomes it.
         rep.caps[0].reason_code = "no-bpf-privilege".to_string();
         let text = render_doctor_text2(&rep);
-        assert!(
-            text.ends_with("next: sudo memveil record --output /tmp/cap1 --duration 10\n"),
-            "{text}"
-        );
+        assert!(text.ends_with("next: sudo memveil shared\n"), "{text}");
     }
 
     /// The worked example beside the checkout's own profiles.
@@ -3906,10 +3900,7 @@ mod tests {
         });
         rep.euid = 1000;
         let text = render_doctor_text2(&rep);
-        assert!(
-            text.ends_with("next: sudo memveil record --output /tmp/cap1 --duration 10\n"),
-            "{text}"
-        );
+        assert!(text.ends_with("next: sudo memveil shared\n"), "{text}");
         rep.euid = 0;
         let text = render_doctor_text2(&rep);
         assert!(

@@ -13,6 +13,7 @@ use memveil::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, report_usage, run_report_os, write_stderr,
     write_stderr_trusted,
 };
+use memveil::cli::shared::{run_shared_os, shared_usage};
 use memveil::cli::top::{run_top, run_top_os, top_usage as top_verb_usage};
 use memveil::platform::runtime::embedded_manifest;
 use memveil::platform::signal::{ensure_inherited_signal_block, ignore_sigpipe};
@@ -24,9 +25,10 @@ use std::process::ExitCode;
 /// Usage text for the memveil program.
 fn top_usage() -> String {
     concat!(
-        "usage: memveil <record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]\n",
+        "usage: memveil <shared|record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]\n",
         "\n",
         "Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:\n",
+        "  shared        show what memory the host can read, on one screen\n",
         "  doctor        check which observations are available (passive by default)\n",
         "  record        capture selected guest activity (root for eBPF tracing)\n",
         "  report        inspect a capture or evaluate a policy offline\n",
@@ -37,7 +39,8 @@ fn top_usage() -> String {
         "advanced:\n",
         "  qualify       run a local smoke test and save a receipt for extra channels\n",
         "  bind-profile  create a host-bound profile for qualify\n",
-        "Start: memveil doctor \u{2192} sudo memveil record --output /tmp/cap1 --duration 10 \u{2192} memveil report /tmp/cap1\n",
+        "Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND\n",
+        "More: memveil doctor \u{2192} sudo memveil record --output /tmp/cap1 --duration 10 \u{2192} memveil report /tmp/cap1\n",
         "Run 'memveil <verb> --help' for verb options.\n",
         "\n",
         "Research preview for ordinary Linux guests.\n",
@@ -67,7 +70,7 @@ enum Dispatch {
     Help,
     /// Print one verb's usage to stdout; exit 0.
     VerbHelp {
-        /// One of the six verbs with usage text.
+        /// One of the verbs with usage text.
         verb: String,
     },
     /// Print the engine version to stdout; exit 0.
@@ -130,8 +133,8 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
         // top-level text.
         if let Some(second) = raw.get(1).and_then(|w| w.to_str()) {
             match second {
-                "record" | "report" | "compare" | "profile" | "activity" | "top" | "doctor"
-                | "qualify" | "bind-profile" => {
+                "shared" | "record" | "report" | "compare" | "profile" | "activity" | "top"
+                | "doctor" | "qualify" | "bind-profile" => {
                     return Dispatch::VerbHelp {
                         verb: second.to_string(),
                     };
@@ -158,6 +161,7 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
         || verb == "compare"
         || verb == "profile"
         || verb == "activity"
+        || verb == "shared"
     {
         return Dispatch::RunOs {
             verb: verb.to_string(),
@@ -218,6 +222,7 @@ fn main() -> ExitCode {
         },
         Dispatch::VerbHelp { verb } => {
             let text = match verb.as_str() {
+                "shared" => shared_usage(),
                 "record" => record_usage(),
                 "report" => report_usage(),
                 "compare" => compare_usage(),
@@ -255,6 +260,8 @@ fn main() -> ExitCode {
                 run_doctor_os(&rest)
             } else if verb == "top" {
                 run_top_os(&rest)
+            } else if verb == "shared" {
+                run_shared_os(&rest)
             } else if verb == "activity" {
                 memveil::cli::activity::run_os(&rest)
             } else if verb == "profile" {

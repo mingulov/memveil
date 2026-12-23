@@ -1,0 +1,698 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use crate::capture::block_facts;
+use crate::model::exposure::{BLOCK_SCANNER, BaselineSample, CoverageSource, ExposureFact};
+use crate::model::integrity::Commitment;
+use crate::model::metric::Metric;
+use crate::model::session::{EvidenceItem, SessionExposure};
+use crate::model::sharing::{COMPARED, COMPLETE, CROSSCHECK_REASONS, INCOMPLETE_REASONS};
+use crate::model::sharing::{SharedRange, Sharer, Sharing};
+use crate::model::workload::{WorkloadBoundary, WorkloadReceipt};
+
+type Pair = (Report, Session);
+const S: u64 = 1_000_000_000;
+
+fn source(id: &str, capability: &str, from: u64, to: u64) -> CoverageSource {
+    let mut row = CoverageSource {
+        source_id: id.into(),
+        capability: capability.into(),
+        profile_id: "fixture-1".into(),
+        subject_id: "guest-direct-map".into(),
+        platform_cell: "sev-snp".into(),
+        phase: "observed".into(),
+        status: "available".into(),
+        reason: "none".into(),
+        window_start_ns: from,
+        window_end_ns: to,
+        ..CoverageSource::example()
+    };
+    for channel in &mut row.quality {
+        channel.status = "complete_for_scope".into();
+        channel.loss = Some(0);
+    }
+    row
+}
+
+fn sample(
+    row: &CoverageSource,
+    id: &str,
+    at: (u64, u64),
+    counts: &[(&str, u64)],
+) -> BaselineSample {
+    BaselineSample {
+        sample_id: id.into(),
+        source_id: row.source_id.clone(),
+        start_time: at.0,
+        end_time: at.1,
+        scope: "guest-view".into(),
+        counts: counts.iter().map(|(k, n)| (k.to_string(), *n)).collect(),
+        units: "count".into(),
+        visited: 1_310_720,
+        returned: 1_310_720,
+        bounded: false,
+        atomicity: "interval".into(),
+        quality: row.quality.clone(),
+    }
+}
+
+fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
+    let row = source("direct-map-census", "census", from, to);
+    let counts = [
+        ("direct-1g-leaves", 0),
+        ("direct-2m-leaves", 1929),
+        ("direct-4k-slots", 21_603),
+        ("direct-enc-marked-slots", 943_289),
+        ("direct-unmapped-slots", 301_469),
+    ];
+    let sample = sample(&row, id, (from, to), &counts);
+    (row, sample)
+}
+
+fn range(id: u64, pages: u64, opened: u64, back: Option<(u64, u64)>) -> SharedRange {
+    SharedRange {
+        range_id: format!("r-{id}"),
+        pages,
+        returned_pages: if back.is_some() { pages } else { 0 },
+        failed_pages: 0,
+        opened: (opened, opened + 1000),
+        last_return: back,
+        sharer: None,
+    }
+}
+
+fn sharing() -> Sharing {
+    let mut kept = range(1, 2, 20 * S, None);
+    kept.sharer = Some(Sharer {
+        function: "snp_msg_alloc".into(),
+        module: Some("sev_guest".into()),
+        module_loaded_at_end: Some(true),
+        reason: "named".into(),
+    });
+    Sharing {
+        complete: true,
+        reason: COMPLETE.into(),
+        ranges: vec![
+            kept,
+            range(2, 4, 21 * S, Some((22 * S, 22 * S + 20_000_000))),
+            range(3, 1, 23 * S, Some((26_900_000_000, 27 * S))),
+        ],
+        shared_pages: 7,
+        returned_pages: 5,
+        returned_unseen_pages: 0,
+        crosscheck: "agrees".into(),
+        crosscheck_reason: COMPARED.into(),
+        crosscheck_pages: Some(0),
+    }
+}
+
+/// A command that ended at 25 s and was followed for ten seconds.
+fn boundary() -> WorkloadBoundary {
+    WorkloadBoundary {
+        readiness_ns: 12 * S,
+        active_end_ns: 35 * S,
+        requested_follow_up_ns: 10 * S,
+        rejected: false,
+        receipt: Some(WorkloadReceipt {
+            completion_earliest_ns: 24_990_000_000,
+            completion_latest_ns: 25 * S,
+            received_ns: 25 * S,
+        }),
+    }
+}
+
+fn disk(kind: &str) -> ExposureFact {
+    ExposureFact {
+        source_id: "egress-controls".into(),
+        caller_class: BLOCK_SCANNER.into(),
+        kind: kind.into(),
+        ..ExposureFact::example("ev-1", "egress-controls", 1)
+    }
+}
+
+fn gauge(name: &str, value: u64) -> Metric {
+    Metric {
+        name: name.into(),
+        has_pool_id: true,
+        pool_id: "swiotlb-default".into(),
+        has_value: true,
+        value,
+        unit: "bytes".into(),
+        measurement: "observed".into(),
+        aggregation: "gauge".into(),
+        ..Metric::default()
+    }
+}
+
+/// An SEV-SNP guest with every source complete.
+fn snp() -> Pair {
+    let (first_row, first) = sweep("direct-map-baseline", 11 * S, 11 * S + 5);
+    let (last_row, last) = sweep("direct-map-close", 36 * S, 36 * S + 5);
+    let lineage = source("object-lineage", "object-lifetimes", 10 * S, 37 * S);
+    let mut egress = source("egress-controls", "exposure-context", 5 * S, 38 * S);
+    egress.subject_id = "guest-configuration".into();
+    egress.address_namespace = "not_applicable".into();
+    let mut maps = source("mapping-inventory-scan", "mapping-inventory", 5 * S, 38 * S);
+    maps.subject_id = "guest-kernel-memory-management".into();
+    let counts = [("block-plain", 2), ("block-crypt", 1), ("block-unknown", 0)];
+    let blocks = sample(&egress, block_facts::SAMPLE_ID, (6 * S, 6 * S), &counts);
+    let counts = [
+        ("mmio-entries", 8),
+        ("mmio-extents-measured", 8),
+        ("mmio-extents-redacted", 0),
+        ("mmio-extents-unqualified", 0),
+    ];
+    let mmio = sample(&maps, "mapping-sweep-count", (35 * S, 35 * S), &counts);
+    let exposure = SessionExposure {
+        sources: vec![first_row, last_row, lineage, egress, maps],
+        samples: vec![first, last, blocks, mmio],
+        sharing: Some(sharing()),
+        ..Default::default()
+    };
+    let session = Session {
+        session_id: "fixture".into(),
+        synthetic: true,
+        finalized: true,
+        window_start_ns: S,
+        window_end_ns: 40 * S,
+        env_mode: "sev_snp".into(),
+        env_detection: "kernel_reported".into(),
+        evidence: vec![EvidenceItem {
+            item_type: "provenance".into(),
+            source: "kernel.release".into(),
+            interpretation: "7.0.0-1021-aws".into(),
+        }],
+        has_integrity: true,
+        has_commitment: true,
+        commitment: Commitment {
+            version: "4".into(),
+            ..Commitment::default()
+        },
+        has_exposure: true,
+        exposure: exposure.clone(),
+        workload_boundary: Some(boundary()),
+        ..Session::default()
+    };
+    let report = Report {
+        session_id: "fixture".into(),
+        synthetic: true,
+        window_start_ns: S,
+        window_end_ns: 40 * S,
+        integrity_status: "verified".into(),
+        commitment_status: "verified".into(),
+        exposure,
+        has_exposure: true,
+        exposure_facts: vec![
+            disk("block-root-plain-ext4-nvme0n1p1"),
+            disk("block-boot-plain-vfat-nvme0n1p15"),
+            disk("block-data-crypt-xfs-dm-0"),
+        ],
+        metrics: vec![
+            gauge("pool_used_bytes", 8 << 20),
+            gauge("pool_capacity_bytes", 256 << 20),
+        ],
+        ..Report::default()
+    };
+    (report, session)
+}
+
+/// The same edit on both copies, as a recording would carry it.
+fn edited(mut pair: Pair, edit: impl FnOnce(&mut Session)) -> Pair {
+    edit(&mut pair.1);
+    pair.0.exposure = pair.1.exposure.clone();
+    pair
+}
+
+fn with_sharing(edit: impl FnOnce(&mut Sharing)) -> Pair {
+    edited(snp(), |s| edit(s.exposure.sharing.as_mut().unwrap()))
+}
+
+/// An ordinary guest: the calls that share memory cannot be recorded.
+fn ordinary() -> Pair {
+    edited(snp(), |s| {
+        s.env_mode = "none".into();
+        s.exposure
+            .sources
+            .retain(|s| s.source_id != "object-lineage");
+        s.exposure.sharing = None;
+        for source in &mut s.exposure.sources {
+            source.platform_cell = "ordinary-linux".into();
+        }
+    })
+}
+
+fn show((rep, session): &Pair) -> Screen {
+    screen(rep, session)
+}
+
+fn fact<'a>(screen: &'a Screen, id: &str) -> &'a Fact {
+    let mut found = screen.lines.iter().filter(|f| f.id == id);
+    let fact = found
+        .next()
+        .unwrap_or_else(|| panic!("no {id}: {screen:?}"));
+    assert!(found.next().is_none(), "two of {id}");
+    fact
+}
+
+fn value<'a>(fact: &'a Fact, key: &str) -> &'a str {
+    let found = fact.values.iter().find(|(k, _)| *k == key);
+    &found.unwrap_or_else(|| panic!("no {key}: {fact:?}")).1
+}
+
+fn line<'a>(text: &'a str, start: &str) -> &'a str {
+    let found = text.lines().find(|l| l.trim_start().starts_with(start));
+    found.unwrap_or_else(|| panic!("no {start}: {text}"))
+}
+
+/// Every pair the tests build, to check words and formats on all of them.
+fn every() -> Vec<Pair> {
+    let mut out = vec![snp(), ordinary()];
+    for reason in INCOMPLETE_REASONS {
+        out.push(with_sharing(|s| {
+            s.complete = false;
+            s.reason = reason.into();
+        }));
+    }
+    for reason in CROSSCHECK_REASONS {
+        out.push(with_sharing(|s| {
+            s.crosscheck = "unknown".into();
+            s.crosscheck_reason = reason.into();
+            s.crosscheck_pages = None;
+        }));
+    }
+    out.push(with_sharing(|s| {
+        s.crosscheck = "differs".into();
+        s.crosscheck_pages = Some(-4);
+    }));
+    for mode in ["tdx", "sev", "unknown"] {
+        out.push(edited(ordinary(), |s| {
+            s.env_mode = mode.into();
+            if mode == "unknown" {
+                s.env_detection = "unverified".into();
+            }
+        }));
+    }
+    out.push(edited(snp(), |s| s.finalized = false));
+    out.push(edited(snp(), |s| s.exposure.samples.clear()));
+    out.push(edited(snp(), |s| s.exposure.sources.clear()));
+    out.push(edited(snp(), |s| s.workload_boundary = None));
+    out
+}
+
+#[test]
+fn the_whole_screen_of_an_snp_guest() {
+    assert_eq!(
+        text(&show(&snp())),
+        "\
+Memory this guest shares with the host        AMD SEV-SNP, kernel 7.0.0-1021-aws
+State at the end of the recording, as the guest kernel sees it.
+
+SHARED AT THE END     257.7 MiB of 3.85 GiB mapped RAM (6.5%)
+  I/O bounce pool     8.0 MiB of 256.0 MiB in use at the last reading
+
+SHARED DURING THE RECORDING
+  not given back      8 KiB in 1 range, open for at least 16.9 s
+    called from       snp_msg_alloc, module sev_guest (still loaded), 8 KiB
+  given back          20 KiB, held for at most 4.00 s
+  could not be undone none seen
+  page tables         agree with the recorded calls
+
+GIVEN BACK LATE       1 range, at most 4 KiB, 1.90-2.01 s after the workload ended
+
+DISKS                 2 without dm-crypt: the host can read their blocks unless encrypted higher up
+  no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
+  dm-crypt            data on dm-0 (xfs)
+DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
+
+This shows what the host CAN read. It cannot show what the host DID read.
+It trusts the guest kernel. It is not attestation and not a verdict.
+"
+    );
+}
+
+#[test]
+fn non_snp_guest_withholds_the_total() {
+    let screen = show(&ordinary());
+    let total = fact(&screen, "shared-at-end");
+    assert_eq!(total.status, Status::Unknown);
+    assert_eq!(total.reason, "platform-not-supported");
+    assert!(
+        total
+            .values
+            .iter()
+            .all(|(k, _)| *k != "shared-bytes" && *k != "shared-pages")
+    );
+    let text = text(&screen);
+    assert!(line(&text, "SHARED AT THE END").ends_with("unknown: not supported here yet"));
+    assert!(text.contains("ordinary guest"), "{text}");
+    assert!(
+        text.contains("Without it the host can read all of this guest's memory."),
+        "{text}"
+    );
+    for start in [
+        "not given back",
+        "given back",
+        "could not be undone",
+        "page tables",
+        "GIVEN BACK LATE",
+    ] {
+        assert!(line(&text, start).ends_with("unknown: not supported here yet"));
+    }
+    // What does not need SNP is still there.
+    assert_eq!(fact(&screen, "disks").status, Status::Known);
+    assert!(has_unknown(&screen));
+    // A Hyper-V guest also says SNP; only the cell tells.
+    let hyperv = edited(snp(), |s| {
+        for source in &mut s.exposure.sources {
+            source.platform_cell = "hyper-v".into();
+        }
+    });
+    let screen = show(&hyperv);
+    assert_eq!(fact(&screen, "shared-at-end").status, Status::Unknown);
+    assert_eq!(
+        value(fact(&screen, "guest"), "platform"),
+        "AMD SEV-SNP on Hyper-V"
+    );
+}
+
+#[test]
+fn a_guest_that_was_not_identified_is_not_called_ordinary() {
+    let pair = edited(ordinary(), |s| {
+        s.env_mode = "unknown".into();
+        s.env_detection = "unverified".into();
+    });
+    let screen = show(&pair);
+    assert_eq!(fact(&screen, "guest").status, Status::Unknown);
+    let text = text(&screen);
+    assert!(!text.contains("ordinary"), "{text}");
+    assert!(!text.contains("all of this guest's memory"), "{text}");
+    assert!(
+        line(&text, "SHARED AT THE END").ends_with("unknown: the guest type was not identified")
+    );
+}
+
+#[test]
+fn unknown_line_names_its_reason() {
+    for reason in INCOMPLETE_REASONS {
+        let screen = show(&with_sharing(|s| {
+            s.complete = false;
+            s.reason = reason.into();
+        }));
+        for id in [
+            "not-given-back",
+            "given-back",
+            "failed-returns",
+            "given-back-late",
+        ] {
+            let fact = fact(&screen, id);
+            assert_eq!((fact.status, &fact.reason[..]), (Status::Unknown, reason));
+        }
+        let why = value(fact(&screen, "not-given-back"), "why").to_string();
+        assert_ne!(why, reason.replace('-', " "), "no words for {reason}");
+        assert!(line(&text(&screen), "not given back").contains(&format!("unknown: {why}")));
+    }
+    for reason in CROSSCHECK_REASONS {
+        let screen = show(&with_sharing(|s| {
+            s.crosscheck = "unknown".into();
+            s.crosscheck_reason = reason.into();
+            s.crosscheck_pages = None;
+        }));
+        let check = fact(&screen, "page-table-check");
+        assert_eq!((check.status, &check.reason[..]), (Status::Unknown, reason));
+        let why = value(check, "why");
+        assert_ne!(why, reason.replace('-', " "), "no words for {reason}");
+        assert!(line(&text(&screen), "page tables").contains(&format!("unknown: {why}")));
+    }
+    // An unknown fact always has a reason and words, whatever the capture.
+    for pair in every() {
+        for fact in show(&pair).lines {
+            if fact.status == Status::Unknown {
+                assert!(!fact.reason.is_empty() && !value(&fact, "why").is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_difference_withholds_the_ranges_and_gives_the_number() {
+    let screen = show(&with_sharing(|s| {
+        s.crosscheck = "differs".into();
+        s.crosscheck_pages = Some(-4);
+    }));
+    assert_eq!(fact(&screen, "not-given-back").status, Status::Unknown);
+    let check = fact(&screen, "page-table-check");
+    assert_eq!(check.status, Status::Known);
+    assert_eq!(value(check, "pages-fewer-shared-than-the-calls-say"), "4");
+    let text = text(&screen);
+    assert!(
+        line(&text, "page tables").ends_with("16 KiB less shared than the recorded calls say"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_failed_return_is_shown_or_withheld() {
+    let failed = |crosscheck: &'static str| {
+        show(&with_sharing(move |s| {
+            s.ranges[0].failed_pages = 1;
+            if crosscheck == "unknown" {
+                s.crosscheck = "unknown".into();
+                s.crosscheck_reason = "sweep-missing".into();
+                s.crosscheck_pages = None;
+            }
+        }))
+    };
+    let screen = failed("agrees");
+    let line_ = fact(&screen, "failed-returns");
+    assert_eq!((line_.status, value(line_, "pages")), (Status::Known, "1"));
+    assert!(line(&text(&screen), "could not be undone").ends_with("4 KiB: the return failed"));
+    // Without a comparison the kernel may have taken the page back.
+    let screen = failed("unknown");
+    let line_ = fact(&screen, "failed-returns");
+    assert_eq!(
+        (line_.status, value(line_, "pages")),
+        (Status::Unknown, "1")
+    );
+    assert_eq!(value(fact(&screen, "not-given-back"), "pages"), "1");
+}
+
+#[test]
+fn nothing_shared_is_said_as_that() {
+    let screen = show(&with_sharing(|s| {
+        s.ranges.clear();
+        s.shared_pages = 0;
+        s.returned_pages = 0;
+        s.returned_unseen_pages = 3;
+    }));
+    let text = text(&screen);
+    assert!(line(&text, "not given back").ends_with("none: no new sharing was seen"));
+    assert!(
+        line(&text, "given back").ends_with("none; 12 KiB more came back, not seen being shared"),
+        "{text}"
+    );
+    assert!(
+        line(&text, "GIVEN BACK LATE").ends_with(
+            "none in the 10.0 s after the workload ended; 12 KiB more came back, time not known"
+        ),
+        "{text}"
+    );
+    assert!(!has_unknown(&screen));
+}
+
+#[test]
+fn a_short_follow_up_gives_its_real_length() {
+    let screen = show(&edited(snp(), |s| {
+        let sharing = s.exposure.sharing.as_mut().unwrap();
+        sharing.ranges.pop();
+        sharing.shared_pages -= 1;
+        sharing.returned_pages -= 1;
+        s.workload_boundary.as_mut().unwrap().active_end_ns = 27_360_000_000;
+    }));
+    assert!(
+        line(&text(&screen), "GIVEN BACK LATE")
+            .ends_with("none in the 2.36 s after the workload ended")
+    );
+}
+
+#[test]
+fn a_command_that_never_ended_in_the_recording_leaves_late_unknown() {
+    let screen = show(&edited(snp(), |s| {
+        s.workload_boundary.as_mut().unwrap().receipt = None;
+    }));
+    let late = fact(&screen, "given-back-late");
+    assert_eq!(
+        (late.status, &late.reason[..]),
+        (Status::Unknown, "workload-end-not-recorded")
+    );
+}
+
+#[test]
+fn strict_ignores_not_measured_but_not_unknown() {
+    // Every line known.
+    assert!(!has_unknown(&show(&snp())));
+    // Nobody gave a workload.
+    let screen = show(&edited(snp(), |s| s.workload_boundary = None));
+    let late = fact(&screen, "given-back-late");
+    assert_eq!(late.status, Status::NotMeasured);
+    assert!(
+        line(&text(&screen), "GIVEN BACK LATE").ends_with("not measured: no workload was given")
+    );
+    assert!(!has_unknown(&screen));
+    // One lost record.
+    assert!(has_unknown(&show(&with_sharing(|s| {
+        s.complete = false;
+        s.reason = "records-lost".into();
+    }))));
+}
+
+#[test]
+fn a_disk_that_could_not_be_followed_is_unknown() {
+    let mut pair = snp();
+    pair.0
+        .exposure_facts
+        .push(disk("block-data-unknown_too_deep-xfs-dm-3"));
+    let screen = show(&edited(pair, |s| {
+        let sample = &mut s.exposure.samples[2];
+        sample.counts[2].1 = 1;
+    }));
+    assert!(has_unknown(&screen));
+    let text = text(&screen);
+    assert!(
+        line(&text, "not known").ends_with("data on dm-3 (xfs)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn places_show_when_the_capture_holds_them() {
+    let (rep, session) = snp();
+    let mut row = rows_of(&rep, &session);
+    row.observations.extend([
+        ("bounce-pool-bytes", 256 << 20),
+        ("dma-pool-bytes", 1536 << 10),
+        ("other-bytes", 168 << 10),
+    ]);
+    let mut screen = screen(&rep, &session);
+    screen.lines.extend(places(&row));
+    let text = text(&screen);
+    assert_eq!(
+        line(&text, "I/O bounce pool"),
+        "  I/O bounce pool     256.0 MiB (8.0 MiB in use at the last reading)"
+    );
+    assert_eq!(
+        line(&text, "DMA pools"),
+        "  DMA pools           1.5 MiB, kernel reserve for device buffers"
+    );
+    assert_eq!(
+        line(&text, "other"),
+        "  other               168 KiB, owner not identified"
+    );
+    assert_eq!(
+        line(&text, "kernel image"),
+        "  kernel image        unknown: its size could not be read, so it is not in the total"
+    );
+}
+
+#[test]
+fn places_that_could_not_be_told_apart_are_unknown() {
+    let (rep, session) = snp();
+    let mut row = rows_of(&rep, &session);
+    row.observations.push(("kernel-image-bytes", 4 << 20));
+    let found = places(&row);
+    let split = found.iter().find(|f| f.id == "places").expect("a line");
+    assert_eq!(split.status, Status::Unknown);
+    let image = found.iter().find(|f| f.id == "kernel-image").unwrap();
+    assert_eq!(value(image, "bytes"), "4194304");
+    assert_eq!(found.len(), 2, "{found:?}");
+    // Pools that were not read are part of the rest, and that is said.
+    row.observations
+        .extend([("bounce-pool-bytes", 0), ("other-bytes", 0)]);
+    let found = places(&row);
+    let pools = found.iter().find(|f| f.id == "dma-pools").unwrap();
+    assert_eq!(pools.status, Status::Unknown);
+}
+
+#[test]
+fn a_caller_without_a_name_is_unknown_and_keeps_its_reason() {
+    let pair = with_sharing(|s| {
+        let who = s.ranges[0].sharer.as_mut().unwrap();
+        who.function = "unknown".into();
+        (who.module, who.module_loaded_at_end) = (None, None);
+        who.reason = "stack-not-read".into();
+    });
+    let screen = show(&pair);
+    let who = fact(&screen, "called-from");
+    assert_eq!(
+        (who.status, &who.reason[..]),
+        (Status::Unknown, "stack-not-read")
+    );
+    assert_eq!(value(who, "pages"), "2");
+    let text = text(&screen);
+    assert_eq!(
+        line(&text, "called from"),
+        "    called from       unknown: stack not read, 8 KiB"
+    );
+}
+
+fn rows_of(rep: &Report, session: &Session) -> AssessmentRow {
+    let rows = project(rep, session);
+    rows.into_iter()
+        .find(|r| r.question == SHARED_WITH_HOST)
+        .unwrap()
+}
+
+#[test]
+fn no_forbidden_words() {
+    for pair in every() {
+        let screen = show(&pair);
+        for out in [text(&screen), json(&screen)] {
+            let low = out.to_lowercase();
+            assert!(!low.is_empty());
+            for word in ["safe", "leak", "caused by", "\u{2014}"] {
+                assert!(!low.contains(word), "{word}: {out}");
+            }
+        }
+    }
+}
+
+#[test]
+fn json_and_text_carry_the_same_facts() {
+    for pair in every() {
+        let screen = show(&pair);
+        let (text, json) = (text(&screen), json(&screen));
+        assert_eq!(json.lines().count(), 1);
+        let head = "{\"screen_version\":\"1\",\"facts\":[";
+        assert!(json.starts_with(head) && json.ends_with("]}\n"), "{json}");
+        for fact in &screen.lines {
+            let status = match fact.status {
+                Status::Known => "known",
+                Status::Unknown => "unknown",
+                Status::NotMeasured => "not_measured",
+            };
+            let start = format!(
+                "{{\"id\":\"{}\",\"status\":\"{status}\",\"reason\":\"{}\",\"values\":{{",
+                fact.id, fact.reason
+            );
+            assert!(json.contains(&start), "{start}: {json}");
+            if fact.status == Status::Unknown {
+                assert!(text.contains(value(fact, "why")), "{fact:?}: {text}");
+            }
+        }
+        // No number for a line that is withheld.
+        let unknown = |id| fact(&screen, id).status == Status::Unknown;
+        assert_eq!(json.contains("\"shared-bytes\""), !unknown("shared-at-end"));
+        assert_eq!(text.contains("mapped RAM"), !unknown("shared-at-end"));
+        assert_eq!(text.contains("open for"), !unknown("not-given-back"));
+    }
+}
+
+#[test]
+fn limits_round_away_from_the_claim() {
+    assert_eq!(at_least(12_899_999_999), "12.8 s");
+    assert_eq!(at_most(12_800_000_001), "12.9 s");
+    assert_eq!(at_least(1_029_999_999), "1.02 s");
+    assert_eq!(at_most(1_020_000_001), "1.03 s");
+    assert_eq!(at_least(999_999), "0 ms");
+    assert_eq!(at_most(1), "1 ms");
+    assert_eq!(at_most(999_000_001), "1.00 s");
+    assert_eq!(at_most(9_999_000_001), "10.0 s");
+}

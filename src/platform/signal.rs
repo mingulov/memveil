@@ -35,6 +35,8 @@ pub const READ_RETRY: i32 = 2;
 /// Read disposition: the source failed.
 pub const READ_ERROR: i32 = 3;
 
+/// `si_code` of a signal from the kernel; `kill` gives zero or less.
+const SI_KERNEL: i32 = 0x80;
 const SIGSET_BYTES: usize = 128;
 const SIGINFO_BYTES: usize = 128;
 const SIGBLK_SENTINEL: &str = "MEMVEIL_SIGBLK";
@@ -362,6 +364,17 @@ impl LiveSignalSource {
                 };
             }
         }
+    }
+
+    /// Number of the signal that [`LiveSignalSource::check`] read last, and
+    /// whether the kernel sent it, as a terminal does to its whole group.
+    pub fn last(&self) -> (i32, bool) {
+        let field = |at: usize| {
+            let bytes = [0, 1, 2, 3].map(|i| self.info[at + i]);
+            i32::from_ne_bytes(bytes)
+        };
+        // ssi_signo, then ssi_errno, then ssi_code.
+        (field(0), field(8) == SI_KERNEL)
     }
 
     /// Restore the mask and close the fd (idempotent).

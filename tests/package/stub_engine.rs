@@ -11,7 +11,8 @@
 
 const VERSION: &str = "0.2.0";
 
-const VERBS: [&str; 6] = [
+const VERBS: [&str; 7] = [
+    "shared",
     "record",
     "report",
     "top",
@@ -21,9 +22,10 @@ const VERBS: [&str; 6] = [
 ];
 
 const TOP_HELP: &str = "\
-usage: memveil <record|report|top|doctor|qualify|bind-profile|help|version>
+usage: memveil <shared|record|report|top|doctor|qualify|bind-profile|help|version>
 
 synthetic seal fixture Verbs:
+  shared synthetic shared verb
   record synthetic record verb
   report synthetic report verb
   top synthetic top verb

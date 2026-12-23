@@ -240,6 +240,7 @@ fn t35_capability_invalid_lists_valid_ids() {
 #[test]
 fn t35_help_verb_routes() {
     for verb in [
+        "shared",
         "record",
         "report",
         "top",
@@ -287,7 +288,7 @@ fn t37_doctor_text_next_and_grouped_remedy() {
     if out.status.code() == Some(3) {
         assert_eq!(nexts.len(), 1, "{stdout}");
         assert!(
-            stdout.ends_with("next: sudo memveil record --output /tmp/cap1 --duration 10\n")
+            stdout.ends_with("next: sudo memveil shared\n")
                 || (stdout.ends_with("/examples/real-capture\n")
                     && nexts[0].starts_with("next: memveil report /")),
             "{stdout}"

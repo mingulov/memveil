@@ -237,6 +237,7 @@ EOF
 /usr/share/doc/memveil/licenses/crates/
 /usr/share/doc/memveil/licenses/toolchain/
 /usr/share/man/man1/memveil.1
+/usr/share/man/man1/memveil-shared.1
 /usr/share/man/man1/memveil-record.1
 /usr/share/man/man1/memveil-report.1
 /usr/share/man/man1/memveil-compare.1

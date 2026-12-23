@@ -448,7 +448,7 @@ def main():
     check("verbs-from-source", bool(match))
     verbs = set(match.group(1).split("|"))
     check("verbs-known", verbs == {
-        "record", "report", "compare", "activity", "top", "doctor", "qualify",
+        "shared", "record", "report", "compare", "activity", "top", "doctor", "qualify",
         "bind-profile", "profile", "help", "version"},
         " ".join(sorted(verbs)))
 

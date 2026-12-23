@@ -104,7 +104,7 @@ fn no_verb_prints_usage_to_stderr() {
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with(
-        "usage: memveil <record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]\n"
+        "usage: memveil <shared|record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]\n"
     ));
 }
 
@@ -125,7 +125,7 @@ fn help_verbs_print_usage_to_stdout() {
         assert!(out.stderr.is_empty(), "verb {verb}");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
-            text.starts_with("usage: memveil <record|report"),
+            text.starts_with("usage: memveil <shared|record|report"),
             "verb {verb}"
         );
         assert!(text.contains("Run 'memveil <verb> --help' for verb options."));
@@ -135,6 +135,7 @@ fn help_verbs_print_usage_to_stdout() {
 #[test]
 fn verb_help_flags_exit_zero() {
     for verb in [
+        "shared",
         "record",
         "report",
         "top",
@@ -351,9 +352,10 @@ fn help_bytes_pinned_rust() {
     // --version byte-pinned. Help prose describes the shipped
     // product (embedded objects, linked loader, explicit-only
     // minting); any wording change re-pins here deliberately.
-    const TOP_HELP: &str = r#"usage: memveil <record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]
+    const TOP_HELP: &str = r#"usage: memveil <shared|record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
+  shared        show what memory the host can read, on one screen
   doctor        check which observations are available (passive by default)
   record        capture selected guest activity (root for eBPF tracing)
   report        inspect a capture or evaluate a policy offline
@@ -364,7 +366,8 @@ Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
 advanced:
   qualify       run a local smoke test and save a receipt for extra channels
   bind-profile  create a host-bound profile for qualify
-Start: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
+Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
+More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
 
 Research preview for ordinary Linux guests.
@@ -376,9 +379,10 @@ evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
-    const HELP_VERB: &str = r#"usage: memveil <record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]
+    const HELP_VERB: &str = r#"usage: memveil <shared|record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
+  shared        show what memory the host can read, on one screen
   doctor        check which observations are available (passive by default)
   record        capture selected guest activity (root for eBPF tracing)
   report        inspect a capture or evaluate a policy offline
@@ -389,7 +393,8 @@ Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
 advanced:
   qualify       run a local smoke test and save a receipt for extra channels
   bind-profile  create a host-bound profile for qualify
-Start: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
+Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
+More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
 
 Research preview for ordinary Linux guests.
@@ -400,6 +405,33 @@ Unmapping does not imply erasure. Exit 0 can include partial
 evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
+"#;
+    const SHARED_HELP: &str = r#"usage: memveil shared [--output DIR] [--duration SECONDS] [--after SECONDS]
+       [--format text|json] [--strict] [-- COMMAND [ARG...]]
+
+Show on one screen what memory of this guest the host can read, what was
+given back, and what is not known. The total needs root and, for now, an
+AMD SEV-SNP guest that is not on Hyper-V.
+
+  sudo memveil shared                    record for 10 seconds
+  sudo memveil shared -- ./my-workload   record while a command runs
+
+--output DIR       new directory for the recording
+                   (default: ./memveil-shared-YYYYMMDD-HHMMSS, in UTC)
+--duration SECONDS how long to record without a command (default: 10)
+--after SECONDS    how long to record after the command ended, to see
+                   what comes back late (1 to 300, default: 10)
+--format json      the same facts as one JSON line, with exact numbers
+--strict           exit 4 when a line that was asked for is unknown
+
+Under sudo the command runs as the user who called sudo, not as root.
+Its name, arguments and environment are never stored or shown, only how
+it ended. Ctrl-C ends the recording and still prints the screen.
+
+Exit 0 means the screen was printed, also when the command failed. It
+never means that all is fine. 1: error, 2: usage, 3: cannot record,
+4: unknown lines under --strict. See docs/shared.md.
+MemVeil performs no attestation and cannot observe host reads.
 "#;
     const COMPARE_HELP: &str = r#"usage: memveil compare LEFT RIGHT --left-role ROLE --right-role ROLE \
   --left-workload ID --right-workload ID --left-epoch N --right-epoch N \
@@ -845,6 +877,7 @@ Example:
     let cases: &[(&[&str], &str, i32)] = &[
         (&["--help"], TOP_HELP, 0),
         (&["help"], HELP_VERB, 0),
+        (&["shared", "--help"], SHARED_HELP, 0),
         (&["compare", "--help"], COMPARE_HELP, 0),
         (&["profile", "--help"], PROFILE_HELP, 0),
         (&["record", "--help"], RECORD_HELP, 0),

@@ -23,8 +23,9 @@ use std::path::PathBuf;
 
 const SHORT_DESC: &str = "guest-side memory sharing and I/O tracing for x86-64 Linux";
 
-const MAN_FILES: [&str; 10] = [
+const MAN_FILES: [&str; 11] = [
     "usr/share/man/man1/memveil.1",
+    "usr/share/man/man1/memveil-shared.1",
     "usr/share/man/man1/memveil-record.1",
     "usr/share/man/man1/memveil-report.1",
     "usr/share/man/man1/memveil-compare.1",
@@ -46,7 +47,8 @@ const DEB_ONLY_FILES: [&str; 2] = [
     "usr/share/lintian/overrides/memveil",
 ];
 
-const FROZEN_VERBS: [&str; 11] = [
+const FROZEN_VERBS: [&str; 12] = [
+    "shared",
     "record",
     "report",
     "compare",
@@ -559,6 +561,7 @@ fn installed_man_matches_current_help() {
     let bin = binary.to_str().unwrap();
     let mut pages = vec![("".to_string(), "memveil.1".to_string())];
     for verb in [
+        "shared",
         "record",
         "report",
         "compare",

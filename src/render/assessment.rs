@@ -108,7 +108,7 @@ fn sharers_text(groups: &[SharerGroup]) -> String {
     out
 }
 
-fn size_text(bytes: u128) -> String {
+pub(crate) fn size_text(bytes: u128) -> String {
     const MIB: u128 = 1 << 20;
     const GIB: u128 = 1 << 30;
     if bytes < MIB {
@@ -123,13 +123,17 @@ fn size_text(bytes: u128) -> String {
     format!("{}.{:02} GiB", cents / 100, cents % 100)
 }
 
-/// `257.7 MiB of 3.85 GiB mapped RAM (6.5%)`; rounding never says none or all.
 fn shared_text(row: &AssessmentRow) -> Option<String> {
     if row.question != SHARED_WITH_HOST {
         return None;
     }
     let get = |key| row.observations.iter().find(|(k, _)| *k == key);
-    let (shared, mapped) = (get("shared-bytes")?.1, get("mapped-bytes")?.1);
+    let total = total_text(get("shared-bytes")?.1, get("mapped-bytes")?.1)?;
+    Some(format!("{total} at the end of the recording"))
+}
+
+/// `257.7 MiB of 3.85 GiB mapped RAM (6.5%)`; rounding never says none or all.
+pub(crate) fn total_text(shared: u128, mapped: u128) -> Option<String> {
     let tenths = (shared * 1000 + mapped / 2).checked_div(mapped)?;
     let percent = match tenths {
         0 if shared > 0 => "<0.1".to_string(),
@@ -137,7 +141,7 @@ fn shared_text(row: &AssessmentRow) -> Option<String> {
         _ => format!("{}.{}", tenths / 10, tenths % 10),
     };
     Some(format!(
-        "{} of {} mapped RAM ({percent}%) at the end of the recording",
+        "{} of {} mapped RAM ({percent}%)",
         size_text(shared),
         size_text(mapped)
     ))

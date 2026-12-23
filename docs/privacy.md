@@ -89,6 +89,9 @@ activity on the recording machine.
   Addresses and offsets are not stored. The names tell which
   drivers the guest uses, including modules of your own.
 
+- With `shared -- COMMAND`: when the command ended, never what it was. Its exit
+  status is on the screen only.
+
 ## In memory only
 
 Page numbers may be held in memory while recording and are
@@ -117,7 +120,8 @@ answer for the named modules is kept.
 
 Payload bytes, encryption keys, PINs, hashes of captured
 content, raw virtual or DMA addresses, page numbers, full command lines,
-environment dumps, hostnames, usernames, or IP/MAC addresses.
+the name, arguments or environment of a command given to
+`shared`, environment dumps, hostnames, usernames, or IP/MAC addresses.
 A `record --device` selector persists verbatim only when it
 matched an observed PCI-scope device name; an unmatched
 selector, or a matched non-PCI one, keeps no literal (the

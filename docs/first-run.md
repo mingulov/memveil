@@ -6,6 +6,18 @@ You do not need a previous capture, a provider account or guest attestation.
 MemVeil trusts what the guest reports. It does not observe the
 host, prove which pages the host accessed, or decide what sharing is allowed.
 
+## One command
+
+```sh
+sudo ./bin/memveil shared
+```
+
+It records for ten seconds and prints one screen: what memory the host can
+read, what was given back, and what is not known, with the reason. Put
+`-- COMMAND` behind it to record while a command runs. Without root it shows
+what it can. [What the host can read](shared.md) explains each line. The rest
+of this page does the same in single steps.
+
 ## Ask one question of this machine
 
 From the unpacked bundle, check the two rootless sources, then record in a
