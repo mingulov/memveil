@@ -59,7 +59,9 @@ profile, as described below.
 
 `record` prints `ready session=ID start_ns=N` on stdout once every selected
 source listens. Start the workload after that line: a call made before it may be
-missed. Attaching the probes takes seconds on some kernels. `--duration` counts
+missed. Attaching the probes takes seconds on some kernels: about 9 s on Amazon
+Linux 2023 with kernel 6.1, because the kernel checks two of them for about 4 s
+each. `--duration` counts
 from that line. The recorded window can start before it, so the window can be
 longer than `--duration` by the time the start takes.
 

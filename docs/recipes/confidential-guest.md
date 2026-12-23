@@ -108,4 +108,5 @@ Do not retain PFNs, pointers, raw addresses, stack frames, task names,
 payloads, content hashes or full kernel/boot logs. Capture-file hashes are
 allowed. Keep the exact command, artifact identities, native outcomes,
 independent counts, losses and cleanup in the surrounding qualification
-receipt. No real SNP/TDX/Hyper-V run or support claim follows from this recipe.
+receipt. No support claim follows from this recipe. What was tested on real guests is in
+[support](../support.md#what-was-tested-for-shared-totals).

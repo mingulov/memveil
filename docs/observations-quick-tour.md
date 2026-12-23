@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Investigate memory sharing and I/O with MemVeil 0.4.0
+# Investigate memory sharing and I/O with MemVeil
 
 A guest can reuse a shared buffer without another request to change
 its memory state. It can also request a change that fails. To investigate
@@ -20,7 +20,7 @@ Run both commands from the unpacked bundle.
 ```
 
 Look for the interval around 26 to 27 seconds. Both pool readings show
-0 bytes in use, and 200 copies lie between them: the pool was busy and
+0 bytes in use, and 182 copies lie between them: the pool was busy and
 empty again before the next sample. These records describe activity
 across the capture. They do not identify a pool or device.
 
@@ -33,13 +33,13 @@ For a machine-readable breakdown, run the following command and look at
 
 | Measurement | Full capture (60.20 s) | Eighth interval (3.76 s) |
 | --- | ---: | ---: |
-| Bounce attempts | 168 | 100 |
-| Bytes requested | 688,128 | 409,600 |
-| CPU copies | 268 | 200 |
-| Bytes copied into bounce buffers | 688,128 | 409,600 |
-| Bytes copied back to original buffers | 409,600 | 409,600 |
+| Bounce attempts | 168 | 85 |
+| Bytes requested | 688,128 | 348,160 |
+| CPU copies | 268 | 170 |
+| Bytes copied into bounce buffers | 688,128 | 348,160 |
+| Bytes copied back to original buffers | 409,600 | 348,160 |
 
-The eighth interval holds 100 disk reads of 4 KiB. Each read cost two
+The eighth interval holds 85 of the 100 disk reads of 4 KiB. Each read cost two
 copies, one in each direction. The CPU copied **1,097,728 bytes** in
 total. Adding both directions measures copying work. It does not tell
 you how many distinct bytes left the guest. The capture is verified but

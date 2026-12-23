@@ -3,120 +3,118 @@
 
 ## 0.6.0 - What the host can read, on one screen
 
-`sudo memveil shared` is the new first command. It records for ten seconds, or
-while a command runs, and prints one screen: what memory the host can read, what
-was given back or came back late, and what is not known, each with its reason.
-The total and the lines about sharing need an AMD SEV-SNP guest that is not on
-Hyper-V. See [what the host can read](shared.md).
+On an AMD SEV-SNP guest, one command now says how much memory the host can read,
+who shared it, and what was not given back:
 
-The assessment now opens with the total: how much of its mapped memory an AMD
-SEV-SNP guest shares with the host at the end of a recording that selected
-`census`. When the evidence does not carry the number, the row says why and
-shows none. It then says where that memory is: the I/O bounce pool, the DMA
-pools, the kernel image's decrypted section, and the rest, whose owner is not
-identified. When one of these cannot be trusted, the reason stands in their
-place. See [first run](first-run.md).
+```sh
+sudo memveil shared
+```
 
-The direct-map sweep behind the total covers exactly the RAM of the guest, up to
-16 TiB; it stopped at 32 GiB and counted memory outside RAM at both ends. It
-takes one step per page-table entry instead of one per page, supports 5-level
-page tables, and repeats a sweep, at most twice, when the page tables or the
-memory changed under it. A sweep that still does not add up gives no number.
+This is a full release with the limits named below, not a certificate.
 
-Fixes to statements that were not true, and to captures the recorder wrote
-but the reader refused:
+### What is new
 
-- The direct-map sweep refuses with `access-denied` when the kernel masks
-  `/proc/iomem`, which it does without `CAP_SYS_ADMIN`. It used to sweep 1 GiB
-  and call the result complete.
-- The assessment declares `direct-map-census` by its closing sweep, not as
-  `ambiguous-source`.
-- A live conversion journal is no longer described as synthetic.
-- Every recording prints the `ready` line once all its sources listen. A
-  recording of the conversion journal alone, or of host interfaces, printed
-  none.
-- `--duration` counts from the `ready` line. It counted from the attach, so a
-  slow start took part of it. The recorded window can now be longer than the
-  duration by the time the start takes.
-- The journal summary gives the time the journal itself was open instead of the
-  recording's length. It adds the recording's length when the two differ, and
-  names a late opening. See
-  [conversion journal](conversion-journal.md#when-the-journal-listens).
-- A report of a capture that recorded no attempts no longer opens with an
-  attempts line; it shows the window.
-- The assessment's `pool-occupancy` row names `in-use-bytes` and, where the
-  capture has it, `pool-total-bytes`. It replaces `used-bytes`, which also
-  changes the assessment JSON.
-- Captures with only the conversion journal or only host interfaces record the
-  guest technology the recorder identified instead of `unknown`.
-- `report` reads a capture that holds the conversion journal together with
-  attempts, lifecycle or copies, including pool-private copy markers.
-- `top` shows the journal only on its own. Live `top` refuses the journal with
-  other capabilities before recording, instead of failing after it; replay of
-  such a capture points to `report`.
-- Journal verdicts count the delivered records instead of always saying 0.
-- The journal's loss comes from its own counters. It is zero only when all of
-  them are present and zero, and a report names any nonzero one. Beside other
-  sources, the journal block no longer shows their quality as its own.
-- `record` and `top` refuse `--device` together with the conversion journal.
-  They used to finish a capture that could not be opened.
-- One recording can carry the census, object lifetimes, the mapping inventory
-  and the egress context together. The three without hooks no longer need a
-  declaration in the profile.
-- A default selection that no profile can record says which capability is
-  missing for this guest, instead of naming a profile for another platform.
-- An AMD SEV-SNP guest is identified on kernels without the `sev/vmpl` file,
-  such as Amazon Linux 2023 with kernel 6.1, by the `sev-guest` platform device
-  that the kernel registers only when it runs as SNP. It used to be `unknown`
-  and recordings that need a known platform were refused. `doctor` shows it as
-  `sev-device:present`. If that device exists but `/dev/sev-guest` does not,
-  the guest is no longer called `ordinary`; `doctor` and `record` say to load
-  the `sev-guest` module. See [guest identification](support.md#guest-identification).
-- An isolated Hyper-V guest, such as an Azure confidential VM, is no longer
-  called `ordinary` when its kernel shows no SNP or TDX device. Hyper-V states
-  the isolation type and the paravisor in CPUID; `doctor` and the report show
-  them as the hypervisor's statement, not attested. The guest type is `unknown`
-  and exposure sources use the platform label `hyper-v`. Nothing more can be
-  recorded there than before. Tested with synthetic CPUID leaves, not on a real
-  isolated guest. See [isolated Hyper-V guests](support.md#isolated-hyper-v-guests).
-- A refusal on a guest with contradicting evidence names the contradiction. It
-  asks for root only when some of the guest evidence was unreadable.
-- Help and documentation give one statement of where live collection stands,
-  and the [exposure coverage](exposure-coverage.md) page matches what ships.
+- **`memveil shared`** records for ten seconds, or while a command runs
+  (`-- COMMAND`), and prints [one screen](shared.md). What is not certain is
+  `unknown`, with the reason.
+- **The total.** How much of its memory the guest shares, and where that is: the
+  I/O bounce pool, the DMA pools, the kernel image, and the rest. On all six
+  systems tested on AWS the total was the same as an independent count. See
+  [what was tested](support.md#what-was-tested-for-shared-totals).
+- **Who shared it.** The kernel function and module that called for memory which
+  is still shared at the end.
+- **What came back late,** after the command had ended.
+- **What changed.** `--since DIR` compares with an earlier recording of the same
+  guest: platform, kernel, configuration, total and who shares.
+- **Which disks have no dm-crypt,** so that the host can read their blocks.
+- **One static program in every download.** The single file works alone:
+  download it, `chmod +x`, run.
+- **More kernels.** The running kernel is checked instead of its version, so
+  distribution kernels with backports work. SEV-SNP guests no longer need a
+  profile made for their kernel build.
 
-Every download now holds the same static program:
+### What changed for you
 
-- The DEB and the RPM need no other package and no glibc version. One file
-  installs on Debian, Ubuntu, Fedora and AlmaLinux, old and new.
-- The glibc archive `memveil-VERSION.tar.gz` is gone. Use
+- **One archive.** `memveil-VERSION.tar.gz` is gone. Use
   `memveil-VERSION-linux-x86_64-musl.tar.gz`.
-- The program runs on any 64-bit x86 CPU; the packages no longer ask for
-  x86-64-v3.
-- The RPM is in format 4 with SHA-256 digests, so Enterprise Linux 9 and
-  newer read it without extra tools.
-- The single file `memveil-VERSION-linux-x86_64-musl` works on its own:
-  download it, `chmod +x`, run. `doctor`, `record`, `top` and the profile
-  verbs refused without a `profiles/` directory; now the program carries the
-  shipped profiles. A packaged directory still comes first, and a broken one
-  refuses. `doctor` and captures say which source was used, with the digest of
-  the profile. See [profiles](profiles.md#where-profiles-come-from).
-- A program outside a `bin/` directory no longer reads `../profiles`, and one
-  inside reads it only if the directory belongs to the program's owner or to
-  root and others cannot write to it; otherwise `doctor` and `record` say why.
-  Pass `--profiles-dir` if you relied on that.
-- `--profile ID` also accepts the ids of the two profiles under
-  `profiles/explicit`. A shipped id always means the shipped profile, also when
-  the current directory has a file of that name; name a file with a path.
-- `doctor --profile` shows the source and digest of the named document, also
-  when the answer is `unavailable`.
-- A capture that has more evidence items than fit says how many were dropped.
-- The doctor JSON has two new fields, `profile.source` and
-  `profile.profile_sha256`.
-- `gh attestation verify` works on all six release files, `SHA256SUMS` and
-  the SBOM included.
+- **No glibc requirement.** The DEB and the RPM need no other package, and the
+  program runs on any 64-bit x86 CPU. The RPM installs on Enterprise Linux 9 and
+  newer.
+- **Older captures are not read.** Session formats 0.1.1 to 0.1.5, 0.3.0 and
+  0.3.1 are refused, which includes ordinary recordings of 0.4.0 and older. Use
+  0.5.0 to read them, or record again. A recording made by 0.5.0 itself can be
+  read, but it lacks most of what `--since` compares. 0.5.0 cannot read
+  recordings of 0.6.0 that hold the new parts. See
+  [format compatibility](format-compatibility.md).
+- **More is stored.** A recording of `memveil shared` holds names of kernel
+  functions, the names of all loaded modules, the CPU family, the hypervisor, the
+  RAM size in GiB, four kernel settings, the kinds of devices, and the mounted
+  disks with their device names and filesystems. Page numbers are held in memory while recording and never stored. The command you run is
+  never stored. See [privacy](privacy.md).
+- **`--duration` counts from the `ready` line,** no longer from the start.
+- **Scripts:** the assessment's `pool-occupancy` row has `in-use-bytes` instead of
+  `used-bytes`. The doctor JSON has `profile.source` and `profile.profile_sha256`,
+  and no longer `eligible_floor` and `floor_reason`.
+- **Profiles:** a program reads `../profiles` only from a `bin/` directory whose
+  profiles belong to its owner or to root. Otherwise it uses its built-in ones.
+  `--profile` with a shipped id always means the shipped profile; name a file
+  with a path.
 
-Pre-release packages carry `~` in their RPM and DEB versions, so they sort
-before the final release.
+### Known limits of 0.6.0
+
+- The shared total needs AMD SEV-SNP outside Hyper-V. On Intel TDX and on
+  Hyper-V confidential VMs, such as those of Azure, the program gives no total
+  and says why.
+- The tests on AWS used one size of guest: 2 CPUs and 4 GiB. More memory was
+  tested up to 7 GiB, and 5-level page tables with an emulated CPU, in local
+  virtual machines only.
+- Memory shared only through another mapping than the kernel's direct map can be
+  missing from the total.
+- A name says where the call came from, not who wanted the memory.
+- The end of a command is known to about 10 ms. What comes back in that time is
+  counted apart.
+- `--since` cannot tell two machines of the same type apart, and refuses when the
+  RAM size differs.
+- On Amazon Linux 2023 with kernel 6.1 the conversion journal takes about 9 s to
+  start. `ready` says when it listens. `memveil shared` does not use it.
+- While a recording runs, sharing one page took about 20 to 25 microseconds
+  longer than the 290 to 330 it takes otherwise.
+- When `memveil record` with `mapping-lifecycle` or `copy-actual` is killed while
+  it loads, a directory `/sys/fs/bpf/memveil-*` can stay until you remove it or
+  the guest restarts. `memveil shared` does not use it.
+- `doctor` looks for `memveil` on your own PATH. `sudo` can use another one; then
+  give the full path.
+- As before, MemVeil trusts the guest kernel, cannot show what the host did read,
+  and performs no attestation.
+
+### Fixes
+
+- The page-table sweep covers all RAM up to 16 TiB. It stopped at 32 GiB, counted
+  memory outside RAM, and reported 1 GiB as complete when the kernel hid its
+  memory map. Now it refuses there.
+- An SEV-SNP guest on a kernel without the `sev/vmpl` file, such as Amazon Linux
+  2023 with 6.1, is identified. A confidential guest on Hyper-V is no longer
+  called `ordinary`; that was tested with made-up CPUID data only. See
+  [guest identification](support.md#guest-identification).
+- The conversion journal names the direct caller on kernels that unwind by frame
+  pointers, such as Ubuntu's, or says `unresolved`.
+- The journal counts its losses from its own counters, says how long it listened,
+  and is called synthetic only when it is.
+- Every recording prints `ready` once all its sources listen.
+- `report` reads a journal recorded together with attempts, lifecycle or copies.
+  `record` and `top` refuse the combinations that could not be read, before they
+  record.
+- `census`, `object-lifetimes`, `mapping-inventory` and `exposure-context` work in
+  one recording.
+- `host-interfaces` and `dma-paths` keep an even sample of the whole recording when
+  there are too many records, not only the first ones.
+- Some probes that 6.12 kernels refused now load there.
+- A capture that has more evidence items than fit says how many were dropped.
+- `gh attestation verify` works on all six release files, `SHA256SUMS` and the SBOM
+  included.
+
+The [changelog](https://github.com/mingulov/memveil/blob/main/CHANGELOG.md) has
+the full list.
 
 ## 0.5.0 — Workload behavior profiles for Linux x86-64
 

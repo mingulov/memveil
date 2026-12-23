@@ -1,5 +1,45 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil support envelope (0.6.0)
+# What MemVeil supports (0.6.0)
+
+Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
+
+0.6.0 is a full release with the limits on this page. It is not a certificate
+for any machine or kernel.
+
+## What was tested for shared totals
+
+Every guest was an AWS c6a.large: AMD SEV-SNP at VMPL0, 2 CPUs and 4 GiB of
+memory. "Equal" means equal to an independent count: a test kernel module that
+walks the page tables itself, the kernel's own counters for the pools, and
+`bpftrace` for the calls. These tests ran on builds made shortly before the
+release.
+
+| System | Kernel | Shared total | Where it is | Shares and returns | `called from` names the test module |
+| --- | --- | --- | --- | --- | --- |
+| Ubuntu 24.04 | 7.0.0-1021-aws | equal | equal | equal | yes |
+| Ubuntu 22.04 | 6.8.0-1073-aws | equal | equal | equal | yes |
+| AlmaLinux 9, SELinux enforcing | 5.14.0-741.27.1.el9_9 | equal | equal | equal | yes |
+| AlmaLinux 10, SELinux enforcing | 6.12.0-264.24.1.el10_3 | equal | equal | equal | yes |
+| Amazon Linux 2023 | 6.1.193 | equal | equal | equal | not tested |
+| Ubuntu 26.04 | 7.0.0-1021-aws | equal | not compared | journal only | not tested |
+| AlmaLinux 9, FIPS mode, SELinux enforcing | 5.14.0-741.27.1.el9_9 | equal | not compared | journal only | not tested |
+| Amazon Linux 2023 | 6.12.120 | equal | not compared | journal only | not tested |
+
+The last three rows were tested with an older build. "Journal only" means that
+the [conversion journal](conversion-journal.md) listed the same calls as
+`bpftrace`; how much was given back was not compared.
+
+`memveil shared` itself ran on Ubuntu 22.04 and 24.04 and on AlmaLinux 9. The
+other rows used `record` and `report`, which it is built from.
+
+Not tested:
+
+- A guest with more than 4 GiB on real hardware. The largest one in a local
+  virtual machine had 7 GiB. Larger sizes were checked with made-up page tables
+  only.
+- 5-level page tables on real hardware. They were tested with an emulated CPU.
+- Intel TDX, and any confidential VM on Hyper-V, such as those of Azure. The
+  shared total is not supported there: the program gives none and says why.
 
 ## Trust model
 
@@ -17,9 +57,8 @@ may have bugs. These limits apply to every result:
 
 ## Capabilities by mode
 
-This preview includes the ordinary, inventory, guest-control and experimental
-guest-interface sources listed below. Lifecycle qualification remains open.
-Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
+Each source has its own conditions. "Experimental" and "candidate" sources were
+tested less than the shared total. A source that cannot be used says why.
 
 | Capability | Shipping collection | Offline/laboratory boundary |
 | --- | --- | --- |
@@ -37,11 +76,12 @@ The capture also records the probe's own count of records it sent
 is clean; VMBus keeps its first records, since its lineage joins need every earlier offer. An SEV-SNP guest makes several thousand GHCB calls a second, so a capture longer than a few seconds is partial. Offline fixtures verify metadata and refusal behavior, not host access, encryption state or platform qualification |
 | DMA paths (candidate) | `record --capability dma-paths` with the ordinary dma profile attaches the dm-trace hooks on kernels with BTF whose hooks pass the live checks: one virtio queue-ledger line per observed queue plus per-map/alloc fact events over coherent, single-page, scatter-gather, and streaming shapes. Where the running kernel has `dma_map_phys` and `dma_unmap_phys`, direct driver calls to them are recorded too (block devices on 7.0 use this path), and a page map that calls them internally counts once. The kernel itself is checked, not its version. Records together with `census`, `mapping-inventory` and `exposure-context`, and with the attempt, lifecycle and copy channels the profile declares; the conversion journal, `object-lifetimes` and `shared-buffers` still refuse beside it. Unadmitted profiles refuse binding | Kernel DMA entry points without a hook (for example `dma_map_sgtable` and `dma_iova_link`) are named by `doctor` and in the capture, and the source row is then `partial`, never `available`. Detail keeps at most 65,536 records. Past that, the kept map and unmap records are an even sample of the whole recording, and totals stay exact. Unlinked observations stay unknown, never zeroed; ambiguous joins fail. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)). No confidential-guest claim: ordinary guests only |
 | Shared buffers (candidate) | `record --capability shared-buffers` with the ordinary buffers profile attaches the bf-trace hooks plus a dmabuf iterator on kernels with BTF whose hooks pass the live checks and an admitted heap: per-buffer `(token, generation)` identity lines in live/released/pre-existing/unknown states plus per-transition fact events over system-heap exports, mmaps, and kernel attach/map cycles. Records together with `census`, `mapping-inventory` and `exposure-context`, and with the attempt, lifecycle and copy channels the profile declares; the conversion journal, `object-lifetimes` and `dma-paths` still refuse beside it. Unadmitted profiles refuse binding | Unlinked observations stay unknown, never zeroed; ambiguous joins fail. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)). No confidential-guest claim: ordinary guests only |
-| Private/shared state and physical unions | No qualified shipping source | Offline region/baseline reducers and laboratory conversion probes; ordinary-Linux APIs do not prove confidential transitions |
+| Shared memory and who shared it | `memveil shared`, or `record --capability census,object-lifetimes`, on an SEV-SNP guest that is not on Hyper-V. See [what the host can read](shared.md) | The guest's own page tables and calls, not the host's page state |
+| Private/shared state and physical unions | No live source for the state of single regions | Offline region/baseline reducers and laboratory conversion probes; ordinary-Linux APIs do not prove confidential transitions |
 | Offline activity | Uses a saved capture | `activity` groups recorded attempts and copies by time. `--pool-windows` shows copies between pool samples without assigning them to a device or pool. |
 | Summary | `top --output DIR [--object PATH]` observes live under the same admission as `record`, retaining the capture while printing prefix summaries (provisional; the final answer always equals a replay of the retained capture); startup/collection refusals exit 3 | `top DIR` replays prefixes of a finished capture |
 | Joint observers/two instances | No current-candidate qualification | Historical experiments only; see [coexistence](coexistence.md) |
-| SNP/TDX | No real confidential-guest qualification | Missing hardware evidence stays open; synthetic/offline tests are separate |
+| SEV-SNP, TDX, Hyper-V isolation | SEV-SNP: the sources behind `memveil shared`, and the conversion journal, tested on the systems [above](#what-was-tested-for-shared-totals). TDX and Hyper-V: no live test on a confidential guest | Synthetic and offline tests are separate and prove nothing about hardware |
 
 Rows without evidence remain unavailable with reasons. Allocation
 release reduces observed occupancy, not persistent sharing state;
@@ -355,7 +395,7 @@ Attempt counts work without BTF: the 6.12.114-nobtf row
 below reports attempt EXACT with lifecycle/copy refused
 (`btf-absent-config`), while attempt bytes on BTF-less
 kernels stay unproven and unqualified. Lifecycle/copy
-require BTF (T5 row receipt
+require BTF (row receipt
 `evidence/matrix/6.12.114-nobtf/receipt.json`).
 
 Capabilities have no kernel-version floor: the live checks
@@ -386,19 +426,18 @@ one canonical binary; matrix ran bundle mode
 of it, byte-identical to the `.deb` install. The tarball
 and `.rpm` binaries are byte-identical
 to the matrix binary, and the clean-VM journey ran the
-retained `.deb` install (T5 step-1 journey and step-6
-package receipts privately retained). Every recorded row
+retained `.deb` install. Every recorded row
 passed for
 those exact bytes. The table below states verdicts for the
-T5-admitted rows; the other 12 kernels were measured on
-these same bytes by the T8 campaign (all PASS — see
+tested rows; the other 12 kernels were measured on
+these same bytes in a later run (all PASS — see
 `evidence/matrix/` in the archive) but carry no verdict
 in this table. Refused capabilities stay
 measured observations recorded with their exact refusal
 codes. Evidence: row receipt `receipt.json` per
 `evidence/matrix/<row>/` dir in
 `qualification-evidence.tar.gz` (run `20261123T104854Z`
-receipts, byte-identical in the T8 export) plus
+receipts) plus
 `summary.txt`.
 `SHORT-COVERED` means memveil persisted fewer events
 than the oracle saw and declared the difference as loss;
@@ -435,7 +474,7 @@ Notes:
 - Rows not listed above carry no verdict in this table:
   5.15, 6.10, 6.12, 6.12.0,
   6.12.114-rt, 6.12.114-debug, 6.18, 6.18.0, 7.1, 7.2,
-  7.3-rc3, 7.3. The T8 campaign measured all of them on
+  7.3-rc3, 7.3. A later run measured all of them on
   these bytes (all PASS — see `evidence/matrix/` in the
   archive); the 0.1.0 rows for some of them sit in the
   historical appendix below and do not qualify this
@@ -659,6 +698,11 @@ A finalized capture does not by itself provide complete terminal evidence.
 The following describes current commands; forthcoming integrity/checkpoint
 cases are defined separately in [capture integrity](capture-integrity.md).
 
+- `shared`: 0 the screen was printed, also when lines are unknown or the command
+  failed; 4 under `--strict` when a line is unknown; 2 wrong options, a command
+  that cannot be executed, or an unusable recording in `--since`, before anything
+  is recorded; 2 with a screen when the recording in `--since` cannot be
+  compared; 3 recording is not possible or the output exists; 1 error.
 - `record`: 0 valid finalized capture (including partial or zero-event and
   signal stops); 4 under `--strict` unless complete; 3 cannot start;
   2 usage error; 1 runtime/output error or unfinalizable capture.
@@ -666,7 +710,9 @@ cases are defined separately in [capture integrity](capture-integrity.md).
   4 under `--strict` unless complete; 2 invalid input or usage;
   1 internal/render/output failure. With `--policy`, a proved
   violation under `--strict` exits 5, incomplete strict evidence
-  exits 4, and recovery exits 4 in both modes.
+  exits 4, and recovery exits 4 in both modes. With `--since`: 0 the block was
+  printed; 4 under `--strict` when a part is unknown or not compared; 2 when a
+  recording is unusable or the two cannot be compared.
 - `compare`: 0 exact comparison rows; 4 refused rows with typed
   reasons; 2 invalid request or capture with no rows.
 - `top`: same normal/strict verdict policy as `report`, judged on the final
@@ -686,11 +732,9 @@ diagnostic.
 ## Unsupported (explicitly out of scope)
 
 Kernels whose live checks refuse (see the generations matrix);
-shipping region (laboratory probes
-and offline reducers do not supply this shipping capability);
-sharing transitions and
+the state of single memory regions and
 physical unions (rendered unavailable, never inferred);
-SNP/TDX or any attestation verdict; joint runs with other
+shared totals on TDX and Hyper-V; any attestation verdict; joint runs with other
 observers; multi-profile fleets. Doctor verdicts are passive
 observations, not host-access decisions. The capability table
 above is the support contract; sustained-pressure diagnosis

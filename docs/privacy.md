@@ -110,6 +110,14 @@ activity on the recording machine.
   Serial numbers, machine ids, and device or network addresses are
   not read for this.
 
+- With `exposure-context`, which `shared` also selects:
+  - each mounted disk and swap area: what it is used for (`root`, `boot`,
+    `data` or `swap`), the filesystem type, the kernel's name of the
+    device, and whether dm-crypt is below it, such as
+    `block-root-plain-btrfs-sda3`. Mount paths, labels and the names of
+    encrypted or logical volumes are not stored;
+  - the state of swap, crash dumps, hibernation, and whether module loading is restricted.
+
 ## In memory only
 
 Page numbers may be held in memory while recording and are
@@ -190,7 +198,7 @@ resolved topology, never that any bytes are plaintext.
   capture like a `dmesg` — fine to share deliberately,
   not anonymous.
 
-## Preview evidence
+## How this is tested
 
 - `privacy-canary` fixture: control bytes, terminal
   sequences, and markdown-active punctuation in device names,
@@ -208,8 +216,8 @@ resolved topology, never that any bytes are plaintext.
   payload/key/address/cmdline/environment property), BPF
   (pinned per-file read-site triples across probe, CO-RE
   macro, and relocating builtin reads; no user-memory or
-  debug helpers), environment reads (two names), and the
-  frozen fifteen CLI flags.
+  debug helpers), and fixed lists of the environment variables the
+  program reads and of its CLI flags.
 - Offline replay is byte-identical under a scrubbed
   environment, and a syscall audit proves no network, BPF,
   BTF, tracefs, or checkout access.

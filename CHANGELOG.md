@@ -183,7 +183,8 @@ attempt tracepoint's layout check. `doctor` no longer reports
 
 `conversion-journal` used to take 10 to 15 seconds to start, while its window
 had already begun: conversions in that time were missed, and a short capture
-could miss all of them. Its probes now load in under a second, and a journal
+could miss all of them. Its probes now load in under a second on most kernels
+(about 9 s on Amazon Linux 2023 with 6.1), and a journal
 capture's window and `--duration` start once they are attached.
 
 `record --exercise-sev-guest` checks the journal hooks with a real
@@ -247,8 +248,6 @@ First-run assessment now includes qualified DMA-BUF handoff observations.
 Add guest-wide [directional byte caps](docs/exposure-policy.md), require
 [matching context](docs/comparison-context.md) for live profile deltas,
 and keep partial copy observations separate from complete totals.
-The 0.5.0 candidate is built from source or pull-request artifacts.
-The most recent published research preview is [v0.4.0](https://github.com/mingulov/memveil/releases/tag/v0.4.0).
 
 ## v0.4.0 -- 2026-12-19
 

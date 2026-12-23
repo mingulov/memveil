@@ -1,22 +1,24 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil quickstart (0.6.0)
 
-Use MemVeil to investigate how a Linux guest moves data through
+To see what memory the host can read, run `sudo memveil shared` and read
+[what the host can read](shared.md). That needs none of the steps below.
+
+This page is for the next question: how a Linux guest moves data through
 I/O buffers. Start with a simple question about your workload.
 Which devices triggered bounce attempts? To measure actual copies
 or mapping lifetimes, select those channels separately. The
 [offline tour](observations-quick-tour.md) shows why the counts differ
 and how to check for unexpected activity.
 
-This guide uses an ordinary x86-64 Linux guest. MemVeil studies
-runtime memory sharing for confidential computing research.
-Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
+This guide uses an ordinary x86-64 Linux guest.
+Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
 See the [capability table](support.md#capabilities-by-mode) for each source.
 
 The archive below holds one static program: no host libc, compiler
 or root is needed to replay offline. The [portable
 quickstart](portable-quickstart.md) shows how to verify it.
-From 0.6.0 the program also runs [as one downloaded
+The program also runs [as one downloaded
 file](portable-quickstart.md#one-file), without the archive.
 See [package installation](install.md) for Debian and RPM.
 
