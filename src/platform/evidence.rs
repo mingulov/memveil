@@ -3035,6 +3035,11 @@ mod tests {
             conflict(false, " sev"),
             "sev-guest platform device present but cpu flags show SEV without SNP"
         );
+        // Hyper-V kinds: 2 is SNP, 3 is TDX.
+        for (kind, advised) in [(2, true), (3, false)] {
+            let guest = detect_environment(&stating(&fx("snp-device-no-node"), 0, kind)).guest;
+            assert_eq!(guest.conflict.contains(hint), advised, "{}", guest.conflict);
+        }
     }
 
     #[test]
