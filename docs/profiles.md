@@ -72,7 +72,7 @@ keeps the profile id, its digest and a grade:
 | Grade | Meaning |
 |---|---|
 | `candidate` | the live checks passed under a shipped or your own profile |
-| `partial` | `attempt-trace` was recorded, but no profile was admitted |
+| `partial` | no listed profile passed the checks, the profile you named with `--profile` failed a live check, or its recorded hashes could not be compared, for example because nothing attaches |
 | `validated` | the profile has this status and all its recorded hashes match; no shipped profile has it |
 
 A grade is not a support claim. See [support](support.md).
@@ -107,12 +107,9 @@ Then let the running kernel judge it:
 
 To select it without `--profile`, put it first in `manifest.txt` of a
 complete profiles directory and pass `--profiles-dir`. The file has one
-name per line, with no blank line and no name twice. The first profile
-that covers the machine wins, so a name at the end is not reached.
-
-A `note` in the form `config=sha256:... btf=sha256:...` binds a document
-to one machine: MemVeil then compares those hashes with the running
-kernel and the BPF objects, and the document is used only on a match.
+name per line, with no blank line and no name twice. The first listed
+profile that passes the live checks wins, so putting yours first gives it
+priority.
 
 ## Common refusals
 

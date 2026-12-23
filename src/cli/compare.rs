@@ -14,8 +14,8 @@
 //! parse but refuse as channel-less until their collection
 //! adapter ships.
 //! The frozen journal admission codes (`journal_profile_not_admitted`
-//! and its siblings) answer at the admission points (record, qualify,
-//! bind, doctor); this pure selection stage keeps its own frozen
+//! and its siblings) answer at the admission points (record, top,
+//! doctor); this pure selection stage keeps its own frozen
 //! channel-less code, pinned by the CLI fixtures.
 //!
 //! Selection rules: an absent list selects the default
