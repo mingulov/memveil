@@ -39,8 +39,7 @@ sys.path.insert(0, str(CLI))
 from memveil_bin import DEFAULT_BIN, resolve_memveil_bin
 
 # Every tests/cli module that executes the binary under test
-# (test_capture_failures inherits BIN from test_checkpoint_writer;
-# test_uncertainty exposes the module BIN its helpers run), plus the
+# (test_uncertainty exposes the module BIN its helpers run), plus the
 # worked-examples driver under tests/docs.
 DRIVERS = (
     "test_adversarial_cli",
@@ -48,7 +47,6 @@ DRIVERS = (
     "test_stdout_errors",
     "test_top",
     "test_output_paths",
-    "test_checkpoint_writer",
     "test_checkpoint_recovery",
     "test_capture_integrity",
     "test_report_context",

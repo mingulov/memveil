@@ -27,6 +27,9 @@
   `profile compare` no longer prints state residence lines or the
   `state_residence` key. `memveil shared -- COMMAND` says what was not given
   back on a real guest.
+- The security walkthrough page, the run logs of the exposure examples, the
+  review backlog page and the frozen 0.3.0 test cells file are removed. The
+  known limits of policies are in [exposure-policy.md](exposure-policy.md).
 - The verbs `qualify` and `bind-profile` are removed. With the shipped
   profiles they changed nothing: `record` checks the running kernel at every
   start. Nothing reads the old files in `/var/lib/memveil/receipts`; an upgrade

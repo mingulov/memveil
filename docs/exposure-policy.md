@@ -27,12 +27,8 @@ ladder (violates, inconclusive, deviates_known,
 conforms, unavailable) and the fail-closed direction are
 promised. A proved violation under `--policy --strict`
 exits 5; incomplete strict evidence exits 4; recovery
-exits 4 in both modes. The session block is protected only by an
-unkeyed digest, which detects accidents but proves no
-authenticity: record capture hashes outside the capture
-file before citing a result. Deferred hardening and the
-review rule for later changes live in
-[exposure-review-backlog.md](exposure-review-backlog.md).
+exits 4 in both modes. See [Known limits](#known-limits) before
+citing a result.
 
 ## Directional CPU copy cap
 
@@ -252,11 +248,31 @@ capabilities a policy can require.
 ## Worked policies
 
 Five authored policies in this file format ship with
-the ordinary exercise examples (offline text; nothing
-evaluates them yet): the healthy allowlist, the strict
-seeded allowlist, the lifecycle boundary, the baseline
-scope, and the inconclusive context policy. See the
-exercise index at `examples/exposure/README.md` and
-the [security walkthrough](security-walkthrough.md);
-each case directory holds its policy beside its README,
-answer sheet, and live-leg receipt.
+the ordinary exercise examples: the healthy allowlist,
+the strict seeded allowlist, the lifecycle boundary, the
+baseline scope, and the inconclusive context policy.
+Each names the placeholder profile `pinned-at-execution`;
+bind it to the capture's profile before `report --policy`.
+See the exercise index at `examples/exposure/README.md`;
+each case directory holds its policy beside its README
+and answer sheet.
+
+## Known limits
+
+- The session block is protected only by an unkeyed digest.
+  Verification detects accidental changes; it does not
+  authenticate the producer. Keep an independently obtained
+  capture hash when citing a result.
+- `memveil report --policy POLICY CAPTURE` evaluates scoped
+  evidence. A retained positive finding can survive incomplete
+  coverage; a claim of absence still requires sealed, settled,
+  complete evidence. See `examples/policies/README.md` in the
+  unpacked bundle, or
+  `/usr/share/memveil/docs/examples/policies/README.md` in a
+  DEB or RPM install, for both outcomes from one synthetic
+  capture.
+- A rule that names neither a source nor a capability claims
+  every source; an object-class rule does so whenever it names
+  no source. A later MemVeil version with more sources can
+  therefore move the same policy from conforms to inconclusive
+  or unavailable.

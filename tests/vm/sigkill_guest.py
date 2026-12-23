@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / 'tests' / 'fuzz'))
 from sigkill_verify import (SCENARIOS, MARKERS, RESERVE_BYTES,
                             CAPTURE_INVENTORY, validate_barrier,
                             validate_result)
-from test_checkpoint_writer import independent
+from capture_prefix import independent
 
 INPUT_KEYS = ('binary', 'object', 'bridge', 'profile', 'shim')
 FAULT = {'readiness': 'none', 'checkpoint': 'checkpoint-2',

@@ -844,8 +844,7 @@ def guest_refusal_absence_argv(remote):
 # Attach-observer line rule: a pid column, padding, then a
 # bpf( or perf_event_open( call. Resumed lines start
 # `<...` after the pid, so an unfinished/resumed pair
-# counts once, via the unfinished line — the P10 guest
-# row's `export_strace_watches` rule verbatim.
+# counts once, via the unfinished line.
 _STRACE_ATTACH_RE = re.compile(
     r"^[0-9]+ +(?:bpf|perf_event_open)\(", re.MULTILINE)
 
@@ -853,8 +852,7 @@ _STRACE_ATTACH_RE = re.compile(
 def count_strace_watches(log_text, cap_path):
     """Count attach/output activity in a traced refusal run.
 
-    Mirrors the P10 guest row's `export_strace_watches`
-    counting rules over an `strace -f -qq -e
+    Counts over an `strace -f -qq -e
     trace=bpf,perf_event_open,mkdir,mkdirat,openat` log:
     `bpf_lines` counts `bpf(`/`perf_event_open(` call lines
     (an unfinished/resumed pair counts once, via the

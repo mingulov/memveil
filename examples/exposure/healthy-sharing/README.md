@@ -4,16 +4,15 @@
 > Confusion-risk banner: ordinary exercise on a provisional
 > build. Ordinary evidence never qualifies a
 > confidential-guest claim. No confidential example exists
-> here; every confidential-shaped variant is unattempted
-> (see `live-leg-receipt.md`).
+> here; every confidential-shaped variant is
+> unattempted.
 
 Provenance: provisional 0.2.0 exercise build (tarball sha256
 `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
 source `79110c0`); designated harness `journal-harness-611`
 (Ubuntu 26.04, kernel 7.0.0-43-generic, eligible: 6.11+);
 status EXECUTED (2026-11-29 on the
-granted lease) — see `live-leg-receipt.md`; receipt date
-2026-11-29.
+granted lease).
 
 Steady ordinary traffic with no unexpected sharing: the
 operator records a 20 s window and reports it in three
@@ -32,9 +31,6 @@ for the coverage probe.
   on the exercise build evaluates it.
 - `answer-template.md` — blank operator answer sheet (rule,
   caller, path, evidence, next-action slots).
-- `live-leg-receipt.md` — lease record, exact executed
-  commands, workload, kernel, profile rule, exit codes,
-  outputs, hashes, and the PASS verdict per leg.
 
 Reviewed before inclusion: procedure and policy text only;
 no capture bytes, no guest identifiers, no payloads, keys,
@@ -43,8 +39,7 @@ exercise commands, or host identifiers.
 
 ## Try it
 
-Ran on the granted `journal-harness-611` lease (see
-`live-leg-receipt.md` for the executed record). From the
+Ran on the granted `journal-harness-611` lease. From the
 extracted bundle root of the unpacked exercise build on
 the harness — the bundle root is required, not the bare
 binary alone (see `../pre-attach-baseline/README.md`) —
@@ -67,7 +62,7 @@ sudo <bundle-root>/bin/memveil record --output /tmp/exp-healthy --duration 20
 
 During that window, run the steady workload from a second
 shell (bind the gateway address on the harness at
-execution; the receipt pins it):
+execution):
 
 ```
 ping -i 0.5 -c 30 <default-gateway-ip>
@@ -115,5 +110,4 @@ independent expected answers. A quiet window with zero
 attempts is honest (covered and quiet); only missing
 coverage is unknown.
 
-See also: `../README.md`,
-`../../../docs/security-walkthrough.md`.
+See also: `../README.md`.
