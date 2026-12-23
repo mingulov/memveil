@@ -237,8 +237,9 @@ it leaves others behind in the background, its end is still the end.
 groups of that user from the local group file, and cannot become root again.
 Groups that come only from a directory service such as LDAP are missing. If
 `SUDO_UID` and `SUDO_GID` do not name a user, the program refuses. Without
-`sudo` the command runs as the current user: in a root shell, and under other
-tools such as `doas`, that is root.
+`sudo` the command runs as the current user: that is root in a root shell that
+was opened without `sudo`, and under other tools such as `doas`. In a root shell
+that `sudo` opened, it is still the user who called `sudo`.
 
 **Files and terminal.** It has the same input, output and working directory.
 Other open files are closed. The screen comes after its output.
@@ -260,8 +261,8 @@ see them in the process list while it runs.
 appears, for what was recorded. A command that goes on after five seconds gets
 SIGTERM. If it goes on after five more, it is left alone and its process number
 is printed. A second Ctrl-C ends the last reading of the page tables early, and
-then there is no total; if it does nothing, press it again. If `memveil shared` itself is killed with SIGKILL, the
-recording stops, but the command runs on.
+then there is no total; if it does nothing, press it again. If `memveil shared`
+itself is killed with SIGKILL, the recording stops, but the command runs on.
 
 ## Without root
 

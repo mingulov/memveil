@@ -74,7 +74,7 @@ capture to clean up.
   (closed pipe, full disk). Free the sink and rerun; output
   is never silently dropped.
 - A 0.5.0 package fails with a `GLIBC_` error: that version needs
-  glibc 2.35. Later packages carry a static program and need none.
+  glibc 2.35. Install 0.6.0, whose program needs none.
 - `doctor` exits 3: collection is unavailable or unknown on
   this host. Read its per-hook reasons; they name the exact
   missing piece (BTF, tracefs, profile coverage).

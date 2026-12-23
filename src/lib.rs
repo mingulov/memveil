@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Guest-side memory sharing and I/O tracing for confidential computing research on Linux.
+//! Shows what memory a Linux guest shares with its host, and traces its I/O.
 //!
 //! Wire types, the Aya loader, and the CLI surface live in this crate.
 //! The engine version string stays byte-identical with the
@@ -15,7 +15,7 @@
 #[macro_export]
 macro_rules! support_line {
     () => {
-        "Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs."
+        "Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet."
     };
 }
 
@@ -32,5 +32,5 @@ pub mod render;
 /// Single-sourced from the package manifest (name plus version).
 pub const ENGINE_VERSION: &str = concat!(env!("CARGO_PKG_NAME"), "-", env!("CARGO_PKG_VERSION"));
 
-/// The one statement of where live collection stands, for help and docs.
+/// The one statement of what was tested, for help and docs.
 pub const SUPPORT_LINE: &str = support_line!();

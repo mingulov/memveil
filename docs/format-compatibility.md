@@ -87,13 +87,6 @@ normative validation artifacts. `record` produces journal
 captures on SEV-SNP guests that pass the
 [checks on the running kernel](conversion-journal.md#which-kernels-it-runs-on).
 
-Version 0.5.0 adds workload profiles to the 0.4.0 ordinary-Linux preview. The
-journal and real-SNP qualification target stays a later,
-unnumbered release. Neither statement is a qualification
-receipt. Wider security families moved to the 0.4.0
-backlog when 0.3.0's scope froze; they stay separate
-from these formats.
-
 ## Reserved versions (planned, unavailable)
 
 - Report rendering of the exposure records themselves

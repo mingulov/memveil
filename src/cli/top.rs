@@ -308,7 +308,6 @@ pub fn top_usage() -> String {
         "complete, 2 for invalid input or usage. Live mode\n",
         "adds 3 for unavailable collection and 1 for errors.\n",
         "\n",
-        "Research preview for ordinary Linux guests.\n",
         support_line!(),
         "\n",
         "MemVeil performs no attestation and cannot observe host reads.\n",

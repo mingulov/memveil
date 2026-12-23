@@ -43,7 +43,6 @@ fn top_usage() -> String {
         "More: memveil doctor \u{2192} sudo memveil record --output /tmp/cap1 --duration 10 \u{2192} memveil report /tmp/cap1\n",
         "Run 'memveil <verb> --help' for verb options.\n",
         "\n",
-        "Research preview for ordinary Linux guests.\n",
         memveil::support_line!(),
         "\n",
         "MemVeil performs no attestation and cannot observe host reads.\n",

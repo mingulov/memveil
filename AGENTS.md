@@ -3,9 +3,9 @@
 
 ## Purpose and status
 
-MemVeil is a guest-side Linux CLI for explaining covered DMA/SWIOTLB activity and, on qualified confidential guests, observed private/shared-memory operations. Use `MemVeil` for the product and `memveil` for the executable, repository, and module. The earlier SharedVeil name is historical; do not introduce compatibility aliases for it.
+MemVeil is a guest-side Linux CLI for showing what memory a confidential guest shares with its host, and for explaining covered DMA/SWIOTLB activity. Use `MemVeil` for the product and `memveil` for the executable, repository, and module. The earlier SharedVeil name is historical; do not introduce compatibility aliases for it.
 
-As of 2026-10-13, this repository implements attempt collection, optional lifecycle/copy channels, periodic default-pool samples, offline analysis/reporting, live and replay `top`, passive `doctor`, local `qualify` receipts, and standalone build/test/package wrappers. Laboratory conversion probes exist, but are separate from shipping collection. Confidential-memory collection, sustained-pressure diagnosis, live-overhead qualification, and complete terminal settlement remain open. Read the capability-by-mode table in [support](docs/support.md#capabilities-by-mode); historical tests or implementation do not qualify a new artifact.
+As of 0.6.0, `memveil shared` gives the shared total of an AMD SEV-SNP guest that is not on Hyper-V, who shared memory while recording, what was not given back, and what changed since an earlier recording. This repository also implements attempt collection, optional lifecycle/copy channels, periodic default-pool samples, offline analysis/reporting, live and replay `top`, passive `doctor`, local `qualify` receipts, and standalone build/test/package wrappers. Shared totals on Intel TDX and Hyper-V, sustained-pressure diagnosis, live-overhead qualification, and complete terminal settlement remain open. Read the capability-by-mode table in [support](docs/support.md#capabilities-by-mode); historical tests or implementation do not qualify a new artifact.
 
 This repository must be usable independently. Keep the source, tests, schemas, semantic profiles, build inputs, and usage/contributor documentation needed by a standalone clone here. All documentation, comments, generated text, and release material must be self-contained. References to other public projects, their published APIs, and documented dependencies are allowed when relevant. Describe contributor requirements and contracts directly in this repository.
 
@@ -79,7 +79,7 @@ Choose verification that proves the changed behavior:
 - Native integration: Rust/C layout and ownership agreement (wire-contract oracles), short-buffer record retention, partial-failure cleanup, and FD checks.
 - Kernel adapters: a controlled VM workload and independent oracle, exact profile identity, verifier/attach diagnostics, failures, saturation, and stop behavior. A mock or quiet workload is not evidence of real capture.
 - Packaging: execute the extracted artifact in a clean runtime without a compiler; run offline reporting without collection privileges. Verify included licenses, BPF files, and dependency resolution.
-- Advertised confidential-memory behavior: real SNP/TDX evidence for each claimed capability. Ordinary Linux supports the initial preview, not confidential-guest qualification.
+- Advertised confidential-memory behavior: real SNP/TDX evidence for each claimed capability. A test on ordinary Linux says nothing about a confidential guest.
 
 Use the designated isolated environment for privileged tests and respect existing resource locks. Test alongside other observers only with per-tool oracles, combined overhead measurements, and cleanup/isolation checks; matching outputs are not an oracle when tools observe different events.
 

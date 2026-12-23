@@ -4,7 +4,7 @@ version = "0.6.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
-description = "Guest-side memory sharing and I/O tracing for confidential computing research on Linux"
+description = "Shows what memory a confidential Linux guest shares with its host"
 publish = false
 
 [lib]

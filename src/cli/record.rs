@@ -127,7 +127,6 @@ pub fn record_usage() -> String {
         "complete, 3 when the run cannot start, 2 on\n",
         "usage errors, 1 on error or unfinalizable output.\n",
         "\n",
-        "Research preview for ordinary Linux guests.\n",
         support_line!(),
         "\n",
         "MemVeil performs no attestation and cannot observe host reads.\n",

@@ -15,7 +15,8 @@ and platform lists are the planning freeze made for 0.3.0.
 The [support table](support.md#capabilities-by-mode) says
 what records now.
 
-Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
+Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
+[Support](support.md#what-was-tested-for-shared-totals) lists the kernels.
 
 All seven exposure capabilities have a record channel.
 Census, mapping-inventory and exposure-context attach no

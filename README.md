@@ -1,203 +1,196 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil
 
-**What does a confidential VM share with its host, and for how long?**
+**You rent a confidential VM. What can the host still read?**
 
-A confidential VM (CVM) can boot the kernel you expect and still share
-more memory than your workload needs. Consider a virtual disk write.
-Linux may copy data from private memory into a buffer the host can access.
-That buffer may have existed since boot and may outlive the write.
+A confidential VM encrypts its memory, but it must share some of it with the
+host: buffers for disk and network data, and messages to the hypervisor. A
+driver bug or a changed setting can share more. MemVeil runs inside the VM and
+shows what is shared, with one command:
 
-**MemVeil helps you investigate unexpected memory sharing from inside
-a Linux guest.** It uses eBPF and kernel counters to trace I/O and measure
-mapping lifetimes without recording payloads. Compare runs after a kernel
-or driver update, or check a capture against your own sharing policy.
+```sh
+sudo memveil shared
+```
 
-[Download 0.6.0](https://github.com/mingulov/memveil/releases/tag/v0.6.0) ·
-[Try the examples](#try-it-offline) ·
-[Investigate a workload](docs/observations-quick-tour.md) ·
-[Supported configurations](docs/support.md#capabilities-by-mode)
+This is the screen from a real AMD SEV-SNP guest on AWS, while a test command
+ran:
 
-With 0.5.0 you can [assess one capture](docs/first-run.md) without a reference
-or [compare a workload](docs/behavior-profile.md) across runs.
+```text
+Memory this guest shares with the host        AMD SEV-SNP, kernel 5.14.0-741.27.1.el9_9.x86_64
+State at the end of the recording, as the guest kernel sees it.
 
-## Why MemVeil
+SHARED AT THE END     258.2 MiB of 3.85 GiB mapped RAM (6.6%)
+  I/O bounce pool     256.0 MiB (8.0 MiB in use at the last reading)
+  DMA pools           2.0 MiB, kernel reserve for device buffers
+  kernel image        20 KiB
+  other               192 KiB, owner not identified
 
-Attestation checks what a confidential VM launched, not what it does afterwards.
-After launch, the guest kernel and its drivers decide which memory the host can
-read, and for how long. A correctly launched guest can still expose data:
+SHARED DURING THE RECORDING
+  not given back      8 KiB in 2 ranges, each open for at least 6.93 s
+    called from       witness_share, module memveil_shared_witness, 8 KiB in 2 ranges
+  given back          20 KiB, held for at most 2.52 s
+  could not be undone none seen
+  page tables         agree with the recorded calls
 
-- **By design.** Disk and network I/O passes through shared memory. The host can
-  read it unless the guest encrypted it first, for example with dm-crypt or TLS.
-- **By a bug.** A driver can share a buffer that holds secrets, or fail to make
-  it private again.
-- **By configuration.** Swap, crash dumps and hibernation can write guest memory
-  to a disk the host can read.
+GIVEN BACK LATE       1 range, at most 4 KiB, 1.99-2.01 s after the workload ended
+COMMAND               ended with exit status 7
 
-MemVeil is defence in depth for that gap. It helps an operator see what is
-shared, what changed after an update, what breaks their own rules, and what
-could not be checked. It is built for an honest guest kernel that may have bugs.
+DISKS                 3 without dm-crypt: the host can read their blocks unless encrypted higher up
+  no dm-crypt         root on nvme0n1p4 (xfs), boot on nvme0n1p2 (vfat), boot on nvme0n1p3 (xfs)
+DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 
-### What MemVeil cannot tell you
+This shows what the host CAN read. It cannot show what the host DID read.
+It trusts the guest kernel. It is not attestation and not a verdict.
+Saved in /home/ec2-user/mvcmd1   Details: memveil report --assessment /home/ec2-user/mvcmd1
+```
 
-- **Whether the kernel is lying.** A hostile kernel can feed consistent data to
-  every hook and counter. Its captures would look clean and pass every policy.
-  No tool inside the guest can detect that.
-- **Whether the host read anything.** Reading shared memory leaves no trace in
-  the guest. MemVeil can show that data was exposed, never that it was read.
-- **Whether this VM is secure.** There is no overall verdict. An attestation
-  report would not change these limits: it does not describe runtime behaviour.
-- **What the data was.** MemVeil does not record contents, and it does not block
-  anything.
+The test command used a kernel module made for this test, so `called from` names
+that module. On your guest it names your drivers, or the line is missing.
 
-## What can I verify today?
+Most of the total is usually the I/O bounce pool: the kernel shares it at boot
+and copies disk and network data through it. That is normal. Look at what is
+`not given back` or `GIVEN BACK LATE`, and at disks without dm-crypt. These are
+facts to check, not faults: a driver keeps shared memory while it works.
+[What the host can read](docs/shared.md) explains every line.
 
-**0.5.0 is a research preview.** Start on an ordinary x86-64 Linux guest
-or replay the bundled captures.
-Live collection is being tested on AMD SEV-SNP. It is not yet qualified on SNP, TDX or Hyper-V confidential VMs.
+## What it cannot show
 
-A [TDX quote](https://docs.kernel.org/arch/x86/tdx.html), for example,
-lets a verifier check a VM's measurements.
-MemVeil does not perform guest attestation. It assumes a trusted guest
-kernel and records selected operations at runtime.
-A guest trace cannot establish what the host could read or did read.
+- **What the host did read.** Reading shared memory leaves no trace in the VM.
+- **A kernel that lies.** MemVeil believes the kernel of the VM. A hostile
+  kernel can make every number look good, and no tool inside the VM can detect
+  that.
+- **Whether the VM is secure.** The result is not attestation and not a verdict.
+- **What was in the memory.** MemVeil never records contents, and it blocks
+  nothing.
+- **Everything that is shared.** Memory shared only through another mapping than
+  the kernel's direct map can be missing from the total.
+- **Whether network traffic is encrypted.** The kernel cannot see that.
 
-| Question | What to look at |
+A number that MemVeil cannot be sure of is shown as `unknown` with the reason,
+never as zero.
+
+## Where it works
+
+Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
+
+- **Tested:** Ubuntu 22.04, 24.04 and 26.04, AlmaLinux 9 and 10, and Amazon
+  Linux 2023. The total was the same as an independent count on each. The guests
+  were small: 2 CPUs and 4 GiB.
+- **Not tested on real hardware:** large guests.
+- **Not supported yet:** the total on Intel TDX and on Hyper-V, which includes
+  Azure confidential VMs. The program gives no total there, says why, and shows
+  the rest.
+- **An ordinary VM** has no memory encryption: the host can read all of it. The
+  program says that too.
+
+[Support](docs/support.md) lists the kernels and what was compared on each.
+
+## Get it
+
+Every download holds the same program. It is static: it needs no other package
+and no glibc version. The quickest way is the single file:
+
+```sh
+file=memveil-0.6.0-linux-x86_64-musl
+gh release download v0.6.0 --repo mingulov/memveil --pattern "$file" &&
+gh attestation verify "$file" --repo mingulov/memveil \
+  --source-ref refs/tags/v0.6.0 &&
+chmod +x "$file" &&
+sudo "./$file" shared
+```
+
+`gh attestation verify` checks that the file was built from this repository for
+that release. `gh` needs a network and a GitHub login, so you can also check the
+file on another machine and copy it into the VM. For another kind of download,
+set `file` to its name, run the same first two commands, and then:
+
+| `file` | After the check |
+|---|---|
+| `memveil-0.6.0-linux-x86_64-musl.tar.gz` | `tar -xzf "$file"`, then `sudo ./bin/memveil shared` in the new directory. It also has the examples and schemas. That directory has the name of the single file, so do not unpack it beside that one. |
+| `memveil_0.6.0-1_amd64.deb` | `sudo dpkg -i "$file"`, then `sudo memveil shared` |
+| `memveil-0.6.0-1.x86_64.rpm` | `sudo dnf install "./$file"`, then `sudo memveil shared` |
+
+The other files of the [release](https://github.com/mingulov/memveil/releases/tag/v0.6.0)
+are `SHA256SUMS` and the SBOM. See [packages](docs/install.md) and the
+[portable quickstart](docs/portable-quickstart.md).
+
+## Next steps
+
+```sh
+sudo memveil shared -- ./my-workload     # record while a command runs
+sudo memveil shared --output monday      # keep a recording under a name
+sudo memveil shared --since monday       # say what changed since then
+```
+
+The command runs as the user who called `sudo`. Its name and arguments are never
+stored. Each recording is a directory that the other commands can read, for
+example `memveil report --assessment DIR`. It holds no memory contents, keys or
+addresses, but it does hold names of kernel functions and modules, and facts
+about the VM. [Read what is stored](docs/privacy.md) before you share one.
+
+`memveil doctor` checks what can be observed on this machine. It needs no root
+and loads nothing.
+
+## Look deeper
+
+MemVeil can also trace I/O through the bounce pool, compare two runs, and check
+a recording against your own rules.
+
+| Question | Where to look |
 | --- | --- |
-| What changed for a named workload? | [Behavior profiles](docs/behavior-profile.md) save a reference, explain missing or changed measurements, and exercise an explicitly synthetic cleanup policy. |
-| What was already present when tracing began? | [Census and inventory](docs/exposure-coverage.md) capture an initial view of selected mappings, pools and devices. |
-| How much data did Linux copy for a device workload? | [SWIOTLB tracing](examples/lifecycle-copy/README.md) separates per-device bounce attempts, mapping lifetimes and guest-wide CPU copies in each direction. |
-| Did a request to restore private memory fail? | [Conversion records](docs/conversion-journal.md) preserve requests and return codes on selected experimental configurations. Try the [synthetic TDX example](examples/tdx-interfaces/README.md). |
-| Which queues and buffers did the guest use? | [Experimental DMA, virtio and DMA-BUF tracing](docs/ordinary-io.md) can show queue use and buffer lifetimes. A DMA-BUF can be shared within the guest alone. |
-| Did a change violate a sharing policy? | [Compare compatible measurements](examples/observations-compare/README.md) or [check a policy](docs/observations-quick-tour.md#evaluate-a-policy). Missing observations stay explicit. |
+| What do the single steps behind `shared` say? | [First run](docs/first-run.md) |
+| How much data did the kernel copy for a device, and when? | [SWIOTLB tracing](examples/lifecycle-copy/README.md) |
+| Did a request to make memory private again fail? | [Conversion journal](docs/conversion-journal.md) |
+| What changed for a workload after an update? | [Behavior profiles](docs/behavior-profile.md), [comparison](examples/observations-compare/README.md) |
+| Does a recording break my sharing rules? | [Policies](docs/observations-quick-tour.md#evaluate-a-policy) |
+| Which queues and buffers did an ordinary guest use? | [DMA, virtio and DMA-BUF tracing](docs/ordinary-io.md) |
 
-## Try it offline
+These sources have their own limits. [Support](docs/support.md#capabilities-by-mode)
+says what each needs and where it was tested.
 
-From the [unpacked bundle](#use), run either example without root, a
-network connection or special hardware.
+### Try it offline
 
-### Two identical snapshots, 200 copies in between
-
-Linux can route device I/O through temporary buffers using
-[SWIOTLB](https://docs.kernel.org/core-api/swiotlb.html). In a CVM, this
-lets the guest copy data between private memory and a shared I/O buffer.
-Linux can reuse memory in a shared pool for many transfers without
-requesting a new private-to-shared conversion each time.
+The archive has recordings that you can read without root, a network or a
+confidential VM:
 
 ```sh
 ./bin/memveil activity examples/lifecycle-copy --pool-windows
 ```
 
-In this [recording of an ordinary VM](examples/lifecycle-copy/README.md),
-two consecutive samples both show **0 bytes** of the default pool in use.
-Between their timestamps, the guest read 100 blocks from a disk and
-MemVeil recorded **200 CPU copies**: 409,600 bytes into bounce buffers
-and 409,600 bytes back.
-
-The samples tell you how much space was in use at two instants. The copy
-events tell you that data moved in between. This capture has partial
-coverage: the copies are counted across the capture and cannot be
-attributed to that pool or a particular device.
-
-### A failed request to restore private memory (synthetic TDX)
-
 ```sh
 ./bin/memveil report examples/tdx-interfaces
 ```
 
-Look at the `conversion-result` rows in this synthetic trace.
-The share request returned `0`. The request to restore private memory
-returned an error (`-5`). The final state of the pages remains unknown.
-See the [confidential guest guide](docs/recipes/confidential-guest.md) for what
-a real platform check requires.
+The first is a [recording of an ordinary VM](examples/lifecycle-copy/README.md).
+Two samples in a row show 0 bytes of the bounce pool in use, and between them
+the kernel made 182 copies through it: a sample shows one moment, not what
+happened between two. The second is a **synthetic** TDX trace, in which a request
+to make memory private again fails with `-5`.
 
-## Use
-
-On x86-64 Linux, start in a fresh directory. Download and verify the
-static musl bundle with a recent, authenticated GitHub CLI. The archive
-includes the executable, profiles, schemas and examples.
-It runs without a host glibc loader or Rust toolchain.
+### Record other sources
 
 ```sh
-asset=memveil-0.6.0-linux-x86_64-musl.tar.gz
-gh release download v0.6.0 --repo mingulov/memveil --pattern "$asset" &&
-gh attestation verify "$asset" --repo mingulov/memveil \
-  --source-ref refs/tags/v0.6.0 &&
-tar -xzf "$asset" &&
-cd "${asset%.tar.gz}"
-```
-
-Now [replay the examples](#try-it-offline) or record your own workload.
-From 0.6.0 the program is also [one file](docs/portable-quickstart.md#one-file):
-download it, `chmod +x` and run. The [portable quickstart](docs/portable-quickstart.md)
-shows other ways to run the bundle.
-
-## Record a workload
-
-Run `./bin/memveil doctor` for a passive check. On a supported test guest,
-start a ten-second capture and run your workload in another terminal once
-MemVeil prints `ready`. Choose a new output directory for each run.
-
-```sh
-sudo ./bin/memveil record --output ./io-capture --duration 10 \
+sudo memveil record --output ./io-capture --duration 10 \
   --capability attempt-trace,mapping-lifecycle,copy-actual
 ```
 
-Once recording finishes, read the capture as your regular user.
+Start your workload when `ready` appears. Then read the recording:
 
 ```sh
-./bin/memveil report ./io-capture
+memveil report ./io-capture
 ```
 
-Mapping lifetimes and executed copies require BTF and kernel hooks with
-the arguments the probes read (mainline has them from 6.11); the running
-kernel is checked, not its version. For attempt tracing alone (mainline
-has its tracepoint layout from 6.0), omit the `--capability` option and its value. MemVeil checks the
-running kernel before attaching. See [profiles](docs/profiles.md) and
-[troubleshooting](docs/troubleshooting.md) if a channel is unavailable.
+- Exit 0 can come with partial evidence. Read the `verdict:` line, or use
+  `report --strict` to get exit 4. `unavailable` and `withheld` mean unknown.
+- An attempt is not a completed transfer, and unmapping is not erasure.
+- eBPF tracing needs root and a kernel with BTF. The running kernel is checked,
+  not its version. See [troubleshooting](docs/troubleshooting.md) and
+  [permissions](docs/permissions.md).
 
-BPF tracing requires root in the initial user namespace. The
-`mapping-inventory` and `exposure-context` sources can run without root.
-See [permissions and capture ownership](docs/permissions.md).
+## Build and test
 
-### Interpret the results
-
-- **Coverage.** `record`, `report` and `top` can exit 0 with partial
-  evidence. Read the `verdict:` line. Use `report --strict` in scripts to
-  get exit 4 for incomplete evidence. Treat `unavailable` and `withheld`
-  as unknown, even when no diagnostic fires.
-- **Scope.** A bounce allocation can succeed even if DMA later fails.
-  Unmapping ends a mapping. The pages can remain shared afterward,
-  and the trace cannot establish erasure. A [device filter](docs/recording-selection.md)
-  narrows bounce attempts only.
-- **Privacy.** MemVeil records metadata without payloads,
-  keys or raw addresses. Boot identifiers, PCI names, kernel hashes and
-  DMA-BUF inode numbers can identify a system or workload.
-  [Review the capture format](docs/privacy.md) before sharing files.
-
-Use `top` to watch a workload or replay a capture over time. For a
-repeatable experiment, follow the [idle and active storage
-example](docs/ordinary-io.md#virtio-and-swiotlb). The [offline
-tour](docs/observations-quick-tour.md) also shows how to check a virtio
-queue policy and distinguish a measured zero from a missing observation.
-
-## Other packages
-
-These commands use the **0.6.0 packages**.
-For published release files, verify each asset with `gh attestation verify FILE --repo mingulov/memveil --source-ref refs/tags/v0.6.0`
-before installing or extracting it.
-
-- [Debian and RPM](docs/install.md) install `memveil` on your PATH.
-  For Debian, run `sudo dpkg -i memveil_0.6.0-1_amd64.deb`.
-
-From 0.6.0 on, every download holds the same static program: the archive,
-the single file, the DEB and the RPM.
-
-## Build and test (from source)
-
-The Rust CLI embeds the eBPF programs and loads them with Aya.
-See the [build guide](docs/build.md) for the pinned Rust and nightly
-toolchains, `bpf-linker` and system dependencies.
+The program is written in Rust and carries its eBPF programs inside. The
+[build guide](docs/build.md) names the pinned toolchains.
 
 ```sh
 cargo build --release --locked
@@ -205,10 +198,9 @@ cargo test --workspace --locked
 ./tools/test --help
 ```
 
-[Release notes](docs/release-notes.md) · [Contributing](CONTRIBUTING.md) ·
-[Security](SECURITY.md) ·
-[Changelog](CHANGELOG.md) · [Release process](RELEASING.md) ·
-[Evidence retention](docs/evidence-retention.md) · [Support policy](docs/policy.md)
+[Release notes](docs/release-notes.md) · [Changelog](CHANGELOG.md) ·
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) ·
+[Release process](RELEASING.md) · [Support policy](docs/policy.md)
 
 ## Licensing
 

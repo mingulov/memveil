@@ -1,28 +1,29 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil portable quickstart
 
-Use the `linux-x86_64-musl.tar.gz` asset for the complete portable
-bundle. It runs on 64-bit x86 Linux without a host glibc loader, installed
-Rust, a libbpf bridge, network access, or a source checkout. The bare
-`linux-x86_64-musl` asset is the same executable. Download the bundle for
-its license notices, schemas, examples and BPF files for inspection.
+MemVeil runs on any 64-bit x86 Linux without installing anything: no glibc, no
+Rust, no network and no source checkout. There are two downloads with the same
+program: the single file `memveil-VERSION-linux-x86_64-musl`, and the archive
+with the same name and `.tar.gz`, which adds the license notices, schemas,
+examples and BPF files for inspection.
 
 ## One file
 
-From 0.6.0 the bare executable needs nothing beside it: the reference
-profiles are inside. Download `memveil-VERSION-linux-x86_64-musl`,
-[verify it](install.md) like any other release file, and run it:
+The single file needs nothing beside it: the reference profiles are inside.
 
 ```sh
-chmod +x memveil-VERSION-linux-x86_64-musl
-./memveil-VERSION-linux-x86_64-musl doctor
-sudo ./memveil-VERSION-linux-x86_64-musl record --output ./capture --duration 10
-./memveil-VERSION-linux-x86_64-musl report ./capture
+file=memveil-0.6.0-linux-x86_64-musl
+gh release download v0.6.0 --repo mingulov/memveil --pattern "$file" &&
+gh attestation verify "$file" --repo mingulov/memveil --source-ref refs/tags/v0.6.0 &&
+chmod +x "$file" &&
+sudo "./$file" shared
 ```
 
-`doctor` then prints `profile-source: built-in`. See
+Without root, `"./$file" doctor` checks what this machine allows.
+
+It prints `profile-source: built-in`. See
 [where profiles come from](profiles.md#where-profiles-come-from). Releases up
-to 0.5.0 need the bundle for `doctor` and `record`.
+to 0.5.0 needed the archive for `doctor` and `record`.
 
 ## The bundle
 
@@ -57,6 +58,12 @@ Check which executable you have:
 
 ```sh
 ./bin/memveil version
+```
+
+See what memory the host can read:
+
+```sh
+sudo ./bin/memveil shared
 ```
 
 Inspect the machine without attaching probes:

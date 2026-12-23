@@ -1,21 +1,15 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil installed packages (.deb and .rpm)
+# Install MemVeil from a .deb or .rpm
 
-Both packages hold the same static program as the
-[portable archive](portable-quickstart.md). It needs no libc and no other
-package, so one file installs on old and new distributions alike.
-To install nothing, run the [one-file
-download](portable-quickstart.md#one-file) (0.6.0 and newer).
+The `.deb` is for Debian and Ubuntu, the `.rpm` for Fedora and Enterprise
+Linux 9 or newer. Both hold the same static program as every other download. It
+needs no libc and no other package, so one file installs on old and new
+distributions. To install nothing, run the [one-file
+download](portable-quickstart.md#one-file) or the
+[archive](portable-quickstart.md#the-bundle).
 
-Third-party system packages for Debian/Ubuntu (`.deb`) and
-Fedora and Enterprise Linux 9 or newer (`.rpm`). Both install the same FHS layout, so every
-installed run needs zero flags and zero environment: BPF
-objects are embedded in the binary with the loader
-statically linked, profiles resolve from the installed
-share dir, and
-`qualify` receipts land in the state dir. The
-[bundle flow](quickstart.md) stays available for machines
-without package installs.
+Both packages put the same files in the same places, and need no options or
+environment variables afterwards.
 
 | Path | Contents |
 |---|---|
@@ -34,7 +28,7 @@ it. The packages depend on no other package. A capability that
 needs a newer kernel or more privilege says so when you run it;
 it never blocks the install.
 
-The 0.5.0 packages are older: they need glibc 2.35 or later.
+The 0.5.0 packages were different: they needed glibc 2.35 or later.
 
 ## Check a download before you copy it
 
@@ -42,10 +36,12 @@ The 0.5.0 packages are older: they need glibc 2.35 or later.
 machine and copy only the checked file into the VM:
 
 
-    gh release download v0.6.0 --repo mingulov/memveil --pattern '*.deb'
+    gh release download v0.6.0 --repo mingulov/memveil --pattern '*.deb' --pattern '*.rpm'
     gh attestation verify memveil_0.6.0-1_amd64.deb --repo mingulov/memveil \
         --source-ref refs/tags/v0.6.0
-    scp memveil_0.6.0-1_amd64.deb VM:
+    gh attestation verify memveil-0.6.0-1.x86_64.rpm --repo mingulov/memveil \
+        --source-ref refs/tags/v0.6.0
+    scp memveil_0.6.0-1_amd64.deb VM:      # or the .rpm
 
 
 Keep `--source-ref`: builds made to test a commit are attested too, and
@@ -64,10 +60,11 @@ Install the file on Debian or Ubuntu:
 
 
 Then run with zero flags. `doctor` is passive and needs no
-privilege; `record` and `qualify` need privilege for live
+privilege; `shared`, `record` and `qualify` need root for live
 collection:
 
 
+    sudo memveil shared        # what the host can read
     memveil doctor
     sudo memveil record --output /tmp/cap1 --duration 5
     memveil report --format text /tmp/cap1

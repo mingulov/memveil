@@ -2379,7 +2379,7 @@ fn assess_doctor_inner(
         out.notes.push(opts.profiles_note.clone());
     }
     // At most 4 existing notes precede 7 fact notes, 6 branch
-    // notes, and 1 truncation note: one over the schema cap of 16.
+    // notes, and 1 truncation note: 18, two over the schema cap of 16.
     if !out.preflight.is_empty() {
         let room = 16 - out.notes.len();
         out.notes

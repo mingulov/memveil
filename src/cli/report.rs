@@ -242,7 +242,6 @@ pub fn report_usage() -> String {
         "qualify, or 4 when withheld. It does not use --strict, --policy,\n",
         "--allow-partial or --long-lived-after.\n",
         "\n",
-        "Research preview for ordinary Linux guests.\n",
         support_line!(),
         "\n",
         "MemVeil performs no attestation and cannot observe host reads.\n",
