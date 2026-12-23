@@ -35,7 +35,7 @@ pub const MORE_THAN_ONE_POOL: &str = "more-than-one-pool";
 pub const POOL_RANGE_NOT_FOUND: &str = "pool-range-not-found";
 
 /// Not found: the kernel's symbol list has no default pool.
-pub(super) const NO_POOL_SYMBOL: &str = "no symbol";
+pub(super) const NO_POOL_SYMBOL: &str = "no readable symbol";
 /// Not found: kernel BTF is unreadable or has an unknown layout.
 pub(super) const NO_POOL_LAYOUT: &str = "its layout in kernel BTF is not usable";
 /// Not found: the probe did not accept the range.

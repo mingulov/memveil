@@ -812,11 +812,21 @@ impl Guest {
         stopped: &mut dyn FnMut() -> bool,
         backend: &mut impl TraversalBackend,
     ) -> TraversalRecord {
+        self.capture_on("sev-snp", budget, stopped, backend)
+    }
+
+    fn capture_on(
+        &self,
+        cell: &str,
+        budget: Duration,
+        stopped: &mut dyn FnMut() -> bool,
+        backend: &mut impl TraversalBackend,
+    ) -> TraversalRecord {
         memveil::capture::direct_map::capture_traversal(
             &self.reader(),
             backend,
             "prof-1",
-            "ordinary-linux",
+            cell,
             "direct-map-close",
             &mut Ticks(0),
             &mut SweepControl { budget, stopped },
@@ -2007,6 +2017,27 @@ fn without_the_mark_no_place_is_recorded_as_shared() {
 }
 
 #[test]
+fn outside_a_confidential_guest_no_place_is_shared_with_a_host() {
+    // A bare-metal host with memory encryption marks its pages too.
+    let guest = placed_guest("places-host");
+    let mut scripted = Scripted {
+        sweeps: 0,
+        edit: |_, outcome: &mut TraversalOutcome| {
+            outcome.counts.enc_marked = 1;
+            outcome.places.pool = Ok(ONE_POOL);
+        },
+    };
+    let mut capture = |cell| guest.capture_on(cell, TRAVERSAL_BUDGET, &mut || false, &mut scripted);
+    let record = capture("ordinary-linux");
+    assert!(classes(&record).is_empty());
+    assert_eq!(
+        record.gap_evidence,
+        ["direct-map-close: no shared memory by place: this is not a confidential guest"]
+    );
+    assert!(!classes(&capture("sev-snp")).is_empty());
+}
+
+#[test]
 fn a_pool_that_is_not_found_says_why() {
     let guest = placed_guest("places-why");
     let line = |guest: &Guest| {
@@ -2015,7 +2046,7 @@ fn a_pool_that_is_not_found_says_why() {
         record.gap_evidence[0].clone()
     };
     let not_found = "direct-map-close: bounce pool not found:";
-    assert_eq!(line(&guest), format!("{not_found} no symbol"));
+    assert_eq!(line(&guest), format!("{not_found} no readable symbol"));
     let symbols = format!("{SYMBOLS}ffffffff9e000000 d io_tlb_default_mem\n");
     guest.write("proc/kallsyms", &symbols);
     assert_eq!(

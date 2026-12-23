@@ -51,9 +51,9 @@ use crate::cli::record::parse_record_args;
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, MAX_RENDERED_BYTES,
     PROFILES_LOAD_PREFIX, analysis_error_text, check_rendered_size, exit_for_report,
-    expand_flag_eq, expand_flag_eq_os, parse_limit, parse_limit_bytes, profiles_manifest_missing,
-    profiles_refused, refusal_stderr_lines, sanitize_diagnostic, write_capture_location,
-    write_stderr, write_stderr_trusted,
+    expand_flag_eq, expand_flag_eq_os, parse_limit, parse_limit_bytes, profiles_refused,
+    refusal_stderr_lines, sanitize_diagnostic, write_capture_location, write_stderr,
+    write_stderr_trusted,
 };
 use crate::model::event::Event;
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
@@ -1492,7 +1492,7 @@ pub fn run_top_live(opts: &TopOptions) -> i64 {
     let profiles_dir = if opts.live.has_profiles_dir {
         opts.live.profiles_dir.clone()
     } else {
-        match resolve_profiles_dir() {
+        match resolve_profiles_dir("top") {
             Ok(dir) => dir,
             Err(e) => {
                 let _ = write_stderr(&format!(
@@ -1511,7 +1511,6 @@ pub fn run_top_live(opts: &TopOptions) -> i64 {
     if result.exit_code == EXIT_REFUSAL
         && result.outcome.is_empty()
         && result.diagnostic.starts_with(PROFILES_LOAD_PREFIX)
-        && profiles_manifest_missing(&profiles_dir)
     {
         return profiles_refused("top", &profiles_dir, &result.diagnostic);
     }

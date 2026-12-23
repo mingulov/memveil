@@ -741,7 +741,7 @@ pub fn run_bind(args: &[String]) -> i64 {
     let profiles_dir = if opts.has_profiles_dir {
         opts.profiles_dir.clone()
     } else {
-        match resolve_profiles_dir() {
+        match resolve_profiles_dir("bind-profile") {
             Ok(dir) => dir,
             Err(e) => {
                 return bind_failed(&format!("cannot resolve profiles location: {}", e.message));

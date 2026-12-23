@@ -3,7 +3,8 @@
 
 Offline analysis needs only read access to a capture. On ordinary
 Linux guests, `mapping-inventory` and `exposure-context` can also run
-without root. Missing permissions can limit the information available
+without root, and `census` runs with what this user may read, which is
+often nothing: `doctor --capability census` says so in a note. Missing permissions can limit the information available
 from individual sources. See [requirements](support.md#requirements).
 
 ## Per-verb requirements

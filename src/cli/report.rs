@@ -385,6 +385,23 @@ pub fn profiles_manifest_missing(dir: &str) -> bool {
     )
 }
 
+/// Fix line when this user may not read the profiles directory or its
+/// manifest, else "".
+pub fn unreadable_profiles_fix(verb: &str, dir: &str) -> String {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Nonblocking: the place may hold a pipe.
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("{dir}/manifest.txt"));
+    match opened {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => format!(
+            "memveil {verb}: fix: run with sudo, or make the profiles directory readable for this user\n"
+        ),
+        _ => String::new(),
+    }
+}
+
 /// Basename of a profiles dir for the lone-install diagnostic.
 ///
 /// Directory components never reach stderr (explicit words and
@@ -431,7 +448,7 @@ pub fn no_object_fix(verb: &str) -> String {
 pub const PROFILES_LOAD_PREFIX: &str = "cannot load profiles: ";
 
 /// Report a refused profiles load: with the fix when the manifest is
-/// missing, else `detail` alone.
+/// missing or this user may not read it, else `detail` alone.
 pub fn profiles_refused(verb: &str, dir: &str, detail: &str) -> i64 {
     let wrote = if profiles_manifest_missing(dir) {
         no_profiles_lines(verb, dir)
@@ -442,6 +459,7 @@ pub fn profiles_refused(verb: &str, dir: &str, detail: &str) -> i64 {
             "memveil {verb}: {}\n",
             sanitize_diagnostic(detail)
         ))
+        .and_then(|()| write_stderr_trusted(&unreadable_profiles_fix(verb, dir)))
     };
     match wrote {
         Ok(()) => EXIT_REFUSAL,

@@ -28,13 +28,12 @@ use crate::capture::run::{
 };
 #[cfg(test)]
 use crate::cli::doctor::default_profiles_dir;
-use crate::cli::doctor::resolve_profiles;
+use crate::cli::doctor::resolve_profiles_dir;
 use crate::cli::durations::parse_duration_s;
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, PROFILES_LOAD_PREFIX,
-    expand_flag_eq, final_capture_summary, invalid_capability_message, profiles_manifest_missing,
-    profiles_refused, refusal_stderr_lines, sanitize_diagnostic, write_stderr,
-    write_stderr_trusted,
+    expand_flag_eq, final_capture_summary, invalid_capability_message, profiles_refused,
+    refusal_stderr_lines, sanitize_diagnostic, write_stderr, write_stderr_trusted,
 };
 use crate::platform::stdout::write_stdout;
 
@@ -544,7 +543,6 @@ pub fn run_record_with(root: &str, profiles_dir: &str, opts: RecordOptions) -> i
     if result.exit_code == EXIT_REFUSAL
         && result.outcome.is_empty()
         && result.diagnostic.starts_with(PROFILES_LOAD_PREFIX)
-        && profiles_manifest_missing(profiles_dir)
     {
         // Matching on the refused load keeps every earlier gate
         // (budget, floor, evidence) ahead of this shape.
@@ -610,13 +608,8 @@ pub fn run_record(args: &[String]) -> i64 {
     let profiles_dir = if opts.has_profiles_dir {
         opts.profiles_dir.clone()
     } else {
-        match resolve_profiles() {
-            Ok((dir, note)) => {
-                if !note.is_empty() {
-                    let _ = write_stderr(&format!("memveil record: {note}\n"));
-                }
-                dir
-            }
+        match resolve_profiles_dir("record") {
+            Ok(dir) => dir,
             Err(e) => {
                 return record_failed(&format!("cannot resolve profiles location: {}", e.message));
             }

@@ -1257,7 +1257,14 @@ pub fn capture_traversal(
     }
     // These lines come first: the rest may be folded.
     let mut lines = Vec::new();
-    if outcome.complete && outcome.gaps.is_empty() && outcome.counts.enc_marked > 0 {
+    let marked = outcome.complete && outcome.gaps.is_empty() && outcome.counts.enc_marked > 0;
+    if marked && platform_cell == "ordinary-linux" {
+        // A bare-metal host with memory encryption marks its pages too.
+        outcome.places = SharedPlaces::default();
+        lines.push(format!(
+            "{handle}: no shared memory by place: this is not a confidential guest"
+        ));
+    } else if marked {
         lines.extend(match outcome.places.pool {
             Ok(_) => None,
             Err(MORE_THAN_ONE_POOL) => Some(format!("{handle}: no split: {MORE_THAN_ONE_POOL}")),
