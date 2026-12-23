@@ -149,6 +149,9 @@
   until the last hook is attached, and the window starts there. When records
   were lost and a kind of record is missing altogether, its relation is
   `partial` and names that kind, also in reports on older recordings.
+- **Tested on the released Linux 7.3 and 7.4.** Attempts, mappings and copies
+  agreed with an independent count on both, and every missing event was
+  declared as loss; see [support](support.md#linux-73-and-74).
 
 ## 0.6.0 - What the host can read, on one screen
 

@@ -28,15 +28,15 @@ The adversarial CLI gate reads one fixture per accepted session
 version plus a fixture with both copy markers, and refuses the
 dropped and unknown versions.
 
-## Kernel cadence and the 7.4 watch
+## Kernel cadence and the 7.5 watch
 
 The kernel lock gains rows only through matrix
 runs with oracle agreement; the
 [qualification ceiling](support.md#kernel-generations)
-moves from 7.3 to a newer kernel only together
+moves from 7.4 to a newer kernel only together
 with its passing row and the accompanying doc
 update. Each minor release re-runs the matrix.
-Between releases, the 7.4 watch is the documented
+Between releases, the 7.5 watch is the documented
 probing path: a source check (diff the five hooks
 plus the tracepoint fields against the frozen
 shapes) and a boot check (`doctor` plus `record`

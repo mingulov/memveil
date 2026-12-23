@@ -9096,7 +9096,7 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
     rows = [line for line in proc.stdout.splitlines()
             if line.startswith("vm-journal: row ")
             and line.endswith(": BLOCKED")]
-    assert len(rows) == 8, rows
+    assert len(rows) == 9, rows
     for absent in ("live positive legs: PASS",
                    "live floor-refusal legs: PASS"):
         assert absent not in proc.stdout, absent

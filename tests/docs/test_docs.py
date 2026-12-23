@@ -54,7 +54,7 @@ STALE_PROXIMITY_RE = re.compile(
 # identical statement so the two audiences cannot drift.
 FLOOR_SENTENCE = (
     "supported collection: the live checks decide, never "
-    "the release; qualification ceiling 7.3, btf required."
+    "the release; qualification ceiling 7.4, btf required."
 )
 
 
