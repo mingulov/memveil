@@ -91,6 +91,7 @@ reported as skipped, never as success evidence.
 The tests that install the DEB and the RPM on the machine,
 run the program as root and remove it again run only with
 `MV_INSTALL_JOURNEY=1`, on a machine that can be thrown away.
+Then a missing `dpkg`, `rpm` or passwordless `sudo` fails them.
 CI sets it. The same journey in a Fedora container needs
 nothing set; `MV_INSTALL_JOURNEY=0` turns it off.
 
