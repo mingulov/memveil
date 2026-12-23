@@ -224,8 +224,12 @@ there are no pool counts, and session evidence holds a
 `no split` or `bounce pool not found` line with the
 reason. Without any page with the mark, as on TDX and
 on ordinary guests, none of the four is recorded: no
-mark does not mean shared there. After a repeated
-sweep all of them are from the last try.
+mark does not mean shared there. Outside a
+confidential guest they are not recorded with the
+mark either: a bare-metal host with memory encryption
+has it and shares nothing with a host, and session
+evidence says `no shared memory by place`. After a
+repeated sweep all of them are from the last try.
 
 A sweep that faulted or did not add up is repeated at
 most twice. Session evidence then holds a

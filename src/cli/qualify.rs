@@ -1311,7 +1311,7 @@ pub fn run_qualify(args: &[String]) -> i64 {
     let profiles_dir = if opts.has_profiles_dir {
         opts.profiles_dir.clone()
     } else {
-        match resolve_profiles_dir() {
+        match resolve_profiles_dir("qualify") {
             Ok(dir) => dir,
             Err(e) => {
                 return qualify_failed(&format!("cannot resolve profiles location: {}", e.message));

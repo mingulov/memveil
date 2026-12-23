@@ -43,7 +43,7 @@ use crate::capture::run::{
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
     invalid_capability_message, no_profiles_lines, profiles_manifest_missing, sanitize_diagnostic,
-    write_stderr, write_stderr_trusted,
+    unreadable_profiles_fix, write_stderr, write_stderr_trusted,
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
@@ -222,12 +222,18 @@ pub fn default_profiles_dir(prog: &str) -> String {
 /// be resolved, guessing from argv[0] or the working directory could load
 /// a planted tree's profiles, so resolution failure is an explicit error
 /// instead.
-pub fn resolve_profiles_dir() -> Result<String, EvidenceError> {
-    Ok(resolve_profiles()?.0)
+///
+/// Says on stderr when a directory was passed over.
+pub fn resolve_profiles_dir(verb: &str) -> Result<String, EvidenceError> {
+    let (dir, note) = resolve_profiles()?;
+    if !note.is_empty() {
+        let _ = write_stderr(&format!("memveil {verb}: {note}\n"));
+    }
+    Ok(dir)
 }
 
-/// [`resolve_profiles_dir`], with a note when a directory was passed over.
-pub(crate) fn resolve_profiles() -> Result<(String, String), EvidenceError> {
+/// [`resolve_profiles_dir`], with the note to show.
+fn resolve_profiles() -> Result<(String, String), EvidenceError> {
     note_profiles_discovery();
     Ok(profiles_dir_for(&readlink_self()?))
 }
@@ -708,6 +714,9 @@ fn load_kind(cap_id: &str) -> &str {
         _ => "",
     }
 }
+
+/// What a census without root goes on without.
+const NO_PAGE_TABLES: &str = "census without root: what this user cannot read, like the page tables, is unavailable in the recording";
 
 /// True when a failed pre-check demotes an admitted row.
 ///
@@ -1935,7 +1944,7 @@ fn assess_doctor_inner(
         let cell = platform_cell_for_capability(cap, &env.guest, &env.hyperv);
         if is_planned_capability(cap) && cell.is_none() {
             entry.status = "unavailable".to_string();
-            entry.reason = unknown_cell_reason(cap, &env.guest);
+            entry.reason = unknown_cell_reason(cap, &env.guest, &env.hyperv);
             entry.reason_code = "profile".to_string();
             entry.remedy = unknown_cell_remedy(&env.guest, &env.hyperv);
             out.caps.push(entry);
@@ -2132,11 +2141,14 @@ fn assess_doctor_inner(
         // request, or the one that admits the row alone when the
         // request as a whole refuses.
         let named = if whole_admits { &whole } else { &pick };
-        // Inventory and context read guest files only. Keep the BPF
-        // prechecks visible, but apply them only to rows that use BPF.
-        // Census can require BPF_PROG_RUN and stays gated.
-        let reads_files_only = matches!(cap.as_str(), CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT);
-        if !reads_files_only && precheck_demotes(&fail_code, loading) {
+        // These record guest files. Keep the BPF prechecks visible, but
+        // apply them only to rows that cannot do without BPF: census
+        // then records without the page tables.
+        let records_without_bpf = matches!(
+            cap.as_str(),
+            CAP_CENSUS | CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT
+        );
+        if !records_without_bpf && precheck_demotes(&fail_code, loading) {
             entry.status = "unavailable".to_string();
             entry.reason = clip_n(&fail_reason, 512);
             entry.reason_code = fail_code.clone();
@@ -2159,7 +2171,13 @@ fn assess_doctor_inner(
                 "admitted under profile {} ({})",
                 named.profile.profile_id, named.kind
             ));
-            for line in traversal_readiness_lines(&reader, &out.lockdown.mode) {
+            let traversal = if privc.state == "fail" {
+                out.notes.push(NO_PAGE_TABLES.to_string());
+                Vec::new()
+            } else {
+                traversal_readiness_lines(&reader, &out.lockdown.mode)
+            };
+            for line in traversal {
                 if entry.evidence.len() < 64 {
                     entry.evidence.push(line);
                 }
@@ -3083,7 +3101,9 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
         if profiles_manifest_missing(&opts.profiles_dir) {
             return doctor_unavailable_profiles(&opts.profiles_dir);
         }
-        return doctor_failed(&format!("cannot load profiles: {e}"));
+        let failed = doctor_failed(&format!("cannot load profiles: {e}"));
+        let fix = unreadable_profiles_fix("doctor", &opts.profiles_dir);
+        return write_stderr_trusted(&fix).map_or(EXIT_INTERNAL, |()| failed);
     }
     let drep = assess_doctor_inner(opts, journal_dispatch, host_dispatch);
     let ready = drep.verdict == "ready" || drep.verdict == "ready-load-unchecked";
@@ -5433,7 +5453,7 @@ mod tests {
     #[test]
     fn resolve_shape() {
         // The test binary has no profiles beside it.
-        let got = resolve_profiles_dir().expect("self exe resolves");
+        let got = resolve_profiles_dir("doctor").expect("self exe resolves");
         assert_eq!(got, built_in_profiles::DIR);
     }
 
@@ -5920,7 +5940,7 @@ mod tests {
     }
 
     #[test]
-    fn doctor2_rootless_inventory_does_not_require_bpf_privilege() {
+    fn doctor2_rootless_file_readers_need_no_bpf_privilege() {
         let dir = TestDir::create("memveil-rootless").unwrap();
         let base = fx("ordinary-7.0-notracing");
         let root = dir.as_str();
@@ -5934,10 +5954,10 @@ mod tests {
             "CapEff: 0000000000000000\n",
         )
         .unwrap();
-        let opts = doctor2_opts(
+        let mut opts = doctor2_opts(
             root.to_string(),
             profiles_dir(),
-            "mapping-inventory,exposure-context",
+            "census,mapping-inventory,exposure-context",
             &elf("ok.o"),
             &elf("lc-ok.o"),
             &elf("cp-ok.o"),
@@ -5949,10 +5969,23 @@ mod tests {
                 .iter()
                 .any(|p| p.code == "no-bpf-privilege")
         );
-        assert_eq!(report.caps.len(), 2);
+        assert_eq!(report.caps.len(), 3);
         for cap in &report.caps {
             assert_eq!(cap.status, "available-load-unchecked", "{}", cap.reason);
         }
+        // Record goes on without the page tables, so the report says that.
+        let census = &report.caps[0].evidence;
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note == super::NO_PAGE_TABLES)
+        );
+        assert!(!census.iter().any(|line| line.starts_with("traversal ")));
+        // A capability that loads BPF still needs the privilege.
+        opts.capabilities = "census,attempt-trace".to_string();
+        let report = assess_doctor(&opts);
+        assert_eq!(report.verdict, "unavailable");
     }
 
     #[test]

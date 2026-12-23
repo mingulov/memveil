@@ -277,6 +277,57 @@ fn a_directory_others_can_write_is_not_the_packaged_one() {
         let note = format!("memveil record: {why}");
         let said = text.lines().filter(|line| *line == note).count();
         assert_eq!(said, usize::from(ignored), "{text}");
+        // An output that exists ends these before any profile is judged.
+        let here = tree.0.to_str().expect("utf-8");
+        for args in [
+            ["qualify", "--object", "no-such.o", "--output", here].as_slice(),
+            &["bind-profile", "--output", here],
+            &["top", "--output", here],
+        ] {
+            let text = stderr(&run(&program, args));
+            let note = format!("memveil {}: {why}", args[0]);
+            assert_eq!(text.lines().any(|line| line == note), ignored, "{text}");
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_profiles_directory_says_what_to_do() {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("SKIPPED: root reads every directory");
+        return;
+    }
+    let tree = Tree::new("unreadable");
+    let program = tree.program("shared/bin/memveil");
+    tree.planted("shared/profiles");
+    let dir = tree.0.join("shared/profiles");
+    let out = tree.0.join("cap");
+    let out = out.to_str().expect("utf-8");
+    // The directory, then only the list in it.
+    for (at, mode) in [(dir.clone(), 0o000), (dir.join("manifest.txt"), 0o200)] {
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        for args in [
+            ["doctor"].as_slice(),
+            &[
+                "record",
+                "--capability",
+                "mapping-inventory",
+                "--output",
+                out,
+            ],
+            &["qualify", "--object", "no-such.o", "--output", out],
+        ] {
+            let ran = run(&program, args);
+            let text = stderr(&ran);
+            assert!(text.contains("cannot load profiles"), "{text}");
+            let fix = format!(
+                "memveil {}: fix: run with sudo, or make the profiles directory readable for this user",
+                args[0]
+            );
+            assert!(text.lines().any(|line| line == fix), "{text}");
+        }
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
 }
 
