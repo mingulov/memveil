@@ -401,7 +401,9 @@ is permitted. No arbitrary kernel page read or virtual-to-physical inference is
 needed. Some kernels leave the direct caller out of the stack. The probe then
 takes it from its own kernel stack, if the call before that address is one of the
 hooked function; otherwise the sample is `unresolved`, never labelled from further
-up. Function and module names of other callers do not enter the journal:
+up. One exception: on kernels with the ORC unwinder a function whose last step is
+a jump into the hooked function is not on the stack, so its caller counts as the
+direct one. Function and module names of other callers do not enter the journal:
 `object-lifetimes` reads call stacks too and stores those names, see
 [privacy](privacy.md). Finite labels describe observed paths, not causal origin or
 a device.

@@ -2734,9 +2734,10 @@ pub fn mv_listed<const N: usize>(frames: &[u64; N], addr: u64) -> u64 {
 /// Return address into the direct caller of `func`, and 1 when the unwinder
 /// lists it too. Zero when it cannot be told.
 ///
-/// `above` is the stack above the program's context of a function with two
-/// arguments: a slot for its return value or none, the frame pointer of the
-/// trampoline, and what was on the stack before. The kernel enters the
+/// `above` is the stack above the two arguments of `func` and the slot for its
+/// return value: the frame pointer of the trampoline, and what was on the
+/// stack before. The slot is there while an exit program is attached, so that
+/// one has to be attached first and detached last. The kernel enters the
 /// trampoline by a call at the start of `func`, which leaves an address in
 /// `func` there, or by a jump, which leaves the direct caller's. Either is
 /// the first frame that the unwinder lists. After a call the direct caller's
@@ -2748,14 +2749,10 @@ pub fn mv_direct_caller<const N: usize>(
     frames: &[u64; N],
     func: u64,
 ) -> (u64, u64) {
-    // Only these two places: a listed frame further up is another caller.
-    let first = mv_listed(frames, above[0]) != 0;
-    let (entered, next) = if first {
-        (above[0], above[1])
-    } else {
-        (above[1], above[2])
-    };
-    if !first && mv_listed(frames, entered) == 0 {
+    let [saved, entered, next] = *above;
+    // Only this place: a listed frame further up is another caller. One in the
+    // place of the frame pointer means that the slot is missing.
+    if mv_listed(frames, saved) != 0 || mv_listed(frames, entered) == 0 {
         return (0, 0);
     }
     if entered.wrapping_sub(func).wrapping_sub(1) >= MV_ENTRY_BYTES {
@@ -2835,9 +2832,6 @@ mod tests {
         // An old return into the function further up changes nothing.
         let above = [SAVED, DIRECT, INSIDE];
         assert_eq!(mv_direct_caller(&above, &listed, FUNC), (DIRECT, 1));
-        // Without a slot for the return value.
-        let above = [DIRECT, 7, 7];
-        assert_eq!(mv_direct_caller(&above, &listed, FUNC), (DIRECT, 1));
     }
 
     #[test]
@@ -2868,6 +2862,12 @@ mod tests {
             mv_direct_caller(&[SAVED, DIRECT, OUTER], &listed, FUNC),
             (0, 0)
         );
+        // Without the slot for the return value everything is one word lower.
+        let listed = frames(&[INSIDE, DIRECT, OUTER]);
+        for above in [[DIRECT, 7, 7], [DIRECT, OUTER, 7], [INSIDE, DIRECT, OUTER]] {
+            assert_eq!(mv_direct_caller(&above, &listed, FUNC), (0, 0));
+        }
+        let listed = frames(&[INSIDE, OUTER]);
         // An empty word above the function is no caller.
         assert_eq!(mv_direct_caller(&[SAVED, INSIDE, 0], &listed, FUNC), (0, 0));
     }
