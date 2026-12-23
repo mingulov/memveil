@@ -281,7 +281,7 @@ fn new_module_and_new_sharer_are_named() {
     assert_eq!(
         texts(&found.config),
         [
-            "I/O bounce pool: 280 KiB -> 284 KiB",
+            "I/O bounce pool: +4 KiB (280 KiB -> 284 KiB)",
             "option swiotlb: not set -> 131072",
             "new module: nvme_tcp",
             "module not loaded this time: sev_guest",
@@ -292,7 +292,7 @@ fn new_module_and_new_sharer_are_named() {
         texts(&found.sharers),
         [
             "sharer not seen last time: nvme_init, no module in the call stack",
-            "not given back by nvme_init, no module in the call stack: 0 KiB -> 8 KiB",
+            "not given back by nvme_init, no module in the call stack: +8 KiB (0 KiB -> 8 KiB)",
         ]
     );
 }
@@ -327,7 +327,7 @@ fn not_seen_is_never_gone() {
         texts,
         [
             "sharer not seen this time: ena_setup, called from module ena",
-            "not given back by snp_msg_alloc, called from module sev_guest: 8 KiB -> 12 KiB",
+            "not given back by snp_msg_alloc, called from module sev_guest: +4 KiB (8 KiB -> 12 KiB)",
         ]
     );
     let text = crate::render::changes::block(&found);
@@ -374,22 +374,122 @@ fn sharers_need_two_loss_free_recordings() {
 }
 
 #[test]
-fn a_sharer_in_doubt_is_neither_new_nor_missing() {
+fn a_sharer_without_a_full_name_hides_who_is_missing_or_new() {
+    // The first range may be the named sharer's of the other recording.
     let doubt: Edit = |s| {
         let ranges = &mut s.exposure.sharing.as_mut().unwrap().ranges;
         ranges[0].sharer.as_mut().unwrap().reason = "stack-too-deep".into();
     };
-    let mut both = guest();
-    doubt(&mut both);
-    let found = changes(&both, &both).unwrap();
+    let mut one = guest();
+    doubt(&mut one);
+    for (a, b) in [(&one, &one), (&one, &guest()), (&guest(), &one)] {
+        let found = changes(a, b).unwrap();
+        assert_eq!(found.sharers, Unknown("sharer-not-named"));
+    }
+    let mut absent = guest();
+    absent.exposure.sharing.as_mut().unwrap().ranges[0].sharer = None;
+    let found = changes(&guest(), &absent).unwrap();
     assert_eq!(found.sharers, Unknown("sharer-not-named"));
+}
+
+#[test]
+fn only_the_side_with_every_name_says_who_was_not_seen() {
+    let gap = "not compared: sharers without a full name (sharer-not-named)";
+    let ena = || sharer("ena_setup", Some("ena"));
+    let mut unnamed = ena();
+    unnamed.as_mut().unwrap().reason = "stack-too-deep".into();
+    // One more named sharer, a larger amount, and a range without a name.
+    let mut one = guest();
+    one.exposure.sharing = Some(sharing(&[
+        (3, 0, sharer("snp_msg_alloc", Some("sev_guest"))),
+        (4, 0, sharer("nvme_init", None)),
+        (4, 4, unnamed),
+    ]));
+    let found = changes(&guest(), &one).unwrap();
     assert_eq!(
-        texts(&after(doubt).sharers),
+        texts(&found.sharers),
         [
-            "sharer not seen this time: snp_msg_alloc, called from module sev_guest",
-            "not compared: sharers without a full name (sharer-not-named)",
+            "sharer not seen last time: nvme_init, no module in the call stack",
+            gap
         ]
     );
+    let found = changes(&one, &guest()).unwrap();
+    assert_eq!(
+        texts(&found.sharers),
+        [
+            "sharer not seen this time: nvme_init, no module in the call stack",
+            gap
+        ]
+    );
+}
+
+#[test]
+fn equal_ends_never_stand_alone() {
+    let big = |pages| {
+        let mut s = guest();
+        let calls = [(pages, 0, sharer("snp_msg_alloc", Some("sev_guest")))];
+        s.exposure.sharing = Some(sharing(&calls));
+        s
+    };
+    let found = changes(&big(1 << 28), &big((1 << 28) + 1)).unwrap();
+    let text = texts(&found.sharers)[0];
+    let (_, amounts) = text.split_once(": +4 KiB (").expect("the difference");
+    let (old, new) = amounts.trim_end_matches(')').split_once(" -> ").unwrap();
+    assert_eq!(old, new);
+}
+
+#[test]
+fn a_total_with_unread_places_is_never_the_same() {
+    let drop = |s: &mut Session, key: &str| {
+        s.exposure.samples[0].counts.retain(|(k, _)| k != key);
+    };
+    let (mut no_pool, mut no_dma, mut no_image) = (guest(), guest(), guest());
+    drop(&mut no_pool, "shared-pool-slots");
+    drop(&mut no_dma, "dma-pool-slots");
+    drop(&mut no_image, "image-shared-slots");
+    let cases = [
+        (&no_pool, "where it is", "pool-range-not-found"),
+        (&no_dma, "where it is", "dma-pools-not-read"),
+    ];
+    for (one, what, why) in cases {
+        for (a, b) in [(one, &guest()), (&guest(), one), (one, one)] {
+            assert_eq!(changes(a, b).unwrap().total, Unknown(why));
+            // A total that changed keeps its line.
+            let mut b = b.clone();
+            set(&mut b, "direct-enc-marked-slots", 915);
+            let found = changes(a, &b).unwrap().total;
+            let texts = texts(&found);
+            assert_eq!(texts[0], "+20 KiB (328 KiB -> 348 KiB)");
+            let gap = format!("not compared: {what} ({why})");
+            assert_eq!(*texts.last().unwrap(), gap);
+        }
+    }
+    let found = changes(&no_image, &no_image).unwrap();
+    assert_eq!(found.total, Unknown("kernel-image-not-counted"));
+    let mut more = no_image.clone();
+    set(&mut more, "direct-enc-marked-slots", 915);
+    assert_eq!(
+        texts(&changes(&no_image, &more).unwrap().total),
+        [
+            "+20 KiB (320 KiB -> 340 KiB)",
+            "other: +20 KiB",
+            "not compared: kernel image (kernel-image-not-counted)",
+        ]
+    );
+}
+
+#[test]
+fn a_later_recording_that_starts_first_is_refused() {
+    let mut later = guest();
+    later.window_start_ns = 2;
+    assert!(changes(&guest(), &later).is_ok());
+    assert_eq!(changes(&later, &guest()), Err("wrong-order"));
+    // Times of two boots, or of an unknown boot, do not order anything.
+    let mut other = guest();
+    other.boot_id = "boot-2".into();
+    assert!(changes(&later, &other).is_ok());
+    other.has_boot_id = false;
+    assert!(changes(&later, &other).is_ok());
 }
 
 #[test]

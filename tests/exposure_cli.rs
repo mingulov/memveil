@@ -1650,6 +1650,30 @@ fn report_since_says_what_changed() {
 }
 
 #[test]
+fn report_since_says_how_the_guests_or_the_order_differ() {
+    use memveil::model::fingerprint::GuestFacts;
+    let size = |s: &mut Session, gib| {
+        s.exposure.guest_facts = Some(GuestFacts {
+            ram_class_gib: gib,
+            ..GuestFacts::default()
+        });
+    };
+    let small = mint_compare_capture("ram-4", false, true, |s| size(s, 4));
+    let large = mint_compare_capture("ram-8", false, true, |s| size(s, 8));
+    let since = std::ffi::OsStr::new("--since");
+    let (code, text, err) = run_since(&[since, small.as_os_str(), large.as_os_str()]);
+    assert_eq!((code, text.as_str()), (Some(2), ""), "{err}");
+    assert!(err.contains("4 GiB and 8 GiB"), "{err}");
+    let late = mint_compare_capture("late", false, true, |s| s.window_start_ns += 1);
+    let first = mint_compare_capture("first", false, true, |_| ());
+    let (code, text, err) = run_since(&[since, late.as_os_str(), first.as_os_str()]);
+    assert_eq!((code, text.as_str()), (Some(2), ""), "{err}");
+    assert!(err.contains("swap the two directories"), "{err}");
+    let (code, _, err) = run_since(&[since, first.as_os_str(), late.as_os_str()]);
+    assert_eq!(code, Some(0), "{err}");
+}
+
+#[test]
 fn report_since_refuses_what_it_cannot_compare() {
     let old = mint_compare_capture("refuse-a", false, true, |_| ());
     let bare = mint_compare_capture("refuse-b", false, false, |_| ());

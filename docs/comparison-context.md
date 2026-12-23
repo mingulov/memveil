@@ -25,7 +25,7 @@ CHANGED SINCE LAST
 
 | Part | Compared |
 | --- | --- |
-| platform | confidential mode, CPU family, hypervisor, mapped RAM in whole GiB |
+| platform | confidential mode, CPU family, hypervisor, RAM in whole GiB |
 | kernel | release, build id, hash of the kernel configuration |
 | configuration | size of the I/O bounce pool, `swiotlb`, `mem_encrypt`, `iommu`, `kexec_load_disabled`, loaded modules, kinds of PCI and virtio devices |
 | shared total | memory shared with the host at the end, and where it is |
@@ -35,14 +35,25 @@ CHANGED SINCE LAST
   with a reason, never `same`. A gap beside real changes is a line that starts
   with `not compared`. `--strict` exits 4 for both.
 - A difference is a result, not an error. Only a known difference of the
-  platform, or of the unit of the counts, is refused, with exit 2.
+  platform, or of the unit of the counts, is refused, with exit 2. A guest that
+  was given another RAM size is refused too; the message names both sizes.
+- **Give two recordings of one guest.** No machine id is stored, so two machines
+  of the same type look like one guest, and their differences like changes.
+- When both recordings are from one boot and `NEW` started before `OLD`, the
+  command refuses with exit 2 and asks to swap them. Two boots have no common
+  clock, so there the order is yours to check.
 - `sharer not seen this time` does not mean that it ended. A recording sees only
   sharing that happens while it runs, and a longer one can see more. A new
   kernel can also give a function another name.
+- A share without a full name can be anyone's. A recording that holds one never
+  says who was not seen in it, and no amounts are compared; a `not compared`
+  line says so.
 - The shared total needs two finished sweeps on an AMD SEV-SNP guest that is not
   on Hyper-V. The sharers need two recordings without lost records or full
   tables, with the probes attached throughout. The session itself need not be
   complete.
+- When the total was read but not where it is, or not the kernel image, that is a
+  gap: pages can move between places without changing the total.
 - Not compared: boot id, times, and numbers of calls or events. A device of a
   kind that was there before is not a change.
 - Captures made before these facts were recorded leave the platform and the
