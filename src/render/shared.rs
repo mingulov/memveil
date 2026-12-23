@@ -107,6 +107,9 @@ pub(crate) enum Status {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Screen {
     pub lines: Vec<Fact>,
+    /// The comparison with an earlier recording as text; its facts are in
+    /// `lines` too.
+    pub since: Option<String>,
 }
 
 /// Project the capture; reads nothing else.
@@ -141,7 +144,7 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
             &[("labels", "ranges")],
         ));
     }
-    Screen { lines }
+    Screen { lines, since: None }
 }
 
 /// Whether a line that was asked for is unknown.
@@ -694,6 +697,10 @@ pub(crate) fn text(screen: &Screen) -> String {
         format!("{ranges} listed, outside RAM and not in the total")
     });
     page.gap();
+    if let Some(block) = &screen.since {
+        page.out.push_str(block);
+        page.gap();
+    }
     for limit in LIMITS {
         writeln!(page.out, "{limit}").unwrap();
     }

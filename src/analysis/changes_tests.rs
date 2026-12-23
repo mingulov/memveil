@@ -104,7 +104,7 @@ fn sharing(calls: &[(u64, u64, Option<Sharer>)]) -> Sharing {
 }
 
 /// A live SEV-SNP recording: its terminal state is never complete.
-fn guest() -> Session {
+pub(crate) fn guest() -> Session {
     let mut out = Session {
         session_id: "fixture".into(),
         has_boot_id: true,
@@ -153,7 +153,7 @@ fn after(edit: Edit) -> Changes {
 
 fn texts(part: &PartChange) -> Vec<&str> {
     match part {
-        Changed(all) => all.iter().map(String::as_str).collect(),
+        Changed(all) => all.iter().map(|change| change.text.as_str()).collect(),
         other => panic!("{other:?}"),
     }
 }

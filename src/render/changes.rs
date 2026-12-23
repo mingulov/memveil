@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The block `CHANGED SINCE LAST`: what changed, never whether that is good.
-use crate::analysis::changes::{Changes, NOT_COMPARED, PartChange};
+use crate::analysis::changes::{Change, Changes, PartChange};
 use crate::model::session::Session;
-use crate::render::escape_text;
+use crate::render::{escape_text, shared::Fact};
 
 /// Most entries of one part in the text.
 const SHOWN: usize = 12;
+const TITLE: &str = "CHANGED SINCE LAST";
+/// Ids of the parts in a list of facts, in the order of [`lines`].
+const FACT_IDS: [&str; 5] = [
+    "changed-platform",
+    "changed-kernel",
+    "changed-configuration",
+    "changed-shared-total",
+    "changed-sharers",
+];
 const NOTE: &str = "A recording sees only sharing that happens while it runs: not seen does not mean that it ended.";
 
 /// One line of the block.
@@ -16,7 +25,7 @@ pub(crate) struct ChangeLine {
     pub status: &'static str,
     /// Why it is unknown.
     pub reason: Option<&'static str>,
-    pub values: Vec<String>,
+    pub values: Vec<Change>,
 }
 
 /// The five parts, always all of them.
@@ -59,15 +68,15 @@ pub(crate) fn has_unknown(changes: &Changes) -> bool {
 
 /// The block as text.
 pub(crate) fn block(changes: &Changes) -> String {
-    let mut out = String::from("CHANGED SINCE LAST\n");
+    let mut out = format!("{TITLE}\n");
     for line in lines(changes) {
         let id = line.id.replace('-', " ");
         // Gaps are never cut.
-        let (gaps, mut texts): (Vec<String>, Vec<String>) = line
-            .values
-            .iter()
-            .map(|v| escape_text(v))
-            .partition(|text| text.starts_with(NOT_COMPARED));
+        let texts = |gap| {
+            let of = line.values.iter().filter(move |change| change.gap == gap);
+            of.map(|change| escape_text(&change.text)).collect()
+        };
+        let (gaps, mut texts): (Vec<String>, Vec<String>) = (texts(true), texts(false));
         if texts.len() > SHOWN {
             let more = texts.split_off(SHOWN).len();
             texts.push(format!("and {more} more"));
@@ -90,6 +99,41 @@ pub(crate) fn block(changes: &Changes) -> String {
     }
     if let PartChange::Changed(_) = changes.sharers {
         out.push_str(&format!("  {NOTE}\n"));
+    }
+    out
+}
+
+/// The block when the two are not compared at all.
+pub(crate) fn no_block(why: &str, words: &str) -> String {
+    format!("{TITLE}\n  not compared: {} ({why})\n", escape_text(words))
+}
+
+/// The same in the list of facts.
+pub(crate) fn no_facts(why: &str, words: &str) -> Vec<Fact> {
+    vec![Fact::unknown("changed-since-last", why, words)]
+}
+
+/// One fact for each part, and behind it one `change` for each entry. What
+/// was not compared is unknown.
+pub(crate) fn facts(changes: &Changes) -> Vec<Fact> {
+    let mut out = Vec::new();
+    for (id, line) in FACT_IDS.into_iter().zip(lines(changes)) {
+        out.push(match line.reason {
+            Some(why) => Fact::unknown(id, why, &why.replace('-', " ")),
+            None => Fact::known(id, line.status),
+        });
+        for change in line.values {
+            let mut fact = if change.gap {
+                Fact::unknown("change", change.code, &change.code.replace('-', " "))
+            } else {
+                Fact::known("change", change.code)
+            };
+            fact = fact.with("part", line.id);
+            for (key, value) in change.values {
+                fact = fact.with(key, value);
+            }
+            out.push(fact);
+        }
     }
     out
 }
@@ -125,6 +169,15 @@ pub(crate) fn refusal(why: &str, old: &Session, new: &Session) -> String {
 mod tests {
     use super::*;
 
+    fn entry(text: &str, gap: bool) -> Change {
+        Change {
+            code: "code",
+            gap,
+            text: text.into(),
+            values: Vec::new(),
+        }
+    }
+
     fn same() -> Changes {
         Changes {
             platform: PartChange::Same,
@@ -138,7 +191,7 @@ mod tests {
     #[test]
     fn block_shows_every_part() {
         let mut found = same();
-        found.kernel = PartChange::Changed(vec!["7.0.0-1 -> 7.0.0-2".into()]);
+        found.kernel = PartChange::Changed(vec![entry("7.0.0-1 -> 7.0.0-2", false)]);
         found.total = PartChange::Unknown("sweep-incomplete");
         assert_eq!(
             block(&found),
@@ -151,11 +204,12 @@ mod tests {
     #[test]
     fn long_lists_are_cut_but_gaps_and_control_bytes_are_not_hidden() {
         let mut found = same();
-        let mut values: Vec<String> = (0..20).map(|i| format!("new module: m{i}")).collect();
-        values[0] = "new module: a\nb".into();
-        values.push(format!(
-            "{NOT_COMPARED}option iommu (kernel-option-not-known)"
-        ));
+        let mut values: Vec<Change> = (0..20)
+            .map(|i| entry(&format!("new module: m{i}"), false))
+            .collect();
+        values[0].text = "new module: a\nb".into();
+        let gap = "not compared: option iommu (kernel-option-not-known)";
+        values.push(entry(gap, true));
         found.config = PartChange::Changed(values);
         let text = block(&found);
         assert!(text.contains("m11\n") && !text.contains("m12\n"), "{text}");

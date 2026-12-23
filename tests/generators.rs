@@ -49,6 +49,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 10] = [
             "--format",
             "--help",
             "--output",
+            "--since",
             "--strict",
             "-h",
         ],
