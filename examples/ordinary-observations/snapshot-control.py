@@ -165,7 +165,8 @@ def read_ready(path):
 
 def await_ready(record, path):
     """The ready line, and a clock value from before the recorder wrote it (0 if unknown)."""
-    stop = now() + 30*NS
+    # A first sweep of the guest's memory comes before ready.
+    stop = now() + 120*NS
     listening = 0
     while record.poll() is None and now() < stop:
         read_at = now()

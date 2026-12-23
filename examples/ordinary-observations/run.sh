@@ -58,8 +58,9 @@ fi
 "$memveil" record --output "$out/io" --duration "$duration" --max-events-bytes 8388608 "${common[@]}" > "$out/io.stdout" 2> "$out/io.stderr" &
 pid=$!
 ready=0
-# Poll readiness promptly without extending the 30-second budget.
-for ((i=0; i<300; i++)); do
+# A first sweep of the guest's memory can come before ready.
+stop=$((SECONDS + 120))
+while ((SECONDS < stop)); do
     if grep -q '^ready session=' "$out/io.stdout" 2>/dev/null; then ready=1; break; fi
     if ! kill -0 "$pid" 2>/dev/null; then break; fi
     sleep 0.1
