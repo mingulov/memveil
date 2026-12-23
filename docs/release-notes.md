@@ -3,6 +3,11 @@
 
 ## 0.6.1 (in development)
 
+- **No private pool on a machine without private memory.** On Linux 7.3, an
+  ordinary machine reported every copy through the bounce pool as
+  `copy_private_pool_bytes`. The row now appears only in a guest identified as
+  SEV, SEV-SNP or TDX. The copy totals are unchanged. A recording made by an
+  earlier version still shows the row.
 - **A null cipher is no longer called encryption.** 0.6.0 listed every LUKS
   volume as `dm-crypt`. With the cipher `cipher_null` such a volume writes plain
   text, and a drive that encrypts itself uses the same kind of name without

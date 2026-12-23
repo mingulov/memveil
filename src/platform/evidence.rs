@@ -169,6 +169,14 @@ pub struct GuestInfo {
     pub conflict: String,
 }
 
+impl GuestInfo {
+    /// True only for a guest identified, without a conflict, as one whose
+    /// memory is encrypted.
+    pub fn memory_encrypted(&self) -> bool {
+        self.conflict.is_empty() && matches!(self.tech.as_str(), "snp" | "tdx" | "sev-classic")
+    }
+}
+
 /// Admitted platform cell for a guest verdict, if any.
 ///
 /// `ordinary`, `snp`, and `tdx` map to their exact cells;

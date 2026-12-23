@@ -3876,6 +3876,7 @@ pub fn run_collector_with<W: WriterSource>(
         decision.channel("cp").elf.clone(),
         decision.channel("cp").present,
     );
+    kernel.set_memory_encrypted(env.guest.memory_encrypted());
     let mut clock = MonoClock::new();
     let mut signal = LiveSignalSource::new();
     let want_lifetimes = cfg.has_lifetimes;

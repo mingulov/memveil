@@ -357,7 +357,7 @@ fn attempt_offsets_resolve_live() {
 /// loader refuses instead of silently downgrading. Any other failure is
 /// a real regression and panics.
 fn live_copy_table_or_skip(test: &str) -> Option<CopyOffsets> {
-    match resolve_copy_offsets() {
+    match resolve_copy_offsets(true) {
         Ok(table) => Some(table),
         Err(error) => {
             // Path mirrors the loader's `KERNEL_BTF`.
