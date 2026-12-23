@@ -42,10 +42,10 @@ The 0.5.0 packages are older: they need glibc 2.35 or later.
 machine and copy only the checked file into the VM:
 
 
-    gh release download v0.5.0 --repo mingulov/memveil --pattern '*.deb'
-    gh attestation verify memveil_0.5.0-1_amd64.deb --repo mingulov/memveil \
-        --source-ref refs/tags/v0.5.0
-    scp memveil_0.5.0-1_amd64.deb VM:
+    gh release download v0.6.0 --repo mingulov/memveil --pattern '*.deb'
+    gh attestation verify memveil_0.6.0-1_amd64.deb --repo mingulov/memveil \
+        --source-ref refs/tags/v0.6.0
+    scp memveil_0.6.0-1_amd64.deb VM:
 
 
 Keep `--source-ref`: builds made to test a commit are attested too, and
@@ -58,7 +58,7 @@ nothing about the machine you run it on.
 Install the file on Debian or Ubuntu:
 
 
-    sudo dpkg -i memveil_0.5.0-1_amd64.deb
+    sudo dpkg -i memveil_0.6.0-1_amd64.deb
     dpkg -s memveil            # Status: install ok installed
     dpkg --verify memveil      # empty output, exit 0
 
@@ -107,7 +107,7 @@ contributor toolchain from [build](build.md) plus
 
     python3 scripts/package-tarball.py --build --out dist
     python3 scripts/package-rpm.py --work build/rpm --out dist \
-        --bundle "$PWD/dist/memveil-0.6.0-dev"
+        --bundle "$PWD/dist/memveil-0.6.0"
 
 
 The last line names the `.rpm` in `dist/` (the release may
@@ -120,8 +120,8 @@ On Fedora, AlmaLinux and other Enterprise Linux systems,
 install the file with `sudo dnf install ./FILE.rpm`:
 
 
-    sudo dnf install ./memveil-0.5.0-1*.x86_64.rpm
-    rpm -q memveil            # memveil-0.5.0-1...
+    sudo dnf install ./memveil-0.6.0-1*.x86_64.rpm
+    rpm -q memveil            # memveil-0.6.0-1...
     rpm -V memveil            # empty output, exit 0
 
 

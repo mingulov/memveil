@@ -13,7 +13,7 @@ a Linux guest.** It uses eBPF and kernel counters to trace I/O and measure
 mapping lifetimes without recording payloads. Compare runs after a kernel
 or driver update, or check a capture against your own sharing policy.
 
-[Download 0.5.0](https://github.com/mingulov/memveil/releases/tag/v0.5.0) ·
+[Download 0.6.0](https://github.com/mingulov/memveil/releases/tag/v0.6.0) ·
 [Try the examples](#try-it-offline) ·
 [Investigate a workload](docs/observations-quick-tour.md) ·
 [Supported configurations](docs/support.md#capabilities-by-mode)
@@ -119,10 +119,10 @@ includes the executable, profiles, schemas and examples.
 It runs without a host glibc loader or Rust toolchain.
 
 ```sh
-asset=memveil-0.5.0-linux-x86_64-musl.tar.gz
-gh release download v0.5.0 --repo mingulov/memveil --pattern "$asset" &&
+asset=memveil-0.6.0-linux-x86_64-musl.tar.gz
+gh release download v0.6.0 --repo mingulov/memveil --pattern "$asset" &&
 gh attestation verify "$asset" --repo mingulov/memveil \
-  --source-ref refs/tags/v0.5.0 &&
+  --source-ref refs/tags/v0.6.0 &&
 tar -xzf "$asset" &&
 cd "${asset%.tar.gz}"
 ```
@@ -183,12 +183,12 @@ queue policy and distinguish a measured zero from a missing observation.
 
 ## Other packages
 
-These commands use the **0.5.0 packages**.
-For published release files, verify each asset with `gh attestation verify FILE --repo mingulov/memveil --source-ref refs/tags/v0.5.0`
+These commands use the **0.6.0 packages**.
+For published release files, verify each asset with `gh attestation verify FILE --repo mingulov/memveil --source-ref refs/tags/v0.6.0`
 before installing or extracting it.
 
 - [Debian and RPM](docs/install.md) install `memveil` on your PATH.
-  For Debian, run `sudo dpkg -i memveil_0.5.0-1_amd64.deb`.
+  For Debian, run `sudo dpkg -i memveil_0.6.0-1_amd64.deb`.
 
 From 0.6.0 on, every download holds the same static program: the archive,
 the single file, the DEB and the RPM.

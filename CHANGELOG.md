@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 `sudo memveil shared` answers on one screen what memory the host can read, what
 was given back or came back late, and what is not known, with the reason. `--
@@ -67,7 +67,6 @@ journal, and live `top` with the journal beside other sources, refuse before
 recording. Journal verdicts count delivered records and take loss only from the
 journal's counters, which a report names when nonzero. The assessment
 pool row renames `used-bytes` to `in-use-bytes` and adds `pool-total-bytes`.
-The development version is 0.6.0-dev.
 
 The single file works on its own: download it, `chmod +x`, run. The program
 carries the shipped profiles and uses them when it is in no package. `doctor`
@@ -237,7 +236,7 @@ pointer, which some verifiers refuse; it loaded on newer kernels only
 because of how its bounds check compiled. The journal profiles name the
 helper it uses.
 
-## 0.5.0 (in development)
+## 0.5.0
 
 Add [behavior profiles](docs/behavior-profile.md): portable local references,
 per-metric explanations, independent source-quality gates, an optional committed

@@ -161,7 +161,7 @@ VERSION = r"\d+\.\d+\.\d+(?:[-~](?:dev|pre(?:\.\d+)?|rc\.\d+))?"
 # text names while the tree is a pre-release. A final
 # version in Cargo.toml supersedes it, so every published
 # copy must then move to that version.
-LAST_PUBLISHED = "0.5.0"
+LAST_PUBLISHED = "0.6.0"
 
 # Copies of the tree's own version.
 VERSION_COPIES = (
@@ -255,11 +255,11 @@ PUBLISHED_COPIES = (
     ("docs/install.md",
      r"# memveil-(" + VERSION + r")-1"),
     ("docs/lifecycle-hooks.md",
-     r"research preview (" + VERSION + r")\)"),
+     r"^# .* \((" + VERSION + r")\)$"),
     ("docs/profiles.md",
      r"The (" + VERSION + r") bundle ships"),
     ("docs/quickstart.md",
-     r"research preview (" + VERSION + r")\)"),
+     r"^# .* \((" + VERSION + r")\)$"),
     ("docs/quickstart.md",
      r"tar -xzf memveil-(" + VERSION + r")-linux-x86_64-musl\.tar\.gz"),
     ("docs/quickstart.md",
@@ -269,21 +269,15 @@ PUBLISHED_COPIES = (
     ("docs/recipes/ordinary-linux.md",
      r"which the (" + VERSION + r")\s+bundle does not ship"),
     ("docs/release-notes.md",
-     r"^## (" + VERSION + r") — Workload behavior profiles for Linux x86-64"),
-    ("docs/release-notes.md",
-     r"memveil-(" + VERSION + r")-linux-x86_64-musl\.tar\.gz"),
-    ("docs/release-notes.md",
-     r"Version (" + VERSION + r") preserves existing event versions"),
+     r"\A(?:<!--.*-->\n)?# MemVeil release notes\n\n## (" + VERSION + r")\b"),
     ("docs/support.md",
-     r"research preview (" + VERSION + r")\)"),
+     r"^# .* \((" + VERSION + r")\)$"),
     ("README.md",
      r"gh release download v(" + VERSION + r")"),
     ("README.md",
      r"asset=memveil-(" + VERSION + r")-linux-x86_64-musl\.tar\.gz"),
     ("docs/portable-quickstart.md",
      r"gh attestation verify memveil-(" + VERSION + r")-linux-x86_64-musl\.tar\.gz"),
-    ("docs/format-compatibility.md",
-     r"Version (" + VERSION + r") adds workload profiles"),
 )
 
 # TOML copies of the product version: (relative path,
