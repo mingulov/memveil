@@ -17,8 +17,9 @@
 //! Pairing keys stay in kernel maps. Queue identity reads through the
 //! host-resolved `mv_dm_offs` table (`virtqueue.index`, `virtqueue.vdev`,
 //! `virtio_device.index`); the probe refuses pairing when the table is
-//! missing or unreasonable. Pairing keys carry task pointer, epoch, and
-//! depth but no task birth: the frozen three-offset table has no birth
+//! missing or unreasonable. The size of a scatter list is the sum of all its
+//! entries, or unknown with a reason, never a part. Pairing keys carry task
+//! pointer, epoch, and depth but no task birth: the offset table has no birth
 //! leg, so cross-hook confusion closes on the kind leg plus strict entry
 //! argument agreement instead, and the residual task-struct-reuse hazard
 //! (task exit plus same-address reallocation inside one microsecond op
@@ -43,7 +44,10 @@
 
 use aya_ebpf::{
     bindings::BPF_NOEXIST,
-    helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel, generated::bpf_get_current_task_btf},
+    helpers::{
+        bpf_ktime_get_ns, bpf_probe_read_kernel,
+        generated::{self, bpf_get_current_task_btf},
+    },
     macros::{fentry, fexit, map},
     maps::{Array, HashMap, PerCpuArray, RingBuf},
     programs::{FEntryContext, FExitContext},
@@ -58,7 +62,7 @@ mod common;
 use crate::common::{
     count_cas, count_fetch_add, count_or, func_arg_cnt, slot_load, slot_store,
 };
-use memveil_ebpf_common::MV_DMA_OFF_MAX;
+use memveil_ebpf_common::{mv_sg_size, SgLayout, MV_DMA_OFF_MAX, MV_DMA_SIZE_SHIFT, MV_SG_UNREAD};
 
 /// MVDM wire magic (`MVDM` in ASCII).
 const MV_DM_MAGIC: u32 = 0x4D44_564D;
@@ -126,6 +130,11 @@ const MV_DM_FLAG_DIRECT: u16 = 1 << 2;
 /// In-probe kind bit for direct operations, so a direct frame never pairs
 /// with a page frame. Stripped into the wire flag at emission.
 const MV_DM_KIND_DIRECT: u16 = 1 << 15;
+/// In-probe kind bits for a scatter list of unknown size: the reason, so
+/// that it must agree at exit. Moved into the wire flags at emission.
+const MV_DM_KIND_SIZE_SHIFT: u16 = 12;
+/// Mask of the in-probe reason bits.
+const MV_DM_KIND_SIZE: u16 = 3 << MV_DM_KIND_SIZE_SHIFT;
 /// Saturated queue num spelling.
 const MV_DM_NUM_SATURATED: u16 = 0xFFFF;
 /// Saturation threshold: nums above this saturate.
@@ -147,14 +156,6 @@ const MV_DM_NESTING_CAPACITY: u64 = 8;
 const MV_DM_RING_BYTES: u32 = 8388608;
 /// Highest assignable token; the final u64 is exhaustion.
 const MV_DM_TOKEN_MAX: u64 = u64::MAX - 1;
-/// Scatterlist walk bound: entry lengths summed for at most
-/// this many entries. Larger lists sum a prefix, so their
-/// joins fail safe on size mismatch with nents persisted.
-const MV_DM_SG_WALK_MAX: i32 = 64;
-/// Scatterlist stride in bytes (frozen BTF size 32).
-const MV_DM_SG_STRIDE: u64 = 32;
-/// Scatterlist `length` byte offset (bit offset 96).
-const MV_DM_SG_LEN_OFF: u64 = 12;
 /// `dma_addr_t` all-ones: `DMA_MAPPING_ERROR` on x86-64.
 const MV_DM_MAPPING_ERROR: u64 = u64::MAX;
 /// Member-offset usability (below 4096, 4-aligned, byte 0
@@ -386,10 +387,11 @@ static MV_DM_DEVS: HashMap<u64, DmDev> = HashMap::with_max_entries(1024, 0);
 #[map(name = "mv_dma")]
 static MV_DMA: RingBuf = RingBuf::with_byte_size(MV_DM_RING_BYTES, 0);
 
-/// Host-resolved member byte offsets: `virtqueue.index`,
-/// `virtqueue.vdev`, `virtio_device.index`.
+/// Host-resolved byte offsets: `virtqueue.index`, `virtqueue.vdev`,
+/// `virtio_device.index`, `scatterlist.page_link`, `scatterlist.length`,
+/// and the size of `struct scatterlist`.
 #[map(name = "mv_dm_offs")]
-static MV_DM_OFFS: Array<u64> = Array::with_max_entries(3, 0);
+static MV_DM_OFFS: Array<u64> = Array::with_max_entries(6, 0);
 
 /// Set the sticky overflow bit for one counter.
 #[inline(never)]
@@ -907,31 +909,48 @@ fn mv_queue_enter(
     1
 }
 
-/// Sum scatterlist entry lengths for at most [`MV_DM_SG_WALK_MAX`]
-/// entries. A failed read stops the walk with an identity
-/// failure: the partial sum joins nothing (size mismatch fails
-/// safe) and the persisted nents keeps the truncation visible.
+/// One read for the scatter-list walk: the value and the helper's result.
+#[inline(always)]
+fn mv_sg_read(at: u64, bytes: usize) -> (u64, i64) {
+    let mut value = 0u64;
+    let failed = unsafe {
+        generated::bpf_probe_read_kernel(
+            &mut value as *mut u64 as *mut core::ffi::c_void,
+            bytes as u32,
+            at as *const core::ffi::c_void,
+        )
+    };
+    (value, failed as i64)
+}
+
+/// Size of a scatter list with `nents` data entries into `size`, and `kind`
+/// with the reason when the list was not read whole.
 #[inline(never)]
-fn mv_sg_size(sg: u64, nents: i32) -> u64 {
-    if sg == 0 {
-        return 0;
+fn mv_sg_op(kind: u16, sg: u64, nents: i32, size: &mut u64) -> u16 {
+    *size = 0;
+    if mv_observing() == 0 {
+        return kind;
     }
-    let want = nents.clamp(0, MV_DM_SG_WALK_MAX) as u32;
-    let mut total = 0u64;
-    for i in 0..MV_DM_SG_WALK_MAX as u32 {
-        if i >= want {
-            break;
-        }
-        let at = sg + (i as u64) * MV_DM_SG_STRIDE + MV_DM_SG_LEN_OFF;
-        match unsafe { bpf_probe_read_kernel(at as *const u32) } {
-            Ok(length) => total += length as u64,
-            Err(_) => {
-                mv_count(MV_DM_IDENTITY_FAILURE);
-                break;
-            }
-        }
+    let mut at = SgLayout {
+        link: 0,
+        length: 0,
+        entry: 0,
+    };
+    if mv_member_off(3, &mut at.link) == 0
+        || mv_member_off(4, &mut at.length) == 0
+        || mv_member_off(5, &mut at.entry) == 0
+    {
+        return kind | (MV_SG_UNREAD << MV_DM_KIND_SIZE_SHIFT);
     }
-    total
+    // The verifier knows `sg` as a typed kernel pointer and refuses the walk's
+    // arithmetic on it. The same value read back from the stack is a number.
+    let (sg, failed) = mv_sg_read(&sg as *const u64 as u64, 8);
+    if failed != 0 {
+        return kind | (MV_SG_UNREAD << MV_DM_KIND_SIZE_SHIFT);
+    }
+    let (total, why) = mv_sg_size(sg, nents, &at, mv_sg_read);
+    *size = total;
+    kind | (why << MV_DM_KIND_SIZE_SHIFT)
 }
 
 /// Shared entry-side pairing frame: hold ACTIVE across admission,
@@ -1202,6 +1221,8 @@ fn mv_submit(emit: *const DmEmit) -> u64 {
     if kind & MV_DM_KIND_DIRECT != 0 {
         flags |= MV_DM_FLAG_DIRECT;
     }
+    let why = (kind & MV_DM_KIND_SIZE) >> MV_DM_KIND_SIZE_SHIFT;
+    flags |= why << MV_DMA_SIZE_SHIFT;
     let slot = match MV_DM_SEQUENCE.get_ptr_mut(0) {
         Some(slot) => slot,
         None => {
@@ -1218,7 +1239,7 @@ fn mv_submit(emit: *const DmEmit) -> u64 {
     let mut payload = [0u8; MV_DM_LEN];
     put_u32(&mut payload, MV_DM_OFF_MAGIC, MV_DM_MAGIC);
     put_u16(&mut payload, MV_DM_OFF_VERSION, 1);
-    put_u16(&mut payload, MV_DM_OFF_KIND, kind & !MV_DM_KIND_DIRECT);
+    put_u16(&mut payload, MV_DM_OFF_KIND, kind & !(MV_DM_KIND_DIRECT | MV_DM_KIND_SIZE));
     put_u16(&mut payload, MV_DM_OFF_FLAGS, flags);
     put_u16(&mut payload, MV_DM_OFF_DIR, unsafe { (*emit).dir });
     put_u64(&mut payload, MV_DM_OFF_SEQ, sequence);
@@ -2353,7 +2374,9 @@ pub fn mv_dm_map_sg_enter(ctx: FEntryContext) -> i32 {
     let sg: u64 = ctx.arg(1);
     let nents: i32 = ctx.arg(2);
     let dir: u16 = ctx.arg(3);
-    mv_enter_op(MV_DM_OP_MAP, dev, mv_sg_size(sg, nents), dir);
+    let mut size = 0u64;
+    let kind = mv_sg_op(MV_DM_OP_MAP, sg, nents, &mut size);
+    mv_enter_op(kind, dev, size, dir);
     0
 }
 
@@ -2377,13 +2400,9 @@ pub fn mv_dm_map_sg_exit(ctx: FExitContext) -> i32 {
         }
     };
     let mapped = ret.clamp(0, u16::MAX as i32) as u16;
-    mv_exit_op(
-        MV_DM_OP_MAP,
-        mv_sg_size(sg, nents),
-        dir,
-        ret <= 0,
-        mapped,
-    );
+    let mut size = 0u64;
+    let kind = mv_sg_op(MV_DM_OP_MAP, sg, nents, &mut size);
+    mv_exit_op(kind, size, dir, ret <= 0, mapped);
     0
 }
 
@@ -2398,7 +2417,9 @@ pub fn mv_dm_unmap_sg(ctx: FEntryContext) -> i32 {
     let sg: u64 = ctx.arg(1);
     let nents: i32 = ctx.arg(2);
     let dir: u16 = ctx.arg(3);
-    mv_release_op(MV_DM_OP_UNMAP, dev, mv_sg_size(sg, nents), dir, nents.clamp(0, u16::MAX as i32) as u16);
+    let mut size = 0u64;
+    let kind = mv_sg_op(MV_DM_OP_UNMAP, sg, nents, &mut size);
+    mv_release_op(kind, dev, size, dir, nents.clamp(0, u16::MAX as i32) as u16);
     0
 }
 

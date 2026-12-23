@@ -16,7 +16,8 @@ use super::context::{hypervisor_isolation, measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use super::text::{
     attestation_text, escape_text, exposure_operation_marker, integrity_line, journal_losses_text,
-    journal_summary_lines, push_exposure_fact_window, summary_lines, verdict_line,
+    journal_summary_lines, push_exposure_fact_window, push_unknown_size, summary_lines,
+    verdict_line,
 };
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
 use crate::analysis::journal_regions::JournalRegions;
@@ -293,6 +294,7 @@ fn exposure_facts_markdown(rep: &Report) -> String {
             Some(result) => out.push_str(&result.to_string()),
             None => out.push_str(&escape_text(&fact.native_result_reason)),
         }
+        push_unknown_size(&mut out, fact);
         out.push_str(" | ");
         push_exposure_fact_window(&mut out, fact);
         out.push_str(" |\n");

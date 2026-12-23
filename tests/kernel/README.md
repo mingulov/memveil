@@ -27,6 +27,13 @@ The scripted traffic covers four operations (512, 1024, 2048,
 mapping held open until unload to model an open mapping at the
 horizon.
 
+`mv_oracle_sg_lists=1` maps scatter lists of known size instead: flat
+lists, lists chained from two and three arrays, and lists from the
+kernel's own allocator with 300, 2048 and 5000 entries. The log has
+the entry count and the exact byte total of each. The slots after a
+link hold a length too, so a reader that does not follow the link
+reports a wrong size.
+
 # Test-only region oracle module
 
 `memveil_region_oracle.c` is an independent native request/result oracle.

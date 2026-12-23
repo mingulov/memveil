@@ -493,7 +493,7 @@ fn check_tdx_example(out: &std::path::Path) {
                 f.source_id.as_str(),
                 f.kind.as_str(),
                 f.direction.as_str(),
-                f.length_bytes,
+                f.length_bytes.expect("known length"),
                 f.native_result,
             )
         })

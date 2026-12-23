@@ -243,7 +243,8 @@ fn compose_one(
         },
         generation: 1,
         offset: 0,
-        length_bytes: result.pages as u64 * JOURNAL_PAGE_SIZE,
+        length_bytes: Some(result.pages as u64 * JOURNAL_PAGE_SIZE),
+        length_bytes_reason: String::new(),
         native_result: Some(result.native_result as i64),
         native_result_reason: String::new(),
         caller_class,
@@ -367,7 +368,7 @@ mod tests {
         assert_eq!(fact.peer_class, "none-observed");
         assert_eq!(fact.observed_start, 1_000_000_100);
         assert_eq!(fact.observed_end, 1_100_000_000);
-        assert_eq!(fact.length_bytes, 8192);
+        assert_eq!(fact.length_bytes, Some(8192));
         assert_eq!(fact.native_result, Some(0));
         assert_eq!(fact.clock_domain, WINDOW_CLOCK_DOMAIN);
         fact.validate().expect("composed fact validates");

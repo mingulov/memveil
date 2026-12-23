@@ -129,6 +129,12 @@ windows.
   it does not count executed copies or prove successful DMA. Absence of
   a matching attempt is not proof of the physical DMA path. Missing or
   lost attempt coverage leaves the association unknown.
+- The size of a scatter/gather operation is the sum of all entries of its
+  list, or unknown. It is unknown when the list has more than 2,560
+  entries (links between its parts count too), ends before the stated
+  count, or cannot be read. The fact then shows `size=unknown` with the reason, the
+  operation joins no attempt by size, and byte totals that would include
+  it are withheld.
 - Default-pool samples are point observations. Do not extrapolate a
   missing sample or treat byte movement as a private/shared conversion.
 

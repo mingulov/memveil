@@ -241,13 +241,13 @@ fn project_fact_maps_inventory_to_evidence() {
     assert_eq!(fact.semantics, "inventory");
     assert_eq!(fact.peer_class, "device");
     assert_eq!(fact.native_result, Some(0));
-    assert_eq!(fact.length_bytes, 0x1001);
+    assert_eq!(fact.length_bytes, Some(0x1001));
     assert_eq!(fact.offset, 0);
     assert_eq!((fact.observed_start, fact.observed_end), (100, 200));
     let denied = project_fact(&shot.inventory.facts[1], shot.sizes[1], 100, 200);
     denied.validate().expect("denied fact validates");
     assert_eq!(denied.native_result, Some(-13));
-    assert_eq!(denied.length_bytes, 0);
+    assert_eq!(denied.length_bytes, Some(0));
 }
 
 #[test]
@@ -267,9 +267,9 @@ fn scan_degenerate_span_reads_present() {
         .collect();
     assert_eq!(configs, vec!["present", "denied"]);
     let facts = project_facts(&shot, 100, 200).expect("projects");
-    assert_eq!(facts[0].length_bytes, 1);
+    assert_eq!(facts[0].length_bytes, Some(1));
     assert_eq!(facts[0].native_result, Some(0));
-    assert_eq!(facts[1].length_bytes, 0);
+    assert_eq!(facts[1].length_bytes, Some(0));
     assert_eq!(facts[1].native_result, Some(-13));
 }
 
@@ -378,11 +378,13 @@ fn extent_counts_separate_positive_redacted_and_unqualified_inventory() {
     }
     let projected = project_facts(&shot, 100, 200).expect("ordinary facts project");
     assert_eq!(
-        projected[0].length_bytes, 1,
+        projected[0].length_bytes,
+        Some(1),
         "known one-byte extent is not the redaction sentinel"
     );
     assert_eq!(
-        projected[1].length_bytes, 0,
+        projected[1].length_bytes,
+        Some(0),
         "original fact encoding stays unchanged"
     );
 
@@ -578,13 +580,13 @@ fn project_facts_keys_sizes_by_ordinal() {
     let facts = project_facts(&shot, 100, 200).expect("projects");
     assert_eq!(facts.len(), 3);
     assert_eq!(facts[0].evidence_id, "iomem-0001");
-    assert_eq!(facts[0].length_bytes, 0x1001);
+    assert_eq!(facts[0].length_bytes, Some(0x1001));
     assert_eq!(facts[0].native_result, Some(0));
     assert_eq!(facts[1].evidence_id, "iomem-0002");
-    assert_eq!(facts[1].length_bytes, 0);
+    assert_eq!(facts[1].length_bytes, Some(0));
     assert_eq!(facts[1].native_result, Some(-13));
     assert_eq!(facts[2].evidence_id, "iomem-0003");
-    assert_eq!(facts[2].length_bytes, 0x1001);
+    assert_eq!(facts[2].length_bytes, Some(0x1001));
     for fact in &facts {
         fact.validate().expect("fact validates");
         assert_eq!((fact.observed_start, fact.observed_end), (100, 200));
@@ -636,8 +638,8 @@ fn project_facts_survives_interleaved_refusal() {
     let shot = ordinal_scan(&["iomem-0001", "iomem-0003"], vec![0x1000, 0x2000, 0x3000]);
     let facts = project_facts(&shot, 100, 200).expect("projects");
     assert_eq!(facts.len(), 2);
-    assert_eq!(facts[0].length_bytes, 0x1000);
-    assert_eq!(facts[1].length_bytes, 0x3000);
+    assert_eq!(facts[0].length_bytes, Some(0x1000));
+    assert_eq!(facts[1].length_bytes, Some(0x3000));
 }
 
 #[test]

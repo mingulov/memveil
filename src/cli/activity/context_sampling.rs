@@ -312,6 +312,7 @@ mod tests {
                 peer_class: "none-observed".into(),
                 direction: "none".into(),
                 clock_domain: WINDOW_CLOCK_DOMAIN.into(),
+                length_bytes: Some(0),
                 native_result: Some(0),
                 observed_start: time,
                 observed_end: time,

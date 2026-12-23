@@ -339,7 +339,8 @@ fn build_fact(
         },
         generation: obs.generation,
         offset: 0,
-        length_bytes: (obs.pages.max(0) as u64).saturating_mul(4096),
+        length_bytes: Some((obs.pages.max(0) as u64).saturating_mul(4096)),
+        length_bytes_reason: String::new(),
         native_result: Some(i64::from(obs.native_result)),
         native_result_reason: String::new(),
         caller_class: LT_CALLER_UNOBSERVED.to_string(),
@@ -827,7 +828,7 @@ mod tests {
             150,
             0,
         )]));
-        assert_eq!(out.facts[0].length_bytes, 16384);
+        assert_eq!(out.facts[0].length_bytes, Some(16384));
         assert_eq!(out.facts[0].observed_uncertainty, 50);
         assert_eq!(out.facts[0].semantics, "lifecycle");
         assert_eq!(out.facts[0].caller_class, "unobserved");

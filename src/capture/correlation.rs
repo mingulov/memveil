@@ -528,7 +528,7 @@ impl CorrelationRegistry {
         if ev.map_result.mapping_id != wire_gen_token(generation) {
             return Err(CorrelationError::new("wire mapping/generation mismatch"));
         }
-        if !ev.map_result.has_mapped_bytes {
+        if !ev.map_result.has_mapped_bytes && ev.map_result.mapped_bytes_reason.is_empty() {
             return Err(CorrelationError::new("success lacks mapped_bytes"));
         }
         let key = format!("{namespace}|{}", ev.map_result.mapping_id);
@@ -601,7 +601,7 @@ impl CorrelationRegistry {
         if !ev.map_result.has_mapping_id {
             return Err(CorrelationError::new("success lacks mapping"));
         }
-        if !ev.map_result.has_mapped_bytes {
+        if !ev.map_result.has_mapped_bytes && ev.map_result.mapped_bytes_reason.is_empty() {
             return Err(CorrelationError::new("success lacks mapped_bytes"));
         }
         let key = format!("{namespace}|{}", ev.map_result.mapping_id);

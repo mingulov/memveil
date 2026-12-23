@@ -372,7 +372,10 @@ fn put_fact(buf: &mut impl FactOutput, fact: &ExposureFact) -> Result<(), Encode
     buf.literal(b",\"offset\":");
     buf.qu64(fact.offset);
     buf.literal(b",\"length_bytes\":");
-    buf.qu64(fact.length_bytes);
+    match fact.length_bytes {
+        Some(length) => buf.qu64(length),
+        None => buf.literal(b"null"),
+    }
     buf.literal(b",\"native_result\":");
     match fact.native_result {
         Some(result) => buf.i64(result),
@@ -429,6 +432,10 @@ fn put_fact(buf: &mut impl FactOutput, fact: &ExposureFact) -> Result<(), Encode
         buf.literal(b",\"native_result_reason\":");
         buf.text(&fact.native_result_reason)?;
     }
+    if !fact.length_bytes_reason.is_empty() {
+        buf.literal(b",\"length_bytes_reason\":");
+        buf.text(&fact.length_bytes_reason)?;
+    }
     Ok(())
 }
 
@@ -454,6 +461,10 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
         put_opt_i64(buf, m.has_return_code, m.return_code);
         buf.extend_from_slice(b",\"mapped_bytes\":");
         put_opt_u64(buf, m.has_mapped_bytes, m.mapped_bytes);
+        if !m.mapped_bytes_reason.is_empty() {
+            buf.extend_from_slice(b",\"mapped_bytes_reason\":");
+            put_str(buf, &m.mapped_bytes_reason)?;
+        }
         buf.extend_from_slice(b",\"wire_generation\":");
         put_opt_u64(buf, m.has_wire_generation, m.wire_generation);
         buf.extend_from_slice(b",\"wire_identity\":");

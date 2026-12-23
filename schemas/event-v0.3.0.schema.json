@@ -191,7 +191,11 @@
                     "type": "null"
                   }
                 ],
-                "description": "Mapped length on success; null on failure."
+                "description": "Mapped length on success; null on failure, and with a reason when it is unknown."
+              },
+              "mapped_bytes_reason": {
+                "$ref": "#/$defs/opaque_id",
+                "description": "Why the length of a successful map is unknown."
               },
               "wire_generation": {
                 "anyOf": [
@@ -246,13 +250,10 @@
                   "properties": {
                     "mapping_id": {
                       "$ref": "#/$defs/opaque_id"
-                    },
-                    "mapped_bytes": {
-                      "$ref": "#/$defs/u64"
                     }
                   }
                 },
-                "description": "Success carries a generation-specific mapping ID and length, unless identity is explicitly unassigned."
+                "description": "Success carries a generation-specific mapping ID and its length or a reason, unless identity is explicitly unassigned."
               },
               {
                 "if": {
@@ -273,13 +274,10 @@
                   "properties": {
                     "mapping_id": {
                       "type": "null"
-                    },
-                    "mapped_bytes": {
-                      "$ref": "#/$defs/u64"
                     }
                   }
                 },
-                "description": "Unassigned success carries no mapping ID but keeps its observed length."
+                "description": "Unassigned success carries no mapping ID but keeps its observed length or a reason."
               },
               {
                 "if": {
@@ -354,6 +352,43 @@
                   ]
                 },
                 "description": "Null identity means a non-wire record or a failed wire map with generation zero."
+              },
+              {
+                "if": {
+                  "required": [
+                    "mapped_bytes_reason"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "mapped_bytes": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "else": {
+                  "if": {
+                    "properties": {
+                      "success": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "success"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "mapped_bytes": {
+                        "$ref": "#/$defs/u64"
+                      }
+                    }
+                  }
+                },
+                "description": "A success of unknown length says why; nothing else carries a reason."
               }
             ],
             "description": "An internal bounce-allocation result."
@@ -1046,7 +1081,18 @@
                 "$ref": "#/$defs/u64"
               },
               "length_bytes": {
-                "$ref": "#/$defs/u64"
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/u64"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Always present; null with reason when unknown."
+              },
+              "length_bytes_reason": {
+                "$ref": "#/$defs/opaque_id"
               },
               "native_result": {
                 "anyOf": [
@@ -1231,6 +1277,27 @@
                   "properties": {
                     "native_result": {
                       "type": "null"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "length_bytes_reason"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "length_bytes": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "length_bytes": {
+                      "$ref": "#/$defs/u64"
                     }
                   }
                 }

@@ -111,13 +111,15 @@ impl Replay {
             || fact.native_result.is_some()
             || fact.native_result_reason != "not-applicable"
             || fact.generation == 0
-            || fact.length_bytes == 0
             || fact.observed_start < scope.window_start_ns
             || fact.observed_end >= scope.window_end_ns
             || fact.observed_end.checked_sub(fact.observed_start) != Some(fact.observed_uncertainty)
         {
             return;
         }
+        let Some(calls) = fact.length_bytes.filter(|n| *n != 0) else {
+            return;
+        };
         let Some(token) = fact
             .object_token
             .value
@@ -136,7 +138,7 @@ impl Replay {
                 || fact.quality[channel].loss != Some(0)
         });
         self.received = count
-            .checked_add(fact.length_bytes)
+            .checked_add(calls)
             .filter(|n| stored.retained().is_some_and(|expected| *n <= expected));
         if self.received.is_some() {
             let (start, end) = (fact.observed_start, fact.observed_end);
@@ -280,7 +282,7 @@ mod tests {
         fact.semantics = "state".into();
         fact.caller_class = DM_CALLER_UNOBSERVED.into();
         fact.peer_class = "device".into();
-        fact.length_bytes = n;
+        fact.length_bytes = Some(n);
         fact.observed_start = 25;
         fact.observed_end = 50;
         fact.observed_uncertainty = 25;
@@ -371,7 +373,7 @@ mod tests {
                 "duplicate" => second = event(1, 1),
                 "non-native" => second.source_measurement = "estimated".into(),
                 "outside-window" => second.fact.observed_end = 80,
-                "overflow" => second.fact.length_bytes = u64::MAX,
+                "overflow" => second.fact.length_bytes = Some(u64::MAX),
                 _ => unreachable!(),
             }
             replay.observe(&second);

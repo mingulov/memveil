@@ -336,6 +336,15 @@ pub(super) fn exposure_operation_marker(fact: &ExposureFact) -> &'static str {
     }
 }
 
+/// An unknown size is named with its reason; no row shows a known one.
+pub(super) fn push_unknown_size(out: &mut String, fact: &ExposureFact) {
+    if fact.length_bytes.is_none() {
+        out.push_str(" size=unknown (");
+        out.push_str(&escape_text(&fact.length_bytes_reason));
+        out.push(')');
+    }
+}
+
 pub(super) fn push_exposure_fact_window(out: &mut String, fact: &ExposureFact) {
     // The lifetime writer uses zero for an unmatched entry and encodes
     // uncertainty as end minus start. Keep its known return, not [0,end).
@@ -382,6 +391,7 @@ fn exposure_facts_text(rep: &Report) -> String {
             Some(result) => out.push_str(&result.to_string()),
             None => out.push_str(&escape_text(&fact.native_result_reason)),
         }
+        push_unknown_size(&mut out, fact);
         out.push(' ');
         push_exposure_fact_window(&mut out, fact);
         out.push('\n');
@@ -846,7 +856,7 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
             scope.windows += 1;
             scope.calls = scope
                 .calls
-                .and_then(|total| total.checked_add(fact.length_bytes));
+                .and_then(|total| total.checked_add(fact.length_bytes?));
             scope.partial |= !proved(&fact.quality[0]) || !proved(&fact.quality[4]);
         } else {
             unrepresented += 1;
@@ -935,7 +945,11 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         let mut releases = 0;
         let mut use_windows = 0;
         let mut calls = Some(0u64);
+        let mut unsized_operations = 0;
         for fact in dma {
+            if fact.kind == "dma-operation" && fact.length_bytes.is_none() {
+                unsized_operations += 1;
+            }
             match (fact.kind.as_str(), fact.direction.as_str()) {
                 ("dma-operation", direction)
                     if direction.starts_with("map-") || direction.starts_with("alloc-") =>
@@ -959,7 +973,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
                 }
                 ("queue-use-window", "uses-unknown") if full => {
                     use_windows += 1;
-                    calls = calls.and_then(|total| total.checked_add(fact.length_bytes));
+                    calls = calls.and_then(|total| total.checked_add(fact.length_bytes?));
                 }
                 _ => {}
             }
@@ -980,6 +994,12 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
                 outcomes[0], outcomes[1], outcomes[2],
                 count(releases, "unmap/free observation"),
                 count(paths[0], "linked bounce"), paths[1], paths[2],
+            ));
+        }
+        if unsized_operations > 0 {
+            lines.push(format!(
+                "{label}: {} of unknown size (scatter list not read whole)",
+                count(unsized_operations, "retained operation"),
             ));
         }
         if full {
@@ -1899,6 +1919,31 @@ mod tests {
     }
 
     #[test]
+    fn unknown_operation_sizes_are_counted_and_named() {
+        use crate::model::exposure::ExposureFact;
+
+        let mut fact = ExposureFact::example("e-1", "dma-virtio-paths", 1);
+        fact.kind = "dma-operation".to_string();
+        fact.direction = "map-to-device-unknown".to_string();
+        fact.length_bytes = None;
+        fact.length_bytes_reason = "scatter-list-too-long".to_string();
+        let rep = Report {
+            has_exposure: true,
+            exposure_facts: vec![fact],
+            ..Report::default()
+        };
+        let out = render_text(&rep, "");
+        assert!(
+            out.contains("size=unknown (scatter-list-too-long)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("1 retained operation of unknown size (scatter list not read whole)"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn ordinary_summary_uses_typed_counts_not_wire_slots() {
         use crate::model::exposure::ExposureFact;
 
@@ -1906,7 +1951,7 @@ mod tests {
             ExposureFact {
                 kind: kind.to_string(),
                 direction: direction.to_string(),
-                length_bytes: 4096,
+                length_bytes: Some(4096),
                 offset: 42424242,
                 ..ExposureFact::example("e-1", source, 1)
             }
@@ -1925,7 +1970,7 @@ mod tests {
                 },
                 fact(dma, "dma-operation", "free-none-unknown"),
                 ExposureFact {
-                    length_bytes: 17,
+                    length_bytes: Some(17),
                     ..fact(dma, "queue-use-window", "uses-unknown")
                 },
                 fact(dma, "queue-transition", "create"),
@@ -2170,7 +2215,7 @@ mod tests {
         let use_fact = ExposureFact {
             kind: "queue-use-window".to_string(),
             direction: "uses-unknown".to_string(),
-            length_bytes: u64::MAX,
+            length_bytes: Some(u64::MAX),
             ..ExposureFact::example("e-2", source, 1)
         };
         let overflow = Report {
@@ -2227,7 +2272,7 @@ mod tests {
         fact.semantics = "state".to_string();
         fact.object_token.value = Some(token.to_string());
         fact.generation = generation;
-        fact.length_bytes = calls;
+        fact.length_bytes = Some(calls);
         fact.offset = 69729341;
         fact
     }
@@ -2375,7 +2420,7 @@ mod tests {
                 "request"
             }
             .to_string(),
-            length_bytes: 987_654_321,
+            length_bytes: Some(987_654_321),
             ..ExposureFact::example(id, source, 1)
         });
         let rep = Report {
@@ -2802,6 +2847,7 @@ mod tests {
             kind: "mmio-entry".to_string(),
             semantics: "inventory".to_string(),
             peer_class: "device".to_string(),
+            length_bytes: Some(0),
             ..Default::default()
         };
         let rep = crate::model::report::Report {

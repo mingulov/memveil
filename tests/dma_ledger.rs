@@ -40,7 +40,7 @@ fn op(
         token,
         dev_token: 3,
         kind,
-        size_bytes,
+        size_bytes: Ok(size_bytes),
         dir: 1,
         nents: 0,
         direct: false,
@@ -221,7 +221,7 @@ fn dma_bounced_op_pairs_with_attempt() {
     assert_eq!(fact.kind, DM_FACT_DMA_OPERATION);
     assert_eq!(fact.direction, "map-to-device-bounced");
     assert_eq!(fact.native_result, Some(0));
-    assert_eq!(fact.length_bytes, 4096);
+    assert_eq!(fact.length_bytes, Some(4096));
     assert_eq!(fact.caller_class, DM_CALLER_UNOBSERVED);
     assert_eq!(fact.peer_class, "device");
     fact.validate().expect("bounced fact validates");
@@ -426,7 +426,7 @@ fn dma_silent_device_never_private() {
     let fact = &out.facts[0];
     assert_eq!(fact.kind, DM_FACT_QUEUE_USE_WINDOW);
     assert_eq!(fact.direction, "uses-unknown");
-    assert_eq!(fact.length_bytes, 4);
+    assert_eq!(fact.length_bytes, Some(4));
     assert_eq!(fact.peer_class, "device");
     assert_eq!(fact.native_result, None);
     assert!(!fact.native_result_reason.is_empty());
@@ -693,6 +693,46 @@ fn dma_sparse_join_keeps_all_separated_bounces() {
 }
 
 #[test]
+fn unknown_size_never_joins_and_is_never_zero() {
+    let unknown = OpCompletion {
+        size_bytes: Err("scatter-list-too-long"),
+        ..op(9, DM_OP_MAP, 0, 100, 150, 0, 0)
+    };
+    // The attempt lies in the window of the unknown one alone: no size
+    // agrees, so nothing links, and the overlap still stops "direct".
+    let alone = op_input(vec![unknown.clone()], vec![attempt("op-a", 4096, 105, 145)]);
+    let out = resolve_dma_operations(&alone);
+    assert_eq!(out.operations[0].attempt, None);
+    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
+    assert_eq!(out.operations[0].size_bytes, Err("scatter-list-too-long"));
+    assert_eq!(out.facts[0].length_bytes, None);
+    assert_eq!(out.facts[0].length_bytes_reason, "scatter-list-too-long");
+    out.facts[0].validate().expect("an unknown size validates");
+    // An attempt of zero bytes is no match either.
+    assert_eq!(
+        link_attempts(
+            std::slice::from_ref(&unknown),
+            &[attempt("op-z", 0, 105, 145)]
+        ),
+        vec![None]
+    );
+    // The unknown one may be the bounced one, so the known one of the
+    // same size does not take the attempt.
+    let known = op(10, DM_OP_MAP, 4096, 100, 150, 0, 1);
+    assert_eq!(
+        link_attempts(
+            &[known.clone(), unknown],
+            &[attempt("op-a", 4096, 105, 145)]
+        ),
+        vec![None, None]
+    );
+    assert_eq!(
+        link_attempts(&[known], &[attempt("op-a", 4096, 105, 145)]),
+        vec![Some(0)]
+    );
+}
+
+#[test]
 fn dma_index_agrees_with_materialized_overlap_relation() {
     use memveil::capture::dma_ledger::link_attempts_bounded;
 
@@ -740,7 +780,7 @@ fn dma_index_agrees_with_materialized_overlap_relation() {
                     continue;
                 }
                 overlaps[i] = true;
-                if completion.size_bytes == attempt.requested_bytes {
+                if completion.size_bytes == Ok(attempt.requested_bytes) {
                     forward[i].push(j);
                     reverse[j] += 1;
                 }

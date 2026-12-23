@@ -153,7 +153,7 @@ pub const COVERAGE_SOURCE_FIELDS: [&str; 11] = [
 ];
 
 /// Canonical exposure-fact field order, reason keys after their base key.
-pub const EXPOSURE_FACT_FIELDS: [&str; 21] = [
+pub const EXPOSURE_FACT_FIELDS: [&str; 22] = [
     "evidence_id",
     "source_id",
     "epoch",
@@ -167,6 +167,7 @@ pub const EXPOSURE_FACT_FIELDS: [&str; 21] = [
     "generation",
     "offset",
     "length_bytes",
+    "length_bytes_reason",
     "native_result",
     "native_result_reason",
     "caller_class",
@@ -304,9 +305,10 @@ pub const BOUNDARY_FIELDS: [&str; 2] = ["boundary_type", "reference"];
 
 /// Keys that may carry a present null; reason pairing stays with the
 /// record validator.
-const NULLABLE_KEYS: [&str; 5] = [
+const NULLABLE_KEYS: [&str; 6] = [
     "parent_operation_id",
     "object_token",
+    "length_bytes",
     "native_result",
     "delta",
     "loss_count",
@@ -1596,6 +1598,20 @@ fn sealed_native(data: &[(String, JsonValue)]) -> Option<(Option<i64>, String)> 
     Some((value, reason))
 }
 
+/// One length with the reason for an unknown one, or `None` when mistyped.
+fn sealed_length(data: &[(String, JsonValue)]) -> Option<(Option<u64>, String)> {
+    let reason = match find_field(data, "length_bytes_reason") {
+        None => String::new(),
+        Some(JsonValue::Str(text)) if !text.is_empty() => text.clone(),
+        Some(_) => return None,
+    };
+    let value = match find_field(data, "length_bytes") {
+        Some(JsonValue::Null) => None,
+        _ => Some(sealed_u64(data, "length_bytes")?),
+    };
+    Some((value, reason))
+}
+
 fn sealed_quality(data: &[(String, JsonValue)]) -> Option<Quality> {
     let Some(JsonValue::Object(channels)) = find_field(data, "quality") else {
         return None;
@@ -1629,6 +1645,7 @@ fn sealed_quality(data: &[(String, JsonValue)]) -> Option<Quality> {
 fn fact_from_data(data: &[(String, JsonValue)]) -> Option<ExposureFact> {
     let (observed_start, observed_end, observed_uncertainty) = sealed_interval(data)?;
     let (native_result, native_result_reason) = sealed_native(data)?;
+    let (length_bytes, length_bytes_reason) = sealed_length(data)?;
     Some(ExposureFact {
         evidence_id: sealed_str(data, "evidence_id")?.to_string(),
         source_id: sealed_str(data, "source_id")?.to_string(),
@@ -1640,7 +1657,8 @@ fn fact_from_data(data: &[(String, JsonValue)]) -> Option<ExposureFact> {
         object_token: sealed_maybe(data, "object_token")?,
         generation: sealed_u64(data, "generation")?,
         offset: sealed_u64(data, "offset")?,
-        length_bytes: sealed_u64(data, "length_bytes")?,
+        length_bytes,
+        length_bytes_reason,
         native_result,
         native_result_reason,
         caller_class: sealed_str(data, "caller_class")?.to_string(),
@@ -1759,7 +1777,7 @@ fn bounce_payload_valid(data: &[(String, JsonValue)], devices: &HashSet<String>)
 }
 
 /// True when a map-result payload keeps its schema shape.
-fn map_result_valid(data: &[(String, JsonValue)]) -> bool {
+fn map_result_valid(data: &[(String, JsonValue)], line_version: &str) -> bool {
     const REQUIRED: [&str; 7] = [
         "operation_id",
         "success",
@@ -1769,7 +1787,17 @@ fn map_result_valid(data: &[(String, JsonValue)]) -> bool {
         "wire_generation",
         "wire_identity",
     ];
-    if !exact_keys(data, &REQUIRED) {
+    let reason = find_field(data, "mapped_bytes_reason");
+    let shaped = match reason {
+        None => exact_keys(data, &REQUIRED),
+        // Only an exposure line may leave the size of a success unknown.
+        Some(_) => {
+            line_version == EXPOSURE_LINE_VERSION
+                && data.len() == REQUIRED.len() + 1
+                && REQUIRED.iter().all(|key| find_field(data, key).is_some())
+        }
+    };
+    if !shaped || !reason.is_none_or(is_opaque_value) {
         return false;
     }
     let Some(operation) = find_field(data, "operation_id") else {
@@ -1815,14 +1843,17 @@ fn map_result_valid(data: &[(String, JsonValue)]) -> bool {
         return false;
     }
     let unassigned = matches!(identity, JsonValue::Str(text) if text == "unassigned");
-    if success && !unassigned && (!is_opaque_value(mapping) || !is_u64_value(mapped)) {
+    // A success carries its size, or a reason in its place.
+    let sized = is_u64_value(mapped) == reason.is_none();
+    if success && !unassigned && (!is_opaque_value(mapping) || !sized) {
         return false;
     }
-    if success && unassigned && (!matches!(mapping, JsonValue::Null) || !is_u64_value(mapped)) {
+    if success && unassigned && (!matches!(mapping, JsonValue::Null) || !sized) {
         return false;
     }
     if !success
         && (!matches!(mapping, JsonValue::Null)
+            || reason.is_some()
             || !matches!(mapped, JsonValue::Null)
             || !matches!(identity, JsonValue::Null))
     {
@@ -2271,7 +2302,7 @@ fn legacy_payload_valid(
             is_sized_text(annotation, 256)
         }
         "bounce_attempt" => bounce_payload_valid(data, devices),
-        "map_result" => map_result_valid(data),
+        "map_result" => map_result_valid(data, line_version),
         "unmap" => unmap_valid(data),
         "copy" => copy_valid(data, source, line_version),
         "sync_request" => sync_request_valid(data),
