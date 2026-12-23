@@ -41,7 +41,7 @@ SHARED DURING THE RECORDING
 GIVEN BACK LATE       1 range, at most 4 KiB, 1.90-2.01 s after the workload ended
 COMMAND               ended with exit status 0
 
-DISKS                 2 without dm-crypt: the host can read their blocks unless encrypted higher up
+DISKS                 2 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
 DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 ```
@@ -60,8 +60,33 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 | `page tables` | Whether the recorded calls explain how the page tables changed. If not, memory was shared or returned in a way that was not recorded, and the lines above are withheld. `unknown` with `after the last reading` means that the total misses that change. | |
 | `GIVEN BACK LATE` | Memory shared before the command ended and returned after it. The delay lies between the two times; with several ranges it is the longest one. `at least` and a second line stand there when a call ran just as the command ended: see below. | That the command shared it. Any part of the guest can. |
 | `COMMAND` | How the command ended. This is the only line that is not in the capture. | |
-| `DISKS` | Mounted filesystems and swap without dm-crypt below them. | Whether something above encrypts, such as fscrypt or ZFS. See [first run](first-run.md#which-disks-can-the-host-read). |
+| `DISKS` | Mounted filesystems and swap, by what dm-crypt does below them. See [disks and other storage](#disks-and-other-storage). | Whether something above encrypts, such as fscrypt or ZFS, and who holds the key. |
+| `NOT DISKS` | Mounted storage that comes from the host, over the network or from a program. The line is missing when there is none. | Whether a network filesystem encrypts, and where a program keeps its data. |
 | `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. `no range with a known label is listed` does not mean that there is no device memory. |
+
+### Disks and other storage
+
+```text
+DISKS                 3 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
+  no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
+  null cipher         data on dm-1 (xfs): dm-crypt is set up but writes plain text
+  dm-crypt            data on dm-0 (xfs)
+  cipher not read     data on dm-2 (xfs): dm-crypt, needs root to read its cipher
+NOT DISKS             1 served by the host: data (virtiofs)
+                      1 over the network: data (nfs4), encryption not known
+```
+
+- `no dm-crypt`: at least one path to a device has no dm-crypt layer. This
+  includes a drive that encrypts itself: the host may be that drive.
+- `null cipher`: dm-crypt is there, but with a cipher that changes nothing.
+- `dm-crypt`: every path passes dm-crypt with a real cipher.
+- `cipher not read`: dm-crypt is there, and nobody can say what it does. Only
+  root can read the cipher, and kernels before 5.15 usually do not tell it. This
+  is unknown, so `--strict` counts it.
+- `served by the host`: a directory of the host, such as virtiofs or 9p. The
+  host has the files.
+- `over the network`: such as NFS, SMB or Ceph.
+- `served by a program`: other FUSE filesystems, only as a number.
 
 ### Late, or just at the end
 
@@ -266,8 +291,9 @@ itself is killed with SIGKILL, the recording stops, but the command runs on.
 
 ## Without root
 
-Two sources need no root: the disks and the device memory. The screen shows
-them and says `The shared total needs root: sudo memveil shared`. It does not say
+Two sources need no root: the disks and the device memory. Only the cipher of
+dm-crypt does: without root such a disk is `cipher not read`. The screen shows
+both and says `The shared total needs root: sudo memveil shared`. It does not say
 so where root gives no total either, such as on an ordinary guest, on Intel TDX
 or on Hyper-V.
 

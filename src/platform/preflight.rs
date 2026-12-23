@@ -25,6 +25,7 @@
 //! unresolved, unsupported, or unproved branches keep the
 //! aggregate unknown while retaining each branch's fact.
 
+use super::dm_table::{Layer, TableSource, tables};
 use super::evidence::{
     PreflightFacts, PreflightHibernation, PreflightKdump, PreflightSigEnforce, PreflightSwap,
     PreflightSwapBranch, PreflightSysctl,
@@ -739,6 +740,12 @@ fn is_plain_crypt_uuid(raw: &[u8]) -> bool {
     raw.starts_with(b"CRYPT-INTEGRITY-") || raw.starts_with(b"CRYPT-VERITY-")
 }
 
+/// True for a device that libcryptsetup puts below another one, such as
+/// the integrity layer of a LUKS2 volume. Only its table says what it does.
+fn is_helper_uuid(raw: &[u8]) -> bool {
+    raw.starts_with(b"CRYPT-SUBDEV-")
+}
+
 /// One branch verdict under construction.
 fn branch_of(source: String, device: String, verdict: &str, reason: &str) -> PreflightSwapBranch {
     PreflightSwapBranch {
@@ -761,13 +768,63 @@ pub(super) struct WalkState {
     pub(super) failure: Option<String>,
 }
 
-/// Outcome of one walked subtree, meaningful only while the walk holds no failure.
+/// The kinds of path below one node, meaningful only while the walk
+/// holds no failure. Several can be there at once.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Subtree {
-    /// A crypt layer covers every clean path below this node.
-    Encrypted,
-    /// Resolved with no crypt layer on any path below this node.
-    Plain,
+pub(super) struct Paths {
+    /// Covered by dm-crypt with a real cipher.
+    pub(super) encrypted: bool,
+    /// Passes no dm-crypt layer.
+    pub(super) plain: bool,
+    /// Passes dm-crypt that writes plain text, and no real cipher.
+    pub(super) null_cipher: bool,
+    /// Passes dm-crypt whose cipher was not read, and no real cipher.
+    pub(super) unread: bool,
+}
+
+impl Paths {
+    const NONE: Self = Self {
+        encrypted: false,
+        plain: false,
+        null_cipher: false,
+        unread: false,
+    };
+    const ENCRYPTED: Self = Self {
+        encrypted: true,
+        ..Self::NONE
+    };
+    const PLAIN: Self = Self {
+        plain: true,
+        ..Self::NONE
+    };
+
+    fn join(self, other: Self) -> Self {
+        Self {
+            encrypted: self.encrypted | other.encrypted,
+            plain: self.plain | other.plain,
+            null_cipher: self.null_cipher | other.null_cipher,
+            unread: self.unread | other.unread,
+        }
+    }
+
+    /// The same paths seen from above one dm-crypt layer.
+    fn under(self, layer: Layer) -> Self {
+        let open = self.plain | self.null_cipher;
+        match layer {
+            Layer::Encrypts => Self::ENCRYPTED,
+            Layer::PassesThrough => self,
+            Layer::NullCipher => Self {
+                plain: false,
+                null_cipher: open,
+                ..self
+            },
+            Layer::Unread => Self {
+                encrypted: self.encrypted,
+                unread: open | self.unread,
+                ..Self::NONE
+            },
+        }
+    }
 }
 
 /// One slave-name resolution: the node, or the failure class.
@@ -879,85 +936,90 @@ pub(super) fn resolve_mapper(reader: &EvidenceReader, want: &[u8]) -> MapperHit 
 /// that vanishes between the presence read and the backing
 /// walk resolves to unresolved, never to a verdict. Revisits
 /// report a cycle; depth and node caps report truncated. A
-/// crypt layer is an encrypting libcryptsetup uuid form
-/// matched in memory; uuid bytes never reach a fact. An
+/// crypt layer needs a known libcryptsetup uuid form,
+/// matched in memory (uuid bytes never reach a fact), and a
+/// live table whose every target encrypts. An
 /// unrecognized `CRYPT-` uuid form is unknown evidence and
 /// fails the branch unknown. A loop
 /// node is a file indirection the allowlist never resolves:
 /// unsupported, never a resolved negative.
 ///
-/// Encryption accounts per path, never walk-global: a crypt
-/// layer at this node covers every clean path below it, while
-/// sibling subtrees that disagree (one encrypted, one plain)
-/// make the node mixed. The return value is meaningful only
+/// Encryption accounts per path, never walk-global: a real
+/// cipher at this node covers whatever is below it, so the walk
+/// ends there; a null or unread cipher does not, and the walk
+/// goes on. The return value is meaningful only
 /// while the walk holds no failure.
 pub(super) fn walk_node(
     reader: &EvidenceReader,
+    tables: &dyn TableSource,
     node: &str,
     depth: usize,
     walk: &mut WalkState,
-) -> Subtree {
+) -> Paths {
     if walk.failure.is_some() {
-        return Subtree::Plain;
+        return Paths::PLAIN;
     }
     if depth > MAX_WALK_DEPTH || walk.visited.len() >= MAX_WALK_NODES {
         walk.failure = Some("truncated".to_string());
-        return Subtree::Plain;
+        return Paths::PLAIN;
     }
     if walk.path.iter().any(|v| v == node) {
         walk.failure = Some("cycle".to_string());
-        return Subtree::Plain;
+        return Paths::PLAIN;
     }
     match preflight_state(reader, node) {
         EVIDENCE_OK => {}
         EVIDENCE_DENIED => {
             walk.failure = Some("denied".to_string());
-            return Subtree::Plain;
+            return Paths::PLAIN;
         }
         _ => {
             walk.failure = Some("unresolved".to_string());
-            return Subtree::Plain;
+            return Paths::PLAIN;
         }
     }
     walk.visited.push(node.to_string());
     walk.path.push(node.to_string());
-    let here = walk.path.len();
     if node
         .rsplit('/')
         .next()
         .is_some_and(|base| is_loop(base.as_bytes()))
     {
         walk.failure = Some("unsupported_loop_backing".to_string());
-        return Subtree::Plain;
+        return Paths::PLAIN;
     }
     let uuid_path = format!("{node}/dm/uuid");
-    let mut node_crypt = false;
+    let mut layer = Layer::PassesThrough;
     match preflight_state(reader, &uuid_path) {
         EVIDENCE_OK => match read_preflight(reader, &uuid_path, DM_ID_CAP) {
             Ok(raw) => {
-                if is_encrypting_uuid(&raw) {
-                    node_crypt = true;
+                if is_encrypting_uuid(&raw) || is_helper_uuid(&raw) {
+                    layer = table_layer(reader, tables, node);
+                    if layer == Layer::Encrypts {
+                        walk.path.pop();
+                        return Paths::ENCRYPTED;
+                    }
                 } else if !is_plain_crypt_uuid(&raw) && raw.starts_with(b"CRYPT-") {
                     // An unrecognized libcryptsetup type is
                     // unknown evidence, never a resolved
                     // negative.
                     walk.failure = Some("unknown_crypt_type".to_string());
-                    return Subtree::Plain;
+                    return Paths::PLAIN;
                 } else if raw.iter().all(u8::is_ascii_whitespace) {
                     // dmsetup can build a crypt target without a uuid, and
                     // only root can read the target type.
                     walk.failure = Some("unknown_mapper_type".to_string());
-                    return Subtree::Plain;
+                    return Paths::PLAIN;
                 }
             }
             Err(e) => {
                 walk.failure = Some(read_failure_reason(e.code));
-                return Subtree::Plain;
+                return Paths::PLAIN;
             }
         },
         EVIDENCE_DENIED => {
             walk.failure = Some("denied".to_string());
-            return Subtree::Plain;
+            return Paths::PLAIN;
         }
         _ => {}
     }
@@ -966,83 +1028,67 @@ pub(super) fn walk_node(
         EVIDENCE_OK => {}
         EVIDENCE_DENIED => {
             walk.failure = Some("denied".to_string());
-            return Subtree::Plain;
+            return Paths::PLAIN;
         }
         _ => {
             walk.path.pop();
-            if node_crypt {
-                return Subtree::Encrypted;
-            }
             // A partition has no slaves of its own; its disk may (md).
-            return match partition_parent(node) {
-                Some(parent) => walk_node(reader, parent, depth + 1, walk),
-                None => Subtree::Plain,
+            let below = match partition_parent(node) {
+                Some(parent) => walk_node(reader, tables, parent, depth + 1, walk),
+                None => Paths::PLAIN,
             };
+            return below.under(layer);
         }
     }
     let slaves = match list_preflight_dir(reader, &slaves_path, MAX_SLAVES) {
         Ok(slaves) => slaves,
         Err(e) => {
             walk.failure = Some(read_failure_reason(e.code));
-            return Subtree::Plain;
+            return Paths::PLAIN;
         }
     };
-    let mut child_encrypted = false;
-    let mut child_plain = false;
+    let mut below = Paths::NONE;
     for slave in &slaves {
         if walk.failure.is_some() {
-            return Subtree::Plain;
+            return Paths::PLAIN;
         }
         if !preflight_device_segment(slave) {
             walk.failure = Some("unresolved".to_string());
-            return Subtree::Plain;
+            return Paths::PLAIN;
         }
         match resolve_child(reader, slave) {
             ChildNode::Node { path, .. } => {
-                let child = walk_node(reader, &path, depth + 1, walk);
-                if node_crypt && walk.failure.as_deref() == Some("mixed") {
-                    // This layer covers both kinds of path below it.
-                    walk.failure = None;
-                    walk.path.truncate(here);
-                }
-                if walk.failure.is_some() {
-                    return Subtree::Plain;
-                }
-                match child {
-                    Subtree::Encrypted => child_encrypted = true,
-                    Subtree::Plain => child_plain = true,
-                }
+                below = below.join(walk_node(reader, tables, &path, depth + 1, walk));
             }
             ChildNode::Denied => {
                 walk.failure = Some("denied".to_string());
-                return Subtree::Plain;
+                return Paths::PLAIN;
             }
             ChildNode::Truncated => {
                 walk.failure = Some("truncated".to_string());
-                return Subtree::Plain;
+                return Paths::PLAIN;
             }
             ChildNode::Missing => {
                 walk.failure = Some("unresolved".to_string());
-                return Subtree::Plain;
+                return Paths::PLAIN;
             }
         }
     }
     if walk.failure.is_some() {
-        return Subtree::Plain;
+        return Paths::PLAIN;
     }
     walk.path.pop();
-    if node_crypt {
-        return Subtree::Encrypted;
+    if below == Paths::NONE {
+        below = Paths::PLAIN;
     }
-    if child_encrypted && child_plain {
-        walk.failure = Some("mixed".to_string());
-        return Subtree::Plain;
-    }
-    if child_encrypted {
-        Subtree::Encrypted
-    } else {
-        Subtree::Plain
-    }
+    below.under(layer)
+}
+
+/// What the live table of a mapper node does.
+fn table_layer(reader: &EvidenceReader, tables: &dyn TableSource, node: &str) -> Layer {
+    let number = read_preflight(reader, &format!("{node}/dev"), DM_ID_CAP);
+    let number = number.ok().and_then(|raw| word_of(&raw));
+    number.map_or(Layer::Unread, |number| tables.layer(&number))
 }
 
 /// The disk of a `/sys/block/<disk>/<partition>` node.
@@ -1059,19 +1105,27 @@ fn finish_walk(
     source: String,
     device: String,
     walk: &WalkState,
-    outcome: Subtree,
+    paths: Paths,
     zram_leaf: bool,
 ) -> PreflightSwapBranch {
     if let Some(reason) = &walk.failure {
         return branch_of(source, String::new(), "unknown", reason);
     }
-    if outcome == Subtree::Encrypted {
+    let open = paths.plain || paths.null_cipher;
+    if paths.unread {
+        return branch_of(source, device, "unknown", "cipher_not_read");
+    }
+    if paths.encrypted && open {
+        return branch_of(source, String::new(), "unknown", "mixed");
+    }
+    if paths.encrypted {
         return branch_of(source, device, "encrypted", "");
     }
     if zram_leaf {
         return branch_of(source, device, "memory_only", "");
     }
-    branch_of(source, device, "no_encryption_observed", "")
+    let reason = if paths.null_cipher { "null_cipher" } else { "" };
+    branch_of(source, device, "no_encryption_observed", reason)
 }
 
 /// Resolve one zram swap source.
@@ -1080,7 +1134,11 @@ fn finish_walk(
 /// walked generically for subordinate layers; any configured
 /// backing device is unproved writeback, never resolved
 /// through; anything else leaves the branch unresolved.
-fn resolve_zram(reader: &EvidenceReader, parsed: &ParsedSource) -> PreflightSwapBranch {
+fn resolve_zram(
+    reader: &EvidenceReader,
+    tables: &dyn TableSource,
+    parsed: &ParsedSource,
+) -> PreflightSwapBranch {
     let name = bytes_to_text(&parsed.name);
     let node = format!("/sys/block/{name}");
     match preflight_state(reader, &node) {
@@ -1119,18 +1177,22 @@ fn resolve_zram(reader: &EvidenceReader, parsed: &ParsedSource) -> PreflightSwap
         }
     }
     let mut walk = WalkState::default();
-    let outcome = walk_node(reader, &node, 0, &mut walk);
+    let paths = walk_node(reader, tables, &node, 0, &mut walk);
     finish_walk(
         parsed.label.clone(),
         format!("dev:{name}"),
         &walk,
-        outcome,
+        paths,
         true,
     )
 }
 
 /// Resolve one whole/partition block-device swap source.
-fn resolve_device(reader: &EvidenceReader, parsed: &ParsedSource) -> PreflightSwapBranch {
+fn resolve_device(
+    reader: &EvidenceReader,
+    tables: &dyn TableSource,
+    parsed: &ParsedSource,
+) -> PreflightSwapBranch {
     let name = bytes_to_text(&parsed.name);
     if !preflight_device_segment(&name) {
         return branch_of(parsed.label.clone(), String::new(), "unknown", "unresolved");
@@ -1138,7 +1200,7 @@ fn resolve_device(reader: &EvidenceReader, parsed: &ParsedSource) -> PreflightSw
     match resolve_child(reader, &name) {
         ChildNode::Node { path, label } => {
             let mut walk = WalkState::default();
-            let outcome = walk_node(reader, &path, 0, &mut walk);
+            let outcome = walk_node(reader, tables, &path, 0, &mut walk);
             finish_walk(parsed.label.clone(), label, &walk, outcome, false)
         }
         ChildNode::Denied => branch_of(parsed.label.clone(), String::new(), "unknown", "denied"),
@@ -1152,7 +1214,11 @@ fn resolve_device(reader: &EvidenceReader, parsed: &ParsedSource) -> PreflightSw
 }
 
 /// Resolve one mapper swap source through its dm index.
-fn resolve_mapper_source(reader: &EvidenceReader, parsed: &ParsedSource) -> PreflightSwapBranch {
+fn resolve_mapper_source(
+    reader: &EvidenceReader,
+    tables: &dyn TableSource,
+    parsed: &ParsedSource,
+) -> PreflightSwapBranch {
     match resolve_mapper(reader, &parsed.name) {
         MapperHit::Found(n) => {
             let node = format!("/sys/block/dm-{n}");
@@ -1166,7 +1232,7 @@ fn resolve_mapper_source(reader: &EvidenceReader, parsed: &ParsedSource) -> Pref
                 }
             }
             let mut walk = WalkState::default();
-            let outcome = walk_node(reader, &node, 0, &mut walk);
+            let outcome = walk_node(reader, tables, &node, 0, &mut walk);
             finish_walk(
                 parsed.label.clone(),
                 format!("dev:dm-{n}"),
@@ -1183,7 +1249,11 @@ fn resolve_mapper_source(reader: &EvidenceReader, parsed: &ParsedSource) -> Pref
 }
 
 /// Resolve one swap entry to its branch fact.
-pub(super) fn resolve_branch(reader: &EvidenceReader, entry: &SwapEntry) -> PreflightSwapBranch {
+pub(super) fn resolve_branch(
+    reader: &EvidenceReader,
+    tables: &dyn TableSource,
+    entry: &SwapEntry,
+) -> PreflightSwapBranch {
     let parsed = parse_source(&entry.source);
     if entry.deleted {
         return branch_of(parsed.label, String::new(), "unknown", "deleted");
@@ -1196,10 +1266,10 @@ pub(super) fn resolve_branch(reader: &EvidenceReader, entry: &SwapEntry) -> Pref
             "unknown",
             "unsupported_swap_file",
         ),
-        SourceKind::Mapper => resolve_mapper_source(reader, &parsed),
+        SourceKind::Mapper => resolve_mapper_source(reader, tables, &parsed),
         SourceKind::Device => {
             if is_zram(&parsed.name) {
-                resolve_zram(reader, &parsed)
+                resolve_zram(reader, tables, &parsed)
             } else if is_loop(&parsed.name) {
                 // A loop device is a file indirection the
                 // allowlist never resolves: unsupported, never a
@@ -1211,7 +1281,7 @@ pub(super) fn resolve_branch(reader: &EvidenceReader, entry: &SwapEntry) -> Pref
                     "unsupported_loop_backing",
                 )
             } else {
-                resolve_device(reader, &parsed)
+                resolve_device(reader, tables, &parsed)
             }
         }
     }
@@ -1257,7 +1327,7 @@ fn aggregate_backing(branches: &[PreflightSwapBranch]) -> (String, String) {
 }
 
 /// Collect swap presence, zswap state, and backing protection.
-fn collect_swap(reader: &EvidenceReader) -> PreflightSwap {
+fn collect_swap(reader: &EvidenceReader, tables: &dyn TableSource) -> PreflightSwap {
     let mut out = PreflightSwap::default();
     if let WordRead::Word(w) = read_word(reader, "/sys/module/zswap/parameters/enabled", WORD_CAP) {
         if matches!(w.as_str(), "Y" | "y" | "1") {
@@ -1292,7 +1362,7 @@ fn collect_swap(reader: &EvidenceReader) -> PreflightSwap {
                 out.swap_presence = "present".to_string();
                 let mut branches = Vec::new();
                 for entry in &entries {
-                    branches.push(resolve_branch(reader, entry));
+                    branches.push(resolve_branch(reader, tables, entry));
                 }
                 if truncated {
                     branches.push(branch_of(
@@ -1344,7 +1414,7 @@ pub fn collect_preflight(
     out.kexec = collect_sysctl(reader, "/proc/sys/kernel/kexec_load_disabled", "allowed");
     out.hibernation = collect_hibernation(reader, tokens_ref, config_text);
     out.kdump = collect_kdump(reader);
-    out.swap = collect_swap(reader);
+    out.swap = collect_swap(reader, &*tables(reader));
     out
 }
 
@@ -1353,6 +1423,7 @@ mod tests {
     use super::*;
     use crate::platform::reader::open_evidence_reader;
     use crate::platform::test_support::TestDir;
+    use std::collections::BTreeMap;
 
     fn tree() -> TestDir {
         let tmp = TestDir::create("memveil-preflight-unit").expect("mkdtemp");
@@ -1366,6 +1437,94 @@ mod tests {
 
     fn reader_for(tmp: &TestDir) -> EvidenceReader {
         open_evidence_reader(tmp.as_str()).expect("opens")
+    }
+
+    type Tables = BTreeMap<String, Layer>;
+
+    /// `dm-0` and `dm-2` with a real cipher.
+    fn real() -> Tables {
+        ["252:0", "252:2"]
+            .map(|number| (number.to_string(), Layer::Encrypts))
+            .into()
+    }
+
+    /// Write a mapper node: its number, its uuid and what is below it.
+    fn mapper(tmp: &TestDir, n: usize, uuid: &str, below: &[&str]) {
+        let node = tmp.path().join(format!("sys/block/dm-{n}"));
+        std::fs::create_dir_all(node.join("dm")).expect("dm");
+        std::fs::create_dir_all(node.join("slaves")).expect("slaves");
+        std::fs::write(node.join("dev"), format!("252:{n}\n")).expect("dev");
+        std::fs::write(node.join("dm/uuid"), format!("{uuid}\n")).expect("uuid");
+        for slave in below {
+            std::fs::write(node.join("slaves").join(slave), b"").expect("slave");
+        }
+    }
+
+    fn swap_on(tmp: &TestDir, tables: &Tables, n: usize) -> (String, String, String) {
+        let entry = SwapEntry {
+            source: format!("/dev/dm-{n}").into_bytes(),
+            deleted: false,
+        };
+        let branch = resolve_branch(&reader_for(tmp), tables, &entry);
+        (branch.verdict, branch.reason, branch.device)
+    }
+
+    fn verdict(verdict: &str, reason: &str, device: &str) -> (String, String, String) {
+        (verdict.into(), reason.into(), device.into())
+    }
+
+    #[test]
+    fn a_swap_verdict_needs_the_cipher() {
+        let tmp = tree();
+        std::fs::create_dir_all(tmp.path().join("sys/block/sda")).expect("disk");
+        mapper(&tmp, 0, "CRYPT-LUKS2-x", &["sda"]);
+        let on = |layer| swap_on(&tmp, &[("252:0".to_string(), layer)].into(), 0);
+        let open = "no_encryption_observed";
+        assert_eq!(on(Layer::Encrypts), verdict("encrypted", "", "dev:dm-0"));
+        assert_eq!(
+            on(Layer::NullCipher),
+            verdict(open, "null_cipher", "dev:dm-0")
+        );
+        assert_eq!(on(Layer::PassesThrough), verdict(open, "", "dev:dm-0"));
+        let unread = verdict("unknown", "cipher_not_read", "dev:dm-0");
+        assert_eq!(on(Layer::Unread), unread);
+        assert_eq!(swap_on(&tmp, &Tables::new(), 0), unread);
+        // Without its number the table cannot be asked for.
+        std::fs::remove_file(tmp.path().join("sys/block/dm-0/dev")).expect("dev");
+        assert_eq!(on(Layer::Encrypts), unread);
+    }
+
+    #[test]
+    fn a_helper_below_a_volume_is_judged_by_its_table() {
+        let tmp = tree();
+        std::fs::create_dir_all(tmp.path().join("sys/block/sda")).expect("disk");
+        mapper(&tmp, 0, "CRYPT-SUBDEV-LUKS2-x", &["sda"]);
+        mapper(&tmp, 2, "CRYPT-LUKS2-x", &["dm-0"]);
+        let on = |volume, helper| {
+            let tables = [("252:2", volume), ("252:0", helper)];
+            let tables = tables.map(|(number, layer)| (number.to_string(), layer));
+            swap_on(&tmp, &tables.into(), 2)
+        };
+        let below = Layer::PassesThrough;
+        assert_eq!(on(Layer::Encrypts, below).0, "encrypted");
+        assert_eq!(on(Layer::NullCipher, below).1, "null_cipher");
+        assert_eq!(on(Layer::Unread, below).1, "cipher_not_read");
+        assert_eq!(on(Layer::Unread, Layer::Unread).1, "cipher_not_read");
+    }
+
+    #[test]
+    fn a_real_cipher_covers_whatever_is_below() {
+        let tmp = tree();
+        std::fs::create_dir_all(tmp.path().join("sys/block/loop0")).expect("loop");
+        mapper(&tmp, 0, "CRYPT-LUKS2-x", &["loop0", "gone"]);
+        let covered = verdict("encrypted", "", "dev:dm-0");
+        assert_eq!(swap_on(&tmp, &real(), 0), covered);
+        // Any other layer leaves the walk to find out.
+        let null = [("252:0".to_string(), Layer::NullCipher)].into();
+        assert_eq!(
+            swap_on(&tmp, &null, 0),
+            verdict("unknown", "unresolved", "")
+        );
     }
 
     fn votes(sys: i32, cfg: i32, cmd: i32) -> SigVotes {
@@ -1692,6 +1851,7 @@ mod tests {
         let r = reader_for(&tmp);
         let gone = resolve_branch(
             &r,
+            &real(),
             &SwapEntry {
                 source: b"/dev/dm-0".to_vec(),
                 deleted: true,
@@ -1704,6 +1864,7 @@ mod tests {
         assert_eq!(gone.source.as_str(), "dev:dm-0");
         let invalid = resolve_branch(
             &r,
+            &real(),
             &SwapEntry {
                 source: b"relative".to_vec(),
                 deleted: false,
@@ -1712,6 +1873,7 @@ mod tests {
         assert_eq!(invalid.reason, "invalid_source");
         let file = resolve_branch(
             &r,
+            &real(),
             &SwapEntry {
                 source: b"/swapfile".to_vec(),
                 deleted: false,
@@ -1734,7 +1896,7 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("proc")).expect("proc");
         std::fs::write(tmp.path().join("proc/swaps"), &body).expect("swaps");
         let r = reader_for(&tmp);
-        let swap = collect_swap(&r);
+        let swap = collect_swap(&r, &real());
         assert_eq!(swap.swap_presence, "present");
         assert_eq!(swap.branches.len(), 65);
         let tail = &swap.branches[64];
@@ -1754,9 +1916,9 @@ mod tests {
         }
         let r = reader_for(&tmp);
         let mut walk = WalkState::default();
-        let outcome = walk_node(&r, "/sys/block/dm-0", 0, &mut walk);
+        let outcome = walk_node(&r, &real(), "/sys/block/dm-0", 0, &mut walk);
         assert_eq!(walk.failure, Some("truncated".to_string()));
-        assert_eq!(outcome, Subtree::Plain);
+        assert_eq!(outcome, Paths::PLAIN);
     }
 
     #[test]
@@ -1772,9 +1934,9 @@ mod tests {
         }
         let r = reader_for(&tmp);
         let mut walk = WalkState::default();
-        let outcome = walk_node(&r, "/sys/block/dm-0", 0, &mut walk);
+        let outcome = walk_node(&r, &real(), "/sys/block/dm-0", 0, &mut walk);
         assert_eq!(walk.failure, Some("truncated".to_string()));
-        assert_eq!(outcome, Subtree::Plain);
+        assert_eq!(outcome, Paths::PLAIN);
         assert_eq!(walk.visited.len(), 64);
     }
 
@@ -1791,6 +1953,7 @@ mod tests {
         let r = reader_for(&tmp);
         let branch = resolve_branch(
             &r,
+            &real(),
             &SwapEntry {
                 source: b"/dev/dm-0".to_vec(),
                 deleted: false,
@@ -1807,11 +1970,13 @@ mod tests {
         // unencrypted parent is mixed, never encrypted.
         let tmp = tree();
         std::fs::create_dir_all(tmp.path().join("sys/block/dm-2/dm")).expect("dm");
+        std::fs::write(tmp.path().join("sys/block/dm-2/dev"), b"252:2\n").expect("dev");
         std::fs::write(tmp.path().join("sys/block/dm-2/dm/uuid"), b"LVM-x\n").expect("uuid");
         std::fs::create_dir_all(tmp.path().join("sys/block/dm-2/slaves")).expect("slaves");
         std::fs::write(tmp.path().join("sys/block/dm-2/slaves/dm-0"), b"").expect("slave");
         std::fs::write(tmp.path().join("sys/block/dm-2/slaves/sdb"), b"").expect("slave");
         std::fs::create_dir_all(tmp.path().join("sys/block/dm-0/dm")).expect("dm");
+        std::fs::write(tmp.path().join("sys/block/dm-0/dev"), b"252:0\n").expect("dev");
         std::fs::write(
             tmp.path().join("sys/block/dm-0/dm/uuid"),
             b"CRYPT-LUKS2-x\n",
@@ -1822,6 +1987,7 @@ mod tests {
         let r = reader_for(&tmp);
         let branch = resolve_branch(
             &r,
+            &real(),
             &SwapEntry {
                 source: b"/dev/dm-2".to_vec(),
                 deleted: false,
@@ -1839,6 +2005,7 @@ mod tests {
         .expect("uuid");
         let branch = resolve_branch(
             &r,
+            &real(),
             &SwapEntry {
                 source: b"/dev/dm-2".to_vec(),
                 deleted: false,
@@ -1877,6 +2044,7 @@ mod tests {
         // Standalone dm-integrity is not an encryption layer.
         let tmp = tree();
         std::fs::create_dir_all(tmp.path().join("sys/block/dm-0/dm")).expect("dm");
+        std::fs::write(tmp.path().join("sys/block/dm-0/dev"), b"252:0\n").expect("dev");
         std::fs::write(
             tmp.path().join("sys/block/dm-0/dm/uuid"),
             b"CRYPT-INTEGRITY-x\n",
@@ -1885,6 +2053,7 @@ mod tests {
         let r = reader_for(&tmp);
         let branch = resolve_branch(
             &r,
+            &real(),
             &SwapEntry {
                 source: b"/dev/dm-0".to_vec(),
                 deleted: false,
@@ -1900,6 +2069,7 @@ mod tests {
         .expect("uuid");
         let branch = resolve_branch(
             &r,
+            &real(),
             &SwapEntry {
                 source: b"/dev/dm-0".to_vec(),
                 deleted: false,
@@ -1918,6 +2088,7 @@ mod tests {
         .expect("uuid");
         let branch = resolve_branch(
             &r,
+            &real(),
             &SwapEntry {
                 source: b"/dev/dm-0".to_vec(),
                 deleted: false,
@@ -1946,6 +2117,7 @@ mod tests {
         let r = reader_for(&tmp);
         let branch = resolve_branch(
             &r,
+            &real(),
             &SwapEntry {
                 source: b"/dev/loop0".to_vec(),
                 deleted: false,
@@ -1965,6 +2137,7 @@ mod tests {
         std::fs::write(tmp.path().join("sys/block/dm-0/slaves/loop0"), b"").expect("slave");
         let branch = resolve_branch(
             &r,
+            &real(),
             &SwapEntry {
                 source: b"/dev/dm-0".to_vec(),
                 deleted: false,

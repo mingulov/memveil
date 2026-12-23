@@ -279,9 +279,22 @@ fn block_row_names_every_open_and_unknown_path() {
         &[
             "block-root-plain-ext4-nvme0n1p1",
             "block-data-crypt-xfs-dm-0",
+            "block-data-nullcipher-xfs-dm-1",
+            "block-data-cipherunread-xfs-dm-2",
             "block-data-unknown_backing_unresolved-zfs-none",
+            "served-data-host-virtiofs",
+            "served-data-network-nfs4",
         ],
-        &[("block-plain", 1), ("block-crypt", 1), ("block-unknown", 1)],
+        &[
+            ("block-plain", 1),
+            ("block-crypt", 1),
+            ("block-null-cipher", 1),
+            ("block-cipher-unread", 1),
+            ("block-unknown", 1),
+            ("served-host", 1),
+            ("served-network", 1),
+            ("served-program", 1),
+        ],
     );
     assert_eq!(
         (r.outcome, r.reason),
@@ -297,8 +310,24 @@ fn block_row_names_every_open_and_unknown_path() {
         [
             ("nvme0n1p1", "no-dm-crypt", None),
             ("dm-0", "dm-crypt", None),
+            ("dm-1", "null-cipher", None),
+            ("dm-2", "cipher-not-read", None),
             ("none", "unknown", Some("backing-unresolved")),
         ]
+    );
+    let served: Vec<_> = r.served.iter().map(|s| (s.by, &s.fstype[..])).collect();
+    assert_eq!(
+        served,
+        [
+            ("served-by-the-host", "virtiofs"),
+            ("over-the-network", "nfs4")
+        ]
+    );
+    // Every one is counted and named.
+    assert!(
+        r.observations
+            .iter()
+            .all(|(k, n)| *k != "not-named" && *n == 1)
     );
 }
 
@@ -311,6 +340,18 @@ fn block_row_never_turns_a_gap_into_encrypted() {
     assert_eq!(
         reason(&[("block-crypt", 1)]),
         ("observed", "dm-crypt-on-every-listed-path")
+    );
+    assert_eq!(
+        reason(&[("block-crypt", 1), ("block-null-cipher", 1)]),
+        ("observed", "dm-crypt-with-a-null-cipher")
+    );
+    assert_eq!(
+        reason(&[("block-crypt", 1), ("block-cipher-unread", 1)]),
+        ("observed", "dm-crypt-on-some-paths-others-unresolved")
+    );
+    assert_eq!(
+        reason(&[("block-cipher-unread", 1)]),
+        ("observed", "dm-crypt-with-a-cipher-not-read")
     );
     for gap in ["block-unknown", "block-not-listed", "block-tables-unread"] {
         assert_eq!(

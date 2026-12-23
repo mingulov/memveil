@@ -6,7 +6,7 @@ use crate::analysis::exposure_context::{NATIVE_OBSERVED, SOURCE_ID};
 use crate::model::exposure::{
     BLOCK_SCANNER, BaselineSample, ChannelQuality, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN,
 };
-use crate::platform::block_stack::{BlockStack, Consumer, Protection};
+use crate::platform::block_stack::{BlockStack, Consumer, Protection, Served, ServedBy};
 
 /// Count sample beside the resample counts.
 pub const SAMPLE_ID: &str = "block-stack-count";
@@ -34,6 +34,8 @@ fn quality(complete: bool) -> Quality {
 fn kind(consumer: &Consumer) -> String {
     let state = match &consumer.protection {
         Protection::Crypt => "crypt".to_string(),
+        Protection::NullCipher => "nullcipher".to_string(),
+        Protection::CryptUnread => "cipherunread".to_string(),
         Protection::Unknown(why) => format!("unknown_{why}"),
         Protection::Plain | Protection::Skipped => "plain".to_string(),
     };
@@ -43,14 +45,30 @@ fn kind(consumer: &Consumer) -> String {
     )
 }
 
+/// `served-<role>-<by>-<fstype>`; a program is only counted.
+fn served_kind(served: &Served) -> Option<String> {
+    let by = match served.by {
+        ServedBy::Host => "host",
+        ServedBy::Network => "network",
+        ServedBy::Program => return None,
+    };
+    Some(format!("served-{}-{by}-{}", served.role, served.fstype))
+}
+
 impl BlockReading {
+    /// Every fact kind of this reading, disks first.
+    fn kinds(&self) -> impl Iterator<Item = String> {
+        let served = self.stack.served.iter().filter_map(served_kind);
+        self.stack.consumers.iter().map(kind).chain(served)
+    }
+
     pub fn facts(&self) -> Vec<ExposureFact> {
-        let fact = |(n, consumer): (usize, &Consumer)| ExposureFact {
+        let fact = |(n, kind): (usize, String)| ExposureFact {
             evidence_id: format!("block-stack-{n}"),
             source_id: SOURCE_ID.to_string(),
             epoch: 0,
             operation_id: "block-stack-open".to_string(),
-            kind: kind(consumer),
+            kind,
             direction: "none".to_string(),
             generation: 0,
             offset: 0,
@@ -66,15 +84,23 @@ impl BlockReading {
             quality: quality(true),
             ..ExposureFact::default()
         };
-        self.stack.consumers.iter().enumerate().map(fact).collect()
+        self.kinds().enumerate().map(fact).collect()
     }
 
     pub fn sample(&self) -> BaselineSample {
         let stack = &self.stack;
-        let listed = stack.consumers.len() as u64;
+        let listed = self.kinds().count() as u64;
         let counts = [
             ("block-plain", stack.count(|p| *p == Protection::Plain)),
             ("block-crypt", stack.count(|p| *p == Protection::Crypt)),
+            (
+                "block-null-cipher",
+                stack.count(|p| *p == Protection::NullCipher),
+            ),
+            (
+                "block-cipher-unread",
+                stack.count(|p| *p == Protection::CryptUnread),
+            ),
             (
                 "block-unknown",
                 stack.count(|p| matches!(p, Protection::Unknown(_))),
@@ -82,6 +108,9 @@ impl BlockReading {
             ("block-file-backed", stack.file_backed),
             ("block-not-listed", stack.not_listed),
             ("block-tables-unread", stack.tables_unread),
+            ("served-host", stack.served(ServedBy::Host)),
+            ("served-network", stack.served(ServedBy::Network)),
+            ("served-program", stack.served(ServedBy::Program)),
         ];
         BaselineSample {
             sample_id: SAMPLE_ID.to_string(),
@@ -125,11 +154,24 @@ mod tests {
         let mut got = reading(vec![
             one("dm-3", Protection::Crypt),
             one("sda1", Protection::Plain),
+            one("dm-4", Protection::NullCipher),
+            one("dm-5", Protection::CryptUnread),
             one(
                 "none",
                 Protection::Unknown("backing_unresolved".to_string()),
             ),
         ]);
+        for (by, fstype) in [
+            (ServedBy::Host, "virtiofs"),
+            (ServedBy::Network, "nfs4"),
+            (ServedBy::Program, "fuse.x"),
+        ] {
+            got.stack.served.push(Served {
+                role: "data",
+                by,
+                fstype: fstype.to_string(),
+            });
+        }
         let facts = got.facts();
         for fact in &facts {
             fact.validate().expect("valid fact");
@@ -140,15 +182,63 @@ mod tests {
             [
                 "block-data-crypt-fuse.ntfs-dm-3",
                 "block-data-plain-fuse.ntfs-sda1",
+                "block-data-nullcipher-fuse.ntfs-dm-4",
+                "block-data-cipherunread-fuse.ntfs-dm-5",
                 "block-data-unknown_backing_unresolved-fuse.ntfs-none",
+                "served-data-host-virtiofs",
+                "served-data-network-nfs4",
             ]
         );
         let sample = got.sample();
         sample.validate().expect("valid sample");
-        assert_eq!(sample.returned, 3);
+        assert_eq!(sample.returned, 7);
         assert_eq!(sample.quality[0].status, "complete_for_scope");
-        assert!(sample.counts[..3].iter().all(|(_, n)| *n == 1));
+        let ones = sample.counts.iter().filter(|(_, n)| *n == 1);
+        let ones: Vec<&str> = ones.map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            ones,
+            [
+                "block-plain",
+                "block-crypt",
+                "block-null-cipher",
+                "block-cipher-unread",
+                "block-unknown",
+                "served-host",
+                "served-network",
+                "served-program",
+            ]
+        );
         got.stack.tables_unread = 1;
         assert_eq!(got.sample().quality[0].status, "partial");
+    }
+
+    #[test]
+    fn served_storage_names_no_path_or_server() {
+        use crate::platform::block_stack::read_block_stack;
+        use crate::platform::dm_table::tables;
+        use crate::platform::reader::open_evidence_reader;
+        use crate::platform::test_support::TestDir;
+        let dir = TestDir::create("memveil-served").expect("mkdtemp");
+        let write = |path: &str, text: &str| {
+            let full = dir.path().join(path);
+            std::fs::create_dir_all(full.parent().expect("parent")).expect("dirs");
+            std::fs::write(full, text).expect("write");
+        };
+        write("meta.txt", "arch=x86_64\nrelease=7.0.0-test\neuid=0\n");
+        write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n");
+        let mounts = ["virtiofs", "nfs4", "cifs", "fuse.sshfs", "fuse.secretfs"];
+        let mounts = mounts.iter().enumerate().map(|(n, fstype)| {
+            format!("3{n} 1 0:4{n} / /secret/m{n} rw - {fstype} secret{n}:/secret rw\n")
+        });
+        write("proc/self/mountinfo", &mounts.collect::<String>());
+        let reader = open_evidence_reader(dir.as_str()).expect("opens");
+        let got = BlockReading {
+            ts_ns: 7,
+            stack: read_block_stack(&reader, &*tables(&reader)),
+        };
+        assert_eq!(got.facts().len(), 4);
+        assert_eq!(got.sample().returned, 4);
+        let stored = format!("{:?} {:?}", got.facts(), got.sample());
+        assert!(!stored.contains("secret"), "{stored}");
     }
 }

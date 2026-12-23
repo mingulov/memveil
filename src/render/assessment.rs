@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! First-run view of the existing checked report and authored-policy result.
-use crate::analysis::first_run::{AssessmentRow, BlockDevice, SHARED_WITH_HOST};
+use crate::analysis::first_run::{
+    AssessmentRow, BY_HOST, BY_NETWORK, BlockDevice, CIPHER_NOT_READ, NULL_CIPHER,
+    SHARED_WITH_HOST, ServedMount,
+};
 use crate::analysis::journal_conversions::JournalOpen;
 use crate::analysis::shared_total::closing_row;
 use crate::analysis::sharing::SharerGroup;
@@ -519,7 +522,13 @@ pub(crate) fn render(
             for line in part_lines(row) {
                 write!(out, "\n  {line}").unwrap();
             }
-            for state in ["no-dm-crypt", "dm-crypt", "unknown"] {
+            for state in [
+                "no-dm-crypt",
+                NULL_CIPHER,
+                "dm-crypt",
+                CIPHER_NOT_READ,
+                "unknown",
+            ] {
                 let names: Vec<String> = row
                     .devices
                     .iter()
@@ -529,6 +538,16 @@ pub(crate) fn render(
                     .collect();
                 if !names.is_empty() {
                     write!(out, "\n  {state}: {}", names.join("; ")).unwrap();
+                }
+            }
+            for by in [BY_HOST, BY_NETWORK] {
+                let of = |s: &&ServedMount| s.by == by;
+                let served = row.served.iter().filter(of);
+                let names: Vec<String> = served
+                    .map(|s| e(&format!("{} ({})", s.role, s.fstype)))
+                    .collect();
+                if !names.is_empty() {
+                    write!(out, "\n  {by}: {}", names.join("; ")).unwrap();
                 }
             }
             out.push_str(&sharers_text(row.sharers.as_deref().unwrap_or_default()));

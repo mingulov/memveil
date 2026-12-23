@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Which mounted filesystems and swap areas sit on dm-crypt.
+//! Which mounted filesystems and swap areas sit on dm-crypt, and
+//! which mounted storage is no disk at all.
 //!
-//! Read once, without root, from the kernel's own mount table and
-//! block topology. In a confidential guest a block that is not
-//! encrypted before it reaches the device is readable by the host.
-//! Anything that cannot be followed to the last device is unknown.
+//! Read once from the kernel's own mount table and block topology;
+//! only the ciphers need root. In a confidential guest a block that
+//! is not encrypted before it reaches the device is readable by the
+//! host. Anything that cannot be followed to the last device is
+//! unknown.
 
+use super::dm_table::TableSource;
 use super::preflight::{
-    ChildNode, SWAPS_CAP, Subtree, WalkState, is_loop, is_zram, parse_swaps, resolve_branch,
-    resolve_child, walk_node,
+    ChildNode, MapperHit, SWAPS_CAP, SwapEntry, WalkState, is_loop, is_zram, parse_swaps,
+    resolve_branch, resolve_child, resolve_mapper, walk_node,
 };
 use super::reader::{
     E_DENIED, EvidenceReader, bytes_to_text, list_preflight_dir, preflight_device_segment,
@@ -16,7 +19,7 @@ use super::reader::{
 };
 use std::collections::BTreeMap;
 
-/// Consumers kept by name; the rest are only counted.
+/// Consumers and served mounts kept by name; the rest are only counted.
 pub const MAX_CONSUMERS: usize = 64;
 /// Largest mount table read; a longer one is unreadable, not cut.
 const MOUNTS_CAP: usize = 4 << 20;
@@ -26,10 +29,14 @@ const MAX_BTRFS_ENTRIES: usize = 256;
 /// What the stack below one consumer shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Protection {
-    /// Every path to a device passes an encrypting dm-crypt layer.
+    /// Every path to a device passes dm-crypt with a real cipher.
     Crypt,
-    /// At least one complete path has none.
+    /// At least one complete path has no dm-crypt.
     Plain,
+    /// At least one path has only dm-crypt that writes plain text.
+    NullCipher,
+    /// dm-crypt is there, but its cipher could not be read.
+    CryptUnread,
     /// Not followed to the end, and why.
     Unknown(String),
     /// Guest memory or a file on another listed filesystem.
@@ -47,10 +54,29 @@ pub struct Consumer {
     pub protection: Protection,
 }
 
+/// Who serves a mounted filesystem that is on no disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServedBy {
+    Host,
+    Network,
+    /// A FUSE filesystem with no device.
+    Program,
+}
+
+/// One mounted filesystem that is on no disk; its source is not kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Served {
+    /// `root`, `boot` or `data`.
+    pub role: &'static str,
+    pub by: ServedBy,
+    pub fstype: String,
+}
+
 /// One reading of the mount and swap tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlockStack {
     pub consumers: Vec<Consumer>,
+    pub served: Vec<Served>,
     /// Loop mounts: their data is a file on another filesystem.
     pub file_backed: u64,
     pub not_listed: u64,
@@ -92,8 +118,37 @@ fn rank(point: &str) -> (u8, &'static str) {
 /// Filesystems with their own device number instead of the disk's.
 fn block_backed(mount: &Mount<'_>) -> bool {
     !mount.number.starts_with("0:")
-        || mount.source.starts_with("/dev/")
+        || on_device(mount)
         || matches!(mount.fstype, "btrfs" | "zfs" | "bcachefs")
+}
+
+/// Who serves this mount, or none for disks and kernel filesystems.
+fn served_by(mount: &Mount<'_>) -> Option<ServedBy> {
+    match mount.fstype {
+        "virtiofs" | "9p" | "vboxsf" | "fuse.vmhgfs-fuse" => Some(ServedBy::Host),
+        "nfs" | "nfs4" | "cifs" | "smb3" | "ceph" | "afs" | "fuse.glusterfs" | "fuse.sshfs" => {
+            Some(ServedBy::Network)
+        }
+        name if is_fuse(name) && !on_device(mount) => Some(ServedBy::Program),
+        _ => None,
+    }
+}
+
+fn is_fuse(fstype: &str) -> bool {
+    fstype == "fuse" || fstype.starts_with("fuse.")
+}
+
+/// `/dev/fuse` is the default name of a FUSE source, not a device.
+fn on_device(mount: &Mount<'_>) -> bool {
+    mount.source.starts_with("/dev/") && mount.source != "/dev/fuse"
+}
+
+/// Helpers of the desktop and of containers that hold no data.
+fn is_helper(fstype: &str) -> bool {
+    matches!(
+        fstype,
+        "fuse.portal" | "fuse.gvfsd-fuse" | "fuse.lxcfs" | "fuse.snapfuse"
+    )
 }
 
 fn fstype_label(fstype: &str) -> String {
@@ -143,12 +198,12 @@ fn is_ram_disk(name: &str) -> bool {
 }
 
 /// Follow one named device down to the last one.
-fn protection(reader: &EvidenceReader, name: &str) -> Protection {
+fn protection(reader: &EvidenceReader, tables: &dyn TableSource, name: &str) -> Protection {
     if is_ram_disk(name) {
         return Protection::Skipped;
     }
     if is_zram(name.as_bytes()) {
-        return swap_protection(reader, format!("/dev/{name}").as_bytes());
+        return zram_protection(reader, tables, name);
     }
     let path = match resolve_child(reader, name) {
         ChildNode::Node { path, .. } => path,
@@ -157,35 +212,50 @@ fn protection(reader: &EvidenceReader, name: &str) -> Protection {
         ChildNode::Missing => return unknown("unresolved"),
     };
     let mut walk = WalkState::default();
-    let found = walk_node(reader, &path, 0, &mut walk);
-    match (walk.failure, found) {
-        (Some(reason), _) => failed(&reason),
-        (None, Subtree::Encrypted) => Protection::Crypt,
-        (None, Subtree::Plain) => Protection::Plain,
+    let paths = walk_node(reader, tables, &path, 0, &mut walk);
+    // The worst path decides.
+    match walk.failure {
+        Some(reason) => unknown(&reason),
+        None if paths.plain => Protection::Plain,
+        None if paths.null_cipher => Protection::NullCipher,
+        None if paths.unread => Protection::CryptUnread,
+        None => Protection::Crypt,
     }
 }
 
-/// `mixed` is a finished walk that found a path without dm-crypt.
-fn failed(reason: &str) -> Protection {
-    if reason == "mixed" {
-        Protection::Plain
-    } else {
-        unknown(reason)
-    }
-}
-
-fn swap_protection(reader: &EvidenceReader, source: &[u8]) -> Protection {
-    let entry = super::preflight::SwapEntry {
-        source: source.to_vec(),
+/// Compressed memory, unless a device stands behind it.
+fn zram_protection(reader: &EvidenceReader, tables: &dyn TableSource, name: &str) -> Protection {
+    let entry = SwapEntry {
+        source: format!("/dev/{name}").into_bytes(),
         deleted: false,
     };
-    let branch = resolve_branch(reader, &entry);
-    match branch.verdict.as_str() {
-        "encrypted" => Protection::Crypt,
-        "no_encryption_observed" => Protection::Plain,
-        "memory_only" => Protection::Skipped,
-        _ => failed(&branch.reason),
+    let branch = resolve_branch(reader, tables, &entry);
+    if branch.verdict == "memory_only" {
+        Protection::Skipped
+    } else {
+        unknown(&branch.reason)
     }
+}
+
+/// The kernel name of a swap device and what is below it.
+fn swap_device(
+    reader: &EvidenceReader,
+    tables: &dyn TableSource,
+    name: &str,
+) -> (String, Protection) {
+    let name = match name.strip_prefix("mapper/") {
+        None => name.to_string(),
+        Some(mapper) => match resolve_mapper(reader, mapper.as_bytes()) {
+            MapperHit::Found(n) => format!("dm-{n}"),
+            MapperHit::Denied => return ("none".to_string(), unknown("denied")),
+            MapperHit::Missing => return ("none".to_string(), unknown("unresolved")),
+        },
+    };
+    if !preflight_device_segment(&name) {
+        return ("none".to_string(), unknown("unresolved"));
+    }
+    let found = protection(reader, tables, &name);
+    (name, found)
 }
 
 /// Every member of the btrfs filesystem that holds `source`.
@@ -208,34 +278,37 @@ fn btrfs_members(reader: &EvidenceReader, source: &str) -> Option<(String, Vec<S
 }
 
 fn mapper_name(reader: &EvidenceReader, mapper: &str) -> Option<String> {
-    match super::preflight::resolve_mapper(reader, mapper.as_bytes()) {
-        super::preflight::MapperHit::Found(n) => Some(format!("dm-{n}")),
+    match resolve_mapper(reader, mapper.as_bytes()) {
+        MapperHit::Found(n) => Some(format!("dm-{n}")),
         _ => None,
     }
 }
 
-/// Several devices hold one filesystem: one open path is enough.
+/// Several devices hold one filesystem: the worst one decides.
 fn combine(all: impl Iterator<Item = Protection>) -> Protection {
-    let mut sum = Protection::Skipped;
-    for next in all {
-        sum = match (sum, next) {
-            (Protection::Plain, _) | (_, Protection::Plain) => Protection::Plain,
-            (Protection::Unknown(why), _) | (_, Protection::Unknown(why)) => {
-                Protection::Unknown(why)
-            }
-            (Protection::Crypt, _) | (_, Protection::Crypt) => Protection::Crypt,
-            _ => Protection::Skipped,
-        };
-    }
-    sum
+    let weight = |p: &Protection| match p {
+        Protection::Skipped => 0,
+        Protection::Crypt => 1,
+        Protection::CryptUnread => 2,
+        Protection::Unknown(_) => 3,
+        Protection::NullCipher => 4,
+        Protection::Plain => 5,
+    };
+    // The first of equals, so the named member gives the reason.
+    all.min_by_key(|p| std::cmp::Reverse(weight(p)))
+        .unwrap_or(Protection::Skipped)
 }
 
-fn mount_consumer(reader: &EvidenceReader, mount: &Mount<'_>) -> (String, Protection) {
+fn mount_consumer(
+    reader: &EvidenceReader,
+    tables: &dyn TableSource,
+    mount: &Mount<'_>,
+) -> (String, Protection) {
     if !mount.number.starts_with("0:") {
         return match device_name(reader, mount.number) {
             Ok(name) if is_loop(name.as_bytes()) => (name, Protection::Skipped),
             Ok(name) => {
-                let found = protection(reader, &name);
+                let found = protection(reader, tables, &name);
                 (name, found)
             }
             Err(why) => ("none".to_string(), why),
@@ -244,7 +317,10 @@ fn mount_consumer(reader: &EvidenceReader, mount: &Mount<'_>) -> (String, Protec
     if mount.fstype == "btrfs"
         && let Some((name, members)) = btrfs_members(reader, mount.source)
     {
-        let each: Vec<Protection> = members.iter().map(|m| protection(reader, m)).collect();
+        let each: Vec<Protection> = members
+            .iter()
+            .map(|m| protection(reader, tables, m))
+            .collect();
         let found = combine(each.iter().cloned());
         // Name the member that decides, so an open one is not hidden.
         let decides = members.iter().zip(&each).find(|(_, p)| **p == found);
@@ -264,6 +340,23 @@ impl BlockStack {
         }
     }
 
+    /// Programs are only counted, so they need no bound.
+    fn serve(&mut self, served: Served) {
+        let named = |s: &&Served| s.by != ServedBy::Program;
+        if served.by == ServedBy::Program
+            || self.served.iter().filter(named).count() < MAX_CONSUMERS
+        {
+            self.served.push(served);
+        } else {
+            self.not_listed += 1;
+        }
+    }
+
+    /// Mounts that are served this way.
+    pub fn served(&self, by: ServedBy) -> u64 {
+        self.served.iter().filter(|s| s.by == by).count() as u64
+    }
+
     /// Consumers with this protection.
     pub fn count(&self, wanted: fn(&Protection) -> bool) -> u64 {
         self.consumers
@@ -274,7 +367,7 @@ impl BlockStack {
 }
 
 /// Read the mount and swap tables and follow each entry.
-pub fn read_block_stack(reader: &EvidenceReader) -> BlockStack {
+pub fn read_block_stack(reader: &EvidenceReader, tables: &dyn TableSource) -> BlockStack {
     let mut out = BlockStack::default();
     let mounts = read_evidence(reader, "/proc/self/mountinfo", MOUNTS_CAP)
         .map(|raw| bytes_to_text(&raw))
@@ -285,7 +378,12 @@ pub fn read_block_stack(reader: &EvidenceReader) -> BlockStack {
     }
     // One filesystem may be mounted many times; keep its first role.
     let mut unique: BTreeMap<&str, &Mount<'_>> = BTreeMap::new();
-    for mount in parsed.iter().filter(|m| block_backed(m)) {
+    let listed = |m: &&Mount<'_>| served_by(m).is_some() || block_backed(m);
+    for mount in parsed
+        .iter()
+        .filter(|m| !is_helper(m.fstype))
+        .filter(listed)
+    {
         unique
             .entry(mount.number)
             .and_modify(|kept| {
@@ -299,7 +397,15 @@ pub fn read_block_stack(reader: &EvidenceReader) -> BlockStack {
     ordered.sort_by_key(|m| (rank(m.point).0, m.number));
     let mut seen = BTreeMap::new();
     for mount in ordered {
-        let (device, protection) = mount_consumer(reader, mount);
+        if let Some(by) = served_by(mount) {
+            out.serve(Served {
+                role: rank(mount.point).1,
+                by,
+                fstype: fstype_label(mount.fstype),
+            });
+            continue;
+        }
+        let (device, protection) = mount_consumer(reader, tables, mount);
         seen.insert(mount.number, (device.clone(), protection.clone()));
         out.add(Consumer {
             role: rank(mount.point).1,
@@ -321,13 +427,7 @@ pub fn read_block_stack(reader: &EvidenceReader) -> BlockStack {
         let (device, protection) = if swap.deleted {
             ("none".to_string(), unknown("deleted"))
         } else if let Some(name) = source.strip_prefix("/dev/") {
-            let name = match name.strip_prefix("mapper/") {
-                Some(mapper) => mapper_name(reader, mapper),
-                None => Some(name.to_string()),
-            }
-            .filter(|n| preflight_device_segment(n));
-            let found = swap_protection(reader, &swap.source);
-            (name.unwrap_or_else(|| "none".to_string()), found)
+            swap_device(reader, tables, name)
         } else {
             // A swap file lives on the innermost mount above it.
             parsed
@@ -357,6 +457,7 @@ fn below(path: &str, point: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::dm_table::Layer;
     use crate::platform::reader::open_evidence_reader;
     use crate::platform::test_support::TestDir;
 
@@ -366,6 +467,7 @@ mod tests {
         mounts: String,
         swaps: String,
         denied: String,
+        tables: BTreeMap<String, Layer>,
     }
 
     impl Guest {
@@ -375,6 +477,7 @@ mod tests {
                 mounts: "20 1 0:5 / /proc rw shared:1 - proc proc rw\n".to_string(),
                 swaps: "Filename\tType\tSize\tUsed\tPriority\n".to_string(),
                 denied: String::new(),
+                tables: BTreeMap::new(),
             }
         }
 
@@ -394,6 +497,7 @@ mod tests {
         /// A disk or layer with the devices below it.
         fn node(&self, number: &str, name: &str, uuid: Option<&str>, below: &[&str]) {
             self.number(number, name);
+            self.write(&format!("sys/block/{name}/dev"), &format!("{number}\n"));
             let slaves = self.dir.path().join(format!("sys/block/{name}/slaves"));
             std::fs::create_dir_all(&slaves).expect("slaves");
             for slave in below {
@@ -406,6 +510,12 @@ mod tests {
                     &format!("map-{name}\n"),
                 );
             }
+        }
+
+        /// One dm-crypt layer with this table.
+        fn crypt(&mut self, number: &str, name: &str, below: &[&str], table: Layer) {
+            self.node(number, name, Some("CRYPT-LUKS2-aa"), below);
+            self.tables.insert(number.to_string(), table);
         }
 
         fn part(&self, number: &str, disk: &str, name: &str) {
@@ -433,7 +543,7 @@ mod tests {
                 ),
             );
             let reader = open_evidence_reader(self.dir.as_str()).expect("opens");
-            read_block_stack(&reader)
+            read_block_stack(&reader, &self.tables)
         }
     }
 
@@ -445,6 +555,8 @@ mod tests {
                 let state = match &c.protection {
                     Protection::Crypt => "crypt".to_string(),
                     Protection::Plain => "plain".to_string(),
+                    Protection::NullCipher => "null".to_string(),
+                    Protection::CryptUnread => "unread".to_string(),
                     Protection::Unknown(why) => why.clone(),
                     Protection::Skipped => "skipped".to_string(),
                 };
@@ -484,7 +596,7 @@ mod tests {
         g.node("8:0", "sda", None, &[]);
         g.node("8:16", "sdb", None, &[]);
         g.part("8:2", "sda", "sda2");
-        g.node("252:0", "dm-0", Some("CRYPT-LUKS2-aa-luks"), &["sda2"]);
+        g.crypt("252:0", "dm-0", &["sda2"], Layer::Encrypts);
         g.node("252:1", "dm-1", Some("LVM-root"), &["dm-0"]);
         // A thin volume reaches one disk through two layers.
         g.node("252:2", "dm-2", Some("LVM-tmeta"), &["dm-0"]);
@@ -529,7 +641,7 @@ mod tests {
     fn a_partition_continues_at_its_disk() {
         let mut g = Guest::new();
         g.node("8:0", "sda", None, &[]);
-        g.node("252:0", "dm-0", Some("CRYPT-LUKS1-aa"), &["sda"]);
+        g.crypt("252:0", "dm-0", &["sda"], Layer::Encrypts);
         g.node("9:0", "md0", None, &["dm-0"]);
         g.part("259:1", "md0", "md0p1");
         g.mount("259:1", "/", "ext4", "/dev/md0p1");
@@ -541,7 +653,7 @@ mod tests {
         let mut g = Guest::new();
         g.node("8:0", "sda", None, &[]);
         g.node("8:16", "sdb", None, &[]);
-        g.node("252:0", "dm-0", Some("CRYPT-LUKS2-aa"), &["sda"]);
+        g.crypt("252:0", "dm-0", &["sda"], Layer::Encrypts);
         g.write("sys/fs/btrfs/features/raid56", "0\n");
         g.write("sys/fs/btrfs/1b-2c/devices/dm-0", "");
         g.mount("0:36", "/", "btrfs", "/dev/mapper/map-dm-0");
@@ -557,8 +669,8 @@ mod tests {
     fn swap_follows_its_device_or_the_filesystem_holding_the_file() {
         let mut g = Guest::new();
         g.node("8:0", "sda", None, &[]);
-        g.node("252:0", "dm-0", Some("CRYPT-PLAIN-swap"), &["sda"]);
-        g.node("252:1", "dm-1", Some("CRYPT-LUKS2-data"), &["sda"]);
+        g.crypt("252:0", "dm-0", &["sda"], Layer::Encrypts);
+        g.crypt("252:1", "dm-1", &["sda"], Layer::Encrypts);
         g.node("251:0", "zram0", None, &[]);
         g.write("sys/block/zram0/backing_dev", "none\n");
         g.mount("8:0", "/", "ext4", "/dev/sda");
@@ -585,6 +697,206 @@ mod tests {
         );
     }
 
+    /// What one mounted device over this stack is said to be.
+    fn shown(g: &mut Guest, number: &str) -> String {
+        g.mounts.clear();
+        g.mount(number, "/data", "xfs", "/dev/mapper/data");
+        let stack = g.read();
+        let [(_, _, state)] = &rows(&stack)[..] else {
+            panic!("one row: {stack:?}");
+        };
+        state.clone()
+    }
+
+    #[test]
+    fn a_null_cipher_encrypts_nothing() {
+        let mut g = Guest::new();
+        g.node("8:0", "sda", None, &[]);
+        g.crypt("252:0", "dm-0", &["sda"], Layer::NullCipher);
+        g.node("252:1", "dm-1", Some("LVM-data"), &["dm-0"]);
+        g.crypt("252:2", "dm-2", &["dm-0"], Layer::Encrypts);
+        g.crypt("252:3", "dm-3", &["dm-2"], Layer::NullCipher);
+        g.crypt("252:4", "dm-4", &["dm-0"], Layer::NullCipher);
+        assert_eq!(shown(&mut g, "252:0"), "null");
+        assert_eq!(shown(&mut g, "252:1"), "null");
+        assert_eq!(shown(&mut g, "252:2"), "crypt");
+        assert_eq!(shown(&mut g, "252:3"), "crypt");
+        assert_eq!(shown(&mut g, "252:4"), "null");
+    }
+
+    #[test]
+    fn linear_under_a_crypt_uuid_goes_on_below() {
+        let mut g = Guest::new();
+        g.node("8:0", "sda", None, &[]);
+        g.crypt("252:0", "dm-0", &["sda"], Layer::PassesThrough);
+        g.crypt("252:1", "dm-1", &["sda"], Layer::Encrypts);
+        g.crypt("252:2", "dm-2", &["dm-1"], Layer::PassesThrough);
+        assert_eq!(shown(&mut g, "252:0"), "plain");
+        assert_eq!(shown(&mut g, "252:2"), "crypt");
+    }
+
+    #[test]
+    fn an_unread_table_is_neither_encrypted_nor_plain() {
+        let mut g = Guest::new();
+        g.node("8:0", "sda", None, &[]);
+        g.crypt("252:0", "dm-0", &["sda"], Layer::Unread);
+        g.node("252:1", "dm-1", Some("LVM-data"), &["dm-0"]);
+        g.crypt("252:2", "dm-2", &["sda"], Layer::NullCipher);
+        g.crypt("252:3", "dm-3", &["dm-2"], Layer::Unread);
+        g.crypt("252:4", "dm-4", &["dm-0"], Layer::NullCipher);
+        for number in ["252:0", "252:1", "252:3", "252:4"] {
+            assert_eq!(shown(&mut g, number), "unread", "{number}");
+        }
+        // A cipher that was read covers it from above and from below.
+        g.crypt("252:5", "dm-5", &["dm-0"], Layer::Encrypts);
+        g.crypt("252:6", "dm-6", &["dm-5"], Layer::Unread);
+        assert_eq!(shown(&mut g, "252:5"), "crypt");
+        assert_eq!(shown(&mut g, "252:6"), "crypt");
+    }
+
+    #[test]
+    fn the_worst_member_decides() {
+        let mut g = Guest::new();
+        g.node("8:0", "sda", None, &[]);
+        g.node("8:16", "sdb", None, &[]);
+        g.crypt("252:0", "dm-0", &["sda"], Layer::Encrypts);
+        g.crypt("252:1", "dm-1", &["sda"], Layer::NullCipher);
+        g.crypt("252:2", "dm-2", &["sda"], Layer::Unread);
+        for (n, (below, state)) in [
+            (&["dm-0", "sdb"][..], "plain"),
+            (&["dm-1", "sdb"], "plain"),
+            (&["dm-2", "sdb"], "plain"),
+            (&["dm-0", "dm-1"], "null"),
+            (&["dm-1", "dm-2"], "null"),
+            (&["dm-0", "dm-2"], "unread"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (number, name) = (format!("252:1{n}"), format!("dm-1{n}"));
+            g.node(&number, &name, Some("LVM-span"), below);
+            assert_eq!(shown(&mut g, &number), state, "{below:?}");
+            // btrfs holds its members itself.
+            let fsid = format!("sys/fs/btrfs/{n}/devices");
+            for member in below {
+                g.write(&format!("{fsid}/{member}"), "");
+            }
+            g.mounts.clear();
+            g.mount("0:36", "/", "btrfs", &format!("/dev/{}", below[0]));
+            let stack = g.read();
+            assert_eq!(rows(&stack)[0].2, state, "btrfs {below:?}");
+            std::fs::remove_dir_all(g.dir.path().join("sys/fs/btrfs")).expect("btrfs");
+        }
+    }
+
+    #[test]
+    fn swap_follows_the_same_rules() {
+        let mut g = Guest::new();
+        g.node("8:0", "sda", None, &[]);
+        for (n, table) in [
+            Layer::Encrypts,
+            Layer::NullCipher,
+            Layer::PassesThrough,
+            Layer::Unread,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            g.crypt(&format!("252:{n}"), &format!("dm-{n}"), &["sda"], table);
+            g.swap(&format!("/dev/dm-{n}"));
+        }
+        g.node("252:4", "dm-4", Some("LVM-span"), &["dm-1", "sda"]);
+        g.swap("/dev/mapper/map-dm-4");
+        g.swap("/dev/mapper/gone");
+        // A swap file is as open as the filesystem that holds it.
+        g.mount("252:1", "/data", "xfs", "/dev/mapper/data");
+        g.swap("/data/swapfile");
+        assert_eq!(
+            rows(&g.read())[1..],
+            [
+                row("swap", "dm-0", "crypt"),
+                row("swap", "dm-1", "null"),
+                row("swap", "dm-2", "plain"),
+                row("swap", "dm-3", "unread"),
+                row("swap", "dm-4", "plain"),
+                row("swap", "none", "unresolved"),
+                row("swap", "dm-1", "null"),
+            ]
+        );
+    }
+
+    fn served(stack: &BlockStack) -> Vec<(&str, ServedBy, &str)> {
+        stack
+            .served
+            .iter()
+            .map(|s| (s.role, s.by, s.fstype.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn served_storage_is_listed_without_disks() {
+        let mut g = Guest::new();
+        // A root over virtiofs or 9p often carries this source.
+        g.mount("0:20", "/", "virtiofs", "/dev/root");
+        g.mount("0:20", "/usr", "virtiofs", "/dev/root");
+        g.mount("0:21", "/srv", "9p", "share");
+        g.mount("0:22", "/home", "nfs4", "server:/home");
+        g.mount("0:23", "/mnt/a", "cifs", "//server/a");
+        g.mount("0:24", "/mnt/b", "ceph", "10.0.0.1:/");
+        g.mount("0:25", "/mnt/c", "fuse.example", "example");
+        g.mount("0:26", "/mnt/d", "fuse", "/dev/fuse");
+        g.mount("0:27", "/run/doc", "fuse.portal", "portal");
+        g.mount("0:28", "/run/lxc", "fuse.lxcfs", "/dev/fuse");
+        g.mount("0:29", "/tmp", "tmpfs", "tmpfs");
+        g.mount("0:30", "/var/lib/c", "overlay", "overlay");
+        let stack = g.read();
+        assert!(stack.consumers.is_empty(), "{stack:?}");
+        assert_eq!(
+            served(&stack),
+            [
+                ("root", ServedBy::Host, "virtiofs"),
+                ("data", ServedBy::Host, "9p"),
+                ("data", ServedBy::Network, "nfs4"),
+                ("data", ServedBy::Network, "cifs"),
+                ("data", ServedBy::Network, "ceph"),
+                ("data", ServedBy::Program, "fuse.example"),
+                ("data", ServedBy::Program, "fuse"),
+            ]
+        );
+        assert_eq!((stack.tables_unread, stack.not_listed), (0, 0));
+    }
+
+    #[test]
+    fn a_fuse_filesystem_on_a_device_is_a_disk() {
+        let mut g = Guest::new();
+        g.node("8:16", "sdb", None, &[]);
+        g.part("8:17", "sdb", "sdb1");
+        g.mount("8:17", "/data", "fuseblk", "/dev/sdb1");
+        g.mount("0:31", "/other", "fuse.ntfs", "/dev/sdb1");
+        let stack = g.read();
+        assert!(stack.served.is_empty());
+        assert_eq!(
+            rows(&stack),
+            [
+                row("data", "none", "backing_unresolved"),
+                row("data", "sdb1", "plain")
+            ]
+        );
+    }
+
+    #[test]
+    fn served_mounts_are_bounded_and_programs_only_counted() {
+        let mut g = Guest::new();
+        for n in 0..MAX_CONSUMERS + 2 {
+            g.mount(&format!("0:1{n}"), &format!("/n{n}"), "nfs", "server:/n");
+            g.mount(&format!("0:2{n}"), &format!("/f{n}"), "fuse.x", "x");
+        }
+        let stack = g.read();
+        assert_eq!(stack.served(ServedBy::Network), MAX_CONSUMERS as u64);
+        assert_eq!(stack.served(ServedBy::Program), MAX_CONSUMERS as u64 + 2);
+        assert_eq!(stack.not_listed, 2);
+    }
+
     #[test]
     fn loop_images_count_and_memory_disks_do_not() {
         let mut g = Guest::new();
@@ -601,7 +913,7 @@ mod tests {
     fn unreadable_stacks_stay_unknown_with_a_reason() {
         let mut g = Guest::new();
         g.node("8:0", "sda", None, &[]);
-        g.node("252:0", "dm-0", Some("CRYPT-LUKS2-aa"), &["sda"]);
+        g.crypt("252:0", "dm-0", &["sda"], Layer::Unread);
         g.mount("252:0", "/", "ext4", "/dev/mapper/a");
         g.mount("8:99", "/gone", "ext4", "/dev/gone");
         g.mount("0:50", "/tank", "zfs", "tank/home");

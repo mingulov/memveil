@@ -114,9 +114,14 @@ activity on the recording machine.
 - With `exposure-context`, which `shared` also selects:
   - each mounted disk and swap area: what it is used for (`root`, `boot`,
     `data` or `swap`), the filesystem type, the kernel's name of the
-    device, and whether dm-crypt is below it, such as
+    device, and what dm-crypt does below it, such as
     `block-root-plain-btrfs-sda3`. Mount paths, labels and the names of
-    encrypted or logical volumes are not stored;
+    encrypted or logical volumes are not stored. To learn the cipher, root
+    asks device-mapper in the form that leaves the key out; only whether it
+    encrypts is stored, and the reply is cleared from memory;
+  - each mount that the host or the network serves: its use and filesystem
+    type, such as `served-data-network-nfs4`, never a path or a server name.
+    Other FUSE filesystems are only counted;
   - the state of swap, crash dumps, hibernation, and whether module loading is restricted.
 
 ## In memory only

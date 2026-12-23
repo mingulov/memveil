@@ -18,10 +18,20 @@ pub(crate) struct BlockDevice {
     pub role: String,
     pub device: String,
     pub fstype: String,
-    /// `dm-crypt`, `no-dm-crypt` or `unknown`.
+    /// `dm-crypt`, `null-cipher`, `no-dm-crypt`, `cipher-not-read`
+    /// or `unknown`.
     pub protection: &'static str,
     /// Why it is unknown.
     pub reason: Option<String>,
+}
+
+/// One mounted filesystem that is on no disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ServedMount {
+    pub role: String,
+    /// `served-by-the-host` or `over-the-network`.
+    pub by: &'static str,
+    pub fstype: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +47,8 @@ pub(crate) struct AssessmentRow {
     pub profile: Option<String>,
     /// Set only on the block row.
     pub devices: Option<Vec<BlockDevice>>,
+    /// Set only on the block row.
+    pub served: Vec<ServedMount>,
     /// Set only on the shared row: why it has no parts.
     pub no_split: Option<&'static str>,
     /// Set only on `not-given-back`.
@@ -61,6 +73,7 @@ impl AssessmentRow {
             time_ns: None,
             profile: None,
             devices: None,
+            served: Vec::new(),
             no_split: None,
             sharers: None,
         }
@@ -279,6 +292,12 @@ fn control(
     r
 }
 
+pub(crate) const NULL_CIPHER: &str = "null-cipher";
+pub(crate) const CIPHER_NOT_READ: &str = "cipher-not-read";
+pub(crate) const BY_HOST: &str = "served-by-the-host";
+pub(crate) const BY_NETWORK: &str = "over-the-network";
+pub(crate) const BY_PROGRAM: &str = "served-by-a-program";
+
 fn block_device(kind: &str) -> Option<BlockDevice> {
     let mut slots = kind.strip_prefix("block-")?.splitn(4, '-');
     let role = slots.next()?.to_string();
@@ -287,6 +306,8 @@ fn block_device(kind: &str) -> Option<BlockDevice> {
         Some(("unknown", why)) => ("unknown", Some(why.replace('_', "-"))),
         None if state == "crypt" => ("dm-crypt", None),
         None if state == "plain" => ("no-dm-crypt", None),
+        None if state == "nullcipher" => (NULL_CIPHER, None),
+        None if state == "cipherunread" => (CIPHER_NOT_READ, None),
         _ => return None,
     };
     Some(BlockDevice {
@@ -298,14 +319,27 @@ fn block_device(kind: &str) -> Option<BlockDevice> {
     })
 }
 
+fn served_mount(kind: &str) -> Option<ServedMount> {
+    let mut slots = kind.strip_prefix("served-")?.splitn(3, '-');
+    let role = slots.next()?.to_string();
+    let by = match slots.next()? {
+        "host" => BY_HOST,
+        "network" => BY_NETWORK,
+        _ => return None,
+    };
+    let fstype = slots.next()?.to_string();
+    Some(ServedMount { role, by, fstype })
+}
+
 /// Guest-reported storage layers: which mounts and swap areas reach a
-/// device without dm-crypt. Never a verdict on the cipher or its key.
+/// device as plain text, and which mounts are on no disk. Never a
+/// verdict on the strength of a cipher or on who holds its key.
 fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
     let mut r = AssessmentRow::new(
         "block-io-protection",
         "guest-view.mounts-and-swap-at-open",
         "egress-controls/block-stack-count",
-        "Blocks without dm-crypt are readable by the host. dm-crypt alone does not detect changed blocks.",
+        "Blocks without dm-crypt, or with a null cipher, are readable by the host. dm-crypt alone does not detect changed blocks.",
     );
     let pair = match input {
         Ok(pair) => pair,
@@ -314,37 +348,48 @@ fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
     with_sample(&mut r, pair);
     let get = |key| count(pair.1, key).unwrap_or(0);
     let (plain, crypt, unknown) = (get("block-plain"), get("block-crypt"), get("block-unknown"));
+    let (null, unread) = (get("block-null-cipher"), get("block-cipher-unread"));
     r.add("no-dm-crypt", plain);
+    r.add(NULL_CIPHER, null);
     r.add("dm-crypt", crypt);
+    r.add(CIPHER_NOT_READ, unread);
     r.add("unknown", unknown);
     for (key, shown) in [
         ("block-file-backed", "file-backed"),
         ("block-not-listed", "not-listed"),
         ("block-tables-unread", "tables-unread"),
+        ("served-host", BY_HOST),
+        ("served-network", BY_NETWORK),
+        ("served-program", BY_PROGRAM),
     ] {
         if get(key) > 0 {
             r.add(shown, get(key));
         }
     }
-    let devices: Vec<BlockDevice> = rep
-        .exposure_facts
-        .iter()
+    let facts = rep.exposure_facts.iter();
+    let kinds = facts
         .filter(|f| f.source_id == "egress-controls" && f.caller_class == BLOCK_SCANNER)
-        .filter_map(|f| block_device(&f.kind))
-        .collect();
-    let named = devices.len() as u64;
-    let listed = plain + crypt + unknown;
+        .map(|f| f.kind.as_str());
+    let devices: Vec<BlockDevice> = kinds.clone().filter_map(block_device).collect();
+    r.served = kinds.filter_map(served_mount).collect();
+    let named = (devices.len() + r.served.len()) as u64;
+    let served = get("served-host") + get("served-network");
+    let listed = plain + null + crypt + unread + unknown + served;
     if named < listed {
         r.add("not-named", listed - named);
     }
     r.devices = Some(devices);
-    let incomplete = unknown + get("block-not-listed") + get("block-tables-unread") > 0;
+    let incomplete = unread + unknown + get("block-not-listed") + get("block-tables-unread") > 0;
     if plain > 0 {
         r.observed("block-path-without-dm-crypt");
+    } else if null > 0 {
+        r.observed("dm-crypt-with-a-null-cipher");
     } else if crypt > 0 && !incomplete {
         r.observed("dm-crypt-on-every-listed-path");
     } else if crypt > 0 {
         r.observed("dm-crypt-on-some-paths-others-unresolved");
+    } else if unread > 0 {
+        r.observed("dm-crypt-with-a-cipher-not-read");
     } else if incomplete {
         r.reason = "block-stack-unreadable";
     } else {

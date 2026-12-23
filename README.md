@@ -35,7 +35,7 @@ SHARED DURING THE RECORDING
 GIVEN BACK LATE       1 range, at most 4 KiB, 1.99-2.01 s after the workload ended
 COMMAND               ended with exit status 7
 
-DISKS                 3 without dm-crypt: the host can read their blocks unless encrypted higher up
+DISKS                 3 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p4 (xfs), boot on nvme0n1p2 (vfat), boot on nvme0n1p3 (xfs)
 DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 
@@ -49,9 +49,9 @@ that module. On your guest it names your drivers, or the line is missing.
 
 Most of the total is usually the I/O bounce pool: the kernel shares it at boot
 and copies disk and network data through it. That is normal. Look at what is
-`not given back` or `GIVEN BACK LATE`, and at disks without dm-crypt, the disk
-encryption of the Linux kernel. These are facts to check, not faults: a driver
-keeps shared memory while it works.
+`not given back` or `GIVEN BACK LATE`, and at disks that dm-crypt, the disk
+encryption of the Linux kernel, does not encrypt. These are facts to check, not
+faults: a driver keeps shared memory while it works.
 [What the host can read](docs/shared.md) explains every line.
 
 ## What it cannot show
