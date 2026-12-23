@@ -9464,7 +9464,7 @@ impl Collector {
                 _ => build_unavailable_coverage(&stored.residual, &ctx),
             };
             let mut coverage = coverage;
-            if stored.emitted && !stored.facts.is_empty() {
+            if stored.emitted {
                 // Fact envelopes are stamped at the last measured instant,
                 // whereas source windows exclude their upper endpoint. Include
                 // that instant only; the sample retains its literal read times.
@@ -13651,6 +13651,32 @@ mod tests {
         }
         let events = read_text(&format!("{}/cap/events.ndjson", tmp.as_str()));
         assert_eq!(count_occurrences(&events, "\"exposure_fact\""), 0);
+    }
+
+    #[test]
+    fn a_mapping_sweep_without_a_label_is_inside_its_window() {
+        use crate::capture::mapping_scan::{MappingInputs, MappingStored, SourceRead, scan};
+        let inputs = MappingInputs {
+            iomem: SourceRead::Present("00001000-00002000 : System RAM\n".to_string()),
+            pci_devices: SourceRead::Present(Vec::new()),
+            dax_devices: SourceRead::Absent,
+        };
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.mapping_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.mapping = Some(MappingStored {
+            scan: Some(scan(&inputs, "cap-1").expect("scans")),
+            start_ns: 110,
+            end_ns: 150,
+            facts: Vec::new(),
+            emitted: true,
+            residual: "none".to_string(),
+        });
+        let exposure = collector.assemble().expect("assemble").exposure;
+        assert_eq!(exposure.sources[0].status, "available");
+        assert!(exposure.samples[0].end_time < exposure.sources[0].window_end_ns);
     }
 
     #[test]

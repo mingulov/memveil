@@ -184,6 +184,36 @@ fn redacted_mmio_retains_labels_but_not_extent_or_access_claim() {
 }
 
 #[test]
+fn no_mmio_label_is_zero_only_after_a_whole_sweep() {
+    let mmio = |whole: bool| {
+        let (mut rep, mut session) = site();
+        for sample in &mut rep.exposure.samples {
+            for (key, n) in &mut sample.counts {
+                if key.starts_with("mmio-") {
+                    *n = 0;
+                }
+            }
+            if !whole && sample.sample_id == "mapping-sweep-count" {
+                sample.quality[DETAIL].loss = Some(1);
+            }
+        }
+        session.exposure = rep.exposure.clone();
+        row(&project(&rep, &session), "mmio-extents").clone()
+    };
+    let got = mmio(true);
+    assert_eq!(
+        (got.outcome, got.reason),
+        ("measured-zero", "no-range-with-a-known-label")
+    );
+    assert_eq!(got.observations, [("labels", 0)]);
+    let got = mmio(false);
+    assert_eq!(
+        (got.outcome, got.reason),
+        ("unknown", "no-retained-labels-not-absence")
+    );
+}
+
+#[test]
 fn existing_policy_and_attestation_do_not_drive_observation_outcomes() {
     let (mut rep, session) = site();
     let observed = project(&rep, &session);

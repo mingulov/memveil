@@ -623,6 +623,25 @@ fn a_command_that_never_ended_in_the_recording_leaves_late_unknown() {
     );
 }
 
+#[test]
+fn no_listed_device_range_is_known_after_a_whole_sweep() {
+    let none = |s: &mut Session| {
+        for sample in &mut s.exposure.samples {
+            for (key, n) in &mut sample.counts {
+                if key.starts_with("mmio-") {
+                    *n = 0;
+                }
+            }
+        }
+    };
+    let screen = show(&edited(snp(), none));
+    let fact = fact(&screen, "device-memory");
+    assert_eq!((fact.status, value(fact, "ranges")), (Status::Known, "0"));
+    assert!(
+        line(&text(&screen), "DEVICE MEMORY").ends_with("no range with a known label is listed")
+    );
+}
+
 /// Pages, and entry and exit of the share and of the return.
 type Extra = (u64, (u64, u64), (u64, u64));
 

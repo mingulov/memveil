@@ -531,6 +531,7 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
     let mut ordinal = 0u64;
 
     let mut iomem_clean = false;
+    let (mut listed, mut masked) = (false, false);
     if let SourceRead::Present(text) = &inputs.iomem {
         iomem_clean = true;
         for line in text.lines() {
@@ -542,6 +543,7 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
                 refused = refused.saturating_add(1);
                 continue;
             };
+            (listed, masked) = (listed || !withheld, masked || withheld);
             let Some(class) = classify_label(&label.to_lowercase()) else {
                 continue;
             };
@@ -568,6 +570,15 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
                  \"address_namespace\":\"guest_physical\",\"native_result\":{native}}}",
             ));
         }
+    }
+    if iomem_clean && entries.is_empty() && !listed {
+        // Masked or empty: finding nothing in it says nothing.
+        iomem_clean = false;
+        residual = if masked {
+            "access-denied"
+        } else {
+            "no-safe-source"
+        };
     }
     if !iomem_clean {
         residual = match &inputs.iomem {

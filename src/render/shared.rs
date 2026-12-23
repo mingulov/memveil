@@ -565,7 +565,9 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         "shared-while-the-workload-ended" => "memory was shared just as the workload ended",
         "block-stack-unreadable" => "the storage layers could not be read",
         "no-block-device-mounted-in-this-view" => "no mounted disk is visible from here",
-        "no-usable-observation" | "sample-counter-unavailable" => "it could not be read",
+        "no-usable-observation" | "sample-counter-unavailable" | "extent-breakdown-unavailable" => {
+            "it could not be read"
+        }
         "sample-not-recorded" | "source-unavailable" => "it was not read in this recording",
         "sample-scope-unverified" => "there is no usable reading in this recording",
         "no-retained-labels-not-absence" => {
@@ -732,6 +734,9 @@ pub(crate) fn text(screen: &Screen) -> String {
     page.gap();
     disk_lines(&mut page);
     page.fact("device-memory", "DEVICE MEMORY", |f| {
+        if f.number("ranges") == Some(0) {
+            return "no range with a known label is listed".to_string();
+        }
         let ranges = plural(f.number("ranges").unwrap_or(0), "range");
         format!("{ranges} listed, outside RAM and not in the total")
     });

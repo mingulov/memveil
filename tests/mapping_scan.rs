@@ -33,6 +33,9 @@ const IOMEM: &str = "00000000-00000000 : Reserved\n\
      00004000-00005000 : Persistent Memory PMEM0\n\
      not-a-range-line\n";
 
+/// Readable, and no device in it.
+const RAM_ONLY: &str = "00001000-00002000 : System RAM\n";
+
 #[test]
 fn scan_classifies_counts_and_refuses() {
     let shot =
@@ -76,6 +79,23 @@ fn scan_denied_iomem_stays_partial() {
 }
 
 #[test]
+fn no_label_is_a_count_only_when_the_addresses_were_readable() {
+    let of = |text: &str| scan(&inputs(SourceRead::Present(text.to_string())), "cap-1").unwrap();
+    let shot = of(RAM_ONLY);
+    assert_eq!((shot.status, shot.residual), ("available", "none"));
+    assert!(shot.iomem_read);
+    // Masked, or nothing at all: the counts stay out of the sample.
+    for (text, why) in [
+        ("00000000-00000000 : System RAM\n", "access-denied"),
+        ("", "no-safe-source"),
+    ] {
+        let shot = of(text);
+        assert_eq!((shot.status, shot.residual), ("partial", why));
+        assert!(!shot.iomem_read);
+    }
+}
+
+#[test]
 fn scan_absent_expected_source_is_no_safe_source() {
     let missing = MappingInputs {
         iomem: SourceRead::Absent,
@@ -105,7 +125,7 @@ fn scan_failed_source_quarantines() {
 #[test]
 fn scan_absent_dax_is_complete_negative() {
     // No registered DAX bus devices does not establish whether the kernel supports DAX.
-    let shot = scan(&inputs(SourceRead::Present(String::new())), "cap-1").expect("parses");
+    let shot = scan(&inputs(SourceRead::Present(RAM_ONLY.to_string())), "cap-1").expect("parses");
     assert_eq!(shot.status, "available");
     assert_eq!(shot.residual, "none");
     assert_eq!(shot.inventory.dax.presence, "absent");
@@ -115,7 +135,7 @@ fn scan_absent_dax_is_complete_negative() {
 #[test]
 fn scan_empty_dax_bus_does_not_infer_unsupported() {
     let empty = MappingInputs {
-        iomem: SourceRead::Present(String::new()),
+        iomem: SourceRead::Present(RAM_ONLY.to_string()),
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Present(vec![]),
     };
@@ -127,7 +147,7 @@ fn scan_empty_dax_bus_does_not_infer_unsupported() {
 #[test]
 fn scan_denied_dax_is_unknown() {
     let denied = MappingInputs {
-        iomem: SourceRead::Present(String::new()),
+        iomem: SourceRead::Present(RAM_ONLY.to_string()),
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Denied,
     };
@@ -141,7 +161,7 @@ fn scan_denied_dax_is_unknown() {
 #[test]
 fn scan_present_dax_devices_count() {
     let present = MappingInputs {
-        iomem: SourceRead::Present(String::new()),
+        iomem: SourceRead::Present(RAM_ONLY.to_string()),
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Present(vec!["dax0.0".to_string()]),
     };
@@ -434,7 +454,7 @@ fn scan_capped_listing_marks_bounded() {
     // silently dropped: bounded marks it and the class
     // is omitted with a quarantined residual.
     let capped = MappingInputs {
-        iomem: SourceRead::Present(String::new()),
+        iomem: SourceRead::Present(RAM_ONLY.to_string()),
         pci_devices: SourceRead::Capped,
         dax_devices: SourceRead::Absent,
     };
@@ -444,8 +464,8 @@ fn scan_capped_listing_marks_bounded() {
     assert_eq!(shot.residual, "quarantined");
     assert!(!shot.pci_read);
     // The drain examines cap+1 names before refusing;
-    // visited counts them like refused iomem lines.
-    assert_eq!(shot.visited, 4097);
+    // visited counts them like refused iomem lines. One iomem line more.
+    assert_eq!(shot.visited, 4098);
     // Sysfs unproven (PCI unreadable), so the absent
     // DAX bus stays unknown too.
     assert!(!shot.dax_known);
@@ -484,7 +504,7 @@ fn scan_capped_dax_listing_marks_bounded() {
     // The DAX arm mirrors PCI: over-cap listings hold
     // out with bounded set and presence unknown.
     let capped = MappingInputs {
-        iomem: SourceRead::Present(String::new()),
+        iomem: SourceRead::Present(RAM_ONLY.to_string()),
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Capped,
     };
@@ -492,7 +512,7 @@ fn scan_capped_dax_listing_marks_bounded() {
     assert!(shot.bounded);
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "quarantined");
-    assert_eq!(shot.visited, 4097);
+    assert_eq!(shot.visited, 4098);
     assert!(!shot.dax_known);
     assert_eq!(shot.inventory.dax.presence, "unknown");
     assert_eq!(shot.inventory.dax.support, "unknown");
@@ -541,7 +561,7 @@ fn scan_refuses_hostile_capture_id() {
     // through the reader's token grammar: a hostile id
     // fails the scan closed instead of polluting facts.
     let result = scan(
-        &inputs(SourceRead::Present(String::new())),
+        &inputs(SourceRead::Present(RAM_ONLY.to_string())),
         "CAPS OR SPACES",
     );
     assert!(result.is_err());

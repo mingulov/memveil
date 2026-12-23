@@ -152,6 +152,63 @@ fn after(edit: Edit) -> Changes {
     changes(&guest(), &new).expect("comparable")
 }
 
+/// Without pool samples.
+fn changes(old: &Session, new: &Session) -> Result<Changes, &'static str> {
+    super::changes(old, new, [None, None])
+}
+
+#[test]
+fn a_pool_that_no_sweep_found_is_compared_by_its_samples() {
+    let unswept = |s: &mut Session| s.exposure.sources[0].status = "partial".into();
+    let (mut old, mut new) = (guest(), guest());
+    unswept(&mut new);
+    let config =
+        |old: &Session, new: &Session, sampled| super::changes(old, new, sampled).unwrap().config;
+    let gap = Unknown("bounce-pool-size-not-recorded");
+    let (a, b) = (Some(64 << 20), Some(128 << 20));
+    // One sweep and one sample are two kinds of sources.
+    assert_eq!(config(&old, &new, [None, b]), gap);
+    unswept(&mut old);
+    assert_eq!(config(&old, &new, [a, a]), Same);
+    assert_eq!(config(&old, &new, [a, None]), gap);
+    assert_eq!(
+        texts(&config(&old, &new, [a, b])),
+        ["I/O bounce pool: +64.0 MiB (64.0 MiB -> 128.0 MiB)"]
+    );
+    // Two sweeps are exact, so samples do not count then.
+    assert_eq!(config(&guest(), &guest(), [a, b]), Same);
+}
+
+#[test]
+fn a_pool_size_needs_equal_samples_of_the_default_pool() {
+    let size = |samples: &[(&str, Option<u64>)]| {
+        let mut size = PoolSize::default();
+        for (pool, bytes) in samples {
+            let mut event = Event {
+                kind: "pool_sample".into(),
+                ..Event::default()
+            };
+            event.pool.pool_id = pool.to_string();
+            event.pool.has_capacity = bytes.is_some();
+            event.pool.capacity_bytes = bytes.unwrap_or(0);
+            size.add(&event);
+        }
+        size.bytes()
+    };
+    let own = POOL_SWIOTLB_POOL_ID;
+    assert_eq!(
+        size(&[(own, Some(8)), ("other", Some(9)), (own, Some(8))]),
+        Some(8)
+    );
+    assert_eq!(size(&[]), None);
+    assert_eq!(size(&[("other", Some(9))]), None);
+    assert_eq!(size(&[(own, Some(8)), (own, None), (own, Some(8))]), None);
+    assert_eq!(
+        size(&[(own, Some(8)), (own, Some(9)), (own, Some(9))]),
+        None
+    );
+}
+
 fn texts(part: &PartChange) -> Vec<String> {
     let text = |change: &Change| match change.gap {
         true => format!("not compared: {} ({})", change.text, change.code),

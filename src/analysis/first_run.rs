@@ -7,7 +7,7 @@ use super::sharing;
 use super::sharing::SharerGroup;
 use crate::capture::{block_facts, buffer_ledger::BF_SOURCE};
 use crate::model::{
-    exposure::{AGGREGATE, BLOCK_SCANNER, BaselineSample, CoverageSource, SOURCE_REASONS},
+    exposure::{AGGREGATE, BLOCK_SCANNER, BaselineSample, CoverageSource, DETAIL, SOURCE_REASONS},
     report::Report,
     session::Session,
 };
@@ -401,6 +401,13 @@ fn mapping(input: Sample<'_>, mmio: bool) -> AssessmentRow {
         != Some(labels)
     {
         return r.unknown("inconsistent-extent-breakdown");
+    }
+    let whole = !pair.1.bounded && pair.1.quality[DETAIL].loss == Some(0);
+    if labels == 0 && mmio && whole {
+        r.add("labels", 0);
+        r.outcome = "measured-zero";
+        r.reason = "no-range-with-a-known-label";
+        return r;
     }
     if labels == 0 {
         return r.unknown("no-retained-labels-not-absence");
