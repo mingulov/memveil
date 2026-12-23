@@ -8,36 +8,33 @@ for any machine or kernel.
 
 ## What was tested for shared totals
 
-Every guest in the table was an AWS c6a.large: AMD SEV-SNP at VMPL0, 2 CPUs and
-4 GiB of memory. "Equal" means equal to an independent count: a test kernel module that
-walks the page tables itself, the kernel's own counters for the pools, and
-`bpftrace` for the calls. These tests ran on builds made shortly before the
-release.
+Every guest was AMD SEV-SNP at VMPL0 on AWS: c6a.large with 2 CPUs and 4 GiB of
+memory, and once r6a.4xlarge with 16 CPUs and 128 GiB. These tests ran on the
+released program.
 
-| System | Kernel | Shared total | Where it is | Shares and returns | `called from` names the test module |
-| --- | --- | --- | --- | --- | --- |
-| Ubuntu 24.04 | 7.0.0-1021-aws | equal | equal | equal | yes |
-| Ubuntu 22.04 | 6.8.0-1073-aws | equal | equal | equal | yes |
-| AlmaLinux 9, SELinux enforcing | 5.14.0-741.27.1.el9_9 | equal | equal | equal | yes |
-| AlmaLinux 10, SELinux enforcing | 6.12.0-264.24.1.el10_3 | equal | equal | equal | yes |
-| Amazon Linux 2023 | 6.1.193 | equal | equal | equal | not tested |
-| Ubuntu 26.04 | 7.0.0-1021-aws | equal | not compared | journal only | not tested |
-| AlmaLinux 9, FIPS mode, SELinux enforcing | 5.14.0-741.27.1.el9_9 | equal | not compared | journal only | not tested |
-| Amazon Linux 2023 | 6.12.120 | equal | not compared | journal only | not tested |
+| System | Kernel | Taken from | Result |
+| --- | --- | --- | --- |
+| Ubuntu 26.04 | 7.0.0-1021-aws | archive | all equal |
+| Ubuntu 24.04 | 7.0.0-1021-aws | archive | all equal |
+| Ubuntu 24.04, 128 GiB | 7.0.0-1021-aws | archive | all equal |
+| Ubuntu 22.04 | 6.8.0-1073-aws | archive | all equal |
+| Red Hat Enterprise Linux 9, SELinux enforcing | 5.14.0-687.59.1.el9_8 | archive | all equal |
+| AlmaLinux 9, FIPS mode, SELinux enforcing | 5.14.0-741.27.1.el9_9 | RPM | all equal |
+| AlmaLinux 10, SELinux enforcing | 6.12.0-264.24.1.el10_3 | RPM | all equal |
+| Amazon Linux 2023 | 6.12.120 | archive | all equal |
+| Amazon Linux 2023 | 6.1.193 | archive | all equal |
 
-The last three rows were tested with an older build. "Journal only" means that
-the [conversion journal](conversion-journal.md) listed the same calls as
-`bpftrace`; how much was given back was not compared.
+"All equal" means that each of these was the same as an independent count:
 
-One large guest was tested too: an AWS r6a.4xlarge with 16 CPUs and 128 GiB,
-Ubuntu 24.04 with 7.0.0-1021-aws. The total (1.02 GiB of 124.33 GiB mapped RAM),
-its places, and the shares and returns were equal, and `called from` named the
-test module.
-
-`memveil shared` itself ran on Ubuntu 22.04 and 24.04, on AlmaLinux 9, and on
-Amazon Linux 2023 with 6.1. The other rows used `record` and `report`, which it
-is built from. `--since` was tested on AlmaLinux 9 and on the large guest: it
-showed exactly the 256 pages that the test had shared more.
+- the shared total: a test kernel module that walks the page tables itself
+- where the shared memory is: the kernel's own counters
+- how much was shared and given back during a recording, also with a command:
+  `bpftrace`
+- `called from`: it named the function and the module of the test
+- a page that the test gave back 2 seconds after the command had ended
+- `--since`: exactly the 256 pages that the test had shared more, and `same` when
+  nothing had changed
+- the calls that the [conversion journal](conversion-journal.md) lists: `bpftrace`
 
 Not tested:
 

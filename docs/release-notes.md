@@ -18,8 +18,8 @@ This is a full release with the limits named below, not a certificate.
   (`-- COMMAND`), and prints [one screen](shared.md). What is not certain is
   `unknown`, with the reason.
 - **The total.** How much of its memory the guest shares, and where that is: the
-  I/O bounce pool, the DMA pools, the kernel image, and the rest. On all six
-  systems tested on AWS the total was the same as an independent count. See
+  I/O bounce pool, the DMA pools, the kernel image, and the rest. On every
+  system tested on AWS the total was the same as an independent count. See
   [what was tested](support.md#what-was-tested-for-shared-totals).
 - **Who shared it.** The kernel function and module that called for memory which
   was shared during the recording and is still shared at its end. Memory shared
