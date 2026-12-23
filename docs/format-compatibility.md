@@ -6,29 +6,31 @@ external schema family are independent. The current exact contracts are:
 
 | Family | Accepted input | Current output |
 | --- | --- | --- |
-| Session | 0.1.6, 0.1.7, 0.2.0 (journal), 0.3.2, 0.3.3, 0.3.4 | 0.1.6 (ordinary), 0.1.7 (nameless filter), 0.2.0 (journal), 0.3.2 (exposure), 0.3.3 (combined), 0.3.4 (opt-in workload boundary) |
-| Event | 0.1.1, 0.1.2, 0.2.0 (journal), 0.3.0 | 0.1.1 and 0.1.2 (ordinary lines), 0.2.0 (journal lines), 0.3.0 (exposure-fact lines) |
+| Session | 0.1.7, 0.2.0 (journal), 0.3.2, 0.3.3, 0.3.4 | 0.1.7 (ordinary), 0.2.0 (journal), 0.3.2 (exposure), 0.3.3 (combined), 0.3.4 (opt-in workload boundary) |
+| Event | 0.1.2, 0.2.0 (journal), 0.3.0 | 0.1.2 (lines of an ordinary session), 0.2.0 (lines of a journal session), 0.3.0 (lines of an exposure session, and every exposure fact) |
 | Profile | 0.1.3 | Authored profile documents |
 | Report | None (output only) | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (exposure observations, optionally with policy) |
 | Doctor | None (output only) | 0.1.1 |
 
-Every other version is refused with exit 2. Sessions 0.1.1 to 0.1.5, 0.3.0 and
-0.3.1 and profiles 0.1.1 and 0.1.2 were accepted up to memveil 0.5.0; use that
-version to read such a capture, or record it again.
+Every other version is refused with exit 2. For a recording of an earlier
+MemVeil the message is `recorded by an earlier MemVeil, record it again`.
+Session 0.1.6 and event 0.1.1, the ordinary format of 0.6.0, were read up to
+0.6.0. Sessions 0.1.1 to 0.1.5, 0.3.0 and 0.3.1 and profiles 0.1.1 and 0.1.2
+were read up to 0.5.0.
 
 The runtime constants and the schema pins in `tests/provenance/test_provenance.py` define the implemented set.
-A capture's event version is checked per record.
+Every line must have the version that its session writes. In a session with both
+a journal and exposure, exposure facts have 0.3.0 and all other lines 0.2.0.
 
-Events 0.1.2 adds true-only copy markers `pool_private` and
-`offset_past_allocation`; lines without them stay on 0.1.1. Events 0.3.0 adds
-the `exposure_fact` kind, which requires an exposure session.
+A `copy` can carry the true-only markers `pool_private` and
+`offset_past_allocation`. Events 0.3.0 add the `exposure_fact` kind, which
+requires an exposure session.
 Every session carries `stop` evidence and the event-integrity record. The
 metadata commitment is optional, except that 0.2.0 refuses it and 0.3.4
-requires it. Session 0.1.7 adds the `capture.filters.matched` key for filters
-recorded without a literal. Session 0.3.2 requires the exposure block (coverage
-sources, objects, baseline samples). Session 0.3.3 requires both the journal
-and the exposure block, and its stream mixes 0.2.0 journal lines with 0.3.0
-fact lines.
+requires it. An ordinary session, 0.1.7, has the key `capture.filters.matched`
+for a filter recorded without a literal. Session 0.3.2 requires the exposure
+block (coverage sources, objects, baseline samples). Session 0.3.3 requires both
+the journal and the exposure block.
 Session 0.3.4 is emitted only for an explicitly requested workload boundary.
 It requires finalized event integrity and metadata commitment v4, and carries
 a versioned local-controller declaration and native timing metadata. Existing
@@ -102,8 +104,8 @@ captures on SEV-SNP guests that pass the
   exposure observations, 0.3.0 when only a policy evaluated (see
   [exposure policy](exposure-policy.md)), and 0.1.4 otherwise.
 - Exposure captures write session 0.3.2, 0.3.3 or 0.3.4 and event
-  0.3.0 for exposure fact lines; other records keep their own
-  versions. There is no session 0.3.0 any more.
+  0.3.0. With a journal, lines other than exposure facts are
+  event 0.2.0. There is no session 0.3.0 any more.
 - The [policy reader](exposure-policy.md) accepts exposure policy
   0.2.0. Policy 0.3.0 specifies a directional copy cap
   over a whole capture.

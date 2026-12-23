@@ -46,7 +46,7 @@ an actor able to rewrite both stream and digest defeats it.
 It supplies no authenticity, attestation or host-access verdict.
 
 The event digest covers the literal event lines and their kind
-census only. Sessions 0.1.6, 0.1.7, 0.3.2, and 0.3.3 may
+census only. Sessions 0.1.7, 0.3.2, and 0.3.3 may
 additionally carry `capture.commitment`, the version-3
 metadata seal: SHA-256 over fixed-order canonical bytes
 covering finalization, terminal settlement

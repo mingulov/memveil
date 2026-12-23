@@ -25,6 +25,9 @@ exactly 30 bounce attempts for 122,880 bytes. The kernel's own
 - `session.json` - what was recorded, when, and how complete it is.
   It is sealed: `report` checks the events and the metadata against it.
 
+After the recording, only its format numbers and digests were converted, to
+those of the current MemVeil.
+
 Reviewed before inclusion: device name, byte counts, timestamps, flags
 and kernel fingerprints of a disposable guest. No payloads, raw
 addresses, command lines or host identifiers.
