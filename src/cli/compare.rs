@@ -734,7 +734,6 @@ fn render_compare_text(
         let context_matches =
             args.left_workload == args.right_workload && args.left_epoch == args.right_epoch;
         out.push_str(&copy.text(work, context_matches));
-        out.push_str(&copy.regions_text(work, context_matches));
     }
     if args.explain {
         out.push_str(INTERPRETATION_LIMITS);
@@ -833,8 +832,6 @@ fn render_compare_json(
             args.left_workload == args.right_workload && args.left_epoch == args.right_epoch;
         out.push_str(", \"copy_activity\": ");
         out.push_str(&copy.json(work, context_matches));
-        out.push_str(", \"state_residence\": ");
-        out.push_str(&copy.regions_json(work, context_matches));
     }
     out.push_str(", \"rows\": [");
     for (index, row) in rows.iter().enumerate() {
@@ -1143,7 +1140,6 @@ mod tests {
                 },
                 ..CopyReadout::default()
             },
-            state: crate::analysis::region_compare::Side::default(),
             session_digest: String::new(),
             event_digest: String::new(),
         };

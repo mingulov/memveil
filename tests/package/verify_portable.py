@@ -82,12 +82,6 @@ def verify_synthetic_replays(cli, root, schema_version):
     require(cap["overall"] == "violates"
             and all(n in cap["rules"][0]["reason"] for n in ("8192", "4096")),
             "shipped byte cap did not identify retained overage")
-    for case, p95 in (("fast", "10000000"), ("slow", "58000000")):
-        evidence = json.loads(cli("profile", "residence", examples / "cleanup-050" / case,
-                                  "--format", "json").stdout)
-        require(evidence["synthetic"] is True and evidence["policy_decision"] is None
-                and evidence["episode_history"]["completed_p95_ns"] == p95,
-                f"{case}: packaged residence changed duration or invented a policy")
 
     buffers = "ordinary-buffers-synthetic"
     bounce_scope(report(buffers, 4, 12, {("heap-dmabuf-objects", "result"): "12"}), None)

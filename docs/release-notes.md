@@ -3,7 +3,11 @@
 
 ## 0.6.1 (in development)
 
-Not released yet.
+- `memveil profile residence` and `memveil profile cleanup` are removed, with
+  `examples/cleanup-050`. They gave results only for synthetic recordings.
+  `profile compare` no longer prints state residence lines or the
+  `state_residence` key. `memveil shared -- COMMAND` says what was not given
+  back on a real guest.
 
 ## 0.6.0 - What the host can read, on one screen
 

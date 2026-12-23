@@ -290,32 +290,16 @@ application uses TLS.
 ## Did anything stay shared?
 
 ```sh
-./bin/memveil profile residence examples/cleanup-050/fast
-./bin/memveil profile residence examples/cleanup-050/slow --format json
+sudo ./bin/memveil shared -- ./my-workload
 ```
 
-Both **synthetic** captures end with 4 KiB shared and 8 KiB private. The
-completed acquired episodes have a byte-weighted p95 of 10 ms and 58 ms.
-Over the same 80 ms observation window, total union shared byte-time is
-384 and 576 KiB·ms respectively. This includes 320 KiB·ms from an already
-shared baseline in each; neither baseline establishes when sharing began.
-Open acquired episodes have an elapsed lower bound and do not enter
-completed-duration percentiles. Repeated transitions into an already shared
-state do not double-count the bytes. A capture with an unqualified state
-source cannot report these numbers. Use an explicit deadline only when that
-is the question; see [Compare an owned workload](behavior-profile.md).
+This records while the command runs and for a while after. The screen then says
+what was shared during the recording and not given back, and what came back
+after the command ended. These lines need root and an AMD SEV-SNP guest that is
+not on Hyper-V. See [what can the host read](shared.md).
 
 A mapping can outlive its original file descriptor. This is a guest resource
 lifetime, not proof of page residence, physical sharing or host access.
-Likewise, summing size × duration of overlapping mappings measures aggregate
-resource time, not the unique shared-range byte-time above.
-
-On a live capture, `profile residence` reports `unavailable` and returns
-0 for a successfully rendered description. The JSON fields `episode_history`
-and `handoff` stay null. Strict cleanup returns 4. A physical state history
-requires an independent source for region identity and generation, the
-initial state, continuous transitions and a settled end. A successful
-conversion request cannot supply those guarantees.
 
 ## Did a DMA-BUF outlast completion?
 

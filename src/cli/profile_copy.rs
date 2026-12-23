@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Checked native readers and directional-copy comparison for profiles.
 use crate::analysis::profile_copy::{
-    CopyReadout, CopyReplay, CopyWindow, DirectionalCopies, Phase,
+    CopyReadout, CopyReplay, CopyWindow, DirectionalCopies, Phase, Verification,
 };
-use crate::analysis::region_cleanup_replay::{Replay, Verification};
-use crate::analysis::region_compare::Side;
 use crate::capture::reader::{default_limits, read_capture_with_digest_os};
 use crate::cli::compare::DeclaredWork;
 use crate::cli::profile::context::{ContextCheck, Labels};
@@ -12,15 +10,11 @@ use std::ffi::OsStr;
 use std::fmt::Write;
 use std::num::NonZeroU64;
 
-#[path = "profile_region_compare.rs"]
-mod region;
-
 type Ratio = (u128, u64);
 type RatioPair = (Ratio, Ratio);
 
 pub(crate) struct CopySide {
     pub readout: CopyReadout,
-    pub(crate) state: Side,
     pub session_digest: String,
     pub event_digest: String,
 }
@@ -35,7 +29,6 @@ fn read_side(path: &str, labels: &mut Labels) -> Result<CopySide, &'static str> 
         read_capture_with_digest_os(OsStr::new(path), default_limits())
             .map_err(|_| "invalid profile replay capture")?;
     let mut replay = CopyReplay::new(&reader.session);
-    let mut state = reader.session.synthetic.then(Replay::default);
     while reader
         .has_more()
         .map_err(|_| "invalid profile replay capture")?
@@ -44,9 +37,6 @@ fn read_side(path: &str, labels: &mut Labels) -> Result<CopySide, &'static str> 
             .next_event()
             .map_err(|_| "invalid profile replay capture")?;
         replay.observe(&event);
-        if let Some(state) = state.as_mut() {
-            state.consume(&event);
-        }
     }
     let event_digest = reader.session.integrity.events_sha256.clone();
     let verified = Verification {
@@ -56,10 +46,8 @@ fn read_side(path: &str, labels: &mut Labels) -> Result<CopySide, &'static str> 
     };
     labels.check_capture(&reader.session);
     let readout = replay.finish(&reader.session, verified);
-    let state = Side::finish(state, &reader.session, verified);
     Ok(CopySide {
         readout,
-        state,
         session_digest,
         event_digest,
     })
@@ -119,24 +107,6 @@ impl CopyPair {
                 self.reason(Phase::PostCompletion, work, context_matches),
             ),
         ]
-    }
-
-    pub(crate) fn regions_json(&self, work: &DeclaredWork, context_matches: bool) -> String {
-        region::json(
-            &self.reference.state,
-            &self.candidate.state,
-            work,
-            context_matches,
-        )
-    }
-
-    pub(crate) fn regions_text(&self, work: &DeclaredWork, context_matches: bool) -> String {
-        region::text(
-            &self.reference.state,
-            &self.candidate.state,
-            work,
-            context_matches,
-        )
     }
 
     pub(crate) fn json(&self, work: &DeclaredWork, context_matches: bool) -> String {
@@ -380,13 +350,11 @@ mod tests {
         let pair = CopyPair {
             reference: CopySide {
                 readout: side(),
-                state: Side::default(),
                 session_digest: String::new(),
                 event_digest: String::new(),
             },
             candidate: CopySide {
                 readout: side(),
-                state: Side::default(),
                 session_digest: String::new(),
                 event_digest: String::new(),
             },
