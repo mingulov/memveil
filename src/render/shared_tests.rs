@@ -840,6 +840,7 @@ fn a_name_in_doubt_is_unknown_and_says_why() {
         let screen = called(&[("unknown", None, None, reason)]);
         let why = value(fact(&screen, "called-from"), "why");
         assert_ne!(why, reason.replace('-', " "), "no words for {reason}");
+        assert_ne!(why, "the reason is not known", "no words for {reason}");
     }
 }
 
