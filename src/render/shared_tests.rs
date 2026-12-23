@@ -446,6 +446,8 @@ fn unknown_line_names_its_reason() {
         assert_ne!(why, reason.replace('-', " "), "no words for {reason}");
         assert!(line(&text(&screen), "page tables").contains(&format!("unknown: {why}")));
     }
+    let words = words("table-full", &snp().1);
+    assert_eq!(words, "more ranges or calls than the recorder can follow");
     // An unknown fact always has a reason and words, whatever the capture.
     for pair in every() {
         for fact in show(&pair).lines {

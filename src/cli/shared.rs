@@ -24,7 +24,9 @@ use crate::platform::clock::MonoClock;
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
 use crate::render::changes::{block, facts, no_block, no_facts, refusal};
-use crate::render::shared::{Fact, Screen, Status, has_unknown, json, root_helps, screen, text};
+use crate::render::shared::{
+    Fact, Screen, Status, has_unknown, json, root_helps, screen, text, words,
+};
 use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -662,21 +664,38 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
     EXIT_REFUSAL
 }
 
+const LATE: &str = "given-back-late";
+const NO_END: &str = "workload-end-not-recorded";
+
+/// The end of the screen: where the recording is, and how to read it.
+fn saved(directory: &str, finished: bool, under_sudo: bool) -> Fact {
+    if finished {
+        return Fact::known("saved-in", "finished").with("directory", directory);
+    }
+    // Only a finished recording is handed to the user who called sudo.
+    let sudo = if under_sudo { "sudo " } else { "" };
+    let read = format!("{sudo}memveil report --allow-partial --assessment");
+    Fact::known("saved-in", "not-finished")
+        .with("directory", directory)
+        .with("read-with", read)
+}
+
 /// What only this run knows.
 fn add_run(screen: &mut Screen, command: Option<Fact>, root: bool, session: &Session) {
     if !root && root_helps(session) {
         let fact = Fact::not_measured("root", "the-shared-total-needs-root");
         screen.lines.push(fact);
     }
-    if command
-        .as_ref()
-        .is_some_and(|f| f.status == Status::NotMeasured)
-    {
-        let late = screen
-            .lines
-            .iter_mut()
-            .filter(|f| f.id == "given-back-late");
-        late.for_each(|f| *f = Fact::not_measured(f.id, "the-command-was-not-started"));
+    if let Some(command) = &command {
+        for late in screen.lines.iter_mut().filter(|f| f.id == LATE) {
+            if command.status == Status::NotMeasured {
+                *late = Fact::not_measured(LATE, "the-command-was-not-started");
+            } else if late.status == Status::NotMeasured {
+                // It ran, and the recorder did not live to note its end.
+                let why = words(NO_END, session);
+                *late = Fact::unknown(LATE, NO_END, &why);
+            }
+        }
     }
     screen.lines.extend(command);
 }
@@ -704,7 +723,7 @@ fn earlier(dir: &str) -> Result<Option<Session>, String> {
         };
         match caller {
             Some(who) if is_denied(dir) => Err(format!(
-                "{who}, who called sudo, cannot open it; give that user access to it, or in a root shell use: env -u SUDO_UID -u SUDO_GID memveil shared"
+                "{who}, who called sudo, cannot open it; give that user access to it, or in a root shell use: env -u SUDO_UID -u SUDO_GID memveil shared, and then a command after -- runs as root too"
             )),
             _ => Err(why),
         }
@@ -760,8 +779,10 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Session>) -> i64 {
     add_run(&mut screen, ran.command, is_root(), &session);
     let finished = sealed(&rep, &session);
     let comparable = earlier.is_none_or(|old| add_since(&mut screen, old, &session, finished));
-    let saved = Fact::known("saved-in", "finished").with("directory", &options.output);
-    screen.lines.push(saved);
+    let under_sudo = is_root() && std::env::var_os("SUDO_UID").is_some();
+    screen
+        .lines
+        .push(saved(&options.output, finished, under_sudo));
     let body = if options.json {
         json(&screen)
     } else {
@@ -890,6 +911,45 @@ mod tests {
         assert_eq!(after(never), Status::NotMeasured);
         let hung = Fact::unknown("command", "still-running", "why");
         assert_eq!(after(hung), Status::Unknown);
+    }
+
+    #[test]
+    fn a_command_whose_end_was_not_recorded_leaves_late_unknown() {
+        let after = |command: Option<Fact>| {
+            let mut screen = Screen {
+                lines: vec![Fact::not_measured(LATE, "no-workload-was-given")],
+                since: None,
+            };
+            add_run(
+                &mut screen,
+                command,
+                true,
+                &known("sev_snp", "kernel_reported"),
+            );
+            screen
+        };
+        let ended = Fact::known("command", "ended").with("exit-status", 0);
+        let screen = after(Some(ended));
+        let late = "GIVEN BACK LATE       unknown: the end of the workload was not recorded\n";
+        assert!(text(&screen).contains(late), "{}", text(&screen));
+        assert_eq!(screen.lines[0].reason, NO_END);
+        assert_eq!(exit_code(&screen, true, true), EXIT_INCOMPLETE);
+        // Without a command nobody asked.
+        assert_eq!(after(None).lines[0].status, Status::NotMeasured);
+    }
+
+    #[test]
+    fn an_unfinished_recording_names_a_command_that_reads_it() {
+        let last = |finished, under_sudo| {
+            let lines = vec![saved("./a b", finished, under_sudo)];
+            text(&Screen { lines, since: None })
+        };
+        let whole = "Saved in './a b'   Details: memveil report --assessment './a b'\n";
+        assert!(last(true, true).ends_with(whole));
+        let part = "Details: memveil report --allow-partial --assessment './a b'\n";
+        assert!(last(false, false).ends_with(part));
+        let part = "Details: sudo memveil report --allow-partial --assessment './a b'\n";
+        assert!(last(false, true).ends_with(part));
     }
 
     #[test]

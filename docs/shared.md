@@ -166,6 +166,9 @@ The common reasons:
   calls that share memory. The program prints why before the screen.
 - `some calls were lost`, `a call was running when recording started or ended`
   and similar: the recording has a gap, so it cannot be sure. Record again.
+- `the recording did not finish cleanly`: the recorder was killed, or the
+  recording failed. The last line of the screen names the command that reads
+  what is left. That command exits 4.
 
 [First run](first-run.md#what-was-given-back) lists all reason codes. `--format
 json` carries them.

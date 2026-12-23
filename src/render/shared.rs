@@ -391,6 +391,7 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
     out
 }
 
+const READ_FINISHED: &str = "memveil report --assessment";
 const FAILED_NO_SHARE: &str = "of-these-pages-without-a-share-seen";
 const BACK_AT_END: &str = "ranges-returned-as-the-workload-ended";
 const BACK_AT_END_PAGES: &str = "pages-returned-as-the-workload-ended-at-most";
@@ -546,7 +547,7 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         "sweep-outside-the-window" => "the page tables were read outside the recording",
         "sweeps-differ-in-extent" => "memory was added or removed between the two readings",
         "no-encrypted-pages-seen" => "no page is marked as encrypted, so the mark says nothing",
-        "table-full" => "more calls at once than the recorder can follow",
+        "table-full" => "more ranges or calls than the recorder can follow",
         "records-lost" => "some calls were lost",
         "call-start-unknown" => "a call was already running when recording started",
         "call-at-the-window-edge" => "a call was running when recording started or ended",
@@ -744,11 +745,8 @@ pub(crate) fn text(screen: &Screen) -> String {
     }
     for fact in page.all("saved-in") {
         let path = quoted(fact.get("directory").unwrap_or_default());
-        writeln!(
-            page.out,
-            "Saved in {path}   Details: memveil report --assessment {path}"
-        )
-        .unwrap();
+        let read = fact.get("read-with").unwrap_or(READ_FINISHED);
+        writeln!(page.out, "Saved in {path}   Details: {read} {path}").unwrap();
     }
     page.out
 }

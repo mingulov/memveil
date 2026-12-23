@@ -7,7 +7,8 @@
 was given back or came back late, and what is not known, with the reason. `--
 COMMAND` records while a command runs, as the user who called `sudo`; its words
 are never stored. `--strict` exits 4 when a line is unknown. Memory that comes
-back just as the command ends does not hide what comes back late. See
+back just as the command ends does not hide what comes back late. If the recorder
+is killed, the screen names a command that reads what is left. See
 [what the host can read](docs/shared.md). `doctor` names it as the next step.
 
 The assessment opens with `shared-with-host`: how much mapped memory an AMD

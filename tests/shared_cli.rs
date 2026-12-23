@@ -553,6 +553,46 @@ fn interrupt_finishes_and_prints() {
     }
 }
 
+/// The recorder that `parent` started.
+fn recorder_of(parent: u32) -> i32 {
+    let children = format!("/proc/{parent}/task/{parent}/children");
+    let children = std::fs::read_to_string(children).expect("children");
+    let mut pids = children.split_whitespace().map(|pid| pid.parse().unwrap());
+    let records = |pid: &i32| {
+        let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        line.split(|b| *b == 0).nth(1) == Some(b"record")
+    };
+    pids.find(records).expect("a recorder")
+}
+
+#[test]
+fn a_killed_recorder_leaves_no_false_answer() {
+    if !records() {
+        return;
+    }
+    let at = dir("killed");
+    let go = at.join("go");
+    let script = format!("until [ -e {} ]; do sleep 0.1; done", go.display());
+    let child = started(&at, &script);
+    signal(recorder_of(child.id()), libc::SIGKILL);
+    std::fs::write(&go, "").unwrap();
+    let got = child.wait_with_output().unwrap();
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    let text = out(&got);
+    assert!(text.contains("ended with exit status 0"), "{text}");
+    let late = "GIVEN BACK LATE       unknown: the end of the workload was not recorded\n";
+    assert!(text.contains(late), "{text}");
+    // The last line names a command that works.
+    let last = text.lines().last().unwrap();
+    let command = last.split_once("Details: ").expect("advice").1;
+    let mut words = command.split(' ').filter(|word| *word != "sudo");
+    assert_eq!(words.next(), Some("memveil"));
+    let read = memveil().args(words).output().expect("runs");
+    // 4: the report was printed, from a recording that did not finish.
+    assert_eq!(read.status.code(), Some(4), "{command}: {}", err(&read));
+    assert!(out(&read).contains("shared-with-host: "), "{}", out(&read));
+}
+
 #[test]
 fn a_command_that_ignores_signals_does_not_hang_the_tool() {
     if !records() {
@@ -742,6 +782,7 @@ fn since_is_read_as_the_sudo_caller() {
         "cannot read the earlier capture: ",
         "user 54321, who called sudo, cannot open it",
         "env -u SUDO_UID -u SUDO_GID",
+        "a command after -- runs as root too",
     ] {
         assert!(err(&got).contains(part), "{part}: {}", err(&got));
     }
