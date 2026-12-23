@@ -228,7 +228,7 @@ fn closing_sweep(session: &Session) -> Option<Sweep> {
 
 /// The hypervisor states isolation and every guest source was read, so
 /// root would show nothing more.
-fn only_hypervisor_states(session: &Session) -> bool {
+pub(crate) fn only_hypervisor_states(session: &Session) -> bool {
     session.evidence.iter().any(|item| {
         item.source == HYPERVISOR_ISOLATION && !item.interpretation.ends_with(GUEST_SOURCE_UNREAD)
     })

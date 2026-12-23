@@ -300,6 +300,12 @@ fn every() -> Vec<Pair> {
     out.push(edited(snp(), |s| s.exposure.sources.clear()));
     out.push(edited(snp(), |s| s.workload_boundary = None));
     out.push(without(&["shared-pool-slots"]));
+    out.push(with_sharing(|s| {
+        let who = s.ranges[0].sharer.as_mut().unwrap();
+        who.function = "unknown".into();
+        (who.module, who.module_loaded_at_end) = (None, None);
+        who.reason = "stack-not-read".into();
+    }));
     out.push(without(&["image-shared-slots", "dma-pool-slots"]));
     out.push(with_sharing(|s| {
         s.ranges[0].failed_pages = 1;
@@ -326,7 +332,7 @@ SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
 
 SHARED DURING THE RECORDING
   not given back      8 KiB in 1 range, open for at least 16.9 s
-    called from       snp_msg_alloc, module sev_guest (still loaded), 8 KiB
+    called from       snp_msg_alloc, module sev_guest, 8 KiB in 1 range
   given back          20 KiB, held for at most 4.00 s
   could not be undone none seen
   page tables         agree with the recorded calls
@@ -505,12 +511,16 @@ fn a_failed_return_is_shown_or_withheld() {
     );
     let caller = fact(&screen, "called-from");
     assert_eq!(value(caller, "lower-bound"), "true");
-    assert!(line(&text, "called from").ends_with("(still loaded), at least 4 KiB"));
-    assert_eq!(value(fact(&screen, "given-back"), "lower-bound"), "true");
     assert!(
-        line(&text, "given back").contains("at least 20 KiB, held"),
+        line(&text, "called from").ends_with("module sev_guest, at least 4 KiB in 1 range or more")
+    );
+    assert_eq!(value(fact(&screen, "given-back"), "lower-bound"), "true");
+    // The time of a page in doubt is not known.
+    assert!(
+        line(&text, "given back").ends_with("at least 20 KiB"),
         "{text}"
     );
+    assert!(!json(&screen).contains("held-at-most-ns"));
     // Settled numbers carry no such field.
     assert!(!json(&failed("agrees")).contains("lower-bound"));
     assert!(!json(&show(&snp())).contains("lower-bound"));
@@ -657,26 +667,109 @@ fn a_total_that_is_not_split_says_why() {
     assert_eq!(fact(&exceed, "places").reason, "parts-exceed-total");
 }
 
+/// One open range of a page for each caller: function, module, reason.
+fn called(by: &[(&str, Option<&str>, Option<bool>, &str)]) -> Screen {
+    show(&with_sharing(|s| {
+        s.ranges.remove(0);
+        s.shared_pages = 5 + by.len() as u64;
+        for (at, (function, module, loaded, reason)) in by.iter().enumerate() {
+            let mut open = range(10 + at as u64, 1, 20 * S, None);
+            open.sharer = Some(Sharer {
+                function: function.to_string(),
+                module: module.map(str::to_string),
+                module_loaded_at_end: *loaded,
+                reason: reason.to_string(),
+            });
+            s.ranges.push(open);
+        }
+    }))
+}
+
 #[test]
-fn a_caller_without_a_name_is_unknown_and_keeps_its_reason() {
-    let pair = with_sharing(|s| {
-        let who = s.ranges[0].sharer.as_mut().unwrap();
-        who.function = "unknown".into();
-        (who.module, who.module_loaded_at_end) = (None, None);
-        who.reason = "stack-not-read".into();
-    });
-    let screen = show(&pair);
-    let who = fact(&screen, "called-from");
-    assert_eq!(
-        (who.status, &who.reason[..]),
-        (Status::Unknown, "stack-not-read")
+fn a_name_in_doubt_is_unknown_and_says_why() {
+    let deep = "the call stack is longer than what is read";
+    let init = "start-up or exit code of the module, which has no name of its own";
+    let cases = [
+        (
+            ("unknown", None, None, "stack-not-read"),
+            "unknown, 4 KiB in 1 range: the call stack could not be read".to_string(),
+        ),
+        (
+            ("vring_alloc_queue", None, None, "stack-too-deep"),
+            format!("vring_alloc_queue, 4 KiB in 1 range, module unknown: {deep}"),
+        ),
+        (
+            (
+                "unknown",
+                Some("gve"),
+                Some(true),
+                "module-function-not-known",
+            ),
+            format!("unknown, module gve, 4 KiB in 1 range: {init}"),
+        ),
+    ];
+    for (who, want) in cases {
+        let screen = called(&[who]);
+        let fact = fact(&screen, "called-from");
+        assert_eq!((fact.status, &fact.reason[..]), (Status::Unknown, who.3));
+        assert_eq!((value(fact, "pages"), value(fact, "ranges")), ("1", "1"));
+        assert_eq!(
+            line(&text(&screen), "called from"),
+            format!("    called from       {want}")
+        );
+    }
+    for reason in crate::model::sharing::UNNAMED_REASONS {
+        let screen = called(&[("unknown", None, None, reason)]);
+        let why = value(fact(&screen, "called-from"), "why");
+        assert_ne!(why, reason.replace('-', " "), "no words for {reason}");
+    }
+}
+
+#[test]
+fn a_module_that_is_gone_is_named_as_that() {
+    const GONE: &str = "the module in this call stack is no longer loaded";
+    let screen = called(&[("f_a", Some("m_a"), Some(false), "named")]);
+    let page = text(&screen);
+    let mut lines = page.lines().skip_while(|l| !l.contains("called from"));
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .ends_with("f_a, module m_a, 4 KiB in 1 range")
     );
-    assert_eq!(value(who, "pages"), "2");
-    let text = text(&screen);
+    assert_eq!(lines.next().unwrap().trim(), GONE);
     assert_eq!(
-        line(&text, "called from"),
-        "    called from       unknown: stack not read, 8 KiB"
+        value(fact(&screen, "called-from"), "module-loaded-at-end"),
+        "false"
     );
+    // Loaded, or not known: nothing to say.
+    for loaded in [Some(true), None] {
+        let page = text(&called(&[("f_a", Some("m_a"), loaded, "named")]));
+        assert!(!page.contains("loaded"), "{page}");
+    }
+}
+
+#[test]
+fn the_text_names_six_callers_and_json_all() {
+    let names: Vec<String> = (0..9).map(|i| format!("caller_{i}")).collect();
+    let mut by: Vec<_> = names
+        .iter()
+        .map(|n| (&n[..], None, None, "named"))
+        .collect();
+    by.push(("caller_0", None, None, "named"));
+    let screen = called(&by);
+    let page = text(&screen);
+    assert_eq!(page.matches("called from").count(), 6);
+    // Grouped, most pages first.
+    assert!(
+        line(&page, "called from").ends_with("caller_0, 8 KiB in 2 ranges"),
+        "{page}"
+    );
+    assert!(
+        page.contains("and 3 more callers, 12 KiB in 3 ranges (--format json lists all)"),
+        "{page}"
+    );
+    assert_eq!(json(&screen).matches("\"id\":\"called-from\"").count(), 9);
 }
 
 #[test]

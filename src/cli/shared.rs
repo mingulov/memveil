@@ -18,7 +18,7 @@ use crate::model::session::Session;
 use crate::platform::clock::MonoClock;
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
-use crate::render::shared::{Fact, Screen, Status, has_unknown, json, screen, text};
+use crate::render::shared::{Fact, Screen, Status, has_unknown, json, root_helps, screen, text};
 use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -214,10 +214,7 @@ fn check_output(output: &str) -> Result<(), String> {
     let needs = libc::W_OK | libc::X_OK;
     // SAFETY: a terminated path; asks with the rights that create it later.
     if unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), needs, libc::AT_EACCESS) } != 0 {
-        return Err(
-            "cannot create the output: this user cannot write to the directory above it"
-                .to_string(),
-        );
+        return Err("cannot create the output: cannot write to the directory above it".to_string());
     }
     Ok(())
 }
@@ -646,9 +643,7 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
 
 /// What only this run knows.
 fn add_run(screen: &mut Screen, command: Option<Fact>, root: bool, session: &Session) {
-    // Root gives no total on a guest without encryption.
-    let ordinary = session.env_mode == "none" && session.env_detection == "kernel_reported";
-    if !root && !ordinary {
+    if !root && root_helps(session) {
         let fact = Fact::not_measured("root", "the-shared-total-needs-root");
         screen.lines.push(fact);
     }
@@ -701,6 +696,8 @@ fn show(options: &Options, ran: Ran) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::exposure::CoverageSource;
+    use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
 
     fn words(list: &[&str]) -> Vec<OsString> {
         list.iter().map(OsString::from).collect()
@@ -758,15 +755,39 @@ mod tests {
 
     #[test]
     fn root_is_named_only_where_it_can_help() {
-        let named = |root, mode, detection| {
+        let named = |root, session: &Session| {
             let mut screen = Screen { lines: Vec::new() };
-            add_run(&mut screen, None, root, &known(mode, detection));
+            add_run(&mut screen, None, root, session);
             screen.lines.iter().any(|f| f.id == "root")
         };
-        assert!(named(false, "sev_snp", "kernel_reported"));
-        assert!(named(false, "unknown", "unverified"));
-        assert!(!named(false, "none", "kernel_reported"));
-        assert!(!named(true, "sev_snp", "kernel_reported"));
+        let snp = known("sev_snp", "kernel_reported");
+        assert!(named(false, &snp));
+        assert!(!named(true, &snp));
+        let mut open = known("unknown", "unverified");
+        assert!(named(false, &open));
+        for mode in ["none", "tdx", "sev", "sev_es"] {
+            assert!(!named(false, &known(mode, "kernel_reported")), "{mode}");
+        }
+        assert!(!named(false, &known("sev_snp", "conflicting")));
+        // SEV-SNP on Hyper-V: only the cell tells.
+        let mut hyperv = snp.clone();
+        hyperv.exposure.sources.push(CoverageSource {
+            platform_cell: "hyper-v".into(),
+            ..CoverageSource::example()
+        });
+        assert!(!named(false, &hyperv));
+        // The hypervisor states isolation; root helps only when something
+        // could not be read.
+        let mut stated = |unread: &str| {
+            open.evidence = vec![EvidenceItem {
+                item_type: "provenance".into(),
+                source: HYPERVISOR_ISOLATION.into(),
+                interpretation: format!("SNP (stated by the hypervisor, not attested){unread}"),
+            }];
+            named(false, &open)
+        };
+        assert!(!stated(""));
+        assert!(stated(GUEST_SOURCE_UNREAD));
     }
 
     #[test]
