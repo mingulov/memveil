@@ -2051,6 +2051,8 @@ impl Collector {
         if lifetimes_last {
             self.close_lifetimes(lifetimes, clock, writer);
         }
+        // Not between the closing sweep and this close: it can take long.
+        self.read_guest_facts();
         if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
             self.resolve_emit_dma(writer);
         }
@@ -6162,7 +6164,6 @@ impl Collector {
         // Close direct-map re-measurement, closing the
         // baseline-to-close reconcile window.
         self.run_direct_map_close(clock, signal);
-        self.read_guest_facts();
     }
 
     /// Bounded consume-and-count; every record omitted.

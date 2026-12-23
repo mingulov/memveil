@@ -49,7 +49,7 @@ pub const INCOMPLETE_REASONS: [&str; 10] = [
 /// `crosscheck_reason` when both sides were compared.
 pub const COMPARED: &str = "compared";
 /// Why the calls and the page tables were not compared.
-pub const CROSSCHECK_REASONS: [&str; 14] = [
+pub const CROSSCHECK_REASONS: [&str; 15] = [
     "table-full",
     "records-lost",
     "call-start-unknown",
@@ -63,6 +63,7 @@ pub const CROSSCHECK_REASONS: [&str; 14] = [
     "sweep-incomplete",
     "sweep-outside-the-window",
     "sweeps-differ-in-extent",
+    "changed-after-the-last-sweep",
     "no-encrypted-pages-seen",
 ];
 
