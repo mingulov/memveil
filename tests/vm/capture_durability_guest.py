@@ -16,7 +16,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/cli'))
 sys.path.insert(0, str(ROOT / 'tests/fuzz'))
-from test_checkpoint_writer import independent
+from capture_prefix import independent
 from report_oracle import accepted_report
 from capture_durability import APPROVED_CONFIG_ABSENT_RELEASE, OWNERSHIP_NONCE_LENGTH
 from kernel_matrix import modules_manifest_sha

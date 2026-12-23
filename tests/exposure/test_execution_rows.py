@@ -502,3 +502,22 @@ def test_dma_refuse_atomic_superseded():
     assert retired[0]["revision"] == 1, retired[0]
     assert retired[0]["expected"]["verdict"] == "refusal", retired[0]
     assert retired[0]["expected"]["code"] == "no-record-channel", retired[0]
+
+
+def test_active_rows_use_known_capabilities():
+    catalog = load_catalog()
+    known = {cap["id"] for cap in catalog["capabilities"]
+             if cap.get("status") in ("implemented", "planned", "reserved")}
+    known.add("policy")
+    for row in active_revisions(execution()["rows"]).values():
+        assert row["capability"] in known, row
+
+
+def test_active_rows_cover_shipped_capabilities():
+    catalog = load_catalog()
+    shipped = {cap["id"] for cap in catalog["capabilities"]
+               if cap.get("status") == "implemented"}
+    covered = {row["capability"]
+               for row in active_revisions(execution()["rows"]).values()}
+    assert shipped <= covered, \
+        "every shipped capability has an active row: %s" % (shipped - covered,)

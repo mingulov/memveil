@@ -4,8 +4,8 @@
 > Confusion-risk banner: ordinary exercise on a provisional
 > build. Ordinary evidence never qualifies a
 > confidential-guest claim. No confidential example exists
-> here; every confidential-shaped variant is unattempted
-> (see `live-leg-receipt.md`).
+> here; every confidential-shaped variant is
+> unattempted.
 
 Provenance: provisional 0.2.0 exercise build (tarball sha256
 `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
@@ -14,8 +14,7 @@ source `79110c0`); designated harnesses `journal-harness-611`
 for the baseline-coverage probe and `journal-harness-01`
 (Ubuntu 24.04.5, kernel 6.8.0-147-generic, below floor) for
 the typed floor refusal; status EXECUTED
-(2026-11-29 on the granted leases) —
-see `live-leg-receipt.md`; receipt date 2026-11-29.
+(2026-11-29 on the granted leases).
 
 An honest late-attach baseline: the operator probes the
 baseline-coverage request on the eligible harness and
@@ -34,9 +33,6 @@ made. The correct answer is the pair of typed refusals.
   it.
 - `answer-template.md` — blank operator answer sheet (rule,
   caller, path, evidence, next-action slots).
-- `live-leg-receipt.md` — lease record, exact executed
-  commands, workload, kernels, profile rule, exit codes,
-  outputs, and the PASS verdict per leg.
 
 Reviewed before inclusion: procedure and policy text only;
 no capture bytes, no guest identifiers, no payloads, keys,
@@ -45,8 +41,7 @@ exercise commands, or host identifiers.
 
 ## Try it
 
-Ran on the granted leases (see `live-leg-receipt.md` for
-the executed record). From the extracted bundle root of
+Ran on the granted leases. From the extracted bundle root of
 the unpacked exercise build, with no `--profile` flag
 (the first validated profile passing full identity
 binding wins). Below, `<bundle-root>` is that extracted
@@ -121,5 +116,4 @@ Match: yes. Record the five answer slots per leg in
 independent expected answers. Absence of a baseline is
 not a zero-sharing claim.
 
-See also: `../README.md`,
-`../../../docs/security-walkthrough.md`.
+See also: `../README.md`.

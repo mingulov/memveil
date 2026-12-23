@@ -7,8 +7,8 @@ the blocker named. The exercise grader holds the
 independent expected answers. Pass rules below are
 pre-registered criteria, not results.
 
-Provenance: sibling `README.md` (exercise build, harness,
-and receipt date) and `live-leg-receipt.md` (lease record). Exercise build
+Provenance: sibling `README.md` (exercise build, harness
+and date). Exercise build
 tarball sha256
 `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
 source `79110c0`.

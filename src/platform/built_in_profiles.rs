@@ -17,7 +17,6 @@ shipped! {
     "explicit/linux-7.0.14-x86-buffers-events-only.json",
     "explicit/linux-x86-64-dma-page-coherent.json",
     "exposure/catalog.json",
-    "exposure/exposure-cells.json",
     "host-candidates/linux-7.0.14-x86-host-hyperv-snp-host.json",
     "host-candidates/linux-7.0.14-x86-host-hyperv-snp-paravisor.json",
     "host-candidates/linux-7.0.14-x86-host-hyperv-tdx-host.json",

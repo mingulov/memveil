@@ -13,7 +13,12 @@ import tempfile
 import time
 import unittest
 
-from test_checkpoint_writer import independent, ROOT, PROBE, BIN
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests' / 'cli'))
+from capture_prefix import independent
+from memveil_bin import resolve_memveil_bin
+PROBE = ROOT / 'build/probe/checkpoint_probe'
+BIN = Path(resolve_memveil_bin())
 sys.path.insert(0, str(ROOT / 'tests'))
 from preload_env import preload_env
 

@@ -1877,11 +1877,13 @@ mod tests {
     use super::faults::{FaultPlan, arm, take_trace};
     use super::{
         CLOSING_RESERVE, CommittedStream, EventWriter, MAX_EVENTS_BUDGET, MIN_EVENTS_BUDGET,
-        RESIDUAL_DIR, RESIDUAL_EVENTS, residual_text,
+        RESIDUAL_DIR, RESIDUAL_EVENTS, fstat_ids, residual_text,
     };
     use crate::model::integrity::{INTEGRITY_KIND_COUNT, integrity_kind};
+    use crate::platform::capturefiles::RecoveryFiles;
     use crate::platform::hash::sha256_hex;
     use crate::platform::test_support::TestDir;
+    use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
@@ -2461,6 +2463,44 @@ mod tests {
         );
         assert_eq!(read_bytes(&target.join("session.finalizing")).len(), 0);
         w.discard();
+    }
+
+    #[test]
+    fn checkpoint_refuses_a_replaced_checkpoint_and_keeps_it() {
+        let tmp = scratch();
+        let target = tmp.path().join("cap");
+        let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
+        w.append(&line(0x41, 100)).expect("append");
+        w.checkpoint(b"one").expect("ckpt1");
+        let mut reader = RecoveryFiles::new();
+        let err = reader.open(target.to_str().unwrap()).unwrap_err();
+        assert_eq!(err.message, "active writer or unavailable capture lock");
+        std::fs::remove_file(target.join("checkpoint.json")).expect("remove");
+        std::fs::write(target.join("checkpoint.json"), b"FOREIGN\n").expect("plant");
+        let err = w.checkpoint(b"two").unwrap_err();
+        assert_eq!(err.kind, "io");
+        assert!(err.message.contains("replaced"), "{}", err.message);
+        assert_eq!(read_bytes(&target.join("checkpoint.json")), b"FOREIGN\n");
+        assert!(!target.join("checkpoint.json.tmp").exists());
+    }
+
+    #[test]
+    fn session_pin_refuses_a_fifo_without_blocking() {
+        let tmp = scratch();
+        let target = tmp.path().join("cap");
+        let w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
+        let session = target.join("session.json");
+        let file = std::fs::File::create(&session).expect("session");
+        let ids = fstat_ids(file.as_raw_fd()).expect("ids");
+        assert_eq!(w.pin_published_session(&ids), Ok(ids));
+        std::fs::rename(&session, target.join("session.displaced")).expect("swap");
+        let path = std::ffi::CString::new(session.as_os_str().as_bytes()).expect("cstr");
+        // SAFETY: NUL-terminated scratch path.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            w.pin_published_session(&ids),
+            Err("session replaced after rename".to_string())
+        );
     }
 
     #[test]

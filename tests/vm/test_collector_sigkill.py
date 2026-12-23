@@ -321,7 +321,7 @@ class SigkillSelfTests(unittest.TestCase):
                 self.assertEqual(receipt['status'], 'PASS')
 
     def test_recompute_agrees_with_independent_oracle(self):
-        from test_checkpoint_writer import independent
+        from capture_prefix import independent
         for scenario in SCENARIOS:
             with self.subTest(scenario=scenario), \
                     tempfile.TemporaryDirectory() as tmp:

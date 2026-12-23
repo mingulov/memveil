@@ -30,7 +30,7 @@ Layout of ``dist/memveil-<version>/``::
     examples/policies/     authored policy files (worked examples
                            for the offline policy evaluator)
     examples/exposure/     operator walkthroughs (index plus
-                           per-case policy/answer/receipt files)
+                           per-case policy and answer files)
     LICENSE, LICENSES/   MemVeil's own license texts
     licenses/              GCC texts for the Rust target's startup
                            objects
