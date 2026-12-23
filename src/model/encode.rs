@@ -15,7 +15,7 @@
 //! round-trips exactly: the parser retains every observation
 //! and the encoder reproduces the array in order.
 
-use super::event::{EVENT_SCHEMA_VERSION, EVENT_SCHEMA_VERSION_PREV, Event};
+use super::event::{EVENT_SCHEMA_VERSION, Event};
 use super::exposure::{
     AGGREGATE, BASELINE, BaselineSample, CoverageSource, DETAIL, EXPOSURE_EVENT_VERSION,
     ExposureFact, ExposureObject, IDENTITY, Quality, TERMINAL,
@@ -31,7 +31,7 @@ use super::regions::RegionObservation;
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, SESSION_SCHEMA_VERSION,
     SESSION_SCHEMA_VERSION_COMBINED, SESSION_SCHEMA_VERSION_EXPOSURE,
-    SESSION_SCHEMA_VERSION_FILTERED, SESSION_SCHEMA_VERSION_WORKLOAD, Session, StopState,
+    SESSION_SCHEMA_VERSION_WORKLOAD, Session, StopState,
 };
 use super::sharing::{SharedRange, Sharer, Sharing};
 use super::workload::{
@@ -580,10 +580,8 @@ fn put_event(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
         put_span(buf, EXPOSURE_EVENT_VERSION.as_bytes())?;
     } else if ev.journal_version || ev.has_journal {
         put_span(buf, JOURNAL_SCHEMA_VERSION.as_bytes())?;
-    } else if ev.kind == "copy" && (ev.copy.pool_private || ev.copy.offset_past_allocation) {
-        put_span(buf, EVENT_SCHEMA_VERSION.as_bytes())?;
     } else {
-        put_span(buf, EVENT_SCHEMA_VERSION_PREV.as_bytes())?;
+        put_span(buf, EVENT_SCHEMA_VERSION.as_bytes())?;
     }
     buf.extend_from_slice(b",\"session_id\":");
     put_str(buf, &ev.session_id)?;
@@ -1791,11 +1789,6 @@ pub fn session_schema_version(s: &Session) -> &'static str {
         SESSION_SCHEMA_VERSION_EXPOSURE
     } else if s.has_journal {
         JOURNAL_SCHEMA_VERSION
-    } else if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
-        // Same nameless-emission condition as the filters
-        // body: any state encoding a matched key labels the
-        // filtered line, so output always reparses.
-        SESSION_SCHEMA_VERSION_FILTERED
     } else {
         SESSION_SCHEMA_VERSION
     }
@@ -2219,7 +2212,7 @@ mod tests {
         assert_eq!(
             encode_event(&ev).unwrap(),
             concat!(
-                "{\"schema_version\":\"0.1.1\",\"session_id\":\"s1\",",
+                "{\"schema_version\":\"0.1.2\",\"session_id\":\"s1\",",
                 "\"seq\":\"7\",\"ts_ns\":\"123\",\"kind\":\"bounce_attempt\",",
                 "\"source\":{\"hook\":\"h\",\"backend\":\"tracepoint\",",
                 "\"profile_id\":\"p\",\"measurement\":\"observed\",",
@@ -2246,7 +2239,7 @@ mod tests {
         assert_eq!(
             encode_event(&ev).unwrap(),
             concat!(
-                "{\"schema_version\":\"0.1.1\",\"session_id\":\"s1\",",
+                "{\"schema_version\":\"0.1.2\",\"session_id\":\"s1\",",
                 "\"seq\":\"7\",\"ts_ns\":\"123\",\"kind\":\"gap\",",
                 "\"source\":{\"hook\":\"h\",\"backend\":\"tracepoint\",",
                 "\"profile_id\":\"p\",\"measurement\":\"observed\",",
@@ -2278,7 +2271,7 @@ mod tests {
         assert_eq!(
             encode_event(&ev).unwrap(),
             concat!(
-                "{\"schema_version\":\"0.1.1\",\"session_id\":\"s1\",",
+                "{\"schema_version\":\"0.1.2\",\"session_id\":\"s1\",",
                 "\"seq\":\"7\",\"ts_ns\":\"123\",\"kind\":\"transition_result\",",
                 "\"source\":{\"hook\":\"h\",\"backend\":\"tracepoint\",",
                 "\"profile_id\":\"p\",\"measurement\":\"observed\",",
@@ -2320,7 +2313,7 @@ mod tests {
         assert_eq!(
             encode_event(&ev).unwrap(),
             concat!(
-                "{\"schema_version\":\"0.1.1\",\"session_id\":",
+                "{\"schema_version\":\"0.1.2\",\"session_id\":",
                 "\"cap-31673397184-520\",\"seq\":\"2\",\"ts_ns\":",
                 "\"31868671010\",\"kind\":\"map_result\",\"source\":",
                 "{\"hook\":\"fexit:swiotlb_tbl_map_single\",\"backend\":",
@@ -2368,7 +2361,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_version_selection() {
+    fn one_line_version_for_every_ordinary_event() {
         let mut ev = base_event();
         ev.kind = "copy".to_string();
         ev.copy.operation_id = "op1".to_string();
@@ -2376,7 +2369,7 @@ mod tests {
         assert!(
             encode_event(&ev)
                 .unwrap()
-                .contains("\"schema_version\":\"0.1.1\"")
+                .contains("\"schema_version\":\"0.1.2\"")
         );
         ev.copy.pool_private = true;
         assert!(
@@ -2391,14 +2384,13 @@ mod tests {
                 .unwrap()
                 .contains("\"schema_version\":\"0.1.2\"")
         );
-        // Markers on any other kind never upgrade the line version.
         let mut other = base_event();
         other.kind = "marker".to_string();
         other.copy.pool_private = true;
         assert!(
             encode_event(&other)
                 .unwrap()
-                .contains("\"schema_version\":\"0.1.1\"")
+                .contains("\"schema_version\":\"0.1.2\"")
         );
     }
 
@@ -2697,7 +2689,7 @@ mod tests {
         let text = encode_session(&s).unwrap();
         assert!(text.contains("\"name\":\"memveil\""));
         assert!(text.contains("\"loss_count\":\"0\""));
-        assert!(text.contains("\"schema_version\":\"0.1.6\""));
+        assert!(text.contains("\"schema_version\":\"0.1.7\""));
         let back = parse_session(text.as_bytes()).unwrap();
         assert_eq!(back.session_id, "s1");
         assert!(back.q_detail.has_loss_count);
@@ -3188,7 +3180,7 @@ mod tests {
         let mut s = base_session();
         s.has_integrity = true;
         let empty = encode_session(&s).unwrap();
-        assert!(empty.contains("\"schema_version\":\"0.1.6\""));
+        assert!(empty.contains("\"schema_version\":\"0.1.7\""));
         let back = parse_session(empty.as_bytes()).unwrap();
         assert!(back.has_integrity);
         assert!(!back.integrity.has_seq);
@@ -3227,7 +3219,7 @@ mod tests {
             text.replace("\"marker\":\"0\"", "\"marker\":\"1\""),
             text.replace("\"marker\":\"0\"", "\"marker\":\"0\",\"marker\":\"0\""),
             text.replace(
-                "\"schema_version\":\"0.1.6\"",
+                "\"schema_version\":\"0.1.7\"",
                 "\"schema_version\":\"0.1.4\"",
             ),
         ];
@@ -3538,12 +3530,8 @@ mod tests {
     }
 
     fn ref_encode_event(ev: &Event) -> Result<String, EncodeError> {
-        let mut version = EVENT_SCHEMA_VERSION_PREV;
-        if ev.kind == "copy" && (ev.copy.pool_private || ev.copy.offset_past_allocation) {
-            version = EVENT_SCHEMA_VERSION;
-        }
         let mut parts = vec![
-            ref_member("schema_version", ref_quote(version)),
+            ref_member("schema_version", ref_quote(EVENT_SCHEMA_VERSION)),
             ref_member("session_id", ref_quote(&ev.session_id)),
             ref_member("seq", ref_ju64(ev.seq)),
             ref_member("ts_ns", ref_ju64(ev.ts_ns)),

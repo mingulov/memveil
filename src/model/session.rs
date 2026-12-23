@@ -41,10 +41,8 @@ pub const MAX_REGION_OBSERVATIONS: usize = 4096;
 pub const MAX_HOOKS: usize = 32;
 /// Channel evidence reference cap.
 pub const MAX_EVIDENCE_REFS: usize = 32;
-/// Sealed session schema.
-pub const SESSION_SCHEMA_VERSION: &str = "0.1.6";
-/// Session schema with a nameless device filter.
-pub const SESSION_SCHEMA_VERSION_FILTERED: &str = "0.1.7";
+/// Ordinary session schema.
+pub const SESSION_SCHEMA_VERSION: &str = "0.1.7";
 /// Session schema with the exposure block.
 pub const SESSION_SCHEMA_VERSION_EXPOSURE: &str = "0.3.2";
 /// Combined session schema with journal and exposure blocks.
@@ -67,7 +65,7 @@ pub const MAX_OBJECT_STATE_EVIDENCE: usize = 4096;
 /// this table; no call site may list versions by hand.
 pub const ACCEPTED_SESSION_VERSIONS: [&str; 6] = [
     SESSION_SCHEMA_VERSION,
-    SESSION_SCHEMA_VERSION_FILTERED,
+    "0.1.6",
     SESSION_SCHEMA_VERSION_EXPOSURE,
     SESSION_SCHEMA_VERSION_COMBINED,
     SESSION_SCHEMA_VERSION_WORKLOAD,
@@ -2826,7 +2824,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             "not part of schema 0.2.0",
         ));
     }
-    if out.filter_matched_key && out_version != SESSION_SCHEMA_VERSION_FILTERED && !marked {
+    if out.filter_matched_key && out_version != SESSION_SCHEMA_VERSION && !marked {
         return Err(ValidationError::new(
             "filters.matched",
             "needs schema 0.1.7",
