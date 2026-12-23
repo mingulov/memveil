@@ -60,13 +60,20 @@ pub fn have_passwordless_sudo_with(sudo: &str) -> bool {
     run(sudo, &["-n", "true"], None).status.success()
 }
 
-/// True when `MV_RUSTPKG_JOURNEY=0` opts out of privileged journeys.
-pub fn journey_opted_out() -> bool {
-    std::env::var("MV_RUSTPKG_JOURNEY").as_deref() == Ok("0")
+/// The one variable of the install journeys: `1` lets them change this machine.
+pub const JOURNEY_ENV: &str = "MV_INSTALL_JOURNEY";
+
+/// What `MV_INSTALL_JOURNEY` says.
+pub fn journey_setting() -> Option<String> {
+    std::env::var(JOURNEY_ENV).ok()
 }
 
-/// Shared opt-out skip reason, worded identically everywhere.
-pub const OPT_OUT_REASON: &str = "MV_RUSTPKG_JOURNEY=0 opts out of the privileged journey";
+/// Skip reason of a journey that would install on this machine unasked.
+pub const NOT_ASKED_REASON: &str =
+    "the install journey changes this machine; set MV_INSTALL_JOURNEY=1 to run it";
+
+/// Skip reason of the container journey.
+pub const OPT_OUT_REASON: &str = "MV_INSTALL_JOURNEY=0 opts out of the container journey";
 
 /// Install-journey entry verdict.
 #[derive(Debug, PartialEq, Eq)]
@@ -80,15 +87,20 @@ pub enum JourneyGate {
 /// Decide the install-journey entry (pure: test the matrix directly).
 ///
 /// `tool` names the package manager ("dpkg"/"rpm") for
-/// diagnostics. Missing tooling, missing passwordless sudo,
-/// or the `MV_RUSTPKG_JOURNEY=0` opt-out skips with a reason.
-pub fn journey_gate(tool: &str, tool_present: bool, sudo_ok: bool, opted_out: bool) -> JourneyGate {
+/// diagnostics. Only `MV_INSTALL_JOURNEY=1` lets it run; missing
+/// tooling or missing passwordless sudo skips with a reason.
+pub fn journey_gate(
+    tool: &str,
+    tool_present: bool,
+    sudo_ok: bool,
+    setting: Option<&str>,
+) -> JourneyGate {
+    if setting != Some("1") {
+        return JourneyGate::Skip(NOT_ASKED_REASON.to_string());
+    }
     if !tool_present || !sudo_ok {
         let reason = format!("install smoke needs {tool} plus passwordless sudo");
         return JourneyGate::Skip(reason);
-    }
-    if opted_out {
-        return JourneyGate::Skip(OPT_OUT_REASON.to_string());
     }
     JourneyGate::Proceed
 }

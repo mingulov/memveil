@@ -88,6 +88,12 @@ Public build/test suites work from a standalone clone
 using only this repository. A skipped privileged test is
 reported as skipped, never as success evidence.
 
+The tests that install the DEB and the RPM on the machine,
+run the program as root and remove it again run only with
+`MV_INSTALL_JOURNEY=1`, on a machine that can be thrown away.
+CI sets it. The same journey in a Fedora container needs
+nothing set; `MV_INSTALL_JOURNEY=0` turns it off.
+
 The full `cargo test --workspace` suite needs a git
 checkout: the 92 `package_*` tests clone and stage
 through git, so they fail on a git-free source export

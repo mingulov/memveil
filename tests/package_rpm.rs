@@ -393,7 +393,7 @@ fn rpm_install_doctor_uninstall_smoke() {
         "rpm",
         h::tool_present("rpm"),
         j::have_passwordless_sudo(),
-        j::journey_opted_out(),
+        j::journey_setting().as_deref(),
     ) {
         j::JourneyGate::Proceed => {}
         j::JourneyGate::Skip(reason) => {
@@ -521,25 +521,13 @@ fn fedora_gate_matrix() {
 }
 
 #[test]
-fn fedora_opt_out_reason_is_shared() {
-    // The Fedora journey honors the same opt-out as the other
-    // journeys, worded identically, before any docker check or
-    // image pull. The journey body returns past this reason only
-    // when the opt-out is unset.
-    assert_eq!(
-        j::OPT_OUT_REASON,
-        "MV_RUSTPKG_JOURNEY=0 opts out of the privileged journey"
-    );
-}
-
-#[test]
 fn rpm_fedora_journey() {
     if !need_rpm() {
         return;
     }
-    // The opt-out short-circuits before any docker check or image
-    // pull, like every other journey entry.
-    if j::journey_opted_out() {
+    // A container leaves this machine as it is, so it needs no
+    // opt-in. The opt-out comes before any docker check or pull.
+    if j::journey_setting().as_deref() == Some("0") {
         eprintln!("skip: {}", j::OPT_OUT_REASON);
         return;
     }

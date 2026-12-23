@@ -794,17 +794,16 @@ fn journey_refuses_retained_receipts() {
 
 #[test]
 fn journey_gate_matrix() {
-    // Missing tooling, missing sudo, and the opt-out skip;
-    // full tooling proceeds. Both package managers share
-    // the gate.
+    // Only MV_INSTALL_JOURNEY=1 proceeds, and only with full
+    // tooling. Both package managers share the gate.
     for tool in ["dpkg", "rpm"] {
         assert_eq!(
-            j::journey_gate(tool, true, true, false),
+            j::journey_gate(tool, true, true, Some("1")),
             j::JourneyGate::Proceed,
             "{tool}"
         );
         for (present, sudo) in [(false, true), (true, false), (false, false)] {
-            match j::journey_gate(tool, present, sudo, false) {
+            match j::journey_gate(tool, present, sudo, Some("1")) {
                 j::JourneyGate::Skip(reason) => {
                     assert!(reason.contains(tool), "{tool}: {reason}");
                     assert!(reason.contains("passwordless sudo"), "{reason}");
@@ -812,13 +811,27 @@ fn journey_gate_matrix() {
                 other => panic!("{tool}: must skip cleanly, got {other:?}"),
             }
         }
-        match j::journey_gate(tool, true, true, true) {
-            j::JourneyGate::Skip(reason) => {
-                assert!(reason.contains("MV_RUSTPKG_JOURNEY=0"), "{reason}");
+        for setting in [None, Some(""), Some("0"), Some("yes")] {
+            match j::journey_gate(tool, true, true, setting) {
+                j::JourneyGate::Skip(reason) => {
+                    assert!(reason.contains("MV_INSTALL_JOURNEY=1"), "{reason}");
+                }
+                other => panic!("{tool} {setting:?}: must skip, got {other:?}"),
             }
-            other => panic!("{tool}: opt-out must skip, got {other:?}"),
         }
     }
+}
+
+/// The CI step that runs the whole suite asks for the install journeys.
+#[test]
+fn ci_asks_for_the_install_journeys() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let step = text
+        .split("\n      - ")
+        .find(|step| step.contains("cargo test --workspace --locked"))
+        .expect("the step that runs the suite");
+    assert!(step.contains("MV_INSTALL_JOURNEY: \"1\""), "{step}");
 }
 
 #[test]
@@ -862,7 +875,7 @@ fn install_doctor_uninstall_smoke() {
         "dpkg",
         h::tool_present("dpkg"),
         j::have_passwordless_sudo(),
-        j::journey_opted_out(),
+        j::journey_setting().as_deref(),
     ) {
         j::JourneyGate::Proceed => {}
         j::JourneyGate::Skip(reason) => {
