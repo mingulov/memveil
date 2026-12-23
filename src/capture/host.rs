@@ -1463,7 +1463,8 @@ pub fn normalize_host(
             record.generation
         },
         offset: 0,
-        length_bytes: rendered.length_bytes,
+        length_bytes: Some(rendered.length_bytes),
+        length_bytes_reason: String::new(),
         native_result: rendered.result.native_result,
         native_result_reason: rendered.result.reason.to_string(),
         caller_class: "event-handler".to_string(),
@@ -3627,7 +3628,7 @@ mod tests {
         assert_eq!(fact.direction, "guest-to-host");
         assert_eq!(fact.semantics, "result");
         assert_eq!(fact.native_result, Some(0));
-        assert_eq!(fact.length_bytes, 8);
+        assert_eq!(fact.length_bytes, Some(8));
         assert_eq!(fact.generation, 1);
         assert!(!fact.object_token.present);
         fact.validate().expect("ghcb fact validates");
@@ -3649,7 +3650,10 @@ mod tests {
                 assert_eq!(fact.kind, label);
                 assert_eq!(fact.direction, direction, "{label}");
                 assert_eq!(fact.semantics, semantics);
-                assert_eq!(fact.length_bytes, u64::try_from(pages).unwrap() * 4096);
+                assert_eq!(
+                    fact.length_bytes,
+                    Some(u64::try_from(pages).unwrap() * 4096)
+                );
                 fact.validate().expect("conversion fact validates");
             }
         }

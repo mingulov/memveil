@@ -148,6 +148,15 @@ pub fn admit_dma_hooks(registry: &mut CorrelationRegistry) -> Result<(), Correla
     Ok(())
 }
 
+/// Bytes of one operation, or why they are unknown.
+pub type OpSize = Result<u64, &'static str>;
+/// The scatter list was longer than the probe reads.
+pub const DM_SIZE_TOO_LONG: &str = "scatter-list-too-long";
+/// The scatter list ended before the stated number of entries.
+pub const DM_SIZE_ENDED: &str = "scatter-list-ended-early";
+/// Part of the scatter list could not be read.
+pub const DM_SIZE_UNREAD: &str = "scatter-list-unreadable";
+
 /// One normalized outer op completion.
 #[derive(Debug, Clone)]
 pub struct OpCompletion {
@@ -160,7 +169,7 @@ pub struct OpCompletion {
     /// Wire kind: map/unmap/alloc/free.
     pub kind: u16,
     /// Requested size in bytes.
-    pub size_bytes: u64,
+    pub size_bytes: OpSize,
     /// Raw dma_data_direction 0..3.
     pub dir: u16,
     /// Mapped nents for op-map, else 0.
@@ -232,7 +241,7 @@ pub struct DmaOperation {
     /// for paired releases, else None.
     pub mapping_token: Option<u64>,
     /// Requested size in bytes.
-    pub size_bytes: u64,
+    pub size_bytes: OpSize,
     /// Resolved path: bounced, direct, or unknown.
     pub path: String,
     /// Resolved outcome.
@@ -448,7 +457,7 @@ impl VirtioHookMix {
             .facts
             .iter()
             .filter(|fact| fact.kind == DM_FACT_QUEUE_USE_WINDOW)
-            .try_fold(0u64, |sum, fact| sum.checked_add(fact.length_bytes))?;
+            .try_fold(0u64, |sum, fact| sum.checked_add(fact.length_bytes?))?;
         (mix.retained()? == fact_total).then_some(mix)
     }
 
@@ -631,7 +640,9 @@ impl WindowIndex {
 /// counting (a reverse-degree pass) mis-links asymmetric
 /// overlaps, so both degrees count over the unfiltered
 /// relation. Directions never join (attempts carry
-/// none). Non-singleton candidates stay unlinked with
+/// none). A completion of unknown size never links and
+/// keeps every attempt it overlaps from linking.
+/// Non-singleton candidates stay unlinked with
 /// wire-derived status. At most `max_pairs` pairs are
 /// evaluated; past the budget the outcome truncates
 /// (nothing links, every overlap reads true).
@@ -671,7 +682,7 @@ pub fn link_attempts_bounded(
                 continue;
             }
             any_overlap[i] = true;
-            if attempt.requested_bytes != completion.size_bytes {
+            if completion.size_bytes != Ok(attempt.requested_bytes) {
                 continue;
             }
             if counts[i] == 0 {
@@ -710,7 +721,11 @@ pub fn link_attempts_bounded(
                 return truncated();
             }
             pairs += 1;
-            if attempt.requested_bytes == other.size_bytes
+            // An unknown size may be this one: it never joins, and it
+            // leaves no other completion alone with the attempt.
+            if other
+                .size_bytes
+                .map_or(true, |size| size == attempt.requested_bytes)
                 && windows_overlap(
                     other.entry_ns,
                     other.exit_ns,
@@ -952,7 +967,8 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
             } else {
                 0
             },
-            length_bytes: completion.size_bytes,
+            length_bytes: completion.size_bytes.ok(),
+            length_bytes_reason: completion.size_bytes.err().unwrap_or_default().to_string(),
             native_result: Some(i64::from(completion.result)),
             native_result_reason: String::new(),
             caller_class: DM_CALLER_UNOBSERVED.to_string(),
@@ -1167,7 +1183,8 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
                 object_token: present_token(object_token.clone()),
                 generation: *generation,
                 offset: (u64::from(line.vdev_index) << 32) | u64::from(line.queue_index),
-                length_bytes: u64::from(line.num),
+                length_bytes: Some(u64::from(line.num)),
+                length_bytes_reason: String::new(),
                 native_result: Some(i64::from(obs.result)),
                 native_result_reason: String::new(),
                 caller_class: DM_CALLER_UNOBSERVED.to_string(),
@@ -1194,7 +1211,8 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
                 object_token: present_token(object_token.clone()),
                 generation: *generation,
                 offset: 0,
-                length_bytes: uses,
+                length_bytes: Some(uses),
+                length_bytes_reason: String::new(),
                 native_result: None,
                 native_result_reason: "not-applicable".to_string(),
                 caller_class: DM_CALLER_UNOBSERVED.to_string(),

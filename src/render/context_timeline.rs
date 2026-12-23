@@ -257,6 +257,7 @@ mod tests {
         ExposureFact {
             source_id: "egress-controls".into(),
             operation_id: format!("egress-sample-{tick}"),
+            length_bytes: Some(0),
             caller_class: "egress-scanner".into(),
             semantics: "state".into(),
             kind: format!("dump-{mode}"),

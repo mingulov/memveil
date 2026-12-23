@@ -1832,8 +1832,26 @@ pub const MV_DMA_DIR_NONE: u16 = 3;
 pub const MV_DMA_FLAG_NUM_SATURATED: u16 = 1 << 1;
 /// DMA flags bit: the driver mapped or unmapped a physical
 /// range directly, without the page wrappers. Map and unmap
-/// kinds only. Every other bit rejects.
+/// kinds only.
 pub const MV_DMA_FLAG_DIRECT: u16 = 1 << 2;
+/// Two DMA flags bits: why the size of a scatter list is unknown, one of
+/// `MV_SG_*`. Zero means that the size is the whole size. Map and unmap
+/// kinds only; a record of unknown size carries size 0.
+pub const MV_DMA_SIZE_SHIFT: u16 = 3;
+/// Mask of the two bits above. Every other flags bit rejects.
+pub const MV_DMA_FLAG_SIZE: u16 = 3 << MV_DMA_SIZE_SHIFT;
+/// Every entry of the scatter list was read: the size is exact.
+pub const MV_SG_WHOLE: u16 = 0;
+/// The scatter list takes more steps than [`MV_SG_STEPS`].
+pub const MV_SG_LONG: u16 = 1;
+/// The scatter list ended before the stated number of entries.
+pub const MV_SG_ENDED: u16 = 2;
+/// An entry of the scatter list could not be read.
+pub const MV_SG_UNREAD: u16 = 3;
+/// Most entries and links read from one scatter list. A step leaves three
+/// branches open and the kernel's verifier keeps at most 8192, so about 2700
+/// is the limit; the rest is room for the program around the walk.
+pub const MV_SG_STEPS: u32 = 2560;
 /// Saturated queue num spelling.
 pub const MV_DMA_NUM_SATURATED: u16 = 0xFFFF;
 /// In-probe queue row states: active, idle, retired,
@@ -1876,6 +1894,63 @@ pub const MV_DMA_OFF_MAX: u64 = 4096;
 #[inline(always)]
 pub const fn mv_dm_offset_usable(off: u64) -> bool {
     off < MV_DMA_OFF_MAX && off & 3 == 0
+}
+
+/// Where one kernel keeps the parts of `struct scatterlist`, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SgLayout {
+    /// Offset of `page_link`.
+    pub link: u64,
+    /// Offset of `length`.
+    pub length: u64,
+    /// Size of one entry.
+    pub entry: u64,
+}
+
+/// Size in bytes of the scatter list at `sg` with `nents` data entries, and
+/// one of `MV_SG_*`: only with [`MV_SG_WHOLE`] is it a size, else it is 0.
+///
+/// `read(address, bytes)` gives the value and 0, or any value and an error.
+#[inline(always)]
+pub fn mv_sg_size(
+    sg: u64,
+    nents: i32,
+    at: &SgLayout,
+    mut read: impl FnMut(u64, usize) -> (u64, i64),
+) -> (u64, u16) {
+    if nents == 0 {
+        return (0, MV_SG_WHOLE);
+    }
+    if sg == 0 || nents < 0 {
+        return (0, MV_SG_UNREAD);
+    }
+    if nents as u32 > MV_SG_STEPS {
+        return (0, MV_SG_LONG);
+    }
+    let mut next = sg;
+    let mut left = nents as u64;
+    let mut total = 0u64;
+    for _ in 0..MV_SG_STEPS {
+        let (link, failed) = read(next.wrapping_add(at.link), 8);
+        let (length, failed_too) = read(next.wrapping_add(at.length), 4);
+        if failed | failed_too != 0 {
+            return (0, MV_SG_UNREAD);
+        }
+        // Bit 0: a link to the next part, no data. No branch on it: one
+        // path per step keeps the walk small for the verifier.
+        let data = (link & 1) ^ 1;
+        total = total.wrapping_add(length * data);
+        left -= data;
+        if left == 0 {
+            return (total, MV_SG_WHOLE);
+        }
+        // Bit 1 without bit 0: the last entry.
+        if link & 3 == 2 {
+            return (0, MV_SG_ENDED);
+        }
+        next = next.wrapping_add(at.entry) * data + (link & !3) * (data ^ 1);
+    }
+    (0, MV_SG_LONG)
 }
 
 /// Wire DMA record: exactly 72 bytes, packed. Fields are
@@ -2004,11 +2079,13 @@ pub fn decode_dma(buf: &[u8]) -> Result<Dma, DecodeError> {
     let admitted = if dma_is_queue(kind) {
         MV_DMA_FLAG_NUM_SATURATED
     } else if kind == MV_DMA_OP_MAP || kind == MV_DMA_OP_UNMAP {
-        MV_DMA_FLAG_DIRECT
+        MV_DMA_FLAG_DIRECT | MV_DMA_FLAG_SIZE
     } else {
         0
     };
-    if flags & !admitted != 0 {
+    // Only scatter lists have an unknown size, and no direct call takes one.
+    if flags & !admitted != 0 || (flags & MV_DMA_FLAG_DIRECT != 0 && flags & MV_DMA_FLAG_SIZE != 0)
+    {
         return Err(DecodeError::Flags);
     }
     let dir = read_le16(buf, MV_DMA_OFF_DIR);
@@ -2027,6 +2104,9 @@ pub fn decode_dma(buf: &[u8]) -> Result<Dma, DecodeError> {
     }
     let token = read_le64(buf, MV_DMA_OFF_TOKEN);
     let idem = read_le64(buf, MV_DMA_OFF_IDEM);
+    if flags & MV_DMA_FLAG_SIZE != 0 && idem != 0 {
+        return Err(DecodeError::Range);
+    }
     if dma_is_queue(kind) {
         if token == 0 || token > MV_DMA_ID_MAX {
             return Err(DecodeError::Range);
@@ -2972,6 +3052,159 @@ mod tests {
         for off in [0, 4, 32, 40, 4092] {
             assert!(mv_dm_offset_usable(off), "{off} usable");
         }
+    }
+
+    #[test]
+    fn dma_unknown_size_is_marked_and_carries_no_size() {
+        let marked = |kind: u16, extra: u16, size: u64| {
+            let mut bytes = dma_op_bytes();
+            let flags = (MV_SG_LONG << MV_DMA_SIZE_SHIFT) | extra;
+            bytes[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2].copy_from_slice(&kind.to_le_bytes());
+            bytes[MV_DMA_OFF_FLAGS..MV_DMA_OFF_FLAGS + 2].copy_from_slice(&flags.to_le_bytes());
+            bytes[MV_DMA_OFF_IDEM..MV_DMA_OFF_IDEM + 8].copy_from_slice(&size.to_le_bytes());
+            decode_dma(&bytes).map(|record| record.flags)
+        };
+        assert_eq!(
+            marked(MV_DMA_OP_MAP, 0, 0),
+            Ok(MV_SG_LONG << MV_DMA_SIZE_SHIFT)
+        );
+        assert_eq!(marked(MV_DMA_OP_MAP, 0, 4096), Err(DecodeError::Range));
+        assert_eq!(
+            marked(MV_DMA_OP_MAP, MV_DMA_FLAG_DIRECT, 0),
+            Err(DecodeError::Flags)
+        );
+        assert_eq!(marked(MV_DMA_OP_ALLOC, 0, 0), Err(DecodeError::Flags));
+    }
+
+    /// Made-up memory: 8-byte words by address.
+    struct SgMemory {
+        words: std::collections::BTreeMap<u64, u64>,
+        at: SgLayout,
+    }
+
+    impl SgMemory {
+        fn new(entry: u64) -> Self {
+            Self {
+                words: Default::default(),
+                at: SgLayout {
+                    link: 0,
+                    length: 12,
+                    entry,
+                },
+            }
+        }
+
+        fn put(&mut self, address: u64, link: u64, length: u32) {
+            self.words.insert(address, link);
+            self.words.insert(address + 8, u64::from(length) << 32);
+        }
+
+        /// Data entries from `address` on; returns the address after them.
+        fn data(&mut self, address: u64, lengths: &[u32]) -> u64 {
+            let mut next = address;
+            for length in lengths {
+                self.put(next, 0xABCD_0000, *length);
+                next += self.at.entry;
+            }
+            next
+        }
+
+        /// Set the end mark on the entry at `address`.
+        fn end(&mut self, address: u64) {
+            *self.words.get_mut(&address).unwrap() |= 2;
+        }
+
+        fn size(&self, sg: u64, nents: i32) -> (u64, u16) {
+            mv_sg_size(sg, nents, &self.at, |address, bytes| {
+                let Some(word) = self.words.get(&(address & !7)) else {
+                    return (0, -14);
+                };
+                let value = word >> (8 * (address & 7));
+                (
+                    if bytes == 4 {
+                        value & 0xFFFF_FFFF
+                    } else {
+                        value
+                    },
+                    0,
+                )
+            })
+        }
+    }
+
+    #[test]
+    fn sg_size_of_a_flat_list_is_the_sum() {
+        for entry in [24, 32] {
+            let mut memory = SgMemory::new(entry);
+            let after = memory.data(0x1000, &[512, 1024, u32::MAX, 2048]);
+            memory.end(after - entry);
+            let known = 512 + 1024 + u64::from(u32::MAX) + 2048;
+            assert_eq!(memory.size(0x1000, 4), (known, MV_SG_WHOLE));
+            // A call may name only the first entries of a longer list.
+            assert_eq!(memory.size(0x1000, 2), (1536, MV_SG_WHOLE));
+        }
+        assert_eq!(SgMemory::new(32).size(0x1000, 0), (0, MV_SG_WHOLE));
+    }
+
+    #[test]
+    fn sg_size_follows_links_and_adds_no_link() {
+        for entry in [24, 32] {
+            let mut memory = SgMemory::new(entry);
+            // The second slot is a link; what follows it is no entry.
+            let link = memory.data(0x1000, &[512]);
+            memory.put(link, 0x2000 | 1, 77);
+            memory.data(link + entry, &[1 << 20; 8]);
+            let link = memory.data(0x2000, &[1024, 1536]);
+            memory.put(link, 0x3000 | 1, 77);
+            memory.data(link + entry, &[1 << 20; 8]);
+            let after = memory.data(0x3000, &[2048, 4096]);
+            memory.end(after - entry);
+            assert_eq!(memory.size(0x1000, 3).0, 512 + 1024 + 1536);
+            assert_eq!(memory.size(0x1000, 5), (9216, MV_SG_WHOLE));
+        }
+    }
+
+    #[test]
+    fn sg_size_is_unknown_when_the_list_ends_early() {
+        let mut memory = SgMemory::new(32);
+        let after = memory.data(0x1000, &[512; 3]);
+        memory.end(after - 32);
+        memory.data(after, &[1 << 20; 8]);
+        assert_eq!(memory.size(0x1000, 3), (1536, MV_SG_WHOLE));
+        assert_eq!(memory.size(0x1000, 4).1, MV_SG_ENDED);
+    }
+
+    #[test]
+    fn sg_size_is_unknown_when_an_entry_cannot_be_read() {
+        let mut memory = SgMemory::new(32);
+        let link = memory.data(0x1000, &[512]);
+        memory.put(link, 0x9000 | 1, 0);
+        assert_eq!(memory.size(0x1000, 1), (512, MV_SG_WHOLE));
+        assert_eq!(memory.size(0x1000, 2).1, MV_SG_UNREAD);
+        assert_eq!(memory.size(0, 2).1, MV_SG_UNREAD);
+        assert_eq!(memory.size(0x1000, -1).1, MV_SG_UNREAD);
+    }
+
+    #[test]
+    fn sg_size_is_unknown_past_the_step_limit() {
+        let steps = MV_SG_STEPS as usize;
+        let mut memory = SgMemory::new(32);
+        memory.data(0x10_0000, &std::vec![1; steps + 1]);
+        assert_eq!(
+            memory.size(0x10_0000, steps as i32),
+            (steps as u64, MV_SG_WHOLE)
+        );
+        assert_eq!(memory.size(0x10_0000, steps as i32 + 1).1, MV_SG_LONG);
+        // A link takes one step too.
+        memory.put(0x1000, 0x10_0000 | 1, 0);
+        assert_eq!(
+            memory.size(0x1000, steps as i32 - 1),
+            (steps as u64 - 1, MV_SG_WHOLE)
+        );
+        assert_eq!(memory.size(0x1000, steps as i32).1, MV_SG_LONG);
+        // Links in a circle end too.
+        memory.put(0x1000, 0x1000 | 1, 0);
+        assert_eq!(memory.size(0x1000, 1).1, MV_SG_LONG);
     }
 
     fn dma_queue_bytes() -> [u8; MV_DMA_LEN] {

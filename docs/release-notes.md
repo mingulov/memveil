@@ -27,6 +27,11 @@
   `profile compare` no longer prints state residence lines or the
   `state_residence` key. `memveil shared -- COMMAND` says what was not given
   back on a real guest.
+- `dma-paths` shows the right size for a scatter/gather operation. Before, a
+  list of more than 64 entries was cut without a word, and a chained list
+  got a wrong size. A size that the probe cannot read whole is now unknown,
+  with a reason, and is never part of a total. A kernel whose type data lacks
+  the layout of a list entry refuses this source and names what is missing.
 - The security walkthrough page, the run logs of the exposure examples, the
   review backlog page and the frozen 0.3.0 test cells file are removed. The
   known limits of policies are in [exposure-policy.md](exposure-policy.md).

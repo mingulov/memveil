@@ -772,6 +772,47 @@ fn dma_only_capture_pairs_unlinked_wire() {
 }
 
 #[test]
+fn unknown_list_size_is_shown_with_its_reason_and_never_summed() {
+    // One map of 4096 bytes and one whose list was too long to read.
+    let mut long = op_map(10, 0, 1, 1_300_000, 1_400_000);
+    long.flags = 1 << 3;
+    let out = run_dma_capture(
+        "unsized",
+        &mut IdleKernel,
+        false,
+        vec![op_map(9, 4096, 1, 1_100_000, 1_200_000), long],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    let parsed: Vec<_> = events
+        .lines()
+        .map(|line| parse_event(line.as_bytes()).expect("line parses"))
+        .collect();
+    let map = parsed
+        .iter()
+        .find(|ev| ev.kind == "map_result" && !ev.map_result.has_mapped_bytes)
+        .expect("the unsized map is kept");
+    assert!(map.map_result.success);
+    assert_eq!(map.map_result.mapped_bytes_reason, "scatter-list-too-long");
+    let fact = parsed
+        .iter()
+        .find(|ev| ev.kind == "exposure_fact" && ev.fact.length_bytes.is_none())
+        .expect("the unsized fact is kept");
+    assert_eq!(fact.fact.length_bytes_reason, "scatter-list-too-long");
+    for format in ["text", "markdown"] {
+        let report = run_report(&out, &["--format", format]);
+        assert!(
+            report.contains("scatter-list-too-long"),
+            "{format}: {report}"
+        );
+        assert!(
+            report.contains("1 mapping of unknown size; bytes withheld"),
+            "{format}: {report}"
+        );
+        assert!(!report.contains("mapped_bytes_total = 4096"), "{report}");
+    }
+}
+
+#[test]
 fn dma_attempt_link_takes_pending_path() {
     // One attempt inside the outer map window: the pre-pass
     // join links them, the map cites the attempt op through

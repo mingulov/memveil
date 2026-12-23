@@ -27,7 +27,9 @@ use super::collector::{
     Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult, truncate_text,
 };
 use super::dma::NativeDma;
-use super::dma::{DMA_PAGE_PROFILE, DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight};
+use super::dma::{
+    DMA_OFFSETS, DMA_PAGE_PROFILE, DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight,
+};
 use super::host::{
     HostDispatch, HostReadiness, HostRuntimeEvidence, NativeHost, admit_host,
     fix_for_host_discovery, gather_host_evidence, host_loader_for_bin, host_preflight,
@@ -3504,7 +3506,7 @@ pub fn run_collector_with<W: WriterSource>(
     // no runtime-technology leg: the ordinary host profile
     // binds the channel wherever live verification passes.
     let dma_scope = DmaScope::for_profile(&decision.profile.profile_id);
-    let mut dma_preflight_offsets: Option<[u64; 3]> = None;
+    let mut dma_preflight_offsets: Option<[u64; DMA_OFFSETS]> = None;
     if precheck.caps.iter().any(|cap| cap == CAP_DMA_PATHS) {
         let preflight = dma_preflight(root, dma_scope);
         if !preflight.ok {

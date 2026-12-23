@@ -170,7 +170,7 @@ impl GapTracker {
             || f.observed_end >= self.ceiling
             || observed_wrapper_width(ev).is_none()
             || f.offset != 0
-            || f.length_bytes == 0
+            || f.length_bytes.is_none_or(|n| n == 0)
             || ![DETAIL, IDENTITY]
                 .into_iter()
                 .all(|i| complete_zero(&f.quality[i]))
@@ -188,7 +188,7 @@ impl GapTracker {
                 evidence_id: f.evidence_id.clone(),
                 entry: f.observed_start,
                 exit: f.observed_end,
-                length: f.length_bytes,
+                length: f.length_bytes?,
                 success: f.native_result? == 0,
             },
         ))
@@ -454,7 +454,7 @@ mod tests {
         ev.fact.generation = 1;
         ev.fact.object_token.present = true;
         ev.fact.object_token.value = Some(token.to_string());
-        ev.fact.length_bytes = 4096;
+        ev.fact.length_bytes = Some(4096);
         ev.fact.quality = example_quality();
         ev
     }
@@ -533,7 +533,7 @@ mod tests {
                 4 => v.observe(&a),
                 5 => b.fact.observed_start = 0,
                 6 => b.source_correlation = "heuristic".to_string(),
-                7 => b.fact.length_bytes *= 2,
+                7 => b.fact.length_bytes = b.fact.length_bytes.map(|n| n * 2),
                 8 => b = callback("restore", 140, 180, 0, "lt-7"),
                 9 => b.fact.evidence_id = a.fact.evidence_id.clone(),
                 _ => unreachable!(),

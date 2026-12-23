@@ -69,7 +69,8 @@ struct LiveMapping {
     device: String,
     has_device: bool,
     map_ts: u64,
-    mapped_bytes: u64,
+    // `None` for a mapping of unknown size.
+    mapped_bytes: Option<u64>,
     // Opt-in extent-time uses stricter endpoint evidence than the
     // older mapping metrics. Do not infer this from an opaque ID alone.
     extent_generation: Option<NonZeroU64>,
@@ -129,6 +130,7 @@ struct DeviceCopy {
     allocations: u64,
     mapped: u64,
     mapped_overflow: bool,
+    unknown_sizes: usize,
     o2b: u64,
     o2b_overflow: bool,
     b2o: u64,
@@ -189,6 +191,7 @@ pub struct MappingTracker<
     failed: u64,
     mapped_total: u64,
     mapped_overflow: bool,
+    unknown_sizes: usize,
     o2b: u64,
     o2b_overflow: bool,
     b2o: u64,
@@ -261,6 +264,7 @@ impl<
             failed: 0,
             mapped_total: 0,
             mapped_overflow: false,
+            unknown_sizes: 0,
             o2b: 0,
             o2b_overflow: false,
             b2o: 0,
@@ -699,16 +703,18 @@ impl<
         }
         self.note_peak_order(true, ev.ts_ns);
         let mapping = ev.map_result.mapping_id.clone();
-        let mut mapped = 0u64;
-        if ev.map_result.has_mapped_bytes {
-            mapped = ev.map_result.mapped_bytes;
-        }
+        let known = ev
+            .map_result
+            .has_mapped_bytes
+            .then_some(ev.map_result.mapped_bytes);
+        let mapped = known.unwrap_or(0);
         if self.live.contains_key(&mapping) || self.retired.contains_key(&mapping) {
             self.invalidate_live(&format!("Duplicate mapping identity {mapping}"));
             return Ok(());
         }
         self.allocations =
             checked_add(self.allocations, 1).map_err(|e| MappingError::new(e.message))?;
+        self.unknown_sizes += usize::from(known.is_none());
         match checked_add(self.mapped_total, mapped) {
             Ok(v) => self.mapped_total = v,
             Err(_) => {
@@ -724,6 +730,7 @@ impl<
         {
             acc.allocations =
                 checked_add(acc.allocations, 1).map_err(|e| MappingError::new(e.message))?;
+            acc.unknown_sizes += usize::from(known.is_none());
             match checked_add(acc.mapped, mapped) {
                 Ok(v) => acc.mapped = v,
                 Err(_) => acc.mapped_overflow = true,
@@ -754,7 +761,7 @@ impl<
                 device: dev,
                 has_device: has_dev,
                 map_ts: ev.ts_ns,
-                mapped_bytes: mapped,
+                mapped_bytes: known,
                 extent_generation,
             },
         );
@@ -896,10 +903,11 @@ impl<
         }
         let rec = self.live.remove(&mapping).unwrap_or_default();
         self.remember_retired(&mapping);
-        if rec.mapped_bytes > self.live_bytes {
+        let mapped = rec.mapped_bytes.unwrap_or(0);
+        if mapped > self.live_bytes {
             self.invalidate_live("Live-byte accounting fault");
         } else {
-            self.live_bytes -= rec.mapped_bytes;
+            self.live_bytes -= mapped;
         }
         if ev.ts_ns < rec.map_ts {
             self.uncertain_closes += 1;
@@ -913,12 +921,12 @@ impl<
         // Completed byte-time: exact under any interleaving, since
         // each mapping carries its own provable duration.
         let dur_us = dur / 1000;
-        if dur_us > 0 && rec.mapped_bytes > 0 {
-            let limit = u64::MAX / rec.mapped_bytes;
+        if dur_us > 0 && mapped > 0 {
+            let limit = u64::MAX / mapped;
             if dur_us > limit {
                 self.latch_byte_us_overflow();
             } else {
-                self.add_byte_us(rec.mapped_bytes * dur_us);
+                self.add_byte_us(mapped * dur_us);
             }
         }
         match checked_add(self.lifetime_total, dur) {
@@ -948,7 +956,7 @@ impl<
                         && release.wire_identity == "known",
                 );
                 if end_generation == Some(generation) {
-                    self.extent_tail.record(rec.mapped_bytes, dur, at_threshold);
+                    self.extent_tail.record(mapped, dur, at_threshold);
                 }
             }
         }
@@ -1450,6 +1458,16 @@ impl<
         Ok(())
     }
 
+    /// Why a byte total is withheld, when a mapping in it has no known size.
+    fn unknown_size_note(unknown: usize) -> Option<String> {
+        (unknown > 0).then(|| {
+            format!(
+                "{} of unknown size; bytes withheld, a sum would be too small.",
+                plural(unknown, "mapping", "mappings")
+            )
+        })
+    }
+
     fn oldest_open_ts(&self) -> u64 {
         // Minimum map timestamp over live mappings; 0 when none.
         self.live.values().map(|r| r.map_ts).min().unwrap_or(0)
@@ -1498,7 +1516,9 @@ impl<
                 "Map failures; no mapping created.",
                 overlay_detail_loss,
             ));
-            if self.mapped_overflow {
+            if let Some(why) = Self::unknown_size_note(self.unknown_sizes) {
+                out.push(self.missing("mapped_bytes_total", "bytes", &scope, &why));
+            } else if self.mapped_overflow {
                 out.push(self.missing(
                     "mapped_bytes_total",
                     "bytes",
@@ -1641,17 +1661,26 @@ impl<
                 no_state,
             ));
         } else {
-            out.push(self.valued(
-                "live_observed_allocation_bytes",
-                "bytes",
-                self.live_bytes,
-                "gauge",
-                false,
-                0,
-                &scope,
-                "Mapped bytes still open at the horizon.",
-                overlay_detail_loss,
-            ));
+            let open_unknown = self
+                .live
+                .values()
+                .filter(|rec| rec.mapped_bytes.is_none())
+                .count();
+            if let Some(why) = Self::unknown_size_note(open_unknown) {
+                out.push(self.missing("live_observed_allocation_bytes", "bytes", &scope, &why));
+            } else {
+                out.push(self.valued(
+                    "live_observed_allocation_bytes",
+                    "bytes",
+                    self.live_bytes,
+                    "gauge",
+                    false,
+                    0,
+                    &scope,
+                    "Mapped bytes still open at the horizon.",
+                    overlay_detail_loss,
+                ));
+            }
             out.push(self.valued(
                 "open_mappings",
                 "count",
@@ -1683,6 +1712,13 @@ impl<
                             "releases without an observed map"
                         )
                     ),
+                ));
+            } else if let Some(why) = Self::unknown_size_note(self.unknown_sizes) {
+                out.push(self.missing(
+                    "peak_live_observed_allocation_bytes",
+                    "bytes",
+                    &scope,
+                    &why,
                 ));
             } else {
                 out.push(self.valued(
@@ -1922,6 +1958,14 @@ impl<
                 "Open mappings need a horizon for byte-time; completed mappings alone would undercount.",
             );
         }
+        if let Some(why) = Self::unknown_size_note(self.unknown_sizes) {
+            return self.missing(
+                "allocation_byte_microseconds",
+                "byte_microseconds",
+                scope,
+                &why,
+            );
+        }
         if self.byte_us_overflow {
             return self.missing(
                 "allocation_byte_microseconds",
@@ -1937,10 +1981,11 @@ impl<
                     continue;
                 }
                 let open_us = (horizon_ns - rec.map_ts) / 1000;
-                if open_us == 0 || rec.mapped_bytes == 0 {
+                let mapped = rec.mapped_bytes.unwrap_or(0);
+                if open_us == 0 || mapped == 0 {
                     continue;
                 }
-                let limit = u64::MAX / rec.mapped_bytes;
+                let limit = u64::MAX / mapped;
                 if open_us > limit {
                     return self.missing(
                         "allocation_byte_microseconds",
@@ -1949,7 +1994,7 @@ impl<
                         "Allocation byte-time exceeds u64 range; value withheld.",
                     );
                 }
-                match checked_add(total, rec.mapped_bytes * open_us) {
+                match checked_add(total, mapped * open_us) {
                     Ok(v) => total = v,
                     Err(_) => {
                         return self.missing(
@@ -2051,6 +2096,13 @@ impl<
                     String::new(),
                     "No map_result events in this capture.".to_string(),
                 )
+            } else if let Some(why) = Self::unknown_size_note(acc.unknown_sizes) {
+                (
+                    "unavailable".to_string(),
+                    "unavailable".to_string(),
+                    String::new(),
+                    why,
+                )
             } else if acc.mapped_overflow {
                 (
                     "unavailable".to_string(),
@@ -2068,7 +2120,7 @@ impl<
             };
             out.push(Metric {
                 name: "mapped_bytes_total".to_string(),
-                has_value: self.saw_map && !acc.mapped_overflow,
+                has_value: self.saw_map && !acc.mapped_overflow && acc.unknown_sizes == 0,
                 value: acc.mapped,
                 unit: "bytes".to_string(),
                 confidence: "high".to_string(),
@@ -2267,6 +2319,29 @@ mod tests {
 
     fn global<'a>(metrics: &'a [Metric], name: &str) -> &'a Metric {
         find(metrics, name, "")
+    }
+
+    #[test]
+    fn a_mapping_of_unknown_size_withholds_every_byte_total() {
+        let mut fold: MappingTracker = MappingTracker::new();
+        let mut unsized_map = map("op-1", true, "gen-1", 0, 1000, 1);
+        unsized_map.map_result.has_mapped_bytes = false;
+        unsized_map.map_result.mapped_bytes_reason = "scatter-list-too-long".to_string();
+        fold.consume(&unsized_map).unwrap();
+        fold.consume(&map("op-2", true, "gen-2", 4096, 1000, 2))
+            .unwrap();
+        let metrics = fold.metrics_horizon("test window", 5000, false).unwrap();
+        for name in [
+            "mapped_bytes_total",
+            "live_observed_allocation_bytes",
+            "peak_live_observed_allocation_bytes",
+            "allocation_byte_microseconds",
+        ] {
+            let metric = global(&metrics, name);
+            assert!(!metric.has_value, "{name} is withheld");
+            assert!(metric.notes.contains("1 mapping of unknown size"), "{name}");
+        }
+        assert_eq!(global(&metrics, "open_mappings").value, 2);
     }
 
     fn gen_map(generation: u64, extent: u64, ts: u64, seq: u64) -> Event {

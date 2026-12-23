@@ -4130,8 +4130,15 @@ impl Collector {
                             let generation = Self::dma_wire_generation(token);
                             ev.map_result.has_mapping_id = true;
                             ev.map_result.mapping_id = format!("gen-{generation}");
-                            ev.map_result.has_mapped_bytes = true;
-                            ev.map_result.mapped_bytes = completion.size_bytes;
+                            match completion.size_bytes {
+                                Ok(size) => {
+                                    ev.map_result.has_mapped_bytes = true;
+                                    ev.map_result.mapped_bytes = size;
+                                }
+                                Err(reason) => {
+                                    ev.map_result.mapped_bytes_reason = reason.to_string();
+                                }
+                            }
                             if operation.attempt.is_none() {
                                 // Unlinked success: the wire
                                 // path mints the mapping.

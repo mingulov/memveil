@@ -472,7 +472,7 @@ fn project_swap_fact_carries_backing_state() {
     assert_eq!(fact.epoch, 0);
     assert_eq!(fact.generation, 0);
     assert_eq!(fact.offset, 0);
-    assert_eq!(fact.length_bytes, 0);
+    assert_eq!(fact.length_bytes, Some(0));
 }
 
 #[test]

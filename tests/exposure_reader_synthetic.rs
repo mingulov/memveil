@@ -124,7 +124,7 @@ fn mixed() -> (Session, Vec<Event>) {
         fact.semantics = semantics.to_string();
         fact.object_token = Default::default();
         fact.generation = 0;
-        fact.length_bytes = 0;
+        fact.length_bytes = Some(0);
         fact.observed_start = ts;
         fact.observed_end = ts;
         events.push(Event {

@@ -56,7 +56,7 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
             fact.direction = "none".into();
             fact.object_token = Default::default();
             fact.generation = 0;
-            fact.length_bytes = 0;
+            fact.length_bytes = Some(0);
             fact.caller_class = "egress-scanner".into();
             fact.observed_start = at;
             fact.observed_end = at;

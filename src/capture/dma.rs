@@ -6,18 +6,23 @@
 //! kernels that map physical ranges directly, emit MVDM v1 records on
 //! the `mv_dma` ring, and this module loads, attaches, polls,
 //! decodes, and closes that source. Queue identity reads through
-//! three host-resolved member offsets; outer completions resolve
+//! host-resolved member offsets, like the parts of a scatter-list
+//! entry; outer completions resolve
 //! through the [`crate::capture::dma_ledger`] pre-pass join with
 //! bounce-attempt evidence. Emission bans hold end to end:
 //! NO_ADDRESSES (tokens, counts, and sizes only), NO_FRAMES,
 //! NO_TASK_NAMES, NO_DEVICE_NAMES.
 
-use super::dma_ledger::{OpCompletion, QueueObservation};
+use super::dma_ledger::{
+    DM_SIZE_ENDED, DM_SIZE_TOO_LONG, DM_SIZE_UNREAD, OpCompletion, OpSize, QueueObservation,
+};
 use crate::bpf::attach::{AttachKind, AttachSpec, dma_phys_specs};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
-use crate::platform::btf::{btf_funcs_present, read_btf_func_sig, resolve_btf_member};
+use crate::platform::btf::{
+    btf_funcs_present, read_btf_func_sig, resolve_btf_member, resolve_btf_type,
+};
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
 use crate::platform::profiles::{frozen_sig_matches, read_live_btf};
@@ -29,10 +34,10 @@ use aya::programs::fexit::FExitLinkId;
 use aya::programs::{FEntry, FExit};
 use aya::{Btf, Ebpf, EbpfLoader};
 use memveil_ebpf_common::{
-    Dma, MV_DMA_FLAG_DIRECT, MV_DMA_FLAG_NUM_SATURATED, MV_DMA_OP_ALLOC, MV_DMA_OP_FREE,
-    MV_DMA_OP_MAP, MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE, MV_DMA_QUEUE_RETIRE, MV_DMA_QUEUE_USE,
-    MV_DMA_USE_ADD, MV_DMA_USE_COMPLETE, MV_DMA_USE_KICK, MV_DMA_USE_NOTIFY, decode_dma,
-    mv_dm_offset_usable,
+    Dma, MV_DMA_FLAG_DIRECT, MV_DMA_FLAG_NUM_SATURATED, MV_DMA_FLAG_SIZE, MV_DMA_OP_ALLOC,
+    MV_DMA_OP_FREE, MV_DMA_OP_MAP, MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE, MV_DMA_QUEUE_RETIRE,
+    MV_DMA_QUEUE_USE, MV_DMA_SIZE_SHIFT, MV_DMA_USE_ADD, MV_DMA_USE_COMPLETE, MV_DMA_USE_KICK,
+    MV_DMA_USE_NOTIFY, MV_SG_ENDED, MV_SG_LONG, MV_SG_WHOLE, decode_dma, mv_dm_offset_usable,
 };
 use std::time::{Duration, Instant};
 
@@ -165,8 +170,8 @@ const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
 
 /// Declared non-per-CPU charge in bytes: control 52,
 /// counts 240, sequence key 4, tasks 196608, ops 294912,
-/// queues 40960, devs 24576, ring 8388608, offsets 36.
-pub const DMA_MAPS_NONPERCPU: u64 = 8945996;
+/// queues 40960, devs 24576, ring 8388608, offsets 72.
+pub const DMA_MAPS_NONPERCPU: u64 = 8946032;
 /// Declared per-CPU charge in bytes per CPU: one u64 sequence slot.
 pub const DMA_PERCPU_BYTES_PER_CPU: u64 = 8;
 /// Most observations retained per capture; completions past it are sampled.
@@ -193,7 +198,7 @@ pub const EXPECTED_DM_MAPS: [(&str, u32, u32, u32, u32); 9] = [
     ("mv_dm_queues", BPF_MAP_TYPE_HASH, 8, 32, 1024),
     ("mv_dm_devs", BPF_MAP_TYPE_HASH, 8, 16, 1024),
     ("mv_dma", BPF_MAP_TYPE_RINGBUF, 0, 0, 8388608),
-    ("mv_dm_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 3),
+    ("mv_dm_offs", BPF_MAP_TYPE_ARRAY, 4, 8, DMA_OFFSETS as u32),
 ];
 
 /// Counter indices in probe order.
@@ -320,6 +325,16 @@ pub enum DmaObservation {
     Op(OpCompletion),
 }
 
+/// The size of one map or unmap, or why the probe did not read it whole.
+fn op_size(record: &Dma) -> OpSize {
+    match (record.flags & MV_DMA_FLAG_SIZE) >> MV_DMA_SIZE_SHIFT {
+        MV_SG_WHOLE => Ok(record.idem),
+        MV_SG_LONG => Err(DM_SIZE_TOO_LONG),
+        MV_SG_ENDED => Err(DM_SIZE_ENDED),
+        _ => Err(DM_SIZE_UNREAD),
+    }
+}
+
 /// Normalize one decoded wire record into a resolver
 /// observation. Undecodable kinds, directions, and
 /// use-site codes normalize to `None`: the caller counts
@@ -371,7 +386,7 @@ pub fn normalize_dma(record: &Dma, ordinal: u64) -> Option<DmaObservation> {
                 token: record.token,
                 dev_token: 0,
                 kind: record.kind,
-                size_bytes: record.idem,
+                size_bytes: op_size(record),
                 dir: record.dir,
                 nents: if record.kind == MV_DMA_OP_MAP || record.kind == MV_DMA_OP_UNMAP {
                     record.num_or_nents
@@ -514,7 +529,7 @@ struct NativeSession {
 }
 
 /// One member-offset requirement: the BTF struct, member,
-/// and expected bit size for one queue-identity offset.
+/// and expected bit size for one probe offset.
 struct MemberNeed {
     /// BTF struct name.
     aggregate: &'static str,
@@ -524,9 +539,9 @@ struct MemberNeed {
     bits: i64,
 }
 
-/// The three frozen queue-identity resolution legs, in
-/// `mv_dm_offs` slot order.
-const MEMBER_NEEDS: [MemberNeed; 3] = [
+/// The member legs, in `mv_dm_offs` slot order: queue identity,
+/// then the two parts of a scatter-list entry.
+const MEMBER_NEEDS: [MemberNeed; 5] = [
     MemberNeed {
         aggregate: "virtqueue",
         member: "index",
@@ -542,34 +557,82 @@ const MEMBER_NEEDS: [MemberNeed; 3] = [
         member: "index",
         bits: 32,
     },
+    MemberNeed {
+        aggregate: SG_ENTRY,
+        member: "page_link",
+        bits: 64,
+    },
+    MemberNeed {
+        aggregate: SG_ENTRY,
+        member: "length",
+        bits: 32,
+    },
 ];
+/// The kernel's scatter-list entry; its size fills the last slot.
+const SG_ENTRY: &str = "scatterlist";
+/// Probe offset slots: the members, then the size of one entry.
+pub const DMA_OFFSETS: usize = MEMBER_NEEDS.len() + 1;
 
-/// Resolve the three queue-identity byte offsets from BTF data.
-/// Each member must exist with the frozen bit size at a
-/// byte-aligned bit offset, and each byte offset must pass
-/// the shared usability rule (`mv_dm_offset_usable`: below
-/// 4096 and 4-aligned, byte 0 usable).
-pub fn resolve_dma_offsets(data: &[u8]) -> Option<[u64; 3]> {
-    let mut out = [0u64; 3];
-    for (i, need) in MEMBER_NEEDS.iter().enumerate() {
-        let resolved = resolve_btf_member(data, need.aggregate, need.member);
-        if !resolved.ok {
-            return None;
-        }
-        if resolved.bit_size != need.bits || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0
-        {
-            return None;
-        }
-        let offset = (resolved.bit_offset / 8) as u64;
-        if !mv_dm_offset_usable(offset) {
-            return None;
-        }
-        out[i] = offset;
-    }
-    Some(out)
+/// Why the probe offsets did not resolve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffsetRefusal {
+    /// True when the BTF itself was not usable.
+    pub unknown: bool,
+    /// What is missing, by name.
+    pub reason: String,
 }
 
-/// One preflight verdict: the three offsets or a typed refusal.
+/// Resolve the probe offsets from BTF data, or name what is missing.
+/// Each member must exist with the expected bit size at a byte
+/// offset that passes the shared usability rule
+/// (`mv_dm_offset_usable`: below 4096 and 4-aligned, byte 0 usable).
+pub fn resolve_dma_offsets(data: &[u8]) -> Result<[u64; DMA_OFFSETS], OffsetRefusal> {
+    let refuse = |unknown, what: String| OffsetRefusal {
+        unknown,
+        reason: format!("dma offsets unavailable: {what}"),
+    };
+    let mut out = [0u64; DMA_OFFSETS];
+    for (slot, need) in out.iter_mut().zip(&MEMBER_NEEDS) {
+        let name = format!("{}.{}", need.aggregate, need.member);
+        let resolved = resolve_btf_member(data, need.aggregate, need.member);
+        if resolved.ambiguous {
+            return Err(refuse(false, format!("{name} ambiguous")));
+        }
+        if !resolved.ok {
+            return Err(refuse(true, resolved.message));
+        }
+        if resolved.bitfield {
+            return Err(refuse(false, format!("{name} is a bitfield")));
+        }
+        if !resolved.found {
+            return Err(refuse(false, format!("{name} not found")));
+        }
+        if resolved.bit_size != need.bits {
+            return Err(refuse(false, format!("{name} size {}", resolved.bit_size)));
+        }
+        let offset = u64::try_from(resolved.bit_offset / 8).unwrap_or(u64::MAX);
+        if resolved.bit_offset % 8 != 0 || !mv_dm_offset_usable(offset) {
+            return Err(refuse(false, format!("{name} offset unusable")));
+        }
+        *slot = offset;
+    }
+    let entry = resolve_btf_type(data, SG_ENTRY, "struct");
+    if entry.ambiguous {
+        return Err(refuse(false, format!("struct {SG_ENTRY} ambiguous")));
+    }
+    if !entry.ok {
+        return Err(refuse(true, entry.message));
+    }
+    let size = u64::try_from(entry.bit_size / 8).unwrap_or(0);
+    // An entry holds both parts, at the alignment of its pointer.
+    if size < (out[3] + 8).max(out[4] + 4) || size % 8 != 0 || !mv_dm_offset_usable(size) {
+        return Err(refuse(false, format!("struct {SG_ENTRY} size {size}")));
+    }
+    out[DMA_OFFSETS - 1] = size;
+    Ok(out)
+}
+
+/// One preflight verdict: the offsets or a typed refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreflightVerdict {
     /// True when the offsets resolved and bind.
@@ -577,7 +640,7 @@ pub struct PreflightVerdict {
     /// Always false: dma preflight never reports unknown.
     pub unknown: bool,
     /// Resolved offsets in slot order.
-    pub offsets: [u64; 3],
+    pub offsets: [u64; DMA_OFFSETS],
     /// Entry points of this kernel that no hook will record.
     pub unrecorded: Vec<String>,
     /// Refusal reason when not ok.
@@ -621,21 +684,21 @@ pub fn check_dma_object_geometry(elf: &[u8]) -> bool {
 
 /// Passive preflight under one evidence root: the embedded
 /// object must be present and parse at the frozen
-/// geometry, and the three queue-identity members must
+/// geometry, and the offsets that the probe reads must
 /// resolve from the root BTF. Admission refuses case (i)
 /// on any failure; the resolved offsets carry into the loader.
 pub(crate) fn dma_preflight(root: &str, scope: DmaScope) -> PreflightVerdict {
     let refused_verdict = |reason: String| PreflightVerdict {
         ok: false,
         unknown: false,
-        offsets: [0; 3],
+        offsets: [0; DMA_OFFSETS],
         unrecorded: Vec::new(),
         reason,
     };
     let unknown_verdict = |reason: String| PreflightVerdict {
         ok: false,
         unknown: true,
-        offsets: [0; 3],
+        offsets: [0; DMA_OFFSETS],
         unrecorded: Vec::new(),
         reason,
     };
@@ -665,55 +728,21 @@ pub(crate) fn dma_preflight(root: &str, scope: DmaScope) -> PreflightVerdict {
         return PreflightVerdict {
             ok: true,
             unknown: false,
-            offsets: [0; 3],
+            offsets: [0; DMA_OFFSETS],
             unrecorded,
             reason: String::new(),
         };
     }
-    for need in MEMBER_NEEDS {
-        let resolved = resolve_btf_member(&btf, need.aggregate, need.member);
-        if !resolved.ok {
-            return unknown_verdict(format!("dma offsets unavailable: {}", resolved.message));
-        }
-        if resolved.ambiguous {
-            return refused_verdict(format!(
-                "dma offsets unavailable: {}.{} ambiguous",
-                need.aggregate, need.member
-            ));
-        }
-        if resolved.bitfield {
-            return refused_verdict(format!(
-                "dma offsets unavailable: {}.{} is a bitfield",
-                need.aggregate, need.member
-            ));
-        }
-        if !resolved.found {
-            return refused_verdict(format!(
-                "dma offsets unavailable: {}.{} not found",
-                need.aggregate, need.member
-            ));
-        }
-        if resolved.bit_size != need.bits || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0
-        {
-            return refused_verdict(format!(
-                "dma offsets unavailable: {}.{} size {}",
-                need.aggregate, need.member, resolved.bit_size
-            ));
-        }
-    }
-    // The checks above leave only the usability rule:
-    // resolve_dma_offsets enforces the same shared
-    // definition the probe enforces, so a present but
-    // unusable member refuses here before loading.
     match resolve_dma_offsets(&btf) {
-        Some(offsets) => PreflightVerdict {
+        Ok(offsets) => PreflightVerdict {
             ok: true,
             unknown: false,
             offsets,
             unrecorded,
             reason: String::new(),
         },
-        None => refused_verdict("dma offsets unavailable: member unusable".to_string()),
+        Err(refusal) if refusal.unknown => unknown_verdict(refusal.reason),
+        Err(refusal) => refused_verdict(refusal.reason),
     }
 }
 
@@ -728,7 +757,7 @@ pub struct NativeDma {
     /// Object bytes to load at prepare.
     elf: Vec<u8>,
     /// Checked offsets carried from admission preflight.
-    preflighted_offsets: Option<[u64; 3]>,
+    preflighted_offsets: Option<[u64; DMA_OFFSETS]>,
     /// The admitted program set; full is the default.
     scope: DmaScope,
     /// Entry points left unrecorded, known once attached.
@@ -757,7 +786,7 @@ impl NativeDma {
     /// Carry the admission-preflighted offsets into the
     /// loader: prepare writes them verbatim instead of
     /// re-resolving.
-    pub fn set_preflighted_offsets(&mut self, offsets: [u64; 3]) {
+    pub fn set_preflighted_offsets(&mut self, offsets: [u64; DMA_OFFSETS]) {
         self.preflighted_offsets = Some(offsets);
     }
 
@@ -776,15 +805,15 @@ impl NativeDma {
         }
     }
 
-    /// Resolve the queue-identity byte offsets from live
+    /// Resolve the probe offsets from live
     /// BTF: the carried preflight values when admission
     /// set them, else a live re-resolution.
-    fn member_offsets(&self) -> Option<[u64; 3]> {
+    fn member_offsets(&self) -> Option<[u64; DMA_OFFSETS]> {
         if let Some(offsets) = self.preflighted_offsets {
             return Some(offsets);
         }
         let data = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES).ok()?;
-        resolve_dma_offsets(&data)
+        resolve_dma_offsets(&data).ok()
     }
 
     /// Detach every live link in reverse order.
@@ -1548,7 +1577,7 @@ mod tests {
         }
         assert_eq!(EXPECTED_DM_MAPS.len(), 9);
         assert_eq!(nonpercpu, DMA_MAPS_NONPERCPU);
-        assert_eq!(nonpercpu, 8945996);
+        assert_eq!(nonpercpu, 8946032);
         assert_eq!(percpu_per_cpu, DMA_PERCPU_BYTES_PER_CPU);
         assert_eq!(percpu_per_cpu, 8);
     }
@@ -2051,7 +2080,7 @@ mod tests {
         match op {
             DmaObservation::Op(completion) => {
                 assert_eq!(completion.token, 9);
-                assert_eq!(completion.size_bytes, 4096);
+                assert_eq!(completion.size_bytes, Ok(4096));
                 assert_eq!(completion.dir, 1);
             }
             DmaObservation::Queue(_) => panic!("op kind decodes as queue"),
@@ -2063,6 +2092,102 @@ mod tests {
         bad.kind = MV_DMA_QUEUE_USE;
         bad.num_or_nents = 9;
         assert!(decode_observation(&encode_dma(&bad), 3).is_none());
+    }
+
+    #[test]
+    fn unknown_sizes_keep_their_reason() {
+        for (why, reason) in [
+            (MV_SG_LONG, "scatter-list-too-long"),
+            (MV_SG_ENDED, "scatter-list-ended-early"),
+            (3, "scatter-list-unreadable"),
+        ] {
+            let mut record = sample_op();
+            record.flags = why << MV_DMA_SIZE_SHIFT;
+            record.idem = 0;
+            let Some(DmaObservation::Op(op)) = decode_observation(&encode_dma(&record), 0) else {
+                panic!("an operation of unknown size is kept");
+            };
+            assert_eq!(op.size_bytes, Err(reason));
+        }
+    }
+
+    /// Minimal BTF with the five members, the two of a scatter-list entry
+    /// at the given bytes, in an entry of `size` bytes. `rename` hides one.
+    fn offsets_btf(link: u32, length: u32, size: u32, rename: &str) -> Vec<u8> {
+        let mut strings = vec![0u8];
+        let mut name = |text: &str| {
+            let at = strings.len() as u32;
+            let text = if text == rename { "other" } else { text };
+            strings.extend_from_slice(text.as_bytes());
+            strings.push(0);
+            at
+        };
+        let mut types: Vec<u32> = Vec::new();
+        types.extend([name("unsigned int"), 1 << 24, 4, 32]);
+        types.extend([name("long unsigned int"), 1 << 24, 8, 64]);
+        for (aggregate, bytes, members) in [
+            ("virtqueue", 40, [("index", 1, 32), ("vdev", 2, 24)]),
+            ("virtio_device", 16, [("index", 1, 0), ("id", 1, 4)]),
+            (
+                "scatterlist",
+                size,
+                [("page_link", 2, link), ("length", 1, length)],
+            ),
+        ] {
+            types.extend([name(aggregate), (4 << 24) | 2, bytes]);
+            for (member, ty, at) in members {
+                types.extend([name(member), ty, at * 8]);
+            }
+        }
+        let type_len = (types.len() * 4) as u32;
+        let mut out = vec![0x9F, 0xEB, 1, 0];
+        for word in [24, 0, type_len, type_len, strings.len() as u32] {
+            out.extend_from_slice(&u32::to_le_bytes(word));
+        }
+        for word in types {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out.extend_from_slice(&strings);
+        out
+    }
+
+    #[test]
+    fn scatter_list_layout_comes_from_the_running_kernel() {
+        for size in [24, 32] {
+            assert_eq!(
+                resolve_dma_offsets(&offsets_btf(0, 12, size, "")),
+                Ok([32, 24, 0, 0, 12, u64::from(size)])
+            );
+        }
+        assert_eq!(
+            resolve_dma_offsets(&offsets_btf(8, 20, 40, "")),
+            Ok([32, 24, 0, 8, 20, 40])
+        );
+    }
+
+    #[test]
+    fn a_missing_scatter_list_part_is_named() {
+        for (btf, reason) in [
+            (
+                offsets_btf(0, 12, 32, "page_link"),
+                "dma offsets unavailable: scatterlist.page_link not found",
+            ),
+            (
+                offsets_btf(0, 12, 32, "length"),
+                "dma offsets unavailable: scatterlist.length not found",
+            ),
+            (
+                offsets_btf(0, 12, 32, "scatterlist"),
+                "dma offsets unavailable: scatterlist.page_link not found",
+            ),
+            (
+                offsets_btf(0, 12, 12, ""),
+                "dma offsets unavailable: struct scatterlist size 12",
+            ),
+        ] {
+            let refusal = resolve_dma_offsets(&btf).expect_err(reason);
+            assert_eq!((refusal.unknown, refusal.reason.as_str()), (false, reason));
+        }
     }
 
     #[test]

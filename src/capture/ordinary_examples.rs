@@ -557,7 +557,7 @@ fn native_virtio_positive_partial_source_channels() {
             .filter(|ev| ev.has_fact && ev.fact.kind == DM_FACT_QUEUE_USE_WINDOW)
             .collect();
         assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].fact.length_bytes, 2);
+        assert_eq!(saved[0].fact.length_bytes, Some(2));
     }
 }
 
@@ -630,7 +630,7 @@ fn native_virtio_hook_mix_discriminates_equal_retained_totals() {
     }
     assert_eq!(windows.len(), 2);
     assert_eq!(windows[0], windows[1]);
-    assert_eq!(windows[0].length_bytes, 4);
+    assert_eq!(windows[0].length_bytes, Some(4));
     assert_eq!(seals[0].0, seals[1].0, "stored event streams are unchanged");
     assert_ne!(
         seals[0].1, seals[1].1,
@@ -1039,7 +1039,7 @@ fn native_ordinary_examples() {
                 .iter()
                 .find(|e| e.kind == "exposure_fact" && e.fact.kind == "queue-use-window")
                 .expect("one active generation");
-            assert_eq!(uses.fact.length_bytes, 3);
+            assert_eq!(uses.fact.length_bytes, Some(3));
             &[
                 ("map-to-device-bounced", 1),
                 ("map-from-device-direct", 1),

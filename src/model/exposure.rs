@@ -885,8 +885,11 @@ pub struct ExposureFact {
     pub generation: u64,
     /// Byte offset in the source namespace.
     pub offset: u64,
-    /// Requested length; effective length stays separate.
-    pub length_bytes: u64,
+    /// Requested length, or `None` when unknown; effective length stays
+    /// separate.
+    pub length_bytes: Option<u64>,
+    /// Typed reason, required exactly when the length is null.
+    pub length_bytes_reason: String,
     /// Signed native result, or `None` when unobservable.
     pub native_result: Option<i64>,
     /// Typed reason, required exactly when the result is null.
@@ -938,7 +941,8 @@ impl ExposureFact {
             },
             generation: 1,
             offset: 0,
-            length_bytes: 4096,
+            length_bytes: Some(4096),
+            length_bytes_reason: String::new(),
             native_result: Some(0),
             native_result_reason: String::new(),
             caller_class: "allocator".to_string(),
@@ -967,6 +971,12 @@ impl ExposureFact {
         self.object_token.validate_shape("object_token")?;
         if let Some(token) = self.object_token.value.as_ref() {
             check_id("object_token", token)?;
+        }
+        if self.length_bytes.is_none() == self.length_bytes_reason.is_empty() {
+            return Err(ExposureError::new("length_bytes", "reason shape"));
+        }
+        if !self.length_bytes_reason.is_empty() {
+            check_id("length_bytes_reason", &self.length_bytes_reason)?;
         }
         let null_result = self.native_result.is_none();
         if null_result != !self.native_result_reason.is_empty() {

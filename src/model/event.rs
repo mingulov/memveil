@@ -61,6 +61,8 @@ pub struct MapResult {
     pub has_mapped_bytes: bool,
     /// The mapped length; zero unless `has_mapped_bytes`.
     pub mapped_bytes: u64,
+    /// Why the length of a successful map is unknown; empty otherwise.
+    pub mapped_bytes_reason: String,
     /// True when a wire generation was reported.
     pub has_wire_generation: bool,
     /// The wire generation; zero unless `has_wire_generation`.
@@ -430,7 +432,11 @@ fn parse_bounce(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationErr
     Ok(())
 }
 
-fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
+fn parse_map_result(
+    scan: &mut Scanner,
+    out: &mut Event,
+    version: &str,
+) -> Result<(), ValidationError> {
     scan.begin_object("map_result")?;
     let mut has_op = false;
     let mut has_success = false;
@@ -487,6 +493,12 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
                     out.map_result.has_mapped_bytes = true;
                 }
                 has_bytes = true;
+            } else if key == "mapped_bytes_reason" && version == EXPOSURE_EVENT_VERSION {
+                if !out.map_result.mapped_bytes_reason.is_empty() {
+                    return Err(ValidationError::new("mapped_bytes_reason", "duplicate"));
+                }
+                out.map_result.mapped_bytes_reason =
+                    parse_id_field(scan, "map_result.mapped_bytes_reason")?;
             } else if key == "wire_generation" {
                 if has_wgen {
                     return Err(ValidationError::new("wire_generation", "duplicate"));
@@ -542,10 +554,16 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
                 "success lacks mapping_id",
             ));
         }
-        if !out.map_result.has_mapped_bytes {
+        if !out.map_result.has_mapped_bytes && out.map_result.mapped_bytes_reason.is_empty() {
             return Err(ValidationError::new(
                 "map_result",
                 "success lacks mapped_bytes",
+            ));
+        }
+        if out.map_result.has_mapped_bytes && !out.map_result.mapped_bytes_reason.is_empty() {
+            return Err(ValidationError::new(
+                "map_result",
+                "known mapped_bytes carries a reason",
             ));
         }
     } else {
@@ -555,7 +573,7 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
                 "failure carries mapping_id",
             ));
         }
-        if out.map_result.has_mapped_bytes {
+        if out.map_result.has_mapped_bytes || !out.map_result.mapped_bytes_reason.is_empty() {
             return Err(ValidationError::new(
                 "map_result",
                 "failure carries mapped_bytes",
@@ -1588,8 +1606,9 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
     // peer_class 11, clock_domain 12, observed_interval 13,
     // semantics 14, quality 15, object_token 16,
     // object_token_reason 17, parent_operation_id 18,
-    // parent_operation_id_reason 19, native_result_reason 20.
-    let mut has = [false; 21];
+    // parent_operation_id_reason 19, native_result_reason 20,
+    // length_bytes_reason 21.
+    let mut has = [false; 22];
     if !object_is_empty(scan, "exposure_fact")? {
         loop {
             scan.skip_ws();
@@ -1617,6 +1636,7 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 "parent_operation_id" => 18,
                 "parent_operation_id_reason" => 19,
                 "native_result_reason" => 20,
+                "length_bytes_reason" => 21,
                 _ => return Err(ValidationError::new("exposure_fact", "unknown fact field")),
             };
             if has[slot] {
@@ -1632,7 +1652,10 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 5 => fact.direction = parse_id_field(scan, "fact.direction")?,
                 6 => fact.generation = parse_u64_field(scan, "fact.generation")?,
                 7 => fact.offset = parse_u64_field(scan, "fact.offset")?,
-                8 => fact.length_bytes = parse_u64_field(scan, "fact.length_bytes")?,
+                8 => {
+                    let m = parse_nullable_u64(scan, "fact.length_bytes")?;
+                    fact.length_bytes = m.has.then_some(m.value);
+                }
                 9 => {
                     let m = parse_nullable_int(scan, "fact.native_result")?;
                     if m.has {
@@ -1686,6 +1709,9 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                     }
                     fact.parent_operation_id.reason = reason;
                 }
+                21 => {
+                    fact.length_bytes_reason = parse_id_field(scan, "fact.length_bytes_reason")?;
+                }
                 _ => {
                     let reason = scan.parse_string("fact.native_result_reason")?;
                     if reason.is_empty() {
@@ -1725,7 +1751,7 @@ pub(crate) fn parse_data_span(
     if kind == "bounce_attempt" {
         parse_bounce(&mut scan, out)?;
     } else if kind == "map_result" {
-        parse_map_result(&mut scan, out)?;
+        parse_map_result(&mut scan, out, version)?;
     } else if kind == "unmap" {
         parse_unmap(&mut scan, out)?;
     } else if kind == "copy" {
@@ -2144,6 +2170,61 @@ mod tests {
         assert_eq!(second.fact.kind, "dax-entry");
         assert_eq!(second.fact.native_result, Some(-22));
         assert!(!second.fact.object_token.present);
+    }
+
+    #[test]
+    fn an_unknown_length_needs_a_reason() {
+        let line = lines_of(MAPPING_030)[1].to_string();
+        let at = line.find("\"length_bytes\"").expect("length field");
+        let end = at + line[at..].find(',').expect("next field");
+        let with = |text: &str| format!("{}{text}{}", &line[..at], &line[end..]);
+        let known = parse(&line).expect("known length").fact.length_bytes;
+        assert!(known.is_some());
+        let unknown = parse(&with(
+            "\"length_bytes\":null,\"length_bytes_reason\":\"scatter-list-too-long\"",
+        ))
+        .expect("unknown length parses");
+        assert_eq!(unknown.fact.length_bytes, None);
+        assert_eq!(unknown.fact.length_bytes_reason, "scatter-list-too-long");
+        for bad in [
+            "\"length_bytes\":null",
+            "\"length_bytes\":\"4096\",\"length_bytes_reason\":\"scatter-list-too-long\"",
+        ] {
+            assert_eq!(
+                err_of(&with(bad)),
+                ("length_bytes".to_string(), "reason shape".to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_exposure_line_leaves_a_mapped_size_unknown() {
+        let line = |version: &str, bytes: &str| {
+            format!(
+                "{{\"schema_version\":\"{version}\",\"session_id\":\"s\",\"seq\":\"1\",\"ts_ns\":\"5\",\
+                 \"kind\":\"map_result\",\"source\":{{\"hook\":\"h\",\"backend\":\"b\",\"profile_id\":\"p\",\
+                 \"measurement\":\"observed\",\"correlation\":\"direct\"}},\"data\":{{\"operation_id\":\"o\",\
+                 \"success\":true,\"mapping_id\":\"m\",\"return_code\":0,{bytes},\
+                 \"wire_generation\":\"3\",\"wire_identity\":\"known\"}}}}"
+            )
+        };
+        let unknown = "\"mapped_bytes\":null,\"mapped_bytes_reason\":\"scatter-list-too-long\"";
+        let parsed = parse(&line("0.3.0", unknown)).expect("an unknown size parses");
+        assert!(!parsed.map_result.has_mapped_bytes);
+        assert_eq!(
+            parsed.map_result.mapped_bytes_reason,
+            "scatter-list-too-long"
+        );
+        assert!(parse(&line("0.3.0", "\"mapped_bytes\":\"4096\"")).is_ok());
+        assert!(parse(&line("0.1.2", unknown)).is_err());
+        assert!(parse(&line("0.3.0", "\"mapped_bytes\":null")).is_err());
+        assert!(
+            parse(&line(
+                "0.3.0",
+                "\"mapped_bytes\":\"0\",\"mapped_bytes_reason\":\"scatter-list-too-long\""
+            ))
+            .is_err()
+        );
     }
 
     #[test]

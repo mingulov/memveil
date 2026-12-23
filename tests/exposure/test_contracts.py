@@ -327,7 +327,8 @@ def check_policy_result_arrays(entry):
 
 EXPOSURE_FACT_OPTIONAL = ("parent_operation_id",
                             "parent_operation_id_reason", "object_token",
-                            "object_token_reason", "native_result_reason")
+                            "object_token_reason", "native_result_reason",
+                            "length_bytes_reason")
 I64MIN = -(2**63)
 I64MAX = 2**63 - 1
 
@@ -378,7 +379,12 @@ def fact_fields_valid(fact):
         check_opaque_id(fact["direction"], "direction")
         check_u64(fact["generation"], "generation")
         check_u64(fact["offset"], "offset")
-        check_u64(fact["length_bytes"], "length_bytes")
+        if "length_bytes_reason" in fact:
+            assert fact["length_bytes"] is None, "reason beside a length"
+            check_opaque_id(fact["length_bytes_reason"],
+                            "length_bytes_reason")
+        else:
+            check_u64(fact["length_bytes"], "length_bytes")
         check_opaque_id(fact["caller_class"], "caller_class")
         assert fact["peer_class"] in FROZEN_PEER, "unknown peer class"
         assert fact["clock_domain"] in FROZEN_CLOCK
@@ -617,9 +623,9 @@ def bounce_payload_valid(data, devices=frozenset()):
 def map_result_valid(data):
     """True when a map-result payload keeps its schema shape."""
     try:
-        if set(data.keys()) != {"operation_id", "success", "mapping_id",
-                                "return_code", "mapped_bytes",
-                                "wire_generation", "wire_identity"}:
+        if set(data.keys()) - {"mapped_bytes_reason"} != {
+                "operation_id", "success", "mapping_id", "return_code",
+                "mapped_bytes", "wire_generation", "wire_identity"}:
             return False
         if not is_opaque_text(data["operation_id"]):
             return False
@@ -642,11 +648,17 @@ def map_result_valid(data):
         if identity is not None \
                 and identity not in ("known", "unassigned"):
             return False
+        # A success of unknown length says why.
+        reasoned = "mapped_bytes_reason" in data
+        if reasoned and (not success or not is_opaque_text(
+                data["mapped_bytes_reason"])):
+            return False
+        sized = (mapped is None) == reasoned
         if success and identity != "unassigned":
-            if not is_opaque_text(mapping) or not is_u64_text(mapped):
+            if not is_opaque_text(mapping) or not sized:
                 return False
         if success and identity == "unassigned":
-            if mapping is not None or not is_u64_text(mapped):
+            if mapping is not None or not sized:
                 return False
         if not success:
             if mapping is not None or mapped is not None \
@@ -3137,6 +3149,12 @@ CONDITIONAL_PAYLOADS = {
                     "mapping_id": None, "return_code": 0,
                     "mapped_bytes": "4096", "wire_generation": "3",
                     "wire_identity": "unassigned"}),
+    ("map_result", {"operation_id": "op-1", "success": True,
+                    "mapping_id": "m-1", "return_code": 0,
+                    "mapped_bytes": None,
+                    "mapped_bytes_reason": "scatter-list-too-long",
+                    "wire_generation": "3",
+                    "wire_identity": "known"}),
     ("map_result", {"operation_id": "op-1", "success": False,
                     "mapping_id": None, "return_code": -12,
                     "mapped_bytes": None, "wire_generation": "0",
@@ -3175,6 +3193,21 @@ CONDITIONAL_PAYLOADS = {
               "offset_past_allocation": True}),
 ],
 "invalid": [
+    ("map_result", {"operation_id": "op-1", "success": True,
+                    "mapping_id": "m-1", "return_code": 0,
+                    "mapped_bytes": None, "wire_generation": "3",
+                    "wire_identity": "known"}),
+    ("map_result", {"operation_id": "op-1", "success": True,
+                    "mapping_id": "m-1", "return_code": 0,
+                    "mapped_bytes": "4096",
+                    "mapped_bytes_reason": "scatter-list-too-long",
+                    "wire_generation": "3",
+                    "wire_identity": "known"}),
+    ("map_result", {"operation_id": "op-1", "success": False,
+                    "mapping_id": None, "return_code": -12,
+                    "mapped_bytes": None,
+                    "mapped_bytes_reason": "scatter-list-too-long",
+                    "wire_generation": "0", "wire_identity": None}),
     ("map_result", {"operation_id": "op-1", "success": True,
                     "mapping_id": None, "return_code": 0,
                     "mapped_bytes": "4096", "wire_generation": "3",

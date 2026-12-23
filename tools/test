@@ -764,17 +764,20 @@ PYEOF
         tests/fixtures/reader/open-checkpoint 4 --strict --allow-partial
     # F4: the Rust event parser's accepted key sets must equal
     # the current event schema in both directions; the previous
-    # schema stays frozen except its lagging copy keys. (The
+    # schema stays frozen except its lagging copy keys, and an exposure
+    # line adds only the keys named below. (The
     # parser-vs-mirror half retired with the second
     # implementation: Rust keeps one representation, so no
     # mirror drift is expressible.)
     if python3 - "$ROOT/src/model/event.rs" \
         "$ROOT/schemas/event-v0.1.2.schema.json" \
-        "$ROOT/schemas/event-v0.1.1.schema.json" <<'PYEOF'; then
+        "$ROOT/schemas/event-v0.1.1.schema.json" \
+        "$ROOT/schemas/event-v0.3.0.schema.json" <<'PYEOF'; then
 import json, re, sys
 src = open(sys.argv[1]).read()
 schema = json.load(open(sys.argv[2]))
 old = json.load(open(sys.argv[3]))
+exposure = json.load(open(sys.argv[4]))
 names = ['parse_event', 'parse_source', 'parse_observer',
          'parse_snapshot_scope', 'parse_bounce', 'parse_map_result',
          'parse_unmap', 'parse_copy', 'parse_sync',
@@ -829,6 +832,15 @@ for ctx, keys in okey.items():
     elif keys != skeys.get(ctx, set()):
         raise SystemExit(
             '0.1.1 %s keys drifted: %s' % (ctx, sorted(keys)))
+# Keys that only exposure lines carry; the parser asks for the version.
+exposure_keys = {'map_result': {'mapped_bytes_reason'}}
+for b in exposure['allOf']:
+    k = b['if']['properties'].get('kind', {}).get('const')
+    if k in exposure_keys:
+        keys = set(b['then']['properties']['data']['properties'].keys())
+        if keys != skeys[k] | exposure_keys[k]:
+            raise SystemExit('0.3.0 %s keys drifted: %s' % (k, sorted(keys)))
+        skeys[k] = keys
 for n, ctx in ctx_of.items():
     if pkeys[n] != skeys.get(ctx, set()):
         raise SystemExit(

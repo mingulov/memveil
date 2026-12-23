@@ -506,7 +506,7 @@ def host_fact_shape(node):
     # Host facts share this closed event envelope with other exposure sources.
     fields = set("""evidence_id source_id epoch operation_id parent_operation_id
         parent_operation_id_reason kind direction object_token object_token_reason
-        generation offset length_bytes native_result native_result_reason caller_class
+        generation offset length_bytes length_bytes_reason native_result native_result_reason caller_class
         peer_class clock_domain observed_interval semantics quality""".split())
     return (node.get("additionalProperties") is False
             and set(node.get("properties", {})) == fields)
