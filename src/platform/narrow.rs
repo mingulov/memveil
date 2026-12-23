@@ -10,12 +10,8 @@
 //! the key, or uncheckable with the key. A note that does
 //! not parse is an unbound reference, never an error.
 //!
-//! Retarget note: the object lane hashes explicit object
-//! files ([`read_live_object`]) or embedded Aya ELF bytes
-//! ([`read_live_object_bytes`]); object admission
-//! ([`verify_object`], [`verify_object_program`]) already
-//! takes bytes, so callers pass embedded bytes instead of
-//! file bytes with no semantic change.
+//! Object admission ([`verify_object`], [`verify_object_program`])
+//! takes bytes, from an object file or from inside the program.
 
 use super::btf::MAX_KERNEL_BTF_BYTES;
 use super::gzip::gunzip_member;
