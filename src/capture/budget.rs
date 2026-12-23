@@ -73,7 +73,7 @@ impl BudgetLoader {
         match self {
             BudgetLoader::Ordinary => 76439872,
             BudgetLoader::Journal => 8815120,
-            BudgetLoader::Lifetimes => 11190556,
+            BudgetLoader::Lifetimes => 11321628,
             BudgetLoader::Dma => 8945996,
             BudgetLoader::Buffers => 9339236,
             BudgetLoader::DirectMap => 216,
@@ -88,7 +88,7 @@ impl BudgetLoader {
         match self {
             BudgetLoader::Ordinary => 0,
             BudgetLoader::Journal => 8,
-            BudgetLoader::Lifetimes => 2200,
+            BudgetLoader::Lifetimes => 2336,
             BudgetLoader::Dma => 8,
             BudgetLoader::Buffers => 8,
             BudgetLoader::DirectMap => 0,
@@ -277,7 +277,7 @@ mod tests {
     fn declared_table_matches_frozen_charges() {
         assert_eq!(BudgetLoader::Ordinary.declared_nonpercpu(), 76439872);
         assert_eq!(BudgetLoader::Journal.declared_nonpercpu(), 8815120);
-        assert_eq!(BudgetLoader::Lifetimes.declared_nonpercpu(), 11190556);
+        assert_eq!(BudgetLoader::Lifetimes.declared_nonpercpu(), 11321628);
         assert_eq!(BudgetLoader::Dma.declared_nonpercpu(), 8945996);
         assert_eq!(BudgetLoader::Buffers.declared_nonpercpu(), 9339236);
         assert_eq!(BudgetLoader::DirectMap.declared_nonpercpu(), 216);
@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(BudgetLoader::HostTdx.declared_nonpercpu(), 9044228);
         assert_eq!(BudgetLoader::HostVmbus.declared_nonpercpu(), 8471496);
         assert_eq!(BudgetLoader::Journal.declared_percpu(), 8);
-        assert_eq!(BudgetLoader::Lifetimes.declared_percpu(), 2200);
+        assert_eq!(BudgetLoader::Lifetimes.declared_percpu(), 2336);
         assert_eq!(BudgetLoader::Dma.declared_percpu(), 8);
         assert_eq!(BudgetLoader::Buffers.declared_percpu(), 8);
         assert_eq!(BudgetLoader::HostGhcb.declared_percpu(), 16);
@@ -302,14 +302,14 @@ mod tests {
             verdict.total,
             76439872
                 + 8815120
-                + 11190556
+                + 11321628
                 + 8945996
                 + 9339236
                 + 216
                 + 9044232
                 + 9044228
                 + 8471496
-                + (64 - 8 + 2200) * 4096
+                + (64 - 8 + 2336) * 4096
         );
         assert_eq!(
             verdict.loaders,
@@ -341,7 +341,7 @@ mod tests {
             verdict.loaders,
             vec![BudgetLoader::Ordinary, BudgetLoader::Lifetimes]
         );
-        assert_eq!(verdict.total, 76439872 + 11190556 + 2200 * 2);
+        assert_eq!(verdict.total, 76439872 + 11321628 + 2336 * 2);
         assert!(verdict.fit);
     }
 
@@ -368,7 +368,7 @@ mod tests {
         );
         assert_eq!(
             guard_line(&verdict),
-            "budget verdict=fit total=96449964 ceiling=1073741824 \
+            "budget verdict=fit total=96581308 ceiling=1073741824 \
              loaders=ordinary,journal,lifetimes cpus=2"
         );
         assert_eq!(

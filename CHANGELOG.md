@@ -27,6 +27,11 @@ report a difference where there was none. Any gap in the evidence makes a row
 shared, and says when the module in a call stack is no longer loaded. A name in doubt is
 `unknown` with a reason. Captures store these names, never an address or offset.
 
+`--journal-callers` no longer misses the function that called for the conversion.
+On kernels that unwind by frame pointers, such as Ubuntu's, it was left out, and a
+sample could be labelled from callers further up. One that cannot be proved is now
+`unresolved`.
+
 The direct-map sweep refuses when the kernel masks `/proc/iomem`. It used to
 sweep 1 GiB and call the result complete. It now covers exactly the RAM span,
 up to 16 TiB instead of 32 GiB, takes one step per page-table entry instead of

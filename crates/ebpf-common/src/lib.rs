@@ -1593,8 +1593,8 @@ pub const MV_LT_STACK_KEY: u64 = 1 << 63;
 pub const MV_LT_STACK_FRAMES: usize = 16;
 /// Bytes of text per frame, with the terminating NUL.
 pub const MV_LT_FRAME_BYTES: usize = 128;
-/// One kept stack: the number of frames, then their text.
-pub const MV_LT_STACK_BYTES: usize = 8 + MV_LT_STACK_FRAMES * MV_LT_FRAME_BYTES;
+/// One kept stack: the number of frames, their text, the direct caller's.
+pub const MV_LT_STACK_BYTES: usize = 8 + (MV_LT_STACK_FRAMES + 1) * MV_LT_FRAME_BYTES;
 /// Ceiling for a usable birth-timestamp byte offset: the
 /// probe reads the task birth through an 8-byte load, so
 /// the offset must sit below this bound.
@@ -2713,6 +2713,66 @@ pub fn mv_jr_in_range(addr: u64, start: u64, end: u64) -> u64 {
     (mv_jr_below(addr, start) ^ 1) & mv_jr_below(addr, end) & mv_jr_below(0, start)
 }
 
+/// The call of the trampoline returns within these first bytes of a function.
+const MV_ENTRY_BYTES: u64 = 16;
+/// The kernel can move a call into the padding before a function.
+const MV_PADDING_BYTES: u64 = 32;
+
+/// 1 when `addr` is one of the listed frames, else 0, without a branch.
+#[inline(always)]
+pub fn mv_listed<const N: usize>(frames: &[u64; N], addr: u64) -> u64 {
+    let mut hit = 0;
+    for frame in frames {
+        // Hidden after the OR, or the compiler makes a branch of it.
+        let other = *frame ^ addr;
+        let differs = core::hint::black_box(other | other.wrapping_neg()) >> 63;
+        hit |= differs ^ 1;
+    }
+    hit & mv_jr_below(0, addr)
+}
+
+/// Return address into the direct caller of `func`, and 1 when the unwinder
+/// lists it too. Zero when it cannot be told.
+///
+/// `above` is the stack above the program's context of a function with two
+/// arguments: a slot for its return value or none, the frame pointer of the
+/// trampoline, and what was on the stack before. The kernel enters the
+/// trampoline by a call at the start of `func`, which leaves an address in
+/// `func` there, or by a jump, which leaves the direct caller's. Either is
+/// the first frame that the unwinder lists. After a call the direct caller's
+/// is one word further: an unwinder that follows frame pointers skips it,
+/// because `func` has not saved its own yet.
+#[inline(always)]
+pub fn mv_direct_caller<const N: usize>(
+    above: &[u64; 3],
+    frames: &[u64; N],
+    func: u64,
+) -> (u64, u64) {
+    // Only these two places: a listed frame further up is another caller.
+    let first = mv_listed(frames, above[0]) != 0;
+    let (entered, next) = if first {
+        (above[0], above[1])
+    } else {
+        (above[1], above[2])
+    };
+    if !first && mv_listed(frames, entered) == 0 {
+        return (0, 0);
+    }
+    if entered.wrapping_sub(func).wrapping_sub(1) >= MV_ENTRY_BYTES {
+        return (entered, 1);
+    }
+    (next, mv_listed(frames, next))
+}
+
+/// True when the five bytes before `next` call `func`.
+#[inline(always)]
+pub fn mv_calls(code: [u8; 5], next: u64, func: u64) -> bool {
+    let distance = i32::from_le_bytes([code[1], code[2], code[3], code[4]]);
+    let target = next.wrapping_add(distance as i64 as u64);
+    let from = func.wrapping_sub(MV_PADDING_BYTES);
+    code[0] == 0xE8 && target.wrapping_sub(from) < MV_PADDING_BYTES + MV_ENTRY_BYTES
+}
+
 /// Journal caller (status, class, label) from the symbols seen on the
 /// stack, bit n being label n + 1. The lowest label wins; hits in two
 /// classes or on an ambiguous symbol name no caller.
@@ -2744,6 +2804,97 @@ pub const fn mv_jr_classify(hits: u32, ambiguous: u32) -> (u16, u16, u16) {
 mod tests {
     use super::*;
     use std::vec::Vec;
+
+    // A function at 0x1000, its direct caller and the one before that.
+    const FUNC: u64 = 0x1000;
+    const INSIDE: u64 = FUNC + 5;
+    const DIRECT: u64 = 0x2345;
+    const OUTER: u64 = 0x3456;
+    /// Frames of the probe itself, always listed first.
+    const PROBE: [u64; 2] = [0x9001, 0x9002];
+    /// Saved frame pointer, any number.
+    const SAVED: u64 = 0xffff_8880_0000_1000;
+
+    fn frames(rest: &[u64]) -> [u64; 8] {
+        let mut out = [0; 8];
+        let all = PROBE.iter().chain(rest);
+        out.iter_mut().zip(all).for_each(|(to, from)| *to = *from);
+        out
+    }
+
+    #[test]
+    fn direct_caller_that_is_listed() {
+        // Entered by a call; the unwinder reads the function's own frame.
+        let listed = frames(&[INSIDE, DIRECT, OUTER]);
+        let above = [SAVED, INSIDE, DIRECT];
+        assert_eq!(mv_direct_caller(&above, &listed, FUNC), (DIRECT, 1));
+        // Entered by a jump: the function is not on the stack.
+        let listed = frames(&[DIRECT, OUTER]);
+        let above = [SAVED, DIRECT, 7];
+        assert_eq!(mv_direct_caller(&above, &listed, FUNC), (DIRECT, 1));
+        // An old return into the function further up changes nothing.
+        let above = [SAVED, DIRECT, INSIDE];
+        assert_eq!(mv_direct_caller(&above, &listed, FUNC), (DIRECT, 1));
+        // Without a slot for the return value.
+        let above = [DIRECT, 7, 7];
+        assert_eq!(mv_direct_caller(&above, &listed, FUNC), (DIRECT, 1));
+    }
+
+    #[test]
+    fn direct_caller_that_the_unwinder_skips() {
+        let listed = frames(&[INSIDE, OUTER]);
+        let above = [SAVED, INSIDE, DIRECT];
+        assert_eq!(mv_direct_caller(&above, &listed, FUNC), (DIRECT, 0));
+        // Behind an endbr the call is four bytes further in.
+        let listed = frames(&[INSIDE + 4, OUTER]);
+        let above = [SAVED, INSIDE + 4, DIRECT];
+        assert_eq!(mv_direct_caller(&above, &listed, FUNC), (DIRECT, 0));
+    }
+
+    #[test]
+    fn direct_caller_is_not_taken_from_further_up() {
+        // Neither place holds a listed frame.
+        for listed in [
+            frames(&[INSIDE, OUTER]),
+            frames(&[OUTER]),
+            frames(&[]),
+            [0; 8],
+        ] {
+            assert_eq!(mv_direct_caller(&[SAVED, 0, OUTER], &listed, FUNC), (0, 0));
+        }
+        // Another return address that nobody lists.
+        let listed = frames(&[INSIDE, OUTER]);
+        assert_eq!(
+            mv_direct_caller(&[SAVED, DIRECT, OUTER], &listed, FUNC),
+            (0, 0)
+        );
+        // An empty word above the function is no caller.
+        assert_eq!(mv_direct_caller(&[SAVED, INSIDE, 0], &listed, FUNC), (0, 0));
+    }
+
+    #[test]
+    fn call_instruction_proves_a_caller() {
+        let call = |at: u64, to: u64| {
+            let distance = (to.wrapping_sub(at + 5) as u32).to_le_bytes();
+            [0xE8, distance[0], distance[1], distance[2], distance[3]]
+        };
+        let at = DIRECT - 5;
+        assert!(mv_calls(call(at, FUNC), DIRECT, FUNC));
+        // Upwards as well, past an endbr, and into the padding before it.
+        let high = 0xffff_ffff_c000_1000;
+        let low = 0xffff_ffff_8100_1000;
+        assert!(mv_calls(call(high, low), high + 5, low));
+        assert!(mv_calls(call(low, high), low + 5, high));
+        assert!(mv_calls(call(at, FUNC + 4), DIRECT, FUNC));
+        assert!(mv_calls(call(at, FUNC - 16), DIRECT, FUNC));
+        // A call of something else, and no call at all.
+        assert!(!mv_calls(call(at, FUNC + 0x40), DIRECT, FUNC));
+        assert!(!mv_calls(call(at, FUNC - 0x40), DIRECT, FUNC));
+        let mut other = call(at, FUNC);
+        other[0] = 0xE9;
+        assert!(!mv_calls(other, DIRECT, FUNC));
+        assert!(!mv_calls([0; 5], DIRECT, FUNC));
+    }
 
     #[test]
     fn attempt_size_and_offsets() {

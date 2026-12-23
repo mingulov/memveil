@@ -106,7 +106,10 @@ returned by one call, so they lie within its page count.
 
 To name who shared memory, a probe takes the addresses of up to
 17 callers inside the kernel, and the kernel turns 16 of them into
-text. A caller without a symbol comes out as an address: such
+text. Some kernels leave out the direct caller, so the probe also
+reads three words of its own kernel stack and the five bytes of the
+call that they point to. None of that leaves the probe except as the
+name of the caller. A caller without a symbol comes out as an address: such
 text stays in memory, is dropped, and gives the reason
 `symbol-not-found`. So does every name that is not made of plain
 letters, digits, `_`, `.` or, for a module, `-` (`name-not-plain`).

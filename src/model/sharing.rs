@@ -20,10 +20,11 @@ pub const UNKNOWN: &str = "unknown";
 /// none in its call stack.
 pub const NAMED: &str = "named";
 /// Why the function or the module of a sharer is not known.
-pub const UNNAMED_REASONS: [&str; 8] = [
+pub const UNNAMED_REASONS: [&str; 9] = [
     "names-refused-by-the-kernel",
     "stack-not-read",
     "stack-not-kept",
+    "direct-caller-not-known",
     "stack-too-deep",
     "symbol-not-found",
     "name-not-plain",

@@ -58,7 +58,7 @@ use core::ffi::c_void;
 #[allow(dead_code)]
 mod common;
 
-use crate::common::{count_cas, count_fetch_add, count_or, func_arg_cnt};
+use crate::common::{count_cas, count_fetch_add, count_or, direct_caller, func_arg_cnt};
 use memveil_ebpf_common::{mv_jr_below, mv_jr_classify, mv_jr_in_range, MV_JR_SYMBOL_COUNT};
 
 /// MVJR wire magic (`MVJR` in ASCII).
@@ -504,6 +504,12 @@ fn mv_callers(ctx: *mut c_void) -> (u16, u16, u16) {
         return (4, 0, 0);
     }
     let size = size as u64;
+    // The unwinder can leave the direct caller out: without it a label or a
+    // class would come from further up alone.
+    let direct = unsafe { direct_caller(ctx, &frames) };
+    if direct == 0 {
+        return (2, 0, 0);
+    }
     // The verifier follows every branch in these loops, whether or not
     // callers are requested: branching on each frame cost 800,000 of its
     // 1,000,000 instructions and seconds per load. So no branch on a match.
@@ -516,7 +522,7 @@ fn mv_callers(ctx: *mut c_void) -> (u16, u16, u16) {
         };
         let start = unsafe { (*symbol).start };
         let end = unsafe { (*symbol).end };
-        let mut hit = 0u64;
+        let mut hit = mv_jr_in_range(direct, start, end);
         for frame in 0..MV_JR_CALLER_FRAMES {
             hit |= mv_jr_in_range(frames[frame], start, end) & mv_jr_below(frame as u64 * 8, size);
         }

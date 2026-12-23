@@ -15,7 +15,7 @@
 //! [`lifetime_resolver`](super::lifetime_resolver).
 
 use super::lifetime_resolver::{JournalCorroboration, LifetimeObservation};
-use super::sharer::MORE_FRAMES;
+use super::sharer::{MORE_FRAMES, from_caller};
 use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
@@ -85,18 +85,18 @@ pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 11] = [
     ("mv_lt_ranges", BPF_MAP_TYPE_HASH, 16, 24, 4096),
     ("mv_lifetimes", BPF_MAP_TYPE_RINGBUF, 0, 0, 8388608),
     ("mv_lt_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 3),
-    ("mv_lt_stacks", BPF_MAP_TYPE_HASH, 8, 2056, 1024),
-    ("mv_lt_scratch", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 2192, 1),
+    ("mv_lt_stacks", BPF_MAP_TYPE_HASH, 8, 2184, 1024),
+    ("mv_lt_scratch", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 2328, 1),
     (".rodata", BPF_MAP_TYPE_ARRAY, 4, 4, 1),
 ];
 
 /// Declared maximum aggregate charge, non-per-CPU bytes: control
 /// 52 + counts 180 + sequence key 4 + tasks 196608 + ops
 /// 327680 + ranges 163840 + ring 8388608 + offs 36 + stacks
-/// 2113536 + scratch key 4 + constants 8.
-pub const LIFETIMES_MAPS_NONPERCPU: u64 = 11190556;
+/// 2244608 + scratch key 4 + constants 8.
+pub const LIFETIMES_MAPS_NONPERCPU: u64 = 11321628;
 /// Declared maximum aggregate charge per possible CPU.
-pub const LIFETIMES_PERCPU_PER_CPU: u64 = 2200;
+pub const LIFETIMES_PERCPU_PER_CPU: u64 = 2336;
 
 /// Retained observations per capture: the persistence cap for
 /// identity lines doubles as the memory bound. Overflow drops
@@ -164,10 +164,20 @@ fn name_spec() -> AttachSpec {
 /// Stands for a frame whose text was cut; no name looks like it.
 const CUT_FRAME: &str = "?";
 
-/// The frames of one kept stack, innermost first. A stack of `limit` frames
-/// may go on.
+/// Kernel text of one frame.
+fn frame_text(frame: &[u8]) -> String {
+    let len = frame.iter().position(|b| *b == 0).unwrap_or(frame.len());
+    if len >= MV_LT_FRAME_BYTES - 1 {
+        return CUT_FRAME.to_string();
+    }
+    String::from_utf8_lossy(&frame[..len]).into_owned()
+}
+
+/// The frames of one kept stack from the direct caller on. A stack of
+/// `limit` frames may go on.
 fn decode_stack(raw: &[u8; MV_LT_STACK_BYTES], limit: u64) -> Vec<String> {
     let (count, text) = raw.split_at(8);
+    let (text, caller) = text.split_at(MV_LT_STACK_FRAMES * MV_LT_FRAME_BYTES);
     let given = count
         .iter()
         .rev()
@@ -178,18 +188,12 @@ fn decode_stack(raw: &[u8; MV_LT_STACK_BYTES], limit: u64) -> Vec<String> {
         .0
         .iter()
         .take(read)
-        .map(|frame| {
-            let len = frame.iter().position(|b| *b == 0).unwrap_or(frame.len());
-            if len >= MV_LT_FRAME_BYTES - 1 {
-                return CUT_FRAME.to_string();
-            }
-            String::from_utf8_lossy(&frame[..len]).into_owned()
-        })
+        .map(|frame| frame_text(frame))
         .collect();
     if given >= limit {
         frames.push(MORE_FRAMES.to_string());
     }
-    frames
+    from_caller(frames, &frame_text(caller))
 }
 
 /// Frames this kernel reads of one stack at most; 0 when it does not say.
@@ -312,7 +316,7 @@ pub trait LifetimesKernel {
     fn direct_map_base(&mut self) -> Option<u64> {
         None
     }
-    /// Kernel text of one kept stack, innermost frame first. It can hold an
+    /// Kernel text of one kept stack, the direct caller first. It can hold an
     /// address: for memory only.
     fn share_stack(&mut self, _key: u64) -> Option<Vec<String>> {
         None
@@ -1499,9 +1503,9 @@ mod tests {
         }
         assert_eq!(EXPECTED_LT_MAPS.len(), 11);
         assert_eq!(nonpercpu, LIFETIMES_MAPS_NONPERCPU);
-        assert_eq!(nonpercpu, 11190556);
+        assert_eq!(nonpercpu, 11321628);
         assert_eq!(percpu_per_cpu, LIFETIMES_PERCPU_PER_CPU);
-        assert_eq!(percpu_per_cpu, 2200);
+        assert_eq!(percpu_per_cpu, 2336);
         let guard = crate::capture::budget::BudgetLoader::Lifetimes;
         assert_eq!(guard.declared_nonpercpu(), nonpercpu);
         assert_eq!(guard.declared_percpu(), percpu_per_cpu);
@@ -1765,6 +1769,7 @@ mod tests {
     #[test]
     fn kept_stack_decodes_to_frame_text() {
         use memveil_ebpf_common::{MV_LT_FRAME_BYTES, MV_LT_STACK_BYTES, MV_LT_STACK_FRAMES};
+        let caller_at = MV_LT_STACK_BYTES - MV_LT_FRAME_BYTES;
         let kept_at = |limit: u64, count: u64, texts: &[&str]| {
             let mut raw = [0u8; MV_LT_STACK_BYTES];
             raw[..8].copy_from_slice(&count.to_le_bytes());
@@ -1772,6 +1777,9 @@ mod tests {
                 let at = 8 + i * MV_LT_FRAME_BYTES;
                 raw[at..at + text.len()].copy_from_slice(text.as_bytes());
             }
+            // The direct caller has its own place; here it is the first frame.
+            let first = texts[0].as_bytes();
+            raw[caller_at..caller_at + first.len()].copy_from_slice(first);
             decode_stack(&raw, limit)
         };
         let kept = |count, texts: &[&str]| kept_at(17, count, texts);
@@ -1791,6 +1799,11 @@ mod tests {
         // As many as this kernel reads at all: it may go on too.
         assert_eq!(kept_at(3, 2, &["f", "g"]), ["f", "g"]);
         assert_eq!(kept_at(2, 2, &["f", "g"]), ["f", "g", MORE_FRAMES]);
+        // No direct caller in its place: nothing further up is kept.
+        let mut raw = [0u8; MV_LT_STACK_BYTES];
+        raw[0] = 1;
+        raw[8] = b'g';
+        assert_eq!(decode_stack(&raw, 17), [crate::capture::sharer::NO_CALLER]);
     }
 
     #[test]

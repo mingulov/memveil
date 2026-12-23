@@ -71,9 +71,9 @@ pub const BUFFERS_MAPS_NONPERCPU: u64 = 9339236;
 /// Declared per-CPU charge in bytes per CPU: one u64 sequence slot.
 pub const BUFFERS_PERCPU_BYTES_PER_CPU: u64 = 8;
 /// All-loader aggregate non-per-CPU charge in bytes (B6 fit anchor).
-pub const ALL_LOADERS_MAPS_NONPERCPU: u64 = 114730996;
+pub const ALL_LOADERS_MAPS_NONPERCPU: u64 = 114862068;
 /// All-loader aggregate per-CPU charge in bytes per CPU.
-pub const ALL_LOADERS_PERCPU_BYTES_PER_CPU: u64 = 2224;
+pub const ALL_LOADERS_PERCPU_BYTES_PER_CPU: u64 = 2360;
 /// Most observations retained per capture.
 pub const BUFFERS_MAX_RETAINED: usize = 65536;
 /// Most ring records one poll tick drains. Mirrors the
@@ -2065,7 +2065,7 @@ mod tests {
         );
         // At two CPUs the whole fits under the ceiling with margin.
         let at_two = ALL_LOADERS_MAPS_NONPERCPU + 2 * ALL_LOADERS_PERCPU_BYTES_PER_CPU;
-        assert_eq!(at_two, 114735444);
+        assert_eq!(at_two, 114866788);
     }
 
     #[test]

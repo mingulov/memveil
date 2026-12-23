@@ -130,6 +130,34 @@ pub unsafe fn func_arg_cnt(ctx: *mut c_void) -> i64 {
     unsafe { aya_ebpf::helpers::generated::bpf_get_func_arg_cnt(ctx) as i64 }
 }
 
+/// Return address into the direct caller of the traced function, for a
+/// function with two arguments; zero when it cannot be proved. `frames` is
+/// what `bpf_get_stack` gave this program.
+///
+/// # Safety
+///
+/// `ctx` must be the program's own fentry/fexit context pointer.
+#[inline(always)]
+pub unsafe fn direct_caller<const N: usize>(ctx: *mut c_void, frames: &[u64; N]) -> u64 {
+    let func = unsafe { aya_ebpf::helpers::generated::bpf_get_func_ip(ctx) };
+    // Behind the two arguments and one more slot, see `mv_direct_caller`.
+    let above = unsafe { (ctx as *const u64).add(3) } as *const [u64; 3];
+    let above = match unsafe { aya_ebpf::helpers::bpf_probe_read_kernel(above) } {
+        Ok(above) => above,
+        Err(_) => return 0,
+    };
+    let (caller, listed) = memveil_ebpf_common::mv_direct_caller(&above, frames, func);
+    if caller == 0 || listed != 0 {
+        return caller;
+    }
+    // Nobody else vouches for it: the code before it must call the function.
+    let code = caller.wrapping_sub(5) as *const [u8; 5];
+    match unsafe { aya_ebpf::helpers::bpf_probe_read_kernel(code) } {
+        Ok(code) if memveil_ebpf_common::mv_calls(code, caller, func) => caller,
+        _ => 0,
+    }
+}
+
 /// Mapping identity key the lifecycle and copy objects share: device
 /// pointer plus TLB address. It stays in the kernel; only generations
 /// cross a ring. All fields are 64-bit, so the key has no padding.
