@@ -29,6 +29,7 @@ const LIMIT_WITHOUT_HOST: &str =
     "It trusts the kernel of this machine. It is not attestation and not a verdict.";
 const NOT_CONFIDENTIAL: &str = "The guest kernel reports no memory encryption. Without it the host can read all of this guest's memory.";
 
+const ENCRYPTION_ACTIVE: &str = "memory encryption is active, type not known";
 const NO_HOST: &str = "No hypervisor is reported, so there is no host.";
 
 /// One line of the screen, with exact numbers.
@@ -227,7 +228,9 @@ pub(crate) fn root_helps(session: &Session) -> bool {
                 && machine(session) != Machine::NotVirtual
         }
         "kernel_reported" => session.env_mode == "sev_snp",
-        "unverified" => !hypervisor_states_isolation(session),
+        "unverified" => {
+            !hypervisor_states_isolation(session) && encryption(session) != Some(Encryption::On)
+        }
         _ => false,
     };
     guest && !on_hyperv(session)
@@ -239,9 +242,13 @@ fn guest(session: &Session) -> Fact {
         "sev_snp" => "AMD SEV-SNP",
         "sev" | "sev_es" => "AMD SEV without SNP",
         "tdx" => "Intel TDX",
+        "none" if machine(session) == Machine::NotVirtual => "not a virtual machine",
         "none" => match encryption(session) {
-            Some(Encryption::On) => "memory encryption is active, type not known",
+            Some(Encryption::On) => ENCRYPTION_ACTIVE,
             Some(Encryption::NotKnown) => "no sign of memory encryption, not proven on this CPU",
+            Some(Encryption::CpuNotRecorded) => {
+                "no sign of memory encryption, the CPU was not recorded"
+            }
             _ => "ordinary guest, no memory encryption",
         },
         _ => "guest type not identified",
@@ -256,6 +263,9 @@ fn guest(session: &Session) -> Fact {
             Fact::known("guest", "reported-by-the-guest-kernel").with("platform", platform)
         }
         "conflicting" => Fact::unknown("guest", "guest-type-conflicting", guest_words(session)),
+        _ if encryption(session) == Some(Encryption::On) => {
+            Fact::unknown("guest", "guest-type-not-identified", ENCRYPTION_ACTIVE)
+        }
         _ => Fact::unknown("guest", "guest-type-not-identified", guest_words(session)),
     };
     let fact = match evidence(session, HYPERVISOR_ISOLATION) {
@@ -271,7 +281,9 @@ fn guest(session: &Session) -> Fact {
 fn guest_words(session: &Session) -> &'static str {
     match session.env_detection.as_str() {
         "conflicting" => "the kernel reports more than one guest type",
-        "unverified" => "the guest type was not identified",
+        "unverified" if encryption(session) != Some(Encryption::On) => {
+            "the guest type was not identified"
+        }
         _ => "not supported here yet",
     }
 }
@@ -282,9 +294,9 @@ fn withheld(id: &'static str, row: &AssessmentRow, session: &Session) -> Fact {
         row.reason,
         "platform-not-supported" | "encryption-not-known"
     );
-    let note = match encryption(session) {
-        Some(_) if refused && machine(session) == Machine::NotVirtual => NO_HOST,
-        Some(Encryption::Off) if refused => NOT_CONFIDENTIAL,
+    let note = match machine(session) {
+        Machine::NotVirtual if refused => NO_HOST,
+        Machine::OrdinaryVm | Machine::Ordinary if refused => NOT_CONFIDENTIAL,
         _ => row.next_check,
     };
     Fact::unknown(id, row.reason, &words(row.reason, session)).with("note", note)

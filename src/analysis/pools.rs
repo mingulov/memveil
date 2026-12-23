@@ -212,6 +212,7 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
             if ev.pool.has_hiwater {
                 st.has_hiwater = true;
                 st.hiwater = ev.pool.hiwater_bytes;
+                st.untracked = false;
             } else if ev.pool.reason == "untracked" {
                 st.untracked = true;
             }
@@ -344,12 +345,18 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
                 ..Default::default()
             });
             let (h_measurement, h_coverage, h_agg, h_notes) = if st.has_hiwater {
+                let which = if st.untracked {
+                    "Earlier allocator high-water mark: the kernel then gave no usable peak."
+                } else {
+                    "Latest allocator high-water mark."
+                };
                 (
                     "observed".to_string(),
                     cov.clone(),
                     "gauge".to_string(),
-                    "Latest allocator high-water mark. Lifetime scope: the sampler never resets it, so the reset epoch is unproved."
-                        .to_string(),
+                    format!(
+                        "{which} Lifetime scope: the sampler never resets it, so the reset epoch is unproved."
+                    ),
                 )
             } else {
                 let why = if st.untracked {
@@ -583,12 +590,30 @@ mod tests {
         t.consume(&sample("p1", true, 100, true, 1000, "bytes", 2));
         let rows = t.metrics("window [0,2000)", false);
         assert_eq!(find(&rows, "pool_hiwater_bytes", "p1").value, 400);
+        // It is not the latest one when the kernel then gave none.
+        assert!(
+            !find(&rows, "pool_hiwater_bytes", "p1")
+                .notes
+                .contains("Earlier")
+        );
+        let mut none = sample("p1", true, 600, true, 1000, "bytes", 2);
+        none.pool.reason = "untracked".into();
+        t.consume(&none);
+        let rows = t.metrics("window [0,2000)", false);
+        let h = find(&rows, "pool_hiwater_bytes", "p1");
+        assert_eq!(h.value, 400);
+        assert!(h.notes.starts_with("Earlier allocator high-water mark: "));
         let mut second = sample("p1", true, 100, true, 1000, "bytes", 3);
         second.pool.has_hiwater = true;
         second.pool.hiwater_bytes = 500;
         t.consume(&second);
         let rows = t.metrics("window [0,2000)", false);
         assert_eq!(find(&rows, "pool_hiwater_bytes", "p1").value, 500);
+        assert!(
+            find(&rows, "pool_hiwater_bytes", "p1")
+                .notes
+                .starts_with("Latest")
+        );
     }
 
     #[test]

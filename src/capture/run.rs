@@ -66,8 +66,8 @@ use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, detect_environment,
-    guest_conflict_detail, guest_source_unread, platform_cell_for_capability, stated_isolation,
-    topology_matches, unknown_cell_reason, unknown_cell_remedy, unknown_guest_hint,
+    guest_source_unread, platform_cell_for_capability, stated_isolation, topology_matches,
+    unknown_cell_reason, unknown_cell_remedy, unknown_guest_fix,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
@@ -1376,7 +1376,7 @@ pub(crate) fn lifetimes_runtime_decision(
                     tech => tech,
                 };
                 let fix = if found == "unknown" {
-                    unknown_guest_hint(&guest_conflict_detail(guest), hyperv)
+                    unknown_guest_fix(guest, hyperv)
                 } else {
                     "run inside an SEV-SNP guest".to_string()
                 };
@@ -1388,7 +1388,7 @@ pub(crate) fn lifetimes_runtime_decision(
             "tdx" => (
                 "tdx runtime evidence is not bound by the profile".to_string(),
                 if guest.tech == "unknown" {
-                    unknown_guest_hint(&guest_conflict_detail(guest), hyperv)
+                    unknown_guest_fix(guest, hyperv)
                 } else {
                     "run inside a TDX guest with the TDX lifetimes profile".to_string()
                 },
@@ -5747,6 +5747,20 @@ mod tests {
                 out.diagnostic
             );
         }
+        // Neither does the page-table census, behind the sev flag alone.
+        let mut opts = run_opts();
+        opts.capabilities = "census,mapping-inventory,exposure-context".to_string();
+        let out = run_collector_with(
+            &fixture("tests/fixtures/gate/cc-sev-nonode"),
+            "/nonexistent-profiles-dir-xyz",
+            opts,
+            &mut NullWriter,
+        );
+        assert!(
+            out.diagnostic.contains("cannot load profiles"),
+            "{}",
+            out.diagnostic
+        );
         // One source that needs the platform refuses the set.
         let mut opts = run_opts();
         opts.capabilities = "mapping-inventory,census".to_string();

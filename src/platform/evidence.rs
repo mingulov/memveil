@@ -82,7 +82,7 @@ use super::reader::{
     EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, cpuid,
     file_state, read_evidence,
 };
-use crate::model::exposure::{UNVERIFIED_CELL, is_platform_independent};
+use crate::model::exposure::{UNVERIFIED_CELL, is_platform_independent, may_be_unverified};
 
 /// cpuinfo evidence path.
 pub const P_CPUINFO: &str = "/proc/cpuinfo";
@@ -591,7 +591,7 @@ pub fn platform_cell_for_environment(
     if hyperv.present == "present" {
         return match hyperv.isolation.as_str() {
             "snp" | "tdx" | "vbs" => Some("hyper-v"),
-            "none" => Some("ordinary-linux"),
+            "none" if !has_sev_flag_alone(guest) => Some("ordinary-linux"),
             _ => None,
         };
     }
@@ -599,6 +599,16 @@ pub fn platform_cell_for_environment(
         return platform_cell_for_guest(guest);
     }
     None
+}
+
+/// Signal of a guest whose kernel shows `sev` and nothing else.
+const SEV_FLAG_ALONE: &str = "cc-flags:without-node:sev";
+
+/// True when the type is unknown because only [`SEV_FLAG_ALONE`] is there.
+fn has_sev_flag_alone(guest: &GuestInfo) -> bool {
+    guest.tech == "unknown"
+        && guest.conflict.is_empty()
+        && guest.signals.iter().any(|s| s == SEV_FLAG_ALONE)
 }
 
 /// The unreadable guest device path behind an unknown verdict.
@@ -627,15 +637,20 @@ fn denied_guest_node(guest: &GuestInfo, hyperv: &HypervInfo) -> Option<&'static 
 /// identified. The two hookless scanners read no guest type, so a
 /// device node this user cannot read leaves them usable under
 /// [`UNVERIFIED_CELL`]: the denied node is never promoted to a
-/// technology. Anything else refuses.
+/// technology. Behind the `sev` flag alone the page-table census is
+/// usable too: it shows the encryption mark. Anything else refuses.
 pub fn platform_cell_for_capability(
     capability: &str,
     guest: &GuestInfo,
     hyperv: &HypervInfo,
 ) -> Option<&'static str> {
     platform_cell_for_environment(guest, hyperv).or_else(|| {
-        (is_platform_independent(capability) && denied_guest_node(guest, hyperv).is_some())
-            .then_some(UNVERIFIED_CELL)
+        let denied =
+            is_platform_independent(capability) && denied_guest_node(guest, hyperv).is_some();
+        let sev_flag = may_be_unverified(capability)
+            && has_sev_flag_alone(guest)
+            && hyperv.conflict.is_empty();
+        (denied || sev_flag).then_some(UNVERIFIED_CELL)
     })
 }
 
@@ -696,8 +711,21 @@ pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo, hyperv: &HypervInfo) ->
         format!("{reason} ({})", guest_conflict_detail(guest))
     } else if !hyperv.conflict.is_empty() {
         format!("{reason} ({})", hyperv.conflict)
+    } else if has_sev_flag_alone(guest) {
+        format!("{reason} ({SEV_FLAG_WORDS})")
     } else {
         reason
+    }
+}
+
+const SEV_FLAG_WORDS: &str = "the kernel shows cpu flag sev and no guest node";
+
+/// [`unknown_guest_hint`], or what the kernel shows when root cannot help.
+pub fn unknown_guest_fix(guest: &GuestInfo, hyperv: &HypervInfo) -> String {
+    if has_sev_flag_alone(guest) && hyperv.conflict.is_empty() && !hyperv.isolation_stated {
+        format!("{SEV_FLAG_WORDS}, so this is no identified SEV-SNP or TDX guest")
+    } else {
+        unknown_guest_hint(&guest_conflict_detail(guest), hyperv)
     }
 }
 
@@ -1551,11 +1579,12 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
             signals.push("cc-flags:without-node:tdx_guest".to_string());
         } else if has_hypervisor && has_sev {
             tech = "unknown".to_string();
-            conflict = "cpu flag sev without guest node:\
-                 \u{20}SEV or SEV-ES guest without SNP, which has\
-                 \u{20}no attestation device, or flags spoofed"
-                .to_string();
-            signals.push("cc-flags:without-node:sev".to_string());
+            // No contradiction: SEV and SEV-ES guests have no node. No
+            // proof either: a host can offer SEV for nested guests.
+            signals.push(SEV_FLAG_ALONE.to_string());
+            if !device_sig.is_empty() {
+                signals.push(device_sig.to_string());
+            }
         } else if !device_sig.is_empty() {
             // Denied: absence is unproven, so ordinary is withheld.
             signals.push(device_sig.to_string());
@@ -2910,13 +2939,9 @@ mod tests {
             &open_evidence_reader(&gate("cc-sev-nonode")).expect("fixture opens"),
         );
         assert_eq!(sev.guest.tech, "unknown");
-        assert_eq!(
-            sev.guest.conflict,
-            "cpu flag sev without guest node: SEV or SEV-ES guest\
-             \u{20}without SNP, which has no attestation device, or flags spoofed"
-        );
+        // Such a guest never has a node: nothing is missing.
+        assert_eq!(sev.guest.conflict, "");
         assert!(has_signal(&sev.guest.signals, "cc-flags:without-node:sev"));
-        assert_eq!(platform_cell_for_environment(&sev.guest, &sev.hyperv), None);
         let host = detect_environment(
             &open_evidence_reader(&gate("cc-flags-host")).expect("fixture opens"),
         );
@@ -2925,6 +2950,38 @@ mod tests {
         let tsm =
             detect_environment(&open_evidence_reader(&gate("cc-tsm")).expect("fixture opens"));
         assert!(has_signal(&tsm.guest.signals, "tsm:present"));
+    }
+
+    #[test]
+    fn the_sev_flag_alone_records_without_a_guest_type() {
+        use super::{
+            platform_cell_for_capability, unknown_cell_reason, unknown_cell_remedy,
+            unknown_guest_fix,
+        };
+        use crate::model::exposure::EXPOSURE_CAPABILITIES;
+        let r = open_evidence_reader(&gate("cc-sev-nonode")).expect("fixture opens");
+        let env = detect_environment(&r);
+        // The same kernel on a Hyper-V that states no isolation.
+        let mut on_hyperv = env.hyperv.clone();
+        on_hyperv.present = "present".to_string();
+        on_hyperv.isolation = "none".to_string();
+        for hyperv in [&env.hyperv, &on_hyperv] {
+            assert_eq!(platform_cell_for_environment(&env.guest, hyperv), None);
+            for cap in EXPOSURE_CAPABILITIES {
+                let reads_no_type =
+                    matches!(cap, "census" | "mapping-inventory" | "exposure-context");
+                assert_eq!(
+                    platform_cell_for_capability(cap, &env.guest, hyperv),
+                    reads_no_type.then_some("unverified"),
+                    "{cap}"
+                );
+            }
+        }
+        // Root would not identify it either.
+        assert_eq!(unknown_cell_remedy(&env.guest, &env.hyperv), "");
+        assert!(!unknown_guest_fix(&env.guest, &env.hyperv).contains("sudo"));
+        let reason = unknown_cell_reason("dma-paths", &env.guest, &env.hyperv);
+        assert!(reason.contains("cpu flag sev"), "{reason}");
     }
 
     #[test]

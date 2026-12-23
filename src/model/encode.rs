@@ -2822,7 +2822,7 @@ mod tests {
     }
 
     #[test]
-    fn unverified_cell_round_trips_for_hookless_sources_only() {
+    fn unverified_cell_round_trips_for_sources_that_read_no_guest_type() {
         use super::super::exposure::{CoverageSource, UNVERIFIED_CELL};
         use super::super::session::SessionExposure;
         let mut s = base_session();
@@ -2844,16 +2844,24 @@ mod tests {
         let back = parse_session(text.as_bytes()).unwrap();
         assert!(back.has_unverified_source());
         assert_eq!(encode_session(&back).unwrap(), text);
+        // The page tables show the encryption mark whatever the type is.
+        s.exposure.sources[0] = CoverageSource {
+            platform_cell: UNVERIFIED_CELL.to_string(),
+            ..CoverageSource::example()
+        };
+        assert!(encode_session(&s).is_ok());
         // A source that needs the platform cannot claim the label,
         // written or read.
         s.exposure.sources[0] = CoverageSource {
+            source_id: "dma-virtio-paths".to_string(),
+            capability: "dma-paths".to_string(),
             platform_cell: UNVERIFIED_CELL.to_string(),
             ..CoverageSource::example()
         };
         assert!(encode_session(&s).is_err());
         let forged = text
-            .replace("mapping-inventory-scan", "sharing-census")
-            .replace("\"mapping-inventory\"", "\"census\"");
+            .replace("mapping-inventory-scan", "dma-virtio-paths")
+            .replace("\"mapping-inventory\"", "\"dma-paths\"");
         assert_ne!(forged, text);
         assert!(parse_session(forged.as_bytes()).is_err());
     }

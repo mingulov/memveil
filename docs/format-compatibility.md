@@ -37,7 +37,9 @@ Sessions 0.3.2 to 0.3.4 also accept the `unverified` platform label on
 `mapping-inventory` and `exposure-context` coverage: the guest device node was
 not readable by the recording user. It is not a platform cell. This widened
 those three formats in place, so the 0.5.0 binary refuses a capture that
-carries the label; captures without it are unchanged in both directions.
+carries the label; captures without it are unchanged in both directions. Since
+0.6.1 `census` coverage can carry it too, where the kernel shows only the `sev`
+flag; 0.6.0 refuses such a capture.
 Their exposure block also has an optional `sharing` section, written by
 recordings with `object-lifetimes`: how many pages were shared, which of them
 were returned and when, which function and module shared them, and whether the

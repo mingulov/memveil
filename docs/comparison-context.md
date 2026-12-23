@@ -37,6 +37,9 @@ CHANGED SINCE LAST
 - Each part is judged on its own. A part that cannot be compared is `unknown`
   with a reason, never `same`. A gap beside real changes is a line that starts
   with `not compared`. `--strict` exits 4 for both.
+- Without memory encryption, or on a machine that is no VM, there is no total
+  and no sharer. One line, `sharing  unknown  not compared:`, with the reason
+  stands for both.
 - A difference is a result, not an error. Only a known difference of the
   platform, or of the unit of the counts, is refused, with exit 2. A guest that
   was given another RAM size is refused too; the message names both sizes.

@@ -13,9 +13,10 @@ const SHOWN: usize = 12;
 const TITLE: &str = "CHANGED SINCE LAST";
 /// Id of the part about sharers in a list of facts.
 pub(crate) const SHARERS_ID: &str = "changed-sharers";
-/// Ids of the parts in the text that the one answer for a machine without
-/// memory encryption covers.
-const ABOUT_SHARING: [&str; 2] = ["shared-total", "sharers"];
+const SHARERS: &str = "sharers";
+/// Ids of the parts that are one line in the text of a machine without
+/// memory encryption.
+const ABOUT_SHARING: [&str; 2] = ["shared-total", SHARERS];
 /// Ids of the parts in a list of facts, in the order of [`lines`].
 const FACT_IDS: [&str; 5] = [
     "changed-platform",
@@ -44,7 +45,7 @@ pub(crate) fn lines(changes: &Changes) -> [ChangeLine; 5] {
         ("kernel", &changes.kernel),
         ("configuration", &changes.config),
         ("shared-total", &changes.total),
-        ("sharers", &changes.sharers),
+        (SHARERS, &changes.sharers),
     ]
     .map(|(id, part)| {
         let (status, reason, values) = match part {
@@ -89,9 +90,19 @@ fn pair_words(why: &str, old: &Session, new: &Session) -> String {
 /// The block as text.
 pub(crate) fn block(changes: &Changes, old: &Session, new: &Session) -> String {
     let mut out = format!("{TITLE}\n");
-    let one_answer = machine(new) != Machine::Other;
+    let nothing_shared = match machine(new) {
+        Machine::Other => None,
+        Machine::NotVirtual => Some("not a virtual machine"),
+        Machine::OrdinaryVm | Machine::Ordinary => Some("no memory encryption"),
+    };
     for line in lines(changes) {
-        if one_answer && ABOUT_SHARING.contains(&line.id) {
+        if let Some(why) = nothing_shared
+            && ABOUT_SHARING.contains(&line.id)
+        {
+            if line.id == SHARERS {
+                let row = format!("  {:<14} {:<8} not compared: {why}\n", "sharing", "unknown");
+                out.push_str(&row);
+            }
             continue;
         }
         let id = line.id.replace('-', " ");

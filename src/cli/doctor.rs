@@ -1988,10 +1988,12 @@ fn assess_doctor_inner(
             continue;
         }
         if is_planned_capability(cap) && cell == Some(UNVERIFIED_CELL) {
-            entry.evidence.push(format!(
-                "guest type unverified; usable without it. To identify it, {}",
-                unknown_cell_remedy(&env.guest, &env.hyperv)
-            ));
+            let mut said = "guest type unverified; usable without it".to_string();
+            let remedy = unknown_cell_remedy(&env.guest, &env.hyperv);
+            if !remedy.is_empty() {
+                said += &format!(". To identify it, {remedy}");
+            }
+            entry.evidence.push(said);
         }
         // Hookless caps check alone: pairing census,
         // mapping, or context with the attempt channel
@@ -6480,6 +6482,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn doctor2_sev_flag_rows_match_record() {
+        let judged = |cap| {
+            let mut rep = assess_doctor(&doctor2_opts(
+                gate_fixture("cc-sev-nonode"),
+                profiles_dir(),
+                cap,
+                &elf("ok.o"),
+                &elf("lc-ok.o"),
+                &elf("cp-ok.o"),
+            ));
+            assert_eq!((&*rep.guest.tech, &*rep.guest.conflict), ("unknown", ""));
+            rep.caps.swap_remove(0)
+        };
+        for cap in ["mapping-inventory", "exposure-context"] {
+            let row = judged(cap);
+            assert_eq!(row.status, "available-load-unchecked", "{}", row.reason);
+            let said = "guest type unverified; usable without it".to_string();
+            assert!(row.evidence.contains(&said), "{:?}", row.evidence);
+        }
+        assert!(!judged("census").reason.contains("platform cell"));
+        assert!(judged("dma-paths").reason.contains("platform cell unknown"));
     }
 
     #[test]

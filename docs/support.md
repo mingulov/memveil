@@ -117,7 +117,10 @@ Incomplete or contradicting evidence is `unknown`, never a guess:
 - The platform device or the `vmpl` file without `/dev/sev-guest`. Usually the
   `sev-guest` module is not loaded; load it with `sudo modprobe sev-guest`.
 - The `sev` flag without `sev_snp`, `/dev/sev-guest` or other SNP evidence, when
-  a hypervisor is reported.
+  a hypervisor is reported. SEV and SEV-ES guests have no such device, and a host
+  can also offer SEV to a guest that starts encrypted guests. The mapping
+  inventory, the egress context and the census still record, with the platform
+  label `unverified`; sources that need a guest type refuse.
 - SNP evidence together with TDX evidence.
 - An evidence file this user cannot read. Run the command as root.
 

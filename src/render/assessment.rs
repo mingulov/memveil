@@ -21,7 +21,7 @@ use std::fmt::Write as _;
 const LIMIT: &str = "Guest evidence only. No observation here can rule out a host read without a guest-visible effect.";
 const TRUST: &str = "Trust model: an honest guest kernel that may have bugs. A hostile kernel can fake every result here.";
 
-const UNVERIFIED: &str = "Guest type unverified: the guest device node was not readable by the recording user. The observations below do not depend on it; record with sudo to identify the platform.";
+const UNVERIFIED: &str = "Guest type unverified: the recording user could not read the guest device node, or the kernel shows only the CPU flag sev. The observations below do not depend on it; if the recording ran without root, record with sudo to identify the platform.";
 
 fn bounds(bounds: Option<(u64, u64)>) -> String {
     bounds.map_or_else(|| "null".into(), |(a, b)| format!("[\"{a}\",\"{b}\"]"))
