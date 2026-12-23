@@ -24,6 +24,9 @@ const LIMITS: [&str; 2] = [
     "This shows what the host CAN read. It cannot show what the host DID read.",
     "It trusts the guest kernel. It is not attestation and not a verdict.",
 ];
+/// Where nobody is the host.
+const LIMIT_WITHOUT_HOST: &str =
+    "It trusts the kernel of this machine. It is not attestation and not a verdict.";
 const NOT_CONFIDENTIAL: &str = "The guest kernel reports no memory encryption. Without it the host can read all of this guest's memory.";
 
 /// One line of the screen, with exact numbers.
@@ -110,9 +113,24 @@ pub(crate) enum Status {
     NotMeasured,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What the text can say about a machine without memory encryption.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Machine {
+    /// Memory encryption that is there, stated or in doubt.
+    #[default]
+    Other,
+    OrdinaryVm,
+    /// No hypervisor is reported.
+    NotVirtual,
+    /// No encryption, and the hypervisor was not named.
+    Ordinary,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Screen {
     pub lines: Vec<Fact>,
+    /// Only the text depends on it.
+    pub machine: Machine,
     /// The comparison with an earlier recording as text; its facts are in
     /// `lines` too.
     pub since: Option<String>,
@@ -150,7 +168,24 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
             &[("labels", "ranges")],
         ));
     }
-    Screen { lines, since: None }
+    Screen {
+        lines,
+        machine: machine(session),
+        since: None,
+    }
+}
+
+fn machine(session: &Session) -> Machine {
+    let plain = session.env_detection == "kernel_reported" && session.env_mode == "none";
+    if !plain || on_hyperv(session) || hypervisor_states_isolation(session) {
+        return Machine::Other;
+    }
+    let facts = session.exposure.guest_facts.as_ref();
+    match facts.map_or("", |facts| &facts.hypervisor) {
+        "" => Machine::Ordinary,
+        "none" => Machine::NotVirtual,
+        _ => Machine::OrdinaryVm,
+    }
 }
 
 /// Whether a line that was asked for is unknown.
@@ -632,6 +667,7 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         "workload-end-not-recorded" => "the end of the workload was not recorded",
         "workload-end-rejected" => "the reported end of the workload was not usable",
         "shared-while-the-workload-ended" => "memory was shared just as the workload ended",
+        "block-path-not-followed" => "the layers below a disk could not be followed",
         "block-stack-unreadable" => "the storage layers could not be read",
         "no-block-device-mounted-in-this-view" => "no mounted disk is visible from here",
         "no-usable-observation" | "sample-counter-unavailable" | "extent-breakdown-unavailable" => {
@@ -713,19 +749,23 @@ fn plural(n: u128, one: &str) -> String {
 
 /// The first names, and how many of `total` are left out.
 fn capped(names: Vec<String>, total: usize) -> String {
-    let more = total.max(names.len()).saturating_sub(NAMED_IN_TEXT);
     let all = if total > names.len() {
         format!("names {}", names.len())
     } else {
         "lists all".to_string()
     };
+    capped_with(names, total, "", &all)
+}
+
+fn capped_with(names: Vec<String>, total: usize, least: &str, all: &str) -> String {
+    let more = total.max(names.len()).saturating_sub(NAMED_IN_TEXT);
     let mut out = names
         .into_iter()
         .take(NAMED_IN_TEXT)
         .collect::<Vec<_>>()
         .join(", ");
     if more > 0 {
-        write!(out, " and {more} more (--format json {all})").unwrap();
+        write!(out, " and {least}{more} more (--format json {all})").unwrap();
     }
     out
 }
@@ -733,6 +773,7 @@ fn capped(names: Vec<String>, total: usize) -> String {
 /// The screen as text; one line per answer.
 struct Page<'a> {
     facts: &'a [Fact],
+    machine: Machine,
     out: String,
     notes: Vec<&'a str>,
 }
@@ -779,25 +820,25 @@ impl<'a> Page<'a> {
 pub(crate) fn text(screen: &Screen) -> String {
     let mut page = Page {
         facts: &screen.lines,
+        machine: screen.machine,
         out: String::new(),
         notes: Vec::new(),
     };
     header(&mut page);
-    page.fact("shared-at-end", "SHARED AT THE END", |f| {
-        let (shared, mapped) = (f.number("shared-bytes"), f.number("mapped-bytes"));
-        let total = shared.zip(mapped).and_then(|(s, m)| total_text(s, m));
-        total.unwrap_or_else(|| "size not known".to_string())
-    });
-    place_lines(&mut page);
-    page.gap();
-    page.out.push_str("SHARED DURING THE RECORDING\n");
-    call_lines(&mut page);
-    page.gap();
-    page.fact("given-back-late", "GIVEN BACK LATE", late_text);
-    for fact in page.all("given-back-late") {
-        for line in at_end_lines(fact) {
-            page.line("", &line);
-        }
+    match page.machine {
+        Machine::Other => sharing_lines(&mut page),
+        Machine::OrdinaryVm => page.line(
+            ONE_ANSWER,
+            "all of it: without memory encryption the host can read all memory of this VM",
+        ),
+        Machine::NotVirtual => page.line(
+            ONE_ANSWER,
+            "nothing to show: no hypervisor is reported, so there is no host",
+        ),
+        Machine::Ordinary => page.line(
+            ONE_ANSWER,
+            "all of it, if this is a virtual machine: without memory encryption its host can read all memory",
+        ),
     }
     page.fact("command", "COMMAND", |f| {
         match (f.get("exit-status"), f.get("signal")) {
@@ -808,19 +849,29 @@ pub(crate) fn text(screen: &Screen) -> String {
     });
     page.gap();
     disk_lines(&mut page);
+    let with_total = page.machine == Machine::Other;
     page.fact("device-memory", "DEVICE MEMORY", |f| {
         if f.number("ranges") == Some(0) {
             return "no range with a known label is listed".to_string();
         }
         let ranges = plural(f.number("ranges").unwrap_or(0), "range");
-        format!("{ranges} listed, outside RAM and not in the total")
+        let total = if with_total {
+            " and not in the total"
+        } else {
+            ""
+        };
+        format!("{ranges} listed, outside RAM{total}")
     });
     page.gap();
     if let Some(block) = &screen.since {
         page.out.push_str(block);
         page.gap();
     }
-    for limit in LIMITS {
+    let limits = match page.machine {
+        Machine::NotVirtual => &[LIMIT_WITHOUT_HOST][..],
+        _ => &LIMITS,
+    };
+    for limit in limits {
         writeln!(page.out, "{limit}").unwrap();
     }
     for fact in page.all("saved-in") {
@@ -831,28 +882,61 @@ pub(crate) fn text(screen: &Screen) -> String {
     page.out
 }
 
+/// The line in place of all lines about sharing.
+const ONE_ANSWER: &str = "SHARED WITH THE HOST";
+
+/// The total, its parts, and what the recorded calls say.
+fn sharing_lines(page: &mut Page<'_>) {
+    page.fact("shared-at-end", "SHARED AT THE END", |f| {
+        let (shared, mapped) = (f.number("shared-bytes"), f.number("mapped-bytes"));
+        let total = shared.zip(mapped).and_then(|(s, m)| total_text(s, m));
+        total.unwrap_or_else(|| "size not known".to_string())
+    });
+    place_lines(page);
+    page.gap();
+    page.out.push_str("SHARED DURING THE RECORDING\n");
+    call_lines(page);
+    page.gap();
+    page.fact("given-back-late", "GIVEN BACK LATE", late_text);
+    for fact in page.all("given-back-late") {
+        for line in at_end_lines(fact) {
+            page.line("", &line);
+        }
+    }
+}
+
 fn header(page: &mut Page<'_>) {
     let guest = page.all("guest").next();
     let get = |key| guest.and_then(|f| f.get(key));
-    let mut platform = get("platform")
-        .or(get("why"))
-        .unwrap_or("guest type not known")
-        .to_string();
+    let (title, platform) = match page.machine {
+        Machine::Other => (
+            "Memory this guest shares with the host",
+            get("platform")
+                .or(get("why"))
+                .unwrap_or("guest type not known"),
+        ),
+        Machine::OrdinaryVm => (
+            "Memory this guest shares with the host",
+            "ordinary VM, no memory encryption",
+        ),
+        Machine::NotVirtual => ("Memory shared with a host", "not a virtual machine"),
+        Machine::Ordinary => (
+            "Memory shared with a host",
+            "ordinary machine, no memory encryption",
+        ),
+    };
+    let mut platform = platform.to_string();
     if let Some(stated) = get("hypervisor-states") {
         write!(platform, ", hypervisor says {stated}").unwrap();
     }
     if let Some(kernel) = get("kernel") {
         write!(platform, ", kernel {kernel}").unwrap();
     }
-    writeln!(
-        page.out,
-        "{:<45} {}",
-        "Memory this guest shares with the host",
-        escape_text(&platform)
-    )
-    .unwrap();
-    page.out
-        .push_str("State at the end of the recording, as the guest kernel sees it.\n");
+    writeln!(page.out, "{title:<45} {}", escape_text(&platform)).unwrap();
+    if page.machine == Machine::Other {
+        page.out
+            .push_str("State at the end of the recording, as the guest kernel sees it.\n");
+    }
     for _ in page.all("root") {
         page.out
             .push_str("The shared total needs root: sudo memveil shared\n");
@@ -1108,6 +1192,10 @@ fn at_end_lines(f: &Fact) -> Vec<String> {
 }
 
 fn disk_lines(page: &mut Page<'_>) {
+    let host_reads = match page.machine {
+        Machine::NotVirtual => "",
+        _ => ": the host can read their blocks unless encrypted higher up",
+    };
     page.fact("disks", "DISKS", |f| {
         let count = |key| f.number(key).unwrap_or(0);
         match count("without-dm-crypt") + count("null-cipher") {
@@ -1115,9 +1203,7 @@ fn disk_lines(page: &mut Page<'_>) {
                 "no disk without dm-crypt was found, but not all could be judged".to_string()
             }
             0 => "no disk without dm-crypt was found".to_string(),
-            n => {
-                format!("{n} not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up")
-            }
+            n => format!("{n} not encrypted by dm-crypt{host_reads}"),
         }
     });
     let named = |f: &Fact| {
@@ -1156,6 +1242,7 @@ fn disk_lines(page: &mut Page<'_>) {
         .all("disk")
         .filter(|f| f.status == Status::Unknown && f.reason != CIPHER_NOT_READ)
         .collect();
+    let all_open = total("not-followed");
     // One line for each reason, in the order of the first disk.
     let mut said = Vec::new();
     for why in open.iter().filter_map(|f| f.get("why")) {
@@ -1165,13 +1252,14 @@ fn disk_lines(page: &mut Page<'_>) {
         said.push(why);
         let same = open.iter().filter(|f| f.get("why") == Some(why));
         let names: Vec<_> = same.map(|f| named(f)).collect();
-        // Unnamed ones have no reason, so they count only without a choice.
-        let all = if names.len() == open.len() {
-            total("not-followed")
+        let known = names.len();
+        // Unnamed ones have no reason, so any of them can belong here.
+        let names = if all_open > open.len() {
+            capped_with(names, known, "at least ", &format!("names {}", open.len()))
         } else {
-            names.len()
+            capped(names, known)
         };
-        page.line("  not known", &format!("{why}: {}", capped(names, all)));
+        page.line("  not known", &format!("{why}: {names}"));
     }
     page.fact("disks-not-listed", "  not listed", |_| String::new());
     not_disk_lines(page);
@@ -1185,9 +1273,15 @@ fn not_disk_lines(page: &mut Page<'_>) {
     let Some(sums) = page.all("not-disks").next() else {
         return;
     };
+    let folders = sums.number(BY_HOST).unwrap_or(0);
+    let by_host = match (page.machine, folders) {
+        (Machine::NotVirtual, 1) => "shared folder",
+        (Machine::NotVirtual, _) => "shared folders",
+        _ => "served by the host",
+    };
     let mut label = "NOT DISKS";
     for (by, words, note) in [
-        (BY_HOST, "served by the host", ""),
+        (BY_HOST, by_host, ""),
         (BY_NETWORK, "over the network", ", encryption not known"),
         (BY_PROGRAM, "served by a program", ""),
     ] {

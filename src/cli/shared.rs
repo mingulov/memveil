@@ -869,7 +869,7 @@ mod tests {
             let disk = Fact::unknown("disk", "cipher-not-read", "it could not be read");
             let mut screen = Screen {
                 lines: vec![disk],
-                since: None,
+                ..Screen::default()
             };
             add_run(&mut screen, None, root, &known("none", "kernel_reported"));
             screen.lines[0].values[0].1.contains("needs root")
@@ -883,7 +883,7 @@ mod tests {
         let named = |root, session: &Session| {
             let mut screen = Screen {
                 lines: Vec::new(),
-                since: None,
+                ..Screen::default()
             };
             add_run(&mut screen, None, root, session);
             screen.lines.iter().any(|f| f.id == "root")
@@ -923,7 +923,7 @@ mod tests {
         let after = |command: Fact| {
             let mut screen = Screen {
                 lines: vec![late()],
-                since: None,
+                ..Screen::default()
             };
             let session = known("sev_snp", "kernel_reported");
             add_run(&mut screen, Some(command), true, &session);
@@ -940,7 +940,7 @@ mod tests {
         let after = |command: Option<Fact>| {
             let mut screen = Screen {
                 lines: vec![Fact::not_measured(LATE, "no-workload-was-given")],
-                since: None,
+                ..Screen::default()
             };
             add_run(
                 &mut screen,
@@ -964,7 +964,10 @@ mod tests {
     fn an_unfinished_recording_names_a_command_that_reads_it() {
         let last = |finished, under_sudo| {
             let lines = vec![saved("./a b", finished, under_sudo)];
-            text(&Screen { lines, since: None })
+            text(&Screen {
+                lines,
+                ..Screen::default()
+            })
         };
         let whole = "Saved in './a b'   Details: memveil report --assessment './a b'\n";
         assert!(last(true, true).ends_with(whole));
@@ -987,7 +990,7 @@ mod tests {
     fn since(old: &Session, new: &Session, finished: bool) -> (Screen, i64, i64) {
         let mut screen = Screen {
             lines: vec![Fact::known("guest", "x")],
-            since: None,
+            ..Screen::default()
         };
         let whole = |s: &Session| (s.clone(), None);
         let comparable = add_since(&mut screen, &whole(old), &whole(new), finished);
