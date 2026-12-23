@@ -807,7 +807,11 @@ pub fn admit_host(
     if !topology_matches(&binding.required_topology, &evidence.hyperv) {
         return refused(
             HOST_PEER_TOPOLOGY_NOT_BOUND,
-            "peer topology is not bound by the profile",
+            if evidence.hyperv.conflict.is_empty() {
+                "peer topology is not bound by the profile"
+            } else {
+                &evidence.hyperv.conflict
+            },
         );
     }
     // Gate 11: the declared check runs last over the

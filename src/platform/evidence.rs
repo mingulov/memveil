@@ -43,7 +43,8 @@
 //!   with a sev-guest node, no technology flags and no vmpl node,
 //!   it affirms snp. It never overrules a denied or malformed vmpl.
 //!   Without a sev-guest node it means unknown plus a conflict,
-//!   never ordinary; the module that creates the node is not loaded.
+//!   never ordinary: the module that creates the node is not loaded,
+//!   or it is ([`P_SEV_MODULE`]) and a container hides the node.
 //!   Beside a tdx-guest node or a `tdx_guest` flag it contradicts.
 //!   Denied, it affirms nothing: a bare node stays a conflict, and
 //!   without any node the guest is unknown. A guest identified by
@@ -109,6 +110,8 @@ pub const P_SEV_VMPL: &str = "/sys/devices/system/cpu/sev/vmpl";
 /// interface does. It proves that the guest kernel says it runs as SNP;
 /// it is no attestation, and a hostile kernel or module can fake it.
 pub const P_SEV_DEVICE: &str = "/sys/devices/platform/sev-guest";
+/// Present while the module that makes the node is loaded.
+pub const P_SEV_MODULE: &str = "/sys/module/sev_guest";
 /// Boot config filename prefix.
 pub const P_BOOT_CONFIG_PREFIX: &str = "/boot/config-";
 
@@ -671,7 +674,7 @@ pub fn undefined_isolation(kind: &str) -> String {
 }
 
 /// Why no platform cell covers `cap`, contradiction included.
-pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo) -> String {
+pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo, hyperv: &HypervInfo) -> String {
     let reason = format!("platform cell unknown for {cap}: guest tech {}", guest.tech);
     let undefined = guest
         .signals
@@ -681,10 +684,12 @@ pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo) -> String {
         && guest.conflict.is_empty()
     {
         format!("{reason}, hypervisor states {}", undefined_isolation(kind))
-    } else if guest.conflict.is_empty() {
-        reason
-    } else {
+    } else if !guest.conflict.is_empty() {
         format!("{reason} ({})", guest_conflict_detail(guest))
+    } else if !hyperv.conflict.is_empty() {
+        format!("{reason} ({})", hyperv.conflict)
+    } else {
+        reason
     }
 }
 
@@ -696,6 +701,8 @@ pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo) -> String {
 pub fn unknown_guest_hint(conflict: &str, hyperv: &HypervInfo) -> String {
     if !conflict.is_empty() {
         conflict.to_string()
+    } else if !hyperv.conflict.is_empty() {
+        hyperv.conflict.clone()
     } else if hyperv.isolation_stated {
         let what = match hyperv.isolation.as_str() {
             "unknown" => "an unknown type of",
@@ -1349,6 +1356,28 @@ fn sev_device_signal(reader: &EvidenceReader) -> &'static str {
     }
 }
 
+/// What contradicts `proof` of an SNP guest that has no sev-guest node.
+///
+/// Loading the module is advised only where nothing says that the guest
+/// is no SNP guest, and the module is not loaded yet.
+fn missing_node_conflict(reader: &EvidenceReader, scan: &CpuScan, proof: &str) -> String {
+    if scan.hits.tdx {
+        return format!("{proof} present with tdx_guest cpu flag");
+    }
+    if scan.hits.sev && !scan.hits.snp {
+        return format!("{proof} present but cpu flags show SEV without SNP");
+    }
+    if let Some(name @ ("tdx" | "vbs")) = scan.isolation.map(HypervIsolation::name) {
+        return format!("{proof} present but the hypervisor states {name} isolation");
+    }
+    let state = if file_state(reader, P_SEV_MODULE) == EVIDENCE_OK {
+        "SNP guest, its sev-guest module is loaded but /dev/sev-guest is not visible here"
+    } else {
+        "SNP guest with attestation device absent, load the sev-guest module"
+    };
+    format!("{proof} present without sev-guest node: {state}")
+}
+
 /// Decide the guest technology from nodes, flags, and assertion.
 ///
 /// Never fails: every unreadable input becomes an explicit
@@ -1476,25 +1505,13 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
         }
     } else if !vmpl_sig.is_empty() {
         tech = "unknown".to_string();
-        conflict = if has_tdx {
-            "sev vmpl node present with tdx_guest cpu flag".to_string()
-        } else {
-            "sev vmpl node present without sev-guest node:\
-             \u{20}SNP guest with attestation device absent, load the sev-guest module"
-                .to_string()
-        };
+        conflict = missing_node_conflict(reader, scan, "sev vmpl node");
         signals.push(vmpl_sig.clone());
         if !device_sig.is_empty() {
             signals.push(device_sig.to_string());
         }
     } else if device_present {
-        conflict = if has_tdx {
-            "sev-guest platform device present with tdx_guest cpu flag".to_string()
-        } else {
-            "sev-guest platform device present without sev-guest node:\
-             \u{20}SNP guest with attestation device absent, load the sev-guest module"
-                .to_string()
-        };
+        conflict = missing_node_conflict(reader, scan, "sev-guest platform device");
         signals.push(device_sig.to_string());
     } else if flags_ok {
         if has_hypervisor && has_snp {
@@ -2982,6 +2999,66 @@ mod tests {
     }
 
     #[test]
+    fn module_hint_only_where_loading_it_would_help() {
+        use crate::platform::test_support::TestDir;
+        let conflict = |module: bool, flags: &str| {
+            let tmp = TestDir::create("memveil-module-hint").expect("mkdtemp");
+            let root = tmp.as_str();
+            for dir in ["proc", &P_SEV_DEVICE[1..]] {
+                std::fs::create_dir_all(format!("{root}/{dir}")).expect("mkdir");
+            }
+            if module {
+                std::fs::create_dir_all(format!("{root}/sys/module/sev_guest")).expect("mkdir");
+            }
+            std::fs::write(
+                format!("{root}/meta.txt"),
+                "arch=x86_64\nrelease=7.0.0\neuid=0\n",
+            )
+            .expect("meta");
+            std::fs::write(
+                format!("{root}/proc/cpuinfo"),
+                format!("processor\t: 0\nflags\t\t: fpu hypervisor{flags}\n"),
+            )
+            .expect("cpuinfo");
+            let env = detect_environment(&open_evidence_reader(root).expect("root opens"));
+            assert_eq!(env.guest.tech, "unknown");
+            env.guest.conflict
+        };
+        let hint = "load the sev-guest module";
+        assert!(conflict(false, "").contains(hint));
+        assert_eq!(
+            conflict(true, ""),
+            "sev-guest platform device present without sev-guest node: SNP guest, its \
+             sev-guest module is loaded but /dev/sev-guest is not visible here"
+        );
+        assert_eq!(
+            conflict(false, " sev"),
+            "sev-guest platform device present but cpu flags show SEV without SNP"
+        );
+    }
+
+    #[test]
+    fn a_conflict_seen_only_through_hyperv_is_named() {
+        use super::{unknown_cell_reason, unknown_guest_hint};
+        for (root, words) in [
+            (
+                "hyperv-conflict-7.0",
+                "vmbus bus present but hypervisor cpu flag absent",
+            ),
+            (
+                "hyperv-sev-classic-7.0",
+                "sev-classic guest technology has no Hyper-V isolation mapping",
+            ),
+        ] {
+            let env = detect_environment(&open_evidence_reader(&fx(root)).expect("opens"));
+            assert_eq!(env.guest.conflict, "", "{root}");
+            let reason = unknown_cell_reason("census", &env.guest, &env.hyperv);
+            assert!(reason.ends_with(&format!(" ({words})")), "{reason}");
+            assert_eq!(unknown_guest_hint("", &env.hyperv), words);
+        }
+    }
+
+    #[test]
     fn denied_platform_device_without_node_withholds_ordinary() {
         use super::{platform_cell_for_capability, unknown_cell_remedy};
         let mut r = open_evidence_reader(&fx("ordinary-7.0")).expect("fixture opens");
@@ -3268,7 +3345,7 @@ mod tests {
                 &format!("hyperv-isolation:unknown:{kind}")
             ));
             assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
-            let reason = unknown_cell_reason("census", &env.guest);
+            let reason = unknown_cell_reason("census", &env.guest, &env.hyperv);
             assert!(reason.contains("hypervisor states"), "{reason}");
             assert!(reason.contains(&kind.to_string()), "{reason}");
         }
@@ -3325,7 +3402,7 @@ mod tests {
         assert_eq!(env.hyperv.present, "present");
         assert_eq!(env.hyperv.isolation, "unknown");
         assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
-        let reason = unknown_cell_reason("census", &env.guest);
+        let reason = unknown_cell_reason("census", &env.guest, &env.hyperv);
         assert!(reason.contains(words), "{reason}");
         let hint = unknown_guest_hint("", &env.hyperv);
         assert!(hint.contains("the hypervisor states"), "{hint}");
