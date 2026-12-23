@@ -281,7 +281,7 @@ class Uncertainty(unittest.TestCase):
         def event(kind, data, correlation='direct'):
             n = len(events) + 1
             events.append({
-                'schema_version': '0.1.1', 'session_id': cap.name,
+                'schema_version': '0.1.2', 'session_id': cap.name,
                 'seq': str(n), 'ts_ns': str(1100000000 + n * 1000),
                 'kind': kind, 'source': {
                     'hook': 'synthetic:review', 'backend': 'synthetic',

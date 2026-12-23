@@ -268,7 +268,7 @@ impl CaptureReader {
                 return Err(ReadError {
                     code: READ_PARSE,
                     line_no: lineno,
-                    message: format!("line {lineno}: {e}"),
+                    message: format!("line {lineno}: {}", e.told()),
                 });
             }
         };
@@ -531,20 +531,19 @@ impl CaptureReader {
                 message: format!("line {lineno}: ts after"),
             });
         }
-        // Combined sessions mix journal and legacy lines per
-        // record; single-block sessions keep the strict mode.
-        let combined = self.session.has_journal && self.session.has_exposure;
-        if !combined && ev.journal_version != self.session.has_journal {
+        // A session has one version for its ordinary lines: the
+        // journal version, else the exposure version, else the
+        // ordinary one. Fact lines have the exposure version.
+        let exposed = self.session.has_exposure;
+        let journal = self.session.has_journal && !(exposed && ev.has_fact);
+        if ev.journal_version != journal || (exposed && !journal && !ev.exposure_version) {
             return Err(ReadError {
                 code: READ_INVALID,
                 line_no: lineno,
                 message: format!("line {lineno}: event/session schema mode mismatch"),
             });
         }
-        // Exposure-version lines need the exposure envelope;
-        // the reverse is fine (exposure sessions mix
-        // versions per record: census samples persist no
-        // fact lines).
+        // Exposure-version lines need the exposure envelope.
         if ev.exposure_version && !self.session.has_exposure {
             return Err(ReadError {
                 code: READ_INVALID,
@@ -1182,7 +1181,7 @@ fn read_capture_os_inner(
             return Err(ReadError {
                 code: READ_PARSE,
                 line_no: 0,
-                message: format!("session.json: {e}"),
+                message: format!("session.json: {}", e.told()),
             });
         }
     };
@@ -2373,7 +2372,7 @@ mod tests {
             }
             let mut encoded = encode_session(&session).expect("encode");
             if mutation == "unknown-version" {
-                encoded = encoded.replacen("\"0.1.6\"", "\"0.1.8\"", 1);
+                encoded = encoded.replacen("\"0.1.7\"", "\"0.1.8\"", 1);
                 assert!(encoded.contains("\"0.1.8\""));
             }
             if mutation == "literal" {

@@ -763,21 +763,18 @@ PYEOF
     expect_text_exit "checkpoint-recovered-strict" \
         tests/fixtures/reader/open-checkpoint 4 --strict --allow-partial
     # F4: the Rust event parser's accepted key sets must equal
-    # the current event schema in both directions; the previous
-    # schema stays frozen except its lagging copy keys, and an exposure
+    # the ordinary event schema in both directions; an exposure
     # line adds only the keys named below. (The
     # parser-vs-mirror half retired with the second
     # implementation: Rust keeps one representation, so no
     # mirror drift is expressible.)
     if python3 - "$ROOT/src/model/event.rs" \
         "$ROOT/schemas/event-v0.1.2.schema.json" \
-        "$ROOT/schemas/event-v0.1.1.schema.json" \
         "$ROOT/schemas/event-v0.3.0.schema.json" <<'PYEOF'; then
 import json, re, sys
 src = open(sys.argv[1]).read()
 schema = json.load(open(sys.argv[2]))
-old = json.load(open(sys.argv[3]))
-exposure = json.load(open(sys.argv[4]))
+exposure = json.load(open(sys.argv[3]))
 names = ['parse_event', 'parse_source',
          'parse_snapshot_scope', 'parse_bounce', 'parse_map_result',
          'parse_unmap', 'parse_copy', 'parse_sync',
@@ -811,23 +808,6 @@ for b in schema['allOf']:
     skeys[k] = set(dp.keys())
     if k == 'counter_snapshot':
         skeys['scope'] = set(dp['scope']['properties'].keys())
-okey = {'top': set(old['properties'].keys()),
-        'source': set(old['properties']['source']['properties'].keys())}
-for b in old['allOf']:
-    k = b['if']['properties']['kind']['const']
-    dp = b['then']['properties']['data']['properties']
-    okey[k] = set(dp.keys())
-    if k == 'counter_snapshot':
-        okey['scope'] = set(dp['scope']['properties'].keys())
-new_markers = {'pool_private', 'offset_past_allocation'}
-for ctx, keys in okey.items():
-    if ctx == 'copy':
-        if keys & new_markers or keys | new_markers != skeys['copy']:
-            raise SystemExit(
-                '0.1.1 copy keys drifted: %s' % sorted(keys))
-    elif keys != skeys.get(ctx, set()):
-        raise SystemExit(
-            '0.1.1 %s keys drifted: %s' % (ctx, sorted(keys)))
 # Keys that only exposure lines carry; the parser asks for the version.
 exposure_keys = {'map_result': {'mapped_bytes_reason'}}
 for b in exposure['allOf']:
@@ -1004,7 +984,7 @@ os.makedirs(tmp + '/flood-cap', exist_ok=True)
 open(tmp + '/flood-cap/session.json', 'w').write(json.dumps(base))
 with open(tmp + '/flood-cap/events.ndjson', 'wb') as f:
     for i in range(300):
-        d = {'schema_version': '0.1.1',
+        d = {'schema_version': '0.1.2',
              'session_id': base['session_id'],
              'seq': str(i),
              'ts_ns': str(1000000000 + i * 1000),

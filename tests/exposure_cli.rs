@@ -683,6 +683,7 @@ fn refused_pair_reports_partial_through_its_rows() {
 use memveil::model::common::MaybeU64;
 use memveil::model::encode::{canonical_commitment, encode_session};
 use memveil::model::exposure::{BaselineSample, CoverageSource, example_quality};
+use memveil::model::integrity::INTEGRITY_KINDS;
 use memveil::model::session::{Session, parse_session};
 use memveil::platform::hash::sha256_hex;
 use std::path::PathBuf;
@@ -699,17 +700,43 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// The lines this session can carry. Ordinary lines of an exposure
+/// session have a version that a journal beside it does not admit,
+/// so a session with both keeps the fact lines only.
+fn writer_lines(session: &mut Session, base: &str) -> String {
+    if !(session.has_journal && session.has_exposure) {
+        return base.to_string();
+    }
+    let facts = base
+        .lines()
+        .filter(|line| line.contains("\"kind\":\"exposure_fact\""));
+    let mut lines = String::new();
+    let mut count = 0;
+    for line in facts {
+        let (head, tail) = line.split_once("\"seq\":\"").expect("sequence");
+        let (_, tail) = tail.split_once('"').expect("sequence ends");
+        lines.push_str(&format!("{head}\"seq\":\"{count}\"{tail}\n"));
+        count += 1;
+    }
+    session.integrity.line_count = count;
+    session.integrity.last_seq = count - 1;
+    for (index, kind) in session.integrity.kinds.iter_mut().enumerate() {
+        *kind = if INTEGRITY_KINDS[index] == "exposure_fact" {
+            count
+        } else {
+            0
+        };
+    }
+    lines
+}
+
 /// Mint one capture directory from a recorded live session:
 /// distinct session id, caller edits, settled terminal and
-/// version-3 seal on request, re-stamped event lines with a
-/// recomputed digest. Every event line carries the base
-/// session id exactly once; `legacy_stamps` counts the lines
-/// still on the legacy envelope version.
-#[allow(clippy::too_many_arguments)]
+/// version-3 seal on request, and a recomputed event digest.
+/// Every event line carries the base session id exactly once.
 fn mint_capture_from(
     base_session: &str,
     base_events: &str,
-    legacy_stamps: usize,
     dir_prefix: &str,
     tag: &str,
     settle: bool,
@@ -724,14 +751,7 @@ fn mint_capture_from(
         session.q_terminal.has_loss_count = true;
         session.q_terminal.loss_count = 0;
     }
-    assert_eq!(
-        base_events.matches("\"schema_version\":\"0.1.1\"").count(),
-        legacy_stamps
-    );
-    let mut events = base_events.replace(
-        "\"schema_version\":\"0.1.1\"",
-        "\"schema_version\":\"0.3.0\"",
-    );
+    let mut events = writer_lines(&mut session, base_events);
     assert_eq!(
         events.matches(base_id.as_str()).count(),
         events.lines().count()
@@ -768,7 +788,6 @@ fn mint_compare_capture(
     mint_capture_from(
         LIVE_A_SESSION,
         LIVE_A_EVENTS,
-        6,
         "compare",
         tag,
         settle,
@@ -2187,7 +2206,6 @@ fn mint_policy_capture(
     mint_capture_from(
         MAPPING_A_SESSION,
         MAPPING_A_EVENTS,
-        6,
         "policy",
         tag,
         settle,
@@ -2237,9 +2255,8 @@ fn graft_journal(session: &mut Session) {
 /// Mint one combined capture directory: the recorded mapping
 /// exposure session plus the recorded journal block, so the
 /// report routes through the combined pipeline. No journal
-/// event lines ride along: combined sessions mix versions per
-/// record, and the empty journal leg still reduces over the
-/// session's echoed quality.
+/// event lines ride along: the empty journal leg still reduces
+/// over the session's echoed quality.
 fn mint_combined_policy_capture(
     tag: &str,
     settle: bool,
@@ -2253,13 +2270,11 @@ fn mint_combined_policy_capture(
 }
 
 /// Mint one journal-only capture directory from the recorded
-/// journal success session. The single event line rides the
-/// journal envelope, so no legacy stamps remain.
+/// journal success session.
 fn mint_journal_capture(tag: &str, settle: bool, seal_v3: bool) -> PathBuf {
     mint_capture_from(
         JOURNAL_SUCCESS_SESSION,
         JOURNAL_SUCCESS_EVENTS,
-        0,
         "journal",
         tag,
         settle,
@@ -2283,10 +2298,7 @@ fn mint_checkpoint_capture(tag: &str, tail: bool, edit: impl FnOnce(&mut Session
     session.has_checkpoint_generation = true;
     session.checkpoint_generation = 1;
     edit(&mut session);
-    let mut events = MAPPING_A_EVENTS.replace(
-        "\"schema_version\":\"0.1.1\"",
-        "\"schema_version\":\"0.3.0\"",
-    );
+    let mut events = writer_lines(&mut session, MAPPING_A_EVENTS);
     events = events.replace(base_id.as_str(), &session.session_id);
     session.integrity.events_bytes = events.len() as u64;
     session.integrity.events_sha256 = sha256_hex(events.as_bytes());

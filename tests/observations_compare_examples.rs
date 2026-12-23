@@ -17,10 +17,7 @@ fn mint(name: &str, used: Option<u64>) -> (String, String) {
     assert!(session.synthetic);
     assert_eq!(session.capture_mode, "synthetic");
     session.session_id = format!("example-{name}");
-    let events = EVENTS.replace(OLD_ID, &session.session_id).replace(
-        "\"schema_version\": \"0.1.1\"",
-        "\"schema_version\": \"0.3.0\"",
-    );
+    let events = EVENTS.replace(OLD_ID, &session.session_id);
     session.integrity.events_bytes = events.len() as u64;
     session.integrity.events_sha256 = sha256_hex(events.as_bytes());
     session.q_terminal.status = "complete_for_scope".to_string();

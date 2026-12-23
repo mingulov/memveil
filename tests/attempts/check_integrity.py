@@ -35,8 +35,8 @@ def recount(data):
 def check(directory):
     directory = pathlib.Path(directory)
     session = json.loads((directory / "session.json").read_bytes())
-    if session["schema_version"] not in ("0.1.6", "0.1.7"):
-        raise ValueError("oracle requires session 0.1.6 or 0.1.7")
+    if session["schema_version"] != "0.1.7":
+        raise ValueError("oracle requires session 0.1.7")
     data = (directory / "events.ndjson").read_bytes()
     actual = session["capture"]["integrity"]
     expected = recount(data)

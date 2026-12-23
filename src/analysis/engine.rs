@@ -944,7 +944,7 @@ mod tests {
 
     #[test]
     fn fixture_legacy_copy_degrades_coarsely() {
-        // Legacy 0.1.1 header claims complete correlation but the
+        // The header claims complete correlation but the
         // stream holds an unpaired copy: every mapping-row family
         // degrades, exactly as before relation classes existed.
         let rep = analyze_fixture("tests/fixtures/lifecycle/relations-legacy-copy");

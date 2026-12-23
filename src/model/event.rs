@@ -19,12 +19,12 @@ use super::scan::{
     Scanner, expect_colon, object_is_empty, object_next, parse_id_field, parse_nullable_id,
     parse_nullable_int, parse_nullable_u64, parse_u64_field,
 };
-use super::validate::{ValidationError, check_bounded_text, checked_add};
+use super::validate::{RECORDED_EARLIER, ValidationError, check_bounded_text, checked_add};
 
-/// Current event-line schema version.
+/// Ordinary event-line schema version.
 pub const EVENT_SCHEMA_VERSION: &str = "0.1.2";
-/// Previous event-line schema version, still accepted per record.
-pub const EVENT_SCHEMA_VERSION_PREV: &str = "0.1.1";
+/// The line version that only an earlier MemVeil wrote.
+const EARLIER_EVENT_VERSION: &str = "0.1.1";
 
 /// One bounce-attempt observation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -100,9 +100,9 @@ pub struct CopyPayload {
     pub direction: String,
     /// Copied length in bytes.
     pub bytes: u64,
-    /// True only for a proven pool-private 0.1.2 copy.
+    /// True only for a proven pool-private copy.
     pub pool_private: bool,
-    /// True only for a proven past-allocation 0.1.2 copy.
+    /// True only for a proven past-allocation copy.
     pub offset_past_allocation: bool,
     /// True for a record from the copy wire: it pairs by mapping
     /// generation alone. Capture-internal; never serialized.
@@ -631,7 +631,7 @@ fn parse_unmap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationErro
     Ok(())
 }
 
-fn parse_copy(scan: &mut Scanner, out: &mut Event, version: &str) -> Result<(), ValidationError> {
+fn parse_copy(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
     scan.begin_object("copy")?;
     let mut has_op = false;
     let mut has_mapping = false;
@@ -680,18 +680,6 @@ fn parse_copy(scan: &mut Scanner, out: &mut Event, version: &str) -> Result<(), 
                 if has_private {
                     return Err(ValidationError::new("pool_private", "duplicate"));
                 }
-                if ![
-                    EVENT_SCHEMA_VERSION,
-                    JOURNAL_SCHEMA_VERSION,
-                    EXPOSURE_EVENT_VERSION,
-                ]
-                .contains(&version)
-                {
-                    return Err(ValidationError::new(
-                        "copy",
-                        "0.1.1 line carries 0.1.2 field",
-                    ));
-                }
                 scan.skip_ws();
                 if !scan.parse_bool("copy")? {
                     return Err(ValidationError::new("copy.pool_private", "must be true"));
@@ -701,18 +689,6 @@ fn parse_copy(scan: &mut Scanner, out: &mut Event, version: &str) -> Result<(), 
             } else if key == "offset_past_allocation" {
                 if has_past {
                     return Err(ValidationError::new("offset_past_allocation", "duplicate"));
-                }
-                if ![
-                    EVENT_SCHEMA_VERSION,
-                    JOURNAL_SCHEMA_VERSION,
-                    EXPOSURE_EVENT_VERSION,
-                ]
-                .contains(&version)
-                {
-                    return Err(ValidationError::new(
-                        "copy",
-                        "0.1.1 line carries 0.1.2 field",
-                    ));
                 }
                 scan.skip_ws();
                 if !scan.parse_bool("copy")? {
@@ -1639,7 +1615,7 @@ pub(crate) fn parse_data_span(
     } else if kind == "unmap" {
         parse_unmap(&mut scan, out)?;
     } else if kind == "copy" {
-        parse_copy(&mut scan, out, version)?;
+        parse_copy(&mut scan, out)?;
     } else if kind == "sync_request" {
         parse_sync(&mut scan, out)?;
     } else if kind == "transition_result" {
@@ -1706,8 +1682,10 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
                     return Err(ValidationError::new("schema_version", "duplicate"));
                 }
                 let v = scan.parse_string("event")?;
+                if v == EARLIER_EVENT_VERSION {
+                    return Err(ValidationError::new("schema_version", RECORDED_EARLIER));
+                }
                 if v != EVENT_SCHEMA_VERSION
-                    && v != EVENT_SCHEMA_VERSION_PREV
                     && v != JOURNAL_SCHEMA_VERSION
                     && v != EXPOSURE_EVENT_VERSION
                 {
@@ -1836,7 +1814,7 @@ mod tests {
 
     fn doc(kind: &str, data: &str) -> String {
         format!(
-            "{{\"schema_version\": \"0.1.1\", \"session_id\": \"s1\", \"seq\": \"7\", \
+            "{{\"schema_version\": \"0.1.2\", \"session_id\": \"s1\", \"seq\": \"7\", \
              \"ts_ns\": \"50\", \"kind\": \"{kind}\", \"source\": {{\"hook\": \"h\", \
              \"backend\": \"b\", \"profile_id\": \"p\", \"measurement\": \"observed\", \
              \"correlation\": \"direct\"}}, \"data\": {data}}}"
@@ -1963,9 +1941,7 @@ mod tests {
     }
 
     #[test]
-    fn fixture_sealed_lines_keep_their_own_versions() {
-        // Lines under a 0.1.6 session still parse at their own 0.1.1:
-        // the session version never upgrades lines.
+    fn fixture_sealed_lines_parse() {
         let lines = lines_of(SEALED);
         assert_eq!(lines.len(), 3);
         for (index, line) in lines.iter().enumerate() {
@@ -1976,11 +1952,14 @@ mod tests {
     }
 
     #[test]
-    fn event_versions_accept_four_and_refuse_the_rest() {
+    fn event_versions_accept_three_and_refuse_the_rest() {
         let line = lines_of(EV012)[0].to_string();
         assert!(parse(&line).is_ok());
-        let prev = line.replace("0.1.2", "0.1.1");
-        assert!(parse(&prev).is_ok());
+        let earlier = line.replace("0.1.2", "0.1.1");
+        assert_eq!(
+            err_of(&earlier),
+            ("schema_version".to_string(), RECORDED_EARLIER.to_string())
+        );
         // A 0.2.0 line of a legacy kind parses with the journal mode
         // flag set and no journal payload.
         let journal_mode = line.replacen("0.1.2", "0.2.0", 1);
@@ -2121,7 +2100,7 @@ mod tests {
         // Fact records refuse legacy labels: the kind
         // exists only on the exposure line version.
         let line = lines_of(MAPPING_030)[1].to_string();
-        for old in ["0.1.1", "0.1.2", "0.2.0"] {
+        for old in ["0.1.2", "0.2.0"] {
             let relabeled = line.replacen("\"0.3.0\"", &format!("\"{old}\""), 1);
             let err = parse(&relabeled).unwrap_err();
             assert_eq!(err.what, "exposure_fact");
@@ -2182,45 +2161,29 @@ mod tests {
     }
 
     #[test]
-    fn copy_markers_need_line_version_012() {
-        let markers = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "pool_private": true}"#;
-        assert_eq!(
-            err_of(&doc("copy", markers)),
-            (
-                "copy".to_string(),
-                "0.1.1 line carries 0.1.2 field".to_string()
-            )
-        );
-        let markers = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "offset_past_allocation": true}"#;
-        assert_eq!(
-            err_of(&doc("copy", markers)),
-            (
-                "copy".to_string(),
-                "0.1.1 line carries 0.1.2 field".to_string()
-            )
-        );
-        // Markers stay optional on 0.1.2 lines.
+    fn copy_markers_are_true_or_absent() {
+        // Markers are optional.
         let plain = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4"}"#;
-        let line = doc("copy", plain).replace("0.1.1", "0.1.2");
+        let line = doc("copy", plain);
         let event = parse(&line).unwrap();
         assert!(!event.copy.pool_private);
         assert!(!event.copy.offset_past_allocation);
         // The 0.3.0 copy shape is byte-identical to 0.1.2,
         // markers included.
         let marked = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "pool_private": true}"#;
-        let line = doc("copy", marked).replace("0.1.1", "0.3.0");
+        let line = doc("copy", marked).replace("0.1.2", "0.3.0");
         let event = parse(&line).expect("0.3.0 markers parse");
         assert!(event.copy.pool_private);
         assert!(event.exposure_version);
         // Present markers must be true.
         let off = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "pool_private": false}"#;
-        let line = doc("copy", off).replace("0.1.1", "0.1.2");
+        let line = doc("copy", off);
         assert_eq!(
             err_of(&line),
             ("copy.pool_private".to_string(), "must be true".to_string())
         );
         let off = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "offset_past_allocation": false}"#;
-        let line = doc("copy", off).replace("0.1.1", "0.1.2");
+        let line = doc("copy", off);
         assert_eq!(
             err_of(&line),
             (
@@ -2235,7 +2198,7 @@ mod tests {
         // A journal capture writes every line as 0.2.0, copies
         // included: what the recorder writes, the reader reads.
         let data = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "pool_private": true, "offset_past_allocation": true}"#;
-        let line = doc("copy", data).replace("0.1.1", "0.2.0");
+        let line = doc("copy", data).replace("0.1.2", "0.2.0");
         let event = parse(&line).expect("0.2.0 markers parse");
         assert!(event.journal_version);
         assert!(event.copy.pool_private && event.copy.offset_past_allocation);
@@ -2267,7 +2230,7 @@ mod tests {
         let line = "{\"data\": {\"text\": \"t\"}, \"source\": {\"hook\": \"h\", \"backend\": \"b\", \
              \"profile_id\": \"p\", \"measurement\": \"observed\", \"correlation\": \"direct\"}, \
              \"kind\": \"marker\", \"ts_ns\": \"50\", \"seq\": \"7\", \
-             \"session_id\": \"s1\", \"schema_version\": \"0.1.1\"}";
+             \"session_id\": \"s1\", \"schema_version\": \"0.1.2\"}";
         let event = parse(line).unwrap();
         assert_eq!(event.kind, "marker");
         assert_eq!(event.marker.text, "t");
@@ -2825,7 +2788,7 @@ mod tests {
             ("event".to_string(), "expected byte 123".to_string())
         );
         assert_eq!(
-            err_of("{\"schema_version\" \"0.1.1\"}"),
+            err_of("{\"schema_version\" \"0.1.2\"}"),
             ("event".to_string(), "want : in event".to_string())
         );
     }

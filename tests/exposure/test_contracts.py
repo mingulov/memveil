@@ -429,8 +429,8 @@ EXPOSURE_CONTRACT = "exposure"
 LEGACY_CONTRACT = "legacy"
 EXPOSURE_SESSION_VERSION = "0.3.2"
 COMBINED_SESSION_VERSION = "0.3.3"
-LEGACY_SESSION_VERSIONS = ("0.1.6", "0.1.7")
-LEGACY_LINE_VERSIONS = ("0.1.1", "0.1.2")
+LEGACY_SESSION_VERSION = "0.1.7"
+LEGACY_LINE_VERSION = "0.1.2"
 SOURCE_BOUNDS = (("hook", 256), ("backend", 64), ("profile_id", 128))
 
 
@@ -451,7 +451,7 @@ def snapshot_contract(session):
     version = session.get("schema_version")
     if version in (EXPOSURE_SESSION_VERSION, COMBINED_SESSION_VERSION):
         return EXPOSURE_CONTRACT
-    if version in LEGACY_SESSION_VERSIONS:
+    if version == LEGACY_SESSION_VERSION:
         return LEGACY_CONTRACT
     return None
 
@@ -515,7 +515,7 @@ def event_envelope_valid(event, contract):
             if event["schema_version"] != "0.3.0":
                 return False
         elif contract == LEGACY_CONTRACT:
-            if event.get("schema_version") not in LEGACY_LINE_VERSIONS:
+            if event.get("schema_version") != LEGACY_LINE_VERSION:
                 return False
             if keys != set(ENVELOPE_FIELDS):
                 return False
@@ -664,17 +664,15 @@ def unmap_valid(data):
     return True
 
 
-def copy_valid(data, source, line_version):
+def copy_valid(data, source):
     """True when a copy payload keeps its schema shape.
 
     Copies require observed measurement. The pool-private and
-    offset flags exist from line version 0.1.2 on; a 0.1.1 copy
-    carrying them refuses.
+    offset flags are optional.
     """
     try:
-        allowed = {"operation_id", "mapping_id", "direction", "bytes"}
-        if line_version != "0.1.1":
-            allowed |= {"pool_private", "offset_past_allocation"}
+        allowed = {"operation_id", "mapping_id", "direction", "bytes",
+                   "pool_private", "offset_past_allocation"}
         keys = set(data.keys())
         if keys - allowed \
                 or not {"operation_id", "mapping_id", "direction",
@@ -868,13 +866,11 @@ def counter_snapshot_valid(data, devices=frozenset()):
     return True
 
 
-def legacy_payload_valid(kind, data, source, line_version,
-                         devices=frozenset()):
+def legacy_payload_valid(kind, data, source, devices=frozenset()):
     """True when a legacy payload keeps its per-kind schema shape.
 
     Every legacy kind carries exactly its schema leaves; a copy
-    additionally requires observed measurement, and its two
-    toggle flags exist from line version 0.1.2 on. Mirrors the
+    additionally requires observed measurement. Mirrors the
     event schemas and the Rust snapshot path. Device-carrying
     payloads name catalog devices.
     """
@@ -890,7 +886,7 @@ def legacy_payload_valid(kind, data, source, line_version,
     if kind == "unmap":
         return unmap_valid(data)
     if kind == "copy":
-        return copy_valid(data, source, line_version)
+        return copy_valid(data, source)
     if kind == "sync_request":
         return sync_request_valid(data)
     if kind == "transition_result":
@@ -924,7 +920,6 @@ def non_fact_fields_valid(event, contract, devices=frozenset()):
             return False
         return legacy_payload_valid(kind, event.get("data"),
                                     event.get("source"),
-                                    event.get("schema_version"),
                                     devices)
     except (AttributeError, TypeError):
         return False
@@ -2597,7 +2592,7 @@ def test_fact_identifier_and_interval_shapes_cannot_satisfy():
 
 def test_fact_envelope_must_keep_its_canonical_shape():
     def bad_version(event):
-        event["schema_version"] = "0.1.1"
+        event["schema_version"] = "0.1.2"
 
     def bad_timestamp(event):
         event["ts_ns"] = "01"
@@ -2888,7 +2883,7 @@ def test_non_fact_lines_keep_their_envelope():
         event["ts_ns"] = "01"
 
     def bad_version(event):
-        event["schema_version"] = "0.1.1"
+        event["schema_version"] = "0.1.2"
 
     def drop_source_key(event):
         del event["source"]["correlation"]
@@ -3058,14 +3053,12 @@ def test_counter_below_start_needs_baseline_cut():
         "counter at the baseline cut verifies"
 
 
-def test_filtered_session_keeps_legacy_contract():
-    assert snapshot_contract(
-        load("legacy_sealed.json")["session"]) == "legacy"
+def test_nameless_filter_keeps_legacy_contract():
     filtered = json.loads(json.dumps(load("legacy_sealed.json")))
-    filtered["session"]["schema_version"] = "0.1.7"
+    filtered["session"]["capture"]["filters"] = {"matched": False}
     assert snapshot_contract(filtered["session"]) == "legacy"
     assert seal_verified(filtered), \
-        "0.1.7 keeps the legacy contract"
+        "a filter without a name keeps the legacy contract"
 
 
 def test_combined_session_selects_exposure_contract_and_binds():
@@ -3253,7 +3246,7 @@ def test_legacy_copy_requires_observed_measurement():
     assert seal_verified(control), "observed copy must verify"
 
 
-def test_legacy_copy_extras_follow_line_version():
+def test_legacy_copy_extras_verify():
     extras = json.loads(json.dumps(VALID_LEGACY_PAYLOADS["copy"]))
     extras.update(pool_private=True, offset_past_allocation=True)
     modern = resealed_kind_event("copy", dict(extras))
@@ -3269,23 +3262,9 @@ def test_legacy_copy_extras_follow_line_version():
     tainted["session"]["capture"]["integrity"].update(
         events_bytes=str(len(raw)),
         events_sha256=hashlib.sha256(raw).hexdigest())
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(json.loads(tainted["event_lines"][0]),
-                            load_schema("event-v0.1.1.schema.json"))
-    assert not seal_verified(tainted), \
-        "0.1.1 copy extras must fail the seal"
-    upgraded = json.loads(json.dumps(tainted))
-    event = json.loads(upgraded["event_lines"][0])
-    event["schema_version"] = "0.1.2"
-    upgraded["event_lines"][0] = \
-        json.dumps(event, separators=(",", ":")) + "\n"
-    raw = "".join(upgraded["event_lines"]).encode("utf-8")
-    upgraded["session"]["capture"]["integrity"].update(
-        events_bytes=str(len(raw)),
-        events_sha256=hashlib.sha256(raw).hexdigest())
-    jsonschema.validate(json.loads(upgraded["event_lines"][0]),
+    jsonschema.validate(json.loads(tainted["event_lines"][0]),
                         load_schema("event-v0.1.2.schema.json"))
-    assert seal_verified(upgraded), "0.1.2 copy extras must verify"
+    assert seal_verified(tainted), "0.1.2 copy extras must verify"
 
 
 def test_source_string_bounds_enforced():
@@ -3395,7 +3374,7 @@ def test_observer_context_refused():
         lambda event: event.update(observer_context=dict(context)), 0)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(json.loads(bad["event_lines"][0]),
-                            load_schema("event-v0.1.1.schema.json"))
+                            load_schema("event-v0.1.2.schema.json"))
     assert not seal_verified(bad), "a process name must fail the seal"
 
 

@@ -684,7 +684,7 @@ fn ordinary_session_with_exposure_section_is_not_exposure() {
     let report = verify_sealed_snapshot(ORDINARY_EXPOSURE).expect("ordinary parses");
     assert!(report.verified(), "ordinary seal verifies its lines");
     let inputs = snapshot_scope_inputs(ORDINARY_EXPOSURE).expect("batch reads legacy rows");
-    assert_eq!(inputs.session_version, "0.1.6");
+    assert_eq!(inputs.session_version, "0.1.7");
     assert!(!is_exposure_version(&inputs.session_version));
 }
 
@@ -1228,7 +1228,7 @@ fn tampered_bytes_fail_the_seal() {
 fn other_versions_stay_outside_exposure() {
     assert!(is_exposure_version("0.3.2"));
     assert!(!is_exposure_version("0.3.0"));
-    assert!(!is_exposure_version("0.1.6"));
+    assert!(!is_exposure_version("0.1.7"));
     assert!(!is_exposure_version("0.2.0"));
     assert!(!is_exposure_version(""));
 }

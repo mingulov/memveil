@@ -191,7 +191,7 @@ class CopyPolicy(unittest.TestCase):
         # The guest export keeps its recorded bytes; only this copy moves
         # to the version the reader accepts.
         checkpoint = json.loads((export / "checkpoint.json").read_text())
-        checkpoint["schema_version"] = "0.1.6"
+        checkpoint["schema_version"] = "0.1.7"
         (recovered / "checkpoint.json").write_text(json.dumps(checkpoint))
         (recovered / "events.ndjson").write_bytes((export / "prefix-events.ndjson").read_bytes())
         self.assertEqual(self.report(recovered, 4, strict=False,

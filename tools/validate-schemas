@@ -38,20 +38,17 @@ import tempfile
 
 VERSION = "0.1.0"
 REPORT_VERSION = "0.1.4"
-SESSION_VERSION = "0.1.6"
-SESSION_VERSION_FILTERED = "0.1.7"
+SESSION_VERSION = "0.1.7"
 VERDICTS = ("complete", "partial_known_loss", "partial_unknown_loss")
 RELATIONS = ("mapping_release", "copy_attribution", "sync_attribution")
-EVENT_VERSION = "0.1.1"
-EVENT_VERSION_NEXT = "0.1.2"
+EVENT_VERSION = "0.1.2"
 PROFILE_VERSION = "0.1.3"
 
 # Registered schema files: the single source of truth for which
 # documents exist. The self-test pins each file's $id to its name
 # below, and the metadata-allowlist audit admits only these names
 # as schema identities (a document's own $id is never trusted).
-SCHEMA_FILES = ("session-v0.1.6.schema.json", "session-v0.1.7.schema.json",
-                "event-v0.1.1.schema.json", "event-v0.1.2.schema.json",
+SCHEMA_FILES = ("session-v0.1.7.schema.json", "event-v0.1.2.schema.json",
                 "report-v0.1.4.schema.json",
                 "profile-v0.1.3.schema.json",
                 "doctor-v0.1.1.schema.json")
@@ -492,7 +489,7 @@ def check_session(obj):
                 "environment", "capture", "device_catalog", "baseline",
                 "capabilities", "quality", "stop"),
                ("boot_id", "verdict"), "session")
-    if obj["schema_version"] not in (SESSION_VERSION, SESSION_VERSION_FILTERED):
+    if obj["schema_version"] != SESSION_VERSION:
         fail("bad-version", "session schema_version %r"
              % (obj["schema_version"],))
     session_id = check_id(obj["session_id"], "session_id")
@@ -529,14 +526,11 @@ def check_session(obj):
         if window_baseline > start:
             fail("bad-window", "window baseline exceeds start")
     filters = capture["filters"]
-    if obj["schema_version"] == SESSION_VERSION_FILTERED:
-        check_keys(filters, (), ("device", "matched"), "filters")
-        if "matched" in filters and not isinstance(filters["matched"], bool):
-            fail("bad-type", "filters.matched must be a boolean")
-        if filters.get("device") is not None and filters.get("matched") is False:
-            fail("bad-value", "filters.matched contradicts device")
-    else:
-        check_keys(filters, (), ("device",), "filters")
+    check_keys(filters, (), ("device", "matched"), "filters")
+    if "matched" in filters and not isinstance(filters["matched"], bool):
+        fail("bad-type", "filters.matched must be a boolean")
+    if filters.get("device") is not None and filters.get("matched") is False:
+        fail("bad-value", "filters.matched contradicts device")
     if filters.get("device") is not None:
         check_text(filters["device"], 256, "filters.device")
     if not isinstance(capture["finalized"], bool):
@@ -679,7 +673,7 @@ def check_span(data, where):
         fail("u64-range", "%s end offset overflows" % where)
 
 
-def check_data(kind, data, where, devices, event_next):
+def check_data(kind, data, where, devices):
     if not isinstance(data, dict):
         fail("bad-type", "%s must be an object" % where)
     summary = {}
@@ -762,9 +756,7 @@ def check_data(kind, data, where, devices, event_next):
             fail("missing-mapping",
                  "%s: null mapping needs missed identity" % where)
     elif kind == "copy":
-        optional = ()
-        if event_next:
-            optional = ("pool_private", "offset_past_allocation")
+        optional = ("pool_private", "offset_past_allocation")
         check_keys(data, ("operation_id", "mapping_id", "direction",
                           "bytes"), optional, where)
         summary["op"] = check_id(data["operation_id"],
@@ -892,8 +884,7 @@ def check_event(obj, lineno, session):
                ("schema_version", "session_id", "seq", "ts_ns", "kind",
                 "source", "data"),
                (), where)
-    if obj["schema_version"] not in (EVENT_VERSION,
-                                      EVENT_VERSION_NEXT):
+    if obj["schema_version"] != EVENT_VERSION:
         fail("bad-version", "%s schema_version %r"
              % (where, obj["schema_version"]))
     if obj["session_id"] != session["id"]:
@@ -915,8 +906,7 @@ def check_event(obj, lineno, session):
     if obj["kind"] == "copy" and obj["source"]["measurement"] != "observed":
         fail("bad-copy-measurement", "Executed copies require observed measurement")
     summary = check_data(kind, obj["data"], "%s.data" % where,
-                         session["devices"],
-                         obj["schema_version"] == EVENT_VERSION_NEXT)
+                         session["devices"])
     summary["kind"] = kind
     summary["seq"] = seq
     return summary
@@ -1732,7 +1722,7 @@ def run_selftest():
     check("schema-files", schema_files)
 
     def schema_stop_outcome_reason():
-        path = repo_path("schemas", "session-v0.1.6.schema.json")
+        path = repo_path("schemas", "session-v0.1.7.schema.json")
         with open(path, "r", encoding="utf-8") as handle:
             obj = json.load(handle, object_pairs_hook=_no_dupes)
         rules = obj["$defs"]["stop_state"].get("allOf")
@@ -2334,7 +2324,7 @@ def run_selftest():
 
         def event(seq, kind, data):
             lines.append({
-                "schema_version": "0.1.1",
+                "schema_version": "0.1.2",
                 "session_id": life_session["id"],
                 "seq": str(seq),
                 "ts_ns": str(1100000000 + seq * 1000),
@@ -2502,7 +2492,7 @@ def run_selftest():
         obj["capture"]["window"]["baseline_start_ns"] = "999999900"
         session = check_session(obj)
         check_event({
-            "schema_version": "0.1.1", "session_id": session["id"],
+            "schema_version": "0.1.2", "session_id": session["id"],
             "seq": "1", "ts_ns": ts, "kind": kind,
             "source": {"hook": "h", "backend": "b",
                        "profile_id": "p", "measurement": "observed",

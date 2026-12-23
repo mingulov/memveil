@@ -1097,7 +1097,7 @@ fn journal_mixed_evidence_refuses() {
     let gap_template = std::fs::read_to_string("tests/fixtures/reader/detail-gap/events.ndjson")
         .expect("read gap template");
     let gap_src = gap_template.lines().nth(1).expect("gap line").to_string();
-    let mut gap = gap_src.replacen("\"0.1.1\"", "\"0.2.0\"", 1);
+    let mut gap = gap_src.replacen("\"0.1.2\"", "\"0.2.0\"", 1);
     assert_ne!(gap, gap_src, "schema edit applies");
     let next = gap.replacen("attempts-3-session", "journal-staged-mixed", 1);
     assert_ne!(next, gap, "session edit applies");

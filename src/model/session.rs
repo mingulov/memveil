@@ -28,7 +28,9 @@ use super::scan::{
     parse_id_field, parse_nullable_string, parse_u64_field,
 };
 use super::sharing::{Sharing, parse_sharing};
-use super::validate::{ValidationError, check_bounded_text, check_opaque_id, checked_add};
+use super::validate::{
+    RECORDED_EARLIER, ValidationError, check_bounded_text, check_opaque_id, checked_add,
+};
 use super::workload::{COPY_BINDING_VERSION, WorkloadBoundary, parse_workload_boundary};
 
 /// Environment evidence list cap.
@@ -60,12 +62,16 @@ pub const MAX_SAMPLE_COUNTS: usize = 4096;
 /// State evidence handles per exposure object.
 pub const MAX_OBJECT_STATE_EVIDENCE: usize = 4096;
 
+/// Session versions that only an earlier MemVeil wrote.
+const EARLIER_SESSION_VERSIONS: [&str; 9] = [
+    "0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.3.0", "0.3.1",
+];
+
 /// Every accepted session schema version, journal included: the
 /// single table behind version admission. Adding a version extends
 /// this table; no call site may list versions by hand.
-pub const ACCEPTED_SESSION_VERSIONS: [&str; 6] = [
+pub const ACCEPTED_SESSION_VERSIONS: [&str; 5] = [
     SESSION_SCHEMA_VERSION,
-    "0.1.6",
     SESSION_SCHEMA_VERSION_EXPOSURE,
     SESSION_SCHEMA_VERSION_COMBINED,
     SESSION_SCHEMA_VERSION_WORKLOAD,
@@ -2595,10 +2601,12 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 }
                 let v = scan.parse_string("session")?;
                 if !ACCEPTED_SESSION_VERSIONS.contains(&v.as_str()) {
-                    return Err(ValidationError::new(
-                        "schema_version",
-                        "unsupported version; older captures need memveil 0.5.0 or older",
-                    ));
+                    let why = if EARLIER_SESSION_VERSIONS.contains(&v.as_str()) {
+                        RECORDED_EARLIER
+                    } else {
+                        "unsupported version"
+                    };
+                    return Err(ValidationError::new("schema_version", why));
                 }
                 out_version = v;
                 has_version = true;
@@ -2953,7 +2961,7 @@ mod tests {
             err_of(&no_block),
             ("exposure".to_string(), "requires schema 0.3.2".to_string())
         );
-        let old_version = EXPOSURE_030.replacen("\"0.3.2\"", "\"0.1.6\"", 1);
+        let old_version = EXPOSURE_030.replacen("\"0.3.2\"", "\"0.1.7\"", 1);
         assert_eq!(
             err_of(&old_version),
             ("exposure".to_string(), "requires schema 0.3.2".to_string())
@@ -3079,7 +3087,7 @@ mod tests {
             err_of(COMPAT),
             (
                 "schema_version".to_string(),
-                "unsupported version; older captures need memveil 0.5.0 or older".to_string()
+                "unsupported version".to_string()
             )
         );
     }
@@ -3096,7 +3104,7 @@ mod tests {
         assert_eq!(s.integrity.last_seq, 2);
         assert_eq!(
             s.integrity.events_sha256,
-            "8ae8e11a69f9a51ae5371c6264953d13029d5857d56519b23464c3c46a8438ef"
+            "6d13c62d34141eeb99c0185b9d283ecab0334c6755111fa1cbec614f0492ef78"
         );
         assert_eq!(s.integrity.kinds[0], 3);
         assert!(s.integrity.kinds[1..].iter().all(|k| *k == 0));
@@ -3211,33 +3219,30 @@ mod tests {
     }
 
     #[test]
-    fn session_versions_accept_six_and_refuse_the_rest() {
+    fn session_versions_accept_five_and_refuse_the_rest() {
         assert_eq!(
             ACCEPTED_SESSION_VERSIONS,
-            ["0.1.6", "0.1.7", "0.3.2", "0.3.3", "0.3.4", "0.2.0"]
+            ["0.1.7", "0.3.2", "0.3.3", "0.3.4", "0.2.0"]
         );
-        for bad in [
-            "0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.8", "0.3.0", "0.3.1",
-            "1.0.0", "1.0.1",
-        ] {
+        let earlier = EARLIER_SESSION_VERSIONS.map(|version| (version, RECORDED_EARLIER));
+        let unknown =
+            ["0.1.8", "0.3.5", "1.0.0", "1.0.1"].map(|version| (version, "unsupported version"));
+        for (bad, why) in earlier.into_iter().chain(unknown) {
             let mutated = EV012.replacen(
-                "\"schema_version\": \"0.1.6\"",
+                "\"schema_version\": \"0.1.7\"",
                 &format!("\"schema_version\": \"{bad}\""),
                 1,
             );
             assert_eq!(
                 err_of(&mutated),
-                (
-                    "schema_version".to_string(),
-                    "unsupported version; older captures need memveil 0.5.0 or older".to_string()
-                ),
+                ("schema_version".to_string(), why.to_string()),
                 "version {bad} must refuse"
             );
         }
         // A 0.2.0 session without a journal block passes the version
         // gate and refuses at the journal gate instead.
         let mutated = EV012.replacen(
-            "\"schema_version\": \"0.1.6\"",
+            "\"schema_version\": \"0.1.7\"",
             "\"schema_version\": \"0.2.0\"",
             1,
         );
@@ -3638,7 +3643,7 @@ mod tests {
             )
         );
         let upper = SEALED.replace(
-            "8ae8e11a69f9a51ae5371c6264953d13029d5857d56519b23464c3c46a8438ef",
+            "6d13c62d34141eeb99c0185b9d283ecab0334c6755111fa1cbec614f0492ef78",
             "8AE8E11A69F9A51AE5371C6264953D13029D5857D56519B23464C3C46A8438EF",
         );
         assert_eq!(
@@ -3649,7 +3654,7 @@ mod tests {
             )
         );
         let short = SEALED.replace(
-            "8ae8e11a69f9a51ae5371c6264953d13029d5857d56519b23464c3c46a8438ef",
+            "6d13c62d34141eeb99c0185b9d283ecab0334c6755111fa1cbec614f0492ef78",
             "8ae8e11a",
         );
         assert_eq!(
@@ -3758,36 +3763,27 @@ mod tests {
         assert!(s.has_filter_device);
         assert_eq!(s.filter_device, "dev-9");
         assert!(s.filter_matched);
-        // A redundant matched:true alongside a literal refuses
-        // outside the filtered version.
-        let explicit = EV012.replace(
-            "\"device\": null",
-            "\"device\": \"dev-9\", \"matched\": true",
-        );
+        // Only an ordinary session can lack the name.
+        let exposure = EXPOSURE_030.replace("\"device\": null", "\"matched\": false");
         assert_eq!(
-            err_of(&explicit),
+            err_of(&exposure),
             (
                 "filters.matched".to_string(),
                 "needs schema 0.1.7".to_string()
             )
         );
-        let filtered = EV012.replacen(
-            "\"schema_version\": \"0.1.6\"",
-            "\"schema_version\": \"0.1.7\"",
-            1,
-        );
-        let unmatched = filtered.replace("\"device\": null", "\"matched\": false");
+        let unmatched = EV012.replace("\"device\": null", "\"matched\": false");
         let s = parse(&unmatched).unwrap();
         assert!(s.has_filter_device);
         assert!(s.filter_device.is_empty());
         assert!(!s.filter_matched);
-        let nameless = filtered.replace("\"device\": null", "\"matched\": true");
+        let nameless = EV012.replace("\"device\": null", "\"matched\": true");
         let s = parse(&nameless).unwrap();
         assert!(s.has_filter_device);
         assert!(s.filter_device.is_empty());
         assert!(s.filter_matched);
         assert!(s.filter_matched_key);
-        let redundant = filtered.replace(
+        let redundant = EV012.replace(
             "\"device\": null",
             "\"device\": \"dev-9\", \"matched\": true",
         );
@@ -3795,14 +3791,6 @@ mod tests {
         assert!(s.has_filter_device);
         assert_eq!(s.filter_device, "dev-9");
         assert!(s.filter_matched_key);
-        // So does a nameless filter.
-        assert_eq!(
-            err_of(&EV012.replace("\"device\": null", "\"matched\": false")),
-            (
-                "filters.matched".to_string(),
-                "needs schema 0.1.7".to_string()
-            )
-        );
         assert_eq!(
             err_of(&EV012.replace(
                 "\"device\": null",
@@ -3972,11 +3960,7 @@ mod tests {
             ("adv-int-overflow", 0, 34),
         ];
         let session_rejects: &[(&str, &str, &str)] = &[
-            (
-                "compat-major",
-                "schema_version",
-                "unsupported version; older captures need memveil 0.5.0 or older",
-            ),
+            ("compat-major", "schema_version", "unsupported version"),
             ("baseline-after-window", "window", "baseline after start"),
             ("f3-baseline", "region_observation", "span overflows"),
             (

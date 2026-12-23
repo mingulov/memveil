@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "event-v0.1.2.schema.json",
   "title": "MemVeil normalized event",
-  "description": "One normalized event line in events.ndjson. Reconstructed producer contract, format version 0.1.1. Adds wire_generation/wire_identity to map_result and unmap, and offset_known to sync_request.",
+  "description": "One normalized event line in events.ndjson. Ordinary producer contract, format version 0.1.2.",
   "type": "object",
   "required": [
     "schema_version",

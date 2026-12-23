@@ -265,8 +265,9 @@ class IntegrityTests(unittest.TestCase):
             path = Path(tmp)
             shutil.copy(FIXTURES / 'sealed-complete/events.ndjson', path)
             doc = json.loads((FIXTURES / 'sealed-complete/session.json').read_text())
-            # One never-released minor and the retired versions.
-            for version in ('0.99.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.3.0', '0.3.1'):
+            earlier = 'recorded by an earlier MemVeil, record it again'
+            for version in ('0.99.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.3.0', '0.3.1'):
+                why = 'unsupported version' if version == '0.99.0' else earlier
                 doc['schema_version'] = version
                 (path / 'session.json').write_text(json.dumps(doc))
                 for flags in ((), ('--strict',), ('--allow-partial',)):
@@ -274,7 +275,7 @@ class IntegrityTests(unittest.TestCase):
                         proc = report(path, *flags)
                         self.assertEqual(proc.returncode, 2)
                         self.assertEqual(proc.stdout, '')
-                        self.assertIn('unsupported version', proc.stderr)
+                        self.assertIn(why, proc.stderr)
 
     def test_report_integrity_oracle_rejects_false_claims(self):
         path = FIXTURES / 'complete-stop'
