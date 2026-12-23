@@ -18,6 +18,8 @@
 //! the whole comparison with [`InputRefusal`] before any
 //! row runs, so there is never a repaired or guessed row.
 
+use super::shared_total::is_finished;
+use crate::capture::direct_map::TRAVERSAL_SOURCE_ID;
 use crate::model::exposure::{UNITS, UNVERIFIED_CELL};
 use std::collections::BTreeMap;
 
@@ -530,8 +532,9 @@ pub struct ExtractedSample {
     /// Known (metric, unit, scope) triples in sample order.
     pub metrics: Vec<(String, String, String)>,
     /// Projected capture: `Some` exactly when the side is
-    /// commitment-verified and settled and one coverage row
-    /// binds the sample's source.
+    /// commitment-verified and settled, or the sample is a finished
+    /// sweep of the page tables, and one coverage row binds the
+    /// sample's source.
     pub capture: Option<Capture>,
 }
 
@@ -569,7 +572,7 @@ pub struct ExtractedSide {
     /// Event digest verified against those same session bytes.
     pub(crate) event_digest: String,
     /// True when the side is commitment-verified and settled:
-    /// only then do samples project delta-bearing captures.
+    /// only then does every sample project a delta-bearing capture.
     pub usable: bool,
     /// Why existing sealed sample values cannot be compared. A genuinely
     /// absent value is still a different outcome.
@@ -761,7 +764,12 @@ pub(crate) fn extract_side_from_open_files(
         }
         // A source can have distinct observation windows. Bind only when
         // exactly one row contains the whole sample (including point samples).
-        let matching = (usable || show_samples)
+        // A finished sweep of the page tables is a closed sample: it needs the
+        // seal, not a settled session. Every other sample needs both.
+        let sweep = sample.source_id == TRAVERSAL_SOURCE_ID
+            && seal.commitment_verified()
+            && session.finalized;
+        let matching = (usable || show_samples || sweep)
             .then(|| rows.get(sample.source_id.as_str()))
             .flatten()
             .and_then(|candidates| {
@@ -814,7 +822,9 @@ pub(crate) fn extract_side_from_open_files(
         }
         // An empty sample has no metrics to project, but still occupies
         // its identity for the duplicate check in compare_extracted.
-        let capture = if usable && !sample.counts.is_empty() {
+        let closed =
+            usable || (sweep && matching.is_some_and(|row| is_finished(&session, row, sample)));
+        let capture = if closed && !sample.counts.is_empty() {
             match matching {
                 Some(row) => Some(Capture {
                     evidence_id: format!("{}:{}", session.session_id, sample.sample_id),

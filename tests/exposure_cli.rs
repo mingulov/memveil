@@ -1502,6 +1502,119 @@ fn compare_cli_sealed_settled_pair_exact_nonzero_deltas() {
     );
 }
 
+/// The two sweeps of the page tables, inside the capture window.
+fn add_page_table_sweeps(session: &mut Session, small: u64) {
+    let from = session.window_start_ns;
+    for (at, id) in ["direct-map-baseline", "direct-map-close"]
+        .iter()
+        .enumerate()
+    {
+        let start = from + 1000 * (1 + at as u64);
+        let mut row = session
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "sharing-census")
+            .expect("census row")
+            .clone();
+        row.source_id = "direct-map-census".to_string();
+        row.subject_id = "guest-direct-map".to_string();
+        row.phase = "observed".to_string();
+        row.address_namespace = "guest_physical".to_string();
+        (row.status, row.reason) = ("available".to_string(), "none".to_string());
+        (row.window_start_ns, row.window_end_ns) = (start, start + 100);
+        for channel in &mut row.quality {
+            channel.status = "complete_for_scope".to_string();
+            channel.loss = None;
+        }
+        session.exposure.samples.push(BaselineSample {
+            sample_id: id.to_string(),
+            source_id: row.source_id.clone(),
+            start_time: start,
+            end_time: start + 100,
+            scope: "guest-view".to_string(),
+            counts: [
+                ("direct-1g-leaves", 0),
+                ("direct-2m-leaves", 0),
+                ("direct-4k-slots", small),
+                ("direct-enc-marked-slots", 0),
+                ("direct-unmapped-slots", 1000 - small),
+            ]
+            .map(|(name, n)| (name.to_string(), n))
+            .to_vec(),
+            units: "count".to_string(),
+            visited: 1000,
+            returned: 1000,
+            bounded: false,
+            atomicity: "interval".to_string(),
+            quality: row.quality.clone(),
+        });
+        session.exposure.sources.push(row);
+    }
+}
+
+const CLOSE_SLOTS: &str = "direct-map-census/direct-map-close/direct-4k-slots";
+
+// A finished sweep is a closed sample, also when the session is not settled.
+#[test]
+fn self_compare_of_live_census_is_zero_not_unavailable() {
+    let old = mint_compare_capture("sweep-a", false, true, |s| add_page_table_sweeps(s, 900));
+    let new = mint_compare_capture("sweep-b", false, true, |s| add_page_table_sweeps(s, 908));
+    for (right, delta) in [(&old, "\"delta\": 0"), (&new, "\"delta\": 8")] {
+        let args = ["--metric", CLOSE_SLOTS, "--format", "json"];
+        let out = run_compare(&compare_args(&old, right, &args));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        assert!(text.contains(delta), "{text}");
+    }
+    // Without a metadata seal nothing is closed.
+    let bare = mint_compare_capture("sweep-c", false, false, |s| add_page_table_sweeps(s, 900));
+    let out = run_compare(&compare_args(&old, &bare, &["--metric", CLOSE_SLOTS]));
+    assert_eq!(out.status.code(), Some(4));
+}
+
+#[test]
+fn partial_close_sweep_stays_unavailable() {
+    let whole = mint_compare_capture("part-a", false, true, |s| add_page_table_sweeps(s, 900));
+    type Edit = fn(&mut Session);
+    let edits: [Edit; 4] = [
+        |s| {
+            let row = s.exposure.sources.last_mut().unwrap();
+            (row.status, row.reason) = ("partial".into(), "no-safe-source".into());
+        },
+        |s| s.exposure.samples.last_mut().unwrap().bounded = true,
+        |s| s.exposure.samples.last_mut().unwrap().returned = 999,
+        |s| s.exposure.samples.last_mut().unwrap().quality[1].status = "partial".into(),
+    ];
+    for (i, edit) in edits.into_iter().enumerate() {
+        let part = mint_compare_capture(&format!("part-{i}"), false, true, |s| {
+            add_page_table_sweeps(s, 900);
+            edit(s);
+        });
+        let out = run_compare(&compare_args(&whole, &part, &["--metric", CLOSE_SLOTS]));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(4), "{i}: {text}");
+        assert!(text.contains("terminal-unsettled"), "{i}: {text}");
+    }
+}
+
+// Counts of events, and readings of counters, still need a settled session,
+// also beside a finished sweep.
+#[test]
+fn event_counts_keep_the_strict_rule() {
+    let edit = |s: &mut Session| {
+        add_page_table_sweeps(s, 900);
+        add_mapping_state(s, 12);
+    };
+    let one = mint_compare_capture("strict-a", false, true, edit);
+    for metric in ["mmio-entries", "pool-used-bytes"] {
+        let out = run_compare(&compare_args(&one, &one, &["--metric", metric]));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(4), "{metric}: {text}");
+        assert!(text.contains("terminal-unsettled"), "{metric}: {text}");
+    }
+}
+
 // W7: unsettled, event-sealed-only, and point-sample absence
 // requests stay refused with exit 4 and no numeric delta.
 //
