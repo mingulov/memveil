@@ -57,10 +57,32 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 | `given back` | Memory shared during the recording and returned, and the longest time any of it was shared. | That the contents were erased. |
 | `could not be undone` | Returns that the kernel tried and that failed. | |
 | `page tables` | Whether the recorded calls explain how the page tables changed. If not, memory was shared or returned in a way that was not recorded, and the lines above are withheld. | |
-| `GIVEN BACK LATE` | Memory shared before the command ended and returned after it. The delay lies between the two times; with several ranges it is the longest one. | That the command shared it. Any part of the guest can. |
+| `GIVEN BACK LATE` | Memory shared before the command ended and returned after it. The delay lies between the two times; with several ranges it is the longest one. `at least` and a second line stand there when a call ran just as the command ended: see below. | That the command shared it. Any part of the guest can. |
 | `COMMAND` | How the command ended. This is the only line that is not in the capture. | |
 | `DISKS` | Mounted filesystems and swap without dm-crypt below them. | Whether something above encrypts, such as fscrypt or ZFS. See [first run](first-run.md#which-disks-can-the-host-read). |
 | `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. |
+
+### Late, or just at the end
+
+The end of the command is known only to about 10 ms, and programs return memory
+as they exit. Such a range is counted apart from those that are certainly late:
+
+```text
+GIVEN BACK LATE       at least 1 range and 4 KiB, the longest certain delay 1.99-2.02 s after the workload ended
+                      1 more range came back just as the workload ended, at most 8 ms after it
+```
+
+Without a range that is certainly late the line says how late it was at most:
+
+```text
+GIVEN BACK LATE       none later than 8 ms after the workload ended, in 10.0 s
+                      1 range came back just as the workload ended
+```
+
+This is known, so `--strict` does not count it. Memory that was shared just as
+the command ended is different: nobody can say whether it was shared before. It
+gets a line of its own beside a late range, and alone it makes the answer
+unknown.
 
 ### Who shared it
 

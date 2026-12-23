@@ -66,7 +66,8 @@ fn late_has_lower_and_upper_bound() {
             ranges: 2,
             pages: 5,
             lower_ns: 80,
-            upper_ns: 200
+            upper_ns: 200,
+            ..Late::default()
         })
     );
 }
@@ -78,11 +79,126 @@ fn returned_before_the_end_is_not_late() {
         range(4, 0, (120, 130), None),
     ]);
     assert_eq!(late(&s, &ended()), Ok(Late::default()));
-    // One that touches the end can be either.
-    for last in [(400, 500), (510, 515), (520, 600)] {
-        let s = sharing(vec![range(4, 4, (100, 110), Some(last))]);
-        assert_eq!(late(&s, &ended()), Err("returned-while-the-workload-ended"));
+}
+
+fn at_end(at_end: u64, at_end_upper_ns: u64) -> Late {
+    Late {
+        at_end,
+        at_end_upper_ns,
+        ..Late::default()
     }
+}
+
+#[test]
+fn a_return_that_touches_the_end_has_a_longest_delay() {
+    // Both borders of 500..=520 belong to the end.
+    for (last, delay) in [((400, 500), 0), ((510, 515), 15), ((520, 600), 100)] {
+        let s = sharing(vec![range(4, 4, (100, 110), Some(last))]);
+        assert_eq!(late(&s, &ended()), Ok(at_end(1, delay)), "{last:?}");
+    }
+    let s = sharing(vec![
+        range(4, 4, (100, 110), Some((510, 515))),
+        range(4, 4, (100, 499), Some((505, 512))),
+        range(4, 4, (100, 110), Some((400, 499))),
+    ]);
+    assert_eq!(late(&s, &ended()), Ok(at_end(2, 15)));
+    // One tick after the end is late.
+    let s = sharing(vec![range(4, 4, (100, 110), Some((521, 521)))]);
+    let one = Late {
+        ranges: 1,
+        pages: 4,
+        lower_ns: 1,
+        upper_ns: 21,
+        ..Late::default()
+    };
+    assert_eq!(late(&s, &ended()), Ok(one));
+}
+
+#[test]
+fn a_return_at_the_end_hides_no_late_one() {
+    // As seen on a guest: four pages came back in the 10 ms in which the
+    // command ended, one page two seconds later.
+    let boundary = WorkloadBoundary {
+        active_end_ns: 188_000_000_000,
+        receipt: Some(WorkloadReceipt {
+            completion_earliest_ns: 177_659_879_275,
+            completion_latest_ns: 177_670_294_308,
+            received_ns: 177_670_300_000,
+        }),
+        ..ended()
+    };
+    let opened = (177_600_000_000, 177_600_100_000);
+    let s = sharing(vec![
+        range(4, 4, opened, Some((177_666_667_457, 177_666_992_523))),
+        range(1, 1, opened, Some((179_670_000_000, 179_670_100_000))),
+    ]);
+    let want = Late {
+        ranges: 1,
+        pages: 1,
+        lower_ns: 1_999_705_692,
+        upper_ns: 2_010_220_725,
+        at_end: 1,
+        at_end_upper_ns: 7_113_248,
+        unclear: 0,
+    };
+    assert_eq!(late(&s, &boundary), Ok(want));
+}
+
+/// One range of each kind: late, back at the end, shared at the end.
+fn kinds() -> [SharedRange; 3] {
+    [
+        range(4, 4, (100, 110), Some((600, 640))),
+        range(2, 2, (100, 110), Some((510, 515))),
+        range(3, 3, (510, 515), Some((700, 710))),
+    ]
+}
+
+#[test]
+fn the_row_says_what_is_certain_in_every_combination() {
+    let [late, at_end, unclear] = kinds();
+    let answer = |ranges: Vec<SharedRange>| {
+        let mut s = sharing(ranges);
+        s.returned_unseen_pages = 0;
+        answers(&pair(Some(s))).swap_remove(2)
+    };
+    let certain = [
+        ("ranges-at-least", 1),
+        ("pages-at-least", 1),
+        ("returned-pages-in-these-ranges", 4),
+        ("longest-certain-delay-lower-ns", 80),
+        ("longest-certain-delay-upper-ns", 140),
+    ];
+    let back = [
+        ("ranges-returned-as-the-workload-ended", 1),
+        ("their-longest-delay-upper-ns", 15),
+    ];
+    let shared = [("ranges-shared-as-the-workload-ended", 1)];
+    let why = "last-return-after-the-workload-ended";
+    assert_eq!(
+        answer(vec![late.clone(), at_end.clone()]),
+        ("observed", why, [&certain[..], &back].concat())
+    );
+    assert_eq!(
+        answer(vec![unclear.clone(), late.clone()]),
+        ("observed", why, [&certain[..], &shared].concat())
+    );
+    assert_eq!(
+        answer(vec![unclear.clone(), at_end.clone(), late]),
+        ("observed", why, [&certain[..], &back, &shared].concat())
+    );
+    // No later one: known, with its limit.
+    assert_eq!(
+        answer(vec![at_end.clone()]),
+        (
+            "observed",
+            "last-return-as-the-workload-ended",
+            [&[("ranges-at-least", 0)][..], &back].concat()
+        )
+    );
+    // Nothing certain about the end.
+    let unknown = ("unknown", "shared-while-the-workload-ended", vec![]);
+    assert_eq!(answer(vec![unclear.clone()]), unknown);
+    assert_eq!(answer(vec![at_end, unclear]), unknown);
 }
 
 #[test]
@@ -567,4 +683,13 @@ fn calls_that_were_not_recorded_name_the_check() {
             row.next_check
         );
     }
+}
+
+#[test]
+fn a_failed_return_still_withholds_what_is_late() {
+    let [late_one, mut at_end, _] = kinds();
+    at_end.pages = 3;
+    at_end.failed_pages = 1;
+    let s = uncompared(vec![late_one, at_end], "sweep-missing");
+    assert_eq!(late(&s, &ended()), Err(FAILED_CALL));
 }
