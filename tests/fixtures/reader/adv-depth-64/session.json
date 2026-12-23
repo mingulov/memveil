@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.6",
+  "schema_version": "0.1.7",
   "session_id": "adv-depth-64",
   "synthetic": true,
   "product": {
@@ -48,7 +48,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "493f95c8822d73c8807b0a25d79f31dd605f152d1e48e89272e2b63442874358"
+      "sealed_sha256": "c718d0b0aa07d4863bb34ec854cdb15fb73b2806ea3e4d1eb18e8d37e9b45ae3"
     }
   },
   "device_catalog": {

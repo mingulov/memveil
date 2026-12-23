@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.6",
+  "schema_version": "0.1.7",
   "session_id": "lifecycle-mini-session",
   "synthetic": true,
   "product": {
@@ -48,7 +48,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "32fc9679f816e2cfe2c1d5543b6c9bbcf78625e7318993f55ffc4efbe37d830f"
+      "sealed_sha256": "b829accb27fe914187bf81650076e8c660b1a0b657289907723755accc0e3440"
     }
   },
   "device_catalog": {

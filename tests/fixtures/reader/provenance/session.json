@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.6",
+  "schema_version": "0.1.7",
   "session_id": "provenance-retention",
   "synthetic": true,
   "product": {
@@ -64,7 +64,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "d336486848d7fb071f98fc3b0133d1d495b90b5f3f4a385dc57a5ae777ea6b0c"
+      "sealed_sha256": "1f66c874d731642eadf15f479cd834c5a796d9b235c095c830321ad2b004aa72"
     }
   },
   "device_catalog": {

@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.6",
+  "schema_version": "0.1.7",
   "session_id": "lifecycle-mini-session",
   "synthetic": true,
   "product": {
@@ -31,7 +31,7 @@
       "line_count": "4",
       "first_seq": "0",
       "last_seq": "3",
-      "events_sha256": "1e78e8b878eb41e78f0e8b887ec43fc67cb073f2fc3262c00eb24994af605491",
+      "events_sha256": "2151dee18d6a47318cfc1888a615dd6b9eca49e1919bb2292ca990a27a6ac213",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "1",
@@ -48,7 +48,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "95493be0fd58d773b4f3884e10dc66e31d74ce617f729e50ec5096e7610408be"
+      "sealed_sha256": "b6c58d19a3690106fb9264ffef62bc16a1e3c451803e2d06c20fc7438f987769"
     }
   },
   "device_catalog": {

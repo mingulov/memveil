@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.6",
+  "schema_version": "0.1.7",
   "session_id": "lifecycle-mini-session",
   "synthetic": true,
   "product": {
@@ -31,7 +31,7 @@
       "line_count": "8",
       "first_seq": "0",
       "last_seq": "7",
-      "events_sha256": "96e41991f976964037ef327d5b55caf4b4a7c51a3af2c87f0845cebba88d38d8",
+      "events_sha256": "139cf2269b184e0ef54040206aa9df040a2fbc736cfdbac0b7994aff502ee2eb",
       "kinds": {
         "bounce_attempt": "2",
         "map_result": "2",

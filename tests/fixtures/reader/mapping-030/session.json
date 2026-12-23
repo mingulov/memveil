@@ -30,7 +30,7 @@
       "line_count": "3",
       "first_seq": "0",
       "last_seq": "2",
-      "events_sha256": "b4eb949236479655c2bd5b6c97dff1f2605c86c01b70dead96133323f157fa1c",
+      "events_sha256": "fd57cbeb105211831034348fb25ddf18fbe5d7d29b00a6ae5b8167900f7127c0",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "0",
@@ -48,7 +48,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "ec5f9abd99792883f482d57f7ac321bd2f8dfa59d007097457060276b63785ae"
+      "sealed_sha256": "ce28c7c0e3b4afd8e584daa1a33023a8e62d33184d7dbd5cd1740fa8bec22936"
     }
   },
   "device_catalog": {

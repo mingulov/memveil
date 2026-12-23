@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.6",
+  "schema_version": "0.1.7",
   "session_id": "ordinary-noop-session",
   "synthetic": true,
   "product": {
@@ -31,7 +31,7 @@
       "line_count": "2",
       "first_seq": "0",
       "last_seq": "1",
-      "events_sha256": "b42c70c7e7a457227b76cafac87dbc959526dfa25019859aa2a8df41786e7b7f",
+      "events_sha256": "35369a091bb9bbf86b934d132db8c95ddd7359a75fc4e4f9dfd5bdeff23fa8cd",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "0",
@@ -48,7 +48,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "2133acd933df0e3a55d19f6c45596200752ace24bda4d5708e231ab7dad8e3db"
+      "sealed_sha256": "559f22d0263ddb6e8c11d86e98f7af05c1f010ad9e974b4e5aeb89aeed292737"
     }
   },
   "device_catalog": {

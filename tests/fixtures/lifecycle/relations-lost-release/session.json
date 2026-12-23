@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.6",
+  "schema_version": "0.1.7",
   "session_id": "relations-lost-release",
   "synthetic": true,
   "product": {
@@ -31,7 +31,7 @@
       "line_count": "6",
       "first_seq": "0",
       "last_seq": "5",
-      "events_sha256": "33551262febb3acd81ea08f58ffc9edc2f23a383662f6b27267ef4a892ecf2fc",
+      "events_sha256": "ac5c04e7768e2d6e7a108f8466e617af1e1aa232090d1808da6996a8fd759447",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "1",
@@ -48,7 +48,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "2d48be2568269d9538626bedc73f079136a4d39800e29def87dcf564e7486ebf"
+      "sealed_sha256": "1edc74a4be9c5c3fefc20625325e5fd77b9e862155d9a88231dcad5347e12ac6"
     }
   },
   "device_catalog": {
