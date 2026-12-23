@@ -199,7 +199,8 @@ Old format versions are gone. Sessions 0.1.1 to 0.1.5, 0.3.0 and 0.3.1 and
 profiles 0.1.1 and 0.1.2 are refused with exit 2: use memveil 0.5.0 to read
 such a capture, or record it again. Every capture now needs its integrity
 record, so `--allow-partial` only recovers a checkpoint and no longer accepts a
-cut last line. What `record` writes has not changed. See
+cut last line. The refusal of a profile names its format and says to make it
+again with `bind-profile`. See
 [format compatibility](docs/format-compatibility.md).
 
 Copies and syncs are now matched to their mapping. Before, a disk workload left
