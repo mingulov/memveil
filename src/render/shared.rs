@@ -519,9 +519,11 @@ pub(crate) fn cipher_needs_root(screen: &mut Screen) {
 
 fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
     let count = |key| observation(row, key).unwrap_or(0);
-    if !answered(row) {
+    // A disk that was not followed is still there and has its line.
+    if !answered(row) && count("unknown") == 0 {
         let mut out = vec![counted("disks", row, session, &[])];
         out.extend(not_disks(row));
+        out.extend(not_named(row));
         return out;
     }
     let mut out = vec![
@@ -529,10 +531,14 @@ fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
             .with("without-dm-crypt", count("no-dm-crypt"))
             .with("null-cipher", count(NULL_CIPHER))
             .with("with-dm-crypt", count("dm-crypt"))
-            .with("cipher-not-read", count(CIPHER_NOT_READ)),
+            .with("cipher-not-read", count(CIPHER_NOT_READ))
+            .with("not-followed", count("unknown")),
     ];
     let fact = |d: &BlockDevice| {
         let fact = match &d.reason {
+            Some(why) if why == "second-device" => {
+                Fact::unknown("disk", why, "it uses a second device that was not followed")
+            }
             Some(why) => Fact::unknown("disk", why, "the layers below it could not be followed"),
             None if d.protection == CIPHER_NOT_READ => {
                 Fact::unknown("disk", CIPHER_NOT_READ, CIPHER_UNREAD)
@@ -546,13 +552,29 @@ fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
     out.extend(row.devices.iter().flatten().map(fact));
     out.extend(not_disks(row));
     out.extend(not_listed(row));
+    out.extend(not_named(row));
     out
 }
 
-/// Disks or mounts that are missing from the lines.
+/// Disks and mounts that are in the counts and have no name.
+fn not_named(row: &AssessmentRow) -> Option<Fact> {
+    let unnamed = observation(row, "not-named")?;
+    // Without a name nobody sees which ones were not judged.
+    let judged = [CIPHER_NOT_READ, "unknown"]
+        .iter()
+        .all(|key| observation(row, key).unwrap_or(0) == 0);
+    let fact = if judged {
+        Fact::known("not-named", "only-counted")
+    } else {
+        Fact::unknown("not-named", "only-counted", "not all could be judged")
+    };
+    Some(fact.with("entries", unnamed))
+}
+
+/// Disks or lists of disks that nobody judged.
 fn not_listed(row: &AssessmentRow) -> Option<Fact> {
     let count = |key| observation(row, key).unwrap_or(0);
-    let missing = count("not-listed") + count("tables-unread") + count("not-named");
+    let missing = count("not-listed") + count("tables-unread");
     let why = "some disks or lists of disks could not be read";
     let fact = Fact::unknown("disks-not-listed", "disk-list-incomplete", why);
     (missing > 0).then(|| fact.with("entries", missing))
@@ -689,15 +711,21 @@ fn plural(n: u128, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-fn capped(names: Vec<String>) -> String {
-    let more = names.len().saturating_sub(NAMED_IN_TEXT);
+/// The first names, and how many of `total` are left out.
+fn capped(names: Vec<String>, total: usize) -> String {
+    let more = total.max(names.len()).saturating_sub(NAMED_IN_TEXT);
+    let all = if total > names.len() {
+        format!("names {}", names.len())
+    } else {
+        "lists all".to_string()
+    };
     let mut out = names
         .into_iter()
         .take(NAMED_IN_TEXT)
         .collect::<Vec<_>>()
         .join(", ");
     if more > 0 {
-        write!(out, " and {more} more (--format json lists all)").unwrap();
+        write!(out, " and {more} more (--format json {all})").unwrap();
     }
     out
 }
@@ -1083,8 +1111,8 @@ fn disk_lines(page: &mut Page<'_>) {
     page.fact("disks", "DISKS", |f| {
         let count = |key| f.number(key).unwrap_or(0);
         match count("without-dm-crypt") + count("null-cipher") {
-            0 if count("cipher-not-read") > 0 => {
-                "no disk without dm-crypt was found, but not every cipher was read".to_string()
+            0 if count("cipher-not-read") + count("not-followed") > 0 => {
+                "no disk without dm-crypt was found, but not all could be judged".to_string()
             }
             0 => "no disk without dm-crypt was found".to_string(),
             n => {
@@ -1101,11 +1129,16 @@ fn disk_lines(page: &mut Page<'_>) {
             get("filesystem")
         )
     };
-    for (label, reason) in [
-        ("  no dm-crypt", "no-dm-crypt"),
-        ("  null cipher", NULL_CIPHER),
-        ("  dm-crypt", "dm-crypt"),
-        ("  cipher not read", CIPHER_NOT_READ),
+    let sums = page.all("disks").next();
+    let total = |key| {
+        let sum = sums.and_then(|f| f.number(key)).unwrap_or(0);
+        usize::try_from(sum).unwrap_or(usize::MAX)
+    };
+    for (label, reason, key) in [
+        ("  no dm-crypt", "no-dm-crypt", "without-dm-crypt"),
+        ("  null cipher", NULL_CIPHER, "null-cipher"),
+        ("  dm-crypt", "dm-crypt", "with-dm-crypt"),
+        ("  cipher not read", CIPHER_NOT_READ, "cipher-not-read"),
     ] {
         let of: Vec<_> = page.all("disk").filter(|f| f.reason == reason).collect();
         let Some(first) = of.first() else {
@@ -1116,20 +1149,36 @@ fn disk_lines(page: &mut Page<'_>) {
             CIPHER_NOT_READ => format!(": {}", first.get("why").unwrap_or_default()),
             _ => String::new(),
         };
-        let names = capped(of.iter().map(|f| named(f)).collect());
+        let names = capped(of.iter().map(|f| named(f)).collect(), total(key));
         page.line(label, &format!("{names}{why}"));
     }
     let open: Vec<_> = page
         .all("disk")
         .filter(|f| f.status == Status::Unknown && f.reason != CIPHER_NOT_READ)
         .collect();
-    if let Some(first) = open.first() {
-        let why = first.get("why").unwrap_or_default().to_string();
-        let names = capped(open.iter().map(|f| named(f)).collect());
-        page.line("  not known", &format!("{why}: {names}"));
+    // One line for each reason, in the order of the first disk.
+    let mut said = Vec::new();
+    for why in open.iter().filter_map(|f| f.get("why")) {
+        if said.contains(&why) {
+            continue;
+        }
+        said.push(why);
+        let same = open.iter().filter(|f| f.get("why") == Some(why));
+        let names: Vec<_> = same.map(|f| named(f)).collect();
+        // Unnamed ones have no reason, so they count only without a choice.
+        let all = if names.len() == open.len() {
+            total("not-followed")
+        } else {
+            names.len()
+        };
+        page.line("  not known", &format!("{why}: {}", capped(names, all)));
     }
     page.fact("disks-not-listed", "  not listed", |_| String::new());
     not_disk_lines(page);
+    for fact in page.all("not-named") {
+        let n = fact.number("entries").unwrap_or(0);
+        page.line("  not named", &format!("{n} of these are only counted"));
+    }
 }
 
 fn not_disk_lines(page: &mut Page<'_>) {
@@ -1155,7 +1204,10 @@ fn not_disk_lines(page: &mut Page<'_>) {
         let names = if names.is_empty() {
             String::new()
         } else {
-            format!(": {}", capped(names))
+            format!(
+                ": {}",
+                capped(names, usize::try_from(n).unwrap_or(usize::MAX))
+            )
         };
         page.line(label, &format!("{n} {words}{names}{note}"));
         label = "";

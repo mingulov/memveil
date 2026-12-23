@@ -19,8 +19,6 @@ use super::reader::{
 };
 use std::collections::BTreeMap;
 
-/// Consumers and served mounts kept by name; the rest are only counted.
-pub const MAX_CONSUMERS: usize = 64;
 /// Largest mount table read; a longer one is unreadable, not cut.
 const MOUNTS_CAP: usize = 4 << 20;
 const UEVENT_CAP: usize = 4096;
@@ -79,6 +77,7 @@ pub struct BlockStack {
     pub served: Vec<Served>,
     /// Loop mounts: their data is a file on another filesystem.
     pub file_backed: u64,
+    /// Swap areas past the reader's limit: nobody judged them.
     pub not_listed: u64,
     /// Tables that could not be read: the list is then incomplete.
     pub tables_unread: u64,
@@ -89,6 +88,8 @@ struct Mount<'a> {
     point: &'a str,
     fstype: &'a str,
     source: &'a str,
+    /// Options of the filesystem itself, not of this mount.
+    options: &'a str,
 }
 
 fn parse_mount(line: &str) -> Option<Mount<'_>> {
@@ -102,7 +103,16 @@ fn parse_mount(line: &str) -> Option<Mount<'_>> {
         point,
         fstype: right.next()?,
         source: right.next()?,
+        options: right.next().unwrap_or_default(),
     })
+}
+
+/// Whether the options name a log, data or journal device beside the
+/// main one. Only the option names are looked at.
+fn has_second_device(mount: &Mount<'_>) -> bool {
+    const NAMES: [&str; 4] = ["logdev=", "rtdev=", "journal_dev=", "journal_path="];
+    let named = |option: &str| NAMES.iter().any(|name| option.starts_with(name));
+    mount.options.split(',').any(named)
 }
 
 fn rank(point: &str) -> (u8, &'static str) {
@@ -151,8 +161,16 @@ fn is_helper(fstype: &str) -> bool {
     )
 }
 
+/// A device name follows this type after a hyphen, so it has none.
 fn fstype_label(fstype: &str) -> String {
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'.';
+    if fstype.contains('-') {
+        return "other".to_string();
+    }
+    served_label(fstype)
+}
+
+fn served_label(fstype: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_.-".contains(&b);
     if fstype.is_empty() || fstype.len() > 24 || !fstype.bytes().all(plain) {
         return "other".to_string();
     }
@@ -333,22 +351,8 @@ impl BlockStack {
     fn add(&mut self, consumer: Consumer) {
         if consumer.protection == Protection::Skipped {
             self.file_backed += u64::from(is_loop(consumer.device.as_bytes()));
-        } else if self.consumers.len() < MAX_CONSUMERS {
+        } else {
             self.consumers.push(consumer);
-        } else {
-            self.not_listed += 1;
-        }
-    }
-
-    /// Programs are only counted, so they need no bound.
-    fn serve(&mut self, served: Served) {
-        let named = |s: &&Served| s.by != ServedBy::Program;
-        if served.by == ServedBy::Program
-            || self.served.iter().filter(named).count() < MAX_CONSUMERS
-        {
-            self.served.push(served);
-        } else {
-            self.not_listed += 1;
         }
     }
 
@@ -398,14 +402,18 @@ pub fn read_block_stack(reader: &EvidenceReader, tables: &dyn TableSource) -> Bl
     let mut seen = BTreeMap::new();
     for mount in ordered {
         if let Some(by) = served_by(mount) {
-            out.serve(Served {
+            out.served.push(Served {
                 role: rank(mount.point).1,
                 by,
-                fstype: fstype_label(mount.fstype),
+                fstype: served_label(mount.fstype),
             });
             continue;
         }
-        let (device, protection) = mount_consumer(reader, tables, mount);
+        let (device, mut protection) = mount_consumer(reader, tables, mount);
+        let open = matches!(protection, Protection::Plain | Protection::NullCipher);
+        if has_second_device(mount) && !open {
+            protection = unknown("second_device");
+        }
         seen.insert(mount.number, (device.clone(), protection.clone()));
         out.add(Consumer {
             role: rank(mount.point).1,
@@ -885,16 +893,61 @@ mod tests {
     }
 
     #[test]
-    fn served_mounts_are_bounded_and_programs_only_counted() {
+    fn every_served_mount_is_counted() {
         let mut g = Guest::new();
-        for n in 0..MAX_CONSUMERS + 2 {
+        for n in 0..66 {
             g.mount(&format!("0:1{n}"), &format!("/n{n}"), "nfs", "server:/n");
             g.mount(&format!("0:2{n}"), &format!("/f{n}"), "fuse.x", "x");
         }
         let stack = g.read();
-        assert_eq!(stack.served(ServedBy::Network), MAX_CONSUMERS as u64);
-        assert_eq!(stack.served(ServedBy::Program), MAX_CONSUMERS as u64 + 2);
-        assert_eq!(stack.not_listed, 2);
+        assert_eq!(stack.served(ServedBy::Network), 66);
+        assert_eq!(stack.served(ServedBy::Program), 66);
+        assert_eq!(stack.not_listed, 0);
+    }
+
+    #[test]
+    fn a_served_type_keeps_its_hyphen() {
+        let mut g = Guest::new();
+        g.mount("0:20", "/hgfs", "fuse.vmhgfs-fuse", "vmhgfs-fuse");
+        assert_eq!(
+            served(&g.read()),
+            [("data", ServedBy::Host, "fuse.vmhgfs-fuse")]
+        );
+    }
+
+    #[test]
+    fn a_second_device_is_not_called_encrypted() {
+        let shown = |table, fstype: &str, option: &str| {
+            let mut g = Guest::new();
+            g.node("8:0", "sda", None, &[]);
+            g.crypt("252:0", "dm-0", &["sda"], table);
+            g.mounts = format!(
+                "30 20 252:0 / /data rw,relatime - {fstype} /dev/mapper/x rw,attr2{option},noquota\n"
+            );
+            g.swap("/data/swapfile");
+            let stack = g.read();
+            assert!(!format!("{stack:?}").contains("secret"));
+            let states: Vec<String> = rows(&stack).into_iter().map(|r| r.2).collect();
+            // A swap file is as open as its filesystem.
+            assert_eq!(states[0], states[1]);
+            states[0].clone()
+        };
+        for (fstype, option) in [
+            ("xfs", ",logdev=/dev/secret"),
+            ("xfs", ",rtdev=/dev/secret"),
+            ("ext4", ",journal_dev=0xsecret"),
+            ("ext4", ",journal_path=/dev/secret"),
+        ] {
+            let on = |table| shown(table, fstype, option);
+            assert_eq!(on(Layer::Encrypts), "second_device", "{option}");
+            assert_eq!(on(Layer::Unread), "second_device", "{option}");
+            // An open main device stays the answer.
+            assert_eq!(on(Layer::PassesThrough), "plain", "{option}");
+            assert_eq!(on(Layer::NullCipher), "null", "{option}");
+        }
+        for option in ["", ",logbufs=8", ",nologdev=1"] {
+            assert_eq!(shown(Layer::Encrypts, "xfs", option), "crypt", "{option}");
+        }
     }
 
     #[test]
@@ -937,16 +990,13 @@ mod tests {
     #[test]
     fn a_long_list_is_counted_not_dropped() {
         let mut g = Guest::new();
-        for n in 0..MAX_CONSUMERS + 3 {
+        for n in 0..67 {
             let (number, name) = (format!("8:{n}"), format!("sd{n}"));
             g.node(&number, &name, None, &[]);
             g.mount(&number, &format!("/m{n}"), "ext4", "/dev/x");
         }
         let stack = g.read();
-        assert_eq!(
-            (stack.consumers.len(), stack.not_listed),
-            (MAX_CONSUMERS, 3)
-        );
-        assert_eq!(stack.count(|p| *p == Protection::Plain), 64);
+        assert_eq!(stack.count(|p| *p == Protection::Plain), 67);
+        assert_eq!(stack.not_listed, 0);
     }
 }

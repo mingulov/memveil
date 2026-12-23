@@ -390,6 +390,8 @@ fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
         r.observed("dm-crypt-on-some-paths-others-unresolved");
     } else if unread > 0 {
         r.observed("dm-crypt-with-a-cipher-not-read");
+    } else if unknown > 0 {
+        r.reason = "block-path-not-followed";
     } else if incomplete {
         r.reason = "block-stack-unreadable";
     } else {
