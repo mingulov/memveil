@@ -551,3 +551,20 @@ fn names_are_untrusted_text() {
         assert!(!json || out.contains(r#"[2J\nx\""#));
     }
 }
+
+#[test]
+fn calls_that_were_not_recorded_name_the_check() {
+    let (mut rep, mut session) = pair(Some(sharing(Vec::new())));
+    for sources in [&mut rep.exposure.sources, &mut session.exposure.sources] {
+        sources.retain(|s| s.capability != "object-lifetimes");
+    }
+    for row in rows(&rep, &session) {
+        assert_eq!(row.reason, "source-not-recorded");
+        assert!(
+            row.next_check
+                .contains("memveil doctor --capability object-lifetimes"),
+            "{}",
+            row.next_check
+        );
+    }
+}

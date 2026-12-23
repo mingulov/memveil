@@ -109,17 +109,23 @@ fn sharers_text(groups: &[SharerGroup]) -> String {
 }
 
 pub(crate) fn size_text(bytes: u128) -> String {
+    size_rounded(bytes, |n, unit| (n + unit / 2) / unit)
+}
+
+/// A size, with the division that rounds it.
+pub(crate) fn size_rounded(bytes: u128, div: fn(u128, u128) -> u128) -> String {
     const MIB: u128 = 1 << 20;
     const GIB: u128 = 1 << 30;
-    if bytes < MIB {
-        return format!("{} KiB", bytes >> 10);
+    let kib = div(bytes, 1 << 10);
+    if kib < 1024 {
+        return format!("{kib} KiB");
     }
-    let tenths = (bytes * 10 + MIB / 2) / MIB;
+    let tenths = div(bytes * 10, MIB);
     // The unit follows the rounded value: never `1024.0 MiB`.
     if tenths < 10_240 {
         return format!("{}.{} MiB", tenths / 10, tenths % 10);
     }
-    let cents = (bytes * 100 + GIB / 2) / GIB;
+    let cents = div(bytes * 100, GIB);
     format!("{}.{:02} GiB", cents / 100, cents % 100)
 }
 
@@ -147,6 +153,15 @@ pub(crate) fn total_text(shared: u128, mapped: u128) -> Option<String> {
     ))
 }
 
+/// Why the total is not split, in words.
+pub(crate) fn no_split_text(why: &str) -> &'static str {
+    match why {
+        "more-than-one-pool" => "the kernel uses more than one I/O bounce pool",
+        "parts-exceed-total" => "the parts do not fit into the total",
+        _ => "the I/O bounce pool could not be located",
+    }
+}
+
 /// One line per place of the shared memory, or why it is not split.
 fn part_lines(row: &AssessmentRow) -> Vec<String> {
     if row.question != SHARED_WITH_HOST || row.outcome != "observed" {
@@ -161,12 +176,7 @@ fn part_lines(row: &AssessmentRow) -> Vec<String> {
         None => "kernel image: not counted, its size could not be read".to_string(),
     };
     if let Some(why) = row.no_split {
-        let text = match why {
-            "more-than-one-pool" => "the kernel uses more than one I/O bounce pool",
-            "parts-exceed-total" => "the parts do not fit into the total",
-            _ => "the I/O bounce pool could not be located",
-        };
-        return vec![format!("no split: {why}, {text}"), image];
+        return vec![format!("no split: {why}, {}", no_split_text(why)), image];
     }
     let known = |key| size(key).unwrap_or_else(|| "unknown".to_string());
     vec![

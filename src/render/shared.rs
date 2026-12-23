@@ -5,7 +5,7 @@ use crate::analysis::first_run::{AssessmentRow, BlockDevice, SHARED_WITH_HOST, p
 use crate::analysis::sharing::{self, DOUBTFUL, FAILED_CALL};
 use crate::model::session::{HYPERVISOR_ISOLATION, Session};
 use crate::model::{report::Report, sharing::SharedRange};
-use crate::render::assessment::{size_text, total_text};
+use crate::render::assessment::{no_split_text, size_rounded, size_text, total_text};
 use crate::render::{escape_json, escape_text};
 use std::fmt::Write as _;
 
@@ -57,6 +57,30 @@ impl Fact {
     fn pages(self, pages: u64) -> Self {
         self.with("pages", pages)
             .with("bytes", u128::from(pages) * u128::from(PAGE_BYTES))
+    }
+
+    /// Some calls failed and changed nobody knows what: the number counts only
+    /// what is certain.
+    fn lower_bound(self, applies: bool) -> Self {
+        if applies {
+            self.with("lower-bound", true)
+        } else {
+            self
+        }
+    }
+
+    fn is_lower_bound(&self) -> bool {
+        self.get("lower-bound").is_some()
+    }
+
+    /// The size in words; a lower bound says so and is rounded down.
+    fn size(&self) -> String {
+        match self.number("bytes") {
+            Some(n) if self.is_lower_bound() => {
+                format!("at least {}", size_rounded(n, |n, unit| n / unit))
+            }
+            bytes => size(bytes),
+        }
     }
 
     fn get(&self, key: &str) -> Option<&str> {
@@ -226,32 +250,41 @@ fn total(row: &AssessmentRow, session: &Session) -> Fact {
     fact.with("note", row.next_check)
 }
 
-/// Where the shared memory is; empty when the capture does not split it.
+/// Where the shared memory is, or why the total is not split.
 fn places(row: &AssessmentRow) -> Vec<Fact> {
-    let place = |id, key| {
-        let bytes = observation(row, key)?;
-        let pages = u64::try_from(bytes / u128::from(PAGE_BYTES)).ok()?;
-        Some(Fact::known(id, "counted-in-the-page-tables").pages(pages))
-    };
-    let pool = place("bounce-pool", "bounce-pool-bytes");
-    let image = place("kernel-image", "kernel-image-bytes");
-    let other = place("other", "other-bytes");
-    if !answered(row) || (image.is_none() && other.is_none()) {
+    if !answered(row) {
         return Vec::new();
     }
-    let image = image.unwrap_or_else(|| {
-        let why = "its size could not be read, so it is not in the total";
-        Fact::unknown("kernel-image", "size-not-read", why)
-    });
-    let Some(other) = other else {
-        let why = "the parts of the total could not be told apart";
-        return vec![Fact::unknown("places", "not-split", why), image];
+    let place = |id, key, missing: (&str, &str)| {
+        let bytes = observation(row, key);
+        let pages = bytes.and_then(|n| u64::try_from(n / u128::from(PAGE_BYTES)).ok());
+        match pages {
+            Some(pages) => Fact::known(id, "counted-in-the-page-tables").pages(pages),
+            None => Fact::unknown(id, missing.0, missing.1),
+        }
     };
-    let pools = place("dma-pools", "dma-pool-bytes").unwrap_or_else(|| {
-        let why = "they could not be read and are part of other";
-        Fact::unknown("dma-pools", "pools-not-read", why)
-    });
-    pool.into_iter().chain([pools, image, other]).collect()
+    let image = place(
+        "kernel-image",
+        "kernel-image-bytes",
+        (
+            "size-not-read",
+            "its size could not be read, so it is not in the total",
+        ),
+    );
+    if let Some(why) = row.no_split {
+        return vec![Fact::unknown("places", why, no_split_text(why)), image];
+    }
+    let missing = ("not-counted", "it was not counted");
+    let pools = (
+        "pools-not-read",
+        "they could not be read and are part of other",
+    );
+    vec![
+        place("bounce-pool", "bounce-pool-bytes", missing),
+        place("dma-pools", "dma-pool-bytes", pools),
+        image,
+        place("other", "other-bytes", missing),
+    ]
 }
 
 /// What was shared while recording, what came back, and whether the page
@@ -260,24 +293,30 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
     let [kept, back, late, check] = sharing::rows(rep, session);
     let recorded = sharing::section(rep, session).ok();
     let end = kept.time_ns.map(|(_, end)| end);
+    let doubt = recorded.is_some_and(|s| sharing::all_doubtful(s) > 0);
     let mut out = Vec::new();
 
     if let (true, Some(s), Some(end)) = (answered(&kept), recorded, end) {
         let open = sharing::not_given_back(s).unwrap_or_default();
         let mut fact = Fact::known("not-given-back", kept.reason).with("ranges", open.len());
-        fact = fact.pages(open.iter().map(|r| sharing::kept_pages(s, r)).sum());
+        fact = fact
+            .pages(open.iter().map(|r| sharing::kept_pages(s, r)).sum())
+            .lower_bound(doubt);
         // True of every range: the one shared last.
         if let Some(since) = open.iter().map(|r| r.opened.1).max() {
             fact = fact.with("open-at-least-ns", end.saturating_sub(since));
         }
         out.push(fact);
-        out.extend(callers(&open, |r| sharing::kept_pages(s, r)));
+        let callers = callers(&open, |r| sharing::kept_pages(s, r));
+        out.extend(callers.into_iter().map(|fact| fact.lower_bound(doubt)));
     } else {
         out.push(withheld("not-given-back", &kept, session));
     }
 
     if let (true, Some(s)) = (answered(&back), recorded) {
-        let mut fact = Fact::known("given-back", back.reason).pages(s.returned_pages);
+        let mut fact = Fact::known("given-back", back.reason)
+            .pages(s.returned_pages)
+            .lower_bound(doubt);
         // Entry of the share to exit of the last return: never too short.
         let held = |r: &SharedRange| match (r.opened.0, r.last_return) {
             (0, Some(_)) => Some(None),
@@ -535,7 +574,11 @@ impl<'a> Page<'a> {
         for fact in self.all(id) {
             let text = match fact.status {
                 Status::Known => say(fact),
-                Status::Unknown => format!("unknown: {}", fact.get("why").unwrap_or_default()),
+                Status::Unknown => {
+                    let of = fact.number("bytes").map(size_text);
+                    let of = of.map(|size| format!(" for {size}")).unwrap_or_default();
+                    format!("unknown{of}: {}", fact.get("why").unwrap_or_default())
+                }
                 Status::NotMeasured => {
                     format!("not measured: {}", fact.reason.replace('-', " "))
                 }
@@ -670,11 +713,12 @@ fn call_lines(page: &mut Page<'_>) {
                 "none".to_string()
             };
         }
+        let more = if f.is_lower_bound() { " or more" } else { "" };
         let each = if ranges > 1 { "each " } else { "" };
         let open = f.number("open-at-least-ns").and_then(|n| n.try_into().ok());
         format!(
-            "{} in {}, {each}open for at least {}",
-            size(f.number("bytes")),
+            "{} in {}{more}, {each}open for at least {}",
+            f.size(),
             plural(ranges, "range"),
             at_least(open.unwrap_or(0))
         )
@@ -695,7 +739,7 @@ fn call_lines(page: &mut Page<'_>) {
         let text = format!(
             "{}{gap}{module}, {}",
             fact.get("function").unwrap_or("unknown"),
-            size(fact.number("bytes"))
+            fact.size()
         );
         page.line("    called from", &text);
     }
@@ -705,8 +749,9 @@ fn call_lines(page: &mut Page<'_>) {
     }
     page.fact("given-back", "  given back", |f| {
         let mut out = match f.number("pages") {
+            Some(0) if f.is_lower_bound() => "none for certain".to_string(),
             Some(0) => "none".to_string(),
-            _ => size(f.number("bytes")),
+            _ => f.size(),
         };
         if let Some(ns) = f.number("held-at-most-ns").and_then(|n| n.try_into().ok()) {
             write!(out, ", held for at most {}", at_most(ns)).unwrap();
@@ -768,7 +813,7 @@ fn late_text(f: &Fact) -> String {
         format!(
             "{}, at most {}, {longest}{delay} after the workload ended",
             plural(ranges, "range"),
-            size(bytes)
+            bytes.map_or_else(|| size(None), |n| size_rounded(n, u128::div_ceil))
         )
     };
     out + &unseen(f, "time not known")

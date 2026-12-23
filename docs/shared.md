@@ -24,8 +24,11 @@ An example, put together from test data:
 Memory this guest shares with the host        AMD SEV-SNP, kernel 7.0.0-1021-aws
 State at the end of the recording, as the guest kernel sees it.
 
-SHARED AT THE END     257.7 MiB of 3.85 GiB mapped RAM (6.5%)
-  I/O bounce pool     8.0 MiB of 256.0 MiB in use at the last reading
+SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
+  I/O bounce pool     256.0 MiB (8.0 MiB in use at the last reading)
+  DMA pools           1.5 MiB, kernel reserve for device buffers
+  kernel image        4.0 MiB
+  other               168 KiB, owner not identified
 
 SHARED DURING THE RECORDING
   not given back      8 KiB in 1 range, open for at least 16.9 s
@@ -44,8 +47,12 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 | Line | Says | Does not say |
 |---|---|---|
 | `SHARED AT THE END` | Memory that the guest's own page tables show without the encryption mark, when the recording ended. | Who shared it, or whether the host read it. Memory shared only through another mapping can be missing: see [first run](first-run.md#how-much-memory-is-shared-with-the-host). |
-| `I/O bounce pool` | How much of the kernel's copy buffer for devices was in use at the last reading. | How much of it is shared: on an SEV-SNP guest usually all of it, used or not. |
-| `not given back` | Memory shared during the recording and still shared at its end. | That this is a fault. A driver keeps shared memory while it works. Memory shared before the recording is only in the total. |
+| `I/O bounce pool` | How much of the kernel's copy buffer for devices is shared, used or not, and how much was in use at the last reading. Without a total only the part in use is shown. | |
+| `DMA pools` | Shared memory that the kernel keeps ready for device buffers. | |
+| `kernel image` | The part of the kernel's own image that it shares, such as clock data. | |
+| `other` | The rest of the total. | Who owns it. |
+| `where it is` | Only when the total cannot be split into these parts: the reason. The total itself still holds. | |
+| `not given back` | Memory shared during the recording and still shared at its end. `at least` stands there when a return failed and nobody can say whether the kernel took those pages back: they are left out and named in `could not be undone`. | That this is a fault. A driver keeps shared memory while it works. Memory shared before the recording is only in the total. |
 | `given back` | Memory shared during the recording and returned, and the longest time any of it was shared. | That the contents were erased. |
 | `could not be undone` | Returns that the kernel tried and that failed. | |
 | `page tables` | Whether the recorded calls explain how the page tables changed. If not, memory was shared or returned in a way that was not recorded, and the lines above are withheld. | |
@@ -99,9 +106,17 @@ Memory that comes back later than that is in `not given back`.
 ```
 
 `status` is `known`, `unknown` or `not_measured`. `reason` is a code. All values
-are strings, with exact bytes, 4 KiB pages and nanoseconds. The output of a
-command comes first on the same stream, so read the last line:
-`... | tail -n 1 | jq`.
+are strings, with exact bytes, 4 KiB pages and nanoseconds. A number with
+`"lower-bound":"true"` beside it is what is certain; the true one can be higher.
+
+A command writes to the same stream before that line, and what it leaves in the
+background can write after it. The line always starts with
+`{"screen_version":`. To have it alone, send the output of the command
+elsewhere:
+
+```sh
+sudo memveil shared --format json -- sh -c './my-workload >my-workload.log 2>&1'
+```
 
 `--strict` exits 4 when any line is `unknown`. `not measured` does not count.
 
@@ -145,12 +160,14 @@ see them in the process list while it runs.
 appears, for what was recorded. A command that goes on after five seconds gets
 SIGTERM. If it goes on after five more, it is left alone and its process number
 is printed. A second Ctrl-C ends the last reading of the page tables early, and
-then there is no total.
+then there is no total. If `memveil shared` itself is killed with SIGKILL, the
+recording stops, but the command runs on.
 
 ## Without root
 
 Two sources need no root: the disks and the device memory. The screen shows
-them and says `The shared total needs root: sudo memveil shared`.
+them and says `The shared total needs root: sudo memveil shared`. On an ordinary
+guest it does not say so, because root gives no total there either.
 
 ## What it cannot show
 

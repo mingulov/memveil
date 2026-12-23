@@ -66,7 +66,7 @@ pub(crate) fn kept_pages(s: &Sharing, range: &SharedRange) -> u64 {
     range.pages - range.returned_pages - doubtful(s, range)
 }
 
-fn all_doubtful(s: &Sharing) -> u64 {
+pub(crate) fn all_doubtful(s: &Sharing) -> u64 {
     s.ranges.iter().map(|r| doubtful(s, r)).sum()
 }
 
@@ -194,6 +194,9 @@ fn advice(why: &str, session: &Session) -> &'static str {
         }
         FAILED_CALL => {
             "A call failed, and the kernel may have changed some of its pages. Check the kernel log."
+        }
+        "source-not-recorded" => {
+            "The calls that share memory were not recorded. memveil doctor --capability object-lifetimes says whether they can be here."
         }
         "sweep-missing" => "Record census together with object-lifetimes to compare.",
         "sweep-incomplete" | "no-encrypted-pages-seen" => {
