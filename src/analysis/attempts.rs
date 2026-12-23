@@ -801,9 +801,12 @@ impl AttemptAnalyzer {
         self.ctrs.iter().map(|g| g.count).sum()
     }
 
-    fn build_detail(&mut self, partial: bool) -> Channel {
+    fn build_detail(&mut self, partial: bool, whole: bool) -> Channel {
         let mut ch = Channel::default();
-        let producer = self.session.q_detail.clone();
+        let mut producer = self.session.q_detail.clone();
+        if !whole && producer.loss_count > 0 {
+            producer.has_loss_count = false;
+        }
         let gaps = self.detail_gaps > 0;
         if gaps || partial {
             ch.status = "partial".to_string();
@@ -1639,7 +1642,7 @@ impl AttemptAnalyzer {
         if end_ns != self.session.window_end_ns {
             return Err(AnalysisError::new("narrowed horizon unsupported"));
         }
-        Ok(self.render(end_ns, partial, has_pools, has_regions))
+        Ok(self.render(end_ns, partial, has_pools, has_regions, true))
     }
 
     /// Reduce the stream so far through the finish reducers.
@@ -1648,6 +1651,8 @@ impl AttemptAnalyzer {
     /// The build checkpoints and restores its note state, so
     /// snapshot and finish share every reducer with no
     /// destructive finalization; the equivalence tests pin this.
+    /// The recorder's own loss count covers the whole capture, so
+    /// only finish states it: a prefix cannot place that loss.
     pub fn snapshot(
         &mut self,
         end_ns: u64,
@@ -1658,17 +1663,24 @@ impl AttemptAnalyzer {
         if end_ns < self.session.window_start_ns || end_ns > self.session.window_end_ns {
             return Err(AnalysisError::new("horizon outside session window"));
         }
-        Ok(self.render(end_ns, partial, has_pools, has_regions))
+        Ok(self.render(end_ns, partial, has_pools, has_regions, false))
     }
 
-    fn render(&mut self, end_ns: u64, partial: bool, has_pools: bool, has_regions: bool) -> Report {
+    fn render(
+        &mut self,
+        end_ns: u64,
+        partial: bool,
+        has_pools: bool,
+        has_regions: bool,
+        whole: bool,
+    ) -> Report {
         // Build one report, restoring mutable build state after.
         let saved_fixed = self.fixed_notes.clone();
         let saved_data = self.data_notes.clone();
         let saved_text = self.disagree_text.clone();
         let saved_extra = self.disagree_extra;
         let saved_refs = self.disagree_refs.clone();
-        let out = self.build(end_ns, partial, has_pools, has_regions);
+        let out = self.build(end_ns, partial, has_pools, has_regions, whole);
         self.fixed_notes = saved_fixed;
         self.data_notes = saved_data;
         self.disagree_text = saved_text;
@@ -1677,7 +1689,14 @@ impl AttemptAnalyzer {
         out
     }
 
-    fn build(&mut self, end_ns: u64, partial: bool, has_pools: bool, has_regions: bool) -> Report {
+    fn build(
+        &mut self,
+        end_ns: u64,
+        partial: bool,
+        has_pools: bool,
+        has_regions: bool,
+        whole: bool,
+    ) -> Report {
         self.scope_elided = false;
         let mut out = Report {
             session_id: self.session.session_id.clone(),
@@ -1763,7 +1782,7 @@ impl AttemptAnalyzer {
             );
         }
         let order = self.group_order();
-        out.q_detail = self.build_detail(partial);
+        out.q_detail = self.build_detail(partial, whole);
         out.q_aggregate = self.build_aggregate(noun, &order);
         let (agg, rel_mapping, rel_copy, rel_sync) = self.build_correlation();
         out.q_correlation = agg;
