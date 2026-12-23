@@ -2566,6 +2566,36 @@ mod tests {
     }
 
     #[test]
+    fn finalize_preserves_a_replaced_events_file_or_directory() {
+        for swapped in ["events.ndjson", "directory"] {
+            let tmp = scratch();
+            let target = tmp.path().join("cap");
+            let mut w =
+                EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
+            w.append(&line(0x41, 100)).expect("append");
+            w.prepare().expect("prepare");
+            let foreign = if swapped == "directory" {
+                std::fs::rename(&target, tmp.path().join("stolen")).expect("steal");
+                std::fs::create_dir(&target).expect("replant");
+                target.join("unrelated")
+            } else {
+                std::fs::rename(target.join(swapped), tmp.path().join("stolen")).expect("steal");
+                target.join(swapped)
+            };
+            std::fs::write(&foreign, b"FOREIGN\n").expect("plant");
+            let outcome = w.finalize(&line(0x7B, 10)).expect("finalize runs");
+            assert_eq!(outcome.status, "unfinalized", "{swapped}");
+            assert!(
+                outcome.message.starts_with("namespace:"),
+                "{}",
+                outcome.message
+            );
+            assert_eq!(read_bytes(&foreign), b"FOREIGN\n", "{swapped}");
+            assert!(!target.join("session.json").exists(), "{swapped}");
+        }
+    }
+
+    #[test]
     fn finalize_events_fsync_failure_publishes_no_session() {
         let tmp = scratch();
         let target = tmp.path().join("cap");
