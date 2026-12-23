@@ -30,6 +30,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -86,8 +87,8 @@ pub fn shared_usage() -> String {
         "\n",
         "Exit 0 means the screen was printed, also when the command failed. It\n",
         "never means that all is fine. 1: error, 2: usage, 3: cannot record,\n",
-        "4: unknown lines under --strict. With --since, 2 also means that DIR is\n",
-        "from another guest; the screen was printed. See docs/shared.md.\n",
+        "4: unknown lines under --strict. With --since and a screen, 2: DIR cannot be\n",
+        "compared, for example another guest or RAM size. See docs/shared.md.\n",
         "MemVeil performs no attestation and cannot observe host reads.\n",
     )
     .to_string()
@@ -680,12 +681,34 @@ fn add_run(screen: &mut Screen, command: Option<Fact>, root: bool, session: &Ses
     screen.lines.extend(command);
 }
 
+/// Whether the files of a capture are there but closed to who asks now.
+fn is_denied(dir: &str) -> bool {
+    ["session.json", "events.ndjson"].iter().any(|file| {
+        let mut open = std::fs::OpenOptions::new();
+        // Never waits for the other side of a pipe.
+        open.read(true).custom_flags(libc::O_NONBLOCK);
+        let opened = open.open(Path::new(dir).join(file));
+        opened.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    })
+}
+
 /// Read and check the recording to compare with, as the user who asks.
 fn earlier(dir: &str) -> Result<Option<Session>, String> {
     if dir.is_empty() {
         return Ok(None);
     }
-    with_access_of_caller(|| since::load(dir.as_ref()))?.map(Some)
+    with_access_of_caller(|caller| {
+        let why = match since::load(dir.as_ref()) {
+            Ok(session) => return Ok(Some(session)),
+            Err(why) => why,
+        };
+        match caller {
+            Some(who) if is_denied(dir) => Err(format!(
+                "{who}, who called sudo, cannot open it; give that user access to it, or in a root shell use: env -u SUDO_UID -u SUDO_GID memveil shared"
+            )),
+            _ => Err(why),
+        }
+    })?
 }
 
 /// Add what changed. Returns whether the two can be compared, or true when
@@ -694,8 +717,8 @@ fn add_since(screen: &mut Screen, old: &Session, new: &Session, finished: bool) 
     let (why, words) = if finished {
         match changes(old, new) {
             Ok(found) => {
-                screen.lines.extend(facts(&found));
-                screen.since = Some(block(&found));
+                screen.lines.extend(facts(&found, old, new));
+                screen.since = Some(block(&found, old, new));
                 return true;
             }
             Err(why) => (why, refusal(why, old, new)),
@@ -705,7 +728,7 @@ fn add_since(screen: &mut Screen, old: &Session, new: &Session, finished: bool) 
         ("recording-not-finished", words.to_string())
     };
     screen.lines.extend(no_facts(why, &words));
-    screen.since = Some(no_block(why, &words));
+    screen.since = Some(no_block(&words));
     !finished
 }
 
@@ -938,7 +961,7 @@ mod tests {
         new.exposure.guest_facts.as_mut().unwrap().options.clear();
         let (screen, plain, strict) = since(&guest(), &new, true);
         assert_eq!((plain, strict), (EXIT_OK, EXIT_INCOMPLETE));
-        let want = r#"{"id":"change","status":"unknown","reason":"kernel-options-not-read","values":{"why":"kernel options not read","part":"configuration","not-compared":"kernel options"}}"#;
+        let want = r#"{"id":"change","status":"unknown","reason":"kernel-options-not-read","values":{"why":"the kernel options are missing from one or both recordings","part":"configuration","not-compared":"kernel options"}}"#;
         assert!(json(&screen).contains(want), "{}", json(&screen));
     }
 
@@ -948,8 +971,38 @@ mod tests {
         old.exposure.guest_facts = None;
         let (screen, plain, strict) = since(&old, &guest(), true);
         assert_eq!((plain, strict), (EXIT_OK, EXIT_INCOMPLETE));
-        let want = r#"{"id":"changed-platform","status":"unknown","reason":"cpu-family-not-recorded","values":{"why":"cpu family not recorded"}}"#;
+        let want = r#"{"id":"changed-platform","status":"unknown","reason":"cpu-family-not-recorded","values":{"why":"the CPU family is missing from one or both recordings"}}"#;
         assert!(json(&screen).contains(want), "{}", json(&screen));
+    }
+
+    #[test]
+    fn the_note_about_sharers_is_in_both_forms() {
+        let note = "not seen does not mean that it ended";
+        let (screen, ..) = since(&guest(), &guest(), true);
+        assert!(!json(&screen).contains(note) && !text(&screen).contains(note));
+        let mut new = guest();
+        let sharing = new.exposure.sharing.as_mut().unwrap();
+        sharing.ranges[1].sharer.as_mut().unwrap().function = "other".into();
+        let (screen, ..) = since(&guest(), &new, true);
+        assert!(text(&screen).contains(note));
+        let line = json(&screen);
+        let limits = &line[line.find("\"limits\":[").expect("limits")..];
+        assert!(limits.contains(note), "{line}");
+    }
+
+    #[test]
+    fn a_reason_is_words_in_the_text_and_a_code_in_the_json() {
+        let mut new = guest();
+        let sharing = new.exposure.sharing.as_mut().unwrap();
+        (sharing.complete, sharing.reason) = (false, "records-lost".into());
+        new.exposure.guest_facts.as_mut().unwrap().modules.clear();
+        let (screen, ..) = since(&guest(), &new, true);
+        let block = screen.since.clone().unwrap();
+        assert!(block.contains("  sharers        unknown  some calls were lost\n"));
+        assert!(!block.contains("records-lost"), "{block}");
+        let want = r#"{"id":"changed-sharers","status":"unknown","reason":"records-lost","values":{"why":"some calls were lost"}}"#;
+        assert!(json(&screen).contains(want), "{}", json(&screen));
+        assert!(!block.contains("modules-not-read"), "{block}");
     }
 
     #[test]
@@ -960,7 +1013,7 @@ mod tests {
         assert_eq!((plain, strict), (EXIT_INVALID, EXIT_INVALID));
         assert_eq!(screen.lines.len(), 2);
         let words = "the guests have different RAM sizes, 4 GiB and 8 GiB";
-        let block = format!("\nCHANGED SINCE LAST\n  not compared: {words} (other-ram-size)\n\n");
+        let block = format!("\nCHANGED SINCE LAST\n  not compared: {words}\n\n");
         assert!(text(&screen).contains(&block), "{}", text(&screen));
         // A recording that did not finish keeps its own exit code.
         let (screen, plain, strict) = since(&guest(), &other, false);

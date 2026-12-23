@@ -19,6 +19,7 @@ pub(crate) struct Change {
     /// What changed, or why it was not compared.
     pub code: &'static str,
     pub gap: bool,
+    /// The change, or what was not compared.
     pub text: String,
     /// The same as `text`, exact and by name.
     pub values: Vec<(&'static str, String)>,
@@ -85,7 +86,7 @@ impl Part {
             .extend(self.gaps.into_iter().map(|(what, why)| Change {
                 code: why,
                 gap: true,
-                text: format!("not compared: {what} ({why})"),
+                text: what.clone(),
                 values: vec![("not-compared", what)],
             }));
         PartChange::Changed(self.changed)

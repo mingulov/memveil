@@ -265,15 +265,22 @@ fn take_file_access(uid: u32, gid: u32, groups: &[libc::gid_t]) -> bool {
 }
 
 /// Do `work` with the file access of the user who called `sudo`: root must
-/// not read for him what he cannot. For one thread, as all of this file.
-pub(crate) fn with_access_of_caller<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+/// not read for him what he cannot. `work` gets that user's name or number.
+/// For one thread, as all of this file.
+pub(crate) fn with_access_of_caller<T>(
+    work: impl FnOnce(Option<String>) -> T,
+) -> Result<T, String> {
     let Some(caller) = caller()? else {
-        return Ok(work());
+        return Ok(work(None));
+    };
+    let who = match &caller.login {
+        Some([name, ..]) => name.to_string_lossy().into_owned(),
+        None => format!("user {}", caller.uid),
     };
     let groups = own_groups().ok_or("cannot read the groups of this process")?;
     // SAFETY: no arguments, cannot fail.
     let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-    let done = take_file_access(caller.uid, caller.gid, &caller.groups).then(work);
+    let done = take_file_access(caller.uid, caller.gid, &caller.groups).then(|| work(Some(who)));
     if !take_file_access(uid, gid, &groups) {
         return Err("cannot take back the file access of root".to_string());
     }

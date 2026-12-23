@@ -8,6 +8,7 @@ use crate::model::report::Report;
 use crate::model::session::{HYPERVISOR_ISOLATION, Session};
 use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN};
 use crate::render::assessment::{no_split_text, size_rounded, size_text, total_text};
+use crate::render::changes::{NOTE, SHARERS_ID};
 use crate::render::{escape_json, escape_text};
 use std::fmt::Write as _;
 
@@ -528,9 +529,9 @@ fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
 }
 
 /// A reason code in plain words.
-fn words(reason: &str, session: &Session) -> String {
+pub(crate) fn words(reason: &str, session: &Session) -> String {
     let known = match reason {
-        "platform-not-supported" => guest_words(session),
+        "platform-not-supported" | "guest-type-not-identified" => guest_words(session),
         "capture-or-metadata-unverified" | "mixed-report-and-session" => {
             "the recording did not finish cleanly"
         }
@@ -566,6 +567,38 @@ fn words(reason: &str, session: &Session) -> String {
             "none was listed, which does not mean that there is none"
         }
         "extents-redacted" => "the kernel hides the addresses",
+        "ambiguous-source" => "the calls were recorded more than once",
+        "not-recorded-throughout" => "the calls were not recorded all the time",
+        "name-not-plain" => name_words(reason),
+        "more-than-one-pool" | "parts-exceed-total" | "pool-range-not-found" => {
+            no_split_text(reason)
+        }
+        // Two recordings.
+        "cpu-family-not-recorded" => "the CPU family is missing from one or both recordings",
+        "hypervisor-not-recorded" => "the hypervisor is missing from one or both recordings",
+        "ram-size-not-recorded" => "the RAM size is missing from one or both recordings",
+        "kernel-release-not-recorded" => {
+            "the kernel release is missing from one or both recordings"
+        }
+        "kernel-build-not-recorded" => "the kernel build id is missing from one or both recordings",
+        "kernel-config-not-recorded" => {
+            "the kernel configuration is missing from one or both recordings"
+        }
+        "bounce-pool-size-not-recorded" => {
+            "the size of the I/O bounce pool is missing from one or both recordings"
+        }
+        "guest-facts-not-recorded" => {
+            "the options, modules and device types are missing from one or both recordings"
+        }
+        "kernel-options-not-read" => "the kernel options are missing from one or both recordings",
+        "modules-not-read" => "the modules are missing from one or both recordings",
+        "device-types-not-read" => "the device types are missing from one or both recordings",
+        "kernel-option-not-known" => "its value could not be read or is not one that is kept",
+        "kernel-image-counted-only-once" => "only one of the totals includes the kernel image",
+        "kernel-image-not-counted" => "the size of the kernel image could not be read",
+        "dma-pools-not-read" => "the DMA pools could not be read",
+        "sharer-not-named" => "a caller without a full name can be anyone",
+        "reason-not-known" => "the reason is not known",
         other => return other.replace('-', " "),
     };
     known.to_string()
@@ -1051,7 +1084,13 @@ pub(crate) fn json(screen: &Screen) -> String {
             )
         })
         .collect();
-    let limits: Vec<String> = LIMITS.iter().map(|limit| escape_json(limit)).collect();
+    let sharers = |f: &Fact| f.id == SHARERS_ID && f.reason == "changed";
+    let note = screen.lines.iter().any(sharers).then_some(&NOTE);
+    let limits: Vec<String> = LIMITS
+        .iter()
+        .chain(note)
+        .map(|limit| escape_json(limit))
+        .collect();
     format!(
         "{{\"screen_version\":\"1\",\"facts\":[{}],\"limits\":[{}]}}\n",
         facts.join(","),
