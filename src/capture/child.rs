@@ -19,6 +19,8 @@ const GO: u8 = b'g';
 pub(crate) enum End {
     Exited(i32),
     Signaled(i32),
+    /// It is gone, and nobody can say how.
+    Lost,
 }
 
 /// Why the child could not become the command.
@@ -137,8 +139,12 @@ fn wait(pid: libc::pid_t, flags: i32) -> Option<End> {
                 End::Exited(libc::WEXITSTATUS(status))
             });
         }
-        if got == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+        if got == 0 {
             return None;
+        }
+        // Any other error means that there is no such child any more.
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return Some(End::Lost);
         }
     }
 }
@@ -424,6 +430,31 @@ fn close_on_exec() -> bool {
     done == 0
 }
 
+/// Keep the ends of children for `wait`: whoever started this program can
+/// have told the kernel to drop them. Call it before the first child.
+pub(crate) fn keep_ends_of_children() {
+    // SAFETY: a valid disposition.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+}
+
+/// Drop every capability, also those that pass through exec.
+fn drop_capabilities() -> bool {
+    // Version 3 of the call: a header and two empty sets of three words.
+    let header = [0x2008_0522_u32, 0];
+    let none = [[0_u32; 3]; 2];
+    // SAFETY: both live and of the size that the version names.
+    unsafe {
+        libc::prctl(
+            libc::PR_CAP_AMBIENT,
+            libc::PR_CAP_AMBIENT_CLEAR_ALL,
+            0,
+            0,
+            0,
+        ) == 0
+            && libc::syscall(libc::SYS_capset, header.as_ptr(), none.as_ptr()) == 0
+    }
+}
+
 /// Groups first and the user last: after that nothing can be changed.
 fn give_up_root(caller: &Caller) -> Result<(), Fault> {
     let (uid, gid) = (caller.uid, caller.gid);
@@ -441,6 +472,9 @@ fn give_up_root(caller: &Caller) -> Result<(), Fault> {
         }
         if libc::getresgid(&mut r, &mut e, &mut s) != 0 || [r, e, s] != [gid; 3] {
             return Err(Fault::Ids);
+        }
+        if !drop_capabilities() {
+            return Err(Fault::RootAgain);
         }
         if libc::setresuid(0, 0, 0) == 0 || libc::setuid(0) == 0 || libc::seteuid(0) == 0 {
             return Err(Fault::RootAgain);
@@ -598,6 +632,12 @@ mod tests {
         }
         assert!(ids(Some("5"), None).is_err());
         assert!(ids(None, Some("5")).is_err());
+    }
+
+    #[test]
+    fn a_child_nobody_can_wait_for_has_ended() {
+        // Not our child: the answer that a lost child gives.
+        assert_eq!(wait(1, libc::WNOHANG), Some(End::Lost));
     }
 
     fn vars(list: &[(&str, &str)]) -> Vec<(OsString, OsString)> {

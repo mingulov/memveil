@@ -63,6 +63,10 @@ fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
         ("direct-4k-slots", 21_603),
         ("direct-enc-marked-slots", 943_289),
         ("direct-unmapped-slots", 301_469),
+        ("shared-pool-slots", 65_536),
+        ("pool-slots", 65_536),
+        ("dma-pool-slots", 384),
+        ("image-shared-slots", 1024),
     ];
     let sample = sample(&row, id, (from, to), &counts);
     (row, sample)
@@ -295,6 +299,14 @@ fn every() -> Vec<Pair> {
     out.push(edited(snp(), |s| s.exposure.samples.clear()));
     out.push(edited(snp(), |s| s.exposure.sources.clear()));
     out.push(edited(snp(), |s| s.workload_boundary = None));
+    out.push(without(&["shared-pool-slots"]));
+    out.push(without(&["image-shared-slots", "dma-pool-slots"]));
+    out.push(with_sharing(|s| {
+        s.ranges[0].failed_pages = 1;
+        s.crosscheck = "unknown".into();
+        s.crosscheck_reason = "sweep-missing".into();
+        s.crosscheck_pages = None;
+    }));
     out
 }
 
@@ -306,8 +318,11 @@ fn the_whole_screen_of_an_snp_guest() {
 Memory this guest shares with the host        AMD SEV-SNP, kernel 7.0.0-1021-aws
 State at the end of the recording, as the guest kernel sees it.
 
-SHARED AT THE END     257.7 MiB of 3.85 GiB mapped RAM (6.5%)
-  I/O bounce pool     8.0 MiB of 256.0 MiB in use at the last reading
+SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
+  I/O bounce pool     256.0 MiB (8.0 MiB in use at the last reading)
+  DMA pools           1.5 MiB, kernel reserve for device buffers
+  kernel image        4.0 MiB
+  other               168 KiB, owner not identified
 
 SHARED DURING THE RECORDING
   not given back      8 KiB in 1 range, open for at least 16.9 s
@@ -472,7 +487,33 @@ fn a_failed_return_is_shown_or_withheld() {
         (line_.status, value(line_, "pages")),
         (Status::Unknown, "1")
     );
-    assert_eq!(value(fact(&screen, "not-given-back"), "pages"), "1");
+    let text = text(&screen);
+    let withheld = line(&text, "could not be undone");
+    assert!(
+        withheld.ends_with("unknown for 4 KiB: a call failed and may have changed some pages"),
+        "{withheld}"
+    );
+    // So the rest is what is still shared at least, for its callers too.
+    let kept = fact(&screen, "not-given-back");
+    assert_eq!(
+        (value(kept, "pages"), value(kept, "lower-bound")),
+        ("1", "true")
+    );
+    assert!(
+        line(&text, "not given back").contains("at least 4 KiB in 1 range or more, "),
+        "{text}"
+    );
+    let caller = fact(&screen, "called-from");
+    assert_eq!(value(caller, "lower-bound"), "true");
+    assert!(line(&text, "called from").ends_with("(still loaded), at least 4 KiB"));
+    assert_eq!(value(fact(&screen, "given-back"), "lower-bound"), "true");
+    assert!(
+        line(&text, "given back").contains("at least 20 KiB, held"),
+        "{text}"
+    );
+    // Settled numbers carry no such field.
+    assert!(!json(&failed("agrees")).contains("lower-bound"));
+    assert!(!json(&show(&snp())).contains("lower-bound"));
 }
 
 #[test]
@@ -562,53 +603,58 @@ fn a_disk_that_could_not_be_followed_is_unknown() {
     );
 }
 
+/// The closing sweep without these counts.
+fn without(names: &[&str]) -> Pair {
+    edited(snp(), |s| {
+        for sample in &mut s.exposure.samples {
+            sample.counts.retain(|(k, _)| !names.contains(&&k[..]));
+        }
+    })
+}
+
 #[test]
-fn places_show_when_the_capture_holds_them() {
-    let (rep, session) = snp();
-    let mut row = rows_of(&rep, &session);
-    row.observations.extend([
-        ("bounce-pool-bytes", 256 << 20),
-        ("dma-pool-bytes", 1536 << 10),
-        ("other-bytes", 168 << 10),
-    ]);
-    let mut screen = screen(&rep, &session);
-    screen.lines.extend(places(&row));
+fn a_place_that_was_not_read_is_unknown() {
+    let screen = show(&without(&["image-shared-slots", "dma-pool-slots"]));
     let text = text(&screen);
-    assert_eq!(
-        line(&text, "I/O bounce pool"),
-        "  I/O bounce pool     256.0 MiB (8.0 MiB in use at the last reading)"
-    );
-    assert_eq!(
-        line(&text, "DMA pools"),
-        "  DMA pools           1.5 MiB, kernel reserve for device buffers"
-    );
-    assert_eq!(
-        line(&text, "other"),
-        "  other               168 KiB, owner not identified"
-    );
     assert_eq!(
         line(&text, "kernel image"),
         "  kernel image        unknown: its size could not be read, so it is not in the total"
     );
+    assert_eq!(fact(&screen, "dma-pools").status, Status::Unknown);
+    assert_eq!(value(fact(&screen, "other"), "pages"), "426");
 }
 
 #[test]
-fn places_that_could_not_be_told_apart_are_unknown() {
-    let (rep, session) = snp();
-    let mut row = rows_of(&rep, &session);
-    row.observations.push(("kernel-image-bytes", 4 << 20));
-    let found = places(&row);
-    let split = found.iter().find(|f| f.id == "places").expect("a line");
-    assert_eq!(split.status, Status::Unknown);
-    let image = found.iter().find(|f| f.id == "kernel-image").unwrap();
-    assert_eq!(value(image, "bytes"), "4194304");
-    assert_eq!(found.len(), 2, "{found:?}");
-    // Pools that were not read are part of the rest, and that is said.
-    row.observations
-        .extend([("bounce-pool-bytes", 0), ("other-bytes", 0)]);
-    let found = places(&row);
-    let pools = found.iter().find(|f| f.id == "dma-pools").unwrap();
-    assert_eq!(pools.status, Status::Unknown);
+fn a_total_that_is_not_split_says_why() {
+    let screen = show(&without(&["shared-pool-slots"]));
+    let split = fact(&screen, "places");
+    assert_eq!(
+        (split.status, &split.reason[..]),
+        (Status::Unknown, "pool-range-not-found")
+    );
+    let page = text(&screen);
+    assert!(
+        line(&page, "where it is").ends_with("unknown: the I/O bounce pool could not be located"),
+        "{page}"
+    );
+    // The image is known on its own.
+    assert_eq!(line(&page, "kernel image"), "  kernel image        4.0 MiB");
+    assert!(!page.contains("owner not identified"), "{page}");
+
+    let neither = show(&without(&["shared-pool-slots", "image-shared-slots"]));
+    assert_eq!(fact(&neither, "places").reason, "pool-range-not-found");
+    assert_eq!(fact(&neither, "kernel-image").status, Status::Unknown);
+
+    let exceed = show(&edited(snp(), |s| {
+        for sample in &mut s.exposure.samples {
+            for (name, n) in &mut sample.counts {
+                if name == "dma-pool-slots" {
+                    *n = 5000;
+                }
+            }
+        }
+    }));
+    assert_eq!(fact(&exceed, "places").reason, "parts-exceed-total");
 }
 
 #[test]
@@ -631,13 +677,6 @@ fn a_caller_without_a_name_is_unknown_and_keeps_its_reason() {
         line(&text, "called from"),
         "    called from       unknown: stack not read, 8 KiB"
     );
-}
-
-fn rows_of(rep: &Report, session: &Session) -> AssessmentRow {
-    let rows = project(rep, session);
-    rows.into_iter()
-        .find(|r| r.question == SHARED_WITH_HOST)
-        .unwrap()
 }
 
 #[test]
@@ -683,6 +722,42 @@ fn json_and_text_carry_the_same_facts() {
         assert_eq!(text.contains("mapped RAM"), !unknown("shared-at-end"));
         assert_eq!(text.contains("open for"), !unknown("not-given-back"));
     }
+}
+
+#[test]
+fn sizes_of_limits_round_away_from_the_claim() {
+    // 320 pages are 1.25 MiB, 281,600 are 1.07421875 GiB.
+    let sizes = |pages: u64| {
+        let late = with_sharing(|s| {
+            s.ranges[2].pages = pages;
+            s.ranges[2].returned_pages = pages;
+            s.shared_pages = 6 + pages;
+            s.returned_pages = 4 + pages;
+        });
+        let kept = with_sharing(|s| {
+            s.ranges[0].pages = pages + 1;
+            s.ranges[0].failed_pages = 1;
+            s.shared_pages = 6 + pages;
+            s.crosscheck = "unknown".into();
+            s.crosscheck_reason = "sweep-missing".into();
+            s.crosscheck_pages = None;
+        });
+        let late = line(&text(&show(&late)), "GIVEN BACK LATE").to_string();
+        (
+            late,
+            line(&text(&show(&kept)), "not given back").to_string(),
+        )
+    };
+    let (late, kept) = sizes(320);
+    assert!(late.contains("at most 1.3 MiB"), "{late}");
+    assert!(kept.contains("at least 1.2 MiB"), "{kept}");
+    let (late, kept) = sizes(281_600);
+    assert!(late.contains("at most 1.08 GiB"), "{late}");
+    assert!(kept.contains("at least 1.07 GiB"), "{kept}");
+    // Just below a unit.
+    let (late, kept) = sizes(262_143);
+    assert!(late.contains("at most 1.00 GiB"), "{late}");
+    assert!(kept.contains("at least 1023.9 MiB"), "{kept}");
 }
 
 #[test]

@@ -5,7 +5,7 @@
 //! screen from the finished capture, except how the command ended.
 
 use crate::analysis::engine::Analyzer;
-use crate::capture::child::{Child, End, Recorder, spawn_as_caller};
+use crate::capture::child::{Child, End, Recorder, keep_ends_of_children, spawn_as_caller};
 use crate::capture::reader::{default_limits, read_capture};
 use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
@@ -18,11 +18,12 @@ use crate::model::session::Session;
 use crate::platform::clock::MonoClock;
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
-use crate::render::shared::{Fact, Screen, has_unknown, json, screen, text};
-use std::ffi::OsString;
+use crate::render::shared::{Fact, Screen, Status, has_unknown, json, screen, text};
+use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -207,6 +208,16 @@ fn check_output(output: &str) -> Result<(), String> {
     };
     if !above.is_dir() {
         return Err("cannot create the output: the directory above it does not exist".to_string());
+    }
+    let name =
+        CString::new(above.as_os_str().as_bytes()).map_err(|_| "the output has a zero byte")?;
+    let needs = libc::W_OK | libc::X_OK;
+    // SAFETY: a terminated path; asks with the rights that create it later.
+    if unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), needs, libc::AT_EACCESS) } != 0 {
+        return Err(
+            "cannot create the output: this user cannot write to the directory above it"
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -417,6 +428,11 @@ impl Run<'_> {
             Some(End::Signaled(signal)) => {
                 Fact::known("command", "ended-by-a-signal").with("signal", signal_name(signal))
             }
+            Some(End::Lost) => Fact::unknown(
+                "command",
+                "status-not-known",
+                "it ended, but nobody can say how",
+            ),
             None if self.started => {
                 Fact::unknown("command", "still-running", "it did not stop and still runs")
             }
@@ -544,6 +560,24 @@ fn refused(message: &str, code: i64) -> i64 {
     }
 }
 
+/// What to say when a narrower selection worked.
+fn narrowed(refusals: &[String]) -> Vec<String> {
+    let Some(words) = refusals.first() else {
+        return Vec::new();
+    };
+    let why = words.lines().next().unwrap_or_default();
+    let fix = words.lines().find(|line| line.starts_with("fix: "));
+    [format!("not everything can be recorded here: {why}")]
+        .into_iter()
+        .chain(fix.map(str::to_string))
+        .collect()
+}
+
+/// What to say when none did: the widest one names what is missing.
+fn all_refused(refusals: &[String]) -> impl Iterator<Item = &str> {
+    refusals.first().into_iter().flat_map(|words| words.lines())
+}
+
 /// Run the shared verb; return the process exit code.
 pub fn run_shared_os(args: &[OsString]) -> i64 {
     let own = args.split(|arg| arg == "--").next().unwrap_or_default();
@@ -571,6 +605,7 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
     if !armed.ok {
         return refused(&armed.message, EXIT_ERROR);
     }
+    keep_ends_of_children();
     let mut command = None;
     if !options.command.is_empty() {
         match spawn_as_caller(&options.command) {
@@ -583,7 +618,7 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
     } else {
         &SELECTIONS[2..]
     };
-    let mut refusals = Vec::new();
+    let mut refusals: Vec<String> = Vec::new();
     for selection in selections {
         match record(&options, selection, command.as_mut(), &mut signals) {
             Err(why) => return refused(&why, EXIT_ERROR),
@@ -596,18 +631,38 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
             }
             Ok(Outcome::Refused(words)) => refusals.push(words),
             Ok(Outcome::Recorded(ran)) => {
-                if let Some(why) = refusals.first().and_then(|words| words.lines().next()) {
-                    say(&format!("not everything can be recorded here: {why}"));
+                for line in narrowed(&refusals) {
+                    say(&line);
                 }
                 return show(&options, ran);
             }
         }
     }
-    let words = refusals.pop().unwrap_or_default();
-    for line in words.lines() {
+    for line in all_refused(&refusals) {
         say(line);
     }
     EXIT_REFUSAL
+}
+
+/// What only this run knows.
+fn add_run(screen: &mut Screen, command: Option<Fact>, root: bool, session: &Session) {
+    // Root gives no total on a guest without encryption.
+    let ordinary = session.env_mode == "none" && session.env_detection == "kernel_reported";
+    if !root && !ordinary {
+        let fact = Fact::not_measured("root", "the-shared-total-needs-root");
+        screen.lines.push(fact);
+    }
+    if command
+        .as_ref()
+        .is_some_and(|f| f.status == Status::NotMeasured)
+    {
+        let late = screen
+            .lines
+            .iter_mut()
+            .filter(|f| f.id == "given-back-late");
+        late.for_each(|f| *f = Fact::not_measured(f.id, "the-command-was-not-started"));
+    }
+    screen.lines.extend(command);
 }
 
 /// Print the screen of a finished recording.
@@ -621,15 +676,10 @@ fn show(options: &Options, ran: Ran) -> i64 {
             );
         }
     };
-    let mut screen: Screen = screen(&rep, &session);
-    if !is_root() {
-        screen
-            .lines
-            .push(Fact::not_measured("root", "the-shared-total-needs-root"));
-    }
+    let mut screen = screen(&rep, &session);
     // The command can have left the cursor in the middle of a line.
     let gap = if ran.command.is_some() { "\n" } else { "" };
-    screen.lines.extend(ran.command);
+    add_run(&mut screen, ran.command, is_root(), &session);
     let saved = Fact::known("saved-in", "finished").with("directory", &options.output);
     screen.lines.push(saved);
     let body = if options.json {
@@ -680,6 +730,60 @@ mod tests {
             let message = parse(&words(list)).unwrap_err().message;
             assert!(!message.contains("secret"), "{message}");
         }
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_advice() {
+        let first = "no hook\ncode: no-hook\nfix: turn it on\n";
+        let both = [first.to_string(), "other\ncode: x\nfix: y\n".to_string()];
+        assert_eq!(
+            narrowed(&both),
+            [
+                "not everything can be recorded here: no hook",
+                "fix: turn it on"
+            ]
+        );
+        assert!(narrowed(&[]).is_empty());
+        let all: Vec<&str> = all_refused(&both).collect();
+        assert_eq!(all, ["no hook", "code: no-hook", "fix: turn it on"]);
+    }
+
+    fn known(mode: &str, detection: &str) -> Session {
+        Session {
+            env_mode: mode.into(),
+            env_detection: detection.into(),
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn root_is_named_only_where_it_can_help() {
+        let named = |root, mode, detection| {
+            let mut screen = Screen { lines: Vec::new() };
+            add_run(&mut screen, None, root, &known(mode, detection));
+            screen.lines.iter().any(|f| f.id == "root")
+        };
+        assert!(named(false, "sev_snp", "kernel_reported"));
+        assert!(named(false, "unknown", "unverified"));
+        assert!(!named(false, "none", "kernel_reported"));
+        assert!(!named(true, "sev_snp", "kernel_reported"));
+    }
+
+    #[test]
+    fn a_command_that_never_started_leaves_late_not_measured() {
+        let late = || Fact::unknown("given-back-late", "workload-end-not-recorded", "why");
+        let after = |command: Fact| {
+            let mut screen = Screen {
+                lines: vec![late()],
+            };
+            let session = known("sev_snp", "kernel_reported");
+            add_run(&mut screen, Some(command), true, &session);
+            screen.lines.swap_remove(0).status
+        };
+        let never = Fact::not_measured("command", "stopped-before-it-started");
+        assert_eq!(after(never), Status::NotMeasured);
+        let hung = Fact::unknown("command", "still-running", "why");
+        assert_eq!(after(hung), Status::Unknown);
     }
 
     #[test]

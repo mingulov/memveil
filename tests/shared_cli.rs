@@ -144,6 +144,19 @@ fn bad_since_or_output_refuses_before_recording() {
         assert_eq!(got.status.code(), Some(3), "{name}: {}", err(&got));
         assert!(err(&got).contains(why), "{name}: {}", err(&got));
     }
+    // Root can write anywhere.
+    if !is_root() {
+        let closed = at.join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let got = run(
+            &closed.join("cap"),
+            &["--", "touch", marker.to_str().unwrap()],
+        );
+        assert_eq!(got.status.code(), Some(3), "{}", err(&got));
+        let why = "memveil shared: cannot create the output: this user cannot write to the directory above it\n";
+        assert_eq!(err(&got), why);
+    }
     assert!(start.elapsed() < Duration::from_secs(8));
     assert!(!marker.exists(), "the command ran");
     assert!(!at.join("nowhere").exists());
@@ -169,9 +182,10 @@ fn prints_the_screen_and_names_what_needs_root() {
         assert!(text.contains(line), "{line}: {text}");
     }
     assert!(!text.contains("COMMAND"), "{text}");
+    // Root gives no total on an ordinary guest.
     assert_eq!(
         text.contains("shared total needs root: sudo memveil shared"),
-        !is_root(),
+        !is_root() && !text.contains("ordinary guest"),
         "{text}"
     );
     // The recorder's own lines stay out.
@@ -373,6 +387,65 @@ fn a_command_that_ignores_signals_does_not_hang_the_tool() {
     );
 }
 
+/// The caller of this program can have told the kernel to drop its children.
+#[test]
+fn ignored_child_signals_do_not_hang_the_tool() {
+    if !records() {
+        return;
+    }
+    let at = dir("sigchld");
+    let mut command = shared(
+        &at.join("cap"),
+        &["--after", "1", "--", "sh", "-c", "exit 3"],
+    );
+    // SAFETY: one plain system call between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut child = command.process_group(0).spawn().expect("spawns");
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(40) {
+            signal(-(child.id() as i32), libc::SIGKILL);
+            panic!("it hangs");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let got = child.wait_with_output().unwrap();
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    assert!(
+        out(&got).contains("COMMAND               ended with exit status 3"),
+        "{}",
+        out(&got)
+    );
+}
+
+/// Make every capability inheritable and ambient, as some service managers
+/// can. Runs between fork and exec.
+fn raise_capabilities() -> std::io::Result<()> {
+    let header = [0x2008_0522_u32, 0];
+    let mut sets = [[0_u32; 3]; 2];
+    // SAFETY: the version 3 header and its two sets of three words.
+    unsafe {
+        if libc::syscall(libc::SYS_capget, header.as_ptr(), sets.as_mut_ptr()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        for set in &mut sets {
+            set[2] = set[1];
+        }
+        if libc::syscall(libc::SYS_capset, header.as_ptr(), sets.as_ptr()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        for cap in 0..64 {
+            libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_RAISE, cap, 0, 0);
+        }
+    }
+    Ok(())
+}
+
 /// The command runs as the user who called sudo, and cannot get back.
 #[test]
 #[ignore = "needs root in a container or a throwaway VM"]
@@ -380,9 +453,12 @@ fn runs_as_the_sudo_caller() {
     assert!(is_root(), "run as root");
     let at = dir("caller");
     std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o777)).unwrap();
-    let script = "id -u; id -g; id -G; grep -E '^(Uid|Gid|Cap(Prm|Eff|Amb))' /proc/self/status; \
+    let script = "id -u; id -g; id -G; grep -E '^(Uid|Gid|Cap(Inh|Prm|Eff|Amb))' /proc/self/status; \
                   echo home=$HOME user=$USER sudo=${SUDO_UID-unset}; touch mine; exit 4";
-    let got = shared(&at.join("cap"), &["--after", "1", "--", "sh", "-c", script])
+    let mut command = shared(&at.join("cap"), &["--after", "1", "--", "sh", "-c", script]);
+    // SAFETY: plain system calls between fork and exec.
+    unsafe { command.pre_exec(raise_capabilities) };
+    let got = command
         .current_dir(&at)
         .env("SUDO_UID", "54321")
         .env("SUDO_GID", "54322")
@@ -399,7 +475,7 @@ fn runs_as_the_sudo_caller() {
         "saved ids too: {text}"
     );
     assert!(text.contains("Gid:\t54322\t54322\t54322\t54322"), "{text}");
-    for set in ["Prm", "Eff", "Amb"] {
+    for set in ["Inh", "Prm", "Eff", "Amb"] {
         assert!(
             text.contains(&format!("Cap{set}:\t0000000000000000")),
             "{text}"
