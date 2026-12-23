@@ -88,6 +88,18 @@ pub fn read_profile_file(path: &str, what: &str, cap: usize) -> Result<Vec<u8>, 
     }
 }
 
+/// Why a document of another format is refused, and what to do.
+fn other_format(found: &str) -> String {
+    // The value comes from the file: only a short version number is repeated.
+    let plain =
+        (1..=16).contains(&found.len()) && found.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let found = if plain { found } else { "unknown" };
+    format!(
+        "profile format {found} is not read, only {PROFILE_SCHEMA_VERSION}; \
+         make the profile again with memveil bind-profile"
+    )
+}
+
 /// Parse one document read from `path` and note where it came from.
 ///
 /// `origin` names a file outside the built-in set.
@@ -1045,7 +1057,7 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
                 }
                 let v = scan.parse_string("schema_version")?;
                 if v != PROFILE_SCHEMA_VERSION {
-                    return Err(ValidationError::new("schema_version", "bad const"));
+                    return Err(ValidationError::new("schema_version", other_format(&v)));
                 }
                 out.schema_version = v;
                 has_version = true;
@@ -4820,6 +4832,38 @@ mod tests {
         parse_profile_bytes(minimal_doc().as_bytes()).expect("parses");
         for bad in ["0.1.0", "0.1.1", "0.1.2", "0.1.4", "0.2.0", ""] {
             expect_reject(&minimal_doc().replace(PROFILE_SCHEMA_VERSION, bad));
+        }
+    }
+
+    #[test]
+    fn another_format_is_named_with_what_to_do() {
+        let refusal = |version: &str| {
+            parse_profile_bytes(
+                minimal_doc()
+                    .replace(PROFILE_SCHEMA_VERSION, version)
+                    .as_bytes(),
+            )
+            .expect_err("refused")
+        };
+        for version in ["0.1.1", "0.1.2"] {
+            let err = refusal(version);
+            assert_eq!(err.what, "schema_version");
+            assert_eq!(
+                err.message,
+                format!(
+                    "profile format {version} is not read, only 0.1.3; \
+                     make the profile again with memveil bind-profile"
+                )
+            );
+        }
+        for version in ["", "0.1.1 x", "11111111111111111"] {
+            let err = refusal(version);
+            assert!(
+                err.message
+                    .starts_with("profile format unknown is not read"),
+                "{}",
+                err.message
+            );
         }
     }
 
