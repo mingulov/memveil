@@ -503,7 +503,7 @@ existing evidence dir, so start from a fresh one):
 cargo build --release --locked
 python3 scripts/package-deb.py --out dist
 rm -rf build/vm/kernels
-MV_DEB=dist/memveil_0.6.0-1_amd64.deb \
+MV_DEB=dist/memveil_0.6.1~dev-1_amd64.deb \
   MEMVEIL_VM_KERNELS=1 ./tools/test vm-kernels
 ```
 
