@@ -727,8 +727,8 @@ pub const SWEEP_COUNT_CLASSES: [&str; 4] = [
 ///
 /// Pool halves are `None` exactly when unreadable; then
 /// `pool_residual` carries the sampler's first-failure
-/// residual (`absent`, `denied`, `unparseable`, or `""`
-/// when every half read). Event counts are `None` exactly
+/// residual (`absent`, `denied`, `unparseable`, `untracked`,
+/// or `""` when every half read). Event counts are `None` exactly
 /// when their channel did not run, except `bounced_bytes`:
 /// callers pass `None` there with `attempts` present on
 /// byte-sum overflow (`bounced_overflowed`) or when the
@@ -820,7 +820,7 @@ fn class_residual(pool_residual: &str, overflowed: bool, channel_absent: bool) -
     }
     match pool_residual {
         "denied" => "access-denied",
-        "absent" => "no-safe-source",
+        "absent" | "untracked" => "no-safe-source",
         _ => "quarantined",
     }
 }

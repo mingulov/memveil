@@ -2105,7 +2105,7 @@ fn pool_sample_valid(data: &[(String, JsonValue)]) -> bool {
     }
     if let Some(reason) = find_field(data, "reason")
         && !matches!(reason, JsonValue::Str(text)
-            if text == "denied" || text == "absent" || text == "unparseable")
+            if matches!(&text[..], "denied" | "absent" | "unparseable" | "untracked"))
     {
         return false;
     }

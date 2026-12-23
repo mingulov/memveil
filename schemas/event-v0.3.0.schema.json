@@ -817,9 +817,10 @@
                 "enum": [
                   "denied",
                   "absent",
-                  "unparseable"
+                  "unparseable",
+                  "untracked"
                 ],
-                "description": "Why a sample half is missing: unreadable, no such allocator evidence, or unparsable content. Absent when both halves are known."
+                "description": "Why a value is missing: unreadable, no such allocator evidence, unparsable content, or a peak that reads zero or below the use (untracked). Absent when all are known."
               }
             },
             "description": "Contemporaneous values for one explicitly identified allocator scope."

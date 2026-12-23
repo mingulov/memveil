@@ -56,6 +56,8 @@ struct PoolState {
     cap: u64,
     has_hiwater: bool,
     hiwater: u64,
+    /// A sample came without a usable peak.
+    untracked: bool,
     samples: usize,
     invalid: usize,
 }
@@ -210,6 +212,8 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
             if ev.pool.has_hiwater {
                 st.has_hiwater = true;
                 st.hiwater = ev.pool.hiwater_bytes;
+            } else if ev.pool.reason == "untracked" {
+                st.untracked = true;
             }
             let mut usable_cap = false;
             let mut cap = 0u64;
@@ -348,11 +352,16 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
                         .to_string(),
                 )
             } else {
+                let why = if st.untracked {
+                    "Not measured: the kernel gives no usable peak."
+                } else {
+                    "No high-water sample for this pool."
+                };
                 (
                     "unavailable".to_string(),
                     "unavailable".to_string(),
                     String::new(),
-                    "No high-water sample for this pool.".to_string(),
+                    why.to_string(),
                 )
             };
             out.push(Metric {
@@ -580,6 +589,23 @@ mod tests {
         t.consume(&second);
         let rows = t.metrics("window [0,2000)", false);
         assert_eq!(find(&rows, "pool_hiwater_bytes", "p1").value, 500);
+    }
+
+    #[test]
+    fn a_peak_that_was_not_tracked_says_not_measured() {
+        let mut t: PoolTracker = PoolTracker::new();
+        let mut ev = sample("p1", true, 100, true, 1000, "bytes", 1);
+        ev.pool.reason = "untracked".into();
+        t.consume(&ev);
+        let rows = t.metrics("window [0,2000)", false);
+        let h = find(&rows, "pool_hiwater_bytes", "p1");
+        assert!(!h.has_value);
+        assert_eq!(h.measurement, "unavailable");
+        assert_eq!(h.notes, "Not measured: the kernel gives no usable peak.");
+        // The use and the size do not suffer.
+        assert_eq!(find(&rows, "pool_used_bytes", "p1").value, 100);
+        let streak = find(&rows, "pool_pressure_samples", "p1");
+        assert_eq!(streak.coverage, "complete_for_scope");
     }
 
     #[test]
