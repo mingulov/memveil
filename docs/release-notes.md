@@ -94,6 +94,16 @@
   policy 0.2.0. The rule is `violates` and `--strict` exits 5; a missing
   required source is still named. Without a violation such a rule stays
   `inconclusive` or `unavailable`, as before.
+- **Record again what 0.6.0 recorded without exposure sources.** Such ordinary
+  recordings now have one format, session 0.1.7 with event 0.1.2, in place of
+  two that differed in optional parts. The same holds for a recording with a
+  workload boundary and no exposure sources. `report` and `top` refuse session
+  0.1.6 and event 0.1.1 with exit 2 and `recorded by an earlier MemVeil, record
+  it again`. `shared --since` says it before it starts to record. 0.6.0 is the
+  last release that reads them. Recordings with exposure sources, which is what
+  `shared` makes, keep their format.
+- In a recording with a journal or with exposure sources, a line in the version
+  of an ordinary recording is refused.
 
 ## 0.6.0 - What the host can read, on one screen
 

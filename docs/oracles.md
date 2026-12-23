@@ -10,7 +10,7 @@ a result.
 
 ## Ordinary capture validator (`tools/validate-schemas`)
 
-Validates ordinary captures (sessions 0.1.6 and 0.1.7), then independently recomputes attempts counts, bytes,
+Validates ordinary captures (session 0.1.7), then independently recomputes attempts counts, bytes,
 window membership, and identity resolution. It is a checkout-only
 development oracle, not the validator for current exposure captures.
 It uses only the Python standard library.
