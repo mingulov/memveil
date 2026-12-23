@@ -3,9 +3,8 @@
 //!
 //! [`MonoClock`] reads CLOCK_MONOTONIC and sleeps via nanosleep
 //! with inherent methods. Signals stay blocked during record, so
-//! the sleep never EINTRs. The timens check refuses virtualized
-//! clocks: any nonzero integer token in timens_offsets is an
-//! offset.
+//! the sleep never EINTRs. The timens check refuses a shifted
+//! clock, and a clock that cannot be judged.
 //!
 //! Trait seam: this module ships inherent methods only, with
 //! signatures the collector's `ClockSource` trait adopts
@@ -13,7 +12,7 @@
 //! The trait definition and its `impl` for [`MonoClock`]
 //! land with the collector task; nothing here changes then.
 
-use super::reader::read_host_file;
+use super::reader::{E_ABSENT, EvidenceError, open_evidence_reader, read_evidence};
 
 /// CLOCK_MONOTONIC nanoseconds plus settle sleeps.
 pub struct MonoClock {
@@ -62,105 +61,43 @@ impl Default for MonoClock {
     }
 }
 
-fn is_integer_token(body: &[u8], lo: usize, hi: usize) -> bool {
-    let mut start = lo;
-    if start < hi && body[start] == 0x2D {
-        start += 1;
-    }
-    if start >= hi {
-        return false;
-    }
-    body[start..hi].iter().all(|b| b.is_ascii_digit())
-}
-
-fn token_is_nonzero(body: &[u8], lo: usize, hi: usize) -> bool {
-    body[lo..hi].iter().any(|b| (0x31..=0x39).contains(b))
-}
-
-/// True when timens_offsets carries a nonzero integer token.
-///
-/// Clock names and blank runs are skipped; only integer
-/// tokens count, and only when a nonzero digit appears.
-pub fn timens_has_offset(body: &[u8]) -> bool {
-    let total = body.len();
-    let mut i = 0;
-    while i < total {
-        let b = body[i];
-        if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
-            i += 1;
-            continue;
-        }
-        let lo = i;
-        while i < total {
-            let c = body[i];
-            if c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D {
-                break;
-            }
-            i += 1;
-        }
-        if is_integer_token(body, lo, i) && token_is_nonzero(body, lo, i) {
-            return true;
-        }
-    }
-    false
-}
-
-/// One timens read (`offset` valid only when `ok`).
+/// One timens reading (`offset` valid only when `ok`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimensOut {
-    /// True when the file read.
+    /// True when the offset could be judged.
     pub ok: bool,
-    /// True when an offset token was present.
+    /// True when an offset was present.
     pub offset: bool,
-    /// Failure detail; empty on success.
+    /// Why not `ok`, or that there are no time namespaces; else empty.
     pub message: String,
 }
 
-/// Read /proc/self/timens_offsets and look for an offset.
+/// Judge this process's clock offsets.
 ///
-/// An unreadable file refuses admission: the clock cannot
-/// be proven clean. Supported kernels (7.0+) always carry
-/// this file when time namespaces exist.
-pub fn check_timens_live() -> TimensOut {
-    match read_host_file("/proc/self/timens_offsets", "timens", 4096) {
-        Ok(raw) => TimensOut {
-            ok: true,
-            offset: timens_has_offset(&raw),
-            message: String::new(),
-        },
-        Err(e) => TimensOut {
-            ok: false,
-            offset: false,
-            message: e.to_string(),
-        },
-    }
-}
-
-/// Only these ordinary scanners use one userspace clock and have no BPF legs.
-/// Journal, host, census (optional BPF), and all mixed/unknown sets retain
-/// their original offset-file proof.
-fn ordinary_hookless_only(caps: &[String], live: bool) -> bool {
-    use crate::model::exposure::{CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY};
-    live && !caps.is_empty()
-        && caps
-            .iter()
-            .all(|cap| matches!(cap.as_str(), CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT))
-}
-
-pub(crate) fn check_timens_for_record(caps: &[String], live: bool) -> TimensOut {
-    use super::reader::{open_evidence_reader, read_evidence};
-    if !ordinary_hookless_only(caps, live) {
-        return check_timens_live();
-    }
+/// A kernel without time namespaces has neither `/proc/self/ns/time` nor
+/// `/proc/self/timens_offsets`, so no clock is shifted. One of the two alone,
+/// or one that cannot be read, proves nothing and refuses.
+pub fn check_timens() -> TimensOut {
     let offsets =
         open_evidence_reader("").and_then(|r| read_evidence(&r, "/proc/self/timens_offsets", 4096));
-    resolve_hookless_timens(offsets, super::clock_config::live_kernel_without_timens)
+    judge_timens(offsets, timens_link())
 }
 
-// A readable, nonempty offset table from Linux contains exactly two
-// recognized clocks. Do not treat opaque/malformed input as the same
-// thing as a proven zero table or a compiled-out kernel.
-fn hookless_offsets(raw: &[u8]) -> Option<bool> {
+/// Whether this process is listed with a time namespace.
+fn timens_link() -> std::io::Result<bool> {
+    match std::fs::symlink_metadata("/proc/self/ns/time") {
+        Ok(_) => Ok(true),
+        // Every kernel has `mnt`: it shows that the directory itself is there.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::symlink_metadata("/proc/self/ns/mnt").map(|_| false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// A table from Linux holds exactly the two clocks; anything else is not
+/// understood.
+fn parse_offsets(raw: &[u8]) -> Option<bool> {
     let mut seen = [false; 2];
     let mut offset = false;
     for line in std::str::from_utf8(raw).ok()?.lines() {
@@ -181,128 +118,122 @@ fn hookless_offsets(raw: &[u8]) -> Option<bool> {
     (seen == [true, true]).then_some(offset)
 }
 
-fn resolve_hookless_timens(
-    offsets: Result<Vec<u8>, super::reader::EvidenceError>,
-    proof: impl FnOnce() -> Option<()>,
-) -> TimensOut {
+/// The decision over the offsets table and the namespace link.
+fn judge_timens(offsets: Result<Vec<u8>, EvidenceError>, link: std::io::Result<bool>) -> TimensOut {
+    let judged = |offset, message: &str| TimensOut {
+        ok: true,
+        offset,
+        message: message.to_string(),
+    };
+    let refused = |why: &str| TimensOut {
+        ok: false,
+        offset: false,
+        message: why.to_string(),
+    };
+    let Ok(link) = link else {
+        return refused("/proc/self/ns cannot be read");
+    };
     match offsets {
-        Ok(raw) => match hookless_offsets(&raw) {
-            Some(offset) => TimensOut {
-                ok: true,
-                offset,
-                message: String::new(),
-            },
-            None => TimensOut {
-                ok: false,
-                offset: false,
-                message: "time namespace offsets malformed".into(),
-            },
+        Ok(_) if !link => {
+            refused("there is /proc/self/timens_offsets but there is no /proc/self/ns/time")
+        }
+        Ok(raw) => match parse_offsets(&raw) {
+            Some(offset) => judged(offset, ""),
+            None => refused("/proc/self/timens_offsets is not understood"),
         },
-        Err(e) if e.code == super::reader::E_ABSENT && proof().is_some() => TimensOut {
-            ok: true,
-            offset: false,
-            message: "clock: builtin running-kernel config proves time namespaces are disabled"
-                .into(),
-        },
-        Err(e) => TimensOut {
-            ok: false,
-            offset: false,
-            message: e.to_string(),
-        },
+        Err(e) if e.code != E_ABSENT => refused("/proc/self/timens_offsets cannot be read"),
+        Err(_) if link => {
+            refused("there is /proc/self/ns/time but there is no /proc/self/timens_offsets")
+        }
+        Err(_) => judged(false, "clock: this kernel has no time namespaces"),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MonoClock, check_timens_live, timens_has_offset};
+    use std::io::{Error, ErrorKind};
+
+    use super::{MonoClock, check_timens, judge_timens};
+    use crate::platform::reader::{E_ABSENT, E_DENIED, E_IO, E_TOO_BIG, EvidenceError};
+
+    const ZERO: &[u8] = b"monotonic           0         0\nboottime            0         0\n";
+
+    fn read(raw: &[u8]) -> Result<Vec<u8>, EvidenceError> {
+        Ok(raw.to_vec())
+    }
+
+    fn failed(code: u32) -> Result<Vec<u8>, EvidenceError> {
+        Err(EvidenceError {
+            code,
+            message: "read unavailable".into(),
+        })
+    }
 
     #[test]
-    fn config_proof_is_only_for_two_live_hookless_scanners() {
-        let v = |caps: &str| {
-            caps.split(',')
-                .filter(|x| !x.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        };
-        for caps in [
-            "exposure-context",
-            "mapping-inventory",
-            "mapping-inventory,exposure-context",
-        ] {
-            assert!(super::ordinary_hookless_only(&v(caps), true));
-            assert!(!super::ordinary_hookless_only(&v(caps), false));
-        }
-        for caps in [
-            "",
-            "census",
-            "dma-paths",
-            "mapping-inventory,attempt-trace",
-            "exposure-context,object-lifetimes",
-            "host-interfaces",
-            "conversion-journal",
-            "future",
-        ] {
-            assert!(!super::ordinary_hookless_only(&v(caps), true));
+    fn a_kernel_without_time_namespaces_has_no_offset() {
+        let out = judge_timens(failed(E_ABSENT), Ok(false));
+        assert!(out.ok && !out.offset, "{}", out.message);
+        assert_eq!(out.message, "clock: this kernel has no time namespaces");
+        let denied = || Err(Error::from(ErrorKind::PermissionDenied));
+        let refused = [
+            (
+                judge_timens(failed(E_ABSENT), Ok(true)),
+                "there is no /proc/self/timens_offsets",
+            ),
+            (
+                judge_timens(read(ZERO), Ok(false)),
+                "there is no /proc/self/ns/time",
+            ),
+            (
+                judge_timens(failed(E_ABSENT), denied()),
+                "/proc/self/ns cannot be read",
+            ),
+            (
+                judge_timens(read(ZERO), denied()),
+                "/proc/self/ns cannot be read",
+            ),
+            (
+                judge_timens(failed(E_DENIED), Ok(false)),
+                "timens_offsets cannot be read",
+            ),
+            (
+                judge_timens(failed(E_IO), Ok(true)),
+                "timens_offsets cannot be read",
+            ),
+            (
+                judge_timens(failed(E_TOO_BIG), Ok(true)),
+                "timens_offsets cannot be read",
+            ),
+        ];
+        for (out, words) in refused {
+            assert!(!out.ok && !out.offset, "{words}");
+            assert!(out.message.contains(words), "{} / {words}", out.message);
         }
     }
+
     #[test]
-    fn only_a_missing_offset_file_can_use_positive_built_in_proof() {
-        use super::resolve_hookless_timens;
-        use crate::platform::reader::{E_ABSENT, E_DENIED, E_IO, E_TOO_BIG, EvidenceError};
-        let e = |code| {
-            Err(EvidenceError {
-                code,
-                message: "read unavailable".into(),
-            })
+    fn offsets_are_read_from_a_whole_table_only() {
+        let offset = |raw: &[u8]| {
+            let out = judge_timens(read(raw), Ok(true));
+            out.ok.then_some(out.offset)
         };
-        assert!(resolve_hookless_timens(e(E_ABSENT), || Some(())).ok);
-        assert!(!resolve_hookless_timens(e(E_ABSENT), || None).ok);
-        for code in [E_DENIED, E_IO, E_TOO_BIG] {
-            assert!(!resolve_hookless_timens(e(code), || panic!("must not inspect config")).ok);
-        }
-        let offset = resolve_hookless_timens(Ok(b"monotonic 1 0\nboottime 0 0\n".to_vec()), || {
-            panic!("observed offset wins")
-        });
-        assert!(offset.ok && offset.offset);
+        assert_eq!(offset(ZERO), Some(false));
+        assert_eq!(offset(b"monotonic 0 0\nboottime 3600 0\n"), Some(true));
+        assert_eq!(offset(b"monotonic -5 0\nboottime 0 0\n"), Some(true));
+        assert_eq!(offset(b"monotonic -0 0\nboottime 0 0\n"), Some(false));
         for invalid in [
             b"".as_slice(),
             b"strange 0 0",
             b"monotonic 0 0",
+            b"monotonic boottime\n",
             b"monotonic 0 0\nmonotonic 0 0\n",
             b"monotonic q 0\nboottime 0 0\n",
+            b"monotonic 1.5 0\nboottime 0 0\n",
             b"monotonic 1 0 0\nboottime 0 0\n",
             b"monotonic 0 1000000000\nboottime 0 0\n",
         ] {
-            assert!(
-                !resolve_hookless_timens(Ok(invalid.to_vec()), || panic!(
-                    "present, malformed is not absent"
-                ))
-                .ok
-            );
+            assert_eq!(offset(invalid), None, "{invalid:?}");
         }
-        let clean = resolve_hookless_timens(Ok(b"monotonic 0 0\nboottime 0 0\n".to_vec()), || {
-            panic!("offset file already read")
-        });
-        assert!(clean.ok && !clean.offset);
-    }
-    #[test]
-    fn clean_offsets() {
-        assert!(!timens_has_offset(
-            b"monotonic           0         0\nboottime            0         0\n"
-        ));
-        assert!(!timens_has_offset(b""));
-    }
-
-    #[test]
-    fn offset_vectors() {
-        assert!(timens_has_offset(
-            b"monotonic           0         0\nboottime         3600         0\n"
-        ));
-        assert!(timens_has_offset(b"monotonic          -5         0\n"));
-        assert!(!timens_has_offset(b"monotonic boottime\n"));
-        assert!(!timens_has_offset(b"monotonic          -0         0\n"));
-        // "1.5" is not an integer token, so it cannot be an offset.
-        assert!(!timens_has_offset(b"monotonic         1.5         0\n"));
     }
 
     #[test]
@@ -316,24 +247,8 @@ mod tests {
     }
 
     #[test]
-    fn live_clock_requires_offsets_or_a_proven_compiled_out_kernel_for_hookless_only() {
-        let out = check_timens_live();
-        let fingerprint = std::fs::File::open("/proc/self/timens_offsets");
-        if fingerprint.is_err_and(|e| e.raw_os_error() == Some(libc::ENOENT))
-            && super::super::clock_config::live_kernel_without_timens().is_some()
-        {
-            // This kernel cannot create a time namespace. The original
-            // offset-file probe still refuses BPF; only the two ordinary
-            // metadata scanners can use the independently proven fact.
-            assert!(!out.ok);
-            let name = |s: &str| vec![s.to_owned()];
-            let ordinary = super::check_timens_for_record(&name("mapping-inventory"), true);
-            assert!(ordinary.ok && !ordinary.offset);
-            assert!(!super::check_timens_for_record(&name("dma-paths"), true).ok);
-        } else {
-            // Unknown kernels, denied files and unavailable positive
-            // evidence do not silently make this environmental test pass.
-            assert!(out.ok, "timens unreadable: {}", out.message);
-        }
+    fn live_offsets_can_be_judged() {
+        let out = check_timens();
+        assert!(out.ok, "timens unreadable: {}", out.message);
     }
 }

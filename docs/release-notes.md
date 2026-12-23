@@ -63,6 +63,12 @@
   start. Nothing reads the old files in `/var/lib/memveil/receipts`; an upgrade
   leaves them there and you can delete them. A recording with the grade
   `local-auto` is refused.
+- **Refusals say what is missing.** They no longer name kernel releases or
+  libbpf. Where virtio is not built into the kernel, the refusal says so and
+  that virtio DMA paths are not measured.
+- **More machines record.** Kernels without time namespaces, and machines whose
+  `/proc/cpuinfo` or `/proc/iomem` is larger than 1 MiB.
+  `/sys/kernel/tracing` is now tried before debugfs.
 - Things that nothing wrote are removed. `top --compact` is a usage error; it
   did nothing. The event format has no `observer_context` block for process
   names and ids any more; an event with it is refused. An exposure fact with

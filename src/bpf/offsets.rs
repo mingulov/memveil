@@ -16,10 +16,9 @@ use memveil_ebpf_common::{
     MV_OFF_TABLE_VERSION, MV_OFFSETS_TABLE_LEN,
 };
 
-/// Tracefs roots in libbpf's probe order: debugfs first, sys second.
-const TRACEFS_DEBUG: &str = "/sys/kernel/debug/tracing";
-/// Tracefs roots in libbpf's probe order: debugfs first, sys second.
+/// Tracefs roots, in the order they are tried: sys first, debugfs second.
 const TRACEFS_SYS: &str = "/sys/kernel/tracing";
+const TRACEFS_DEBUG: &str = "/sys/kernel/debug/tracing";
 
 /// Format path under the tracefs root for the attempt event.
 const ATTEMPT_FORMAT: &str = "events/swiotlb/swiotlb_bounced/format";
@@ -366,10 +365,10 @@ fn read_capped(path: &str, cap: u64, what: &str) -> Result<Vec<u8>, SessionError
 }
 
 /// Resolve the attempt table from the live tracefs format, probing the
-/// debugfs tree first and the sys tree second.
+/// sys tree first and the debugfs tree second.
 pub fn resolve_attempt_offsets() -> Result<AttemptOffsets, SessionError> {
     let mut errors = Vec::new();
-    for root in [TRACEFS_DEBUG, TRACEFS_SYS] {
+    for root in [TRACEFS_SYS, TRACEFS_DEBUG] {
         let path = format!("{root}/{ATTEMPT_FORMAT}");
         match read_capped(&path, MAX_FORMAT_BYTES, "tracefs format") {
             Ok(bytes) => return probe_trace_offsets(&bytes),

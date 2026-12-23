@@ -231,12 +231,11 @@ replay needs neither a trace mount nor a recording profile. For tracing,
 - Lockdown below `confidentiality`
   (`cat /sys/kernel/security/lockdown`); `integrity` is fine.
 - Privilege: root in the initial user namespace
-  (`CAP_SYS_ADMIN`). `CAP_BPF` plus `CAP_PERFMON` loads BPF
-  but cannot reach tracefs whenever
-  `/sys/kernel/debug/tracing` exists: libbpf resolves the
-  tree by existence (debugfs first), so a capabilities-only
-  setup refuses at hook admission. There is no supported
-  capabilities-only recipe.
+  (`CAP_SYS_ADMIN`). `CAP_BPF` plus `CAP_PERFMON` loads BPF,
+  but by default only root reads tracefs. MemVeil reads
+  `/sys/kernel/tracing`, and `/sys/kernel/debug/tracing` where
+  nothing is mounted there. No capabilities-only setup is
+  tested.
 - Memory-cgroup headroom for the BPF maps (see the map
   sizes under Resource defaults); the memcg precheck
   reports `unknown` when outer limits are not visible.
@@ -343,7 +342,8 @@ preflight notes.
   6.0; the release is never a gate). Recording admission checks the live interfaces
   (BTF signatures, tracepoint format, ftrace
   attachability), not just the release string, and refuses
-  when a time-namespace offset is present. A bound document
+  when a time-namespace offset is present, or cannot be judged. A
+  kernel without time namespaces records. A bound document
   additionally checks exact kernel-image hash/build ID,
   config hash and config source, BTF, event-format, and
   object bindings; a rebuilt BPF object can fail those

@@ -397,7 +397,7 @@ pub fn remedy_for(code: &str) -> String {
         || code == "no-bpf-privilege"
         || code == "load-eperm"
     {
-        return "run as root: BPF load needs CAP_BPF+CAP_PERFMON (or CAP_SYS_ADMIN), and tracefs reads follow libbpf's existence-order tree, which needs root while /sys/kernel/debug/tracing exists; there is no supported capabilities-only setup"
+        return "run as root: loading BPF needs CAP_BPF with CAP_PERFMON, or CAP_SYS_ADMIN, and by default only root reads /sys/kernel/tracing"
             .to_string();
     }
     if code == "btf-absent-config"
@@ -441,7 +441,7 @@ pub fn remedy_for(code: &str) -> String {
             .to_string();
     }
     if code == "signature-mismatch" || code == "signature-width" {
-        return "this kernel's hook function has a signature that the profile does not record; this capability cannot run here with this profile"
+        return "this kernel's function takes other arguments, so this source cannot run here"
             .to_string();
     }
     if code == "memcg-headroom" || code == "load-enomem" {
@@ -455,15 +455,15 @@ pub fn remedy_for(code: &str) -> String {
         return "the kernel verifier rejected the object; see the verifier lines above".to_string();
     }
     if code == "lifetimes_profile_not_admitted" {
-        return "record on a kernel whose BTF and symbol table have set_memory_decrypted and set_memory_encrypted, or pass --profile with a lifetimes profile"
+        return "object lifetimes are not recorded here; the reason says what is missing. They need set_memory_decrypted and set_memory_encrypted in this kernel's types and symbol table"
             .to_string();
     }
     if code == "dma_profile_not_admitted" {
-        return "record on a 6.11+ kernel whose BTF describes the virtio and DMA-mapping hooks, or pass --profile with the dma ordinary profile"
+        return "DMA paths are not measured here; the reason says what this kernel lacks. Where only virtio or scatter-gather is the problem, --capability dma-paths --profile linux-x86-64-dma-page-coherent records page mappings and coherent allocations alone"
             .to_string();
     }
     if code == "buffers_profile_not_admitted" {
-        return "record on a 6.11+ kernel whose BTF describes the dmabuf and fd-install hooks with an admitted heap present, or pass --profile with the buffers ordinary profile"
+        return "shared buffers are not recorded here; the reason says what this kernel lacks. Where only the buffer iterator is missing, --capability shared-buffers --profile linux-7.0.14-x86-buffers-events-only records the events without listing the buffers already there"
             .to_string();
     }
     String::new()
@@ -665,7 +665,7 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
     } else if want_tracing && !out.tracefs.has_root {
         code = "tracefs-not-mounted".to_string();
         reason =
-            "tracefs not found: neither /sys/kernel/debug/tracing nor /sys/kernel/tracing exists"
+            "tracefs not found: neither /sys/kernel/tracing nor /sys/kernel/debug/tracing exists"
                 .to_string();
         refused = true;
     } else if want_tracing && out.tracefs.events == EVIDENCE_DENIED {
@@ -1000,11 +1000,11 @@ mod tests {
 
     #[test]
     fn remedy_per_code() {
-        let priv_remedy = "run as root: BPF load needs CAP_BPF+CAP_PERFMON (or CAP_SYS_ADMIN), and tracefs reads follow libbpf's existence-order tree, which needs root while /sys/kernel/debug/tracing exists; there is no supported capabilities-only setup";
+        let priv_remedy = "run as root: loading BPF needs CAP_BPF with CAP_PERFMON, or CAP_SYS_ADMIN, and by default only root reads /sys/kernel/tracing";
         let btfbuild = "use a kernel built with CONFIG_DEBUG_INFO_BTF=y";
         let nohook = "this kernel does not expose the hook function for tracing; this capability cannot run here";
         let layout = "this kernel's struct layout differs from what the objects were built for; this capability cannot run here";
-        let sig = "this kernel's hook function has a signature that the profile does not record; this capability cannot run here with this profile";
+        let sig = "this kernel's function takes other arguments, so this source cannot run here";
         let mem = "raise the cgroup memory limit (memory.max) or RLIMIT_MEMLOCK";
         let cases = [
             (

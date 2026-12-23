@@ -1517,6 +1517,7 @@ fn default_selection_follows_the_running_kernel() {
     const LAYOUT: &str = "refused layout-missing: live check failed: layout: dma_data_direction.DMA_BIDIRECTIONAL absent from kernel BTF";
     const WRAPPER: &str = "refused lifetimes_profile_not_admitted: live check failed: fentry:set_memory_decrypted: function set_memory_decrypted not found";
     const FORMAT: &str = "refused profile: layout: missing field common_type";
+    const VIRTIO: &str = "refused dma_profile_not_admitted: live check failed: fentry:vring_create_virtqueue: virtio is a module or not present on this kernel (no vring_create_virtqueue in the kernel's own BTF), so virtio DMA paths are not measured";
     const NO_BTF: &str =
         "refused lifetimes_profile_not_admitted: live check failed: bad BTF header";
     let guest = packaged_binding_root("selection");
@@ -1538,7 +1539,7 @@ fn default_selection_follows_the_running_kernel() {
                 IDLE,
                 SNP,
                 SNP,
-                "refused dma_profile_not_admitted: live check failed: fentry:vring_create_virtqueue: function vring_create_virtqueue absent from this kernel",
+                VIRTIO,
                 "refused btf-hook-absent: live check failed: fexit:dma_heap_ioctl: function dma_heap_ioctl absent from this kernel",
             ],
         ),

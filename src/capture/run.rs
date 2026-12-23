@@ -63,7 +63,7 @@ use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLAT
 use crate::model::validate::check_opaque_id;
 use crate::platform::artifact_files::{join_root, open_bridge_snapshot, restore_capture_ownership};
 use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
-use crate::platform::clock::{MonoClock, check_timens_live};
+use crate::platform::clock::{MonoClock, TimensOut, check_timens};
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, detect_environment,
     guest_source_unread, platform_cell_for_capability, stated_isolation, topology_matches,
@@ -2432,23 +2432,48 @@ fn run_sev_guest_exercise(
     Ok(outcome.provenance())
 }
 
+/// The refusal for a clock that may be shifted, or `None`.
+fn timens_refusal(timens: &TimensOut) -> Option<RunResult> {
+    let (diagnostic, fix) = if !timens.ok {
+        (
+            format!("time namespace unverifiable: {}", timens.message),
+            "run memveil where all of /proc/self can be read, outside a sandbox or container that hides parts of /proc",
+        )
+    } else if timens.offset {
+        (
+            "time namespace offset present: the clock of this process is shifted, so event times would be wrong"
+                .to_string(),
+            "run memveil outside the time namespace",
+        )
+    } else {
+        return None;
+    };
+    Some(RunResult {
+        exit_code: EXIT_REFUSAL,
+        end_reason: String::new(),
+        outcome: String::new(),
+        diagnostic,
+        fix: fix.to_string(),
+        code: String::new(),
+        unknown: false,
+        trusted: true,
+    })
+}
+
 /// Admission evidence of one ordinary run, in capture order.
 fn run_evidence(
     decision: &ScanDecision,
     release: &str,
     guest: &GuestInfo,
-    compiled_out: bool,
+    no_timens: bool,
     loss: Option<&LossCheck>,
     bridge: &LiveValue,
     armed: Option<&JournalArmed>,
 ) -> Vec<EvidenceItem> {
     let mut evidence = Vec::new();
     evidence.push(decision_item(decision));
-    if compiled_out {
-        evidence.push(value_item(
-            "clock.time_namespace".into(),
-            "compiled-out.builtin-proc-config".into(),
-        ));
+    if no_timens {
+        evidence.push(value_item("clock.time_namespace".into(), "absent".into()));
     }
     evidence.push(value_item(
         "object.sha256".to_string(),
@@ -2656,30 +2681,8 @@ fn run_journal_only<W: WriterSource>(
     if let Some(refusal) = check_record_budget(opts.max_events_bytes) {
         return refusal;
     }
-    let timens = check_timens_live();
-    if !timens.ok {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "time namespace unverifiable".to_string(),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: true,
-        };
-    }
-    if timens.offset {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "time namespace offset present".to_string(),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: true,
-        };
+    if let Some(refusal) = timens_refusal(&check_timens()) {
+        return refusal;
     }
     let cfg = journal_only_config(root, opts, &ready, exercise);
     let mut kernel =
@@ -2751,30 +2754,8 @@ fn run_host_only<W: WriterSource>(
     if let Some(refusal) = check_record_budget(opts.max_events_bytes) {
         return refusal;
     }
-    let timens = check_timens_live();
-    if !timens.ok {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "time namespace unverifiable".to_string(),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: true,
-        };
-    }
-    if timens.offset {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "time namespace offset present".to_string(),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: true,
-        };
+    if let Some(refusal) = timens_refusal(&check_timens()) {
+        return refusal;
     }
     let cfg = host_only_config(root, opts, &ready);
     let mut host = NativeHost::new();
@@ -3549,30 +3530,9 @@ pub fn run_collector_with<W: WriterSource>(
             }
         }
     }
-    let timens = crate::platform::clock::check_timens_for_record(&precheck.caps, root.is_empty());
-    if !timens.ok {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "time namespace unverifiable".to_string(),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: true,
-        };
-    }
-    if timens.offset {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "time namespace offset present".to_string(),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: true,
-        };
+    let timens = check_timens();
+    if let Some(refusal) = timens_refusal(&timens) {
+        return refusal;
     }
     // Offset probes gate attempt-channel runs only:
     // hookless requests admit no hook to probe.
@@ -4323,7 +4283,7 @@ mod tests {
             decision.refusal
         );
         assert!(
-            decision.refusal.contains("missing frozen hook"),
+            decision.refusal.contains("does not name the hook"),
             "{}",
             decision.refusal
         );
@@ -5504,7 +5464,7 @@ mod tests {
         );
         assert!(!decision.ok);
         assert!(
-            decision.refusal.contains("binds no frozen")
+            decision.refusal.contains("is not a function that")
                 || decision.refusal.contains("not a tracing hook"),
             "{}",
             decision.refusal
@@ -5533,7 +5493,7 @@ mod tests {
         );
         assert!(!decision.ok);
         assert!(
-            decision.refusal.contains("binds no frozen")
+            decision.refusal.contains("is not a function that")
                 || decision.refusal.contains("not a tracing hook"),
             "{}",
             decision.refusal
@@ -5583,7 +5543,7 @@ mod tests {
         );
         assert!(!decision.ok);
         assert!(
-            decision.refusal.contains("binds no frozen")
+            decision.refusal.contains("is not a function that")
                 || decision.refusal.contains("not a tracing hook"),
             "{}",
             decision.refusal
