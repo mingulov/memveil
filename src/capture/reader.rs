@@ -2476,7 +2476,7 @@ mod tests {
         );
     }
 
-    /// Bytes this thread has asked `read` and `pread` for.
+    /// Bytes `read` and `pread` have returned to this thread.
     fn thread_rchar() -> u64 {
         std::fs::read_to_string("/proc/thread-self/io")
             .expect("thread io accounting")
@@ -2500,8 +2500,13 @@ mod tests {
         drain(&mut r).expect("drain prefix");
         let read = thread_rchar() - before;
         assert_eq!(r.unverified_bytes, suffix);
-        assert!(read >= raw.len() as u64, "the prefix reads are counted");
-        assert!(read < suffix / 2, "read {read} bytes");
+        let ckpt = std::fs::metadata(tmp.path().join("checkpoint.json")).expect("ckpt");
+        // The checkpoint, the prefix, and at most 4 KiB of /proc.
+        let want = ckpt.len() + raw.len() as u64;
+        assert!(
+            (want..=want + 4096).contains(&read),
+            "read {read} bytes, expected {want}"
+        );
     }
 
     #[test]

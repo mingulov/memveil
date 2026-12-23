@@ -26,6 +26,7 @@ import io
 import os
 import re
 import sys
+import tempfile
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
@@ -170,6 +171,22 @@ def schema_props(path):
                 walk(v)
     walk(json.load(open(path)))
     return names
+
+
+def forbidden_props(path):
+    return sorted(schema_props(path) & FORBIDDEN_PROPS)
+
+
+def self_check_schema_walker():
+    # A name deep inside arrays and conditions must still be found.
+    hidden = {"properties": {"comm": {"type": "string"}}}
+    nested = {"properties": {"rows": {"items": {"allOf": [{"then": hidden}]}}}}
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "made-up.schema.json")
+        with open(path, "w") as handle:
+            json.dump(nested, handle)
+        found = forbidden_props(path)
+    check("schema-walker-finds-nested-name", found == ["comm"], found)
 
 
 def audit_flags(flags):
@@ -403,11 +420,11 @@ def strip_line_comments(text):
 def main():
     self_check_extractor()
     self_check_flag_audit()
+    self_check_schema_walker()
     schemas = sorted(glob.glob(os.path.join(REPO, "schemas", "*.json")))
     check("schemas-present", len(schemas) >= 5, "%d files" % len(schemas))
     for path in schemas:
-        props = schema_props(path)
-        bad = sorted(props & FORBIDDEN_PROPS)
+        bad = forbidden_props(path)
         check("schema-%s" % os.path.basename(path), not bad,
               "forbidden %s" % bad)
     progs = sorted(glob.glob(os.path.join(

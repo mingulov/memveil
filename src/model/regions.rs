@@ -10,7 +10,7 @@
 //! state and namespace checks live here so every
 //! consumer shares one definition.
 
-use super::validate::{ValidationError, checked_add};
+use super::validate::ValidationError;
 
 /// One producer-attested initial region interval.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,11 +61,6 @@ pub fn check_region_space(v: &str) -> Result<(), ValidationError> {
     Err(ValidationError::new("address_space", "bad enum"))
 }
 
-/// Return the half-open end, refusing overflow.
-pub fn check_region_span(offset: u64, length: u64) -> Result<u64, ValidationError> {
-    checked_add(offset, length).map_err(|_| ValidationError::new("region span", "span overflows"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,14 +74,12 @@ mod tests {
         check_region_space("kernel_virtual").unwrap();
         check_region_space("iova").unwrap();
         check_region_space("identity_only").unwrap();
-        assert_eq!(check_region_span(4096, 4096), Ok(8192));
     }
 
     #[test]
     fn region_checks_reject() {
         assert!(check_region_state("encrypted").is_err());
         assert!(check_region_space("gphys").is_err());
-        assert!(check_region_span(u64::MAX, 1).is_err());
     }
 
     #[test]
