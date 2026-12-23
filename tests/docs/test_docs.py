@@ -153,8 +153,9 @@ BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 # captures), and the internal 0.0.0 crate versions are
 # separate namespaces and are not copies.
 
-# A version, with the pre-release suffix either spelling.
-VERSION = r"\d+\.\d+\.\d+(?:[-~](?:dev|rc\.\d+))?"
+# A version, with the pre-release suffix either spelling. The release
+# script takes any suffix; these are the ones in use.
+VERSION = r"\d+\.\d+\.\d+(?:[-~](?:dev|pre(?:\.\d+)?|rc\.\d+))?"
 
 # The last published release: what download and install
 # text names while the tree is a pre-release. A final
@@ -314,6 +315,15 @@ def check(name, cond, detail=""):
     print("ok %s" % name)
 
 
+def version_forms():
+    """Every version that RELEASING.md names fits VERSION."""
+    with open(os.path.join(ROOT, "RELEASING.md"), encoding="utf-8") as handle:
+        named = set(re.findall(r"\b\d+\.\d+\.\d+-[0-9A-Za-z.]*[0-9A-Za-z]",
+                               handle.read()))
+    return sorted(v for v in named if not re.fullmatch(VERSION, v)) \
+        if named else ["RELEASING.md names no pre-release"]
+
+
 def version_copies():
     """Error strings for version copies != the Cargo truth.
 
@@ -452,6 +462,8 @@ def main():
         "bind-profile", "profile", "help", "version"},
         " ".join(sorted(verbs)))
 
+    odd = version_forms()
+    check("version-forms", not odd, "; ".join(odd))
     copy_errors = version_copies()
     check("version-copies", not copy_errors,
           "; ".join(copy_errors[:5]))
