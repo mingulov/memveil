@@ -32,8 +32,8 @@ use super::shared_places::{
 use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource, UNITS};
 use crate::model::session::SessionExposure;
 use crate::platform::reader::{
-    E_ABSENT, E_DENIED, EvidenceError, EvidenceReader, LineSink, file_state, read_evidence,
-    stream_evidence_lines,
+    E_ABSENT, E_DENIED, EvidenceError, EvidenceReader, IOMEM_STREAM_CAP, LineSink, file_state,
+    read_first_cpu, stream_evidence_lines,
 };
 use crate::platform::reader::{EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK};
 
@@ -722,8 +722,6 @@ pub const P_CPUINFO: &str = "/proc/cpuinfo";
 /// kallsyms evidence path.
 pub const P_KALLSYMS: &str = "/proc/kallsyms";
 
-/// iomem/cpuinfo read cap in bytes.
-const TEXT_CAP: usize = 1_048_576;
 /// kallsyms read cap in bytes.
 const KALLSYMS_CAP: usize = 268_435_456;
 
@@ -762,68 +760,81 @@ pub struct TraversalRefusal {
     pub detail: String,
 }
 
-/// Parse the `[min,max)` RAM slot span from `/proc/iomem` text:
-/// the floor of the lowest `System RAM` start over 4096 through
-/// the ceiling of the highest `System RAM` end-plus-one. Lines
-/// that do not parse as `hex-hex : label` skip unless they name
-/// `System RAM` (an unreadable RAM line breaks the bound, so the
-/// whole input quarantines); with no RAM range the span is
-/// unknown. A RAM line of all zeros is masked by the kernel
-/// (no CAP_SYS_ADMIN), not one page: the span is `hidden`.
-/// Returns every range; [`span_of`] gives the span.
-fn ram_ranges(text: &str) -> Result<Vec<(u64, u64)>, &'static str> {
-    let mut ranges = Vec::new();
-    for line in text.lines() {
-        let (bounds, label) = match line.split_once(':') {
-            Some(pair) => pair,
-            None => continue,
+/// RAM ranges gathered line by line from `/proc/iomem`, so that memory does
+/// not grow with the device ranges. Lines that do not parse as
+/// `hex-hex : label` skip unless they name `System RAM` (an unreadable RAM
+/// line breaks the bound, so the whole input quarantines). A RAM line of all
+/// zeros is masked by the kernel (no CAP_SYS_ADMIN), not one page: `hidden`.
+#[derive(Default)]
+struct RamRanges {
+    ranges: Vec<(u64, u64)>,
+    refused: Option<&'static str>,
+}
+
+impl RamRanges {
+    fn see(&mut self, line: &str) -> Result<(), &'static str> {
+        let Some((bounds, label)) = line.split_once(':') else {
+            return Ok(());
         };
-        let (start_text, end_text) = match bounds.split_once('-') {
-            Some(pair) => pair,
-            None => {
-                if label.to_ascii_lowercase().contains("system ram") {
-                    return Err("unparseable");
-                }
-                continue;
-            }
+        let ram = label.to_ascii_lowercase().contains("system ram");
+        let unreadable = if ram { Err("unparseable") } else { Ok(()) };
+        let Some((start_text, end_text)) = bounds.split_once('-') else {
+            return unreadable;
         };
-        let start = match u64::from_str_radix(start_text.trim(), 16) {
-            Ok(value) => value,
-            Err(_) => {
-                if label.to_ascii_lowercase().contains("system ram") {
-                    return Err("unparseable");
-                }
-                continue;
-            }
+        let hex = |text: &str| u64::from_str_radix(text.trim(), 16);
+        let (Ok(start), Ok(end)) = (hex(start_text), hex(end_text)) else {
+            return unreadable;
         };
-        let end = match u64::from_str_radix(end_text.trim(), 16) {
-            Ok(value) => value,
-            Err(_) => {
-                if label.to_ascii_lowercase().contains("system ram") {
-                    return Err("unparseable");
-                }
-                continue;
-            }
-        };
-        if !label.to_ascii_lowercase().contains("system ram") || end < start {
-            if label.to_ascii_lowercase().contains("system ram") && end < start {
-                return Err("unparseable");
-            }
-            continue;
+        if !ram {
+            return Ok(());
+        }
+        if end < start {
+            return Err("unparseable");
         }
         if start == 0 && end == 0 {
             return Err("hidden");
         }
-        let low_slot = start / 4096;
-        let high_slot = end.saturating_add(1).div_ceil(4096);
-        ranges.push((low_slot, high_slot));
+        self.ranges
+            .push((start / 4096, end.saturating_add(1).div_ceil(4096)));
+        Ok(())
     }
-    let (low, high) = span_of(&ranges);
-    if high > low {
-        Ok(ranges)
-    } else {
-        Err("unparseable")
+
+    /// Every range; [`span_of`] gives the span. Without any RAM range the
+    /// span is unknown.
+    fn finish(self) -> Result<Vec<(u64, u64)>, &'static str> {
+        if let Some(why) = self.refused {
+            return Err(why);
+        }
+        let (low, high) = span_of(&self.ranges);
+        if high > low {
+            Ok(self.ranges)
+        } else {
+            Err("unparseable")
+        }
     }
+}
+
+impl LineSink for RamRanges {
+    fn feed(&mut self, line: Vec<u8>) -> String {
+        let seen = match std::str::from_utf8(&line) {
+            Ok(line) => self.see(line),
+            Err(_) => Err("not UTF-8"),
+        };
+        self.refused = seen.err();
+        self.refused.unwrap_or_default().to_string()
+    }
+}
+
+/// The ranges of a whole `/proc/iomem` text.
+#[cfg(test)]
+fn ram_ranges(text: &str) -> Result<Vec<(u64, u64)>, &'static str> {
+    let mut ranges = RamRanges::default();
+    for line in text.lines() {
+        if !ranges.feed(line.as_bytes().to_vec()).is_empty() {
+            break;
+        }
+    }
+    ranges.finish()
 }
 
 /// First slot and end slot of all ranges together; `(0, 0)` without any.
@@ -956,15 +967,20 @@ fn read_input<T>(
 
 /// Read the RAM ranges from iomem.
 fn read_ram(reader: &EvidenceReader) -> Result<Vec<(u64, u64)>, TraversalRefusal> {
-    let iomem = read_input(reader, P_IOMEM, || read_evidence(reader, P_IOMEM, TEXT_CAP))?;
-    let refusal = |reason, detail: &str| TraversalRefusal {
-        reason,
-        detail: format!("direct-map-census: {detail}"),
-    };
-    let text = String::from_utf8(iomem).map_err(|_| refusal("quarantined", "iomem not UTF-8"))?;
-    ram_ranges(&text).map_err(|why| match why {
-        "hidden" => refusal("access-denied", "iomem ranges hidden"),
-        _ => refusal("quarantined", "unparseable iomem RAM span"),
+    let mut ranges = RamRanges::default();
+    read_input(reader, P_IOMEM, || {
+        stream_evidence_lines(reader, P_IOMEM, IOMEM_STREAM_CAP, &mut ranges)
+    })?;
+    ranges.finish().map_err(|why| {
+        let (reason, detail) = match why {
+            "hidden" => ("access-denied", "iomem ranges hidden"),
+            "not UTF-8" => ("quarantined", "iomem not UTF-8"),
+            _ => ("quarantined", "unparseable iomem RAM span"),
+        };
+        TraversalRefusal {
+            reason,
+            detail: format!("direct-map-census: {detail}"),
+        }
     })
 }
 
@@ -974,9 +990,7 @@ fn read_ram(reader: &EvidenceReader) -> Result<Vec<(u64, u64)>, TraversalRefusal
 /// reason; specifics ride the detail for session evidence.
 pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, TraversalRefusal> {
     let ram = read_ram(reader)?;
-    let cpuinfo = read_input(reader, P_CPUINFO, || {
-        read_evidence(reader, P_CPUINFO, TEXT_CAP)
-    })?;
+    let cpuinfo = read_input(reader, P_CPUINFO, || read_first_cpu(reader))?;
     let virtual_machine = has_cpu_flag(&cpuinfo, b"hypervisor");
     let levels = paging_levels(&cpuinfo).map_err(|why| TraversalRefusal {
         reason: "no-safe-source",

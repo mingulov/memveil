@@ -13679,9 +13679,11 @@ mod tests {
 
     #[test]
     fn a_mapping_sweep_without_a_label_is_inside_its_window() {
-        use crate::capture::mapping_scan::{MappingInputs, MappingStored, SourceRead, scan};
+        use crate::capture::mapping_scan::{
+            IomemList, MappingInputs, MappingStored, SourceRead, scan,
+        };
         let inputs = MappingInputs {
-            iomem: SourceRead::Present("00001000-00002000 : System RAM\n".to_string()),
+            iomem: SourceRead::Present(IomemList::of("00001000-00002000 : System RAM\n")),
             pci_devices: SourceRead::Present(Vec::new()),
             dax_devices: SourceRead::Absent,
         };
