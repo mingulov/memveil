@@ -2,7 +2,7 @@
 //! The one-screen answer of `memveil shared`, from a finished capture.
 //! It says nothing that the capture does not hold.
 use crate::analysis::first_run::{AssessmentRow, BlockDevice, SHARED_WITH_HOST, project};
-use crate::analysis::shared_total::only_hypervisor_states;
+use crate::analysis::shared_total::hypervisor_states_isolation;
 use crate::analysis::sharing::{self, DOUBTFUL, FAILED_CALL, SharerGroup};
 use crate::model::report::Report;
 use crate::model::session::{HYPERVISOR_ISOLATION, Session};
@@ -163,7 +163,7 @@ fn on_hyperv(session: &Session) -> bool {
 pub(crate) fn root_helps(session: &Session) -> bool {
     let guest = match session.env_detection.as_str() {
         "kernel_reported" => session.env_mode == "sev_snp",
-        "unverified" => !only_hypervisor_states(session),
+        "unverified" => !hypervisor_states_isolation(session),
         _ => false,
     };
     guest && !on_hyperv(session)

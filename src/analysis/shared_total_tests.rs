@@ -480,9 +480,9 @@ fn next_step_of_every_other_refusal() {
     assert!(hypervisor.contains("not attested"), "{hypervisor}");
     assert!(hypervisor.contains("not supported"), "{hypervisor}");
     assert!(!hypervisor.contains("sudo"), "{hypervisor}");
-    // An unread guest source may still identify the guest.
+    // Reading more as root may identify the guest, but gives no total.
     let unread = stated(&format!("{isolated}; some guest evidence unreadable"));
-    assert!(unread.contains("sudo"), "{unread}");
+    assert_eq!(unread, hypervisor);
     // Without a census nothing says whether SNP runs under Hyper-V.
     let census = next(&edited(|e| *e = SessionExposure::default()));
     assert!(census.contains("--capability census"), "{census}");
