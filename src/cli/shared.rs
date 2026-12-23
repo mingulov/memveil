@@ -776,8 +776,7 @@ mod tests {
             ..CoverageSource::example()
         });
         assert!(!named(false, &hyperv));
-        // The hypervisor states isolation; root helps only when something
-        // could not be read.
+        // Only Hyper-V states isolation like this, whatever else was read.
         let mut stated = |unread: &str| {
             open.evidence = vec![EvidenceItem {
                 item_type: "provenance".into(),
@@ -787,7 +786,7 @@ mod tests {
             named(false, &open)
         };
         assert!(!stated(""));
-        assert!(stated(GUEST_SOURCE_UNREAD));
+        assert!(!stated(GUEST_SOURCE_UNREAD));
     }
 
     #[test]

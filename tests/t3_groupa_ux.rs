@@ -288,9 +288,12 @@ fn t37_doctor_text_next_and_grouped_remedy() {
     if out.status.code() == Some(3) {
         assert_eq!(nexts.len(), 1, "{stdout}");
         assert!(
-            stdout.ends_with("next: sudo memveil shared\n")
-                || (stdout.ends_with("/examples/real-capture\n")
-                    && nexts[0].starts_with("next: memveil report /")),
+            // The program under test is not the one in PATH.
+            stdout.ends_with(&format!(
+                "next: sudo {} shared\n",
+                env!("CARGO_BIN_EXE_memveil")
+            )) || (stdout.ends_with("/examples/real-capture\n")
+                && nexts[0].starts_with("next: memveil report /")),
             "{stdout}"
         );
     } else {

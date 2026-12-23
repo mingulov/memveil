@@ -188,7 +188,8 @@ ALLOWED_FLAGS = {
 # report, provenance, or receipt, and are never
 # attested; any other use fails review here.
 # `shared` reads the same two to start its command as that user.
-# PATH: `shared` looks its command up there and names no result.
+# PATH: `shared` looks its command up there and names no result;
+# `doctor` looks whether it finds this program there.
 # LMB_NATIVE_LIB is read then ignored (the statically linked
 # loader takes no environment-selected bridge); MEMVEIL_SIGBLK
 # arms the signal guard; MEMVEIL_* is otherwise the

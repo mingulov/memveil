@@ -73,9 +73,10 @@ use crate::platform::reader::{
 };
 use crate::platform::stdout::write_stdout;
 use crate::render::json::escape_json;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 /// Unavailable collection: the requested set is not ready.
 pub const EXIT_UNAVAILABLE: i64 = EXIT_REFUSAL;
@@ -502,6 +503,8 @@ pub struct DoctorReport2 {
     pub profile_sha256: String,
     /// Path of the worked example in the package; "" when there is none.
     pub example: String,
+    /// How a shell starts this program, when its name alone does not; else "".
+    pub program: String,
     /// One judged capability per requested id.
     pub caps: Vec<DoctorCap>,
     /// Effective uid.
@@ -552,6 +555,7 @@ impl Default for DoctorReport2 {
             profile_source: String::new(),
             profile_sha256: String::new(),
             example: String::new(),
+            program: String::new(),
             caps: Vec::new(),
             euid: 0,
             denied: Vec::new(),
@@ -1643,6 +1647,7 @@ fn assess_doctor_inner(
         String::new()
     };
     out.example = find_example(&opts.profiles_dir);
+    out.program = typed_program();
     let decision = select_profile_bound(&env.kernel, &profiles, &opts.root, &opts.profiles_dir, "");
     if opts.has_profile {
         // Every row judges the named document, so the report names it too.
@@ -2780,24 +2785,60 @@ fn find_example(profiles_dir: &str) -> String {
             std::fs::canonicalize(format!("{profiles_dir}/../{dir}/real-capture")).ok()
         })
         .filter_map(|path| path.into_os_string().into_string().ok())
-        .find(|path| {
-            path.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"/._-+~".contains(&b))
-        })
+        .find(|path| pasteable(path))
         .unwrap_or_default()
+}
+
+/// [`typed_name`] of the running program.
+fn typed_program() -> String {
+    let (exe, here) = (std::env::current_exe(), std::env::current_dir());
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    exe.map_or_else(
+        |_| String::new(),
+        |exe| typed_name(&exe, &path, here.ok().as_deref()),
+    )
+}
+
+/// How a shell starts `exe`: "" when `memveil` alone does, or when the path
+/// could not be pasted into a shell.
+fn typed_name(exe: &Path, path: &OsStr, here: Option<&Path>) -> String {
+    let file = |at: &Path| {
+        let found = std::fs::metadata(at).ok()?;
+        (found.is_file() && found.mode() & 0o111 != 0).then(|| (found.dev(), found.ino()))
+    };
+    let first = std::env::split_paths(path).find_map(|dir| file(&dir.join("memveil")));
+    if first.is_some() && first == file(exe) {
+        return String::new();
+    }
+    let typed = match exe.file_name() {
+        Some(name) if here.is_some() && exe.parent() == here => Path::new(".").join(name),
+        _ => exe.to_path_buf(),
+    };
+    let typed = typed.into_os_string().into_string().unwrap_or_default();
+    if pasteable(&typed) {
+        typed
+    } else {
+        String::new()
+    }
+}
+
+/// Whether a shell takes the path as one word, as it is.
+fn pasteable(path: &str) -> bool {
+    path.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/._-+~".contains(&b))
 }
 
 /// The next command for an unavailable doctor report, if any.
 ///
-/// Recording is impossible when no profile covers the host, or a capability admission fails hard
-/// (tracefs, BTF, lockdown, memory); then the offline replay
-/// replaces the record command. An unknown row with
-/// root-collected evidence blocks the same way: elevation cannot
-/// reveal what root could not observe. A privilege-only failure
-/// or a genuinely-unknown row (unprivileged evidence that could
-/// not observe) keeps the record command: sudo overcomes it.
-/// Ready reports carry no next step. The example is named only where
-/// it exists: a program downloaded alone has none.
+/// It is `shared`, by the name that starts this program. Recording is
+/// impossible when no profile covers the host, or when a capability
+/// admission fails hard (tracefs, BTF, lockdown, memory): then the offline
+/// replay takes its place. An unknown row with root-collected evidence
+/// blocks the same way: elevation cannot reveal what root could not
+/// observe. A privilege-only failure, or an unknown row from unprivileged
+/// evidence, does not: sudo overcomes it. Ready reports carry no next step.
+/// The example is named only where it exists: a program downloaded alone
+/// has none.
 fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
     if rep.verdict != "unavailable" {
         return None;
@@ -2812,7 +2853,7 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
     }
     // Admission failures surface per capability with their own
     // codes; only the privilege demotion and the unprivileged
-    // unknown are failures the suggested sudo record can get
+    // unknown are failures the suggested sudo command can get
     // past.
     let blocked = rep.caps.iter().any(|cap| {
         if cap.status == "unavailable" {
@@ -2823,7 +2864,12 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
     if blocked {
         return Some(replay);
     }
-    Some("next: sudo memveil shared\n".to_string())
+    let program = if rep.program.is_empty() {
+        "memveil"
+    } else {
+        &rep.program
+    };
+    Some(format!("next: sudo {program} shared\n"))
 }
 
 /// Render one DoctorReport2 as human-readable text.
@@ -3788,9 +3834,66 @@ mod tests {
     }
 
     #[test]
+    fn next_line_starts_the_program_that_runs() {
+        use super::typed_name;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = TestDir::create("memveil-typed").expect("mkdtemp");
+        let root = std::fs::canonicalize(tmp.path()).expect("root");
+        let program = |dir: &str, name: &str, mode: u32| {
+            let at = root.join(dir);
+            std::fs::create_dir_all(&at).expect("mkdir");
+            std::fs::write(at.join(name), dir).expect("write");
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(at.join(name), mode).expect("chmod");
+            at.join(name)
+        };
+        let lone = program("lone", "memveil", 0o755);
+        let installed = program("bin", "memveil", 0o755);
+        program("plain", "memveil", 0o644);
+        std::fs::create_dir(root.join("links")).expect("mkdir");
+        symlink(&lone, root.join("links/memveil")).expect("link");
+        let path = |dirs: &[&str]| {
+            std::env::join_paths(dirs.iter().map(|dir| root.join(dir))).expect("path")
+        };
+        let full = lone.to_str().expect("utf-8");
+        let (bin, none) = (path(&["bin"]), path(&["nowhere"]));
+        // PATH finds it, also through a link and after a file nobody can run.
+        assert_eq!(typed_name(&installed, &bin, None), "");
+        assert_eq!(
+            typed_name(&lone, &path(&["plain", "links", "bin"]), None),
+            ""
+        );
+        // PATH finds nothing, or another one.
+        assert_eq!(typed_name(&lone, &none, None), full);
+        assert_eq!(typed_name(&lone, &bin, Some(&root)), full);
+        assert_eq!(typed_name(&lone, &bin, lone.parent()), "./memveil");
+        let renamed = program("bin", "memveil-0.6.0", 0o755);
+        assert_eq!(
+            typed_name(&renamed, &bin, renamed.parent()),
+            "./memveil-0.6.0"
+        );
+        // A shell would split or expand these.
+        for dir in ["a b", "a$b", "a;b", "a*b", "a\nb", "\u{e9}"] {
+            let odd = program(dir, "memveil", 0o755);
+            assert_eq!(typed_name(&odd, &none, None), "", "{dir:?}");
+            assert_eq!(typed_name(&odd, &none, odd.parent()), "./memveil");
+        }
+
+        let mut rep = DoctorReport2 {
+            verdict: "unavailable".to_string(),
+            has_profile: true,
+            program: "./memveil".to_string(),
+            ..Default::default()
+        };
+        assert!(render_doctor_text2(&rep).ends_with("next: sudo ./memveil shared\n"));
+        rep.program.clear();
+        assert!(render_doctor_text2(&rep).ends_with("next: sudo memveil shared\n"));
+    }
+
+    #[test]
     fn doctor2_text_next_line() {
         // Unavailable reports end with exactly one next: line: the
-        // record command when recording is possible, else the
+        // command that records when that is possible, else the
         // offline replay. Ready reports carry none.
         let mut rep = DoctorReport2 {
             verdict: "unavailable".to_string(),
