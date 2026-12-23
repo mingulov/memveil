@@ -60,6 +60,11 @@ pub(crate) fn shared_total(rep: &Report, session: &Session) -> Result<SharedTota
     {
         return Err("capture-or-metadata-unverified");
     }
+    total_of(session)
+}
+
+/// The same for a session whose seal the caller has checked.
+pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
     if !identified_snp(session) {
         return Err("platform-not-supported");
     }
@@ -188,9 +193,19 @@ pub(crate) fn closing_row(
     last.then_some((row, close))
 }
 
+/// Whether a sweep of the page tables read all of its range and adds up. It
+/// reads state, so nothing that happens after it can change what it says.
+pub(crate) fn is_finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> bool {
+    finished(session, row, close).is_some()
+}
+
 /// The closing sweep when it is complete and adds up.
 fn closing_sweep(session: &Session) -> Option<Sweep> {
     let (row, close) = closing_row(&session.exposure)?;
+    finished(session, row, close)
+}
+
+fn finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> Option<Sweep> {
     let inside =
         close.start_time >= session.window_start_ns && close.end_time <= session.window_end_ns;
     let complete = row.status == "available"
