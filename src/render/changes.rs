@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The block `CHANGED SINCE LAST`: what changed, never whether that is good.
 use crate::analysis::changes::{Changes, NOT_COMPARED, PartChange};
+use crate::model::session::Session;
 use crate::render::escape_text;
 
 /// Most entries of one part in the text.
@@ -94,14 +95,30 @@ pub(crate) fn block(changes: &Changes) -> String {
 }
 
 /// Why two recordings are not compared at all, in words.
-pub(crate) fn refusal(why: &str) -> &'static str {
+pub(crate) fn refusal(why: &str, old: &Session, new: &Session) -> String {
+    let gib = |s: &Session| {
+        s.exposure
+            .guest_facts
+            .as_ref()
+            .map_or(0, |f| f.ram_class_gib)
+    };
     match why {
+        "other-ram-size" => {
+            return format!(
+                "the guests have different RAM sizes, {} GiB and {} GiB",
+                gib(old),
+                gib(new)
+            );
+        }
+        "wrong-order" => {
+            "the later recording started before the earlier one, swap the two directories"
+        }
         "other-confidential-mode" => "the guests have different confidential modes",
         "other-cpu-family" => "the guests have different CPU families",
         "other-hypervisor" => "the guests run on different hypervisors",
-        "other-ram-size" => "the guests have different RAM sizes",
         _ => "the recordings count in different units",
     }
+    .to_string()
 }
 
 #[cfg(test)]

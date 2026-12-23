@@ -111,7 +111,12 @@ pub(crate) fn run(args: &[OsString]) -> i64 {
     };
     let found = match changes(&old, &new) {
         Ok(found) => found,
-        Err(why) => return refused(&format!("cannot compare: {} ({why})", refusal(why))),
+        Err(why) => {
+            return refused(&format!(
+                "cannot compare: {} ({why})",
+                refusal(why, &old, &new)
+            ));
+        }
     };
     let text = header("earlier", &old) + &header("later", &new) + "\n" + &block(&found);
     if write_stdout(&text).is_err() {

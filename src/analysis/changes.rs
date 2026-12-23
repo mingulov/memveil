@@ -70,11 +70,17 @@ impl Part {
 }
 
 /// Compare two sessions whose seals the caller has checked. `Err` when they
-/// are not recordings of one kind of guest, or count in different units.
+/// are not recordings of one kind of guest, count in different units, or are
+/// given in the wrong order.
 pub(crate) fn changes(old: &Session, new: &Session) -> Result<Changes, &'static str> {
     let (a, b) = (fingerprint(old), fingerprint(new));
     let platform = platform(&a.platform, &b.platform)?;
     same_units(old, new)?;
+    // One boot has one clock.
+    let one_boot = old.has_boot_id && new.has_boot_id && old.boot_id == new.boot_id;
+    if one_boot && new.window_start_ns < old.window_start_ns {
+        return Err("wrong-order");
+    }
     Ok(Changes {
         platform,
         kernel: kernel(&a.kernel, &b.kernel),
@@ -219,11 +225,11 @@ fn config(old_session: &Session, new_session: &Session, old: &Config, new: &Conf
         );
     }
     match (old.pool_bytes, new.pool_bytes) {
-        (Some(a), Some(b)) if a != b => {
-            let (a, b) = (size_text(a.into()), size_text(b.into()));
-            part.changed.push(format!("I/O bounce pool: {a} -> {b}"));
+        (Some(a), Some(b)) => {
+            if let Some(text) = change(a / PAGE_BYTES, b / PAGE_BYTES) {
+                part.changed.push(format!("I/O bounce pool: {text}"));
+            }
         }
-        (Some(_), Some(_)) => {}
         _ => part.gap("I/O bounce pool size", "bounce-pool-size-not-recorded"),
     }
     if !recorded {
@@ -284,8 +290,12 @@ fn difference(old: u64, new: u64) -> Option<String> {
     (bytes > 0).then(|| format!("{sign}{}", size_text(bytes)))
 }
 
-fn pages_text(pages: u64) -> String {
-    size_text(u128::from(pages) * u128::from(PAGE_BYTES))
+/// `+8.0 MiB (257.7 MiB -> 265.7 MiB)`. The ends can look equal, the
+/// difference cannot.
+fn change(old: u64, new: u64) -> Option<String> {
+    let delta = difference(old, new)?;
+    let size = |pages| size_text(u128::from(pages) * u128::from(PAGE_BYTES));
+    Some(format!("{delta} ({} -> {})", size(old), size(new)))
 }
 
 fn total(old: &Session, new: &Session) -> PartChange {
@@ -298,39 +308,42 @@ fn total(old: &Session, new: &Session) -> PartChange {
         return PartChange::Unknown("kernel-image-counted-only-once");
     }
     let mut part = Part::default();
-    if let Some(delta) = difference(a.shared_pages, b.shared_pages) {
-        part.changed.push(format!(
-            "{delta} ({} -> {})",
-            pages_text(a.shared_pages),
-            pages_text(b.shared_pages)
-        ));
-    }
+    part.changed.extend(change(a.shared_pages, b.shared_pages));
     places(&mut part, &a, &b);
     part.verdict()
 }
 
-/// Where the difference is. A place that is not known on both sides is left
-/// out; the total holds without it.
+/// Where the difference is. The total holds without it, but pages can move
+/// between places that were not read, so those are gaps.
 fn places(part: &mut Part, old: &SharedTotal, new: &SharedTotal) {
     let mut compare = |name: &str, a: u64, b: u64| {
         if let Some(delta) = difference(a, b) {
             part.changed.push(format!("{name}: {delta}"));
         }
     };
-    if let (Ok(a), Ok(b)) = (&old.split, &new.split) {
-        compare("I/O bounce pool", a.pool, b.pool);
-        // Unread DMA pools are inside `other`.
-        if a.dma_pools.is_some() == b.dma_pools.is_some() {
-            compare(
-                "DMA pools",
-                a.dma_pools.unwrap_or(0),
-                b.dma_pools.unwrap_or(0),
-            );
-            compare("other", a.other, b.other);
+    let unread = match (&old.split, &new.split) {
+        (Ok(a), Ok(b)) => {
+            compare("I/O bounce pool", a.pool, b.pool);
+            if let (Some(before), Some(after)) = (a.dma_pools, b.dma_pools) {
+                compare("DMA pools", before, after);
+                compare("other", a.other, b.other);
+                None
+            } else {
+                // They are inside `other` then.
+                Some("dma-pools-not-read")
+            }
         }
-    }
-    if let (Some(a), Some(b)) = (old.image_pages, new.image_pages) {
+        (Err(why), _) | (_, Err(why)) => Some(*why),
+    };
+    let image = old.image_pages.zip(new.image_pages);
+    if let Some((a, b)) = image {
         compare("kernel image", a, b);
+    }
+    if let Some(why) = unread {
+        part.gap("where it is", why);
+    }
+    if image.is_none() {
+        part.gap("kernel image", "kernel-image-not-counted");
     }
 }
 
@@ -387,7 +400,8 @@ fn seen(session: &Session) -> Result<Seen, &'static str> {
 }
 
 /// First who shares, then how much. A recording sees only what happened while
-/// it ran, so a missing sharer is only not seen.
+/// it ran, so a missing sharer is only not seen. A range without a full name
+/// may be anyone's: beside it nobody is missing, and amounts are not whole.
 fn sharers(old: &Session, new: &Session) -> PartChange {
     let (a, b) = match (seen(old), seen(new)) {
         (Ok(a), Ok(b)) => (a, b),
@@ -398,27 +412,25 @@ fn sharers(old: &Session, new: &Session) -> PartChange {
         None => format!("{function}, no module in the call stack"),
     };
     let mut part = Part::default();
-    for key in b.named.keys().filter(|key| !a.named.contains_key(*key)) {
+    let absent = |seen: &Seen, key: &_| !seen.unnamed && !seen.named.contains_key(key);
+    for key in b.named.keys().filter(|key| absent(&a, key)) {
         part.changed
             .push(format!("sharer not seen last time: {}", name(key)));
     }
-    for key in a.named.keys().filter(|key| !b.named.contains_key(*key)) {
+    for key in a.named.keys().filter(|key| absent(&b, key)) {
         part.changed
             .push(format!("sharer not seen this time: {}", name(key)));
     }
-    for (key, after) in &b.named {
-        let before = a.named.get(key).copied().unwrap_or(0);
-        if before != *after {
-            part.changed.push(format!(
-                "not given back by {}: {} -> {}",
-                name(key),
-                pages_text(before),
-                pages_text(*after)
-            ));
-        }
-    }
     if a.unnamed || b.unnamed {
         part.gap("sharers without a full name", "sharer-not-named");
+        return part.verdict();
+    }
+    for (key, after) in &b.named {
+        let before = a.named.get(key).copied().unwrap_or(0);
+        if let Some(text) = change(before, *after) {
+            part.changed
+                .push(format!("not given back by {}: {text}", name(key)));
+        }
     }
     part.verdict()
 }
