@@ -177,7 +177,7 @@ works. Memory shared before the recording that did not come back appears only in
 ```text
 not-given-back: observed [guest-wide.pages-shared-while-recording] ranges=3 pages=11 pages-with-a-failed-return=0
   called from example_ring_alloc [example_net]: ranges=2 pages=8
-    the module that shared this is no longer loaded
+    the module in this call stack is no longer loaded
   called from vring_alloc_queue: ranges=1 pages=3
 ```
 
@@ -202,9 +202,12 @@ the same:
 | `module-function-not-known` | The module is known. The function is start-up or exit code, for which the kernel prints a common name. |
 
 `module unknown` with a reason means that the function is known, and that a
-module further up may be missing. Start-up code of a module is gone by the end
-of its loading, so its shares can carry the name of a neighbouring function of
-the same module.
+module further up may be missing.
+
+For a function without a symbol of its own the kernel prints the function before
+it, so the name can be that of a neighbour. This happens in modules stripped of
+their symbols. The module in brackets is right all the same. Start-up code is
+named while its module loads, when the module has the symbols.
 
 Any gap makes a row `unknown` with the reason and no number:
 

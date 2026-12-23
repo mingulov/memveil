@@ -486,7 +486,7 @@ fn assessment_says_where_open_ranges_were_called_from() {
         lines[..6],
         [
             "called from gve_alloc [gone_module]: ranges=2 pages=4",
-            "the module that shared this is no longer loaded",
+            "the module in this call stack is no longer loaded",
             "called from snp_msg_alloc [sev_guest]: ranges=1 pages=3",
             "called from vring_alloc_queue: ranges=1 pages=2",
             "called from vring_alloc_queue (module unknown: stack-too-deep): ranges=1 pages=2",

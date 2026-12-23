@@ -393,13 +393,14 @@ profile-bound synchronization evidence; authored text alone does not prove it. D
 
 ## Caller classification and privacy
 
-Only `--journal-callers` permits transient stack processing. Resolve at most
+In the journal, only `--journal-callers` permits transient stack processing. Resolve at most
 16 frames in memory, requiring exact source-backed symbol/module identity.
 No addresses, raw frames, symbol offsets, task names, payloads or memory-content
 hashes enter events, logs, debug output or ignored artifacts. A capture-file hash
 is permitted. No arbitrary kernel page read or virtual-to-physical inference is
 needed. Function and module names of other callers do not enter the journal:
-`object-lifetimes` stores those, see [privacy](privacy.md). Finite labels describe observed paths, not causal origin or a device.
+`object-lifetimes` reads call stacks too and stores those names, see
+[privacy](privacy.md). Finite labels describe observed paths, not causal origin or a device.
 
 | Code | Exact label | Class |
 | --- | --- | --- |
