@@ -342,6 +342,7 @@ fn unasserted_run_assembles_live_session() {
         object_sha256: "cc".to_string(),
         guest_tech: "snp".to_string(),
         guest_conflict: String::new(),
+        guest_fix: String::new(),
         guest_asserted: false,
         hyperv: memveil::platform::evidence::HypervInfo {
             present: "absent".to_string(),

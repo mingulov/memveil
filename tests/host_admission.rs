@@ -134,6 +134,7 @@ fn bound_pair() -> (HostProfileBinding, HostRuntimeEvidence) {
         object_sha256: "cc".to_string(),
         guest_tech: "snp".to_string(),
         guest_conflict: String::new(),
+        guest_fix: String::new(),
         guest_asserted: false,
         hyperv: absent_hyperv(),
         hook_inventory: ok_inventory("host-ghcb"),
@@ -187,12 +188,7 @@ fn built_in_binding_refuses_each_failed_live_leg() {
     let mut evidence = good.clone();
     evidence.object_sha256 = "other".to_string();
     assert_eq!(refusal(&binding, &evidence).0, BINDING_CODE);
-    for (tech, word) in [
-        ("", "sudo"),
-        ("unknown", "sudo"),
-        ("ordinary", "found: ordinary"),
-        ("tdx", "found: tdx"),
-    ] {
+    for (tech, word) in [("ordinary", "found: ordinary"), ("tdx", "found: tdx")] {
         let mut evidence = good.clone();
         evidence.guest_tech = tech.to_string();
         let (code, fix) = refusal(&binding, &evidence);
@@ -207,6 +203,7 @@ fn built_in_binding_refuses_each_failed_live_leg() {
     let mut evidence = good.clone();
     evidence.guest_tech = "unknown".to_string();
     evidence.guest_conflict = "load the sev-guest module".to_string();
+    evidence.guest_fix = evidence.guest_conflict.clone();
     assert_eq!(
         refusal(&binding, &evidence).1,
         "needs an identified SEV-SNP guest (found: unknown; load the sev-guest module)"
@@ -214,6 +211,39 @@ fn built_in_binding_refuses_each_failed_live_leg() {
     let mut evidence = good;
     evidence.hyperv = present_hyperv("present");
     assert_eq!(refusal(&binding, &evidence).0, TOPOLOGY_CODE);
+}
+
+#[test]
+fn an_unknown_guest_is_told_to_use_sudo_only_where_it_helps() {
+    let (binding, good) = live_pair();
+    let fix = |root: &str| {
+        let found = gather_host_evidence(root, None, &binding);
+        assert!(["", "unknown"].contains(&&*found.guest_tech), "{root}");
+        let evidence = HostRuntimeEvidence {
+            guest_tech: found.guest_tech,
+            guest_conflict: found.guest_conflict,
+            guest_fix: found.guest_fix,
+            hyperv: found.hyperv,
+            ..good.clone()
+        };
+        let (code, fix) = refusal(&binding, &evidence);
+        assert_eq!(code, RUNTIME_CODE, "{root}");
+        fix
+    };
+    let flag = fix(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/gate/cc-sev-nonode"
+    ));
+    assert!(flag.contains("cpu flag sev"), "{flag}");
+    assert!(!flag.contains("sudo"), "{flag}");
+    let denied = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/capabilities/denied-guest-node"
+    );
+    for root in [denied, "/nonexistent"] {
+        let fix = fix(root);
+        assert!(fix.contains("run as root (sudo)"), "{root}: {fix}");
+    }
 }
 
 #[test]

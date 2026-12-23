@@ -43,7 +43,8 @@ use crate::model::journal::{
 };
 use crate::platform::artifact_files::join_root;
 use crate::platform::evidence::{
-    HypervInfo, detect_environment, guest_conflict_detail, topology_matches, unknown_guest_hint,
+    HypervInfo, detect_environment, guest_conflict_detail, topology_matches, unknown_guest_fix,
+    unknown_guest_hint,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::{
@@ -85,6 +86,8 @@ pub struct JournalRuntimeEvidence {
     pub guest_tech: String,
     /// Guest verdict contradiction as refusals show it, or "" when none.
     pub guest_conflict: String,
+    /// What a refusal says about a guest of unknown type.
+    pub guest_fix: String,
     /// Observed Hyper-V topology verdict.
     pub hyperv: HypervInfo,
     /// Hook checks on the running kernel; `None` when a profile was named.
@@ -285,12 +288,7 @@ pub fn admit_journal(
         // here even when every binding leg matches.
         let fix = if live {
             let found = match evidence.guest_tech.as_str() {
-                "" | "unknown" => {
-                    format!(
-                        "unknown; {}",
-                        unknown_guest_hint(&evidence.guest_conflict, &evidence.hyperv)
-                    )
-                }
+                "" | "unknown" => format!("unknown; {}", evidence.guest_fix),
                 tech => tech.to_string(),
             };
             format!("needs an identified SEV-SNP guest (found: {found})")
@@ -392,13 +390,18 @@ pub fn gather_journal_evidence(
         String::new()
     };
     let object_sha256 = object_bytes.map(sha256_hex).unwrap_or_default();
-    let (guest_tech, guest_conflict, hyperv) = match open_evidence_reader(root) {
+    let (guest_tech, guest_conflict, guest_fix, hyperv) = match open_evidence_reader(root) {
         Ok(reader) => {
             let env = detect_environment(&reader);
             let conflict = guest_conflict_detail(&env.guest);
-            (env.guest.tech, conflict, env.hyperv)
+            let fix = unknown_guest_fix(&env.guest, &env.hyperv);
+            (env.guest.tech, conflict, fix, env.hyperv)
         }
-        Err(_) => (String::new(), String::new(), HypervInfo::default()),
+        Err(_) => {
+            let hyperv = HypervInfo::default();
+            let fix = unknown_guest_hint("", &hyperv);
+            (String::new(), String::new(), fix, hyperv)
+        }
     };
     JournalRuntimeEvidence {
         document_source: binding.document_source.clone(),
@@ -410,6 +413,7 @@ pub fn gather_journal_evidence(
         object_sha256,
         guest_tech,
         guest_conflict,
+        guest_fix,
         hyperv,
         live_hooks: (binding.profile_id == JOURNAL_LIVE_ID)
             .then(|| check_live_hooks(root, &JOURNAL_LIVE_HOOKS)),
@@ -470,6 +474,7 @@ mod tests {
             object_sha256: "cc".to_string(),
             guest_tech: "snp".to_string(),
             guest_conflict: String::new(),
+            guest_fix: String::new(),
             hyperv: absent_hyperv(),
             live_hooks: None,
         };
@@ -541,17 +546,16 @@ mod tests {
         let mut evidence = good.clone();
         evidence.object_sha256 = "other".to_string();
         assert!(admit(&evidence).1.contains("object"));
-        for (tech, word) in [("", "sudo"), ("unknown", "sudo"), ("ordinary", "ordinary")] {
-            let mut evidence = good.clone();
-            evidence.guest_tech = tech.to_string();
-            let (reason, fix) = admit(&evidence);
-            assert_eq!(reason, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND);
-            assert!(fix.contains("SEV-SNP") && fix.contains(word), "{fix}");
-        }
+        let mut evidence = good.clone();
+        evidence.guest_tech = "ordinary".to_string();
+        let (reason, fix) = admit(&evidence);
+        assert_eq!(reason, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND);
+        assert_eq!(fix, "needs an identified SEV-SNP guest (found: ordinary)");
         // Root cannot settle a contradiction: the refusal names it.
         let mut evidence = good.clone();
         evidence.guest_tech = "unknown".to_string();
         evidence.guest_conflict = "load the sev-guest module".to_string();
+        evidence.guest_fix = evidence.guest_conflict.clone();
         assert_eq!(
             admit(&evidence).1,
             "needs an identified SEV-SNP guest (found: unknown; load the sev-guest module)"
@@ -562,6 +566,38 @@ mod tests {
         // A contradiction is the reason, not the profile.
         evidence.hyperv.conflict = "bus without flag".to_string();
         assert_eq!(admit(&evidence).1, "bus without flag");
+    }
+
+    #[test]
+    fn an_unknown_guest_is_told_to_use_sudo_only_where_it_helps() {
+        let (binding, good) = live_pair();
+        let fix = |root: &str| {
+            let found = gather_journal_evidence(root, None, &binding);
+            assert!(["", "unknown"].contains(&&*found.guest_tech), "{root}");
+            let evidence = JournalRuntimeEvidence {
+                guest_tech: found.guest_tech,
+                guest_conflict: found.guest_conflict,
+                guest_fix: found.guest_fix,
+                hyperv: found.hyperv,
+                ..good.clone()
+            };
+            let got = fix_of(admit_journal(journal_alone(), false, &binding, &evidence));
+            assert_eq!(got.0, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND);
+            got.1
+        };
+        let flag = fix(&crate::platform::test_support::gate_fixture(
+            "cc-sev-nonode",
+        ));
+        assert!(flag.contains("cpu flag sev"), "{flag}");
+        assert!(!flag.contains("sudo"), "{flag}");
+        let denied = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/capabilities/denied-guest-node"
+        );
+        for root in [denied, "/nonexistent"] {
+            let fix = fix(root);
+            assert!(fix.contains("run as root (sudo)"), "{root}: {fix}");
+        }
     }
 
     #[test]
@@ -624,6 +660,7 @@ mod tests {
             object_sha256: "cc".to_string(),
             guest_tech: "ordinary".to_string(),
             guest_conflict: String::new(),
+            guest_fix: String::new(),
             hyperv: absent_hyperv(),
             live_hooks: None,
         };
@@ -873,6 +910,7 @@ mod tests {
                 object_sha256: "cc".to_string(),
                 guest_tech: "snp".to_string(),
                 guest_conflict: String::new(),
+                guest_fix: String::new(),
                 hyperv: absent_hyperv(),
                 live_hooks: None,
             };

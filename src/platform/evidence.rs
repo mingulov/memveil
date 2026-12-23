@@ -722,7 +722,11 @@ const SEV_FLAG_WORDS: &str = "the kernel shows cpu flag sev and no guest node";
 
 /// [`unknown_guest_hint`], or what the kernel shows when root cannot help.
 pub fn unknown_guest_fix(guest: &GuestInfo, hyperv: &HypervInfo) -> String {
-    if has_sev_flag_alone(guest) && hyperv.conflict.is_empty() && !hyperv.isolation_stated {
+    if has_sev_flag_alone(guest)
+        && !guest_source_unread(guest)
+        && hyperv.conflict.is_empty()
+        && !hyperv.isolation_stated
+    {
         format!("{SEV_FLAG_WORDS}, so this is no identified SEV-SNP or TDX guest")
     } else {
         unknown_guest_hint(&guest_conflict_detail(guest), hyperv)
@@ -2980,6 +2984,10 @@ mod tests {
         // Root would not identify it either.
         assert_eq!(unknown_cell_remedy(&env.guest, &env.hyperv), "");
         assert!(!unknown_guest_fix(&env.guest, &env.hyperv).contains("sudo"));
+        // It can where this user could not read the device.
+        let mut unread = env.guest.clone();
+        unread.signals.push("sev-device:denied".to_string());
+        assert!(unknown_guest_fix(&unread, &env.hyperv).contains("sudo"));
         let reason = unknown_cell_reason("dma-paths", &env.guest, &env.hyperv);
         assert!(reason.contains("cpu flag sev"), "{reason}");
     }
