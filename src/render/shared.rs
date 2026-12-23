@@ -385,7 +385,11 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
 }
 
 const BACK_AT_END: &str = "ranges-returned-as-the-workload-ended";
+const BACK_AT_END_PAGES: &str = "pages-returned-as-the-workload-ended-at-most";
+const BACK_AT_END_DELAY: &str = "longest-delay-as-the-workload-ended-at-most-ns";
 const SHARED_AT_END: &str = "ranges-shared-as-the-workload-ended";
+const SHARED_AT_END_PAGES: &str = "returned-pages-in-ranges-shared-as-the-workload-ended";
+const LATE_PAGES: &str = "pages-in-late-ranges-at-most";
 
 fn late_fact(late: &AssessmentRow, session: &Session) -> Fact {
     const ID: &str = "given-back-late";
@@ -402,14 +406,13 @@ fn late_fact(late: &AssessmentRow, session: &Session) -> Fact {
         .saturating_sub(end.completion_latest_ns);
     let mut fact = Fact::known(ID, late.reason);
     // The pages of these ranges, some perhaps returned before the end.
-    let pages = count("returned-pages-in-these-ranges");
-    if let Some(ranges) = seen("ranges-at-least") {
+    if let Some(ranges) = seen("late-ranges-at-least") {
         fact = fact
             .lower_bound(true)
             .with("ranges", ranges)
-            .pages(count("pages-at-least"));
+            .pages(count("late-pages-at-least"));
         if ranges > 0 {
-            fact = fact.with("pages-in-these-ranges-at-most", pages);
+            fact = fact.with(LATE_PAGES, count("returned-pages-in-late-ranges"));
         }
         for (from, to) in [
             (
@@ -421,11 +424,13 @@ fn late_fact(late: &AssessmentRow, session: &Session) -> Fact {
                 "longest-certain-delay-at-most-ns",
             ),
             (BACK_AT_END, BACK_AT_END),
+            (BACK_AT_END_PAGES, BACK_AT_END_PAGES),
             (
-                "their-longest-delay-upper-ns",
-                "their-longest-delay-at-most-ns",
+                "longest-delay-as-the-workload-ended-upper-ns",
+                BACK_AT_END_DELAY,
             ),
             (SHARED_AT_END, SHARED_AT_END),
+            (SHARED_AT_END_PAGES, SHARED_AT_END_PAGES),
         ] {
             if let Some(n) = seen(from) {
                 fact = fact.with(to, n);
@@ -434,7 +439,7 @@ fn late_fact(late: &AssessmentRow, session: &Session) -> Fact {
     } else {
         fact = fact
             .with("ranges", count("ranges"))
-            .with("pages-at-most", pages)
+            .with("pages-at-most", count("returned-pages-in-these-ranges"))
             .with("longest-delay-at-least-ns", count("longest-delay-lower-ns"))
             .with("longest-delay-at-most-ns", count("longest-delay-upper-ns"));
     }
@@ -887,15 +892,12 @@ fn late_text(f: &Fact) -> String {
     };
     let ranges = f.number("ranges").unwrap_or(0);
     let watched = at_least(ns("watched-for-ns"));
-    let up_to = |key| {
-        let bytes = f.number(key).map(|n| n * u128::from(PAGE_BYTES));
-        bytes.map_or_else(|| size(None), |n| size_rounded(n, u128::div_ceil))
-    };
+    let up_to = |key| pages_at_most(f, key);
     let out = match (f.is_lower_bound(), ranges) {
         (false, 0) => format!("none in the {watched} after the workload ended"),
         (true, 0) => {
-            let last = at_most(ns("their-longest-delay-at-most-ns"));
-            format!("none later than {last} after the workload ended, in {watched}")
+            let last = at_most(ns(BACK_AT_END_DELAY));
+            format!("none later than {last} after the workload ended (watched for {watched})")
         }
         (false, _) => {
             let longest = if ranges > 1 { "the longest " } else { "" };
@@ -911,10 +913,9 @@ fn late_text(f: &Fact) -> String {
         }
         (true, _) => {
             // The size of these ranges, when more than the certain pages.
-            const MOST: &str = "pages-in-these-ranges-at-most";
             let those = if ranges > 1 { "those" } else { "it" };
-            let most = if f.number(MOST) > f.number("pages") {
-                format!(" (up to {} in {those})", up_to(MOST))
+            let most = if f.number(LATE_PAGES) > f.number("pages") {
+                format!(" (up to {} in {those})", up_to(LATE_PAGES))
             } else {
                 String::new()
             };
@@ -932,24 +933,39 @@ fn late_text(f: &Fact) -> String {
     out + &unseen(f, "time not known")
 }
 
+/// The size of a number of pages that is an upper bound.
+fn pages_at_most(f: &Fact, key: &str) -> String {
+    let bytes = f.number(key).map(|n| n * u128::from(PAGE_BYTES));
+    bytes.map_or_else(|| size(None), |n| size_rounded(n, u128::div_ceil))
+}
+
 /// The ranges that a call at the end of the workload keeps from being sorted.
 fn at_end_lines(f: &Fact) -> Vec<String> {
     let certain = f.number("ranges").unwrap_or(0) > 0;
     let ranges = |n| plural(n, if certain { "more range" } else { "range" });
     let mut out = Vec::new();
     if let Some(n) = f.number(BACK_AT_END) {
-        let mut line = format!("{} came back just as the workload ended", ranges(n));
-        let most = f.number("their-longest-delay-at-most-ns");
+        let mut line = format!(
+            "{}, at most {}, came back just as the workload ended",
+            ranges(n),
+            pages_at_most(f, BACK_AT_END_PAGES)
+        );
+        let most = f.number(BACK_AT_END_DELAY);
         if let Some(most) = most.and_then(|n| n.try_into().ok()).filter(|_| certain) {
             write!(line, ", at most {} after it", at_most(most)).unwrap();
         }
         out.push(line);
     }
     if let Some(n) = f.number(SHARED_AT_END) {
-        let was = if n == 1 { "was" } else { "were" };
+        let (was, it) = if n == 1 {
+            ("was", "it")
+        } else {
+            ("were", "them")
+        };
         out.push(format!(
-            "{} {was} shared just as the workload ended and came back then or later",
-            ranges(n)
+            "{} {was} shared just as the workload ended; at most {} of {it} came back, then or later",
+            ranges(n),
+            pages_at_most(f, SHARED_AT_END_PAGES)
         ));
     }
     out

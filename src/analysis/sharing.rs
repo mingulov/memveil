@@ -27,10 +27,14 @@ pub(crate) struct Late {
     pub upper_ns: u64,
     /// Ranges whose last return overlaps the end of the workload.
     pub at_end: u64,
+    /// Returned pages of those, some perhaps earlier.
+    pub at_end_pages: u64,
     /// Longest possible delay of those.
     pub at_end_upper_ns: u64,
     /// Ranges shared just as the workload ended, back then or later.
     pub unclear: u64,
+    /// Returned pages of those.
+    pub unclear_pages: u64,
 }
 
 /// Ranges still shared when the recording ended, by who shared them.
@@ -139,6 +143,7 @@ pub(crate) fn late(s: &Sharing, boundary: &WorkloadBoundary) -> Result<Late, &'s
     }
     let end = boundary.receipt.ok_or("workload-end-not-recorded")?;
     let mut out = Late::default();
+    let sum = |a: u64, b: u64| a.checked_add(b).ok_or("page-count-invalid");
     for range in settled(s)? {
         // The failed return may have been the last one.
         if doubtful(s, range) > 0 && range.opened.0 <= end.completion_latest_ns {
@@ -152,19 +157,18 @@ pub(crate) fn late(s: &Sharing, boundary: &WorkloadBoundary) -> Result<Late, &'s
         }
         if range.opened.1 >= end.completion_earliest_ns {
             out.unclear += 1;
+            out.unclear_pages = sum(out.unclear_pages, range.returned_pages)?;
             continue;
         }
         let upper_ns = exit - end.completion_earliest_ns;
         if entry <= end.completion_latest_ns {
             out.at_end += 1;
+            out.at_end_pages = sum(out.at_end_pages, range.returned_pages)?;
             out.at_end_upper_ns = out.at_end_upper_ns.max(upper_ns);
             continue;
         }
         out.ranges += 1;
-        out.pages = out
-            .pages
-            .checked_add(range.returned_pages)
-            .ok_or("page-count-invalid")?;
+        out.pages = sum(out.pages, range.returned_pages)?;
         out.lower_ns = out.lower_ns.max(entry - end.completion_latest_ns);
         out.upper_ns = out.upper_ns.max(upper_ns);
     }
@@ -314,22 +318,33 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
     if let (Ok(late), Ok(s)) = (delay, section) {
         given_back_late.observed("last-return-after-the-workload-ended");
         if !late.exact() {
-            given_back_late.add("ranges-at-least", late.ranges);
+            given_back_late.add("late-ranges-at-least", late.ranges);
             if late.ranges == 0 {
                 given_back_late.reason = "last-return-as-the-workload-ended";
             } else {
                 // Only the last return is timed, and it had a page at least.
-                given_back_late.add("pages-at-least", late.ranges);
-                given_back_late.add("returned-pages-in-these-ranges", late.pages);
+                given_back_late.add("late-pages-at-least", late.ranges);
+                given_back_late.add("returned-pages-in-late-ranges", late.pages);
                 given_back_late.add("longest-certain-delay-lower-ns", late.lower_ns);
                 given_back_late.add("longest-certain-delay-upper-ns", late.upper_ns);
             }
             if late.at_end > 0 {
                 given_back_late.add("ranges-returned-as-the-workload-ended", late.at_end);
-                given_back_late.add("their-longest-delay-upper-ns", late.at_end_upper_ns);
+                given_back_late.add(
+                    "pages-returned-as-the-workload-ended-at-most",
+                    late.at_end_pages,
+                );
+                given_back_late.add(
+                    "longest-delay-as-the-workload-ended-upper-ns",
+                    late.at_end_upper_ns,
+                );
             }
             if late.unclear > 0 {
                 given_back_late.add("ranges-shared-as-the-workload-ended", late.unclear);
+                given_back_late.add(
+                    "returned-pages-in-ranges-shared-as-the-workload-ended",
+                    late.unclear_pages,
+                );
             }
         } else if late.ranges == 0 {
             given_back_late.add("ranges", 0);

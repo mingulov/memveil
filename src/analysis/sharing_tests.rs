@@ -81,9 +81,10 @@ fn returned_before_the_end_is_not_late() {
     assert_eq!(late(&s, &ended()), Ok(Late::default()));
 }
 
-fn at_end(at_end: u64, at_end_upper_ns: u64) -> Late {
+fn at_end(at_end: u64, at_end_pages: u64, at_end_upper_ns: u64) -> Late {
     Late {
         at_end,
+        at_end_pages,
         at_end_upper_ns,
         ..Late::default()
     }
@@ -94,14 +95,15 @@ fn a_return_that_touches_the_end_has_a_longest_delay() {
     // Both borders of 500..=520 belong to the end.
     for (last, delay) in [((400, 500), 0), ((510, 515), 15), ((520, 600), 100)] {
         let s = sharing(vec![range(4, 4, (100, 110), Some(last))]);
-        assert_eq!(late(&s, &ended()), Ok(at_end(1, delay)), "{last:?}");
+        assert_eq!(late(&s, &ended()), Ok(at_end(1, 4, delay)), "{last:?}");
     }
     let s = sharing(vec![
         range(4, 4, (100, 110), Some((510, 515))),
-        range(4, 4, (100, 499), Some((505, 512))),
+        // Only a part of it came back.
+        range(4, 1, (100, 499), Some((505, 512))),
         range(4, 4, (100, 110), Some((400, 499))),
     ]);
-    assert_eq!(late(&s, &ended()), Ok(at_end(2, 15)));
+    assert_eq!(late(&s, &ended()), Ok(at_end(2, 5, 15)));
     // One tick after the end is late.
     let s = sharing(vec![range(4, 4, (100, 110), Some((521, 521)))]);
     let one = Late {
@@ -138,8 +140,9 @@ fn a_return_at_the_end_hides_no_late_one() {
         lower_ns: 1_999_705_692,
         upper_ns: 2_010_220_725,
         at_end: 1,
+        at_end_pages: 4,
         at_end_upper_ns: 7_113_248,
-        unclear: 0,
+        ..Late::default()
     };
     assert_eq!(late(&s, &boundary), Ok(want));
 }
@@ -162,17 +165,21 @@ fn the_row_says_what_is_certain_in_every_combination() {
         answers(&pair(Some(s))).swap_remove(2)
     };
     let certain = [
-        ("ranges-at-least", 1),
-        ("pages-at-least", 1),
-        ("returned-pages-in-these-ranges", 4),
+        ("late-ranges-at-least", 1),
+        ("late-pages-at-least", 1),
+        ("returned-pages-in-late-ranges", 4),
         ("longest-certain-delay-lower-ns", 80),
         ("longest-certain-delay-upper-ns", 140),
     ];
     let back = [
         ("ranges-returned-as-the-workload-ended", 1),
-        ("their-longest-delay-upper-ns", 15),
+        ("pages-returned-as-the-workload-ended-at-most", 2),
+        ("longest-delay-as-the-workload-ended-upper-ns", 15),
     ];
-    let shared = [("ranges-shared-as-the-workload-ended", 1)];
+    let shared = [
+        ("ranges-shared-as-the-workload-ended", 1),
+        ("returned-pages-in-ranges-shared-as-the-workload-ended", 3),
+    ];
     let why = "last-return-after-the-workload-ended";
     assert_eq!(
         answer(vec![late.clone(), at_end.clone()]),
@@ -192,7 +199,7 @@ fn the_row_says_what_is_certain_in_every_combination() {
         (
             "observed",
             "last-return-as-the-workload-ended",
-            [&[("ranges-at-least", 0)][..], &back].concat()
+            [&[("late-ranges-at-least", 0)][..], &back].concat()
         )
     );
     // Nothing certain about the end.
