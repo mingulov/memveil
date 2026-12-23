@@ -29,7 +29,8 @@ use crate::model::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN,
 };
 use crate::platform::reader::{
-    E_ABSENT, E_DENIED, E_TOO_BIG, EvidenceReader, list_preflight_dir, read_evidence,
+    E_ABSENT, E_DENIED, E_TOO_BIG, EvidenceReader, IOMEM_STREAM_CAP, LineSink, list_preflight_dir,
+    stream_evidence_lines,
 };
 
 /// One source read outcome: content when present,
@@ -53,8 +54,8 @@ pub enum SourceRead<T> {
 /// Inputs for one mapping scan: the three source reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappingInputs {
-    /// Raw `/proc/iomem` text.
-    pub iomem: SourceRead<String>,
+    /// What `/proc/iomem` said.
+    pub iomem: SourceRead<IomemList>,
     /// Sorted `/sys/bus/pci/devices` entry names.
     pub pci_devices: SourceRead<Vec<String>>,
     /// Sorted `/sys/bus/dax/devices` entry names.
@@ -159,6 +160,63 @@ fn parse_iomem_line(line: &str) -> Option<(u64, &str, bool)> {
     Some((size, label, withheld))
 }
 
+/// What the lines of `/proc/iomem` said. Its size does not grow with the
+/// file: the entries kept are capped, the rest only counted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IomemList {
+    visited: u64,
+    refused: u64,
+    bounded: bool,
+    listed: bool,
+    masked: bool,
+    not_text: bool,
+    /// Class, size and whether the extent was withheld, in file order.
+    entries: Vec<(&'static str, u64, bool)>,
+}
+
+impl IomemList {
+    /// The list of a whole text.
+    pub fn of(text: &str) -> Self {
+        let mut list = Self::default();
+        for line in text.lines() {
+            list.see(line);
+        }
+        list
+    }
+
+    fn see(&mut self, line: &str) {
+        if line.trim().is_empty() {
+            return;
+        }
+        self.visited = self.visited.saturating_add(1);
+        let Some((size, label, withheld)) = parse_iomem_line(line) else {
+            self.refused = self.refused.saturating_add(1);
+            return;
+        };
+        self.listed |= !withheld;
+        self.masked |= withheld;
+        let Some(class) = classify_label(&label.to_lowercase()) else {
+            return;
+        };
+        if self.entries.len() >= MAX_ENTRIES {
+            self.bounded = true;
+            self.refused = self.refused.saturating_add(1);
+            return;
+        }
+        self.entries.push((class, size, withheld));
+    }
+}
+
+impl LineSink for IomemList {
+    fn feed(&mut self, line: Vec<u8>) -> String {
+        match std::str::from_utf8(&line) {
+            Ok(line) => self.see(line),
+            Err(_) => self.not_text = true,
+        }
+        String::new()
+    }
+}
+
 fn escape_json(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     for ch in text.chars() {
@@ -239,8 +297,6 @@ pub fn project_fact(entry: &MappingFact, size: u64, start: u64, end: u64) -> Exp
     }
 }
 
-/// Read cap for `/proc/iomem` (kilobytes in practice).
-const IOMEM_CAP: usize = 1 << 20;
 /// Listing cap per bus devices dir.
 const BUS_LIST_CAP: usize = 4096;
 
@@ -249,11 +305,10 @@ const BUS_LIST_CAP: usize = 4096;
 /// follow links like the framework; fixture reads stay
 /// contained.
 pub fn read_inputs(reader: &EvidenceReader) -> MappingInputs {
-    let iomem = match read_evidence(reader, "/proc/iomem", IOMEM_CAP) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => SourceRead::Present(text),
-            Err(_) => SourceRead::Failed,
-        },
+    let mut list = IomemList::default();
+    let iomem = match stream_evidence_lines(reader, "/proc/iomem", IOMEM_STREAM_CAP, &mut list) {
+        Ok(()) if !list.not_text => SourceRead::Present(list),
+        Ok(()) => SourceRead::Failed,
         Err(err) if err.code == E_DENIED => SourceRead::Denied,
         Err(err) if err.code == E_ABSENT => SourceRead::Absent,
         Err(_) => SourceRead::Failed,
@@ -533,26 +588,11 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
 
     let mut iomem_clean = false;
     let (mut listed, mut masked) = (false, false);
-    if let SourceRead::Present(text) = &inputs.iomem {
+    if let SourceRead::Present(list) = &inputs.iomem {
         iomem_clean = true;
-        for line in text.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            visited = visited.saturating_add(1);
-            let Some((size, label, withheld)) = parse_iomem_line(line) else {
-                refused = refused.saturating_add(1);
-                continue;
-            };
-            (listed, masked) = (listed || !withheld, masked || withheld);
-            let Some(class) = classify_label(&label.to_lowercase()) else {
-                continue;
-            };
-            if entries.len() >= MAX_ENTRIES {
-                bounded = true;
-                refused = refused.saturating_add(1);
-                continue;
-            }
+        (visited, refused, bounded) = (list.visited, list.refused, list.bounded);
+        (listed, masked) = (list.listed, list.masked);
+        for &(class, size, withheld) in &list.entries {
             ordinal += 1;
             sizes.push(size);
             let native = if withheld {

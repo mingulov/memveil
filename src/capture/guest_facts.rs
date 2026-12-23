@@ -8,10 +8,10 @@ use crate::model::fingerprint::{
 use crate::model::sharing::{UNKNOWN, plain_module};
 use crate::platform::reader::{
     E_ABSENT, EvidenceReader, cpuid, list_preflight_dir, preflight_device_segment, read_evidence,
+    read_first_cpu,
 };
 use std::collections::BTreeSet;
 
-const CPUINFO_CAP: usize = 1 << 20;
 const MODULES_CAP: usize = 1 << 20;
 /// It has some lines for each CPU in each zone.
 const ZONEINFO_CAP: usize = 16 << 20;
@@ -74,7 +74,10 @@ fn read_text(reader: &EvidenceReader, path: &str, cap: usize) -> Option<String> 
 
 /// Everything that could be read; the rest stays empty.
 pub(crate) fn read(reader: &EvidenceReader) -> GuestFacts {
-    let cpuinfo = read_text(reader, "/proc/cpuinfo", CPUINFO_CAP).unwrap_or_default();
+    let cpuinfo = read_first_cpu(reader)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
     let zoneinfo = read_text(reader, "/proc/zoneinfo", ZONEINFO_CAP).unwrap_or_default();
     let modules = read_text(reader, "/proc/modules", MODULES_CAP);
     GuestFacts {

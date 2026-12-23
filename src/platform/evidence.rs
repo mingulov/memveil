@@ -80,7 +80,7 @@
 use super::btf::MAX_KERNEL_BTF_BYTES;
 use super::reader::{
     EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, cpuid,
-    exists_f_ok, file_state, read_evidence,
+    exists_f_ok, file_state, read_evidence, read_first_cpu,
 };
 use crate::model::exposure::{UNVERIFIED_CELL, is_platform_independent, may_be_unverified};
 
@@ -115,7 +115,6 @@ pub const P_SEV_MODULE: &str = "/sys/module/sev_guest";
 /// Boot config filename prefix.
 pub const P_BOOT_CONFIG_PREFIX: &str = "/boot/config-";
 
-const CPUINFO_CAP: usize = 1_048_576;
 const VMPL_CAP: usize = 64;
 const OS_RELEASE_CAP: usize = 65_536;
 const BTF_CAP: usize = MAX_KERNEL_BTF_BYTES;
@@ -1184,7 +1183,7 @@ fn scan_cpu(reader: &EvidenceReader) -> CpuScan {
         isolation: None,
     };
     if cpu != EVIDENCE_DENIED && cpu != EVIDENCE_ABSENT {
-        match read_evidence(reader, P_CPUINFO, CPUINFO_CAP) {
+        match read_first_cpu(reader) {
             Ok(data) => {
                 scan.hits = scan_flags(&data);
                 scan.intel = names_intel(&data);

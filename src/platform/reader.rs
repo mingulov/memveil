@@ -748,6 +748,41 @@ pub fn stream_evidence_lines<S: LineSink>(
     feed_fp_lines(fp, path, cap, sink)
 }
 
+/// Stream cap for `/proc/iomem`, which grows with devices and memory ranges.
+pub const IOMEM_STREAM_CAP: usize = 16 << 20;
+/// Cap on the first CPU's block of `/proc/cpuinfo`.
+const CPUINFO_BLOCK_CAP: usize = 1 << 20;
+
+/// The lines of the first CPU's block.
+#[derive(Default)]
+struct FirstCpu {
+    text: Vec<u8>,
+    seen: bool,
+}
+
+impl LineSink for FirstCpu {
+    fn feed(&mut self, line: Vec<u8>) -> String {
+        if line.starts_with(b"processor") {
+            if self.seen {
+                return "the next CPU".to_string();
+            }
+            self.seen = true;
+        }
+        self.text.extend(line);
+        self.text.push(b'\n');
+        String::new()
+    }
+}
+
+/// The first CPU's block of `/proc/cpuinfo`, without blank lines. The whole
+/// file grows with the CPU count, and every CPU states what is read from it.
+/// A block that does not end within its cap is refused, never cut.
+pub fn read_first_cpu(reader: &EvidenceReader) -> Result<Vec<u8>, EvidenceError> {
+    let mut first = FirstCpu::default();
+    stream_evidence_lines(reader, "/proc/cpuinfo", CPUINFO_BLOCK_CAP, &mut first)?;
+    Ok(first.text)
+}
+
 /// Feed one open stream to a line sink; the stream closes on every path.
 fn feed_fp_lines<S: LineSink>(
     fp: *mut libc::FILE,
@@ -963,7 +998,7 @@ pub fn file_state(reader: &EvidenceReader, path: &str) -> i32 {
 /// EACCES on a parent reads the same); a denied path
 /// itself still exists, since denied is never absent.
 /// Effective ids match the loader, so a capability-held
-/// caller sees the same tracefs root libbpf opens.
+/// caller sees the same tracefs root it opens.
 pub fn exists_f_ok(reader: &EvidenceReader, path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let end = parts.len().saturating_sub(1).max(1);

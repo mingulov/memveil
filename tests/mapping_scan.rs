@@ -3,7 +3,7 @@
 
 use memveil::analysis::exposure_mappings::{DaxStatus, Inventory, MappingFact};
 use memveil::capture::mapping_scan::{
-    CoverageCtx, MappingInputs, MappingScan, SourceRead, build_coverage,
+    CoverageCtx, IomemList, MappingInputs, MappingScan, SourceRead, build_coverage,
     build_unavailable_coverage, project_fact, project_facts, read_inputs, scan,
 };
 use memveil::platform::reader::open_evidence_reader;
@@ -15,7 +15,7 @@ fn mapping_fixture(name: &str) -> String {
     )
 }
 
-fn inputs(iomem: SourceRead<String>) -> MappingInputs {
+fn inputs(iomem: SourceRead<IomemList>) -> MappingInputs {
     MappingInputs {
         iomem,
         pci_devices: SourceRead::Present(vec![
@@ -38,8 +38,8 @@ const RAM_ONLY: &str = "00001000-00002000 : System RAM\n";
 
 #[test]
 fn scan_classifies_counts_and_refuses() {
-    let shot =
-        scan(&inputs(SourceRead::Present(IOMEM.to_string())), "cap-1").expect("clean scan parses");
+    let shot = scan(&inputs(SourceRead::Present(IomemList::of(IOMEM))), "cap-1")
+        .expect("clean scan parses");
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "quarantined");
     // Six lines scanned; the garbage line refuses (loss);
@@ -80,7 +80,7 @@ fn scan_denied_iomem_stays_partial() {
 
 #[test]
 fn no_label_is_a_count_only_when_the_addresses_were_readable() {
-    let of = |text: &str| scan(&inputs(SourceRead::Present(text.to_string())), "cap-1").unwrap();
+    let of = |text: &str| scan(&inputs(SourceRead::Present(IomemList::of(text))), "cap-1").unwrap();
     let shot = of(RAM_ONLY);
     assert_eq!((shot.status, shot.residual), ("available", "none"));
     assert!(shot.iomem_read);
@@ -106,7 +106,7 @@ fn scan_absent_expected_source_is_no_safe_source() {
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "no-safe-source");
     let no_pci = MappingInputs {
-        iomem: SourceRead::Present("00001000-00002000 : PCI Bus 0000:00\n".to_string()),
+        iomem: SourceRead::Present(IomemList::of("00001000-00002000 : PCI Bus 0000:00\n")),
         pci_devices: SourceRead::Absent,
         dax_devices: SourceRead::Absent,
     };
@@ -125,7 +125,11 @@ fn scan_failed_source_quarantines() {
 #[test]
 fn scan_absent_dax_is_complete_negative() {
     // No registered DAX bus devices does not establish whether the kernel supports DAX.
-    let shot = scan(&inputs(SourceRead::Present(RAM_ONLY.to_string())), "cap-1").expect("parses");
+    let shot = scan(
+        &inputs(SourceRead::Present(IomemList::of(RAM_ONLY))),
+        "cap-1",
+    )
+    .expect("parses");
     assert_eq!(shot.status, "available");
     assert_eq!(shot.residual, "none");
     assert_eq!(shot.inventory.dax.presence, "absent");
@@ -135,7 +139,7 @@ fn scan_absent_dax_is_complete_negative() {
 #[test]
 fn scan_empty_dax_bus_does_not_infer_unsupported() {
     let empty = MappingInputs {
-        iomem: SourceRead::Present(RAM_ONLY.to_string()),
+        iomem: SourceRead::Present(IomemList::of(RAM_ONLY)),
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Present(vec![]),
     };
@@ -147,7 +151,7 @@ fn scan_empty_dax_bus_does_not_infer_unsupported() {
 #[test]
 fn scan_denied_dax_is_unknown() {
     let denied = MappingInputs {
-        iomem: SourceRead::Present(RAM_ONLY.to_string()),
+        iomem: SourceRead::Present(IomemList::of(RAM_ONLY)),
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Denied,
     };
@@ -161,7 +165,7 @@ fn scan_denied_dax_is_unknown() {
 #[test]
 fn scan_present_dax_devices_count() {
     let present = MappingInputs {
-        iomem: SourceRead::Present(RAM_ONLY.to_string()),
+        iomem: SourceRead::Present(IomemList::of(RAM_ONLY)),
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Present(vec!["dax0.0".to_string()]),
     };
@@ -231,7 +235,7 @@ fn a_whole_dax_listing_is_partial_evidence_even_without_other_inventory_sources(
 
 #[test]
 fn project_fact_maps_inventory_to_evidence() {
-    let shot = scan(&inputs(SourceRead::Present(IOMEM.to_string())), "cap-1").expect("parses");
+    let shot = scan(&inputs(SourceRead::Present(IomemList::of(IOMEM))), "cap-1").expect("parses");
     assert_eq!(shot.sizes.len(), shot.inventory.facts.len());
     let fact = project_fact(&shot.inventory.facts[0], shot.sizes[0], 100, 200);
     fact.validate().expect("projected fact validates");
@@ -257,7 +261,7 @@ fn scan_degenerate_span_reads_present() {
     // the all-zero span withholds with denied.
     let text = "00003000-00003000 : PCI Bus 0000:00\n\
          00000000-00000000 : 0000:00:02.0\n";
-    let shot = scan(&inputs(SourceRead::Present(text.to_string())), "cap-1").expect("scans");
+    let shot = scan(&inputs(SourceRead::Present(IomemList::of(text))), "cap-1").expect("scans");
     assert_eq!(shot.sizes, vec![1, 0]);
     let configs: Vec<&str> = shot
         .inventory
@@ -338,16 +342,13 @@ fn build_coverage_pins_row_and_sample() {
 
 #[test]
 fn extent_counts_separate_positive_redacted_and_unqualified_inventory() {
-    let input = inputs(SourceRead::Present(
-        concat!(
-            "00001000-00001000 : PCI synthetic\n",
-            "00000000-00000000 : PCI synthetic\n",
-            "00002000-00002010 : persistent memory\n",
-            "00000000-00000000 : persistent memory\n",
-            "00003000-00003000 : MMIO synthetic\n",
-        )
-        .to_string(),
-    ));
+    let input = inputs(SourceRead::Present(IomemList::of(concat!(
+        "00001000-00001000 : PCI synthetic\n",
+        "00000000-00000000 : PCI synthetic\n",
+        "00002000-00002010 : persistent memory\n",
+        "00000000-00000000 : persistent memory\n",
+        "00003000-00003000 : MMIO synthetic\n",
+    ))));
     let mut shot = scan(&input, "cap-1").expect("bounded synthetic fixture");
     // Generic unsupported is not the scanner's zero-bounds redaction marker.
     shot.inventory.facts[4].configuration = "unsupported".to_string();
@@ -410,7 +411,7 @@ fn scan_absent_dax_without_sysfs_stays_unknown() {
     // complete negative is claimed (presence unknown,
     // zero unmeasured), and the PCI arm names the gap.
     let blind = MappingInputs {
-        iomem: SourceRead::Present("00001000-00002000 : PCI Bus 0000:00\n".to_string()),
+        iomem: SourceRead::Present(IomemList::of("00001000-00002000 : PCI Bus 0000:00\n")),
         pci_devices: SourceRead::Absent,
         dax_devices: SourceRead::Absent,
     };
@@ -456,7 +457,7 @@ fn scan_capped_listing_marks_bounded() {
     // silently dropped: bounded marks it and the class
     // is omitted with a quarantined residual.
     let capped = MappingInputs {
-        iomem: SourceRead::Present(RAM_ONLY.to_string()),
+        iomem: SourceRead::Present(IomemList::of(RAM_ONLY)),
         pci_devices: SourceRead::Capped,
         dax_devices: SourceRead::Absent,
     };
@@ -506,7 +507,7 @@ fn scan_capped_dax_listing_marks_bounded() {
     // The DAX arm mirrors PCI: over-cap listings hold
     // out with bounded set and presence unknown.
     let capped = MappingInputs {
-        iomem: SourceRead::Present(RAM_ONLY.to_string()),
+        iomem: SourceRead::Present(IomemList::of(RAM_ONLY)),
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Capped,
     };
@@ -563,7 +564,7 @@ fn scan_refuses_hostile_capture_id() {
     // through the reader's token grammar: a hostile id
     // fails the scan closed instead of polluting facts.
     let result = scan(
-        &inputs(SourceRead::Present(RAM_ONLY.to_string())),
+        &inputs(SourceRead::Present(IomemList::of(RAM_ONLY))),
         "CAPS OR SPACES",
     );
     assert!(result.is_err());
