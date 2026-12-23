@@ -12,6 +12,11 @@
   read`, and `--strict` exits 4. `doctor` says `cipher_not_read` for swap.
 - **Storage that is not a disk is listed.** `NOT DISKS` names filesystems that
   the host or the network serves, such as virtiofs, 9p and NFS.
+- **A second device is not passed over.** An XFS or ext4 volume whose mount
+  options name another device for its log, journal or real-time data is `not
+  known`, not `dm-crypt`.
+- **Long lists are counted in full.** 0.6.0 stopped at 64 mounts. A recording now
+  keeps up to 64 names of each kind, and the numbers have all.
 - `memveil profile residence` and `memveil profile cleanup` are removed, with
   `examples/cleanup-050`. They gave results only for synthetic recordings.
   `profile compare` no longer prints state residence lines or the

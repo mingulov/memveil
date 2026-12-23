@@ -79,14 +79,24 @@ NOT DISKS             1 served by the host: data (virtiofs)
 - `no dm-crypt`: at least one path to a device has no dm-crypt layer. This
   includes a drive that encrypts itself: the host may be that drive.
 - `null cipher`: dm-crypt is there, but with a cipher that changes nothing.
-- `dm-crypt`: every path passes dm-crypt with a real cipher.
-- `cipher not read`: dm-crypt is there, and nobody can say what it does. Only
-  root can read the cipher, and kernels before 5.15 usually do not tell it. This
-  is unknown, so `--strict` counts it.
+- `dm-crypt`: every path that was seen passes dm-crypt with a real cipher.
+- `cipher not read`: the name says dm-crypt, but its cipher could not be read.
+  Only root can read it, and kernels before 5.15 usually do not tell it. This is
+  unknown, so `--strict` counts it.
+- `not known`: the layers could not be followed, or the filesystem uses a second
+  device. The mount options of XFS and ext4 can name such a device for the log,
+  the journal or real-time data. It is not followed. If the main device is
+  already open, that stays the answer. This is unknown too.
 - `served by the host`: a directory of the host, such as virtiofs or 9p. The
   host has the files.
 - `over the network`: such as NFS, SMB or Ceph.
 - `served by a program`: other FUSE filesystems, only as a number.
+- `not named`: a recording keeps up to 64 names of each kind. The numbers count
+  all of them.
+
+Some second devices are not in the mount table, so nothing here shows them: f2fs
+on several devices, and an ext4 journal on another device that the options do
+not name.
 
 ### Late, or just at the end
 

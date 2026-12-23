@@ -353,12 +353,16 @@ fn block_row_never_turns_a_gap_into_encrypted() {
         reason(&[("block-cipher-unread", 1)]),
         ("observed", "dm-crypt-with-a-cipher-not-read")
     );
-    for gap in ["block-unknown", "block-not-listed", "block-tables-unread"] {
+    for (gap, alone) in [
+        ("block-unknown", "block-path-not-followed"),
+        ("block-not-listed", "block-stack-unreadable"),
+        ("block-tables-unread", "block-stack-unreadable"),
+    ] {
         assert_eq!(
             reason(&[("block-crypt", 1), (gap, 1)]),
             ("observed", "dm-crypt-on-some-paths-others-unresolved")
         );
-        assert_eq!(reason(&[(gap, 1)]), ("unknown", "block-stack-unreadable"));
+        assert_eq!(reason(&[(gap, 1)]), ("unknown", alone));
     }
     assert_eq!(
         reason(&[("block-plain", 0)]),

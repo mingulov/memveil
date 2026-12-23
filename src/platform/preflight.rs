@@ -1112,11 +1112,12 @@ fn finish_walk(
         return branch_of(source, String::new(), "unknown", reason);
     }
     let open = paths.plain || paths.null_cipher;
-    if paths.unread {
-        return branch_of(source, device, "unknown", "cipher_not_read");
-    }
     if paths.encrypted && open {
         return branch_of(source, String::new(), "unknown", "mixed");
+    }
+    // An open path is known, whatever is beside it.
+    if paths.unread && !open {
+        return branch_of(source, device, "unknown", "cipher_not_read");
     }
     if paths.encrypted {
         return branch_of(source, device, "encrypted", "");
@@ -1124,7 +1125,7 @@ fn finish_walk(
     if zram_leaf {
         return branch_of(source, device, "memory_only", "");
     }
-    let reason = if paths.null_cipher { "null_cipher" } else { "" };
+    let reason = if paths.plain { "" } else { "null_cipher" };
     branch_of(source, device, "no_encryption_observed", reason)
 }
 
@@ -1510,6 +1511,27 @@ mod tests {
         assert_eq!(on(Layer::NullCipher, below).1, "null_cipher");
         assert_eq!(on(Layer::Unread, below).1, "cipher_not_read");
         assert_eq!(on(Layer::Unread, Layer::Unread).1, "cipher_not_read");
+    }
+
+    #[test]
+    fn an_open_path_wins_over_an_unread_one() {
+        let tmp = tree();
+        std::fs::create_dir_all(tmp.path().join("sys/block/sda")).expect("disk");
+        mapper(&tmp, 0, "CRYPT-LUKS2-x", &["sda"]);
+        mapper(&tmp, 1, "CRYPT-LUKS2-y", &["sda"]);
+        mapper(&tmp, 2, "LVM-span", &["dm-0", "sda"]);
+        mapper(&tmp, 3, "LVM-span", &["dm-0", "dm-1"]);
+        let tables: Tables = [("252:1".to_string(), Layer::NullCipher)].into();
+        let open = "no_encryption_observed";
+        assert_eq!(swap_on(&tmp, &tables, 2), verdict(open, "", "dev:dm-2"));
+        assert_eq!(
+            swap_on(&tmp, &tables, 3),
+            verdict(open, "null_cipher", "dev:dm-3")
+        );
+        // Beside a real cipher the unread one stays unread.
+        let tables: Tables = [("252:1".to_string(), Layer::Encrypts)].into();
+        let unread = verdict("unknown", "cipher_not_read", "dev:dm-3");
+        assert_eq!(swap_on(&tmp, &tables, 3), unread);
     }
 
     #[test]

@@ -274,13 +274,18 @@ block-io-protection: observed [guest-view.mounts-and-swap-at-open] no-dm-crypt=1
   dm-crypt: data on dm-0 (xfs)
 ```
 
-A filesystem counts as `dm-crypt` only when every path below it passes a
-dm-crypt layer whose cipher the kernel names, and that is not the null cipher.
+A filesystem counts as `dm-crypt` only when every path that was seen below it
+passes a dm-crypt layer whose cipher the kernel names, and that is not the null
+cipher.
 dm-verity and dm-integrity do not encrypt. With a null cipher dm-crypt writes
 plain text: such a volume is `null-cipher`, and the host can read it. Without
 root, or on a kernel that does not name the cipher, the volume is
 `cipher-not-read`. A stack that could not be followed to the last device is
-`unknown`, with the reason.
+`unknown`, with the reason. The reason `second-device` means that the mount
+options name another device for a log, a journal or real-time data; it is not
+followed, and only a main device that is already open stays the answer. Second
+devices that the mount table does not show are missed: f2fs on several devices,
+and an ext4 journal on another device that the options do not name.
 
 Storage that is on no disk has its own names: `served-by-the-host` (such as
 virtiofs or 9p), `over-the-network` (such as NFS or SMB) and

@@ -245,7 +245,8 @@ the host exposes them: lockdown mode, effective
 module-signature enforcement, the module and kexec sysctls,
 hibernation state, kdump image presence, and swap presence
 with backing protection. Every fact is a typed observation
-from world-readable status files; nothing is a safety
+from world-readable status files, except the cipher of
+dm-crypt, which only root can read; nothing is a safety
 verdict, and nothing changes a kernel setting.
 
 - Lockdown reports the same mode the admission gate reads
@@ -268,16 +269,20 @@ verdict, and nothing changes a kernel setting.
   completed.
 - Swap presence (`none`, `present`, `unknown`) and backing
   protection stay separate. The positive backing value
-  needs every persistent swap branch to report its
-  encryption layer; the resolved-negative value needs
+  needs a dm-crypt layer with a real cipher on every
+  persistent swap branch. A null cipher counts as no
+  encryption: the branch is `no_encryption_observed
+  (null_cipher)`. Without root, or on a kernel that does not
+  tell the cipher, swap on dm-crypt is `unknown
+  (cipher_not_read)`. The resolved-negative value needs
   every branch resolved with no guest encryption layer
   observed, and means only that observed configuration
   fact, never plaintext, host-read, or hardware-encryption
   proof. Mixed, denied, unresolved, unsupported, or
   unproved branches keep the aggregate `unknown` while
-  each branch keeps its own fact; paths that disagree
-  inside one branch report that branch `unknown` with
-  reason `mixed`. No configured swap, or
+  each branch keeps its own fact; a branch with both an
+  encrypted path and one without encryption is `unknown`
+  with reason `mixed`. No configured swap, or
   RAM-only zram without writeback, yields a null backing
   with its reason.
 

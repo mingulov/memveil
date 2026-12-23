@@ -7,6 +7,11 @@ use crate::model::exposure::{
     BLOCK_SCANNER, BaselineSample, ChannelQuality, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN,
 };
 use crate::platform::block_stack::{BlockStack, Consumer, Protection, Served, ServedBy};
+use std::collections::HashMap;
+use std::mem::{Discriminant, discriminant};
+
+/// Entries of one state kept by name; the counts have all.
+const MAX_NAMED: usize = 64;
 
 /// Count sample beside the resample counts.
 pub const SAMPLE_ID: &str = "block-stack-count";
@@ -55,11 +60,23 @@ fn served_kind(served: &Served) -> Option<String> {
     Some(format!("served-{}-{by}-{}", served.role, served.fstype))
 }
 
+/// Count one more entry of this variant, whatever it carries.
+fn below_limit<T>(seen: &mut HashMap<Discriminant<T>, usize>, state: &T) -> bool {
+    let seen = seen.entry(discriminant(state)).or_default();
+    *seen += 1;
+    *seen <= MAX_NAMED
+}
+
 impl BlockReading {
-    /// Every fact kind of this reading, disks first.
+    /// The fact kinds of this reading, disks first. Each state has its
+    /// own limit, so a long list of one never hides another.
     fn kinds(&self) -> impl Iterator<Item = String> {
-        let served = self.stack.served.iter().filter_map(served_kind);
-        self.stack.consumers.iter().map(kind).chain(served)
+        let (mut disks, mut mounts) = (HashMap::new(), HashMap::new());
+        let consumers = self.stack.consumers.iter();
+        let consumers = consumers.filter(move |c| below_limit(&mut disks, &c.protection));
+        let served = self.stack.served.iter();
+        let served = served.filter(move |s| below_limit(&mut mounts, &s.by));
+        consumers.map(kind).chain(served.filter_map(served_kind))
     }
 
     pub fn facts(&self) -> Vec<ExposureFact> {
@@ -89,7 +106,9 @@ impl BlockReading {
 
     pub fn sample(&self) -> BaselineSample {
         let stack = &self.stack;
-        let listed = self.kinds().count() as u64;
+        let named = self.kinds().count() as u64;
+        let of_storage = stack.served(ServedBy::Host) + stack.served(ServedBy::Network);
+        let judged = stack.consumers.len() as u64 + of_storage;
         let counts = [
             ("block-plain", stack.count(|p| *p == Protection::Plain)),
             ("block-crypt", stack.count(|p| *p == Protection::Crypt)),
@@ -120,9 +139,9 @@ impl BlockReading {
             scope: "guest-view".to_string(),
             counts: counts.map(|(k, n)| (k.to_string(), n)).to_vec(),
             units: "count".to_string(),
-            visited: listed + stack.not_listed,
-            returned: listed,
-            bounded: stack.not_listed > 0,
+            visited: judged + stack.not_listed,
+            returned: named,
+            bounded: stack.not_listed > 0 || named < judged,
             atomicity: "interval".to_string(),
             quality: quality(stack.tables_unread == 0 && stack.not_listed == 0),
         }

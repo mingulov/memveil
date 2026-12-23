@@ -8,6 +8,7 @@ use crate::model::session::{EvidenceItem, SessionExposure};
 use crate::model::sharing::{COMPARED, COMPLETE, CROSSCHECK_REASONS, INCOMPLETE_REASONS};
 use crate::model::sharing::{SharedRange, Sharer, Sharing};
 use crate::model::workload::{WorkloadBoundary, WorkloadReceipt};
+use crate::platform::block_stack::{BlockStack, Consumer, Protection, Served, ServedBy};
 
 type Pair = (Report, Session);
 const S: u64 = 1_000_000_000;
@@ -883,10 +884,148 @@ fn a_cipher_that_was_not_read_is_unknown_and_a_null_cipher_is_not() {
     assert_eq!(
         storage(&text(&screen)),
         "\
-DISKS                 no disk without dm-crypt was found, but not every cipher was read
+DISKS                 no disk without dm-crypt was found, but not all could be judged
   cipher not read     data on dm-2 (xfs): dm-crypt, its cipher could not be read
 "
     );
+}
+
+/// The screen of a reading as a recording stores it.
+fn read_back(stack: BlockStack) -> Screen {
+    let reading = block_facts::BlockReading {
+        ts_ns: 6 * S,
+        stack,
+    };
+    let mut pair = snp();
+    pair.0.exposure_facts = reading.facts();
+    show(&edited(pair, |s| s.exposure.samples[2] = reading.sample()))
+}
+
+fn volumes(n: usize, protection: Protection) -> Vec<Consumer> {
+    let one = |n| Consumer {
+        role: "data",
+        fstype: "xfs".into(),
+        device: format!("dm-{n}"),
+        protection: protection.clone(),
+    };
+    (0..n).map(one).collect()
+}
+
+fn network(n: usize) -> Vec<Served> {
+    let one = Served {
+        role: "data",
+        by: ServedBy::Network,
+        fstype: "nfs4".into(),
+    };
+    vec![one; n]
+}
+
+#[test]
+fn more_mounts_than_names_are_counted_and_known() {
+    let screen = read_back(BlockStack {
+        consumers: volumes(1, Protection::Crypt),
+        served: network(70),
+        ..BlockStack::default()
+    });
+    assert!(!has_unknown(&screen));
+    assert_eq!(
+        storage(&text(&screen)),
+        "\
+DISKS                 no disk without dm-crypt was found
+  dm-crypt            data on dm-0 (xfs)
+NOT DISKS             70 over the network: data (nfs4), data (nfs4), data (nfs4), data (nfs4), data (nfs4), data (nfs4) and 64 more (--format json names 64), encryption not known
+  not named           6 of these are only counted
+"
+    );
+    assert!(json(&screen).contains(r#""over-the-network":"70""#));
+    assert_eq!(value(fact(&screen, "not-named"), "entries"), "6");
+    // Without disks the reason is that there are none.
+    let screen = read_back(BlockStack {
+        served: network(70),
+        ..BlockStack::default()
+    });
+    let page = storage(&text(&screen));
+    assert!(
+        page.starts_with("DISKS                 unknown: no mounted disk is visible from here\n"),
+        "{page}"
+    );
+    assert!(
+        page.contains("NOT DISKS             70 over the network"),
+        "{page}"
+    );
+    assert!(page.contains("  not named           6 of these"), "{page}");
+    assert!(!page.contains("could not be read"), "{page}");
+    let unknown = screen.lines.iter().filter(|f| f.status == Status::Unknown);
+    assert_eq!(unknown.map(|f| f.id).collect::<Vec<_>>(), ["disks"]);
+}
+
+#[test]
+fn more_disks_than_names_are_counted_by_state() {
+    let screen = read_back(BlockStack {
+        consumers: volumes(67, Protection::Plain),
+        ..BlockStack::default()
+    });
+    assert!(!has_unknown(&screen));
+    let page = storage(&text(&screen));
+    assert!(
+        page.starts_with("DISKS                 67 not encrypted by dm-crypt"),
+        "{page}"
+    );
+    assert!(
+        page.contains(" and 61 more (--format json names 64)\n"),
+        "{page}"
+    );
+    assert!(
+        page.contains("  not named           3 of these are only counted\n"),
+        "{page}"
+    );
+    assert!(json(&screen).contains(r#""without-dm-crypt":"67""#));
+    // Every state keeps its names, so a late unknown one is not hidden.
+    for late in [
+        Protection::CryptUnread,
+        Protection::Unknown("denied".into()),
+    ] {
+        let mut consumers = volumes(70, Protection::Crypt);
+        consumers.extend(volumes(1, late.clone()));
+        let screen = read_back(BlockStack {
+            consumers,
+            ..BlockStack::default()
+        });
+        assert!(has_unknown(&screen), "{late:?}");
+        let page = storage(&text(&screen));
+        let first = "DISKS                 no disk without dm-crypt was found, but not all could be judged\n";
+        assert!(page.starts_with(first), "{page}");
+        assert!(
+            page.contains("  not named           6 of these are only counted\n"),
+            "{page}"
+        );
+    }
+}
+
+#[test]
+fn a_disk_with_a_second_device_says_so() {
+    let second = || Protection::Unknown("second_device".into());
+    let words =
+        "  not known           it uses a second device that was not followed: data on dm-0 (xfs)\n";
+    let first =
+        "DISKS                 no disk without dm-crypt was found, but not all could be judged\n";
+    let mut consumers = volumes(1, second());
+    let alone = read_back(BlockStack {
+        consumers: consumers.clone(),
+        ..BlockStack::default()
+    });
+    assert!(has_unknown(&alone));
+    assert_eq!(storage(&text(&alone)), format!("{first}{words}"));
+    assert!(json(&alone).contains(r#""id":"disk","status":"unknown","reason":"second-device""#));
+    // Another reason has its own line.
+    consumers.extend(volumes(1, Protection::Unknown("denied".into())));
+    let page = storage(&text(&read_back(BlockStack {
+        consumers,
+        ..BlockStack::default()
+    })));
+    let other =
+        "  not known           the layers below it could not be followed: data on dm-0 (xfs)\n";
+    assert_eq!(page, format!("{first}{words}{other}"));
 }
 
 #[test]
