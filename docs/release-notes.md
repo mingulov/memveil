@@ -96,8 +96,8 @@ Every download now holds the same static program:
   the profile. See [profiles](profiles.md#where-profiles-come-from).
 - A program outside a `bin/` directory no longer reads `../profiles`, and one
   inside reads it only if the directory belongs to the program's owner or to
-  root and others cannot write to it. Pass `--profiles-dir` if you relied on
-  that.
+  root and others cannot write to it; otherwise `doctor` and `record` say why.
+  Pass `--profiles-dir` if you relied on that.
 - `--profile ID` also accepts the ids of the two profiles under
   `profiles/explicit`. A shipped id always means the shipped profile, also when
   the current directory has a file of that name; name a file with a path.

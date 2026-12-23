@@ -507,8 +507,8 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
         }
     };
     if opts.has_profile && !covers(&env.kernel, &doc) {
-        // Explicit docs re-check coverage: file-first resolution may
-        // have loaded a doc that covers nothing here.
+        // Explicit docs re-check coverage: a named doc may cover
+        // nothing here.
         return refuse_plan("profile does not cover this kernel".to_string());
     }
     let parsed = parse_narrow_note(&doc.identity.source.note);
@@ -1084,8 +1084,7 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
     // The smoke resolves the planned source path, never a bare id:
     // plan.doc_source is the explicit file verbatim or the planned
     // manifest entry, so a same-named file in the working directory
-    // cannot substitute the document through record's file-first
-    // resolver.
+    // cannot substitute the document.
     let ropts = RecordOptions {
         output: output.clone(),
         object: obj_snap.load_path.clone(),

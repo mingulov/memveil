@@ -28,7 +28,7 @@ use crate::capture::run::{
 };
 #[cfg(test)]
 use crate::cli::doctor::default_profiles_dir;
-use crate::cli::doctor::resolve_profiles_dir;
+use crate::cli::doctor::resolve_profiles;
 use crate::cli::durations::parse_duration_s;
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, PROFILES_LOAD_PREFIX,
@@ -610,8 +610,13 @@ pub fn run_record(args: &[String]) -> i64 {
     let profiles_dir = if opts.has_profiles_dir {
         opts.profiles_dir.clone()
     } else {
-        match resolve_profiles_dir() {
-            Ok(dir) => dir,
+        match resolve_profiles() {
+            Ok((dir, note)) => {
+                if !note.is_empty() {
+                    let _ = write_stderr(&format!("memveil record: {note}\n"));
+                }
+                dir
+            }
             Err(e) => {
                 return record_failed(&format!("cannot resolve profiles location: {}", e.message));
             }

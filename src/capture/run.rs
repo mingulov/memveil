@@ -1420,8 +1420,8 @@ pub(crate) fn lifetimes_pre_decision(
 /// refused.
 ///
 /// Selection mirrors pre-decision exactly: an explicit
-/// selector resolves its document (file bytes first, else a
-/// loaded id match, else nothing); default selection binds
+/// selector resolves its document (a loaded or shipped id
+/// first, else a file, else nothing); default selection binds
 /// through the first covering `validated` document with no
 /// lifetimes gap in manifest order.
 pub(crate) fn lifetimes_selected_required(

@@ -9999,7 +9999,7 @@ impl Collector {
             Self::provenance(
                 &mut out,
                 "evidence.dropped",
-                &format!("{dropped} items over the limit of {MAX_EVIDENCE_ITEMS}"),
+                &format!("{dropped} items dropped; limit {MAX_EVIDENCE_ITEMS}"),
             );
         }
         Ok(out)
@@ -15981,6 +15981,7 @@ mod tests {
 
     #[test]
     fn evidence_over_the_limit_says_how_much_was_dropped() {
+        use crate::capture::direct_map;
         use crate::model::session::MAX_EVIDENCE_ITEMS;
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.evidence = crate::capture::run::largest_mix_evidence();
@@ -16034,7 +16035,26 @@ mod tests {
         let dropped = full.len() + 5 - (MAX_EVIDENCE_ITEMS - 1);
         assert_eq!(
             last.interpretation,
-            format!("{dropped} items over the limit of 64")
+            format!("{dropped} items dropped; limit 64")
+        );
+        // Sweeps with many notes stay within the same limit.
+        let sweep = direct_map::TraversalRecord {
+            outcome: direct_map::TraversalOutcome::refused("chunk-read-failed", 100, 200),
+            profile_id: "probe".to_string(),
+            platform_cell: "sev-snp".to_string(),
+            evidence_id: direct_map::TRAVERSAL_BASELINE_HANDLE.to_string(),
+            gap_evidence: vec!["direct-map-census: x".to_string(); 20],
+        };
+        c.direct_map = Some(direct_map::DirectMapStored {
+            baseline: Some(sweep.clone()),
+            close: Some(sweep),
+        });
+        let swept = c.assemble().expect("assemble").evidence;
+        assert_eq!(swept.len(), MAX_EVIDENCE_ITEMS);
+        let lines = 2 * (direct_map::TRAVERSAL_KEPT_GAP_LINES + 1);
+        assert_eq!(
+            swept.last().expect("items").interpretation,
+            format!("{} items dropped; limit 64", dropped + lines)
         );
     }
 

@@ -22,6 +22,7 @@
 
 use crate::model::journal_event::{fields, text, uint};
 use crate::model::scan::{Scanner, array_is_empty, array_next, object_is_empty};
+use crate::platform::built_in_profiles;
 use crate::platform::live_hooks::{LiveHook, SET_MEMORY_HOOKS};
 use crate::platform::profiles::{
     ORIGIN_DIRECTORY, ORIGIN_FILE, document_source, read_profile_file,
@@ -236,6 +237,9 @@ pub fn discover_journal_binding(
     .contains(&explicit);
     let path = if known {
         format!("{profiles_dir}/journal-candidates/{explicit}.json")
+    } else if built_in_profiles::is_id(explicit) {
+        // A shipped id of another kind is never a file name.
+        return Err(JournalDiscoveryFailure::Unavailable);
     } else {
         explicit.to_string()
     };

@@ -23,6 +23,7 @@
 use crate::model::journal_event::{fields, text, uint};
 use crate::model::scan::{Scanner, array_next};
 use crate::model::validate::ValidationError;
+use crate::platform::built_in_profiles;
 use crate::platform::profiles::{
     ORIGIN_DIRECTORY, ORIGIN_FILE, document_source, read_profile_file,
 };
@@ -146,6 +147,9 @@ pub fn discover_host_binding(
         if known_host_id(explicit) {
             path = format!("{profiles_dir}/host-candidates/{explicit}.json");
             expected = Some(explicit);
+        } else if built_in_profiles::is_id(explicit) {
+            // A shipped id of another kind is never a file name.
+            return Err(HostDiscoveryFailure::Unavailable);
         } else {
             path = explicit.to_string();
             expected = None;

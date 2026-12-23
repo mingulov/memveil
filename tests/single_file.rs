@@ -257,6 +257,61 @@ fn a_directory_others_can_write_is_not_the_packaged_one() {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
         let text = stdout(&run(&program, &["doctor"]));
         assert_eq!(line(&text, "profile-source: "), source, "{mode:o}");
+        // Both verbs say why the directory was passed over.
+        let why = "packaged profiles directory not used: others can write to it";
+        let ignored = source == "built-in";
+        let note = format!("note: {why}");
+        assert_eq!(text.lines().any(|line| line == note), ignored, "{text}");
+        let out = tree.0.join(format!("cap-{mode:o}"));
+        let out = out.to_str().expect("utf-8");
+        let args = [
+            "record",
+            "--capability",
+            "conversion-journal",
+            "--profile",
+            "none",
+            "--output",
+            out,
+        ];
+        let text = stderr(&run(&program, &args));
+        let note = format!("memveil record: {why}");
+        let said = text.lines().filter(|line| *line == note).count();
+        assert_eq!(said, usize::from(ignored), "{text}");
+    }
+}
+
+#[test]
+fn a_shipped_id_of_another_kind_is_not_a_file() {
+    let tree = Tree::new("kinds");
+    let program = tree.program("empty/memveil");
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
+    let journal = "linux-7.0.14-x86-journal-snp";
+    let host = "linux-7.0.14-x86-host-snp";
+    for (capability, value, planted) in [
+        (
+            "conversion-journal",
+            host,
+            format!("journal-candidates/{journal}.json"),
+        ),
+        (
+            "host-interfaces",
+            journal,
+            format!("host-candidates/{host}.json"),
+        ),
+    ] {
+        std::fs::copy(shipped.join(planted), program.with_file_name(value)).expect("plant");
+        let doctor = |value: &str| {
+            stdout(&run(
+                &program,
+                &["doctor", "--capability", capability, "--profile", value],
+            ))
+        };
+        let unavailable = "candidate profile unavailable for this host";
+        let text = doctor(value);
+        assert!(text.contains(unavailable), "{text}");
+        // With a path the same file is read.
+        let text = doctor(&format!("./{value}"));
+        assert!(!text.contains(unavailable), "{text}");
     }
 }
 

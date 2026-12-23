@@ -47,7 +47,8 @@ It uses the first of these that applies:
    directory that holds the program. A build in a source
    checkout uses the checkout's `profiles/`. The directory
    counts only if it belongs to the program's owner or to
-   root, and others cannot write to it.
+   root, and others cannot write to it. If not, `doctor` and
+   `record` say why it was not used.
 3. The set inside the program.
 
 A directory that was chosen but is missing, incomplete or

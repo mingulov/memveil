@@ -1075,6 +1075,7 @@ fn shipped_doctor(guest: &std::path::Path, caps: &str, profile: &str) -> DoctorO
             .to_str()
             .expect("utf-8")
             .to_string(),
+        profiles_note: String::new(),
         as_json: false,
         capabilities: caps.to_string(),
         object: String::new(),
