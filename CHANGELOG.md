@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
+## Unreleased
+
+The development version is 0.6.1-dev.
+
 ## 0.6.0
 
 `sudo memveil shared` answers on one screen what memory the host can read, what

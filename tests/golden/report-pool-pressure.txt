@@ -4,7 +4,7 @@ summary pool: used 900 bytes of 1000 bytes capacity
 summary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded
 verdict: partial_unknown_loss (loss >=0.00%, 1 delivered)
 integrity: verified (verified bytes=1492, events=4); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
-memveil report pool-pressure-session (synthetic, engine memveil-0.6.0)
+memveil report pool-pressure-session (synthetic, engine memveil-0.6.1-dev)
 window: [1000000000,2000000000)
 duration: 1.000000000 s (1000000000 ns)
 environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0

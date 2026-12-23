@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil release notes
 
+## 0.6.1 (in development)
+
+Not released yet.
+
 ## 0.6.0 - What the host can read, on one screen
 
 On an AMD SEV-SNP guest, one command now says how much memory the host can read,

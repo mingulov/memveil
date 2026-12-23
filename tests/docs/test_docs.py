@@ -268,8 +268,6 @@ PUBLISHED_COPIES = (
      r"# memveil-(" + VERSION + r"), exit 0"),
     ("docs/recipes/ordinary-linux.md",
      r"which the (" + VERSION + r")\s+bundle does not ship"),
-    ("docs/release-notes.md",
-     r"\A(?:<!--.*-->\n)?# MemVeil release notes\n\n## (" + VERSION + r")\b"),
     ("docs/support.md",
      r"^# .* \((" + VERSION + r")\)$"),
     ("README.md",
@@ -296,8 +294,6 @@ PUBLISHED_COPIES = (
      r"^(" + VERSION + r") is a full release"),
     ("docs/release-notes.md",
      r"^### Known limits of (" + VERSION + r")$"),
-    ("CHANGELOG.md",
-     r"\A(?:<!--.*-->\n)?# Changelog\n\n## (" + VERSION + r")\b"),
 )
 
 # TOML copies of the product version: (relative path,
@@ -336,6 +332,28 @@ def version_forms():
                                handle.read()))
     return sorted(v for v in named if not re.fullmatch(VERSION, v)) \
         if named else ["RELEASING.md names no pre-release"]
+
+
+def release_heads(rel, title, draft, truth, published):
+    """Error strings for the newest headings of one history page.
+
+    A pre-release tree may open with one draft section, named
+    exactly as given. The next heading, or the first one in a
+    final tree, is the published version.
+    """
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as handle:
+        text = handle.read()
+    if not re.match(r"(?:<!--.*-->\n)?# %s\n\n## " % title, text):
+        return ["%s: no section right after its title" % rel]
+    heads = re.findall(r"^## (.*)$", text, re.MULTILINE)
+    if "-" in truth and heads[0] == draft:
+        heads = heads[1:]
+    found = re.match("(" + VERSION + r")(?: - .*)?$",
+                     heads[0] if heads else "")
+    if found is None or found.group(1) != published:
+        return ["%s: newest release is %r, want %s"
+                % (rel, heads[0] if heads else "", published)]
+    return []
 
 
 def version_copies():
@@ -386,6 +404,12 @@ def version_copies():
                 if match != want:
                     errors.append("%s: copy %r, want %s"
                                   % (rel, match, want))
+    draft = truth.partition("-")[0] + " (in development)"
+    errors += release_heads("docs/release-notes.md",
+                            "MemVeil release notes", draft,
+                            truth, published)
+    errors += release_heads("CHANGELOG.md", "Changelog",
+                            "Unreleased", truth, published)
     # The spec changelog is newest-first: only its head
     # entry tracks the product version; older entries are
     # history and stay frozen.
