@@ -572,6 +572,13 @@ mod tests {
         assert!(new.contains(&list("reason", COMPLETE, &INCOMPLETE_REASONS)));
         assert!(new.contains(&list("crosscheck_reason", COMPARED, &CROSSCHECK_REASONS)));
         assert!(new.contains(&list("reason", NAMED, &UNNAMED_REASONS)));
+        // As `plain_function` and `plain_module`: no digits of an address.
+        for name in [
+            r#""^(?![0-9A-Fa-f]{8,}$)[A-Za-z_][A-Za-z0-9_.]*$""#,
+            r#""^(?!0x)(?![0-9A-Fa-f]{8,}$)[A-Za-z0-9_-]+$""#,
+        ] {
+            assert_eq!(new.matches(name).count(), 1, "{name}");
+        }
     }
 
     #[test]

@@ -4630,6 +4630,9 @@ def test_sharing_section_schema(version):
     assert exposure["properties"]["sharing"] == {"$ref": "#/$defs/sharing"}
     assert "sharing" not in exposure["required"]
     first = section["ranges"][0]
+    named = {"function": "ena_setup", "module": "ena",
+             "module_loaded_at_end": True, "reason": "named"}
+    check.validate(dict(section, ranges=[dict(first, sharer=named)]))
     named = {"function": "snp_msg_alloc", "module": "sev-guest_2",
              "module_loaded_at_end": False, "reason": "named"}
     unnamed = {"function": "unknown", "module": None,
@@ -4651,6 +4654,12 @@ def test_sharing_section_schema(version):
                 dict(section, crosscheck_pages="+2"),
                 dict(section, crosscheck_pages=2),
                 dict(section, ranges=[dict(first, address="7")]),
+                dict(section, ranges=[dict(first, sharer=dict(
+                    named, module="ffffffff81000000"))]),
+                dict(section, ranges=[dict(first, sharer=dict(
+                    named, module="0xabc"))]),
+                dict(section, ranges=[dict(first, sharer=dict(
+                    named, function="ffffffff81000000"))]),
                 dict(section, ranges=[dict(first, sharer={
                     "function": "f+0x10", "module": None,
                     "module_loaded_at_end": None, "reason": "named"})])):
