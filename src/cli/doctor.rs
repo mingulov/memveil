@@ -7394,8 +7394,11 @@ mod tests {
     fn doctor2_preflight_swap_mixed_retains_branches() {
         let drep = drep2_for("preflight-swap-mixed", &profiles_dir());
         assert_eq!(drep.preflight.swap.swap_presence, "present");
-        assert_eq!(drep.preflight.swap.backing_protection, "unknown");
-        assert_eq!(drep.preflight.swap.backing_reason, "mixed");
+        assert_eq!(
+            drep.preflight.swap.backing_protection,
+            "no_guest_encryption_observed"
+        );
+        assert_eq!(drep.preflight.swap.backing_reason, "");
         assert_eq!(drep.preflight.swap.branches.len(), 2);
         assert_eq!(drep.preflight.swap.branches[0].verdict, "encrypted");
         assert_eq!(drep.preflight.swap.branches[0].device, "dev:dm-0");
@@ -7436,8 +7439,8 @@ mod tests {
             (
                 "preflight-swap-mixed",
                 "present",
-                "unknown",
-                "mixed",
+                "no_guest_encryption_observed",
+                "",
                 "ordinary",
             ),
             (
