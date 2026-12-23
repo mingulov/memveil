@@ -1233,7 +1233,7 @@ def _e2e_session(sid, copy_status, reason, loss,
             if name == "copy_bytes" else "unavailable",
             "reason": "fixture", "hooks": []}
     return {
-        "schema_version": "0.1.1",
+        "schema_version": "0.1.7",
         "session_id": sid, "synthetic": True,
         "product": {"name": "memveil",
                     "version": "0.1.0", "build": None},
@@ -1289,7 +1289,7 @@ _E2E_SOURCE = {
 
 
 def _e2e_event(sid, seq, kind, data):
-    return {"schema_version": "0.1.1",
+    return {"schema_version": "0.1.2",
             "session_id": sid, "seq": str(seq),
             "ts_ns": str(1100000000 + seq),
             "kind": kind, "source": dict(

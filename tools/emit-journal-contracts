@@ -81,8 +81,10 @@ def main():
     for label, cls in LABELS.items():
         caller['allOf'].append({'if': {'properties': {'label': {'const': label}}}, 'then': {'properties': {'class': {'const': cls}}}})
     emit('schemas/event-v0.2.0.schema.json', event)
-    session = schema('session', '0.1.6')
-    del session['properties']['capture']['properties']['commitment']
+    session = schema('session', '0.1.7')
+    capture = session['properties']['capture']['properties']
+    del capture['commitment']
+    del capture['filters']['properties']['matched']
     journal = obj({
         'profile_id': {'type': 'string', 'minLength': 1, 'maxLength': 128}, 'evidence_class': {'enum': ['synthetic', 'source_reviewed_provisional', 'admitted']},
         'epoch': {'allOf': [U64, {'not': {'const': '0'}}]}, 'admission_start_ns': NULL_U64, 'admission_end_ns': NULL_U64,

@@ -817,7 +817,7 @@ def replay_oracle_witness_ledger(ops_log, releases):
 def _reconstructed_event(session_id, seq, ts_ns, kind, hook, profile_id,
                 data):
     return {
-        "schema_version": "0.1.1",
+        "schema_version": "0.1.2",
         "session_id": session_id,
         "seq": str(seq),
         "ts_ns": str(ts_ns),
@@ -925,7 +925,7 @@ def translate_session(lc_events, cp_events, ops_log, out_dir,
     start = min(e["ktime"] for e in lc_events + cp_events) - 1
     end = max(e["ktime"] for e in lc_events + cp_events) + 1
     session = {
-        "schema_version": "0.1.6",
+        "schema_version": "0.1.7",
         "session_id": session_id,
         "synthetic": True,
         "product": {"name": "memveil", "version": "0.1.0",

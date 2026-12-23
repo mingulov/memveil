@@ -22,7 +22,7 @@ use memveil::model::event::{Event, parse_event};
 use memveil::model::journal_session::JOURNAL_COUNTER_COUNT;
 use memveil::model::session::{Session, parse_session};
 use memveil::platform::outcome::OpOut;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The 12 frozen scenarios carrying reports (`duplicate` has none and is
@@ -467,6 +467,57 @@ fn reader_refuses_schema_mode_mismatch() {
     assert_eq!(err.line_no, 1);
     assert!(err.message.contains("event/session schema mode mismatch"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ordinary_lines_carry_the_version_of_their_session() {
+    let ordinary = "\"bounce_attempt\"";
+    for (name, own) in [
+        ("exposure-030", "0.3.0"),
+        ("lifetimes-combined-040-a", "0.2.0"),
+        ("sealed-complete", "0.1.2"),
+    ] {
+        let from = Path::new("tests/fixtures/reader").join(name);
+        let session = std::fs::read(from.join("session.json")).expect("session");
+        let events = std::fs::read_to_string(from.join("events.ndjson")).expect("events");
+        for version in ["0.1.2", "0.2.0", "0.3.0"] {
+            let lines: Vec<String> = events
+                .lines()
+                .map(|line| {
+                    if line.contains(ordinary) {
+                        line.replacen(own, version, 1)
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect();
+            assert!(events.contains(ordinary), "{name}");
+            let dir = stage_capture(
+                &format!("own-version-{name}-{version}"),
+                &session,
+                &(lines.join("\n") + "\n"),
+            );
+            let mut reader = read_capture(dir.to_str().expect("utf8 dir"), false, default_limits())
+                .expect("opens");
+            let mut read = Ok(());
+            while read.is_ok() && reader.has_more().unwrap_or(false) {
+                read = reader.next_event().map(|_| ());
+            }
+            assert_eq!(
+                read.is_ok(),
+                version == own,
+                "{name} with {version}: {read:?}"
+            );
+            if let Err(err) = read {
+                let why = err.message;
+                assert!(
+                    why.contains("mode mismatch") || why.contains("without exposure session"),
+                    "{why}"
+                );
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 #[test]

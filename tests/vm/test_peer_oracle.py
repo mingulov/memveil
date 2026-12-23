@@ -820,7 +820,7 @@ INTEGRITY_KINDS = ("bounce_attempt", "map_result", "unmap",
 def c9_event(seq, ts, kind, data, session="synth-peer-1",
              hook="tracing", backend="tracing",
              measurement="observed", correlation="direct"):
-    return {"schema_version": "0.1.1", "session_id": session,
+    return {"schema_version": "0.1.2", "session_id": session,
             "seq": str(seq), "ts_ns": str(ts), "kind": kind,
             "source": {"hook": hook, "backend": backend,
                        "profile_id": PROFILE,
@@ -893,7 +893,7 @@ def c9_fixture_session(events_text, start=10000000000,
                "loss_count": "0", "scope": "synthetic",
                "reason": "synthetic"}
     return {
-        "schema_version": "0.1.6", "session_id": session,
+        "schema_version": "0.1.7", "session_id": session,
         "synthetic": True,
         "product": {"name": "memveil", "version": "0.1.1"},
         "environment": {"mode": "none",

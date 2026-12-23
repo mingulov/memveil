@@ -19,6 +19,7 @@
 //! without a canonical order is refused.
 
 use crate::model::encode::canonical_commitment;
+use crate::model::event::EVENT_SCHEMA_VERSION;
 use crate::model::exposure::{
     CHANNELS, ChannelQuality, CoverageSource, DETAIL, ExpectedBoundary, ExposureFact,
     ExposureObject, Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_combined_version,
@@ -53,9 +54,6 @@ enum SealContract {
 
 // Session versions selecting the ordinary line contract are owned by
 // the session model (is_sealed_snapshot_version), not repeated here.
-/// Legacy line versions admitted under the legacy contract.
-const LEGACY_LINE_VERSIONS: [&str; 2] = ["0.1.1", "0.1.2"];
-
 /// Exposure line version: the only version under the exposure contract.
 const EXPOSURE_LINE_VERSION: &str = "0.3.0";
 
@@ -1648,7 +1646,7 @@ fn event_envelope_valid(fields: &[(String, JsonValue)], contract: SealContract) 
             let Some(JsonValue::Str(version)) = find_field(fields, "schema_version") else {
                 return false;
             };
-            if !LEGACY_LINE_VERSIONS.contains(&version.as_str()) {
+            if version != EVENT_SCHEMA_VERSION {
                 return false;
             }
             for key in ENVELOPE_FIELDS {
@@ -1855,13 +1853,8 @@ fn unmap_valid(data: &[(String, JsonValue)]) -> bool {
 /// True when a copy payload keeps its schema shape.
 ///
 /// Copies require observed measurement. The pool-private and
-/// offset flags exist from line version 0.1.2 on; a 0.1.1 copy
-/// carrying them refuses.
-fn copy_valid(
-    data: &[(String, JsonValue)],
-    source: &[(String, JsonValue)],
-    line_version: &str,
-) -> bool {
+/// offset flags are optional.
+fn copy_valid(data: &[(String, JsonValue)], source: &[(String, JsonValue)]) -> bool {
     const BASE: [&str; 4] = ["operation_id", "mapping_id", "direction", "bytes"];
     const EXTENDED: [&str; 6] = [
         "operation_id",
@@ -1871,12 +1864,7 @@ fn copy_valid(
         "pool_private",
         "offset_past_allocation",
     ];
-    let allowed: &[&str] = if line_version == "0.1.1" {
-        &BASE
-    } else {
-        &EXTENDED
-    };
-    if !shaped_keys(data, &BASE, allowed) {
+    if !shaped_keys(data, &BASE, &EXTENDED) {
         return false;
     }
     if !matches!(find_field(source, "measurement"), Some(JsonValue::Str(text)) if text == "observed")
@@ -2222,8 +2210,7 @@ fn counter_snapshot_valid(data: &[(String, JsonValue)], devices: &HashSet<String
 /// True when a legacy payload keeps its per-kind schema shape.
 ///
 /// Every legacy kind carries exactly its schema leaves; a copy
-/// additionally requires observed measurement, and its two toggle
-/// flags exist from line version 0.1.2 on. Mirrors the event
+/// additionally requires observed measurement. Mirrors the event
 /// schemas and the oracle.
 fn legacy_payload_valid(
     kind: &str,
@@ -2245,7 +2232,7 @@ fn legacy_payload_valid(
         "bounce_attempt" => bounce_payload_valid(data, devices),
         "map_result" => map_result_valid(data, line_version),
         "unmap" => unmap_valid(data),
-        "copy" => copy_valid(data, source, line_version),
+        "copy" => copy_valid(data, source),
         "sync_request" => sync_request_valid(data),
         "transition_result" => transition_result_valid(data),
         "pool_sample" => pool_sample_valid(data),
@@ -5171,7 +5158,7 @@ mod tests {
         )
     }
 
-    /// One sealed ordinary snapshot: a 0.1.6 session with a ten-key
+    /// One sealed ordinary snapshot: a 0.1.7 session with a ten-key
     /// kinds table committing to exactly the given literal lines.
     fn sealed_legacy_snapshot(lines: &[String], counts: &[(&str, u64)]) -> String {
         assert!(!lines.is_empty(), "probe snapshot carries lines");
@@ -5208,7 +5195,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "{{\"session\":{{\"schema_version\":\"0.1.6\",\
+            "{{\"session\":{{\"schema_version\":\"0.1.7\",\
             \"session_id\":\"{PROBE_SESSION}\",\
             \"device_catalog\":{{\"devices\":[{{\"device_id\":\"dev-1\",\"name\":\"probe\",\"identity_status\":\"resolved\"}}]}},\
             \"capture\":{{\"window\":{{\"start_ns\":\"1000000000\",\"end_ns\":\"4000000000\"}},\"integrity\":{integrity}}}}},\
@@ -5466,7 +5453,7 @@ mod tests {
     fn seal_checks_device_membership_like_the_reader() {
         let line = versioned_line(
             0,
-            "0.1.1",
+            "0.1.2",
             "bounce_attempt",
             probe_source(),
             bounce_payload(),
@@ -5496,7 +5483,7 @@ mod tests {
     fn legacy_census_rejects_exposure_fact_key() {
         let line = versioned_line(
             0,
-            "0.1.1",
+            "0.1.2",
             "bounce_attempt",
             probe_source(),
             bounce_payload(),
@@ -5992,7 +5979,7 @@ mod tests {
             )
             .replacen(
                 "\"schema_version\":\"0.3.0\"",
-                "\"schema_version\":\"0.1.1\"",
+                "\"schema_version\":\"0.1.2\"",
                 1,
             ),
         ];
@@ -6075,12 +6062,12 @@ mod tests {
 
     #[test]
     fn seal_dispatches_on_session_contract() {
-        // A legacy session with valid 0.1.1 lines verifies under
+        // A legacy session with valid 0.1.2 lines verifies under
         // legacy rules.
         let lines = vec![
             versioned_line(
                 0,
-                "0.1.1",
+                "0.1.2",
                 "bounce_attempt",
                 probe_source(),
                 bounce_payload(),
@@ -6088,7 +6075,7 @@ mod tests {
             ),
             versioned_line(
                 1,
-                "0.1.1",
+                "0.1.2",
                 "bounce_attempt",
                 probe_source(),
                 bounce_payload(),
@@ -6100,24 +6087,15 @@ mod tests {
         assert!(report.verified, "valid legacy lines must verify");
         // An unknown session contract refuses even with valid lines.
         let forged = snapshot.replacen(
-            "\"schema_version\":\"0.1.6\"",
+            "\"schema_version\":\"0.1.7\"",
             "\"schema_version\":\"9.9.9\"",
             1,
         );
         assert_ne!(forged, snapshot);
         let report = verify_sealed_snapshot(&forged).expect("forged parses");
         assert!(!report.verified, "unknown contract cannot verify");
-        // A filtered session seals under the same contract.
-        let filtered = snapshot.replacen(
-            "\"schema_version\":\"0.1.6\"",
-            "\"schema_version\":\"0.1.7\"",
-            1,
-        );
-        assert_ne!(filtered, snapshot);
-        let report = verify_sealed_snapshot(&filtered).expect("filtered parses");
-        assert!(report.verified, "0.1.7 keeps the legacy contract");
         // A missing session contract refuses.
-        let missing = snapshot.replacen("\"schema_version\":\"0.1.6\",", "", 1);
+        let missing = snapshot.replacen("\"schema_version\":\"0.1.7\",", "", 1);
         assert_ne!(missing, snapshot);
         let report = verify_sealed_snapshot(&missing).expect("missing parses");
         assert!(!report.verified, "missing contract cannot verify");
@@ -6127,7 +6105,7 @@ mod tests {
             sealed_kind_snapshot(std::slice::from_ref(&fact), &[(EXPOSURE_FACT_KIND, 1)]);
         let legacy = snapshot.replacen(
             "\"schema_version\":\"0.3.2\"",
-            "\"schema_version\":\"0.1.6\"",
+            "\"schema_version\":\"0.1.7\"",
             1,
         );
         assert_ne!(legacy, snapshot);
@@ -6145,7 +6123,7 @@ mod tests {
         let snapshot = sealed_kind_snapshot(std::slice::from_ref(&marker), &[("marker", 1)]);
         let legacy = snapshot.replacen(
             "\"schema_version\":\"0.3.2\"",
-            "\"schema_version\":\"0.1.6\"",
+            "\"schema_version\":\"0.1.7\"",
             1,
         );
         assert_ne!(legacy, snapshot);
@@ -7034,7 +7012,7 @@ mod tests {
         for (context, expect) in [(None, true), (Some(context), false)] {
             let line = versioned_line(
                 0,
-                "0.1.1",
+                "0.1.2",
                 "bounce_attempt",
                 probe_source(),
                 bounce_payload(),

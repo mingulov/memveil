@@ -222,20 +222,19 @@ READABLE_SCHEMAS = {
 CONDITIONAL_REPORT_SCHEMAS = {"report": ["0.1.4", "0.2.0", "0.3.0"]}
 
 # Current pins the newest emitted version; retained pins every other
-# accepted version, including 0.1.6, the common write format (0.1.7
-# emits only with a nameless device filter).
+# accepted version, including 0.1.7 and 0.1.2, the ordinary format.
 # The readable 0.2.0 journal line is pinned separately below.
 SCHEMA_CONTRACTS = {
     "schema_version": "0.3.4",
     "event_schema_version": "0.3.0",
-    "event_retained_versions": ["0.1.2", "0.1.1"],
+    "event_retained_versions": ["0.1.2"],
     "profile_schema_version": "0.1.3",
     "profile_retained_versions": [],
     "doctor_schema_version": "0.1.1",
     "doctor_retained_versions": [],
     "report_schema_version": "0.4.0",
     "report_retained_versions": [],
-    "schema_retained_versions": ["0.3.3", "0.3.2", "0.1.7", "0.1.6"],
+    "schema_retained_versions": ["0.3.3", "0.3.2", "0.1.7"],
     "policy_schema_version": "0.3.0",
     "policy_retained_versions": ["0.2.0"],
 }

@@ -340,6 +340,12 @@ fn combined_terminal_gap_pins_none_arm_ordinary_leg() {
         "\"ts_ns\": \"2000000000\"",
         "gap timestamp",
     );
+    replace_once(
+        &mut stamped,
+        "\"schema_version\": \"0.1.2\"",
+        "\"schema_version\": \"0.2.0\"",
+        "gap version",
+    );
     for payload in ["\"channel\": \"terminal\"", "\"lost_count\": \"2\""] {
         assert!(stamped.contains(payload), "re-stamp preserves {payload}");
     }

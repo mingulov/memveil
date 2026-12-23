@@ -63,6 +63,19 @@ impl ValidationError {
     }
 }
 
+/// Why a recording in an older format is refused.
+pub const RECORDED_EARLIER: &str = "recorded by an earlier MemVeil, record it again";
+
+impl ValidationError {
+    /// The plain sentence for an older recording, else the full form.
+    pub fn told(&self) -> String {
+        if self.message == RECORDED_EARLIER {
+            return self.message.clone();
+        }
+        self.to_string()
+    }
+}
+
 impl fmt::Display for ValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.offset {

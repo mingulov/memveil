@@ -55,7 +55,7 @@ def session_doc(sid):
 
 def event_line(sid, seq, ts, size, forced, op):
     return json.dumps({
-        "schema_version": "0.1.1", "session_id": sid,
+        "schema_version": "0.1.2", "session_id": sid,
         "source": {"hook": "swiotlb:swiotlb_bounced",
                    "backend": "synthetic",
                    "profile_id": "synthetic-attempts-1",
@@ -88,7 +88,7 @@ def generate_sealed(path, sid, count):
             digest.update(line)
             size += len(line)
     doc = session_doc(sid)
-    doc["schema_version"] = "0.1.6"
+    doc["schema_version"] = "0.1.7"
     doc["capture"].pop("commitment", None)
     kinds = dict.fromkeys(("bounce_attempt", "map_result", "unmap", "copy",
                            "sync_request", "transition_result", "pool_sample",

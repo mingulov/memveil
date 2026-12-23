@@ -424,7 +424,7 @@ def session_doc(sid, event_count):
 
 def attempt_line(sid, seq, ts, op, i):
     return json.dumps({
-        "schema_version": "0.1.1", "session_id": sid,
+        "schema_version": "0.1.2", "session_id": sid,
         "source": {"hook": "swiotlb:swiotlb_bounced",
                    "backend": "synthetic",
                    "profile_id": "synthetic-lifecycle-1",
@@ -439,7 +439,7 @@ def attempt_line(sid, seq, ts, op, i):
 
 def map_line(sid, seq, ts, op, mapping):
     return json.dumps({
-        "schema_version": "0.1.1", "session_id": sid,
+        "schema_version": "0.1.2", "session_id": sid,
         "source": {"hook": "synthetic:map_result",
                    "backend": "synthetic",
                    "profile_id": "synthetic-lifecycle-1",
@@ -455,7 +455,7 @@ def map_line(sid, seq, ts, op, mapping):
 
 def unmap_line(sid, seq, ts, mapping):
     return json.dumps({
-        "schema_version": "0.1.1", "session_id": sid,
+        "schema_version": "0.1.2", "session_id": sid,
         "source": {"hook": "synthetic:map_result",
                    "backend": "synthetic",
                    "profile_id": "synthetic-lifecycle-1",
@@ -470,7 +470,7 @@ def unmap_line(sid, seq, ts, mapping):
 def transition_line(sid, seq, ts, region, state, success, offset,
                     length):
     return json.dumps({
-        "schema_version": "0.1.1", "session_id": sid,
+        "schema_version": "0.1.2", "session_id": sid,
         "source": {"hook": "synthetic:transition",
                    "backend": "synthetic",
                    "profile_id": "synthetic-regions-1",

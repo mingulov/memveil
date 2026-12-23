@@ -4189,7 +4189,7 @@ mod tests {
             std::fs::create_dir_all(&cap).expect("capture dir");
             let session = repo("tests/fixtures/attempts/session.json");
             std::fs::copy(&session, format!("{cap}/session.json")).expect("session copy");
-            let line = "{\"schema_version\": \"0.1.1\", \"session_id\": \"attempts-3-session\", \"seq\": \"1\", \"ts_ns\": \"1100000000\", \"kind\": \"copy\", \"source\": {\"hook\": \"synthetic-test-adapter:copy\", \"backend\": \"synthetic\", \"profile_id\": \"synthetic-lifecycle-1\", \"measurement\": \"derived\", \"correlation\": \"direct\"}, \"data\": {\"operation_id\": \"op-10\", \"mapping_id\": \"m-1\", \"direction\": \"original_to_bounce\", \"bytes\": \"4096\"}}\n";
+            let line = "{\"schema_version\": \"0.1.2\", \"session_id\": \"attempts-3-session\", \"seq\": \"1\", \"ts_ns\": \"1100000000\", \"kind\": \"copy\", \"source\": {\"hook\": \"synthetic-test-adapter:copy\", \"backend\": \"synthetic\", \"profile_id\": \"synthetic-lifecycle-1\", \"measurement\": \"derived\", \"correlation\": \"direct\"}, \"data\": {\"operation_id\": \"op-10\", \"mapping_id\": \"m-1\", \"direction\": \"original_to_bounce\", \"bytes\": \"4096\"}}\n";
             std::fs::write(format!("{cap}/events.ndjson"), line).expect("events write");
             let out = format!("{dir}/out.txt");
             let err_path = format!("{dir}/err.txt");

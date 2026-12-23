@@ -1373,7 +1373,7 @@ mod tests {
         assert!(!is_exposure_version("0.3.0"));
         assert!(is_exposure_version("0.3.2"));
         assert!(!is_exposure_version("0.3.3"));
-        assert!(!is_exposure_version("0.1.6"));
+        assert!(!is_exposure_version("0.1.7"));
         assert_eq!(EXPOSURE_EVENT_VERSION, "0.3.0");
         assert_eq!(EXPOSURE_REPORT_VERSION, "0.3.0");
         assert_eq!(EXPOSURE_POLICY_VERSION, "0.2.0");

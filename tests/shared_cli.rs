@@ -219,6 +219,69 @@ fn bad_since_or_output_refuses_before_recording() {
     assert!(!at.join("nowhere").exists());
 }
 
+/// A copy of the real example as an earlier MemVeil recorded it.
+fn older(to: &Path) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/real-capture");
+    std::fs::create_dir(to).unwrap();
+    for (name, new, old) in [
+        ("session.json", "\"0.1.7\"", "\"0.1.6\""),
+        ("events.ndjson", "\"0.1.2\"", "\"0.1.1\""),
+    ] {
+        let text = std::fs::read_to_string(from.join(name)).unwrap();
+        assert!(text.contains(new), "{name}");
+        std::fs::write(to.join(name), text.replace(new, old)).unwrap();
+    }
+}
+
+const OLDER: &str = "session.json: recorded by an earlier MemVeil, record it again\n";
+
+#[test]
+fn since_refuses_an_older_format_before_recording() {
+    let at = dir("older");
+    let (old, cap, marker) = (at.join("old"), at.join("cap"), at.join("ran"));
+    older(&old);
+    let since = old.to_str().unwrap();
+    let got = run(
+        &cap,
+        &["--since", since, "--", "touch", marker.to_str().unwrap()],
+    );
+    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    let want = format!("memveil shared: cannot read the earlier capture: {OLDER}");
+    assert_eq!(err(&got), want);
+    assert!(got.stdout.is_empty() && !cap.exists(), "recorded");
+    assert!(!marker.exists(), "the command ran");
+}
+
+#[test]
+fn every_reader_says_that_an_older_recording_must_be_made_again() {
+    let at = dir("older-readers");
+    let old = at.join("old");
+    older(&old);
+    let old = old.to_str().unwrap();
+    let new = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/real-capture");
+    for (args, why) in [
+        (&["report", old][..], "report: cannot read capture"),
+        (
+            &["report", "--allow-partial", old],
+            "report: cannot read capture",
+        ),
+        (
+            &["report", "--since", old, new],
+            "report: cannot read the earlier capture",
+        ),
+        (
+            &["report", "--since", new, old],
+            "report: cannot read the later capture",
+        ),
+        (&["top", "--no-wait", old], "top: cannot read capture"),
+    ] {
+        let got = memveil().args(args).output().expect("runs");
+        assert_eq!(got.status.code(), Some(2), "{args:?}: {}", err(&got));
+        assert_eq!(err(&got), format!("memveil {why}: {OLDER}"), "{args:?}");
+        assert!(got.stdout.is_empty(), "{args:?}");
+    }
+}
+
 /// A copy of a finished capture with other metadata and a valid seal.
 fn edited(from: &Path, to: &Path, edit: impl FnOnce(&mut Session)) {
     std::fs::create_dir(to).unwrap();

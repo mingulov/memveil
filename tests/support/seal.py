@@ -31,7 +31,7 @@ def seal(session, events):
     """
     raw = b''.join(json.dumps(dict(event, seq=str(index))).encode() + b'\n'
                    for index, event in enumerate(events))
-    session['schema_version'] = '0.1.6'
+    session['schema_version'] = '0.1.7'
     session['capture'].pop('commitment', None)
     session['capture']['integrity'] = integrity(raw)
     return raw
