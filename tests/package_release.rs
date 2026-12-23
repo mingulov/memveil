@@ -224,6 +224,141 @@ fn tag_program_must_be_the_built_program() {
     assert!(job("publish").contains("release-rules.py program-hash"));
 }
 
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    stdout(&out)
+}
+
+/// The rule step of the build job, run for a pushed tag as CI does.
+fn rule_step(repo: &Path, tag: &str) -> Output {
+    let build = job("build");
+    let step = build.split("id: rule\n        run: |\n").nth(1).unwrap();
+    let script: String = step
+        .lines()
+        .take_while(|line| line.is_empty() || line.starts_with("          "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let out = h::scratch("rule-out");
+    Command::new("bash")
+        .args(["-c", &script])
+        .current_dir(repo)
+        .env("GITHUB_SHA", git(repo, &["rev-parse", "HEAD"]))
+        .env("GITHUB_EVENT_NAME", "push")
+        .env("GITHUB_REF_TYPE", "tag")
+        .env("GITHUB_REF_NAME", tag)
+        .env("GITHUB_REF", format!("refs/tags/{tag}"))
+        .env("GITHUB_REPOSITORY", "owner/repo")
+        .env("GITHUB_ENV", out.join("env"))
+        .env("GITHUB_OUTPUT", out.join("output"))
+        .output()
+        .expect("rule step")
+}
+
+#[test]
+fn a_tag_must_be_on_main() {
+    let root = h::scratch("tag-on-main");
+    let origin = root.join("origin");
+    for dir in ["origin/scripts", "origin/docs"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    fs::write(origin.join("Cargo.toml"), "version = \"0.6.0\"\n").unwrap();
+    fs::write(origin.join("docs/release-notes.md"), "## 0.6.0\n\nNew.\n").unwrap();
+    let script = "scripts/release-rules.py";
+    fs::copy(h::rust_dir().join(script), origin.join(script)).unwrap();
+    git(&origin, &["init", "-q", "-b", "main"]);
+    git(&origin, &["add", "."]);
+    git(&origin, &["commit", "-q", "-m", "one"]);
+    let message = format!("MemVeil 0.6.0\n\nprogram-sha256: {HASH}");
+    // An older commit of main is on main too.
+    let tagged = |name: &str, tag_first: bool| {
+        if tag_first {
+            git(&origin, &["tag", "-f", "-a", "v0.6.0", "-m", &message]);
+        }
+        git(&origin, &["commit", "-q", "--allow-empty", "-m", name]);
+        if !tag_first {
+            git(&origin, &["tag", "-f", "-a", "v0.6.0", "-m", &message]);
+        }
+        git(&origin, &["checkout", "-q", "main"]);
+        // Like the checkout: the commit alone, no branch of the origin.
+        let clone = root.join(name);
+        fs::create_dir(&clone).unwrap();
+        git(&clone, &["init", "-q"]);
+        git(
+            &clone,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(
+            &clone,
+            &["fetch", "-q", "--no-tags", "origin", "refs/tags/v0.6.0"],
+        );
+        git(&clone, &["checkout", "-q", "FETCH_HEAD"]);
+        rule_step(&clone, "v0.6.0")
+    };
+    let out = tagged("older", true);
+    assert!(out.status.success(), "{} {}", stdout(&out), stderr(&out));
+    let out = tagged("tip", false);
+    assert!(out.status.success(), "{} {}", stdout(&out), stderr(&out));
+    git(&origin, &["checkout", "-q", "-b", "side"]);
+    let out = tagged("side", false);
+    assert!(!out.status.success());
+    assert!(stdout(&out).contains("not on main"), "{out:?}");
+}
+
+#[test]
+fn release_page_shows_one_version_with_working_links() {
+    let file = h::scratch("notes").join("release-notes.md");
+    let path = file.to_str().unwrap();
+    let text = "# Notes\n\n## 0.6.0 (new)\n\nSee [a](shared.md), [b\nc](support.md#x-y),\n\
+        [d](../README.md), [e](https://example.com/x.md) and [f](#g).\n\n### More\n\nm\n\n\
+        ## 0.6.0-rc.1\n\ncandidate\n\n## 0.5.0\n\nold\n";
+    fs::write(&file, text).unwrap();
+    let notes = |tag: &str| rules(&["notes", tag, "owner/repo", path], "");
+    let base = "https://github.com/owner/repo/blob/v0.6.0";
+    let out = notes("v0.6.0");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "See [a]({base}/docs/shared.md), [b\nc]({base}/docs/support.md#x-y),\n\
+             [d]({base}/README.md), [e](https://example.com/x.md) and \
+             [f]({base}/docs/release-notes.md#g).\n\n### More\n\nm"
+        )
+    );
+    assert_eq!(stdout(&notes("v0.6.0-rc.1")), "candidate");
+    assert!(stdout(&notes("v0.6.0-pre")).contains("/blob/v0.6.0-pre/docs/shared.md"));
+    for tag in ["v0.6.1", "v0.6.00", "0.6.0"] {
+        assert!(!notes(tag).status.success(), "{tag}");
+    }
+    // The real file: every link of the newest version leads to a file here.
+    let real = h::rust_dir().join("docs/release-notes.md");
+    let all = fs::read_to_string(&real).unwrap();
+    let version = all.split("\n## ").nth(1).unwrap();
+    let tag = format!("v{}", version.split_whitespace().next().unwrap());
+    let out = rules(&["notes", &tag, "owner/repo", real.to_str().unwrap()], "");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let page = stdout(&out);
+    assert!(!page.contains("\n## "));
+    let base = format!("https://github.com/owner/repo/blob/{tag}/");
+    for link in page.split("](").skip(1) {
+        let link = link.split(')').next().unwrap();
+        assert!(link.starts_with("https://"), "{link}");
+        if let Some(path) = link.strip_prefix(&base) {
+            let path = path.split('#').next().unwrap();
+            assert!(h::rust_dir().join(path).is_file(), "{link}");
+        }
+    }
+    let publish = job("publish");
+    assert!(publish.contains("release-rules.py notes \"$tag\""));
+    assert!(!publish.contains("cat docs/release-notes.md"));
+}
+
 #[test]
 fn only_a_pushed_tag_can_publish() {
     assert!(workflow().contains("\n  workflow_dispatch:\n"));
