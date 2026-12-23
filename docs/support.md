@@ -8,8 +8,8 @@ for any machine or kernel.
 
 ## What was tested for shared totals
 
-Every guest was an AWS c6a.large: AMD SEV-SNP at VMPL0, 2 CPUs and 4 GiB of
-memory. "Equal" means equal to an independent count: a test kernel module that
+Every guest in the table was an AWS c6a.large: AMD SEV-SNP at VMPL0, 2 CPUs and
+4 GiB of memory. "Equal" means equal to an independent count: a test kernel module that
 walks the page tables itself, the kernel's own counters for the pools, and
 `bpftrace` for the calls. These tests ran on builds made shortly before the
 release.
@@ -29,14 +29,20 @@ The last three rows were tested with an older build. "Journal only" means that
 the [conversion journal](conversion-journal.md) listed the same calls as
 `bpftrace`; how much was given back was not compared.
 
-`memveil shared` itself ran on Ubuntu 22.04 and 24.04 and on AlmaLinux 9. The
-other rows used `record` and `report`, which it is built from.
+One large guest was tested too: an AWS r6a.4xlarge with 16 CPUs and 128 GiB,
+Ubuntu 24.04 with 7.0.0-1021-aws. The total (1.02 GiB of 124.33 GiB mapped RAM),
+its places, and the shares and returns were equal, and `called from` named the
+test module.
+
+`memveil shared` itself ran on Ubuntu 22.04 and 24.04, on AlmaLinux 9, and on
+Amazon Linux 2023 with 6.1. The other rows used `record` and `report`, which it
+is built from. `--since` was tested on AlmaLinux 9 and on the large guest: it
+showed exactly the 256 pages that the test had shared more.
 
 Not tested:
 
-- A guest with more than 4 GiB on real hardware. The largest one in a local
-  virtual machine had 7 GiB. Larger sizes were checked with made-up page tables
-  only.
+- More than 128 GiB, and several memory nodes (NUMA), on real hardware. Larger
+  sizes were checked with made-up page tables only.
 - 5-level page tables on real hardware. They were tested with an emulated CPU.
 - Intel TDX, and any confidential VM on Hyper-V, such as those of Azure. The
   shared total is not supported there: the program gives none and says why.
@@ -307,9 +313,7 @@ preflight notes.
   overstate it (see
   [lifecycle hooks](lifecycle-hooks.md)).
 - The 7.0 scenario guest admits, and the 12 detection
-  scenarios are 12/12 legs green on 3 sealed-bytes runs
-  (formal row receipt privately retained,
-  run `20261123T121047Z`):
+  scenarios are 12/12 legs green on 3 sealed-bytes runs:
   every negative refuses correctly, `nocaps` drops
   every capability through `setpriv` (CapEff 0 in the
   dropped child), and `memcg` refuses `load-enomem`
@@ -317,11 +321,8 @@ preflight notes.
 - This repository's booted matrix (below) qualifies
   the 6.0 and 6.6 attempt-only rows for the exact
   sealed bytes named there.
-- Whitespace-only tails refuse via framing though
-  completions exist; brief-vs-framing tension referred
-  to owner. The framing ruling stays open, so a cut
-  that held only whitespace never recovers into a
-  record.
+- An event file that ends in blank space or in an
+  unfinished line is refused.
 
 ## Configuration and artifact admission
 
@@ -469,8 +470,7 @@ Notes:
 - The 7.0 row's map channel is SHORT-COVERED (92599
   persisted of 92672 oracle events, 73 declared as
   loss); a `--kernel 7.0` preflight row on the same
-  sealed bytes was all-EXACT with loss 0
-  (preflight receipt privately retained).
+  sealed bytes was all-EXACT with loss 0.
 - Rows not listed above carry no verdict in this table:
   5.15, 6.10, 6.12, 6.12.0,
   6.12.114-rt, 6.12.114-debug, 6.18, 6.18.0, 7.1, 7.2,
@@ -545,10 +545,7 @@ scenarios that prove refusal codes and remedies
 `MV_DEB` pointing at the deb). Lockdown and BTF absence
 are covered by their matrix rows instead of scenarios.
 Scenario contract: 12/12 legs green on 3 sealed-bytes
-runs, with formal row receipt privately retained
-(run `20261123T121047Z`, receipt
-`f4d4a677c98da9cfc8351f0af41e7d9b5af54299f04a612ac247635e11dba611`;
-judge 12/12, validate/rederive/`--verify-out` PASS).
+runs.
 
 | Scenario | Record outcome | Remedy family |
 | --- | --- | --- |
@@ -673,14 +670,15 @@ details live in `permissions.md`; surprises go to
   with a larger `--max-events-bytes` replays with the same
   value on both replay verbs; the record and
   session caps accept their default or lower (a higher value
-  is refused with exit 2). `--allow-partial` drops only a
-  clean truncated unterminated tail and reports the loss
-  instead of failing; a parsable record missing its newline
-  and any corrupt tail stay invalid (exit 2).
+  is refused with exit 2). A finished capture with a cut, removed
+  or changed line is refused with exit 2, with and without
+  `--allow-partial`. That option only recovers the verified
+  part of a capture that has a checkpoint and no final
+  session, and the report then exits 4.
 - Wired close-out: detach, a 100 ms settle sleep, a bounded
   drain (30 s / 100,000 polls, unsettled exits marked busy),
   100 confirmation polls, a counter sample, and finalize,
-  stamping session 0.1.3 `stop` evidence. The 5,000 ms budget
+  storing how the recording stopped. The 5,000 ms budget
   is a completeness threshold, not a shutdown deadline:
   overrunning it finalizes partial. Quiescence is never
   observed on the live path (no kernel protocol proves

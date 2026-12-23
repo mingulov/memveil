@@ -4,7 +4,7 @@
 ## 0.6.0 - What the host can read, on one screen
 
 On an AMD SEV-SNP guest, one command now says how much memory the host can read,
-who shared it, and what was not given back:
+what was shared while it recorded and not given back, and which code shared that:
 
 ```sh
 sudo memveil shared
@@ -22,7 +22,8 @@ This is a full release with the limits named below, not a certificate.
   systems tested on AWS the total was the same as an independent count. See
   [what was tested](support.md#what-was-tested-for-shared-totals).
 - **Who shared it.** The kernel function and module that called for memory which
-  is still shared at the end.
+  was shared during the recording and is still shared at its end. Memory shared
+  earlier, for example at boot, is in the total without a name.
 - **What came back late,** after the command had ended.
 - **What changed.** `--since DIR` compares with an earlier recording of the same
   guest: platform, kernel, configuration, total and who shares.
@@ -46,11 +47,20 @@ This is a full release with the limits named below, not a certificate.
   read, but it lacks most of what `--since` compares. 0.5.0 cannot read
   recordings of 0.6.0 that hold the new parts. See
   [format compatibility](format-compatibility.md).
+- **Profiles of your own must be made again.** Profile formats 0.1.1 and 0.1.2 are
+  refused. `bind-profile` of 0.5.0 and older wrote 0.1.1 for most profiles. Run
+  `bind-profile` again, then `qualify`. Run `qualify` again after this upgrade in
+  any case. 0.5.0 is the last release that reads the old formats. The shipped
+  profiles need nothing.
+- **A cut recording is refused.** `report` checks that no line was removed, cut or
+  changed, and exits 2 if one was. `--allow-partial` no longer accepts a cut last
+  line. It only recovers the checked part of a recording that never finished.
 - **More is stored.** A recording of `memveil shared` holds names of kernel
   functions, the names of all loaded modules, the CPU family, the hypervisor, the
   RAM size in GiB, four kernel settings, the kinds of devices, and the mounted
-  disks with their device names and filesystems. Page numbers are held in memory while recording and never stored. The command you run is
-  never stored. See [privacy](privacy.md).
+  disks with their device names and filesystems. Page numbers are held in memory
+  while recording and never stored. The command you run is never stored. See
+  [privacy](privacy.md).
 - **`--duration` counts from the `ready` line,** no longer from the start.
 - **Scripts:** the assessment's `pool-occupancy` row has `in-use-bytes` instead of
   `used-bytes`. The doctor JSON has `profile.source` and `profile.profile_sha256`,
@@ -65,11 +75,13 @@ This is a full release with the limits named below, not a certificate.
 - The shared total needs AMD SEV-SNP outside Hyper-V. On Intel TDX and on
   Hyper-V confidential VMs, such as those of Azure, the program gives no total
   and says why.
-- The tests on AWS used one size of guest: 2 CPUs and 4 GiB. More memory was
-  tested up to 7 GiB, and 5-level page tables with an emulated CPU, in local
-  virtual machines only.
-- Memory shared only through another mapping than the kernel's direct map can be
-  missing from the total.
+- On AWS every system was tested with 4 GiB of memory, and Ubuntu 24.04 also with
+  128 GiB. More than 128 GiB and several memory nodes (NUMA) were not tested on
+  real hardware. 5-level page tables were tested with an emulated CPU only.
+- There is no total when reading the page tables takes more than 30 seconds.
+- Memory that is marked as shared only under another address than the kernel's
+  direct map can be missing from the total.
+- Memory shared before the recording, for example at boot, has no name.
 - A name says where the call came from, not who wanted the memory.
 - The end of a command is known to about 10 ms. What comes back in that time is
   counted apart.
@@ -89,9 +101,11 @@ This is a full release with the limits named below, not a certificate.
 
 ### Fixes
 
-- The page-table sweep covers all RAM up to 16 TiB. It stopped at 32 GiB, counted
-  memory outside RAM, and reported 1 GiB as complete when the kernel hid its
-  memory map. Now it refuses there.
+- The total covers the memory of large guests. Before, reading the page tables
+  stopped at 32 GiB. The limit is now 16 TiB; the largest guest tested had
+  128 GiB. When reading takes more than 30 seconds, there is no total.
+- Memory outside RAM is no longer counted. When the kernel hides its memory map,
+  there is no total; before, 1 GiB was reported as complete.
 - An SEV-SNP guest on a kernel without the `sev/vmpl` file, such as Amazon Linux
   2023 with 6.1, is identified. A confidential guest on Hyper-V is no longer
   called `ordinary`; that was tested with made-up CPUID data only. See

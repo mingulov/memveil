@@ -71,7 +71,10 @@ collection:
 
 
 Expected: `doctor` prints one environment report (exit 0
-ready, 3 unavailable); `record` writes a capture directory;
+ready, 3 unavailable). Without root it usually ends with
+`verdict: unavailable`, because only root can read the
+tracing files. That verdict is about I/O tracing, not about
+`shared`. `record` writes a capture directory;
 `report` replays it offline. Machine-local qualification
 (`memveil qualify`) needs a bound document authored for
 this host (see the [bound-reference recipe](profiles.md));
@@ -120,6 +123,13 @@ install the file with `sudo dnf install ./FILE.rpm`:
     sudo dnf install ./memveil-0.6.0-1*.x86_64.rpm
     rpm -q memveil            # memveil-0.6.0-1...
     rpm -V memveil            # empty output, exit 0
+
+
+In a VM without a network, `dnf` stops because it cannot
+read its repositories. The package needs nothing from them:
+
+
+    sudo dnf install --disablerepo='*' ./memveil-0.6.0-1*.x86_64.rpm
 
 
 Use exactly like the `.deb` (same layout, same zero-flag

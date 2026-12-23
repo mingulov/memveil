@@ -164,46 +164,6 @@ session exists, and returns 4 in normal and strict modes. It changes nothing
 for a capture with a final session: a cut, altered or extended event stream
 exits 2 with and without the flag.
 
-## Planned conversion-journal boundary
-
-The planned selector is `record --capability conversion-journal`, with the
-same selector on live `top`. Journal-only collection must work without attempt
-hooks; an omitted capability keeps the current attempt-only default. Lists
-containing existing capabilities preserve their implicit attempt requirement,
-including mixed journal/ordinary lists. `--journal-object PATH` is an optional
-object override, with normal discovery when absent. An explicitly requested
-unavailable journal refuses with exit 3; `--device` with any journal selection
-is invalid (exit 2) because conversion scope is global. The flags ship in current help;
-admission of a live journal profile stays planned.
-
-The journal observes admitted `set_memory_decrypted`/`set_memory_encrypted`
-requests and native results, preferring fexit arguments/results with bounded
-entry/exit window membership. A kprobe fallback needs its own profile and
-equivalence evidence. Records describe direction/target, requested pages/bytes,
-native result and operation token, with optional observed path label/class.
-The shipping wrapper adapter must leave `region` unavailable and `effect`
-`request_only` (or `unknown` when evidence is insufficient). Exact journal
-field shapes and wire layout need a separate source-admitted schema freeze;
-this reservation does not invent that layout.
-
-`--journal-callers` is separately opt-in, requires the journal, and is off by
-default: caller status is `disabled` and no stack is collected. When enabled,
-resolve at most 16 frames in memory to bounded allowlisted `symbol [module]`
-labels. Unresolved/truncated/ambiguous paths stay explicit. Never persist raw
-addresses, raw stack frames, symbol offsets, task names, kallsyms dumps,
-payloads, keys or memory-content hashes, including diagnostic artifacts.
-Capture-file hashes remain allowed. A label describes an observed path,
-not proved causal origin. The ordinary channels retain their existing
-[metadata allowlist](privacy.md).
-
-Native failures and censored in-flight calls stay distinct. Never net
-conversion counts into shared bytes, infer a reverted range or claim a state
-union. Ordinary-Linux no-op API calls prove transport only. Quiet rings,
-detached links or a global in-flight count alone do not prove a settled window.
-Every journal report must name boot/pre-attach, MMIO, kexec/accept and
-unobserved-path exclusions. Real SNP I/O and owned conversion/reversion tests
-must qualify the exact packaged artifact before a confidential support claim.
-
 ## Fuzzing
 
 `tests/fuzz/run.py` mutates seed captures deterministically
@@ -216,5 +176,3 @@ lane runs 200 seeds; the campaign lane runs 10,000 seeds
 Violations retain their seed and input; promoted regressions
 become named adversarial fixtures. Campaign time is sampling,
 not exhaustive proof.
-
-The source-reviewed provisional journal family is frozen in [conversion journal](conversion-journal.md). Its generated schemas and synthetic fixtures do not admit live collection; the replay reader accepts journal captures.

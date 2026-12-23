@@ -27,8 +27,7 @@ capture to clean up.
   verdict for completeness. Terminal quality stays partial while quiescence
   is unproven (no kernel protocol; `measurement-windows.md`), so `--strict`
   returns 4 on that healthy partial capture. Exit 2 means invalid input.
-  Future checkpoint recovery will return 4 even without strict mode; it is
-  not implemented yet (see [capture integrity](capture-integrity.md)).
+  A report recovered with `--allow-partial` returns 4 even without `--strict`.
 - Zeros versus unavailable: a valid empty capture replays
   `bounce_attempts = 0`; rows without usable evidence
   render `unavailable` with a reason, never zero. If a row
@@ -37,15 +36,16 @@ capture to clean up.
   pool samples; lifecycle/copy/conversion need their opt-in
   channels), or a recorded loss may have invalidated the
   accounting.
-- Truncated input: `report` exits 2 on a torn final line;
-  rerun with `--allow-partial` to drop the torn tail and
-  report the loss instead (`format-compatibility.md`). But
-  removed whole lines still read as complete: `report`
-  checks only that `seq` increases, so a capture with lines
-  cut from the middle or the end reports
-  `detail: complete_for_scope loss=0` with lower counts.
-  Do not treat a copied or stored capture as verified
-  evidence (see Known issues in `release-notes.md`).
+- Cut or changed input: `report` exits 2 when a line of a
+  finished capture is cut, removed or changed, with and
+  without `--allow-partial`. Copy the capture again.
+- `no final session`: the recording was stopped before it
+  could finish. `report --allow-partial` then shows the part
+  up to the last checkpoint, and exits 4 (see
+  [capture integrity](capture-integrity.md)).
+- The check finds accidental changes. It does not find a
+  change by someone who also rewrote the digest in
+  `session.json`.
 - `top` is slow on long windows: it sleeps `--interval`
   (minimum `1s`) between refreshes, so a ten-second window
   takes about ten seconds. The final summary matches

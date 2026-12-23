@@ -19,7 +19,9 @@ chmod +x "$file" &&
 sudo "./$file" shared
 ```
 
-Without root, `"./$file" doctor` checks what this machine allows.
+`"./$file" doctor` checks whether this machine allows I/O tracing.
+Without root it usually ends with `verdict: unavailable`, because only root can
+read the tracing files. That verdict is about I/O tracing, not about `shared`.
 
 It prints `profile-source: built-in`. See
 [where profiles come from](profiles.md#where-profiles-come-from). Releases up
@@ -66,11 +68,13 @@ See what memory the host can read:
 sudo ./bin/memveil shared
 ```
 
-Inspect the machine without attaching probes:
+Check whether this machine allows I/O tracing, without attaching probes:
 
 ```sh
 ./bin/memveil doctor
 ```
+
+As above, `verdict: unavailable` without root says nothing about `shared`.
 
 Follow [First run on an unfamiliar guest](first-run.md)
 for a useful local report. This does not require a reference, provider connection or guest attestation.
