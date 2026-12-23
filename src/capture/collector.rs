@@ -86,7 +86,9 @@ use crate::capture::buffers::{
 };
 use crate::model::encode::{EncodeError, canonical_commitment, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
-use crate::model::exposure::{AGGREGATE, BASELINE, ChannelQuality, DETAIL, ExposureFact, TERMINAL};
+use crate::model::exposure::{
+    AGGREGATE, BASELINE, ChannelQuality, CoverageSource, DETAIL, ExposureFact, TERMINAL,
+};
 use crate::model::fingerprint::GuestFacts;
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{
@@ -105,6 +107,11 @@ use crate::platform::outcome::OpOut;
 use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader, read_evidence};
 use crate::platform::runtime::embedded_object;
 use crate::platform::signal::{LiveSignalSource, SignalOut};
+
+/// The coverage reason of a scan that had not ended at a checkpoint.
+const UNENDED_REASON: &str = "channel-not-recorded";
+/// The evidence line beside that reason.
+const UNENDED_SCAN: &str = "the scan had not ended when this checkpoint was written";
 
 /// Clean finalized exit.
 pub const EXIT_OK: i64 = 0;
@@ -5174,8 +5181,8 @@ impl Collector {
             }
             // The checkpoint assembly runs over the partial
             // window so the census sweep is preserved (mapping
-            // and context still skip on their unstored scans);
-            // end_ns restores before return so the live run
+            // and context get an unavailable row until their
+            // scans end); end_ns restores before return so the live run
             // keeps its running window.
             let held_end = self.end_ns;
             self.end_ns = horizon + 1;
@@ -6634,8 +6641,8 @@ impl Collector {
     /// exposure stamp outside one, so the stamp must predict the
     /// assembled session exactly: no journal leg, plus any
     /// exposure selection armed. Every armed selection assembles
-    /// its row on both close paths (a failed selection degrades
-    /// to an unavailable row, never a skip), so armed implies an
+    /// its row in checkpoints and on both close paths (a failed or
+    /// unended one as an unavailable row, never a skip), so armed implies an
     /// exposure session; the host selection additionally needs
     /// its readiness, which the run stores before startup. The
     /// degenerate end-before-attach shape assembles no row but
@@ -9460,8 +9467,8 @@ impl Collector {
             }
         }
         // The mapping scan runs at close and stores facts
-        // plus its read span; checkpoints assemble with no
-        // stored scan and skip like the census sweep. A
+        // plus its read span; a checkpoint has no stored scan
+        // yet and says so in an unavailable row. A
         // stored scan whose facts never persisted (the
         // closing group failed) downgrades to an
         // unavailable row, never a silent skip: unwritten
@@ -9498,11 +9505,13 @@ impl Collector {
             out.has_exposure = true;
             out.exposure.sources.push(coverage);
             out.exposure.samples.push(sample);
+        } else if let Some(ctx) = self.unended_ctx(&self.cfg.mapping_cell) {
+            Self::push_unended(&mut out, build_unavailable_coverage(UNENDED_REASON, &ctx).0);
         }
         // The context resample runs open, periodic, and
         // close samples and stores facts plus its read
-        // span; checkpoints assemble with no stored
-        // resample and skip like the mapping scan. A
+        // span; a checkpoint has no stored resample yet
+        // and says so like the mapping scan. A
         // stored resample whose facts never persisted
         // (the closing group failed) downgrades to an
         // unavailable row, never a silent skip: unwritten
@@ -9545,6 +9554,9 @@ impl Collector {
             {
                 out.exposure.samples.push(reading.sample());
             }
+        } else if let Some(ctx) = self.unended_ctx(&self.cfg.context_cell) {
+            let row = context_scan::build_unavailable_coverage(UNENDED_REASON, &ctx).0;
+            Self::push_unended(&mut out, row);
         }
         // Lifetimes resolve at close and persist facts in
         // the closing group; checkpoints assemble the prefix
@@ -10040,6 +10052,34 @@ impl Collector {
             );
         }
         Ok(out)
+    }
+
+    /// The window of a selected source without a stored scan.
+    ///
+    /// Only a checkpoint gets here: both close paths store a scan.
+    /// Journal-only runs never scan and claim nothing.
+    fn unended_ctx(&self, cell: &str) -> Option<CoverageCtx> {
+        (!cell.is_empty() && !self.cfg.journal_only && self.end_ns >= self.attach_ns).then(|| {
+            CoverageCtx {
+                profile_id: self.cfg.profile_id.clone(),
+                cell: cell.to_string(),
+                start_ns: self.attach_ns,
+                end_ns: self.end_ns,
+                terminal_status: "unavailable".to_string(),
+                terminal_loss: None,
+            }
+        })
+    }
+
+    /// Add the row of a scan that had not ended: no sample, no quality.
+    fn push_unended(out: &mut Session, mut row: CoverageSource) {
+        for channel in &mut row.quality {
+            channel.status = "unavailable".to_string();
+            channel.loss = None;
+        }
+        Self::provenance(out, &row.source_id, UNENDED_SCAN);
+        out.has_exposure = true;
+        out.exposure.sources.push(row);
     }
 
     fn unavailable_cap(cap: &mut Capability, reason: &str) {
@@ -14427,17 +14467,18 @@ mod tests {
     }
 
     #[test]
-    fn assemble_mapping_checkpoint_skips() {
-        // Checkpoints assemble with no stored scan: no
-        // row, like the census sweep.
+    fn assemble_mapping_checkpoint_says_unended() {
+        // A checkpoint has no stored scan yet: an unavailable
+        // row says so, and no number stands beside it.
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.mapping_cell = "ordinary-linux".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
         let session = collector.assemble().expect("assemble");
-        assert!(!session.has_exposure);
-        assert!(session.exposure.sources.is_empty());
+        assert!(session.has_exposure);
+        assert_eq!(session.exposure.sources.len(), 1);
+        assert_unended(&session, &session.exposure.sources[0]);
     }
 
     #[test]
@@ -14522,17 +14563,18 @@ mod tests {
     }
 
     #[test]
-    fn assemble_context_checkpoint_skips() {
-        // Checkpoints assemble with no stored resample:
-        // no row, like the mapping scan.
+    fn assemble_context_checkpoint_says_unended() {
+        // A checkpoint has no stored scan yet: an unavailable
+        // row says so, and no number stands beside it.
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.context_cell = "ordinary-linux".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
         let session = collector.assemble().expect("assemble");
-        assert!(!session.has_exposure);
-        assert!(session.exposure.sources.is_empty());
+        assert!(session.has_exposure);
+        assert_eq!(session.exposure.sources.len(), 1);
+        assert_unended(&session, &session.exposure.sources[0]);
     }
 
     #[test]
@@ -15487,6 +15529,158 @@ mod tests {
                 .iter()
                 .any(|(name, value)| name == "bounce-attempts" && *value == 5)
         );
+    }
+
+    #[test]
+    fn a_killed_recording_recovers_with_each_exposure_source() {
+        // A line before the checkpoint has the version of the session
+        // that the checkpoint names, or the reader refuses both.
+        use crate::capture::host::{HostReadiness, HostRuntimeEvidence};
+        use crate::capture::journal_capture::JournalCapture;
+        use crate::capture::reader::{default_limits, read_capture};
+        let cell = || "ordinary-linux".to_string();
+        let cases: [(&str, &[&str]); 11] = [
+            ("census", &["sharing-census"]),
+            ("mapping", &["mapping-inventory-scan"]),
+            ("context", &["egress-controls"]),
+            (
+                "mapping context",
+                &["mapping-inventory-scan", "egress-controls"],
+            ),
+            (
+                "attempt mapping context",
+                &["mapping-inventory-scan", "egress-controls"],
+            ),
+            (
+                "journal mapping context",
+                &["mapping-inventory-scan", "egress-controls"],
+            ),
+            ("lifetimes", &["object-lineage"]),
+            ("dma", &["dma-virtio-paths"]),
+            ("buffers", &["heap-dmabuf-objects"]),
+            ("attempt", &[]),
+            (
+                "host",
+                &[
+                    "ghcb-exceptions",
+                    "tdx-conversions",
+                    "tdx-ve-metadata",
+                    "vmbus-channels",
+                ],
+            ),
+        ];
+        for (selected, sources) in cases {
+            let tmp = TestDir::create("memveil-killed").expect("mkdtemp");
+            let path = format!("{}/cap", tmp.as_str());
+            let mut cfg = base_config(&path, 1 << 20);
+            let has = |word: &str| selected.split(' ').any(|part| part == word);
+            cfg.has_attempt = has("attempt");
+            cfg.has_journal = has("journal");
+            for (word, slot) in [
+                ("census", &mut cfg.census_cell),
+                ("mapping", &mut cfg.mapping_cell),
+                ("context", &mut cfg.context_cell),
+                ("lifetimes", &mut cfg.lifetimes_cell),
+                ("dma", &mut cfg.dma_cell),
+                ("buffers", &mut cfg.buffers_cell),
+                ("host", &mut cfg.host_cell),
+            ] {
+                if has(word) {
+                    *slot = cell();
+                }
+            }
+            cfg.has_lifetimes = has("lifetimes");
+            cfg.has_dma = has("dma");
+            cfg.has_buffers = has("buffers");
+            for profile in [
+                &mut cfg.journal_profile,
+                &mut cfg.lifetimes_profile,
+                &mut cfg.dma_profile,
+                &mut cfg.buffers_profile,
+            ] {
+                *profile = "probe".to_string();
+            }
+            let mut collector = Collector::new(cfg);
+            collector.attach_ns = 100;
+            collector.session_id = "cap-100-4242".to_string();
+            if has("journal") {
+                collector.journal_data =
+                    JournalCapture::new(1, 100, "probe".to_string(), "synthetic", false);
+                collector.journal_data.opened(150).expect("opens");
+            }
+            if has("host") {
+                collector.host_readiness = Some(HostReadiness {
+                    profile_id: "test".to_string(),
+                    evidence_class: "test".to_string(),
+                    evidence: HostRuntimeEvidence {
+                        page_size: 4096,
+                        ..Default::default()
+                    },
+                    cell: cell(),
+                    bin: "host-ghcb".to_string(),
+                    sources: Vec::new(),
+                    epoch: 9,
+                    asserted: false,
+                    birth_offset: 0,
+                    format_offsets: Vec::new(),
+                });
+            }
+            let mut writer = ScriptWriter::new();
+            assert!(writer.create(&path, 1 << 20).ok);
+            let mut clock = ScriptClock::new();
+            clock.add(500);
+            let (sample, ts) = collector.sample_pool_now(&mut clock);
+            let line = collector.pool_sample_event(&sample, ts).expect("line");
+            assert_eq!(collector.persist_pool_mid(&mut writer, line, ts), "");
+            assert_eq!(collector.checkpoint(&mut writer, 1000), "", "{selected}");
+
+            // The dead process holds no lock.
+            let saved = writer.last_checkpoint.clone();
+            drop(writer);
+            let mut reader = read_capture(&path, true, default_limits()).expect("recovers");
+            let mut lines = 0;
+            while reader.has_more().expect("more") {
+                if let Err(e) = reader.next_event() {
+                    panic!("{selected}: {}", e.message);
+                }
+                lines += 1;
+            }
+            assert_eq!(lines, 1, "{selected}");
+            let session = parse_session(&saved).expect("parses");
+            let rows = &session.exposure.sources;
+            let ids: Vec<&str> = rows.iter().map(|row| row.source_id.as_str()).collect();
+            assert_eq!(ids, sources, "{selected}");
+            for row in rows {
+                if !["mapping-inventory-scan", "egress-controls"].contains(&row.source_id.as_str())
+                {
+                    continue;
+                }
+                assert_unended(&session, row);
+            }
+        }
+    }
+
+    /// The row of a scan that had not ended claims nothing.
+    fn assert_unended(session: &Session, row: &crate::model::exposure::CoverageSource) {
+        assert_eq!(row.status, "unavailable");
+        assert_eq!(row.reason, "channel-not-recorded");
+        for channel in &row.quality {
+            assert_eq!(
+                (channel.status.as_str(), channel.loss),
+                ("unavailable", None)
+            );
+        }
+        assert!(
+            session
+                .exposure
+                .samples
+                .iter()
+                .all(|s| s.source_id != row.source_id)
+        );
+        assert!(session.evidence.iter().any(|item| {
+            item.source == row.source_id
+                && item.interpretation == "the scan had not ended when this checkpoint was written"
+        }));
     }
 
     #[test]
