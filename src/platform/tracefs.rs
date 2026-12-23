@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tracefs root probe: locate the tree, translate paths onto it.
 //!
-//! The root follows libbpf's probe order (debugfs first,
-//! sys second), so admission and the loader agree on which
-//! tree they read. A leaf module: only the evidence reader
-//! below it, so narrow and the gate can both use it without
-//! a cycle.
+//! `/sys/kernel/tracing` comes before debugfs, as in the
+//! loader, so admission and the loader agree on which tree
+//! they read. A leaf module: only the evidence reader below
+//! it, so narrow and the gate can both use it without a
+//! cycle.
 
 use super::reader::{
     EVIDENCE_ABSENT, EvidenceReader, bytes_to_text, exists_f_ok, file_state, read_evidence,
@@ -49,18 +49,26 @@ impl Default for TracefsProbe {
     }
 }
 
-/// Locate the tracefs root in libbpf's probe order.
+/// Locate the tracefs root, the sys tree first.
 ///
-/// The debugfs tree wins when it exists, else the sys
-/// tree; the events state and the mount word (yes, no,
+/// The sys tree wins when a tracefs is mounted there, else
+/// the debugfs tree when it exists, else the sys directory
+/// (the kernel makes it even where nothing is mounted on
+/// it); the events state and the mount word (yes, no,
 /// or unknown) come from the live tree and /proc/mounts.
 pub fn probe_tracefs(reader: &EvidenceReader) -> TracefsProbe {
     let mut out = TracefsProbe::new();
-    if exists_f_ok(reader, TRACEFS_DEBUG) {
-        out.root = TRACEFS_DEBUG.to_string();
-        out.has_root = true;
-    } else if exists_f_ok(reader, TRACEFS_SYS) {
-        out.root = TRACEFS_SYS.to_string();
+    // A denied `events` is a mounted tracefs too: only root may read it.
+    let sys_mounted = file_state(reader, &format!("{TRACEFS_SYS}/events")) != EVIDENCE_ABSENT;
+    let root = if sys_mounted {
+        Some(TRACEFS_SYS)
+    } else {
+        [TRACEFS_DEBUG, TRACEFS_SYS]
+            .into_iter()
+            .find(|path| exists_f_ok(reader, path))
+    };
+    if let Some(root) = root {
+        out.root = root.to_string();
         out.has_root = true;
     }
     if out.has_root {
@@ -125,7 +133,7 @@ pub fn tracefs_translate(probe: &TracefsProbe, path: &str) -> String {
 mod tests {
     use super::{probe_tracefs, tracefs_translate};
     use crate::platform::reader::{EVIDENCE_ABSENT, EVIDENCE_OK, open_evidence_reader};
-    use crate::platform::test_support::gate_fixture;
+    use crate::platform::test_support::{TestDir, gate_fixture};
 
     fn probe_of(name: &str) -> super::TracefsProbe {
         let r = open_evidence_reader(&gate_fixture(name)).expect("fixture opens");
@@ -137,6 +145,27 @@ mod tests {
         assert_eq!(probe_of("base").root, "/sys/kernel/tracing");
         assert_eq!(probe_of("debugfs-root").root, "/sys/kernel/debug/tracing");
         assert_eq!(probe_of("debug-denied").root, "/sys/kernel/tracing");
+    }
+
+    #[test]
+    fn sys_comes_before_debugfs() {
+        let tmp = TestDir::create("memveil-tracefs").expect("scratch");
+        let dir = |path: &str| std::fs::create_dir_all(tmp.path().join(path)).expect("dir");
+        let root = || {
+            let r = open_evidence_reader(tmp.as_str()).expect("tree opens");
+            probe_tracefs(&r).root
+        };
+        std::fs::write(
+            tmp.path().join("meta.txt"),
+            "arch=x86_64\nrelease=7.0.0\neuid=0\n",
+        )
+        .expect("meta");
+        dir("sys/kernel/debug/tracing/events");
+        // The kernel makes the empty directory also where only debugfs mounts tracefs.
+        dir("sys/kernel/tracing");
+        assert_eq!(root(), "/sys/kernel/debug/tracing");
+        dir("sys/kernel/tracing/events");
+        assert_eq!(root(), "/sys/kernel/tracing");
     }
 
     #[test]

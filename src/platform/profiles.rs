@@ -1709,18 +1709,24 @@ pub fn tracing_gap(doc: &Profile, caps: &[String]) -> String {
                 }
             }
             let Some(member) = member else {
-                return format!("capability {cap} hook {name} binds no frozen {cap} hook");
+                return format!("capability {cap} hook {name} is not a function that {cap} traces");
             };
             let have = frozen_sig_types(&hook.signature, &hook.function);
             let want = frozen_sig_types(&wants[member].signature, &wants[member].function);
             if !have.has || !want.has || !frozen_types_equal(&have, &want) {
-                return format!("capability {cap} hook {name} signature mismatch");
+                return format!(
+                    "capability {cap} hook {name}: the profile declares other arguments \
+                     than the program reads"
+                );
             }
             seen[member] = true;
         }
         for (j, w) in wants.iter().enumerate() {
             if !seen[j] {
-                return format!("capability {cap} missing frozen hook {}", w.name);
+                return format!(
+                    "capability {cap}: the profile does not name the hook {}",
+                    w.name
+                );
             }
         }
     }
@@ -2042,7 +2048,10 @@ fn sig_width_refusal(hook: &str, sig: &BtfFuncSig) -> String {
     for (i, p) in sig.params.iter().enumerate() {
         if (p == "phys_addr_t" || p == "size_t" || p == "dma_addr_t") && sig.widths[i] != 64 {
             let w = sig.widths[i];
-            return format!("{hook}: {p} width {w} bits (want 64)");
+            return format!(
+                "{hook}: this kernel's function takes other arguments ({p} has {w} bits, \
+                 not 64), so this source cannot run here"
+            );
         }
     }
     String::new()
@@ -2197,8 +2206,21 @@ fn kallsyms_symbol(field: &str) -> String {
 /// not in BTF (naming the match); a symbol a readable
 /// listing lacks is absent from this kernel. Absent,
 /// denied, or unreadable kallsyms cannot arbitrate, so
-/// it keeps the BTF verdict with a missing code.
+/// it keeps the BTF verdict with a missing code. For a
+/// virtio function the listing also shows whether the
+/// kernel image holds virtio at all.
 fn live_kallsyms_split(reader: &EvidenceReader, hook: &str, function: &str) -> LiveVerdict {
+    let is_virtio = |name: &str| name.starts_with("virtqueue_") || name.starts_with("vring_");
+    let outside = |plain: String| {
+        if is_virtio(function) {
+            format!(
+                "{hook}: virtio is a module or not present on this kernel (no {function} \
+                 in the kernel's own BTF), so virtio DMA paths are not measured"
+            )
+        } else {
+            plain
+        }
+    };
     let base = format!("{hook}: function {function} not found");
     if file_state(reader, "/proc/kallsyms") != EVIDENCE_OK {
         return live_refuse_code(base, "btf-hook-missing");
@@ -2207,31 +2229,42 @@ fn live_kallsyms_split(reader: &EvidenceReader, hook: &str, function: &str) -> L
         Ok(raw) => bytes_to_text(&raw),
         Err(_) => return live_refuse_code(base, "btf-hook-missing"),
     };
-    let mut clone = String::new();
+    let present = |symbol: &str, field: &str| {
+        let plain = format!("{hook}: function {function} present but not in BTF ({symbol})");
+        // A module's symbols end with its name in brackets.
+        let reason = if field.contains("\t[") {
+            outside(plain)
+        } else {
+            plain
+        };
+        live_refuse_code(reason, "btf-hook-not-in-btf")
+    };
+    let mut clone: Option<(String, &str)> = None;
+    let mut virtio_built_in = false;
     for line in text.split('\n') {
         let fields: Vec<&str> = line.split(' ').collect();
         if fields.len() < 3 {
             continue;
         }
         let sym = kallsyms_symbol(fields[2]);
+        virtio_built_in |= is_virtio(&sym) && !fields[2].contains("\t[");
         if sym == function {
-            return live_refuse_code(
-                format!("{hook}: function {function} present but not in BTF ({sym})"),
-                "btf-hook-not-in-btf",
-            );
+            return present(&sym, fields[2]);
         }
-        if clone.is_empty() && kallsyms_clone(&sym, function) {
-            clone = sym;
+        if clone.is_none() && kallsyms_clone(&sym, function) {
+            clone = Some((sym, fields[2]));
         }
     }
-    if !clone.is_empty() {
-        return live_refuse_code(
-            format!("{hook}: function {function} present but not in BTF ({clone})"),
-            "btf-hook-not-in-btf",
-        );
+    if let Some((sym, field)) = clone {
+        return present(&sym, field);
     }
+    let absent = format!("{hook}: function {function} absent from this kernel");
     live_refuse_code(
-        format!("{hook}: function {function} absent from this kernel"),
+        if virtio_built_in {
+            absent
+        } else {
+            outside(absent)
+        },
         "btf-hook-absent",
     )
 }
@@ -2596,13 +2629,19 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
         }
         let fsig = frozen_sig_types(&hook.signature, &hook.function);
         if !fsig.has {
-            return live_refuse(format!("{}: frozen signature malformed", hook.name));
+            return live_refuse(format!(
+                "{}: the profile's signature for this function cannot be read",
+                hook.name
+            ));
         }
         let mut alts: Vec<FrozenSig> = Vec::new();
         for a in &hook.signature_alt {
             let an = frozen_sig_types(a, &hook.function);
             if !an.has {
-                return live_refuse(format!("{}: frozen signature_alt malformed", hook.name));
+                return live_refuse(format!(
+                    "{}: the profile's other signature for this function cannot be read",
+                    hook.name
+                ));
             }
             alts.push(an);
         }
@@ -2636,7 +2675,11 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
                 suffix = format!(" (live: {})", plive.canonical);
             }
             return live_refuse_code(
-                format!("{}: signature mismatch{suffix}", hook.name),
+                format!(
+                    "{}: this kernel's function takes other arguments, so this source \
+                     cannot run here{suffix}",
+                    hook.name
+                ),
                 "signature-mismatch",
             );
         }
@@ -2778,6 +2821,9 @@ pub fn verify_live_interfaces(root: &str, profile: &Profile, caps: &[String]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const OTHER_ARGUMENTS: &str =
+        "this kernel's function takes other arguments, so this source cannot run here";
     use crate::platform::evidence::detect_environment;
     use crate::platform::reader::{open_evidence_reader, read_host_file};
     use crate::platform::test_support::{capabilities_fixture, gate_fixture, repo_root};
@@ -3190,7 +3236,7 @@ mod tests {
         cap.hooks
             .retain(|name| full_targets.contains(&name.as_str()));
         assert_eq!(cap.hooks.len(), 6);
-        assert!(tracing_gap(&profile, &caps).contains("missing frozen hook"));
+        assert!(tracing_gap(&profile, &caps).contains("does not name the hook"));
 
         profile.profile_id = crate::capture::dma::DMA_PAGE_PROFILE.into();
         assert_eq!(tracing_gap(&profile, &caps), "");
@@ -3208,7 +3254,7 @@ mod tests {
         let cap = profile.caps.iter_mut().find(|c| c.id == caps[0]).unwrap();
         cap.hooks.push("fexit:dma_map_page_attrs".into());
         cap.hooks.push("fentry:dma_map_sg_attrs".into());
-        assert!(tracing_gap(&profile, &caps).contains("binds no frozen"));
+        assert!(tracing_gap(&profile, &caps).contains("is not a function that"));
     }
 
     #[test]
@@ -3875,14 +3921,16 @@ mod tests {
         );
         let mut normal = doc.clone();
         normal.profile_id = "linux-7.0.14-x86-buffers-ordinary".to_string();
-        assert!(tracing_gap(&normal, &caps).contains("missing frozen hook fentry:bpf_iter_dmabuf"));
+        assert!(
+            tracing_gap(&normal, &caps).contains("does not name the hook fentry:bpf_iter_dmabuf")
+        );
         let mut missing_event = doc;
         missing_event.caps[0]
             .hooks
             .retain(|hook| hook != "fexit:dma_buf_release");
         assert!(
             tracing_gap(&missing_event, &caps)
-                .contains("missing frozen hook fexit:dma_buf_release")
+                .contains("does not name the hook fexit:dma_buf_release")
         );
     }
 
@@ -4177,11 +4225,7 @@ mod tests {
         assert!(!via_reader.ok);
         assert_eq!(via_reader.reason, root.reason);
         assert_eq!(via_reader.code, root.code);
-        assert!(
-            root.reason.contains("signature mismatch"),
-            "{}",
-            root.reason
-        );
+        assert!(root.reason.contains(OTHER_ARGUMENTS), "{}", root.reason);
     }
 
     #[test]
@@ -4196,7 +4240,8 @@ mod tests {
         assert!(!v.ok);
         assert_eq!(
             v.reason,
-            "fexit:swiotlb_tbl_map_single: signature mismatch \
+            "fexit:swiotlb_tbl_map_single: this kernel's function takes other arguments, \
+             so this source cannot run here \
              (live: phys_addr_t (struct device *dev, \
              phys_addr_t orig_addr, size_t mapping_size, \
              unsigned int alloc_align_mask, \
@@ -4227,7 +4272,7 @@ mod tests {
         );
         assert!(!v.ok);
         assert_eq!(v.code, "signature-mismatch");
-        assert!(v.reason.contains("signature mismatch"), "{}", v.reason);
+        assert!(v.reason.contains(OTHER_ARGUMENTS), "{}", v.reason);
     }
 
     #[test]
@@ -4236,7 +4281,7 @@ mod tests {
         assert!(!v.ok);
         assert_eq!(
             v.reason,
-            "fexit:swiotlb_tbl_map_single: frozen signature malformed"
+            "fexit:swiotlb_tbl_map_single: the profile's signature for this function cannot be read"
         );
     }
 
@@ -4327,7 +4372,7 @@ mod tests {
         assert_eq!(v.code, "signature-mismatch");
         assert!(
             v.reason
-                .starts_with("fexit:swiotlb_tbl_map_single: signature mismatch")
+                .starts_with(&format!("fexit:swiotlb_tbl_map_single: {OTHER_ARGUMENTS}"))
         );
     }
 
@@ -4344,7 +4389,8 @@ mod tests {
         assert_eq!(v.code, "signature-width");
         assert_eq!(
             v.reason,
-            "fexit:swiotlb_tbl_map_single: size_t width 32 bits (want 64)",
+            "fexit:swiotlb_tbl_map_single: this kernel's function takes other arguments \
+             (size_t has 32 bits, not 64), so this source cannot run here",
         );
     }
 
@@ -4379,7 +4425,8 @@ mod tests {
         assert!(!v.ok);
         assert_eq!(
             v.reason,
-            "fexit:swiotlb_tbl_map_single: signature mismatch \
+            "fexit:swiotlb_tbl_map_single: this kernel's function takes other arguments, \
+             so this source cannot run here \
              (live: phys_addr_t (struct device *dev, \
              phys_addr_t orig_addr, size_t mapping_size, \
              unsigned int alloc_align_mask, \
@@ -4410,7 +4457,8 @@ mod tests {
         assert!(!v.ok);
         assert_eq!(
             v.reason,
-            "fexit:swiotlb_tbl_map_single: frozen signature_alt malformed",
+            "fexit:swiotlb_tbl_map_single: the profile's other signature for this function \
+             cannot be read",
         );
     }
 
@@ -5036,7 +5084,7 @@ mod tests {
         let thin = parse_profile_bytes(tracing_doc().as_bytes()).expect("parses");
         let gap = tracing_gap(&thin, &caps_of(&["mapping-lifecycle"]));
         assert!(
-            gap.contains("signature mismatch"),
+            gap.contains("declares other arguments than the program reads"),
             "names the mismatch: {gap}"
         );
         // A tracepoint hook bound to an extra cap refuses.
@@ -5057,7 +5105,7 @@ mod tests {
             vec!["fexit:swiotlb_tbl_map_single".to_string()];
         let gap_census = tracing_gap(&census_doc, &caps_of(&["census"]));
         assert!(
-            gap_census.contains("binds no frozen census hook"),
+            gap_census.contains("is not a function that census traces"),
             "names the bind failure: {gap_census}"
         );
         // Hookless exposure-context wants no bindings
@@ -5078,7 +5126,7 @@ mod tests {
             vec!["fexit:swiotlb_tbl_map_single".to_string()];
         let gap_context = tracing_gap(&context_doc, &caps_of(&["exposure-context"]));
         assert!(
-            gap_context.contains("binds no frozen exposure-context hook"),
+            gap_context.contains("is not a function that exposure-context traces"),
             "names the bind failure: {gap_context}"
         );
     }
@@ -5226,7 +5274,7 @@ mod tests {
             .retain(|name| name != "fexit:virtqueue_get_buf");
         let gap = tracing_gap(&thin, &caps_of(&["dma-paths"]));
         assert!(
-            gap.contains("missing frozen hook fexit:virtqueue_get_buf"),
+            gap.contains("does not name the hook fexit:virtqueue_get_buf"),
             "names the missing hook: {gap}"
         );
         // A drifted signature names the mismatch.
@@ -5249,7 +5297,7 @@ mod tests {
         }
         let gap_drift = tracing_gap(&drift, &caps_of(&["dma-paths"]));
         assert!(
-            gap_drift.contains("signature mismatch"),
+            gap_drift.contains("declares other arguments than the program reads"),
             "names the mismatch: {gap_drift}"
         );
     }
@@ -5272,5 +5320,62 @@ mod tests {
         let sel_none = select_attempt_hook(&tracing);
         assert!(!sel_none.ok);
         assert_eq!(sel_none.refusal, "no tracepoint hook");
+    }
+
+    #[test]
+    fn a_missing_virtio_function_says_that_virtio_is_not_in_the_kernel() {
+        let tmp =
+            crate::platform::test_support::TestDir::create("memveil-virtio").expect("scratch");
+        std::fs::write(
+            tmp.path().join("meta.txt"),
+            "arch=x86_64\nrelease=7.0.0\neuid=0\n",
+        )
+        .expect("meta");
+        std::fs::create_dir_all(tmp.path().join("proc")).expect("proc");
+        let split = |symbols: Option<&str>, function: &str| {
+            let path = tmp.path().join("proc/kallsyms");
+            match symbols {
+                Some(text) => std::fs::write(path, text).expect("kallsyms"),
+                None => std::fs::remove_file(path).expect("removed"),
+            }
+            let reader = open_evidence_reader(tmp.as_str()).expect("tree opens");
+            live_kallsyms_split(&reader, "fentry:x", function)
+        };
+        let words = |function: &str| {
+            format!(
+                "fentry:x: virtio is a module or not present on this kernel (no {function} \
+                 in the kernel's own BTF), so virtio DMA paths are not measured"
+            )
+        };
+        let module = "0 t virtqueue_add_sgs\t[virtio_ring]\n";
+        for (symbols, code) in [
+            (Some(module), "btf-hook-not-in-btf"),
+            (Some("0 T other\n"), "btf-hook-absent"),
+        ] {
+            let got = split(symbols, "virtqueue_add_sgs");
+            assert_eq!(got.code, code);
+            assert_eq!(got.reason, words("virtqueue_add_sgs"));
+        }
+        // In the image and only missing from BTF: virtio is not a module.
+        let got = split(Some("0 T vring_del_virtqueue\n"), "vring_del_virtqueue");
+        assert_eq!(
+            got.reason,
+            "fentry:x: function vring_del_virtqueue present but not in BTF (vring_del_virtqueue)"
+        );
+        // Virtio is built in and only this function is missing.
+        let got = split(Some("0 T virtqueue_add_sgs\n"), "vring_create_virtqueue");
+        assert_eq!(
+            got.reason,
+            "fentry:x: function vring_create_virtqueue absent from this kernel"
+        );
+        // Without the symbol table nothing shows where virtio is.
+        let got = split(None, "vring_create_virtqueue");
+        assert_eq!(
+            (got.code.as_str(), got.reason.as_str()),
+            (
+                "btf-hook-missing",
+                "fentry:x: function vring_create_virtqueue not found"
+            )
+        );
     }
 }

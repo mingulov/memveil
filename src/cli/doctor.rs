@@ -1688,7 +1688,6 @@ fn assess_doctor_inner(
     };
     out.example = find_example(&opts.profiles_dir);
     out.program = typed_program();
-    let decision = default_profile(&opts.root, &env.kernel, &profiles);
     if opts.has_profile {
         // Every row judges the named document, so the report names it too.
         if let Some(named) = named_document(&opts.profiles_dir, &profiles, &explicit) {
@@ -1702,6 +1701,8 @@ fn assess_doctor_inner(
             out.profile_reason = "no readable profile for --profile".to_string();
         }
     } else {
+        // Only here: judging identities reads and hashes files.
+        let decision = default_profile(&opts.root, &env.kernel, &profiles);
         out.matched = decision.matched;
         out.has_profile = decision.has_profile;
         if decision.has_profile {
@@ -2424,7 +2425,7 @@ fn assess_doctor_inner(
     // starting collection.  Keep fixture assessments independent of the
     // machine running them, and preserve a more specific existing refusal.
     if out.origin == "live" && (out.verdict == "ready" || out.verdict == "ready-load-unchecked") {
-        let timens = crate::platform::clock::check_timens_for_record(&ask.caps, true);
+        let timens = crate::platform::clock::check_timens();
         if timens.ok && !timens.message.is_empty() && out.notes.len() < 16 {
             out.notes.push(timens.message.clone());
         }
@@ -2441,9 +2442,14 @@ fn apply_record_clock_preflight(
         return;
     }
     let reason = if !timens.ok {
-        "time namespace unverifiable"
+        format!(
+            "time namespace unverifiable: {}; run memveil where all of /proc/self can be read",
+            timens.message
+        )
     } else if timens.offset {
-        "time namespace offset present"
+        "time namespace offset present: event times would be wrong; run memveil outside \
+         the time namespace"
+            .to_string()
     } else {
         return;
     };
@@ -3777,6 +3783,47 @@ mod tests {
             drep.profile_reason,
             "profile linux-x86_64-7.0-reference covers this identity but is \
              reference-unvalidated; test-validated identity mismatch: revision"
+        );
+    }
+
+    #[test]
+    fn doctor2_names_the_first_of_two_validated_near_misses() {
+        let tmp = TestDir::create("memveil-doctor-two").expect("scratch");
+        let read = |path: String| std::fs::read_to_string(path).expect("profile reads");
+        let name = "linux-x86_64-7.0-reference.json";
+        let reference = read(format!("{}/{name}", profiles_dir()));
+        std::fs::write(tmp.path().join(name), reference).expect("write");
+        let valid = read(fx("profiles-test/test-validated.json"));
+        // The first differs in the release, the second in its format hash.
+        let first = valid.replace("7.0.0-34-generic", "7.0.0-35-generic");
+        let second = valid
+            .replace("test-validated", "test-second")
+            .replace("format=sha256:17eb", "format=sha256:0000");
+        std::fs::write(tmp.path().join("v.json"), first).expect("write");
+        std::fs::write(tmp.path().join("w.json"), second).expect("write");
+        let report = |list: &str| {
+            std::fs::write(tmp.path().join("manifest.txt"), list).expect("write");
+            drep2_for("ready-validated", tmp.as_str())
+        };
+        let alone = report("v.json\nw.json\n");
+        assert!(!alone.matched);
+        assert_eq!(alone.profile_id, "test-validated");
+        assert_eq!(
+            alone.profile_reason,
+            "profile test-validated covers this identity but identity mismatch: revision"
+        );
+        let behind = report(&format!("{name}\nv.json\nw.json\n"));
+        assert_eq!(behind.profile_id, "linux-x86_64-7.0-reference");
+        assert_eq!(
+            behind.profile_reason,
+            "profile linux-x86_64-7.0-reference covers this identity but is \
+             reference-unvalidated; test-validated identity mismatch: revision"
+        );
+        // The second is really a near miss of its own.
+        let swapped = report("w.json\nv.json\n");
+        assert_eq!(
+            swapped.profile_reason,
+            "profile test-second covers this identity but identity mismatch: format"
         );
     }
 
@@ -6389,8 +6436,16 @@ mod tests {
         super::apply_record_clock_preflight(&mut result, &clean);
         assert_eq!(result, ready);
         for (clock, reason) in [
-            (&absent, "time namespace unverifiable"),
-            (&offset, "time namespace offset present"),
+            (
+                &absent,
+                "time namespace unverifiable: not available; run memveil where all of \
+                 /proc/self can be read",
+            ),
+            (
+                &offset,
+                "time namespace offset present: event times would be wrong; run memveil \
+                 outside the time namespace",
+            ),
         ] {
             let mut result = ready.clone();
             super::apply_record_clock_preflight(&mut result, clock);

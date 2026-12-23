@@ -118,5 +118,5 @@ priority.
 | `unknown --profile: ...` | correct the id, or write a path such as `./my-host.json` |
 | `no profiles found: ...` | pass a complete `--profiles-dir`, or leave it out |
 | `cannot load profiles: ...` | repair the named manifest line or document |
-| `signature mismatch` | this kernel's function differs from the profile; that capability cannot run with it |
+| `this kernel's function takes other arguments` | that capability cannot run with this profile on this kernel |
 | `missing field ...`, `field ...: want type ...` | this kernel's tracepoint differs; `attempt-trace` cannot run |
