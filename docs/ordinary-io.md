@@ -39,6 +39,10 @@ profile=profiles/explicit/linux-x86-64-dma-page-coherent.json
 ./bin/memveil doctor --profiles-dir profiles --profile "$profile" --capability "$cap"
 ```
 
+A program installed from a package, or downloaded alone, has these
+profiles too: give the id and leave `--profiles-dir` out, as in
+`memveil doctor --capability shared-buffers --profile linux-7.0.14-x86-buffers-events-only`.
+
 If ready, run in a new private directory. Once `record` prints `ready`,
 perform an ordinary workload you own in a second terminal. Do not mix the
 two narrow profiles or treat missing observations as measured zero.

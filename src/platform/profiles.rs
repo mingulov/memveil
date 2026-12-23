@@ -1716,7 +1716,7 @@ pub fn tracing_gap(doc: &Profile, caps: &[String]) -> String {
             if !have.has || !want.has || !frozen_types_equal(&have, &want) {
                 return format!(
                     "capability {cap} hook {name}: the profile declares other arguments \
-                     than the program reads"
+                     or another return type than the program reads"
                 );
             }
             seen[member] = true;
@@ -2050,11 +2050,20 @@ fn sig_width_refusal(hook: &str, sig: &BtfFuncSig) -> String {
             let w = sig.widths[i];
             return format!(
                 "{hook}: this kernel's function takes other arguments ({p} has {w} bits, \
-                 not 64), so this source cannot run here"
+                 not 64), {CANNOT_RUN}"
             );
         }
     }
     String::new()
+}
+
+/// The end of every refusal of a function's shape.
+const CANNOT_RUN: &str = "so this source cannot run here";
+
+/// A live refusal under a profile that the user named: another profile may
+/// still fit this kernel.
+pub fn under_named_profile(words: &str) -> String {
+    words.replacen(CANNOT_RUN, &format!("{CANNOT_RUN} with this profile"), 1)
 }
 
 /// One live-interface verdict: ok, refused, or unknown.
@@ -2676,8 +2685,8 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
             }
             return live_refuse_code(
                 format!(
-                    "{}: this kernel's function takes other arguments, so this source \
-                     cannot run here{suffix}",
+                    "{}: this kernel's function takes other arguments or returns another \
+                     type, {CANNOT_RUN}{suffix}",
                     hook.name
                 ),
                 "signature-mismatch",
@@ -2822,8 +2831,8 @@ pub fn verify_live_interfaces(root: &str, profile: &Profile, caps: &[String]) ->
 mod tests {
     use super::*;
 
-    const OTHER_ARGUMENTS: &str =
-        "this kernel's function takes other arguments, so this source cannot run here";
+    const OTHER_SHAPE: &str = "this kernel's function takes other arguments or returns \
+                               another type, so this source cannot run here";
     use crate::platform::evidence::detect_environment;
     use crate::platform::reader::{open_evidence_reader, read_host_file};
     use crate::platform::test_support::{capabilities_fixture, gate_fixture, repo_root};
@@ -4225,7 +4234,7 @@ mod tests {
         assert!(!via_reader.ok);
         assert_eq!(via_reader.reason, root.reason);
         assert_eq!(via_reader.code, root.code);
-        assert!(root.reason.contains(OTHER_ARGUMENTS), "{}", root.reason);
+        assert!(root.reason.contains(OTHER_SHAPE), "{}", root.reason);
     }
 
     #[test]
@@ -4240,8 +4249,8 @@ mod tests {
         assert!(!v.ok);
         assert_eq!(
             v.reason,
-            "fexit:swiotlb_tbl_map_single: this kernel's function takes other arguments, \
-             so this source cannot run here \
+            "fexit:swiotlb_tbl_map_single: this kernel's function takes other arguments \
+             or returns another type, so this source cannot run here \
              (live: phys_addr_t (struct device *dev, \
              phys_addr_t orig_addr, size_t mapping_size, \
              unsigned int alloc_align_mask, \
@@ -4272,7 +4281,20 @@ mod tests {
         );
         assert!(!v.ok);
         assert_eq!(v.code, "signature-mismatch");
-        assert!(v.reason.contains(OTHER_ARGUMENTS), "{}", v.reason);
+        assert!(v.reason.contains(OTHER_SHAPE), "{}", v.reason);
+    }
+
+    #[test]
+    fn verify_live_sig_return_type() {
+        // The kernel's parameters, another return type.
+        let v = live_with_map_signature(
+            "int swiotlb_tbl_map_single(struct device *dev, \
+             phys_addr_t orig_addr, size_t mapping_size, \
+             unsigned int alloc_align_mask, \
+             enum dma_data_direction dir, unsigned long attrs)",
+        );
+        assert_eq!(v.code, "signature-mismatch");
+        assert!(v.reason.contains(OTHER_SHAPE), "{}", v.reason);
     }
 
     #[test]
@@ -4372,7 +4394,7 @@ mod tests {
         assert_eq!(v.code, "signature-mismatch");
         assert!(
             v.reason
-                .starts_with(&format!("fexit:swiotlb_tbl_map_single: {OTHER_ARGUMENTS}"))
+                .starts_with(&format!("fexit:swiotlb_tbl_map_single: {OTHER_SHAPE}"))
         );
     }
 
@@ -4425,8 +4447,8 @@ mod tests {
         assert!(!v.ok);
         assert_eq!(
             v.reason,
-            "fexit:swiotlb_tbl_map_single: this kernel's function takes other arguments, \
-             so this source cannot run here \
+            "fexit:swiotlb_tbl_map_single: this kernel's function takes other arguments \
+             or returns another type, so this source cannot run here \
              (live: phys_addr_t (struct device *dev, \
              phys_addr_t orig_addr, size_t mapping_size, \
              unsigned int alloc_align_mask, \
@@ -5084,7 +5106,7 @@ mod tests {
         let thin = parse_profile_bytes(tracing_doc().as_bytes()).expect("parses");
         let gap = tracing_gap(&thin, &caps_of(&["mapping-lifecycle"]));
         assert!(
-            gap.contains("declares other arguments than the program reads"),
+            gap.contains("declares other arguments or another return type"),
             "names the mismatch: {gap}"
         );
         // A tracepoint hook bound to an extra cap refuses.
@@ -5297,7 +5319,7 @@ mod tests {
         }
         let gap_drift = tracing_gap(&drift, &caps_of(&["dma-paths"]));
         assert!(
-            gap_drift.contains("declares other arguments than the program reads"),
+            gap_drift.contains("declares other arguments or another return type"),
             "names the mismatch: {gap_drift}"
         );
     }
