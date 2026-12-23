@@ -198,7 +198,10 @@ struct LtTask {
     /// Current nesting depth.
     depth: u64,
     /// Nonzero once pairing is unavailable.
-    poisoned: u64,
+    poisoned: u32,
+    /// First depth entered after the admission closed; zero for none.
+    /// Every deeper entry came later still. Depths stay far below the limit.
+    closed_from: u32,
 }
 
 /// One retained entry-side operation.
@@ -288,7 +291,7 @@ struct LtControl {
     epoch: u64,
     /// Admission start; entries before it stay unretained.
     start_ns: u64,
-    /// Admission end (informational; close is explicit).
+    /// Admission end; calls that begin after it are not in the recording.
     end_ns: u64,
     /// Nonzero while entry admission is open.
     open: u64,
@@ -701,6 +704,7 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
         let empty = LtTask {
             depth: 0,
             poisoned: 0,
+            closed_from: 0,
         };
         if MV_LT_TASKS
             .insert(&key, &empty, BPF_NOEXIST as u64)
@@ -732,6 +736,12 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
         unsafe { mv_poison(&mut key, task) };
         mv_release();
         return;
+    }
+    // Refused only because the recording is over: its exit is no gap. One
+    // that began before the close keeps an unmatched exit.
+    let end_ns = unsafe { (*control).end_ns };
+    if open == 0 && end_ns != 0 && now >= end_ns && unsafe { (*task).closed_from } == 0 {
+        unsafe { (*task).closed_from = (seen + 1) as u32 };
     }
     if unsafe { (*task).poisoned } != 0 || !eligible {
         mv_release();
@@ -1130,7 +1140,6 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
         transition: 0,
         matched: 0,
     };
-    mv_count(MV_LT_EXITS);
     let mut key = LtKey {
         task: 0,
         birth: 0,
@@ -1144,6 +1153,7 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
     // ACTIVE==0 sample proves no matched exit is still
     // between pairing and submission.
     let mut held = false;
+    let mut after_close = false;
     if mv_key(epoch, &mut key) != 0 {
         if let Some(task) = MV_LT_TASKS.get_ptr_mut(&key) {
             if unsafe { (*task).depth } != 0 {
@@ -1152,6 +1162,8 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
                 }
                 let poisoned = unsafe { (*task).poisoned };
                 let depth = unsafe { (*task).depth };
+                let closed_from = unsafe { (*task).closed_from };
+                after_close = poisoned == 0 && closed_from != 0 && depth >= closed_from as u64;
                 if poisoned == 0 && depth <= MV_LT_NESTING_CAPACITY {
                     key.depth = depth as u32;
                     if let Some(op) = MV_LT_OPS.get_ptr(&key) {
@@ -1190,6 +1202,10 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
             }
         }
     }
+    if after_close {
+        return;
+    }
+    mv_count(MV_LT_EXITS);
     mv_count(if work.matched != 0 {
         MV_LT_MATCHED
     } else {

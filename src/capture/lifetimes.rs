@@ -1208,6 +1208,9 @@ pub struct LifetimesCapture {
     pub unretained: u64,
     /// True when any counter-indicated loss struck the window.
     pub transport_loss: bool,
+    /// True when a record or an entry was lost; false when the only gap is an
+    /// exit without an entry.
+    pub records_lost: bool,
     /// True when a range-row update took the
     /// generation-overlap fallback (sticky overlap bit).
     pub overlap_fallback: bool,
@@ -1224,6 +1227,7 @@ impl LifetimesCapture {
             invalid_records: 0,
             unretained: 0,
             transport_loss: false,
+            records_lost: false,
             overlap_fallback: false,
             next_ordinal: 0,
         }
@@ -1243,7 +1247,7 @@ impl LifetimesCapture {
                 self.next_ordinal = self.next_ordinal.saturating_add(1);
                 if self.observations.len() >= LIFETIMES_MAX_RETAINED {
                     self.unretained = self.unretained.saturating_add(1);
-                    self.transport_loss = true;
+                    self.lose();
                     Consumed::Capped
                 } else {
                     self.observations.push(obs);
@@ -1254,19 +1258,27 @@ impl LifetimesCapture {
                 self.invalid_records = self.invalid_records.saturating_add(1);
                 self.transport_loss = true;
                 if is_unattributable(raw) {
+                    // Only an exit without an entry has no range.
                     Consumed::Marker
                 } else {
+                    self.records_lost = true;
                     Consumed::Invalid
                 }
             }
         }
     }
 
+    /// Note evidence that is missing.
+    pub fn lose(&mut self) {
+        self.transport_loss = true;
+        self.records_lost = true;
+    }
+
     /// Retain one journal result for corroboration (bounded:
     /// overflow marks transport loss, never merges).
     pub fn push_journal(&mut self, row: JournalCorroboration) {
         if self.journal.len() >= LIFETIMES_MAX_CORROBORATION {
-            self.transport_loss = true;
+            self.lose();
         } else {
             self.journal.push(row);
         }
@@ -1279,7 +1291,7 @@ impl LifetimesCapture {
     /// fallback flag the assembly reports beside the loss.
     pub fn fold_counters(&mut self, counters: &LifetimesCounters) {
         if !counters.ok || counters.values.len() != LIFETIMES_NATIVE_COUNTERS {
-            self.transport_loss = true;
+            self.lose();
             return;
         }
         let loss = counters.values[LT_CNT_RING_DROPS]
@@ -1288,11 +1300,12 @@ impl LifetimesCapture {
             | counters.values[LT_CNT_TOKEN_EXHAUSTION]
             | counters.values[LT_CNT_IDENTITY_FAILURE]
             | counters.values[LT_CNT_NESTING_EXHAUSTION]
-            | counters.values[LT_CNT_UNMATCHED]
             | counters.values[LT_CNT_OVERFLOW];
         if loss != 0 {
-            self.transport_loss = true;
+            self.lose();
         }
+        // An exit without an entry leaves a gap, and nothing was lost.
+        self.transport_loss |= counters.values[LT_CNT_UNMATCHED] != 0;
         if counters.values[LT_CNT_OVERFLOW] & (1u64 << LT_OVERFLOW_OVERLAP_BIT) != 0 {
             self.overlap_fallback = true;
         }
@@ -1996,9 +2009,20 @@ mod tests {
         lossy[LT_CNT_UNMATCHED] = 1;
         clean.fold_counters(&LifetimesCounters {
             ok: true,
+            values: lossy.clone(),
+        });
+        assert!(clean.transport_loss && !clean.records_lost);
+        assert!(capture.records_lost, "the ten bytes");
+        // A marker alone is an exit without an entry too.
+        let mut late = LifetimesCapture::new();
+        late.consume(&encode_lifetime(&marker));
+        assert!(late.transport_loss && !late.records_lost);
+        lossy[LT_CNT_RING_DROPS] = 1;
+        clean.fold_counters(&LifetimesCounters {
+            ok: true,
             values: lossy,
         });
-        assert!(clean.transport_loss);
+        assert!(clean.records_lost);
     }
 
     #[test]

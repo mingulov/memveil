@@ -29,6 +29,7 @@ report a difference where there was none. Any gap in the evidence makes a row
 `unknown` with the reason. Page numbers stay in memory and are never stored.
 A failed return counts also when the memory was shared before the recording, and
 numbers that a failed return makes a lower bound end in `-at-least`.
+Calls that begin just after the recording ends no longer withhold the account.
 `not-given-back` lists the kernel functions and modules that shared what is still
 shared, and says when the module in a call stack is no longer loaded. A name in doubt is
 `unknown` with a reason. Captures store these names, never an address or offset.
