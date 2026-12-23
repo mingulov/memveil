@@ -422,16 +422,18 @@ fn need_pointer(
     Ok(off)
 }
 
-/// Resolve the copy table from raw kernel-BTF bytes: the 8 pool/slot/parms
-/// widths, the slot stride, the private-pool chain, and the direction
-/// enumerators. A private-pool chain with both halves absent, or with
-/// exactly one half present, downgrades to a flag-clear table (the
-/// probe then leaves the private marker clear): privacy is a marker
-/// the probes set only when fully provable, and ordinary kernels
-/// carry the mem half without `cc_shared`. Without memory
-/// encryption the kernel clears `cc_shared`, so a guest that is not
-/// known to be encrypted gets no marker. Only a present-but-wrong half
-/// (bitfield, misalignment, oversize, corrupt image) refuses.
+/// Resolve the copy table from raw kernel-BTF bytes: the 8
+/// pool/slot/parms widths, the slot stride, the private-pool chain, and
+/// the direction enumerators. A slot without `pad_slots` refuses: the
+/// copy-length rule that the probe repeats is then not known to hold. A
+/// private-pool chain with both halves absent, or with exactly one half
+/// present, downgrades to a flag-clear table (the probe then leaves the
+/// private marker clear): privacy is a marker the probes set only when
+/// fully provable, and ordinary kernels carry the mem half without
+/// `cc_shared`. Without memory encryption the kernel clears
+/// `cc_shared`, so a guest that is not known to be encrypted gets no
+/// marker. Only a present-but-wrong half (bitfield, misalignment,
+/// oversize, corrupt image) refuses.
 pub fn resolve_copy_offsets_from_btf(
     data: &[u8],
     memory_encrypted: bool,
@@ -450,6 +452,16 @@ pub fn resolve_copy_offsets_from_btf(
     }
     let slot_orig_off = need_member(&btf, "io_tlb_slot", slot_size, "orig_addr", 8)?;
     let slot_alloc_off = need_member(&btf, "io_tlb_slot", slot_size, "alloc_size", 8)?;
+    // The probe repeats the length rule of `swiotlb_bounce`. The rule is
+    // not in the type data. In mainline this member came with the rule;
+    // a stable kernel with the member and the older rule has no pool
+    // argument, which the hook signatures require.
+    if btf.struct_member_opt("io_tlb_slot", "pad_slots")?.is_none() {
+        return Err(SessionError::Offsets(
+            "the copy-length rule of this kernel is not known: io_tlb_slot has no pad_slots"
+                .to_owned(),
+        ));
+    }
     let device_size = btf.struct_size("device")?;
     let dev_parms_off = need_pointer(
         &btf,
@@ -1002,6 +1014,8 @@ pub(crate) mod tests {
     struct PrivateShape {
         /// Include `device.dma_io_tlb_mem` (pointer at `io_tlb_mem`).
         with_mem: bool,
+        /// Leave `io_tlb_slot.pad_slots` out.
+        no_pad_slots: bool,
         /// Point `io_tlb_pool.slots` at a decoy struct
         /// (pointee-mismatch negative; orthogonal to the private
         /// halves).
@@ -1024,6 +1038,7 @@ pub(crate) mod tests {
         fn full() -> Self {
             Self {
                 with_mem: true,
+                no_pad_slots: false,
                 slots_wrong_pointee: false,
                 mem_misaligned: false,
                 with_mem_struct: true,
@@ -1037,6 +1052,7 @@ pub(crate) mod tests {
         fn absent() -> Self {
             Self {
                 with_mem: false,
+                no_pad_slots: false,
                 slots_wrong_pointee: false,
                 mem_misaligned: false,
                 with_mem_struct: true,
@@ -1085,6 +1101,11 @@ pub(crate) mod tests {
         let slots = intern("slots");
         let orig = intern("orig_addr");
         let alloc = intern("alloc_size");
+        let pad = intern(if shape.no_pad_slots {
+            "other"
+        } else {
+            "pad_slots"
+        });
         let dma_parms = intern("dma_parms");
         let dma_mem = intern("dma_io_tlb_mem");
         let mask = intern("min_align_mask");
@@ -1094,6 +1115,7 @@ pub(crate) mod tests {
         let bidi_name = intern("DMA_BIDIRECTIONAL");
         let u64_name = intern("u64");
         let u32_name = intern("u32");
+        let u16_name = intern("u16");
         let u8_name = intern("u8");
         let decoy_name = intern("wrong_slot");
 
@@ -1124,6 +1146,7 @@ pub(crate) mod tests {
 
         let u64_id = record(u64_name, KIND_INT, false, 0, 8, &1u32.to_le_bytes());
         let u32_id = record(u32_name, KIND_INT, false, 0, 4, &1u32.to_le_bytes());
+        let u16_id = record(u16_name, KIND_INT, false, 0, 2, &1u32.to_le_bytes());
         let u8_id = record(u8_name, KIND_INT, false, 0, 1, &1u32.to_le_bytes());
         // Oversize decoy: u64 x u32::MAX bytes overflows u32 widths.
         let mut array_payload = Vec::new();
@@ -1135,9 +1158,9 @@ pub(crate) mod tests {
             slot,
             KIND_STRUCT,
             false,
-            2,
+            3,
             24,
-            &members(&[(orig, u64_id, 0), (alloc, u64_id, 64)]),
+            &members(&[(orig, u64_id, 0), (alloc, u64_id, 64), (pad, u16_id, 144)]),
         );
         let slot_ptr = record(0, KIND_PTR, false, 0, slot_id, &[]);
         // Decoy pointee for the mismatch negative: same member
@@ -1363,6 +1386,21 @@ pub(crate) mod tests {
         assert!(
             message.contains("want io_tlb_slot"),
             "want the expected pointee, got: {message}"
+        );
+    }
+
+    #[test]
+    fn a_kernel_with_another_length_rule_is_refused() {
+        let shape = PrivateShape {
+            no_pad_slots: true,
+            ..PrivateShape::full()
+        };
+        let message = expect_refusal(&copy_btf_image(&shape), "a slot without pad_slots");
+        assert!(
+            message.contains(
+                "the copy-length rule of this kernel is not known: io_tlb_slot has no pad_slots"
+            ),
+            "{message}"
         );
     }
 

@@ -15,7 +15,9 @@
 //!
 //! Pairing keys stay in kernel maps. Buffer identity reads through the
 //! host-resolved `mv_bf_offs` table (birth, `dma_buf.file`,
-//! `dma_buf.exp_name`, `file.f_inode`, `inode.i_ino`); the probe refuses
+//! `dma_buf.exp_name`, `file.f_inode`, `inode.i_ino`, `dentry.d_fsdata`,
+//! `dma_buf_attachment.dmabuf`, `dma_heap_allocation_data.fd`,
+//! `dma_buf.size`); the probe refuses
 //! pairing when the table is missing or unreasonable. The bin carries its
 //! own birth leg (slot 0) and shares nothing with any other probe's
 //! pairing key. Pending dynamic-attach enrichment is probe-internal and
@@ -62,7 +64,8 @@ use memveil_ebpf_common::{
     BfOp, MV_BF_ATTACH, MV_BF_DETACH, MV_BF_EXPORT, MV_BF_FD_INSTALL,
     MV_BF_FLAG_ATTACH_DYNAMIC, MV_BF_FLAG_PRE_EXISTING, MV_BF_GET, MV_BF_IOCTL_ALLOC, MV_BF_MAP,
     MV_BF_MMAP, MV_BF_PUT, MV_BF_RELEASE, MV_BF_TAG_SYSTEM, MV_BF_UNMAP,
-    mv_bf_member_offset_usable, mv_lt_birth_offset_usable, MV_BF_OFF_MAX,
+    mv_bf_offset_usable, mv_lt_birth_offset_usable, MV_BF_OFFSETS, MV_BF_OFF_MAX,
+    MV_BF_SLOT_ATTACH_DMABUF, MV_BF_SLOT_FSDATA, MV_BF_SLOT_HEAP_FD, MV_BF_SLOT_SIZE,
 };
 
 /// MVBF wire magic (`MVBF` in ASCII, little-endian bytes).
@@ -206,23 +209,9 @@ const MV_BF_TP_FD: usize = 32;
 const MV_BF_TP_IS_DYNAMIC: usize = 40;
 
 /// UAPI `dma_heap_allocation_data` layout: `len` at 0 (u64),
-/// `fd` at 8 (u32), `fd_flags` at 12 (u32). Fixed by the
-/// userspace ABI, never resolved.
+/// `fd` at 8 (u32), `fd_flags` at 12 (u32). `len` is the head
+/// of the userspace ABI; `fd` comes from `mv_bf_offs`.
 const MV_BF_ALLOC_LEN_OFF: u64 = 0;
-/// Returned-fd field offset in the allocation struct.
-const MV_BF_ALLOC_FD_OFF: u64 = 8;
-
-/// Fixed first-hop dereferences (stable structure heads,
-/// cited from 7.2.13 BTF, verified by admission through
-/// the existing BTF leg without new slots):
-/// `dma_buf_attachment.dmabuf` is the first field.
-const MV_BF_ATTACH_DMABUF_OFF: u64 = 0;
-/// `dentry.d_inode` byte offset (bits 384).
-/// `dentry.d_fsdata` byte offset (verified against live BTF
-/// at preflight; refused on mismatch). At release fexit
-/// `d_inode` is already NULL — `d_fsdata` (the dma_buf) is
-/// the only live first hop.
-const MV_BF_DENTRY_FSDATA_OFF: u64 = 120;
 
 /// Pairing key: transient task identity plus epoch and depth.
 /// Internal map key only; never enters the wire.
@@ -359,9 +348,11 @@ static MV_BF_PENDING: HashMap<BfPendingKey, BfPending> = HashMap::with_max_entri
 static MV_BUFFERS: RingBuf = RingBuf::with_byte_size(MV_BF_RING_BYTES, 0);
 
 /// Host-resolved member byte offsets: `task_struct.start_boottime`,
-/// `dma_buf.file`, `dma_buf.exp_name`, `file.f_inode`, `inode.i_ino`.
+/// `dma_buf.file`, `dma_buf.exp_name`, `file.f_inode`, `inode.i_ino`,
+/// `dentry.d_fsdata`, `dma_buf_attachment.dmabuf`,
+/// `dma_heap_allocation_data.fd`, `dma_buf.size`.
 #[map(name = "mv_bf_offs")]
-static MV_BF_OFFS: Array<u64> = Array::with_max_entries(5, 0);
+static MV_BF_OFFS: Array<u64> = Array::with_max_entries(MV_BF_OFFSETS as u32, 0);
 
 /// Set the sticky overflow bit for one counter.
 #[inline(never)]
@@ -516,28 +507,32 @@ fn mv_identity_healthy() -> bool {
     }
 }
 
-/// Load the five resolved offsets into `out` (1), or refuse (0)
-/// when any slot is missing or unusable under its frozen rule.
+/// Load one resolved offset into `out` (1), or refuse (0) when
+/// the slot is missing or unusable under its shared rule.
 #[inline(never)]
-fn mv_offs(out: &mut [u64; 5]) -> u64 {
-    for i in 0..5u32 {
-        let off = match MV_BF_OFFS.get_ptr(i) {
-            Some(slot) => unsafe { *slot },
-            None => {
-                mv_count(MV_BF_IDENTITY_FAILURE);
-                return 0;
-            }
-        };
-        let usable = if i == 0 {
-            mv_lt_birth_offset_usable(off)
-        } else {
-            mv_bf_member_offset_usable(off)
-        };
-        if !usable {
+fn mv_off(slot: u32, out: &mut u64) -> u64 {
+    let off = match MV_BF_OFFS.get_ptr(slot) {
+        Some(off) => unsafe { *off },
+        None => {
             mv_count(MV_BF_IDENTITY_FAILURE);
             return 0;
         }
-        out[i as usize] = off;
+    };
+    if !mv_bf_offset_usable(slot, off) {
+        mv_count(MV_BF_IDENTITY_FAILURE);
+        return 0;
+    }
+    *out = off;
+    1
+}
+
+/// Load the five identity offsets into `out` (1), or refuse (0).
+#[inline(never)]
+fn mv_offs(out: &mut [u64; 5]) -> u64 {
+    for i in 0..5u32 {
+        if mv_off(i, &mut out[i as usize]) == 0 {
+            return 0;
+        }
     }
     1
 }
@@ -649,18 +644,22 @@ fn mv_file_ino(file: u64, offs: &[u64; 5], ino_out: &mut u64) -> u64 {
     }
 }
 
-/// Read `ino` through a `dentry -> inode -> ino` chain (the
-/// release dentry argument): 1 with the output set, 0 on any
-/// failure. The `d_inode` head offset is fixed BTF structure.
+/// Read `ino` through the `dentry -> d_fsdata -> file -> inode
+/// -> ino` chain (the release dentry argument): 1 with the output
+/// set, 0 on any failure. At release fexit `d_inode` is already
+/// NULL, so `d_fsdata` (the dma_buf) is the only live first hop.
 #[inline(never)]
 fn mv_dentry_ino(dentry: u64, offs: &[u64; 5], ino_out: &mut u64) -> u64 {
     if dentry == 0 {
         return 0;
     }
+    // Inline range bound (see mv_db_ino_tag).
+    let mut off = 0u64;
+    if mv_off(MV_BF_SLOT_FSDATA, &mut off) == 0 || off >= MV_BF_OFF_MAX {
+        return 0;
+    }
     let db = match unsafe {
-        bpf_probe_read_kernel(
-            (dentry as *const u8).add(MV_BF_DENTRY_FSDATA_OFF as usize) as *const u64,
-        )
+        bpf_probe_read_kernel((dentry as *const u8).add(off as usize) as *const u64)
     } {
         Ok(db) if db != 0 => db,
         _ => return 0,
@@ -669,18 +668,19 @@ fn mv_dentry_ino(dentry: u64, offs: &[u64; 5], ino_out: &mut u64) -> u64 {
     mv_db_ino_tag(db, offs, ino_out, &mut tag)
 }
 
-/// Read the `dmabuf` head field of one attachment: 1 with the
-/// output set, 0 on failure. The field is first in the struct.
+/// Read the `dmabuf` field of one attachment: 1 with the output
+/// set, 0 on failure.
 #[inline(never)]
 fn mv_attach_db(attach: u64, db_out: &mut u64) -> u64 {
     if attach == 0 {
         return 0;
     }
-    match unsafe {
-        bpf_probe_read_kernel(
-            (attach as *const u8).add(MV_BF_ATTACH_DMABUF_OFF as usize) as *const u64,
-        )
-    } {
+    // Inline range bound (see mv_db_ino_tag).
+    let mut off = 0u64;
+    if mv_off(MV_BF_SLOT_ATTACH_DMABUF, &mut off) == 0 || off >= MV_BF_OFF_MAX {
+        return 0;
+    }
+    match unsafe { bpf_probe_read_kernel((attach as *const u8).add(off as usize) as *const u64) } {
         Ok(db) if db != 0 => {
             *db_out = db;
             1
@@ -1121,10 +1121,11 @@ fn mv_ioctl_exit(cmd: u32, arg: u64, ret: i64) {
     // result; an unreadable struct on a successful return
     // still emits with aux 0 (the join stays unlinked).
     let mut aux = 0u32;
-    if !failed {
-        if let Ok(fd) = unsafe {
-            bpf_probe_read_user((arg as *const u8).add(MV_BF_ALLOC_FD_OFF as usize) as *const u32)
-        } {
+    let mut fd_off = 0u64;
+    if !failed && mv_off(MV_BF_SLOT_HEAP_FD, &mut fd_off) != 0 && fd_off < MV_BF_OFF_MAX {
+        if let Ok(fd) =
+            unsafe { bpf_probe_read_user((arg as *const u8).add(fd_off as usize) as *const u32) }
+        {
             aux = fd;
         }
     }
@@ -2107,7 +2108,13 @@ pub unsafe extern "C" fn mv_bf_iter(ctx: *mut core::ffi::c_void) -> i32 {
     if mv_db_ino_tag(db, &offs, &mut ino, &mut tag) == 0 {
         return 0;
     }
-    let size = match unsafe { bpf_probe_read_kernel(db as *const u64) } {
+    let mut off = 0u64;
+    if mv_off(MV_BF_SLOT_SIZE, &mut off) == 0 || off >= MV_BF_OFF_MAX {
+        return 0;
+    }
+    let size = match unsafe {
+        bpf_probe_read_kernel((db as *const u8).add(off as usize) as *const u64)
+    } {
         Ok(size) => size,
         Err(_) => return 0,
     };

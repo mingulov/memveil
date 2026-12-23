@@ -2957,6 +2957,70 @@ pub fn resolve_btf_enumerator(data: &[u8], enum_name: &str, name: &str) -> BtfRe
     out
 }
 
+/// One member-offset requirement: the BTF struct, member,
+/// and expected bit size for one probe offset.
+pub struct MemberNeed {
+    /// BTF struct name.
+    pub aggregate: &'static str,
+    /// Member name.
+    pub member: &'static str,
+    /// Expected member bit size.
+    pub bits: i64,
+}
+
+/// Why the probe offsets did not resolve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffsetRefusal {
+    /// True when the BTF itself was not usable.
+    pub unknown: bool,
+    /// What is missing, by name.
+    pub reason: String,
+}
+
+impl OffsetRefusal {
+    /// A refusal of `source` that names `what` is missing.
+    pub(crate) fn new(source: &str, unknown: bool, what: String) -> Self {
+        Self {
+            unknown,
+            reason: format!("{source} offsets unavailable: {what}"),
+        }
+    }
+}
+
+/// Resolve one member offset for `source` from BTF data, or name what
+/// is missing. The member must exist with the expected bit size at a
+/// byte offset that the probe accepts.
+pub fn resolve_member(
+    data: &[u8],
+    source: &str,
+    need: &MemberNeed,
+    usable: impl Fn(u64) -> bool,
+) -> Result<u64, OffsetRefusal> {
+    let refuse = |unknown, what: String| OffsetRefusal::new(source, unknown, what);
+    let name = format!("{}.{}", need.aggregate, need.member);
+    let resolved = resolve_btf_member(data, need.aggregate, need.member);
+    if resolved.ambiguous {
+        return Err(refuse(false, format!("{name} ambiguous")));
+    }
+    if !resolved.ok {
+        return Err(refuse(true, resolved.message));
+    }
+    if resolved.bitfield {
+        return Err(refuse(false, format!("{name} is a bitfield")));
+    }
+    if !resolved.found {
+        return Err(refuse(false, format!("{name} not found")));
+    }
+    if resolved.bit_size != need.bits {
+        return Err(refuse(false, format!("{name} size {}", resolved.bit_size)));
+    }
+    let offset = u64::try_from(resolved.bit_offset / 8).unwrap_or(u64::MAX);
+    if resolved.bit_offset % 8 != 0 || !usable(offset) {
+        return Err(refuse(false, format!("{name} offset unusable")));
+    }
+    Ok(offset)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

@@ -280,15 +280,15 @@ def test_directmap_charge_counts_array_keys():
 
 def test_buffers_charge_counts_array_keys():
     # The frozen formula charges keys and values: the fixed
-    # ten-map buffers object declares 9,339,236 non-per-CPU
+    # ten-map buffers object declares 9,339,284 non-per-CPU
     # bytes (control 52 + counts 240 + sequence key 4 +
     # tasks 196,608 + ops 294,912 + bufs 196,608 + edges
-    # 163,840 + pending 98,304 + ring 8,388,608 + offs 60)
+    # 163,840 + pending 98,304 + ring 8,388,608 + offs 108)
     # plus 8 per possible CPU.
     section = execution()
     rule = section["reservations"]["aggregate_memory"]
     current = rule["current"]
-    assert current["buffers_maps_nonpercpu"] == 9339236, rule
+    assert current["buffers_maps_nonpercpu"] == 9339284, rule
     assert current["buffers_percpu_bytes_per_cpu"] == 8, rule
 
 

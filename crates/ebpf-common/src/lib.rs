@@ -2191,18 +2191,32 @@ pub const MV_BF_OFF_GENERATION: usize = 52;
 pub const MV_BF_OFF_AUX: usize = 60;
 pub const MV_BF_OFF_RESULT: usize = 64;
 pub const MV_BF_OFF_RESERVED0: usize = 68;
-/// Ceiling for a usable buffers member byte offset
-/// (slots 1-4): below 4096 and 8-aligned. Slot 0 (birth)
-/// uses the shared [`mv_lt_birth_offset_usable`] instead.
+/// `mv_bf_offs` slot of `dentry.d_fsdata`.
+pub const MV_BF_SLOT_FSDATA: u32 = 5;
+/// `mv_bf_offs` slot of `dma_buf_attachment.dmabuf`.
+pub const MV_BF_SLOT_ATTACH_DMABUF: u32 = 6;
+/// `mv_bf_offs` slot of `dma_heap_allocation_data.fd`.
+pub const MV_BF_SLOT_HEAP_FD: u32 = 7;
+/// `mv_bf_offs` slot of `dma_buf.size`.
+pub const MV_BF_SLOT_SIZE: u32 = 8;
+/// Number of `mv_bf_offs` slots.
+pub const MV_BF_OFFSETS: usize = 9;
+/// Ceiling for a usable buffers member byte offset.
 pub const MV_BF_OFF_MAX: u64 = 4096;
 
-/// True when a buffers member byte offset (slots 1-4) is
+/// True when the byte offset in one `mv_bf_offs` slot is
 /// usable: the one shared definition admission preflight
 /// and the probe both enforce, so no accepted offset is
-/// one the probe rejects.
+/// one the probe rejects. Slot 0 (birth) uses the shared
+/// [`mv_lt_birth_offset_usable`]; the returned fd is 4 bytes
+/// wide, all others are 8.
 #[inline(always)]
-pub const fn mv_bf_member_offset_usable(off: u64) -> bool {
-    off < MV_BF_OFF_MAX && off & 7 == 0
+pub const fn mv_bf_offset_usable(slot: u32, off: u64) -> bool {
+    match slot {
+        0 => mv_lt_birth_offset_usable(off),
+        MV_BF_SLOT_HEAP_FD => off < MV_BF_OFF_MAX && off & 3 == 0,
+        _ => off < MV_BF_OFF_MAX && off & 7 == 0,
+    }
 }
 
 /// Retained ioctl operation: exactly 40 bytes, `repr(C)`,
@@ -4150,15 +4164,26 @@ mod tests {
 
     #[test]
     fn bf_member_offset_usability_pins_values() {
-        // Usable iff below 4096 and 8-aligned. The frozen
-        // 7.2.13 slot values [8, 64, 32, 64] all pass.
+        // Usable iff below 4096 and aligned to the member.
         assert_eq!(MV_BF_OFF_MAX, 4096);
         for off in [1, 2, 4, 12, 20, 4096, 4104, u64::MAX] {
-            assert!(!mv_bf_member_offset_usable(off), "{off} unusable");
+            assert!(!mv_bf_offset_usable(1, off), "{off} unusable");
+            assert!(!mv_bf_offset_usable(MV_BF_SLOT_SIZE, off), "{off} unusable");
         }
         for off in [0, 8, 32, 64, 4088] {
-            assert!(mv_bf_member_offset_usable(off), "{off} usable");
+            assert!(mv_bf_offset_usable(1, off), "{off} usable");
+            assert!(mv_bf_offset_usable(MV_BF_SLOT_SIZE, off), "{off} usable");
         }
+        // The fd is 4 bytes wide; a birth is never at byte 0.
+        for (off, usable) in [(0, true), (8, true), (12, true), (10, false), (4096, false)] {
+            assert_eq!(
+                mv_bf_offset_usable(MV_BF_SLOT_HEAP_FD, off),
+                usable,
+                "{off}"
+            );
+        }
+        assert!(!mv_bf_offset_usable(0, 0));
+        assert!(mv_bf_offset_usable(0, 8));
     }
 
     fn bf_export_bytes() -> [u8; MV_BF_LEN] {
