@@ -207,7 +207,7 @@ the same:
 | `names-refused-by-the-kernel` | This kernel does not let the recorder read call stacks here. |
 | `stack-not-read` | The call stack could not be read for this share. |
 | `stack-not-kept` | More than 1024 different call stacks were seen, or this one could not be read back. |
-| `direct-caller-not-known` | The function that called for the share itself could not be proved from the stack. No function further up is named instead. |
+| `direct-caller-not-known` | The function that called for the share itself could not be proved from the stack. No function further up is named instead. This also happens when another tracer hooks the return of the same function (function graph tracing, a kretprobe), or with a very low `kernel.perf_event_max_stack`. |
 | `stack-too-deep` | The stack has more callers than are read: 16, or fewer with a low `kernel.perf_event_max_stack`. The first module can be beyond them. |
 | `symbol-not-found` | A caller has no name in the kernel's symbol table. |
 | `name-not-plain` | A name has unusual characters or is too long. |

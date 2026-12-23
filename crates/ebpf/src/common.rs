@@ -132,7 +132,8 @@ pub unsafe fn func_arg_cnt(ctx: *mut c_void) -> i64 {
 
 /// Return address into the direct caller of the traced function, for a
 /// function with two arguments; zero when it cannot be proved. `frames` is
-/// what `bpf_get_stack` gave this program.
+/// what `bpf_get_stack` gave this program. An exit program of the same function
+/// has to be attached before this one, see `mv_direct_caller`.
 ///
 /// # Safety
 ///
@@ -140,7 +141,7 @@ pub unsafe fn func_arg_cnt(ctx: *mut c_void) -> i64 {
 #[inline(always)]
 pub unsafe fn direct_caller<const N: usize>(ctx: *mut c_void, frames: &[u64; N]) -> u64 {
     let func = unsafe { aya_ebpf::helpers::generated::bpf_get_func_ip(ctx) };
-    // Behind the two arguments and one more slot, see `mv_direct_caller`.
+    // Behind the two arguments and the slot for the return value.
     let above = unsafe { (ctx as *const u64).add(3) } as *const [u64; 3];
     let above = match unsafe { aya_ebpf::helpers::bpf_probe_read_kernel(above) } {
         Ok(above) => above,
