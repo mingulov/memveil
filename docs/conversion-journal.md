@@ -371,7 +371,8 @@ requests. `exits` counts typed exits in the observation epoch before transport;
 `matched_results` and `unmatched_exits` partition their observed pairing result.
 `censored` counts admitted operations known unresolved/poisoned at the terminal
 cut; it is null when not observable, including a progressing open checkpoint.
-`ring_drops` measures failed reservations, `invalid_records` rejected decoding,
+`ring_drops` measures failed reservations, `invalid_records` the records that were
+read but not stored (decoding rejected them, or the capture had no room left),
 and `missed_callbacks` only an independently observable callback-loss source.
 A per-CPU wire sequence advances before each result's reservation attempt, so
 loss can leave gaps; persisted session sequence advances only after successful

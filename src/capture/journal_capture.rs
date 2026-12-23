@@ -194,7 +194,7 @@ pub struct JournalCapture {
     pub session: JournalSession,
     /// Observed capture start on the capture clock.
     pub capture_start: u64,
-    /// Wire/window/sequence refusals so far.
+    /// Wire/window/sequence refusals and unstored records so far.
     pub invalid_records: u64,
     /// Skipped per-CPU transport sequences so far.
     pub sequence_gaps: u64,
@@ -280,7 +280,7 @@ impl JournalCapture {
         let result = match self.consume_inner(raw, observation_cut) {
             Ok(result) => result,
             Err(_) => {
-                self.invalid_records = self.invalid_records.saturating_add(1);
+                self.not_stored();
                 return Err(ValidationError::new(
                     "journal",
                     "invalid wire/window/sequence",
@@ -292,6 +292,11 @@ impl JournalCapture {
         }
         let profile = self.session.profile_id.clone();
         normalize_journal_event(&result, session_id, &profile)
+    }
+
+    /// Count one record that was read but not stored.
+    pub fn not_stored(&mut self) {
+        self.invalid_records = self.invalid_records.saturating_add(1);
     }
 
     /// Decode, admit, and sequence-check one raw wire record.

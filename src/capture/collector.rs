@@ -2078,26 +2078,33 @@ impl Collector {
             self.fail("error".to_string());
             return "error-path".to_string();
         }
-        let mut event = match self
+        match self
             .journal_data
             .consume(&polled.data, &self.session_id, now + 1)
         {
-            Ok(event) => event,
+            Ok(event) => self.store_journal(event, writer),
             Err(_) => {
                 self.fail("error".to_string());
-                return "error-path".to_string();
+                "error-path".to_string()
             }
-        };
+        }
+    }
+
+    /// Append one journal event; "" when stored. One that is not
+    /// stored counts as an invalid record: evidence is missing.
+    fn store_journal<W: WriterSource>(&mut self, mut event: Event, writer: &mut W) -> String {
         event.seq = self.next_seq;
         let line = match encode_event_line(&event) {
             Ok(line) => line,
             Err(_) => {
+                self.journal_data.not_stored();
                 self.fail("error".to_string());
                 return "error-path".to_string();
             }
         };
         let wrote = writer.append(&line);
         if !wrote.ok {
+            self.journal_data.not_stored();
             if wrote.kind == "refused" {
                 self.latch("size_limit".to_string());
                 return "closed".to_string();
@@ -2206,32 +2213,9 @@ impl Collector {
                     break;
                 }
             };
-            let mut event = event;
-            event.seq = self.next_seq;
-            let line = match encode_event_line(&event) {
-                Ok(line) => line,
-                Err(_) => {
-                    self.fail("error".to_string());
-                    break;
-                }
-            };
-            let wrote = writer.append(&line);
-            if !wrote.ok {
-                if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                    self.result_state = "unfinalizable".to_string();
-                } else if wrote.kind == "refused" {
-                    self.latch("size_limit".to_string());
-                } else {
-                    self.fail("error".to_string());
-                }
+            if !self.store_journal(event, writer).is_empty() {
                 break;
             }
-            self.next_seq += 1;
-            self.account_line(&line, "transition_result");
-            if event.ts_ns > self.max_persisted_ts {
-                self.max_persisted_ts = event.ts_ns;
-            }
-            self.tap_journal_corroboration();
         }
         let final_counters = journal.counters();
         self.journal_counts = final_counters.values.clone();
