@@ -7,8 +7,8 @@
 # above except publishing. Only a pushed tag can publish.
 #
 # Trust rule: checkouts persist no credentials; gh carries its own
-# GH_TOKEN. A tag must be annotated, equal v<Cargo version>, and
-# name the hash of the program this workflow then builds.
+# GH_TOKEN. A tag must be annotated, equal v<Cargo version>, sit on
+# main, and name the hash of the program this workflow then builds.
 name: release
 
 on:
@@ -49,6 +49,8 @@ jobs:
           VERSION=$(grep -m1 '^version = ' Cargo.toml \
             | cut -d'"' -f2)
           test -n "$VERSION"
+          python3 scripts/release-rules.py notes "v$VERSION" \
+            "$GITHUB_REPOSITORY" docs/release-notes.md > /dev/null
           case "$GITHUB_EVENT_NAME:$GITHUB_REF_TYPE" in
             push:tag)
               test "v$VERSION" = "$GITHUB_REF_NAME" \
@@ -58,6 +60,10 @@ jobs:
               test "$(git cat-file -t "$GITHUB_REF")" = tag \
                 || { echo "refusing a tag without a message"; exit 1; }
               test "$HEAD" = "$(git rev-parse "$GITHUB_REF^{commit}")"
+              git fetch --no-tags origin \
+                +refs/heads/main:refs/remotes/origin/main
+              git merge-base --is-ancestor "$HEAD" refs/remotes/origin/main \
+                || { echo "refusing a tag that is not on main"; exit 1; }
               git for-each-ref --format='%(contents)' "$GITHUB_REF" \
                 | python3 scripts/release-rules.py program-hash
               ;;
@@ -308,7 +314,8 @@ jobs:
               echo
               echo "Verify a downloaded asset with \`gh attestation verify <file> --repo $GITHUB_REPOSITORY --source-ref $GITHUB_REF\`."
               echo
-              cat docs/release-notes.md
+              python3 scripts/release-rules.py notes "$tag" \
+                "$GITHUB_REPOSITORY" docs/release-notes.md
             } > "$scratch/notes"
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --draft "${pre[@]}" --title "MemVeil $VERSION" \

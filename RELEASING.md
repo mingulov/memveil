@@ -76,9 +76,9 @@ not replaced. See [the portable quickstart](docs/portable-quickstart.md).
 
 Every release records `git rev-parse HEAD` plus tree-clean,
 refuses on dirty, and rebuilds fresh. The workflow enforces
-it hosted (clean checkout, annotated tag equal to `v<Cargo version>`,
-a fresh target dir, the program hash in the tag message); the operator enforces it locally
-before tagging:
+it hosted (clean checkout, annotated tag equal to `v<Cargo version>` on a
+commit of `main`, a fresh target dir, the program hash in the tag message); the
+operator enforces it locally before tagging:
 
 ```sh
 git rev-parse HEAD
@@ -86,7 +86,9 @@ test -z "$(git status --porcelain)" || echo "REFUSING: dirty tree"
 grep -m1 '^version = ' Cargo.toml
 ```
 
-Tag only the verified commit on main, with matching `Cargo.toml` version.
+Tag exactly the commit of the verified candidate, and only on main, with
+matching `Cargo.toml` version. The workflow refuses a tag on a commit that is
+not on main.
 Never move an existing tag. The publish job can resume an unpublished
 draft only if the entire asset list and exact bytes match its staged
 payload. It never replaces assets or edits a published release. If a
@@ -100,7 +102,8 @@ same build artifact.
    (plus `Cargo.lock`) and the `Version:` tag in
    `packaging/rpm/memveil.spec` (the packager refuses a
    mismatch), release notes in `docs/release-notes.md`,
-   everything green on CI.
+   everything green on CI. The release page shows only the section
+   `## X.Y.Z` of that file; the workflow stops without one.
 2. Apply the light rule above on the release commit.
 3. Run the candidate workflow on that commit and test its program. Then make
    an annotated tag whose message holds the program line, and push it with an

@@ -11,17 +11,23 @@
         Read a tag message on stdin and print the hash in its one
         "program-sha256: HEX" line. With PROGRAM, also refuse
         unless that file has this hash.
+    release-rules.py notes TAG REPOSITORY FILE
+        Print this version's section of FILE for the release page,
+        with links that work outside the repository. A pre-release
+        without a section of its own gets the one of its version.
 
 Exit 0 when the rule holds, 1 with the reason when it does not.
 """
 
 import hashlib
 import os
+import posixpath
 import re
 import sys
 
 TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?")
 HASH_LINE = re.compile(r"program-sha256: ([0-9a-f]{64})")
+LINK = re.compile(r"\]\((?![a-z][a-z0-9+.-]*:)([^)\s]+)")
 SUMS_LINE = re.compile(r"([0-9a-f]{64})  ([^/\s]+)")
 
 
@@ -96,6 +102,31 @@ def program_hash(message):
     return match.group(1)
 
 
+def notes(tag, repository, text):
+    """One version's notes, each relative link made absolute."""
+    prerelease(tag)
+    version = tag[1:]
+    for name in (version, version.split("-")[0]):
+        found = re.findall(r"^## %s(?: [^\n]*)?\n(.*?)(?=^## |\Z)" % re.escape(name),
+                           text, re.M | re.S)
+        if len(found) > 1:
+            refuse("more than one section for " + name)
+        if found and found[0].strip():
+            break
+    else:
+        refuse("no release notes for " + version)
+
+    def absolute(match):
+        path, mark, anchor = match.group(1).partition("#")
+        path = posixpath.normpath("docs/" + (path or "release-notes.md"))
+        if path.startswith("../"):
+            refuse("link leaves the repository: " + match.group(1))
+        return "](https://github.com/%s/blob/%s/%s" % (
+            repository, tag, path + mark + anchor)
+
+    return LINK.sub(absolute, found[0]).strip()
+
+
 def main(argv):
     command, args = (argv[0] if argv else ""), argv[1:]
     if command == "check-assets" and len(args) == 2:
@@ -107,6 +138,9 @@ def main(argv):
         if args and sha256(args[0]) != named:
             refuse("the built program differs from the one the tag names")
         print(named)
+    elif command == "notes" and len(args) == 3:
+        with open(args[2], encoding="utf-8") as handle:
+            print(notes(args[0], args[1], handle.read()))
     else:
         refuse("unknown command; see the docstring")
 
