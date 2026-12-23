@@ -20,10 +20,10 @@
 //! Presence (`swap_presence`) and protection
 //! (`backing_protection`) stay separate fields: the positive
 //! backing value needs every persistent branch to report its
-//! encryption layer, the resolved-negative value needs every
-//! branch resolved with none observed, and mixed, denied,
-//! unresolved, unsupported, or unproved branches keep the
-//! aggregate unknown while retaining each branch's fact.
+//! encryption layer, the negative value needs one branch with
+//! an open path, and otherwise denied, unresolved, unsupported,
+//! or unproved branches keep the aggregate unknown. Each
+//! branch keeps its own fact.
 
 use super::dm_table::{Layer, TableSource, tables};
 use super::evidence::{
@@ -1111,15 +1111,12 @@ fn finish_walk(
     if let Some(reason) = &walk.failure {
         return branch_of(source, String::new(), "unknown", reason);
     }
+    // An open path decides, whatever is beside it.
     let open = paths.plain || paths.null_cipher;
-    if paths.encrypted && open {
-        return branch_of(source, String::new(), "unknown", "mixed");
-    }
-    // An open path is known, whatever is beside it.
     if paths.unread && !open {
         return branch_of(source, device, "unknown", "cipher_not_read");
     }
-    if paths.encrypted {
+    if paths.encrypted && !open {
         return branch_of(source, device, "encrypted", "");
     }
     if zram_leaf {
@@ -1293,38 +1290,31 @@ pub(super) fn resolve_branch(
 /// RAM-only zram branches carry no persistent backing and
 /// stay out of the aggregate while retaining their facts; a
 /// table of only those reports a null backing with
-/// `memory_only_no_writeback`. Otherwise the first unknown
-/// branch in file order decides the cause, an
-/// encrypted/unencrypted split reports `mixed`, and only a
-/// unanimous resolved table asserts either direction.
+/// `memory_only_no_writeback`. Otherwise one open branch
+/// decides, then the first unknown branch in file order, and
+/// only a table of encrypted branches reports encryption.
 fn aggregate_backing(branches: &[PreflightSwapBranch]) -> (String, String) {
-    let mut encrypted = false;
-    let mut negative = false;
+    let mut unknown = None;
     let mut persistent = false;
     for branch in branches {
         if branch.verdict == "memory_only" {
             continue;
         }
         persistent = true;
-        if branch.verdict == "unknown" {
-            return ("unknown".to_string(), branch.reason.clone());
+        if branch.verdict == "no_encryption_observed" {
+            return ("no_guest_encryption_observed".to_string(), String::new());
         }
-        if branch.verdict == "encrypted" {
-            encrypted = true;
-        } else if branch.verdict == "no_encryption_observed" {
-            negative = true;
+        if branch.verdict != "encrypted" && unknown.is_none() {
+            unknown = Some(branch.reason.clone());
         }
     }
     if !persistent {
         return (String::new(), "memory_only_no_writeback".to_string());
     }
-    if encrypted && negative {
-        return ("unknown".to_string(), "mixed".to_string());
+    match unknown {
+        Some(reason) => ("unknown".to_string(), reason),
+        None => ("kernel_reports_encrypted".to_string(), String::new()),
     }
-    if encrypted {
-        return ("kernel_reports_encrypted".to_string(), String::new());
-    }
-    ("no_guest_encryption_observed".to_string(), String::new())
 }
 
 /// Collect swap presence, zswap state, and backing protection.
@@ -1528,6 +1518,16 @@ mod tests {
             swap_on(&tmp, &tables, 3),
             verdict(open, "null_cipher", "dev:dm-3")
         );
+        // Beside a real cipher too.
+        mapper(&tmp, 4, "LVM-span", &["dm-0", "dm-1", "sda"]);
+        let sealed = ("252:0".to_string(), Layer::Encrypts);
+        let tables: Tables = [sealed, ("252:1".to_string(), Layer::NullCipher)].into();
+        assert_eq!(swap_on(&tmp, &tables, 2), verdict(open, "", "dev:dm-2"));
+        assert_eq!(
+            swap_on(&tmp, &tables, 3),
+            verdict(open, "null_cipher", "dev:dm-3")
+        );
+        assert_eq!(swap_on(&tmp, &tables, 4), verdict(open, "", "dev:dm-4"));
         // Beside a real cipher the unread one stays unread.
         let tables: Tables = [("252:1".to_string(), Layer::Encrypts)].into();
         let unread = verdict("unknown", "cipher_not_read", "dev:dm-3");
@@ -1847,8 +1847,15 @@ mod tests {
         );
         assert_eq!(
             aggregate_backing(&[enc.clone(), neg.clone()]),
-            ("unknown".to_string(), "mixed".to_string())
+            ("no_guest_encryption_observed".to_string(), String::new())
         );
+        // An open swap area decides beside one that was not judged too.
+        for both in [[unk.clone(), neg.clone()], [neg.clone(), unk.clone()]] {
+            assert_eq!(
+                aggregate_backing(&both),
+                ("no_guest_encryption_observed".to_string(), String::new())
+            );
+        }
         assert_eq!(
             aggregate_backing(&[enc, unk.clone()]),
             ("unknown".to_string(), "denied".to_string())
@@ -1924,8 +1931,9 @@ mod tests {
         let tail = &swap.branches[64];
         assert_eq!(tail.source, "unassessed");
         assert_eq!(tail.reason, "truncated");
-        assert_eq!(swap.backing_protection, "unknown");
-        assert_eq!(swap.backing_reason, "truncated");
+        // The open areas decide; the cut keeps its own line.
+        assert_eq!(swap.backing_protection, "no_guest_encryption_observed");
+        assert_eq!(swap.backing_reason, "");
     }
 
     #[test]
@@ -1987,9 +1995,9 @@ mod tests {
     }
 
     #[test]
-    fn fanout_mixed_paths_report_unknown() {
+    fn fanout_with_an_open_path_is_not_encrypted() {
         // One dm-crypt slave plus one plain slave under an
-        // unencrypted parent is mixed, never encrypted.
+        // unencrypted parent: the plain one decides.
         let tmp = tree();
         std::fs::create_dir_all(tmp.path().join("sys/block/dm-2/dm")).expect("dm");
         std::fs::write(tmp.path().join("sys/block/dm-2/dev"), b"252:2\n").expect("dev");
@@ -2015,9 +2023,9 @@ mod tests {
                 deleted: false,
             },
         );
-        assert_eq!(branch.verdict, "unknown");
-        assert_eq!(branch.reason, "mixed");
-        assert!(branch.device.is_empty());
+        assert_eq!(branch.verdict, "no_encryption_observed");
+        assert_eq!(branch.reason, "");
+        assert_eq!(branch.device, "dev:dm-2");
         // A crypt layer at the walked node itself still
         // covers every clean path below it.
         std::fs::write(
