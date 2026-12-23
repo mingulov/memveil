@@ -280,8 +280,10 @@ struct MemWriter {
     session_bytes: Vec<u8>,
     finalized: bool,
     committed: u64,
-    /// 1-based append ordinal that fails fatal; 0 never fails.
+    /// 1-based append ordinal that fails; 0 never fails.
     fail_append_at: u64,
+    /// Kind of that failure.
+    fail_kind: &'static str,
     /// Total append/append_closing calls observed.
     appends: u64,
     /// Discard calls observed.
@@ -297,6 +299,7 @@ impl MemWriter {
             finalized: false,
             committed: 0,
             fail_append_at: 0,
+            fail_kind: "fatal",
             appends: 0,
             discards: 0,
         }
@@ -317,8 +320,8 @@ impl WriterSource for MemWriter {
         if self.fail_append_at != 0 && self.appends == self.fail_append_at {
             return AppendOut {
                 ok: false,
-                kind: "fatal".to_string(),
-                message: "scripted close-drain fault".to_string(),
+                kind: self.fail_kind.to_string(),
+                message: "scripted append fault".to_string(),
             };
         }
         self.lines.push(line.to_vec());
@@ -1339,6 +1342,37 @@ fn journal_only_collection_uses_no_attempt_source() {
     assert!(order("open") < order("close-admission"));
     assert!(order("close-admission") < order("detach"));
     assert!(order("detach") < order("release"));
+}
+
+/// Record `journal` with a writer that refuses the first line.
+fn refused_record_session(mut journal: impl JournalKernel) -> memveil::model::session::Session {
+    let mut writer = MemWriter::new();
+    writer.fail_append_at = 1;
+    writer.fail_kind = "refused";
+    let result = Collector::new(journal_only_config()).run_with_journal(
+        &mut ScriptKernel::new(),
+        &mut journal,
+        &mut memveil::capture::lifetimes::FixtureLifetimes::new(Vec::new(), Vec::new()),
+        &mut memveil::capture::dma::FixtureDma::new(Vec::new(), Vec::new()),
+        &mut memveil::capture::buffers::FixtureBuffers::new(Vec::new(), Vec::new(), Vec::new()),
+        &mut ScriptClock::new(1000, 100_000_000),
+        &mut ScriptSignal,
+        &mut writer,
+    );
+    assert!(writer.finalized, "{}", result.diagnostic);
+    assert_eq!(writer.lines.len(), 0);
+    parse_session(&writer.session_bytes).expect("session parses")
+}
+
+/// A record that was read but not stored is missing evidence.
+#[test]
+fn a_record_the_writer_refuses_is_counted() {
+    for (when, session) in [
+        ("recording", refused_record_session(JournalFixture::new())),
+        ("closing", refused_record_session(DrainEmitJournal::new())),
+    ] {
+        assert_eq!(session.journal.losses(), [("invalid_records", 1)], "{when}");
+    }
 }
 
 #[test]
