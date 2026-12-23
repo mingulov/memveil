@@ -138,6 +138,14 @@ fn recorded_refusal(session: &Session) -> Option<&'static str> {
         })
 }
 
+/// Size of the one bounce pool that a finished closing sweep found.
+pub(crate) fn pool_pages(session: &Session) -> Option<u64> {
+    match recorded_refusal(session) {
+        Some(_) => None,
+        None => closing_sweep(session)?.pool.1,
+    }
+}
+
 /// SNP under a Hyper-V paravisor also says `sev_snp`; only the cell tells.
 pub(crate) fn identified_snp(session: &Session) -> bool {
     session.env_mode == "sev_snp"

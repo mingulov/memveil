@@ -7,6 +7,7 @@
 
 pub mod attempts;
 pub(crate) mod buffer_residency;
+pub(crate) mod changes;
 pub mod diagnostics;
 pub mod engine;
 pub mod exposure_compare;

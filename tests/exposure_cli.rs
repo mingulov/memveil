@@ -1615,6 +1615,72 @@ fn event_counts_keep_the_strict_rule() {
     }
 }
 
+fn run_since(words: &[&std::ffi::OsStr]) -> (Option<i32>, String, String) {
+    let out = Command::new(bin())
+        .arg("report")
+        .args(words)
+        .output()
+        .expect("runs");
+    let text = |raw: Vec<u8>| String::from_utf8(raw).expect("UTF-8");
+    (out.status.code(), text(out.stdout), text(out.stderr))
+}
+
+#[test]
+fn report_since_says_what_changed() {
+    let old = mint_compare_capture("since-a", false, true, |_| ());
+    let release = |s: &mut Session| {
+        let mut items = s.evidence.iter_mut();
+        let item = items.find(|e| e.source == "kernel.release");
+        item.expect("release").interpretation = "9.9.9-later".to_string();
+    };
+    let new = mint_compare_capture("since-b", false, true, release);
+    let since = std::ffi::OsStr::new("--since");
+    let strict = std::ffi::OsStr::new("--strict");
+    let (code, text, err) = run_since(&[since, old.as_os_str(), new.as_os_str()]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{text}");
+    assert!(text.starts_with("earlier: w-since-a, "), "{text}");
+    assert!(text.contains("\nlater: w-since-b, "), "{text}");
+    assert!(text.contains("\nCHANGED SINCE LAST\n"), "{text}");
+    assert!(text.contains(" -> 9.9.9-later\n"), "{text}");
+    // Recorded before these facts were: unknown, never the same.
+    assert!(text.contains("platform       unknown"), "{text}");
+    assert!(text.contains("configuration  unknown"), "{text}");
+    let (code, same, _) = run_since(&[new.as_os_str(), strict, since, old.as_os_str()]);
+    assert_eq!((code, same), (Some(4), text));
+}
+
+#[test]
+fn report_since_refuses_what_it_cannot_compare() {
+    let old = mint_compare_capture("refuse-a", false, true, |_| ());
+    let bare = mint_compare_capture("refuse-b", false, false, |_| ());
+    let other = mint_compare_capture("refuse-c", false, true, |s| s.env_mode = "tdx".into());
+    let nowhere = old.join("nothing");
+    let (old, bare) = (old.as_os_str(), bare.as_os_str());
+    let word = std::ffi::OsStr::new;
+    let since = word("--since");
+    for (words, want) in [
+        (vec![since, old], "missing capture directory"),
+        (vec![since], "--since needs a capture directory"),
+        (vec![since, old, old, old], "too many arguments"),
+        (vec![since, old, since, old, old], "only once"),
+        (
+            vec![since, old, old, word("--assessment")],
+            "only with --strict",
+        ),
+        (vec![since, nowhere.as_os_str(), old], "earlier capture"),
+        (vec![since, old, nowhere.as_os_str()], "later capture"),
+        (vec![since, bare, old], "no verified metadata seal"),
+        (
+            vec![since, old, other.as_os_str()],
+            "different confidential modes",
+        ),
+    ] {
+        let (code, text, err) = run_since(&words);
+        assert_eq!((code, text.as_str()), (Some(2), ""), "{err}");
+        assert!(err.contains(want), "{want}: {err}");
+    }
+}
+
 // W7: unsettled, event-sealed-only, and point-sample absence
 // requests stay refused with exit 4 and no numeric delta.
 //

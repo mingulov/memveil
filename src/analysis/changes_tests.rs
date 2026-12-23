@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use crate::model::exposure::{BaselineSample, CoverageSource};
+use crate::model::session::EvidenceItem;
+use crate::model::sharing::{COMPARED, COMPLETE, INCOMPLETE_REASONS, SharedRange, Sharing};
+use PartChange::{Changed, Same, Unknown};
+
+type Edit = fn(&mut Session);
+
+fn row(source: &str, from: u64, to: u64) -> CoverageSource {
+    let mut row = CoverageSource {
+        source_id: source.into(),
+        capability: "census".into(),
+        profile_id: "fixture-1".into(),
+        subject_id: "guest-direct-map".into(),
+        platform_cell: "sev-snp".into(),
+        address_namespace: "guest_physical".into(),
+        phase: "observed".into(),
+        status: "available".into(),
+        reason: "none".into(),
+        window_start_ns: from,
+        window_end_ns: to,
+        ..CoverageSource::example()
+    };
+    for channel in &mut row.quality {
+        channel.status = "complete_for_scope".into();
+        channel.loss = None;
+    }
+    row
+}
+
+/// 1000 mapped pages: 70 in the pool of 64+6, 5 of DMA pools and 5 others.
+fn close() -> BaselineSample {
+    BaselineSample {
+        sample_id: "direct-map-close".into(),
+        source_id: "direct-map-census".into(),
+        start_time: 90,
+        end_time: 98,
+        scope: "guest-view".into(),
+        counts: [
+            ("direct-1g-leaves", 0),
+            ("direct-2m-leaves", 0),
+            ("direct-4k-slots", 1000),
+            ("direct-enc-marked-slots", 920),
+            ("direct-unmapped-slots", 0),
+            ("dma-pool-slots", 5),
+            ("image-shared-slots", 2),
+            ("pool-slots", 70),
+            ("shared-pool-slots", 70),
+        ]
+        .map(|(key, n)| (key.to_string(), n))
+        .to_vec(),
+        units: "count".into(),
+        visited: 1000,
+        returned: 1000,
+        bounded: false,
+        atomicity: "interval".into(),
+        quality: row("direct-map-census", 90, 98).quality,
+    }
+}
+
+fn set(s: &mut Session, key: &str, n: u64) {
+    let counts = &mut s.exposure.samples[0].counts;
+    counts.iter_mut().find(|(k, _)| k == key).unwrap().1 = n;
+}
+
+fn sharer(function: &str, module: Option<&str>) -> Option<Sharer> {
+    Some(Sharer {
+        function: function.into(),
+        module: module.map(str::to_string),
+        module_loaded_at_end: module.map(|_| true),
+        reason: NAMED.into(),
+    })
+}
+
+/// Shared by each caller: pages, and how many came back.
+fn sharing(calls: &[(u64, u64, Option<Sharer>)]) -> Sharing {
+    let ranges: Vec<_> = calls
+        .iter()
+        .enumerate()
+        .map(|(i, (pages, returned, sharer))| SharedRange {
+            range_id: format!("r-{}", i + 1),
+            pages: *pages,
+            returned_pages: *returned,
+            failed_pages: 0,
+            opened: (20, 21),
+            last_return: (*returned > 0).then_some((30, 31)),
+            sharer: sharer.clone(),
+        })
+        .collect();
+    let out = Sharing {
+        complete: true,
+        reason: COMPLETE.into(),
+        shared_pages: calls.iter().map(|c| c.0).sum(),
+        returned_pages: calls.iter().map(|c| c.1).sum(),
+        returned_unseen_pages: 0,
+        ranges,
+        crosscheck: "agrees".into(),
+        crosscheck_reason: COMPARED.into(),
+        crosscheck_pages: Some(0),
+    };
+    out.validate().expect("coherent");
+    out
+}
+
+/// A live SEV-SNP recording: its terminal state is never complete.
+fn guest() -> Session {
+    let mut out = Session {
+        session_id: "fixture".into(),
+        has_boot_id: true,
+        boot_id: "boot-1".into(),
+        finalized: true,
+        window_start_ns: 1,
+        window_end_ns: 100,
+        env_mode: "sev_snp".into(),
+        env_detection: "kernel_reported".into(),
+        has_exposure: true,
+        ..Session::default()
+    };
+    out.q_terminal.status = "partial".into();
+    for (source, text) in [
+        ("kernel.release", "7.0.0-1019-aws"),
+        ("kernel.build_id", "aa11"),
+        ("config.sha256", "cc33"),
+    ] {
+        out.evidence.push(EvidenceItem {
+            item_type: "provenance".into(),
+            source: source.into(),
+            interpretation: text.into(),
+        });
+    }
+    let calls = [
+        (2, 0, sharer("snp_msg_alloc", Some("sev_guest"))),
+        (4, 4, sharer("ena_setup", Some("ena"))),
+    ];
+    out.exposure.sources = vec![row("direct-map-census", 90, 98), row(SOURCE, 2, 99)];
+    out.exposure.samples = vec![close()];
+    out.exposure.sharing = Some(sharing(&calls));
+    out.exposure.guest_facts = Some(GuestFacts::example());
+    out
+}
+
+fn facts(s: &mut Session) -> &mut GuestFacts {
+    s.exposure.guest_facts.as_mut().unwrap()
+}
+
+/// What an edit of the later recording changes.
+fn after(edit: Edit) -> Changes {
+    let mut new = guest();
+    edit(&mut new);
+    changes(&guest(), &new).expect("comparable")
+}
+
+fn texts(part: &PartChange) -> Vec<&str> {
+    match part {
+        Changed(all) => all.iter().map(String::as_str).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn self_compare_of_live_census_is_zero_not_unavailable() {
+    let same = Changes {
+        platform: Same,
+        kernel: Same,
+        config: Same,
+        total: Same,
+        sharers: Same,
+    };
+    assert_eq!(after(|_| ()), same);
+}
+
+#[test]
+fn partial_close_sweep_stays_unavailable() {
+    let found = after(|s| s.exposure.sources[0].status = "partial".into());
+    assert_eq!(found.total, Unknown("sweep-incomplete"));
+    // Its pool size is not used either, and nothing else is withheld.
+    assert_eq!(found.config, Unknown("bounce-pool-size-not-recorded"));
+    assert_eq!((found.platform, found.kernel), (Same, Same));
+    assert_eq!(found.sharers, Same);
+}
+
+#[test]
+fn kernel_update_is_a_change_not_a_refusal() {
+    let found = after(|s| {
+        s.evidence[0].interpretation = "7.0.0-1021-aws".into();
+        s.evidence[1].interpretation = "bb22".into();
+    });
+    assert_eq!(texts(&found.kernel), ["7.0.0-1019-aws -> 7.0.0-1021-aws"]);
+    assert_eq!(found.total, Same);
+    let found = after(|s| s.evidence[1].interpretation = "bb22".into());
+    assert_eq!(texts(&found.kernel), ["another build of this release"]);
+    let found = after(|s| s.evidence[2].interpretation = "dd44".into());
+    assert_eq!(texts(&found.kernel), ["another kernel configuration"]);
+}
+
+#[test]
+fn unread_kernel_fields_are_never_the_same() {
+    // One build has one configuration, so that hash is not needed.
+    let missing = "unavailable: uncheckable: no config source";
+    let mut one = guest();
+    one.evidence[2].interpretation = missing.into();
+    assert_eq!(changes(&one, &guest()).unwrap().kernel, Same);
+    one.evidence[1].interpretation = missing.into();
+    let found = changes(&one, &one).unwrap();
+    assert_eq!(found.kernel, Unknown("kernel-build-not-recorded"));
+    one.evidence.clear();
+    let found = changes(&one, &one).unwrap();
+    assert_eq!(found.kernel, Unknown("kernel-release-not-recorded"));
+}
+
+#[test]
+fn other_platform_is_refused() {
+    let edits: [(&str, Edit); 5] = [
+        ("other-confidential-mode", |s| s.env_mode = "tdx".into()),
+        ("other-cpu-family", |s| {
+            facts(s).cpu_family = "AuthenticAMD-26".into()
+        }),
+        ("other-hypervisor", |s| {
+            facts(s).hypervisor = "hyper-v".into()
+        }),
+        ("other-ram-size", |s| facts(s).ram_class_gib = 8),
+        ("other-units", |s| {
+            s.exposure.samples[0].units = "bytes".into()
+        }),
+    ];
+    for (why, edit) in edits {
+        let mut new = guest();
+        edit(&mut new);
+        assert_eq!(changes(&guest(), &new), Err(why));
+        assert_eq!(changes(&new, &guest()), Err(why));
+    }
+    // Not known is no difference.
+    let found = after(|s| s.env_detection = "unverified".into());
+    assert_eq!(found.platform, Unknown("guest-type-not-identified"));
+    assert_eq!(found.total, Unknown("platform-not-supported"));
+    assert_eq!(found.sharers, Unknown("platform-not-supported"));
+}
+
+#[test]
+fn a_recording_without_the_facts_is_unknown_never_the_same() {
+    let mut old = guest();
+    old.exposure.guest_facts = None;
+    for (a, b) in [(&old, &guest()), (&guest(), &old), (&old, &old)] {
+        let found = changes(a, b).expect("comparable");
+        assert_eq!(found.platform, Unknown("cpu-family-not-recorded"));
+        assert_eq!(found.config, Unknown("guest-facts-not-recorded"));
+        assert_eq!((found.kernel, found.total), (Same, Same));
+    }
+    // Read but empty: each says so.
+    let edits: [(&str, Edit); 6] = [
+        ("hypervisor-not-recorded", |s| facts(s).hypervisor.clear()),
+        ("ram-size-not-recorded", |s| facts(s).ram_class_gib = 0),
+        ("kernel-options-not-read", |s| facts(s).options.clear()),
+        ("modules-not-read", |s| facts(s).modules.clear()),
+        ("device-types-not-read", |s| facts(s).device_types.clear()),
+        ("kernel-option-not-known", |s| {
+            facts(s).options[2].1 = UNKNOWN.into()
+        }),
+    ];
+    for (why, edit) in edits {
+        let found = after(edit);
+        assert!([&found.platform, &found.config].contains(&&Unknown(why)));
+    }
+}
+
+#[test]
+fn new_module_and_new_sharer_are_named() {
+    let found = after(|s| {
+        let facts = facts(s);
+        facts.modules = vec!["ena".into(), "nvme_tcp".into()];
+        facts.device_types.push("virtio-net".into());
+        facts.options[0].1 = "131072".into();
+        set(s, "pool-slots", 71);
+        s.exposure.sharing = Some(sharing(&[
+            (2, 0, sharer("snp_msg_alloc", Some("sev_guest"))),
+            (4, 4, sharer("ena_setup", Some("ena"))),
+            (3, 1, sharer("nvme_init", None)),
+        ]));
+    });
+    assert_eq!(
+        texts(&found.config),
+        [
+            "I/O bounce pool: 280 KiB -> 284 KiB",
+            "option swiotlb: not set -> 131072",
+            "new module: nvme_tcp",
+            "module not loaded this time: sev_guest",
+            "new device type: virtio-net",
+        ]
+    );
+    assert_eq!(
+        texts(&found.sharers),
+        [
+            "sharer not seen last time: nvme_init, no module in the call stack",
+            "not given back by nvme_init, no module in the call stack: 0 KiB -> 8 KiB",
+        ]
+    );
+}
+
+#[test]
+fn a_change_beside_a_gap_shows_both() {
+    let found = after(|s| {
+        facts(s).modules.clear();
+        facts(s).options[2].1 = "soft".into();
+    });
+    assert_eq!(
+        texts(&found.config),
+        [
+            "option iommu: pt -> soft",
+            "not compared: modules (modules-not-read)"
+        ]
+    );
+    assert!(!found.config.is_whole());
+}
+
+#[test]
+fn not_seen_is_never_gone() {
+    let found = after(|s| {
+        s.exposure.sharing = Some(sharing(&[(
+            3,
+            0,
+            sharer("snp_msg_alloc", Some("sev_guest")),
+        )]));
+    });
+    let texts = texts(&found.sharers);
+    assert_eq!(
+        texts,
+        [
+            "sharer not seen this time: ena_setup, called from module ena",
+            "not given back by snp_msg_alloc, called from module sev_guest: 8 KiB -> 12 KiB",
+        ]
+    );
+    let text = crate::render::changes::block(&found);
+    assert!(text.contains("not seen this time") && !text.contains("gone"));
+}
+
+#[test]
+fn sharers_need_two_loss_free_recordings() {
+    for reason in INCOMPLETE_REASONS {
+        let mut one = guest();
+        let sharing = one.exposure.sharing.as_mut().unwrap();
+        sharing.complete = false;
+        sharing.reason = reason.into();
+        for (a, b) in [(&one, &guest()), (&guest(), &one)] {
+            let found = changes(a, b).unwrap();
+            assert_eq!(found.sharers, Unknown(reason));
+            assert_eq!(found.total, Same);
+        }
+    }
+    let edits: [(&str, Edit); 5] = [
+        ("sharing-not-recorded", |s| s.exposure.sharing = None),
+        ("source-not-recorded", |s| {
+            s.exposure.sources.pop();
+        }),
+        ("not-recorded-throughout", |s| {
+            s.exposure.sources[1].status = "partial".into()
+        }),
+        ("page-tables-differ", |s| {
+            let sharing = s.exposure.sharing.as_mut().unwrap();
+            sharing.crosscheck = "differs".into();
+            sharing.crosscheck_pages = Some(1);
+        }),
+        ("failed-call", |s| {
+            let sharing = s.exposure.sharing.as_mut().unwrap();
+            sharing.ranges[0].failed_pages = 1;
+            sharing.crosscheck = "unknown".into();
+            sharing.crosscheck_reason = "sweep-missing".into();
+            sharing.crosscheck_pages = None;
+        }),
+    ];
+    for (why, edit) in edits {
+        assert_eq!(after(edit).sharers, Unknown(why));
+    }
+}
+
+#[test]
+fn a_sharer_in_doubt_is_neither_new_nor_missing() {
+    let doubt: Edit = |s| {
+        let ranges = &mut s.exposure.sharing.as_mut().unwrap().ranges;
+        ranges[0].sharer.as_mut().unwrap().reason = "stack-too-deep".into();
+    };
+    let mut both = guest();
+    doubt(&mut both);
+    let found = changes(&both, &both).unwrap();
+    assert_eq!(found.sharers, Unknown("sharer-not-named"));
+    assert_eq!(
+        texts(&after(doubt).sharers),
+        [
+            "sharer not seen this time: snp_msg_alloc, called from module sev_guest",
+            "not compared: sharers without a full name (sharer-not-named)",
+        ]
+    );
+}
+
+#[test]
+fn total_says_where_the_difference_is() {
+    let found = after(|s| {
+        set(s, "direct-enc-marked-slots", 915);
+        set(s, "dma-pool-slots", 9);
+        set(s, "image-shared-slots", 3);
+    });
+    assert_eq!(
+        texts(&found.total),
+        [
+            "+24 KiB (328 KiB -> 352 KiB)",
+            "DMA pools: +16 KiB",
+            "other: +4 KiB",
+            "kernel image: +4 KiB",
+        ]
+    );
+    // The same total in other places is a change too.
+    let found = after(|s| set(s, "dma-pool-slots", 4));
+    assert_eq!(texts(&found.total), ["DMA pools: -4 KiB", "other: +4 KiB"]);
+    // Counted in one recording only: the totals do not mean the same.
+    let found = after(|s| {
+        s.exposure.samples[0]
+            .counts
+            .retain(|(key, _)| key != "image-shared-slots")
+    });
+    assert_eq!(found.total, Unknown("kernel-image-counted-only-once"));
+}
+
+#[test]
+fn boot_id_and_serials_are_not_compared() {
+    let found = after(|s| {
+        s.boot_id = "boot-2".into();
+        s.session_id = "another".into();
+        s.window_end_ns = 9000;
+        s.product_version = "later".into();
+        for row in &mut s.exposure.sources {
+            row.profile_id = "fixture-2".into();
+        }
+        // More calls by the same sharers, all returned.
+        let ena = sharer("ena_setup", Some("ena"));
+        s.exposure.sharing = Some(sharing(&[
+            (2, 0, sharer("snp_msg_alloc", Some("sev_guest"))),
+            (4, 4, ena.clone()),
+            (400, 400, ena),
+        ]));
+    });
+    let parts = [
+        found.platform,
+        found.kernel,
+        found.config,
+        found.total,
+        found.sharers,
+    ];
+    assert!(parts.iter().all(|part| *part == Same), "{parts:?}");
+}

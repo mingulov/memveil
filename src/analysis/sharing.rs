@@ -47,7 +47,7 @@ pub(crate) struct SharerGroup {
 }
 
 /// The ranges when they can be relied on.
-fn settled(s: &Sharing) -> Result<&[SharedRange], &'static str> {
+pub(super) fn settled(s: &Sharing) -> Result<&[SharedRange], &'static str> {
     if !s.complete {
         return Err(known(&INCOMPLETE_REASONS, &s.reason));
     }

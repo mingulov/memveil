@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What changed between two recordings of one guest. Each part is judged on
+//! its own: a gap in one withholds that part only.
+use super::shared_total::{SharedTotal, closing_row, identified_snp, pool_pages, total_of};
+use super::sharing::{FAILED_CALL, SOURCE, all_doubtful, kept_pages, settled};
+use crate::model::{
+    fingerprint::{Config, Fingerprint, GuestFacts, Kernel, NOT_SET, Platform},
+    session::Session,
+    sharing::{NAMED, Sharer, UNKNOWN},
+};
+use crate::render::assessment::size_text;
+use std::collections::{BTreeMap, BTreeSet};
+
+const PAGE_BYTES: u64 = 4096;
+/// Starts an entry for something that could not be compared beside the changes.
+pub(crate) const NOT_COMPARED: &str = "not compared: ";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PartChange {
+    Same,
+    /// One text per change; those with [`NOT_COMPARED`] are gaps.
+    Changed(Vec<String>),
+    Unknown(&'static str),
+}
+
+impl PartChange {
+    /// Whether everything in this part was compared.
+    pub(crate) fn is_whole(&self) -> bool {
+        match self {
+            Self::Same => true,
+            Self::Changed(all) => !all.iter().any(|text| text.starts_with(NOT_COMPARED)),
+            Self::Unknown(_) => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Changes {
+    pub platform: PartChange,
+    pub kernel: PartChange,
+    pub config: PartChange,
+    pub total: PartChange,
+    pub sharers: PartChange,
+}
+
+/// Collects the changes of one part, and what could not be compared.
+#[derive(Default)]
+struct Part {
+    changed: Vec<String>,
+    gaps: Vec<(String, &'static str)>,
+}
+
+impl Part {
+    fn gap(&mut self, what: impl Into<String>, why: &'static str) {
+        self.gaps.push((what.into(), why));
+    }
+
+    fn verdict(mut self) -> PartChange {
+        if self.changed.is_empty() {
+            return match self.gaps.first() {
+                Some((_, why)) => PartChange::Unknown(why),
+                None => PartChange::Same,
+            };
+        }
+        let gaps = self.gaps.iter();
+        self.changed
+            .extend(gaps.map(|(what, why)| format!("{NOT_COMPARED}{what} ({why})")));
+        PartChange::Changed(self.changed)
+    }
+}
+
+/// Compare two sessions whose seals the caller has checked. `Err` when they
+/// are not recordings of one kind of guest, or count in different units.
+pub(crate) fn changes(old: &Session, new: &Session) -> Result<Changes, &'static str> {
+    let (a, b) = (fingerprint(old), fingerprint(new));
+    let platform = platform(&a.platform, &b.platform)?;
+    same_units(old, new)?;
+    Ok(Changes {
+        platform,
+        kernel: kernel(&a.kernel, &b.kernel),
+        config: config(old, new, &a.config, &b.config),
+        total: total(old, new),
+        sharers: sharers(old, new),
+    })
+}
+
+/// Gather the fingerprint from where the capture holds each field.
+pub(crate) fn fingerprint(session: &Session) -> Fingerprint {
+    let evidence = |source: &str| {
+        let found = session.evidence.iter().find(|item| item.source == source);
+        found
+            .map(|item| item.interpretation.clone())
+            .filter(|text| !text.starts_with("unavailable"))
+            .unwrap_or_default()
+    };
+    let identified = session.env_detection == "kernel_reported" && session.env_mode != "unknown";
+    let facts = session.exposure.guest_facts.clone();
+    let GuestFacts {
+        cpu_family,
+        hypervisor,
+        ram_class_gib,
+        options,
+        modules,
+        device_types,
+    } = facts.unwrap_or_default();
+    Fingerprint {
+        platform: Platform {
+            mode: match identified {
+                true => session.env_mode.clone(),
+                false => String::new(),
+            },
+            cpu_family,
+            hypervisor,
+            ram_class_gib,
+        },
+        kernel: Kernel {
+            release: evidence("kernel.release"),
+            build_id: evidence("kernel.build_id"),
+            config_hash: evidence("config.sha256"),
+        },
+        config: Config {
+            pool_bytes: pool_pages(session).and_then(|pages| pages.checked_mul(PAGE_BYTES)),
+            options,
+            modules,
+            device_types,
+        },
+    }
+}
+
+/// Any known difference is another guest.
+fn platform(old: &Platform, new: &Platform) -> Result<PartChange, &'static str> {
+    let ram = |p: &Platform| match p.ram_class_gib {
+        0 => String::new(),
+        gib => gib.to_string(),
+    };
+    let mut part = Part::default();
+    for (a, b, differs, unread) in [
+        (
+            old.mode.clone(),
+            new.mode.clone(),
+            "other-confidential-mode",
+            "guest-type-not-identified",
+        ),
+        (
+            old.cpu_family.clone(),
+            new.cpu_family.clone(),
+            "other-cpu-family",
+            "cpu-family-not-recorded",
+        ),
+        (
+            old.hypervisor.clone(),
+            new.hypervisor.clone(),
+            "other-hypervisor",
+            "hypervisor-not-recorded",
+        ),
+        (
+            ram(old),
+            ram(new),
+            "other-ram-size",
+            "ram-size-not-recorded",
+        ),
+    ] {
+        if a.is_empty() || b.is_empty() {
+            part.gap(unread, unread);
+        } else if a != b {
+            return Err(differs);
+        }
+    }
+    Ok(part.verdict())
+}
+
+/// The closing sweeps must count the same thing in the same unit.
+fn same_units(old: &Session, new: &Session) -> Result<(), &'static str> {
+    let close = |s| closing_row(s).map(|(_, sample)| (&sample.units, &sample.scope));
+    match (close(&old.exposure), close(&new.exposure)) {
+        (Some(a), Some(b)) if a != b => Err("other-units"),
+        _ => Ok(()),
+    }
+}
+
+fn kernel(old: &Kernel, new: &Kernel) -> PartChange {
+    let mut part = Part::default();
+    let known = |a: &str, b: &str| !a.is_empty() && !b.is_empty();
+    let release = known(&old.release, &new.release);
+    let build = known(&old.build_id, &new.build_id);
+    if !release {
+        part.gap("release", "kernel-release-not-recorded");
+    } else if old.release != new.release {
+        part.changed
+            .push(format!("{} -> {}", old.release, new.release));
+    }
+    if build && old.build_id != new.build_id && old.release == new.release {
+        part.changed.push("another build of this release".into());
+    }
+    // Another release is another build.
+    if !build && (!release || old.release == new.release) {
+        part.gap("build", "kernel-build-not-recorded");
+    }
+    if known(&old.config_hash, &new.config_hash) {
+        if old.config_hash != new.config_hash {
+            part.changed.push("another kernel configuration".into());
+        }
+    } else if !build || old.build_id != new.build_id {
+        // One build has one configuration.
+        part.gap("kernel configuration", "kernel-config-not-recorded");
+    }
+    part.verdict()
+}
+
+fn config(old_session: &Session, new_session: &Session, old: &Config, new: &Config) -> PartChange {
+    let mut part = Part::default();
+    let recorded = [old_session, new_session]
+        .iter()
+        .all(|s| s.exposure.guest_facts.is_some());
+    if !recorded {
+        part.gap(
+            "kernel options, modules, device types",
+            "guest-facts-not-recorded",
+        );
+    }
+    match (old.pool_bytes, new.pool_bytes) {
+        (Some(a), Some(b)) if a != b => {
+            let (a, b) = (size_text(a.into()), size_text(b.into()));
+            part.changed.push(format!("I/O bounce pool: {a} -> {b}"));
+        }
+        (Some(_), Some(_)) => {}
+        _ => part.gap("I/O bounce pool size", "bounce-pool-size-not-recorded"),
+    }
+    if !recorded {
+        return part.verdict();
+    }
+    if old.options.is_empty() || new.options.is_empty() {
+        part.gap("kernel options", "kernel-options-not-read");
+    }
+    for ((name, a), (_, b)) in old.options.iter().zip(&new.options) {
+        if a == UNKNOWN || b == UNKNOWN {
+            part.gap(format!("option {name}"), "kernel-option-not-known");
+        } else if a != b {
+            let shown = |v: &str| if v == NOT_SET { "not set" } else { v }.to_string();
+            part.changed
+                .push(format!("option {name}: {} -> {}", shown(a), shown(b)));
+        }
+    }
+    for (a, b, came, went, what, why) in [
+        (
+            &old.modules,
+            &new.modules,
+            "new module: ",
+            "module not loaded this time: ",
+            "modules",
+            "modules-not-read",
+        ),
+        (
+            &old.device_types,
+            &new.device_types,
+            "new device type: ",
+            "device type not present this time: ",
+            "device types",
+            "device-types-not-read",
+        ),
+    ] {
+        if a.is_empty() || b.is_empty() {
+            part.gap(what, why);
+            continue;
+        }
+        let (a, b): (BTreeSet<_>, BTreeSet<_>) = (a.iter().collect(), b.iter().collect());
+        let named = |name: &&&String| name.as_str() != UNKNOWN;
+        let text = |start: &str, name: &String| format!("{start}{name}");
+        part.changed
+            .extend(b.difference(&a).filter(named).map(|name| text(came, name)));
+        part.changed
+            .extend(a.difference(&b).filter(named).map(|name| text(went, name)));
+        if a.union(&b).any(|name| name.as_str() == UNKNOWN) {
+            part.gap(what, "name-not-plain");
+        }
+    }
+    part.verdict()
+}
+
+/// `+8.0 MiB`, or `None` for no difference.
+fn difference(old: u64, new: u64) -> Option<String> {
+    let sign = if new > old { '+' } else { '-' };
+    let bytes = u128::from(new.abs_diff(old)) * u128::from(PAGE_BYTES);
+    (bytes > 0).then(|| format!("{sign}{}", size_text(bytes)))
+}
+
+fn pages_text(pages: u64) -> String {
+    size_text(u128::from(pages) * u128::from(PAGE_BYTES))
+}
+
+fn total(old: &Session, new: &Session) -> PartChange {
+    let (a, b) = match (total_of(old), total_of(new)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(why), _) | (_, Err(why)) => return PartChange::Unknown(why),
+    };
+    // One total holds a part that the other leaves out.
+    if a.image_pages.is_some() != b.image_pages.is_some() {
+        return PartChange::Unknown("kernel-image-counted-only-once");
+    }
+    let mut part = Part::default();
+    if let Some(delta) = difference(a.shared_pages, b.shared_pages) {
+        part.changed.push(format!(
+            "{delta} ({} -> {})",
+            pages_text(a.shared_pages),
+            pages_text(b.shared_pages)
+        ));
+    }
+    places(&mut part, &a, &b);
+    part.verdict()
+}
+
+/// Where the difference is. A place that is not known on both sides is left
+/// out; the total holds without it.
+fn places(part: &mut Part, old: &SharedTotal, new: &SharedTotal) {
+    let mut compare = |name: &str, a: u64, b: u64| {
+        if let Some(delta) = difference(a, b) {
+            part.changed.push(format!("{name}: {delta}"));
+        }
+    };
+    if let (Ok(a), Ok(b)) = (&old.split, &new.split) {
+        compare("I/O bounce pool", a.pool, b.pool);
+        // Unread DMA pools are inside `other`.
+        if a.dma_pools.is_some() == b.dma_pools.is_some() {
+            compare(
+                "DMA pools",
+                a.dma_pools.unwrap_or(0),
+                b.dma_pools.unwrap_or(0),
+            );
+            compare("other", a.other, b.other);
+        }
+    }
+    if let (Some(a), Some(b)) = (old.image_pages, new.image_pages) {
+        compare("kernel image", a, b);
+    }
+}
+
+/// Everyone seen sharing in one recording.
+struct Seen {
+    /// Pages not given back, by function and module.
+    named: BTreeMap<(String, Option<String>), u64>,
+    /// Some range has no full name.
+    unnamed: bool,
+}
+
+/// Only a recording that missed nothing can say who shared.
+fn seen(session: &Session) -> Result<Seen, &'static str> {
+    if !identified_snp(session) {
+        return Err("platform-not-supported");
+    }
+    let mut rows = session
+        .exposure
+        .sources
+        .iter()
+        .filter(|s| s.source_id == SOURCE);
+    let row = rows.next().ok_or("source-not-recorded")?;
+    if rows.next().is_some() {
+        return Err("ambiguous-source");
+    }
+    let sharing = session.exposure.sharing.as_ref();
+    let sharing = sharing.ok_or("sharing-not-recorded")?;
+    let ranges = settled(sharing)?;
+    if row.status != "available" {
+        return Err("not-recorded-throughout");
+    }
+    if all_doubtful(sharing) > 0 {
+        return Err(FAILED_CALL);
+    }
+    let mut out = Seen {
+        named: BTreeMap::new(),
+        unnamed: false,
+    };
+    for range in ranges {
+        match &range.sharer {
+            Some(Sharer {
+                function,
+                module,
+                reason,
+                ..
+            }) if reason == NAMED => {
+                let key = (function.clone(), module.clone());
+                *out.named.entry(key).or_default() += kept_pages(sharing, range);
+            }
+            _ => out.unnamed = true,
+        }
+    }
+    Ok(out)
+}
+
+/// First who shares, then how much. A recording sees only what happened while
+/// it ran, so a missing sharer is only not seen.
+fn sharers(old: &Session, new: &Session) -> PartChange {
+    let (a, b) = match (seen(old), seen(new)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(why), _) | (_, Err(why)) => return PartChange::Unknown(why),
+    };
+    let name = |(function, module): &(String, Option<String>)| match module {
+        Some(module) => format!("{function}, called from module {module}"),
+        None => format!("{function}, no module in the call stack"),
+    };
+    let mut part = Part::default();
+    for key in b.named.keys().filter(|key| !a.named.contains_key(*key)) {
+        part.changed
+            .push(format!("sharer not seen last time: {}", name(key)));
+    }
+    for key in a.named.keys().filter(|key| !b.named.contains_key(*key)) {
+        part.changed
+            .push(format!("sharer not seen this time: {}", name(key)));
+    }
+    for (key, after) in &b.named {
+        let before = a.named.get(key).copied().unwrap_or(0);
+        if before != *after {
+            part.changed.push(format!(
+                "not given back by {}: {} -> {}",
+                name(key),
+                pages_text(before),
+                pages_text(*after)
+            ));
+        }
+    }
+    if a.unnamed || b.unnamed {
+        part.gap("sharers without a full name", "sharer-not-named");
+    }
+    part.verdict()
+}
+
+#[cfg(test)]
+#[path = "changes_tests.rs"]
+mod tests;

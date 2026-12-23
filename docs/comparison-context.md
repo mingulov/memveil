@@ -1,5 +1,63 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Control what changes between runs
+# Compare two recordings
+
+## What changed since an earlier recording
+
+```sh
+memveil report --since OLD NEW
+```
+
+You type no context: everything comes from the two capture directories. Record
+both with `sudo` and `--capability census,object-lifetimes` to fill all parts.
+
+```text
+earlier: cap-1000-10, 10.0 s
+later: cap-2000-11, 10.0 s
+
+CHANGED SINCE LAST
+  platform       same
+  kernel         changed  7.0.0-1019-aws -> 7.0.0-1021-aws
+  configuration  changed  new module: nvme_tcp
+  shared total   changed  +8.0 MiB (257.7 MiB -> 265.7 MiB)
+                          I/O bounce pool: +8.0 MiB
+  sharers        unknown  records-lost
+```
+
+| Part | Compared |
+| --- | --- |
+| platform | confidential mode, CPU family, hypervisor, mapped RAM in whole GiB |
+| kernel | release, build id, hash of the kernel configuration |
+| configuration | size of the I/O bounce pool, `swiotlb`, `mem_encrypt`, `iommu`, `kexec_load_disabled`, loaded modules, kinds of PCI and virtio devices |
+| shared total | memory shared with the host at the end, and where it is |
+| sharers | kernel function and module of each share, and how much they did not give back |
+
+- Each part is judged on its own. A part that cannot be compared is `unknown`
+  with a reason, never `same`. A gap beside real changes is a line that starts
+  with `not compared`. `--strict` exits 4 for both.
+- A difference is a result, not an error. Only a known difference of the
+  platform, or of the unit of the counts, is refused, with exit 2.
+- `sharer not seen this time` does not mean that it ended. A recording sees only
+  sharing that happens while it runs, and a longer one can see more. A new
+  kernel can also give a function another name.
+- The shared total needs two finished sweeps on an AMD SEV-SNP guest that is not
+  on Hyper-V. The sharers need two recordings without lost records or full
+  tables, with the probes attached throughout. The session itself need not be
+  complete.
+- Not compared: boot id, times, and numbers of calls or events. A device of a
+  kind that was there before is not a change.
+- Captures made before these facts were recorded leave the platform and the
+  configuration `unknown`. The kernel fields are not covered by the metadata
+  seal; the other parts are, except the confidential mode in a capture without a
+  workload boundary.
+
+The text says what changed, not whether that is good or bad. What a capture
+stores for this is listed in [privacy](privacy.md#persisted-per-capture).
+
+`memveil compare` follows the same rule for one kind of row: a finished sweep of
+the page tables (`direct-map-census`) is a closed sample and compares also when
+the session is not settled. Every other row still needs a settled session.
+
+## Control what changes between runs
 
 Use [profile save and compare](behavior-profile.md) with a separate
 experiment ledger. Record the kernel release, device name, driver, runtime

@@ -183,6 +183,7 @@ pub fn report_usage() -> String {
         "       [--max-line-bytes N] [--max-session-bytes N]\n",
         "       [--max-events-bytes N]\n",
         "       [--source ID] [--source-profile PROFILE] [--require-channels CHANNELS] DIR\n",
+        "       memveil report --since OLD NEW [--strict]\n",
         "\n",
         "Explain one capture: the common case is memveil report DIR\n",
         "(no root needed). Read the capture in DIR, reduce its events\n",
@@ -206,6 +207,11 @@ pub fn report_usage() -> String {
         "                    a finalized capture with verified session commitment.\n",
         "  --assessment      summarize guest-visible observations, gaps and next checks\n",
         "                    (text/json; optional authored --policy, unchanged exits).\n",
+        "  --since OLD NEW   say what changed between two recordings of one guest:\n",
+        "                    platform, kernel, configuration, shared total, sharers.\n",
+        "                    Only --strict can be added: exit 4 when a part, or\n",
+        "                    something in it, could not be compared. Recordings of\n",
+        "                    different guests are refused with exit 2.\n",
         "  --policy FILE     evaluate one authored policy file\n",
         "                    against the capture and show the\n",
         "                    per-rule results.\n",
@@ -1064,6 +1070,9 @@ pub fn run_report_os(args: &[OsString]) -> i64 {
                 return EXIT_INTERNAL;
             }
         }
+    }
+    if super::since::wanted(args) {
+        return super::since::run(args);
     }
     let words: Option<Vec<String>> = args
         .iter()

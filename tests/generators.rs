@@ -92,6 +92,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 10] = [
             "--max-session-bytes",
             "--policy",
             "--require-channels",
+            "--since",
             "--source",
             "--source-profile",
             "--strict",

@@ -8,6 +8,7 @@
 //! with canonical decimal strings for every number.
 
 pub(crate) mod assessment;
+pub(crate) mod changes;
 pub mod context;
 mod context_timeline;
 pub mod filter;
