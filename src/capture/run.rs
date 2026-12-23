@@ -1499,6 +1499,11 @@ pub(crate) fn lifetimes_runtime_decision(
             }
             _ => "run outside Hyper-V or select a Hyper-V lifetimes profile".to_string(),
         };
+        let fix = if hyperv.conflict.is_empty() {
+            fix
+        } else {
+            hyperv.conflict.clone()
+        };
         return Some(RunResult {
             exit_code: EXIT_REFUSAL,
             end_reason: String::new(),
@@ -3097,7 +3102,7 @@ fn exposure_cell(
     }
     match platform_cell_for_capability(cap, guest, hyperv) {
         Some(cell) => Ok(cell.to_string()),
-        None => Err(unknown_cell_reason(cap, guest)),
+        None => Err(unknown_cell_reason(cap, guest, hyperv)),
     }
 }
 

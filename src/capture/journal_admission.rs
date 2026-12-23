@@ -310,7 +310,9 @@ pub fn admit_journal(
     if !topology_matches(&binding.required_topology, &evidence.hyperv) {
         return refused(
             JOURNAL_PEER_TOPOLOGY_NOT_BOUND,
-            if live {
+            if !evidence.hyperv.conflict.is_empty() {
+                &evidence.hyperv.conflict
+            } else if live {
                 "Hyper-V guests need a named journal profile"
             } else {
                 "peer topology is not bound by the profile"
@@ -557,6 +559,9 @@ mod tests {
         let mut evidence = good;
         evidence.hyperv.present = "present".to_string();
         assert_eq!(admit(&evidence).0, JOURNAL_PEER_TOPOLOGY_NOT_BOUND);
+        // A contradiction is the reason, not the profile.
+        evidence.hyperv.conflict = "bus without flag".to_string();
+        assert_eq!(admit(&evidence).1, "bus without flag");
     }
 
     #[test]
