@@ -20,6 +20,7 @@ use super::exposure::{
     AGGREGATE, BASELINE, BaselineSample, CoverageSource, DETAIL, EXPOSURE_EVENT_VERSION,
     ExposureFact, ExposureObject, IDENTITY, Quality, TERMINAL,
 };
+use super::fingerprint::GuestFacts;
 use super::integrity::{
     COMMITMENT_VERSION, Commitment, Integrity, WORKLOAD_COMMITMENT_VERSION, integrity_kind,
 };
@@ -1356,6 +1357,10 @@ fn put_commitment_fields(buf: &mut Vec<u8>, session: &Session) -> Result<(), Enc
         buf.extend_from_slice(b",\"sharing\":");
         put_sharing(buf, sharing)?;
     }
+    if let Some(facts) = &session.exposure.guest_facts {
+        buf.extend_from_slice(b",\"guest_facts\":");
+        put_guest_facts(buf, facts)?;
+    }
     buf.extend_from_slice(b",\"journal\":");
     if session.has_journal {
         put_canonical_journal(buf, &session.journal)?;
@@ -1750,6 +1755,51 @@ fn put_sharing(buf: &mut Vec<u8>, sharing: &Sharing) -> Result<(), EncodeError> 
     Ok(())
 }
 
+/// What the guest is; a value that was not read is null. The same bytes in the
+/// document and the commitment.
+fn put_guest_facts(buf: &mut Vec<u8>, facts: &GuestFacts) -> Result<(), EncodeError> {
+    facts
+        .validate()
+        .map_err(|_| EncodeError::new("exposure.guest_facts", "invalid section"))?;
+    buf.push(b'{');
+    for (key, text) in [
+        ("cpu_family", &facts.cpu_family),
+        ("hypervisor", &facts.hypervisor),
+    ] {
+        put_key(buf, key)?;
+        put_opt_str(buf, !text.is_empty(), text)?;
+        buf.push(b',');
+    }
+    put_key(buf, "ram_class_gib")?;
+    put_opt_u64(buf, facts.ram_class_gib != 0, facts.ram_class_gib);
+    buf.push(b',');
+    put_key(buf, "options")?;
+    for (i, (key, value)) in facts.options.iter().enumerate() {
+        buf.push(if i == 0 { b'{' } else { b',' });
+        put_key(buf, key)?;
+        put_str(buf, value)?;
+    }
+    buf.extend_from_slice(if facts.options.is_empty() {
+        b"null"
+    } else {
+        b"}"
+    });
+    for (key, names) in [
+        ("modules", &facts.modules),
+        ("device_types", &facts.device_types),
+    ] {
+        buf.push(b',');
+        put_key(buf, key)?;
+        for (i, name) in names.iter().enumerate() {
+            buf.push(if i == 0 { b'[' } else { b',' });
+            put_str(buf, name)?;
+        }
+        buf.extend_from_slice(if names.is_empty() { b"null" } else { b"]" });
+    }
+    buf.push(b'}');
+    Ok(())
+}
+
 /// The schema version label one session encodes under.
 ///
 /// Shared selection behind the document encoder and the
@@ -2094,6 +2144,11 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
             buf.push(b',');
             put_key(&mut buf, "sharing")?;
             put_sharing(&mut buf, sharing)?;
+        }
+        if let Some(facts) = &s.exposure.guest_facts {
+            buf.push(b',');
+            put_key(&mut buf, "guest_facts")?;
+            put_guest_facts(&mut buf, facts)?;
         }
         buf.push(b'}');
     }
@@ -2745,6 +2800,43 @@ mod tests {
     }
 
     #[test]
+    fn guest_facts_round_trip_and_move_the_commitment() {
+        use super::super::exposure::CoverageSource;
+        let mut s = base_session();
+        s.has_integrity = true;
+        s.has_exposure = true;
+        s.exposure.sources = vec![CoverageSource::example()];
+        let bare = canonical_commitment(&s).unwrap();
+        for facts in [GuestFacts::example(), GuestFacts::default()] {
+            s.exposure.guest_facts = Some(facts);
+            let text = encode_session(&s).unwrap();
+            let back = parse_session(text.as_bytes()).unwrap();
+            assert_eq!(back.exposure.guest_facts, s.exposure.guest_facts);
+            assert_eq!(encode_session(&back).unwrap(), text);
+            assert_ne!(canonical_commitment(&s).unwrap(), bare);
+        }
+        s.exposure.guest_facts = Some(GuestFacts::example());
+        let sealed = canonical_commitment(&s).unwrap();
+        let edits: [fn(&mut GuestFacts); 6] = [
+            |f| f.cpu_family = "GenuineIntel-6".into(),
+            |f| f.hypervisor = "hyper-v".into(),
+            |f| f.ram_class_gib = 8,
+            |f| f.options[0].1 = "force".into(),
+            |f| f.modules.truncate(1),
+            |f| f.device_types.clear(),
+        ];
+        for edit in edits {
+            let mut other = s.clone();
+            edit(other.exposure.guest_facts.as_mut().unwrap());
+            assert_ne!(canonical_commitment(&other).unwrap(), sealed);
+        }
+        // What is not allowed never reaches a file.
+        s.exposure.guest_facts.as_mut().unwrap().modules[0] = "/a".into();
+        assert!(encode_session(&s).is_err());
+        assert!(canonical_commitment(&s).is_err());
+    }
+
+    #[test]
     fn session_exposure_roundtrip() {
         use super::super::exposure::{BaselineSample, CoverageSource, ExposureObject};
         use super::super::session::SessionExposure;
@@ -2756,6 +2848,7 @@ mod tests {
             objects: vec![ExposureObject::example()],
             samples: vec![BaselineSample::example()],
             sharing: None,
+            guest_facts: None,
         };
         let text = encode_session(&s).unwrap();
         assert!(text.contains("\"schema_version\":\"0.3.2\""));
@@ -2787,6 +2880,7 @@ mod tests {
             objects: vec![],
             samples: vec![],
             sharing: None,
+            guest_facts: None,
         };
         let text = encode_session(&s).unwrap();
         let back = parse_session(text.as_bytes()).unwrap();
@@ -2822,6 +2916,7 @@ mod tests {
             objects: vec![],
             samples: vec![sample],
             sharing: None,
+            guest_facts: None,
         };
         let text = encode_session(&s).unwrap();
         let a = text.find("\"a-first\"").expect("a-first emitted");
@@ -2856,6 +2951,7 @@ mod tests {
             objects: vec![],
             samples: vec![sample],
             sharing: None,
+            guest_facts: None,
         };
         let canonical = canonical_commitment(&s).unwrap();
         s.has_commitment = true;

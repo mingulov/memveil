@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Reads what the guest is and how it is configured, all without privilege.
+//! Of each file only the listed names and values leave this module.
+
+use crate::model::fingerprint::{
+    GuestFacts, HYPERVISORS, MAX_NAMES, NOT_PRESENT, NOT_SET, OPTIONS, plain_option,
+};
+use crate::model::sharing::{UNKNOWN, plain_module};
+use crate::platform::reader::{
+    E_ABSENT, EvidenceReader, cpuid, list_preflight_dir, preflight_device_segment, read_evidence,
+};
+use std::collections::BTreeSet;
+
+const CPUINFO_CAP: usize = 1 << 20;
+const MODULES_CAP: usize = 1 << 20;
+const SMALL_CAP: usize = 65_536;
+const MAX_DEVICES: usize = 4096;
+/// Leaf where a hypervisor names itself.
+const VENDOR_LEAF: u32 = 0x4000_0000;
+
+/// Signatures of [`HYPERVISORS`], without `none`.
+const SIGNATURES: [&[u8; 12]; 7] = [
+    b"KVMKVMKVM\0\0\0",
+    b"Microsoft Hv",
+    b"VMwareVMware",
+    b"XenVMMXenVMM",
+    b"TCGTCGTCGTCG",
+    b"bhyve bhyve ",
+    b"ACRNACRNACRN",
+];
+
+/// First part of a PCI class code.
+const PCI_CLASSES: [(&str, &str); 14] = [
+    ("00", "unclassified"),
+    ("01", "storage"),
+    ("02", "network"),
+    ("03", "display"),
+    ("04", "multimedia"),
+    ("05", "memory"),
+    ("06", "bridge"),
+    ("07", "communication"),
+    ("08", "system"),
+    ("09", "input"),
+    ("0c", "serial-bus"),
+    ("10", "encryption"),
+    ("12", "accelerator"),
+    ("40", "coprocessor"),
+];
+
+/// Device ids of the virtio specification.
+const VIRTIO_TYPES: [(u32, &str); 14] = [
+    (1, "net"),
+    (2, "block"),
+    (3, "console"),
+    (4, "rng"),
+    (5, "balloon"),
+    (8, "scsi"),
+    (9, "9p"),
+    (16, "gpu"),
+    (18, "input"),
+    (19, "vsock"),
+    (20, "crypto"),
+    (24, "mem"),
+    (26, "fs"),
+    (27, "pmem"),
+];
+
+fn read_text(reader: &EvidenceReader, path: &str, cap: usize) -> Option<String> {
+    String::from_utf8(read_evidence(reader, path, cap).ok()?).ok()
+}
+
+/// Everything that could be read; the rest stays empty.
+pub(crate) fn read(reader: &EvidenceReader) -> GuestFacts {
+    let cpuinfo = read_text(reader, "/proc/cpuinfo", CPUINFO_CAP).unwrap_or_default();
+    let meminfo = read_text(reader, "/proc/meminfo", SMALL_CAP).unwrap_or_default();
+    let modules = read_text(reader, "/proc/modules", MODULES_CAP);
+    GuestFacts {
+        cpu_family: cpu_family(&cpuinfo).unwrap_or_default(),
+        hypervisor: hypervisor(reader, &cpuinfo).unwrap_or_default().into(),
+        ram_class_gib: ram_class(&meminfo).unwrap_or(0),
+        options: options(reader).unwrap_or_default(),
+        modules: modules.and_then(|text| loaded(&text)).unwrap_or_default(),
+        device_types: device_types(reader).unwrap_or_default(),
+    }
+}
+
+/// Value of the first `key : value` line.
+fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        (name.trim() == key).then_some(value.trim())
+    })
+}
+
+fn cpu_family(cpuinfo: &str) -> Option<String> {
+    let family: u32 = field(cpuinfo, "cpu family")?.parse().ok()?;
+    let name = format!("{}-{family}", field(cpuinfo, "vendor_id")?);
+    plain_module(&name).then_some(name)
+}
+
+/// Only a machine that says it is virtual has the vendor leaf.
+fn hypervisor(reader: &EvidenceReader, cpuinfo: &str) -> Option<&'static str> {
+    let mut flags = field(cpuinfo, "flags")?.split_ascii_whitespace();
+    if !flags.any(|flag| flag == "hypervisor") {
+        return Some(HYPERVISORS[0]);
+    }
+    let [_, b, c, d] = cpuid(reader, VENDOR_LEAF)?;
+    let signature = [b, c, d].map(u32::to_le_bytes).concat();
+    let at = SIGNATURES.iter().position(|s| signature == s[..])?;
+    Some(HYPERVISORS[at + 1])
+}
+
+/// RAM in the kernel's direct map, in whole GiB, rounded up. Unlike the total
+/// the kernel reports, it does not shrink with the bounce pool.
+fn ram_class(meminfo: &str) -> Option<u64> {
+    let mut kib = 0u64;
+    for line in meminfo.lines().filter(|l| l.starts_with("DirectMap")) {
+        let value = line.split_once(':')?.1.trim().strip_suffix(" kB")?;
+        kib = kib.checked_add(value.parse().ok()?)?;
+    }
+    (kib > 0).then(|| kib.div_ceil(1 << 20))
+}
+
+/// The kernel's own splitting: quotes keep blanks, `--` ends its options.
+fn words(cmdline: &str) -> Vec<&str> {
+    let mut quoted = false;
+    cmdline
+        .split(|c: char| {
+            quoted ^= c == '"';
+            !quoted && (c.is_ascii_whitespace() || c == '\0')
+        })
+        .filter(|word| !word.is_empty())
+        .take_while(|word| *word != "--")
+        .collect()
+}
+
+/// The four settings, all or none.
+fn options(reader: &EvidenceReader) -> Option<Vec<(String, String)>> {
+    let cmdline = read_text(reader, "/proc/cmdline", SMALL_CAP)?;
+    let words = words(&cmdline);
+    let given = |name: &str| {
+        // A repeated option adds to the earlier one, as in the kernel.
+        let values: Vec<_> = words
+            .iter()
+            .filter_map(|word| word.split_once('='))
+            .filter(|(key, _)| *key == name)
+            .map(|(_, value)| value)
+            .collect();
+        match values.is_empty() {
+            true => NOT_SET.to_string(),
+            false => values.join(","),
+        }
+    };
+    let value = |name: &str| match name {
+        // Not a boot option: the running kernel tells.
+        "kexec_load_disabled" => {
+            match read_evidence(reader, "/proc/sys/kernel/kexec_load_disabled", 16) {
+                Ok(raw) => String::from_utf8_lossy(&raw).trim().to_string(),
+                Err(e) if e.code == E_ABSENT => NOT_PRESENT.to_string(),
+                Err(_) => UNKNOWN.to_string(),
+            }
+        }
+        _ => given(name),
+    };
+    let known = |name: &str| {
+        let value = value(name);
+        match plain_option(name, &value) {
+            true => value,
+            false => UNKNOWN.to_string(),
+        }
+    };
+    Some(OPTIONS.map(|name| (name.to_string(), known(name))).to_vec())
+}
+
+fn sorted(names: BTreeSet<String>) -> Option<Vec<String>> {
+    (names.len() <= MAX_NAMES).then(|| names.into_iter().collect())
+}
+
+/// Names of the loaded modules from `/proc/modules`; the rest of a line,
+/// addresses too, stays here.
+fn loaded(text: &str) -> Option<Vec<String>> {
+    let mut names = BTreeSet::new();
+    for line in text.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let (name, state) = (fields.next()?, fields.nth(3)?);
+        if matches!(state, "Live" | "Loading") {
+            names.insert(if plain_module(name) { name } else { UNKNOWN }.to_string());
+        }
+    }
+    sorted(names)
+}
+
+/// Kinds of PCI and virtio devices, never which or how many. A device that
+/// cannot be read withholds the list.
+fn device_types(reader: &EvidenceReader) -> Option<Vec<String>> {
+    let mut types = BTreeSet::new();
+    type Kind = fn(u32) -> String;
+    let buses: [(&str, &str, Kind); 2] = [
+        ("/sys/bus/pci/devices", "class", pci_type),
+        ("/sys/bus/virtio/devices", "device", virtio_type),
+    ];
+    for (bus, file, kind) in buses {
+        let devices = match list_preflight_dir(reader, bus, MAX_DEVICES) {
+            Ok(devices) => devices,
+            Err(e) if e.code == E_ABSENT => continue,
+            Err(_) => return None,
+        };
+        for device in devices {
+            if !preflight_device_segment(&device.replace(':', "-")) {
+                return None;
+            }
+            let text = read_text(reader, &format!("{bus}/{device}/{file}"), 64)?;
+            let code = text.trim().strip_prefix("0x")?;
+            types.insert(kind(u32::from_str_radix(code, 16).ok()?));
+        }
+    }
+    sorted(types)
+}
+
+/// Class and subclass; the programming interface is left out.
+fn pci_type(class: u32) -> String {
+    let code = format!("{:04x}", class >> 8 & 0xffff);
+    let word = PCI_CLASSES.iter().find(|(base, _)| *base == &code[..2]);
+    format!("pci-{}-{code}", word.map_or("other", |(_, word)| word))
+}
+
+fn virtio_type(id: u32) -> String {
+    match VIRTIO_TYPES.iter().find(|(known, _)| *known == id) {
+        Some((_, word)) => format!("virtio-{word}"),
+        None => format!("virtio-type-{id}"),
+    }
+}
+
+#[cfg(test)]
+#[path = "guest_facts_tests.rs"]
+mod tests;

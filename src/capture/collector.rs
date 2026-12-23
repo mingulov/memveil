@@ -87,6 +87,7 @@ use crate::capture::buffers::{
 use crate::model::encode::{EncodeError, canonical_commitment, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
 use crate::model::exposure::{AGGREGATE, BASELINE, ChannelQuality, DETAIL, ExposureFact, TERMINAL};
+use crate::model::fingerprint::GuestFacts;
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, MAX_BASELINE_SAMPLES, MAX_EVIDENCE_ITEMS,
@@ -484,6 +485,8 @@ pub struct CollectorConfig {
     /// Empty reads the live host; tests point it at
     /// fixture roots. Mirrors the mapping root.
     pub direct_map_root: String,
+    /// Evidence root of the guest facts; `None` records none.
+    pub guest_facts_root: Option<String>,
     /// True when the attempt channel runs.
     ///
     /// Exposure-only runs set this false: startup skips the
@@ -586,6 +589,7 @@ impl Default for CollectorConfig {
             context_cell: String::new(),
             context_root: String::new(),
             direct_map_root: String::new(),
+            guest_facts_root: None,
             has_attempt: true,
             has_lifetimes: false,
             lifetimes_cell: String::new(),
@@ -1036,6 +1040,7 @@ pub struct Collector {
     lifetimes_base: Option<u64>,
     /// Who shared, by stack key.
     sharers: super::sharer::Sharers,
+    guest_facts: Option<GuestFacts>,
     context_records: Vec<context_scan::TickRecord>,
     context_samples: u64,
     context_next_ts: u64,
@@ -1396,6 +1401,7 @@ impl Collector {
             ram_slots: None,
             lifetimes_base: None,
             sharers: super::sharer::Sharers::default(),
+            guest_facts: None,
             context_records: Vec::new(),
             context_block: None,
             context_samples: 0,
@@ -6148,6 +6154,7 @@ impl Collector {
         // Close direct-map re-measurement, closing the
         // baseline-to-close reconcile window.
         self.run_direct_map_close(clock, signal);
+        self.read_guest_facts();
     }
 
     /// Bounded consume-and-count; every record omitted.
@@ -6589,6 +6596,7 @@ impl Collector {
         self.run_context_close(clock);
         // Same close re-measurement as the success path.
         self.run_direct_map_close(clock, signal);
+        self.read_guest_facts();
         let valid = self.stop_counters_valid();
         self.stop_ctl.sample_counters(valid);
         let t1 = clock.now();
@@ -7187,6 +7195,13 @@ impl Collector {
     ) {
         let mut stop = SweepStop::new(signal, CLOSING_SWEEP_GRACE);
         self.run_direct_map_point(clock, &mut stop, false);
+    }
+
+    /// What the guest is, read when the last sweep is done.
+    fn read_guest_facts(&mut self) {
+        let root = self.cfg.guest_facts_root.as_deref();
+        let reader = root.and_then(|root| open_evidence_reader(root).ok());
+        self.guest_facts = reader.map(|reader| super::guest_facts::read(&reader));
     }
 
     fn run_mapping_scan<C: ClockSource>(&mut self, clock: &mut C) {
@@ -9983,6 +9998,9 @@ impl Collector {
             {
                 out.exposure.samples.push(sample);
             }
+        }
+        if out.has_exposure && !self.assembling_checkpoint {
+            out.exposure.guest_facts = self.guest_facts.clone();
         }
         // Session-wide evidence cap, enforced after every append
         // (traversal diagnostics included): the reader refuses
@@ -13510,6 +13528,57 @@ mod tests {
             } else {
                 assert_eq!(readout, Err("source-unavailable"), "{case}");
             }
+        }
+    }
+
+    #[test]
+    fn guest_facts_are_read_once_from_the_named_root_and_sealed() {
+        use crate::capture::reader::{default_limits, read_capture};
+        let tmp = TestDir::create("memveil-guest-facts-run").expect("mkdtemp");
+        let root = tmp.path().join("fixture");
+        std::fs::create_dir_all(root.join("proc")).expect("fixture dir");
+        let header = "arch=x86_64\nrelease=7.0.0-test\neuid=0\n";
+        std::fs::write(root.join("meta.txt"), header).expect("header");
+        let module = "ena 1 0 - Live 0xffffffffc0a00000\n";
+        std::fs::write(root.join("proc/modules"), module).expect("modules");
+        for named in [true, false] {
+            let output = tmp.path().join(format!("capture-{named}"));
+            let root = root.to_str().expect("utf-8 root").to_string();
+            let cfg = CollectorConfig {
+                duration_s: 1,
+                max_events_bytes: 8 << 20,
+                output: output.to_str().expect("utf-8 path").into(),
+                profile_id: "synthetic-facts".into(),
+                has_attempt: false,
+                mapping_cell: "ordinary-linux".into(),
+                mapping_root: root.clone(),
+                guest_facts_root: named.then_some(root),
+                ..Default::default()
+            };
+            let mut clock = ScriptClock::new();
+            clock.add(100);
+            let mut signal = ScriptSignal::new();
+            signal.add("pending");
+            let mut collector = Collector::new(cfg);
+            collector.synthetic_fixture = true;
+            let result = collector.run(
+                &mut ScriptKernel::new(),
+                &mut clock,
+                &mut signal,
+                &mut ScriptWriter::new(),
+            );
+            assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+            let dir = output.to_str().expect("utf-8 path");
+            let mut capture = read_capture(dir, false, default_limits()).expect("read");
+            while capture.has_more().expect("stream") {
+                capture.next_event().expect("record");
+            }
+            assert!(capture.commitment_verified);
+            let facts = capture.session.exposure.guest_facts.clone();
+            let modules = facts.map(|facts| facts.modules);
+            assert_eq!(modules, named.then(|| vec!["ena".to_string()]));
+            let text = std::fs::read_to_string(output.join("session.json")).expect("text");
+            assert!(!text.contains("ffffffffc0a"), "no address is stored");
         }
     }
 

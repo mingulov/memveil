@@ -45,6 +45,11 @@ were returned and when, which function and module shared them, and whether the
 page tables agree. It was added in place
 too, so an older binary refuses a capture that carries it; captures without it
 are unchanged. The metadata commitment covers it.
+The optional `guest_facts` section of the same block says what the guest is and
+how it is configured: CPU family, hypervisor, RAM in whole GiB, four kernel
+settings, module names and kinds of devices. A value that was not read is null.
+It was added in place, with the same effect on older binaries, and the metadata
+commitment covers it.
 A field that belongs to another version is refused. Reports are output only;
 MemVeil does not read them.
 

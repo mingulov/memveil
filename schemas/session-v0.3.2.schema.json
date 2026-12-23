@@ -538,6 +538,9 @@
             "$ref": "#/$defs/baseline_sample"
           }
         },
+        "guest_facts": {
+          "$ref": "#/$defs/guest_facts"
+        },
         "sharing": {
           "$ref": "#/$defs/sharing"
         }
@@ -1337,6 +1340,138 @@
         },
         "quality": {
           "$ref": "#/$defs/exposure_quality"
+        }
+      }
+    },
+    "guest_facts": {
+      "type": "object",
+      "required": [
+        "cpu_family",
+        "hypervisor",
+        "ram_class_gib",
+        "options",
+        "modules",
+        "device_types"
+      ],
+      "additionalProperties": false,
+      "description": "What the guest is and how it is configured, read once at the end of the recording. Null was not read. No serial number, machine id or address; of the kernel command line only the options listed here. Absent in open checkpoints.",
+      "properties": {
+        "cpu_family": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "description": "CPU vendor and family number."
+        },
+        "hypervisor": {
+          "enum": [
+            "none",
+            "kvm",
+            "hyper-v",
+            "vmware",
+            "xen",
+            "tcg",
+            "bhyve",
+            "acrn",
+            null
+          ],
+          "description": "From the signature the hypervisor shows; an unlisted one is null."
+        },
+        "ram_class_gib": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/u64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "options": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "swiotlb",
+                "mem_encrypt",
+                "iommu",
+                "kexec_load_disabled"
+              ],
+              "additionalProperties": false,
+              "description": "Boot options swiotlb, mem_encrypt and iommu, and the running setting kexec_load_disabled. Any text that is not a listed word is unknown.",
+              "properties": {
+                "swiotlb": {
+                  "type": "string",
+                  "maxLength": 64,
+                  "pattern": "^(not-set|unknown|(force|noforce|[0-9]{1,10})(,(force|noforce|[0-9]{1,10}))*)$"
+                },
+                "mem_encrypt": {
+                  "type": "string",
+                  "maxLength": 64,
+                  "pattern": "^(not-set|unknown|(on|off)(,(on|off))*)$"
+                },
+                "iommu": {
+                  "type": "string",
+                  "maxLength": 64,
+                  "pattern": "^(not-set|unknown|(off|force|noforce|biomerge|nobiomerge|merge|nomerge|panic|nopanic|forcesac|allowdac|nodac|usedac|soft|pt|nopt|memaper|noagp|noaperture|fullflush)(,(off|force|noforce|biomerge|nobiomerge|merge|nomerge|panic|nopanic|forcesac|allowdac|nodac|usedac|soft|pt|nopt|memaper|noagp|noaperture|fullflush))*)$"
+                },
+                "kexec_load_disabled": {
+                  "enum": [
+                    "0",
+                    "1",
+                    "not-present",
+                    "unknown"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modules": {
+          "anyOf": [
+            {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1024,
+              "uniqueItems": true,
+              "description": "Names of the kernel modules loaded at the end.",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "device_types": {
+          "anyOf": [
+            {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1024,
+              "uniqueItems": true,
+              "description": "PCI classes and virtio types of the devices present, never which device or how many.",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

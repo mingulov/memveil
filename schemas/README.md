@@ -44,6 +44,9 @@ when a policy was evaluated. Raw records are not duplicated by either version.
 The exposure block's optional `sharing` section holds page counts and times of
 memory shared and returned, and names of the kernel function and module that
 shared it, never a page number, address or offset.
+Its optional `guest_facts` section holds what [a comparison of two
+recordings](../docs/comparison-context.md) needs and no other field has, never
+the kernel command line, a serial number or a machine id.
 The [policy reader](../docs/exposure-policy.md) accepts exposure
 policies 0.2.0 and 0.1.0. Use [policy 0.3.0](policy-v0.3.0.schema.json)
 for one directional copy cap over a whole capture.

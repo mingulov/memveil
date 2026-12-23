@@ -15,6 +15,7 @@ use super::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExpectedBoundary, ExposureObject, Quality,
     Uncertainty,
 };
+use super::fingerprint::{GuestFacts, parse_guest_facts};
 use super::integrity::{
     Commitment, Integrity, WORKLOAD_COMMITMENT_VERSION, parse_commitment, parse_integrity,
 };
@@ -175,6 +176,8 @@ pub struct SessionExposure {
     pub samples: Vec<BaselineSample>,
     /// What was shared and came back; recorded with object-lifetimes.
     pub sharing: Option<Sharing>,
+    /// What the guest is and how it is configured; absent in open checkpoints.
+    pub guest_facts: Option<GuestFacts>,
 }
 
 /// Terminal stop evidence: the six stages, proved or not.
@@ -2061,6 +2064,11 @@ fn parse_exposure(scan: &mut Scanner) -> Result<SessionExposure, ValidationError
                     return Err(ValidationError::new(WHAT, "duplicate"));
                 }
                 out.sharing = Some(parse_sharing(scan)?);
+            } else if key == "guest_facts" {
+                if out.guest_facts.is_some() {
+                    return Err(ValidationError::new(WHAT, "duplicate"));
+                }
+                out.guest_facts = Some(parse_guest_facts(scan)?);
             } else {
                 return Err(ValidationError::new(WHAT, "unknown exposure field"));
             }
