@@ -136,7 +136,11 @@ jobs:
           REMAIN=$(getfacl -R -p /usr/share 2>/dev/null | grep -c '^default:' || true)
           echo "default-ACL entries remaining under /usr/share: $REMAIN"
           test "$REMAIN" -eq 0 || echo "WARNING: default ACLs remain"
+      # The runner is thrown away: let the package tests install,
+      # run and remove the deb and the rpm on it.
       - name: Run Rust test suite
+        env:
+          MV_INSTALL_JOURNEY: "1"
         run: |
           export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
           cargo test --workspace --locked
