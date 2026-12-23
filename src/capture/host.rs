@@ -35,7 +35,7 @@ use crate::platform::artifact_files::join_root;
 use crate::platform::btf::{read_btf_func_sig, resolve_btf_member};
 use crate::platform::evidence::{
     GuestInfo, HypervInfo, detect_environment, guest_conflict_detail,
-    platform_cell_for_environment, topology_matches, unknown_guest_hint,
+    platform_cell_for_environment, topology_matches, unknown_guest_fix, unknown_guest_hint,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::host_profile::{
@@ -152,6 +152,8 @@ pub struct HostRuntimeEvidence {
     pub guest_tech: String,
     /// Guest verdict contradiction as refusals show it, or "" when none.
     pub guest_conflict: String,
+    /// What a refusal says about a guest of unknown type.
+    pub guest_fix: String,
     /// True when a fixture-only guest assertion contributed.
     pub guest_asserted: bool,
     /// Observed Hyper-V topology verdict.
@@ -625,10 +627,7 @@ pub fn vmbus_slots() -> Vec<(&'static str, &'static str)> {
 /// The built-in binding's refusal when the guest is not a known SNP guest.
 fn snp_guest_fix(evidence: &HostRuntimeEvidence) -> String {
     let found = match evidence.guest_tech.as_str() {
-        "" | "unknown" => format!(
-            "unknown; {}",
-            unknown_guest_hint(&evidence.guest_conflict, &evidence.hyperv)
-        ),
+        "" | "unknown" => format!("unknown; {}", evidence.guest_fix),
         _ if !evidence.guest_conflict.is_empty() => "conflicting signals".to_string(),
         tech => tech.to_string(),
     };
@@ -1111,13 +1110,24 @@ pub fn gather_host_evidence(
         .unwrap_or_default();
     let object_sha256 = object_bytes.map(sha256_hex).unwrap_or_default();
     let reader = open_evidence_reader(root).ok();
-    let (guest_tech, guest_conflict, guest_asserted, hyperv) = match &reader {
+    let (guest_tech, guest_conflict, guest_fix, guest_asserted, hyperv) = match &reader {
         Some(reader) => {
             let env = detect_environment(reader);
             let conflict = guest_conflict_detail(&env.guest);
-            (env.guest.tech, conflict, env.guest.asserted, env.hyperv)
+            let fix = unknown_guest_fix(&env.guest, &env.hyperv);
+            (
+                env.guest.tech,
+                conflict,
+                fix,
+                env.guest.asserted,
+                env.hyperv,
+            )
         }
-        None => (String::new(), String::new(), false, HypervInfo::default()),
+        None => {
+            let hyperv = HypervInfo::default();
+            let fix = unknown_guest_hint("", &hyperv);
+            (String::new(), String::new(), fix, false, hyperv)
+        }
     };
     let trace_probe = reader.as_ref().map(probe_tracefs);
     let mut hook_inventory = Vec::new();
@@ -1152,6 +1162,7 @@ pub fn gather_host_evidence(
         object_sha256,
         guest_tech,
         guest_conflict,
+        guest_fix,
         guest_asserted,
         hyperv,
         hook_inventory,
