@@ -430,19 +430,11 @@ impl PageLedger {
         }
     }
 
-    /// Settle the ledger over the half-open `window`.
-    pub(crate) fn finish(self, window: (u64, u64), loss: bool, table_full: bool) -> Sharing {
+    /// Settle the ledger over the half-open `window`; `missing` is why some
+    /// calls are not in it.
+    pub(crate) fn finish(self, window: (u64, u64), missing: Option<&'static str>) -> Sharing {
         // The first gap in the ranges, and in the comparison.
-        let mut gap: Option<&'static str> = None;
-        let mut blind: Option<&'static str> = None;
-        if table_full || loss {
-            let why = if table_full {
-                "table-full"
-            } else {
-                "records-lost"
-            };
-            (gap, blind) = (Some(why), Some(why));
-        }
+        let (mut gap, mut blind) = (missing, missing);
         let mut calls = Vec::new();
         for obs in &self.calls {
             let known = obs.entry_ns != 0 && obs.entry_ns <= obs.exit_ns;

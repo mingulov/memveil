@@ -20,8 +20,8 @@ use memveil::capture::collector::{
 use memveil::capture::journal_capture::{JournalKernel, JournalPoll, encode_journal_control};
 use memveil::capture::lifetimes::{
     CONTROL_LEN, FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_ACTIVE, LT_CNT_EMITTED,
-    LT_CNT_OVERFLOW, LT_OVERFLOW_OVERLAP_BIT, LifetimesCounters, LifetimesKernel, LifetimesPoll,
-    NativeLifetimes,
+    LT_CNT_EXITS, LT_CNT_OVERFLOW, LT_CNT_UNMATCHED, LT_OVERFLOW_OVERLAP_BIT, LifetimesCounters,
+    LifetimesKernel, LifetimesPoll, NativeLifetimes, encode_lifetimes_control,
 };
 use memveil::capture::live::LiveWriter;
 use memveil::model::encode::{canonical_commitment, encode_session};
@@ -3725,6 +3725,33 @@ fn live_journal_sees_the_direct_caller() {
     println!("vm-sweep: journal callers {two:?} {one:?}");
     assert_eq!((two, one), ([3, 0, 0], [1, 3, 7]));
     println!("vm-sweep: the journal saw the direct caller");
+}
+
+#[test]
+#[ignore = "needs root and the witness module in a throwaway VM"]
+fn live_calls_after_the_close_are_no_gap() {
+    // Exits and unmatched exits after one share under this control block.
+    let after = |end_ns, open| {
+        let mut kernel = NativeLifetimes::new();
+        assert!(kernel.setup_embedded());
+        let control = |end_ns, open| encode_lifetimes_control(1, 1, end_ns, open, true);
+        assert!(kernel.prepare(&control(0, false)).ok && kernel.attach().ok);
+        assert!(kernel.control(&control(0, true)).ok);
+        assert!(kernel.control(&control(end_ns, open)).ok);
+        std::fs::write(WITNESS, "share 9 1").expect("shares");
+        let counters = kernel.counters();
+        assert!(counters.ok && kernel.close().ok);
+        std::fs::write(WITNESS, "return 9 0 1").expect("returns");
+        (
+            counters.values[LT_CNT_EXITS],
+            counters.values[LT_CNT_UNMATCHED],
+        )
+    };
+    assert_eq!(after(0, true), (1, 0), "recorded");
+    assert_eq!(after(1, false), (0, 0), "began after the close");
+    // Refused, but it began before the close or before the recording.
+    assert_eq!(after(u64::MAX, false), (1, 1), "began before the close");
+    assert_eq!(after(0, false), (1, 1), "began before the recording");
 }
 
 #[test]

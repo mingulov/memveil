@@ -2276,16 +2276,17 @@ impl Collector {
             if clock.now() >= deadline {
                 break;
             }
-            let result = self.lifetimes_poll(lifetimes, clock, 10);
-            if !result.is_empty() {
-                break;
-            }
+            // Look before waiting: usually nothing runs.
             let counters = lifetimes.counters();
             if counters.ok
                 && counters.values.len() == super::lifetimes::LIFETIMES_NATIVE_COUNTERS
                 && counters.values[super::lifetimes::LT_CNT_ACTIVE] == 0
             {
                 drain_settled = true;
+                break;
+            }
+            let result = self.lifetimes_poll(lifetimes, clock, 10);
+            if !result.is_empty() {
                 break;
             }
         }
@@ -2387,7 +2388,7 @@ impl Collector {
         // like transport loss: the window and cutoff are
         // unproved, so loss is unknown on every object.
         if !self.lifetimes_close.ok() {
-            self.lifetimes_data.transport_loss = true;
+            self.lifetimes_data.lose();
         }
         self.resolve_lifetimes();
         self.emit_lifetimes_facts(writer);
@@ -2429,6 +2430,14 @@ impl Collector {
         let count = |id: usize| self.lifetimes_counts.get(id).copied().unwrap_or(0);
         let table_full = count(super::lifetimes::LT_CNT_RANGE_EXHAUSTION) != 0
             || count(super::lifetimes::LT_CNT_OP_EXHAUSTION) != 0;
+        let gap = if table_full {
+            Some("table-full")
+        } else if self.lifetimes_data.records_lost || !self.lifetimes_done {
+            Some("records-lost")
+        } else {
+            let unpaired = self.lifetimes_data.transport_loss;
+            unpaired.then_some("call-start-unknown")
+        };
         let sweeps = page_ledger::Sweeps::from_stored(self.direct_map.as_ref(), self.swept);
         // The slots the sweeps read; the first reading only without them.
         let slots = sweeps.map_or(self.ram_slots, |s| Some(s.slots));
@@ -2448,8 +2457,7 @@ impl Collector {
                 self.lifetimes_window_start(),
                 self.lifetimes_window_end(u64::MAX),
             ),
-            self.lifetimes_data.transport_loss || !self.lifetimes_done,
-            table_full,
+            gap,
         )
     }
 
@@ -2546,7 +2554,7 @@ impl Collector {
             self.max_persisted_ts = max_mark;
             self.closing_error = true;
             self.result_state = "error".to_string();
-            self.lifetimes_data.transport_loss = true;
+            self.lifetimes_data.lose();
             self.lifetimes_resolved = None;
             self.lifetimes_emit_failed = true;
             return;
@@ -2610,7 +2618,7 @@ impl Collector {
             // A failed poll may have lost records: transport
             // loss plus a sticky failed drain leg, so the
             // persisted row degrades however the run ends.
-            self.lifetimes_data.transport_loss = true;
+            self.lifetimes_data.lose();
             self.lifetimes_close.drain_ok = false;
             self.fail("error".to_string());
             return "error-path".to_string();
@@ -14134,7 +14142,7 @@ mod tests {
         }
         // Any lost record, and an open recording, are unknown.
         let mut c = swept_lifetimes(0, &calls);
-        c.lifetimes_data.transport_loss = true;
+        c.lifetimes_data.lose();
         assert_eq!(crosscheck_words(&c.assemble().expect("close")), ["unknown"]);
         let mut c = swept_lifetimes(0, &calls);
         c.assembling_checkpoint = true;
@@ -14309,6 +14317,64 @@ mod tests {
         c.close_lifetimes(&mut fixture(12_000), &mut clock, &mut ScriptWriter::new());
         assert_eq!(c.lifetimes_data.observations.len(), 12_000);
         assert!(c.lifetimes_close.ok() && !c.lifetimes_data.transport_loss);
+    }
+
+    #[test]
+    fn a_quiet_close_does_not_wait() {
+        use crate::capture::lifetimes::{
+            FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LifetimesCounters, LifetimesKernel,
+            LifetimesPoll,
+        };
+        struct Waited(FixtureLifetimes, bool);
+        impl LifetimesKernel for Waited {
+            fn prepare(&mut self, block: &[u8]) -> OpOut {
+                self.0.prepare(block)
+            }
+            fn attach(&mut self) -> OpOut {
+                self.0.attach()
+            }
+            fn control(&mut self, block: &[u8]) -> OpOut {
+                self.0.control(block)
+            }
+            fn poll(&mut self, timeout_ms: i64) -> LifetimesPoll {
+                self.1 |= timeout_ms > 0;
+                self.0.poll(timeout_ms)
+            }
+            fn counters(&mut self) -> LifetimesCounters {
+                self.0.counters()
+            }
+            fn detach(&mut self) -> OpOut {
+                self.0.detach()
+            }
+            fn close(&mut self) -> OpOut {
+                self.0.close()
+            }
+        }
+        let mut c = swept_lifetimes(0, &[]);
+        let quiet = FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]);
+        let mut kernel = Waited(quiet, false);
+        let mut clock = ScriptClock::new();
+        clock.add(1000);
+        clock.step = 1000;
+        assert!(kernel.prepare(&[0; 48]).ok && kernel.attach().ok);
+        c.close_lifetimes(&mut kernel, &mut clock, &mut ScriptWriter::new());
+        assert!(c.lifetimes_close.ok());
+        assert!(
+            !kernel.1,
+            "calls that start while it waits are no part of this"
+        );
+    }
+
+    #[test]
+    fn an_exit_without_an_entry_is_not_called_lost() {
+        let mut c = swept_lifetimes(0, &[]);
+        c.lifetimes_data.transport_loss = true;
+        assert_eq!(c.sharing().reason, "call-start-unknown");
+        assert_eq!(c.sharing().crosscheck_reason, "call-start-unknown");
+        c.lifetimes_data.lose();
+        assert_eq!(c.sharing().reason, "records-lost");
+        c.lifetimes_counts[crate::capture::lifetimes::LT_CNT_RANGE_EXHAUSTION] = 1;
+        assert_eq!(c.sharing().reason, "table-full");
     }
 
     #[test]

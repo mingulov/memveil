@@ -56,7 +56,7 @@ fn ledger(calls: &[LifetimeObservation]) -> PageLedger {
 }
 
 fn settle(ledger: PageLedger) -> Sharing {
-    let out = ledger.finish(WINDOW, false, false);
+    let out = ledger.finish(WINDOW, None);
     out.validate().expect("coherent");
     out
 }
@@ -243,11 +243,7 @@ fn overlapping_calls_in_time_are_unknown() {
 
 #[test]
 fn any_loss_or_full_table_is_unknown() {
-    for (loss, full, why) in [
-        (true, false, "records-lost"),
-        (false, true, "table-full"),
-        (true, true, "table-full"),
-    ] {
+    for why in ["records-lost", "table-full", "call-start-unknown"] {
         let sweeps = Sweeps {
             opening: (200, 300),
             closing: (5000, 5100),
@@ -256,7 +252,7 @@ fn any_loss_or_full_table_is_unknown() {
         };
         let out = ledger(&[share(8, 4, 400)])
             .with_sweeps(Ok(sweeps))
-            .finish(WINDOW, loss, full);
+            .finish(WINDOW, Some(why));
         out.validate().expect("coherent");
         assert_eq!((out.complete, &*out.reason), (false, why));
         assert_eq!(verdict(&out), ("unknown", why, None));
@@ -775,7 +771,7 @@ fn any_records_give_a_section_that_can_be_stored() {
             obs.ordinal = ordinal;
             ledger.apply(&obs);
         }
-        let out = ledger.finish((100, 450), next(8) == 0, next(8) == 0);
+        let out = ledger.finish((100, 450), (next(5) == 0).then_some("records-lost"));
         out.validate().expect("coherent");
         // Nothing is complete or compared past a gap.
         assert_eq!(out.complete, out.reason == COMPLETE);
