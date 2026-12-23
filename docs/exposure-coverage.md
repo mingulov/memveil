@@ -25,9 +25,10 @@ capabilities. Their coverage rows name that profile and
 the platform cell of the guest. A profile that marks one
 of them `unsupported`, or declares hooks for it, still
 refuses. When only these three are requested under a
-profile with exact bindings, nothing attaches and the
-bindings are not checked, so the recorded grade is
-`partial`, not `validated`.
+profile with exact bindings, nothing attaches and nothing
+of the profile is compared with the kernel. The capture's
+`profile.decision` then says `nothing attaches, bindings
+not checked`, never `validated`.
 
 On an AMD SEV-SNP guest one recording carries the census,
 the record of memory given to and taken back from the

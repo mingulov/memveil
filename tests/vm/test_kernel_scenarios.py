@@ -33,7 +33,7 @@ def _doc(caps, mode="load-check", verdict="ready"):
 
 
 def _verified(cap):
-    return "%s: live interfaces verified (profile unvalidated)" % cap
+    return "%s: hooks match this kernel (profile unvalidated)" % cap
 
 
 def _load_all_available():
@@ -490,7 +490,7 @@ def test_memcg_not_proven_needs_two_invalid():
 def _memcg_mixed_load():
     reason = "load ENOMEM: memcg or memlock limit"
     caps = [("attempt-trace", "available", "available",
-             "attempt-trace: live interfaces verified")]
+             "attempt-trace: hooks match this kernel")]
     for cap in ks.CAPS[1:]:
         caps.append((cap, "unavailable", "load-enomem",
                      reason))
