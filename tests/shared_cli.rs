@@ -263,7 +263,7 @@ fn since_shows_the_block_of_the_report() {
         let platform = if tag == "facts" {
             "same\n"
         } else {
-            "unknown  cpu-family-not-recorded\n"
+            "unknown  the CPU family is missing from one or both recordings\n"
         };
         assert!(
             text.contains(&format!("  platform       {platform}")),
@@ -308,10 +308,10 @@ fn since_another_guest_still_prints_the_screen() {
     for part in ["SHARED AT THE END", "DEVICE MEMORY", "Saved in "] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    let why = "the guests have different CPU families (other-cpu-family)\n";
-    let want = format!("CHANGED SINCE LAST\n  not compared: {why}");
+    let why = "the guests have different CPU families";
+    let want = format!("CHANGED SINCE LAST\n  not compared: {why}\n");
     assert_eq!(block(&text), want);
-    assert!(err(&report).ends_with(why), "{}", err(&report));
+    assert!(err(&report).contains(why), "{}", err(&report));
     let args = ["--duration", "1", "--since", since, "--format", "json"];
     let got = run(&at.join("json"), &args);
     assert_eq!(got.status.code(), Some(2), "{}", err(&got));
@@ -738,8 +738,47 @@ fn since_is_read_as_the_sudo_caller() {
     // Written by root alone, for root alone.
     let got = since("refused", "54321", "54322");
     assert_eq!(got.status.code(), Some(2), "{}", err(&got));
-    let why = "cannot read the earlier capture: ";
-    assert!(err(&got).contains(why), "{}", err(&got));
+    for part in [
+        "cannot read the earlier capture: ",
+        "user 54321, who called sudo, cannot open it",
+        "env -u SUDO_UID -u SUDO_GID",
+    ] {
+        assert!(err(&got).contains(part), "{part}: {}", err(&got));
+    }
+    // The same when a directory above it is closed.
+    let home = at.join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir(home.join("cap")).unwrap();
+    for file in ["session.json", "events.ndjson"] {
+        std::fs::copy(old.join(file), home.join("cap").join(file)).unwrap();
+    }
+    let in_home = |to: &str| {
+        let mut command = shared(&at.join(to), &["--duration", "1", "--since"]);
+        command.arg(home.join("cap"));
+        command
+    };
+    let mut kept = in_home("kept");
+    let got = kept
+        .env("SUDO_UID", "54321")
+        .env("SUDO_GID", "54322")
+        .output();
+    let got = got.expect("runs");
+    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    assert!(err(&got).contains("cannot open it"), "{}", err(&got));
+    // What the message advises.
+    let got = in_home("unset").output().expect("runs");
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    // Access is not blamed for a path that does not exist.
+    let gone = shared(
+        &at.join("x"),
+        &["--since", at.join("gone").to_str().unwrap()],
+    )
+    .env("SUDO_UID", "54321")
+    .env("SUDO_GID", "54322")
+    .output()
+    .expect("runs");
+    assert!(err(&gone).contains("does not exist"), "{}", err(&gone));
     let got = since("nobody", "x", "54322");
     assert_eq!(got.status.code(), Some(2), "{}", err(&got));
     assert!(!at.join("refused").exists() && !at.join("nobody").exists());

@@ -151,9 +151,13 @@ fn after(edit: Edit) -> Changes {
     changes(&guest(), &new).expect("comparable")
 }
 
-fn texts(part: &PartChange) -> Vec<&str> {
+fn texts(part: &PartChange) -> Vec<String> {
+    let text = |change: &Change| match change.gap {
+        true => format!("not compared: {} ({})", change.text, change.code),
+        false => change.text.clone(),
+    };
     match part {
-        Changed(all) => all.iter().map(|change| change.text.as_str()).collect(),
+        Changed(all) => all.iter().map(text).collect(),
         other => panic!("{other:?}"),
     }
 }
@@ -330,7 +334,7 @@ fn not_seen_is_never_gone() {
             "not given back by snp_msg_alloc, called from module sev_guest: +4 KiB (8 KiB -> 12 KiB)",
         ]
     );
-    let text = crate::render::changes::block(&found);
+    let text = crate::render::changes::block(&found, &guest(), &guest());
     assert!(text.contains("not seen this time") && !text.contains("gone"));
 }
 
@@ -432,7 +436,7 @@ fn equal_ends_never_stand_alone() {
         s
     };
     let found = changes(&big(1 << 28), &big((1 << 28) + 1)).unwrap();
-    let text = texts(&found.sharers)[0];
+    let text = &texts(&found.sharers)[0];
     let (_, amounts) = text.split_once(": +4 KiB (").expect("the difference");
     let (old, new) = amounts.trim_end_matches(')').split_once(" -> ").unwrap();
     assert_eq!(old, new);

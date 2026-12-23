@@ -125,22 +125,26 @@ CHANGED SINCE LAST
   configuration  changed  new module: nvme_tcp
   shared total   changed  +8.0 MiB (257.7 MiB -> 265.7 MiB)
                           I/O bounce pool: +8.0 MiB
-  sharers        unknown  records-lost
+  sharers        unknown  some calls were lost
 ```
 
 **Both recordings must be of this guest.** No machine id is stored, so another
 machine of the same type looks like this one, and its differences like changes.
 
 - `unknown` and `not compared` mean that this part cannot be compared; the
-  reason follows as a code. They never mean `same`. `--strict` counts both.
+  reason follows. In JSON it is also a code. They never mean `same`. `--strict` counts both.
 - A sharer that is `not seen this time` has not ended: a recording sees only
   what happens while it runs. Compare recordings of similar length and work.
 - The block says what changed, not why, and not whether it is good or bad.
-- A guest of another type, or with another RAM size, is not compared. The rest
-  of the screen is printed, the block says why, and the exit code is 2.
+- Recordings that cannot be compared, for example of another guest or with
+  another RAM size, keep the rest of the screen. The block says why, and the exit
+  code is 2.
 
 DIR is checked before anything is recorded and before the command starts. Under
-`sudo` it is read with the rights of the user who called `sudo`. Nothing of it,
+`sudo` it is read with the rights of the user who called `sudo`. That also holds
+in a `sudo -i` shell, where a capture that only root can read is refused: give
+that user access to it, or start with `env -u SUDO_UID -u SUDO_GID memveil
+shared`, and then a command after `--` runs as root too. Nothing of the capture,
 and not its path, is stored in the new recording. `memveil report --since OLD
 NEW` prints the same block for two finished recordings, and [compare two
 recordings](comparison-context.md#what-changed-since-an-earlier-recording) says
@@ -217,7 +221,7 @@ with the reason instead.
 | 0 | The screen was printed. This never means that all is fine. It is also 0 when the command failed; its exit status is on the screen. |
 | 1 | An error: the command could not be started after all, or the recording could not be read. |
 | 2 | Wrong options, the command does not exist or cannot be executed, or `--since` names no usable recording. Nothing was recorded. |
-| 2, with a screen | `--since` names a recording of another guest. The new recording is good and kept. |
+| 2, with a screen | The recording of `--since` cannot be compared, for example another guest or RAM size. The new recording is good and kept. |
 | 3 | Recording is not possible, or the output exists. |
 | 4 | With `--strict`: at least one line is unknown. |
 

@@ -983,3 +983,54 @@ fn limits_round_away_from_the_claim() {
     assert_eq!(at_most(999_000_001), "1.00 s");
     assert_eq!(at_most(9_999_000_001), "10.0 s");
 }
+
+#[test]
+fn every_reason_of_a_comparison_has_words() {
+    let mut codes = INCOMPLETE_REASONS.to_vec();
+    codes.extend([
+        "platform-not-supported",
+        "guest-type-not-identified",
+        "cpu-family-not-recorded",
+        "hypervisor-not-recorded",
+        "ram-size-not-recorded",
+        "kernel-release-not-recorded",
+        "kernel-build-not-recorded",
+        "kernel-config-not-recorded",
+        "bounce-pool-size-not-recorded",
+        "guest-facts-not-recorded",
+        "kernel-options-not-read",
+        "kernel-option-not-known",
+        "modules-not-read",
+        "device-types-not-read",
+        "name-not-plain",
+        "census-not-recorded",
+        "sweep-incomplete",
+        "no-encrypted-pages-seen",
+        "kernel-image-counted-only-once",
+        "kernel-image-not-counted",
+        "more-than-one-pool",
+        "parts-exceed-total",
+        "pool-range-not-found",
+        "dma-pools-not-read",
+        "source-not-recorded",
+        "sharing-not-recorded",
+        "ambiguous-source",
+        "not-recorded-throughout",
+        "page-tables-differ",
+        "failed-call",
+        "reason-not-known",
+        "sharer-not-named",
+    ]);
+    for code in codes {
+        let text = words(code, &Session::default());
+        assert_ne!(text, code.replace('-', " "), "{code}");
+        assert!(!text.contains(code), "{text}");
+    }
+    // One code, one text, also for a caller and for the places.
+    let of = |code| words(code, &Session::default());
+    assert_eq!(of("name-not-plain"), name_words("name-not-plain"));
+    assert_eq!(
+        of("parts-exceed-total"),
+        no_split_text("parts-exceed-total")
+    );
+}

@@ -23,7 +23,7 @@ CHANGED SINCE LAST
   configuration  changed  new module: nvme_tcp
   shared total   changed  +8.0 MiB (257.7 MiB -> 265.7 MiB)
                           I/O bounce pool: +8.0 MiB
-  sharers        unknown  records-lost
+  sharers        unknown  some calls were lost
 ```
 
 | Part | Compared |

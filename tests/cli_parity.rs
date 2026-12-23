@@ -432,8 +432,8 @@ it ended. Ctrl-C ends the recording and still prints the screen.
 
 Exit 0 means the screen was printed, also when the command failed. It
 never means that all is fine. 1: error, 2: usage, 3: cannot record,
-4: unknown lines under --strict. With --since, 2 also means that DIR is
-from another guest; the screen was printed. See docs/shared.md.
+4: unknown lines under --strict. With --since and a screen, 2: DIR cannot be
+compared, for example another guest or RAM size. See docs/shared.md.
 MemVeil performs no attestation and cannot observe host reads.
 "#;
     const COMPARE_HELP: &str = r#"usage: memveil compare LEFT RIGHT --left-role ROLE --right-role ROLE \

@@ -118,7 +118,7 @@ pub(crate) fn run(args: &[OsString]) -> i64 {
             ));
         }
     };
-    let text = header("earlier", &old) + &header("later", &new) + "\n" + &block(&found);
+    let text = header("earlier", &old) + &header("later", &new) + "\n" + &block(&found, &old, &new);
     if write_stdout(&text).is_err() {
         let _ = write_stderr("memveil report: cannot write stdout\n");
         return EXIT_INTERNAL;

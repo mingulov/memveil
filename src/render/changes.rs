@@ -1,21 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The block `CHANGED SINCE LAST`: what changed, never whether that is good.
 use crate::analysis::changes::{Change, Changes, PartChange};
+use crate::analysis::shared_total::identified_snp;
 use crate::model::session::Session;
-use crate::render::{escape_text, shared::Fact};
+use crate::render::{
+    escape_text,
+    shared::{Fact, words},
+};
 
 /// Most entries of one part in the text.
 const SHOWN: usize = 12;
 const TITLE: &str = "CHANGED SINCE LAST";
+/// Id of the part about sharers in a list of facts.
+pub(crate) const SHARERS_ID: &str = "changed-sharers";
 /// Ids of the parts in a list of facts, in the order of [`lines`].
 const FACT_IDS: [&str; 5] = [
     "changed-platform",
     "changed-kernel",
     "changed-configuration",
     "changed-shared-total",
-    "changed-sharers",
+    SHARERS_ID,
 ];
-const NOTE: &str = "A recording sees only sharing that happens while it runs: not seen does not mean that it ended.";
+pub(crate) const NOTE: &str = "A recording sees only sharing that happens while it runs: not seen does not mean that it ended.";
 
 /// One line of the block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,15 +72,35 @@ pub(crate) fn has_unknown(changes: &Changes) -> bool {
         .any(|part| !part.is_whole())
 }
 
+/// A reason in the words of the screen, for the recording that has it.
+fn pair_words(why: &str, old: &Session, new: &Session) -> String {
+    let fine = match why {
+        "guest-type-not-identified" => {
+            old.env_detection == "kernel_reported" && old.env_mode != "unknown"
+        }
+        _ => identified_snp(old),
+    };
+    words(why, if fine { new } else { old })
+}
+
 /// The block as text.
-pub(crate) fn block(changes: &Changes) -> String {
+pub(crate) fn block(changes: &Changes, old: &Session, new: &Session) -> String {
     let mut out = format!("{TITLE}\n");
     for line in lines(changes) {
         let id = line.id.replace('-', " ");
         // Gaps are never cut.
         let texts = |gap| {
             let of = line.values.iter().filter(move |change| change.gap == gap);
-            of.map(|change| escape_text(&change.text)).collect()
+            of.map(|change| {
+                let text = escape_text(&change.text);
+                if gap {
+                    let why = pair_words(change.code, old, new);
+                    format!("not compared: {text} ({why})")
+                } else {
+                    text
+                }
+            })
+            .collect()
         };
         let (gaps, mut texts): (Vec<String>, Vec<String>) = (texts(true), texts(false));
         if texts.len() > SHOWN {
@@ -82,7 +108,7 @@ pub(crate) fn block(changes: &Changes) -> String {
             texts.push(format!("and {more} more"));
         }
         texts.extend(gaps);
-        texts.extend(line.reason.map(str::to_string));
+        texts.extend(line.reason.map(|why| pair_words(why, old, new)));
         if texts.is_empty() {
             texts.push(String::new());
         }
@@ -104,8 +130,8 @@ pub(crate) fn block(changes: &Changes) -> String {
 }
 
 /// The block when the two are not compared at all.
-pub(crate) fn no_block(why: &str, words: &str) -> String {
-    format!("{TITLE}\n  not compared: {} ({why})\n", escape_text(words))
+pub(crate) fn no_block(words: &str) -> String {
+    format!("{TITLE}\n  not compared: {}\n", escape_text(words))
 }
 
 /// The same in the list of facts.
@@ -115,16 +141,16 @@ pub(crate) fn no_facts(why: &str, words: &str) -> Vec<Fact> {
 
 /// One fact for each part, and behind it one `change` for each entry. What
 /// was not compared is unknown.
-pub(crate) fn facts(changes: &Changes) -> Vec<Fact> {
+pub(crate) fn facts(changes: &Changes, old: &Session, new: &Session) -> Vec<Fact> {
     let mut out = Vec::new();
     for (id, line) in FACT_IDS.into_iter().zip(lines(changes)) {
         out.push(match line.reason {
-            Some(why) => Fact::unknown(id, why, &why.replace('-', " ")),
+            Some(why) => Fact::unknown(id, why, &pair_words(why, old, new)),
             None => Fact::known(id, line.status),
         });
         for change in line.values {
             let mut fact = if change.gap {
-                Fact::unknown("change", change.code, &change.code.replace('-', " "))
+                Fact::unknown("change", change.code, &pair_words(change.code, old, new))
             } else {
                 Fact::known("change", change.code)
             };
@@ -178,6 +204,10 @@ mod tests {
         }
     }
 
+    fn show(changes: &Changes) -> String {
+        block(changes, &Session::default(), &Session::default())
+    }
+
     fn same() -> Changes {
         Changes {
             platform: PartChange::Same,
@@ -194,8 +224,8 @@ mod tests {
         found.kernel = PartChange::Changed(vec![entry("7.0.0-1 -> 7.0.0-2", false)]);
         found.total = PartChange::Unknown("sweep-incomplete");
         assert_eq!(
-            block(&found),
-            "CHANGED SINCE LAST\n  platform       same\n  kernel         changed  7.0.0-1 -> 7.0.0-2\n  configuration  same\n  shared total   unknown  sweep-incomplete\n  sharers        same\n"
+            show(&found),
+            "CHANGED SINCE LAST\n  platform       same\n  kernel         changed  7.0.0-1 -> 7.0.0-2\n  configuration  same\n  shared total   unknown  the page tables could not be read in full\n  sharers        same\n"
         );
         assert!(has_unknown(&found));
         assert!(!has_unknown(&same()));
@@ -208,13 +238,12 @@ mod tests {
             .map(|i| entry(&format!("new module: m{i}"), false))
             .collect();
         values[0].text = "new module: a\nb".into();
-        let gap = "not compared: option iommu (kernel-option-not-known)";
-        values.push(entry(gap, true));
+        values.push(entry("option iommu", true));
         found.config = PartChange::Changed(values);
-        let text = block(&found);
+        let text = show(&found);
         assert!(text.contains("m11\n") && !text.contains("m12\n"), "{text}");
         assert!(text.contains("and 8 more\n"));
-        assert!(text.contains("not compared: option iommu"));
+        assert!(text.contains("not compared: option iommu ("));
         assert!(!text.contains("a\nb"));
         assert_eq!(lines(&found)[2].values.len(), 21);
         assert!(has_unknown(&found));
