@@ -724,9 +724,8 @@ fn a_guest_with_the_sev_flag_alone_gets_the_long_screen() {
                 assert!(!said.contains(word), "{word}: {said}");
             }
         }
-        if marked == Some(900_000) {
-            assert!(!page.contains("sudo"), "{page}");
-        }
+        // Only a recorder with root reads the page tables.
+        assert_eq!(page.contains("sudo"), marked.is_none(), "{page}");
     }
 }
 

@@ -196,11 +196,6 @@ pub(crate) fn encryption(session: &Session) -> Option<Encryption> {
     let facts = session.exposure.guest_facts.as_ref();
     // Empty for a vendor that the recorder does not know.
     let cpu = facts.map(|facts| facts.cpu_family.as_str());
-    let mapped = |s: &BaselineSample| {
-        ["direct-4k-slots", "direct-2m-leaves", "direct-1g-leaves"]
-            .iter()
-            .any(|key| count(s, key).is_some_and(|n| n > 0))
-    };
     let unmarked = sweeps().any(|s| marked(s) == Some(0) && mapped(s));
     Some(
         if unmarked || cpu.is_some_and(|cpu| cpu.starts_with("GenuineIntel-")) {
@@ -211,6 +206,20 @@ pub(crate) fn encryption(session: &Session) -> Option<Encryption> {
             Encryption::NotKnown
         },
     )
+}
+
+fn mapped(sample: &BaselineSample) -> bool {
+    ["direct-4k-slots", "direct-2m-leaves", "direct-1g-leaves"]
+        .iter()
+        .any(|key| count(sample, key).is_some_and(|n| n > 0))
+}
+
+/// Whether the recorder read page tables, which only root can.
+fn swept(session: &Session) -> bool {
+    let samples = &session.exposure.samples;
+    samples
+        .iter()
+        .any(|s| s.source_id == TRAVERSAL_SOURCE_ID && mapped(s))
 }
 
 /// Why a guest that is not [`identified_snp`] gets no answer about sharing.
@@ -330,7 +339,8 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
         }
         "platform-not-supported"
             if session.env_detection == "unverified"
-                && encryption(session) != Some(Encryption::On) =>
+                && encryption(session) != Some(Encryption::On)
+                && !swept(session) =>
         {
             "The guest type was not identified. If the recording ran without root, record again with sudo."
         }

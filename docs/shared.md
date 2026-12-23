@@ -361,12 +361,15 @@ itself is killed with SIGKILL, the recording stops, but the command runs on.
 Two sources need no root: the disks and the device memory. Only the cipher of
 dm-crypt does: without root such a disk is `cipher not read`. The screen shows
 both. On an SEV-SNP guest it also says
-`The shared total needs root: sudo memveil shared`. Where root gives no total, but
-can show whether memory is encrypted, it says
-`Root can show more: sudo memveil shared`: on a guest of unknown type, and on an
-ordinary guest whose CPU is not from Intel. It says neither where root adds
-nothing, such as on an ordinary guest with an Intel CPU, on Intel TDX or on
-Hyper-V.
+`The shared total needs root: sudo memveil shared`. The guest type is not
+identified without root there, but it can be seen that `/dev/sev-guest` exists and
+that only root can read it.
+
+Where root gives no total, but can show more about the guest, it says
+`Root can show more: sudo memveil shared`: on Intel TDX, on a guest of unknown
+type, and on an ordinary guest whose CPU is not from Intel. It says neither where
+root adds nothing, such as on an ordinary guest with an Intel CPU, or where
+Hyper-V states isolation.
 
 ## What it cannot show
 
