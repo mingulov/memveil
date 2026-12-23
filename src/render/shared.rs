@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The one-screen answer of `memveil shared`, from a finished capture.
 //! It says nothing that the capture does not hold.
-use crate::analysis::first_run::{AssessmentRow, BlockDevice, SHARED_WITH_HOST, project};
+use crate::analysis::first_run::{
+    AssessmentRow, BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CIPHER_NOT_READ, NULL_CIPHER,
+    SHARED_WITH_HOST, ServedMount, project,
+};
 use crate::analysis::shared_total::hypervisor_states_isolation;
 use crate::analysis::sharing::{
     self, DOUBTFUL, DOUBTFUL_UNSEEN, FAILED, FAILED_CALL, FAILED_UNSEEN, SharerGroup,
@@ -499,19 +502,41 @@ fn name_words(reason: &str) -> &'static str {
     }
 }
 
-fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
-    if !answered(row) {
-        return vec![counted("disks", row, session, &[])];
+const CIPHER_UNREAD: &str = "dm-crypt, its cipher could not be read";
+
+/// Without root no cipher can be read, so say what would help.
+pub(crate) fn cipher_needs_root(screen: &mut Screen) {
+    for fact in &mut screen.lines {
+        if fact.id == "disk" && fact.reason == CIPHER_NOT_READ {
+            for (key, value) in &mut fact.values {
+                if *key == "why" {
+                    *value = "dm-crypt, needs root to read its cipher".to_string();
+                }
+            }
+        }
     }
+}
+
+fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
     let count = |key| observation(row, key).unwrap_or(0);
+    if !answered(row) {
+        let mut out = vec![counted("disks", row, session, &[])];
+        out.extend(not_disks(row));
+        return out;
+    }
     let mut out = vec![
         Fact::known("disks", row.reason)
             .with("without-dm-crypt", count("no-dm-crypt"))
-            .with("with-dm-crypt", count("dm-crypt")),
+            .with("null-cipher", count(NULL_CIPHER))
+            .with("with-dm-crypt", count("dm-crypt"))
+            .with("cipher-not-read", count(CIPHER_NOT_READ)),
     ];
     let fact = |d: &BlockDevice| {
         let fact = match &d.reason {
             Some(why) => Fact::unknown("disk", why, "the layers below it could not be followed"),
+            None if d.protection == CIPHER_NOT_READ => {
+                Fact::unknown("disk", CIPHER_NOT_READ, CIPHER_UNREAD)
+            }
             None => Fact::known("disk", d.protection),
         };
         fact.with("use", &d.role)
@@ -519,17 +544,36 @@ fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
             .with("filesystem", &d.fstype)
     };
     out.extend(row.devices.iter().flatten().map(fact));
+    out.extend(not_disks(row));
+    out.extend(not_listed(row));
+    out
+}
+
+/// Disks or mounts that are missing from the lines.
+fn not_listed(row: &AssessmentRow) -> Option<Fact> {
+    let count = |key| observation(row, key).unwrap_or(0);
     let missing = count("not-listed") + count("tables-unread") + count("not-named");
-    if missing > 0 {
-        out.push(
-            Fact::unknown(
-                "disks-not-listed",
-                "disk-list-incomplete",
-                "some disks or lists of disks could not be read",
-            )
-            .with("entries", missing),
-        );
+    let why = "some disks or lists of disks could not be read";
+    let fact = Fact::unknown("disks-not-listed", "disk-list-incomplete", why);
+    (missing > 0).then(|| fact.with("entries", missing))
+}
+
+/// Mounted storage that is on no disk of this guest.
+fn not_disks(row: &AssessmentRow) -> Vec<Fact> {
+    let count = |key| observation(row, key).unwrap_or(0);
+    let kinds = [BY_HOST, BY_NETWORK, BY_PROGRAM];
+    if kinds.iter().all(|by| count(by) == 0) {
+        return Vec::new();
     }
+    let sums = Fact::known("not-disks", "mounted-storage-on-no-disk");
+    let sums = kinds.iter().fold(sums, |fact, by| fact.with(by, count(by)));
+    let named = |s: &ServedMount| {
+        Fact::known("not-disk", s.by)
+            .with("use", &s.role)
+            .with("filesystem", &s.fstype)
+    };
+    let mut out = vec![sums];
+    out.extend(row.served.iter().map(named));
     out
 }
 
@@ -1037,10 +1081,14 @@ fn at_end_lines(f: &Fact) -> Vec<String> {
 
 fn disk_lines(page: &mut Page<'_>) {
     page.fact("disks", "DISKS", |f| {
-        match f.number("without-dm-crypt").unwrap_or(0) {
+        let count = |key| f.number(key).unwrap_or(0);
+        match count("without-dm-crypt") + count("null-cipher") {
+            0 if count("cipher-not-read") > 0 => {
+                "no disk without dm-crypt was found, but not every cipher was read".to_string()
+            }
             0 => "no disk without dm-crypt was found".to_string(),
             n => {
-                format!("{n} without dm-crypt: the host can read their blocks unless encrypted higher up")
+                format!("{n} not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up")
             }
         }
     });
@@ -1053,16 +1101,27 @@ fn disk_lines(page: &mut Page<'_>) {
             get("filesystem")
         )
     };
-    for (label, reason) in [("  no dm-crypt", "no-dm-crypt"), ("  dm-crypt", "dm-crypt")] {
-        let of = |f: &&Fact| f.status == Status::Known && f.reason == reason;
-        let names: Vec<_> = page.all("disk").filter(of).map(named).collect();
-        if !names.is_empty() {
-            page.line(label, &capped(names));
-        }
+    for (label, reason) in [
+        ("  no dm-crypt", "no-dm-crypt"),
+        ("  null cipher", NULL_CIPHER),
+        ("  dm-crypt", "dm-crypt"),
+        ("  cipher not read", CIPHER_NOT_READ),
+    ] {
+        let of: Vec<_> = page.all("disk").filter(|f| f.reason == reason).collect();
+        let Some(first) = of.first() else {
+            continue;
+        };
+        let why = match reason {
+            NULL_CIPHER => ": dm-crypt is set up but writes plain text".to_string(),
+            CIPHER_NOT_READ => format!(": {}", first.get("why").unwrap_or_default()),
+            _ => String::new(),
+        };
+        let names = capped(of.iter().map(|f| named(f)).collect());
+        page.line(label, &format!("{names}{why}"));
     }
     let open: Vec<_> = page
         .all("disk")
-        .filter(|f| f.status == Status::Unknown)
+        .filter(|f| f.status == Status::Unknown && f.reason != CIPHER_NOT_READ)
         .collect();
     if let Some(first) = open.first() {
         let why = first.get("why").unwrap_or_default().to_string();
@@ -1070,6 +1129,37 @@ fn disk_lines(page: &mut Page<'_>) {
         page.line("  not known", &format!("{why}: {names}"));
     }
     page.fact("disks-not-listed", "  not listed", |_| String::new());
+    not_disk_lines(page);
+}
+
+fn not_disk_lines(page: &mut Page<'_>) {
+    let Some(sums) = page.all("not-disks").next() else {
+        return;
+    };
+    let mut label = "NOT DISKS";
+    for (by, words, note) in [
+        (BY_HOST, "served by the host", ""),
+        (BY_NETWORK, "over the network", ", encryption not known"),
+        (BY_PROGRAM, "served by a program", ""),
+    ] {
+        let n = sums.number(by).unwrap_or(0);
+        if n == 0 {
+            continue;
+        }
+        let get = |f: &Fact, key| f.get(key).unwrap_or("unknown").to_string();
+        let names: Vec<_> = page
+            .all("not-disk")
+            .filter(|f| f.reason == by)
+            .map(|f| format!("{} ({})", get(f, "use"), get(f, "filesystem")))
+            .collect();
+        let names = if names.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", capped(names))
+        };
+        page.line(label, &format!("{n} {words}{names}{note}"));
+        label = "";
+    }
 }
 
 /// A path as a shell takes it.

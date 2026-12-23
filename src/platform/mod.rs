@@ -8,6 +8,7 @@ pub mod built_in_profiles;
 pub mod capturefiles;
 pub mod clock;
 mod clock_config;
+pub mod dm_table;
 pub mod evidence;
 pub mod gzip;
 pub mod hash;

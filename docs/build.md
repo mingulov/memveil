@@ -103,6 +103,12 @@ every VM-free suite pass there. Run the full suite from
 a checkout; a source-tarball build plus the VM-free
 suites is the documented partial alternative.
 
+`python3 tests/vm/disk_ciphers.py` is run by hand. It boots
+a throwaway VM with virtme-ng, makes disks with and without
+a real cipher inside it, and compares what `memveil shared`
+says with the text found on the disks below. It needs the
+release build, `vng`, `/dev/kvm`, `cryptsetup` and `dmsetup`.
+
 See [offline fixture generation](fixture-generation.md)
 for compiler-bound provisional fixtures and the complete
 isolated-runner preflight.

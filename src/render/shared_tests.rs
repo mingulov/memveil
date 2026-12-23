@@ -342,7 +342,7 @@ SHARED DURING THE RECORDING
 
 GIVEN BACK LATE       1 range, at most 4 KiB, 1.90-2.01 s after the workload ended
 
-DISKS                 2 without dm-crypt: the host can read their blocks unless encrypted higher up
+DISKS                 2 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
   dm-crypt            data on dm-0 (xfs)
 DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
@@ -792,6 +792,112 @@ fn a_disk_that_could_not_be_followed_is_unknown() {
     assert!(
         line(&text, "not known").ends_with("data on dm-3 (xfs)"),
         "{text}"
+    );
+}
+
+/// A guest with exactly these disks and served mounts.
+fn with_storage(kinds: &[&str], counts: &[(&str, u64)]) -> Pair {
+    let mut pair = snp();
+    pair.0.exposure_facts = kinds.iter().map(|kind| disk(kind)).collect();
+    edited(pair, |s| {
+        let sample = &mut s.exposure.samples[2];
+        sample.counts = counts.iter().map(|(k, n)| (k.to_string(), *n)).collect();
+    })
+}
+
+/// The lines about disks and other storage.
+fn storage(text: &str) -> String {
+    let from = text.find("DISKS ").expect("DISKS");
+    let to = text.find("DEVICE MEMORY").expect("DEVICE MEMORY");
+    text[from..to].to_string()
+}
+
+#[test]
+fn every_kind_of_storage_has_its_line() {
+    let pair = with_storage(
+        &[
+            "block-root-plain-ext4-nvme0n1p1",
+            "block-boot-plain-vfat-nvme0n1p15",
+            "block-data-nullcipher-xfs-dm-1",
+            "block-data-crypt-xfs-dm-0",
+            "block-data-cipherunread-xfs-dm-2",
+            "served-data-host-virtiofs",
+            "served-data-network-nfs4",
+        ],
+        &[
+            ("block-plain", 2),
+            ("block-crypt", 1),
+            ("block-null-cipher", 1),
+            ("block-cipher-unread", 1),
+            ("served-host", 1),
+            ("served-network", 1),
+            ("served-program", 2),
+        ],
+    );
+    let mut screen = show(&pair);
+    let kernel = storage(&text(&screen));
+    assert!(
+        kernel.contains("data on dm-2 (xfs): dm-crypt, its cipher could not be read\n"),
+        "{kernel}"
+    );
+    cipher_needs_root(&mut screen);
+    assert_eq!(
+        storage(&text(&screen)),
+        "\
+DISKS                 3 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
+  no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
+  null cipher         data on dm-1 (xfs): dm-crypt is set up but writes plain text
+  dm-crypt            data on dm-0 (xfs)
+  cipher not read     data on dm-2 (xfs): dm-crypt, needs root to read its cipher
+NOT DISKS             1 served by the host: data (virtiofs)
+                      1 over the network: data (nfs4), encryption not known
+                      2 served by a program
+"
+    );
+    let json = json(&screen);
+    for part in [
+        r#""id":"disk","status":"known","reason":"null-cipher""#,
+        r#""id":"disk","status":"unknown","reason":"cipher-not-read""#,
+        r#""id":"not-disks","status":"known""#,
+        r#""served-by-the-host":"1","over-the-network":"1","served-by-a-program":"2""#,
+    ] {
+        assert!(json.contains(part), "{part}: {json}");
+    }
+}
+
+#[test]
+fn a_cipher_that_was_not_read_is_unknown_and_a_null_cipher_is_not() {
+    let null = with_storage(
+        &["block-data-nullcipher-xfs-dm-1"],
+        &[("block-null-cipher", 1)],
+    );
+    let screen = show(&null);
+    assert!(!has_unknown(&screen));
+    assert!(storage(&text(&screen)).starts_with("DISKS                 1 not encrypted"));
+    let unread = with_storage(
+        &["block-data-cipherunread-xfs-dm-2"],
+        &[("block-cipher-unread", 1)],
+    );
+    let screen = show(&unread);
+    assert!(has_unknown(&screen));
+    assert_eq!(
+        storage(&text(&screen)),
+        "\
+DISKS                 no disk without dm-crypt was found, but not every cipher was read
+  cipher not read     data on dm-2 (xfs): dm-crypt, its cipher could not be read
+"
+    );
+}
+
+#[test]
+fn storage_that_is_only_served_is_named() {
+    let pair = with_storage(&["served-root-host-virtiofs"], &[("served-host", 1)]);
+    assert_eq!(
+        storage(&text(&show(&pair))),
+        "\
+DISKS                 unknown: no mounted disk is visible from here
+NOT DISKS             1 served by the host: root (virtiofs)
+"
     );
 }
 

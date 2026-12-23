@@ -97,6 +97,7 @@ use crate::model::sharing::Sharing;
 use crate::model::validate::format_u64;
 use crate::platform::block_stack::read_block_stack;
 use crate::platform::clock::MonoClock;
+use crate::platform::dm_table::tables;
 use crate::platform::evidence::GuestInfo;
 use crate::platform::hash::sha256_hex;
 use crate::platform::narrow::{encode_offsets_table, validate_table_extents};
@@ -7311,7 +7312,7 @@ impl Collector {
             .ok()
             .map(|reader| BlockReading {
                 ts_ns: now,
-                stack: read_block_stack(&reader),
+                stack: read_block_stack(&reader, &*tables(&reader)),
             });
         self.context_samples += record.samples.len() as u64;
         self.context_records.push(record);

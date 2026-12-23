@@ -1083,7 +1083,7 @@ pub fn preflight_device_segment(name: &str) -> bool {
 ///
 /// Exact files come from [`PREFLIGHT_EXACT_PATHS`]; below
 /// `/sys/block` only node probes (`/<dev>`,
-/// `/<parent>/<part>`), slave listings (`.../slaves`), mapper
+/// `/<parent>/<part>`), device numbers (`/<dev>/dev`), slave listings (`.../slaves`), mapper
 /// identity (`.../dm/uuid`, `.../dm/name`), and zram writeback
 /// state (`/<dev>/backing_dev`) qualify, every segment
 /// validated by [`preflight_device_segment`]. Anything else —

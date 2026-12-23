@@ -908,7 +908,8 @@ pub struct PreflightSwapBranch {
     /// `encrypted`, `no_encryption_observed`, `memory_only`,
     /// or `unknown`.
     pub verdict: String,
-    /// Unknown cause, else `""`.
+    /// Unknown cause, `null_cipher` for dm-crypt that writes plain
+    /// text, else `""`.
     pub reason: String,
 }
 

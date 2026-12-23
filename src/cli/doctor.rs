@@ -7282,6 +7282,27 @@ mod tests {
     }
 
     #[test]
+    fn doctor2_preflight_swap_null_cipher() {
+        let drep = drep2_for("preflight-swap-null-cipher", &profiles_dir());
+        let swap = &drep.preflight.swap;
+        assert_eq!(swap.backing_protection, "no_guest_encryption_observed");
+        let text = render_doctor_text2(&drep);
+        assert!(text.contains(
+            "note: preflight branch dev:dm-0 [dev:dm-0]: no_encryption_observed (null_cipher)"
+        ));
+        assert!(!text.contains("kernel_reports_encrypted"));
+    }
+
+    #[test]
+    fn doctor2_preflight_swap_cipher_unread() {
+        let drep = drep2_for("preflight-swap-cipher-unread", &profiles_dir());
+        let swap = &drep.preflight.swap;
+        assert_eq!(swap.backing_protection, "unknown");
+        assert_eq!(swap.backing_reason, "cipher_not_read");
+        assert_eq!(swap.branches[0].verdict, "unknown");
+    }
+
+    #[test]
     fn doctor2_preflight_swap_resolved_negative() {
         let drep = drep2_for("preflight-swap-plain", &profiles_dir());
         assert_eq!(drep.preflight.swap.swap_presence, "present");

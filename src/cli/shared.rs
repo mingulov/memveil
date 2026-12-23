@@ -25,7 +25,7 @@ use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
 use crate::render::changes::{block, facts, no_block, no_facts, refusal};
 use crate::render::shared::{
-    Fact, Screen, Status, has_unknown, json, root_helps, screen, text, words,
+    Fact, Screen, Status, cipher_needs_root, has_unknown, json, root_helps, screen, text, words,
 };
 use std::ffi::{CString, OsString};
 use std::fs::File;
@@ -688,6 +688,9 @@ fn add_run(screen: &mut Screen, command: Option<Fact>, root: bool, session: &Ses
         let fact = Fact::not_measured("root", "the-shared-total-needs-root");
         screen.lines.push(fact);
     }
+    if !root {
+        cipher_needs_root(screen);
+    }
     if let Some(command) = &command {
         for late in screen.lines.iter_mut().filter(|f| f.id == LATE) {
             if command.status == Status::NotMeasured {
@@ -858,6 +861,21 @@ mod tests {
             env_detection: detection.into(),
             ..Session::default()
         }
+    }
+
+    #[test]
+    fn an_unread_cipher_asks_for_root_only_without_it() {
+        let said = |root| {
+            let disk = Fact::unknown("disk", "cipher-not-read", "it could not be read");
+            let mut screen = Screen {
+                lines: vec![disk],
+                since: None,
+            };
+            add_run(&mut screen, None, root, &known("none", "kernel_reported"));
+            screen.lines[0].values[0].1.contains("needs root")
+        };
+        assert!(said(false));
+        assert!(!said(true));
     }
 
     #[test]
