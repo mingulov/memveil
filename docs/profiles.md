@@ -95,9 +95,8 @@ read that kernel's source. Copy a shipped profile, such as
 4. `notes`: what you read and what you did not check.
 
 `census`, `mapping-inventory` and `exposure-context` attach no hook and
-need no entry. The format is
-[profile-v0.1.3.schema.json](../schemas/profile-v0.1.3.schema.json).
-A source checkout can check the shape:
+need no entry. A source checkout has the format in
+`schemas/profile-v0.1.3.schema.json` and can check the shape:
 
     ./tools/validate-schemas --check-profile my-host.json
 

@@ -27,7 +27,7 @@
   `profile compare` no longer prints state residence lines or the
   `state_residence` key. `memveil shared -- COMMAND` says what was not given
   back on a real guest.
-- `memveil qualify` and `memveil bind-profile` are removed. With the shipped
+- The verbs `qualify` and `bind-profile` are removed. With the shipped
   profiles they changed nothing: `record` checks the running kernel at every
   start. Nothing reads the old files in `/var/lib/memveil/receipts`; an upgrade
   leaves them there and you can delete them. A recording with the grade
