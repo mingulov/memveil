@@ -3,7 +3,7 @@
 //! snapshot iterator.
 //!
 //! The producer owns the buffers BPF session: it preflights the
-//! embedded object geometry and the five host-resolved member
+//! embedded object geometry and the host-resolved member
 //! offsets, attaches fourteen programs over thirteen sites (six
 //! fexit, two fentry, five tracepoint, one iterator, exits first
 //! globally and the iterator last), streams MVBF v1 records off
@@ -20,7 +20,7 @@ use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
-use crate::platform::btf::resolve_btf_member;
+use crate::platform::btf::{MemberNeed, OffsetRefusal, resolve_member};
 use crate::platform::iterator::{FdIterator, IterOutcome};
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
@@ -35,8 +35,8 @@ use aya::programs::{FEntry, FExit, Iter, TracePoint};
 use aya::{Btf, Ebpf, EbpfLoader};
 use memveil_ebpf_common::{
     Bf, MV_BF_ATTACH, MV_BF_DETACH, MV_BF_EXPORT, MV_BF_FD_INSTALL, MV_BF_FLAG_ATTACH_DYNAMIC,
-    MV_BF_FLAG_PRE_EXISTING, MV_BF_GET, MV_BF_IOCTL_ALLOC, MV_BF_MAP, MV_BF_MMAP, MV_BF_PUT,
-    MV_BF_RELEASE, MV_BF_UNMAP, decode_bf, mv_bf_member_offset_usable, mv_lt_birth_offset_usable,
+    MV_BF_FLAG_PRE_EXISTING, MV_BF_GET, MV_BF_IOCTL_ALLOC, MV_BF_MAP, MV_BF_MMAP, MV_BF_OFFSETS,
+    MV_BF_PUT, MV_BF_RELEASE, MV_BF_UNMAP, decode_bf, mv_bf_offset_usable,
 };
 use std::time::{Duration, Instant};
 
@@ -66,12 +66,12 @@ const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
 /// Declared non-per-CPU charge in bytes: control 52,
 /// counts 240, sequence key 4, tasks 196608, ops 294912,
 /// bufs 196608, edges 163840, pending 98304, ring 8388608,
-/// offsets 60.
-pub const BUFFERS_MAPS_NONPERCPU: u64 = 9339236;
+/// offsets 108.
+pub const BUFFERS_MAPS_NONPERCPU: u64 = 9339284;
 /// Declared per-CPU charge in bytes per CPU: one u64 sequence slot.
 pub const BUFFERS_PERCPU_BYTES_PER_CPU: u64 = 8;
 /// All-loader aggregate non-per-CPU charge in bytes (B6 fit anchor).
-pub const ALL_LOADERS_MAPS_NONPERCPU: u64 = 114862104;
+pub const ALL_LOADERS_MAPS_NONPERCPU: u64 = 114862152;
 /// All-loader aggregate per-CPU charge in bytes per CPU.
 pub const ALL_LOADERS_PERCPU_BYTES_PER_CPU: u64 = 2360;
 /// Most observations retained per capture.
@@ -100,7 +100,7 @@ pub const EXPECTED_BF_MAPS: [(&str, u32, u32, u32, u32); 10] = [
     ("mv_bf_edges", BPF_MAP_TYPE_HASH, 8, 32, 4096),
     ("mv_bf_pending", BPF_MAP_TYPE_HASH, 16, 8, 4096),
     ("mv_buffers", BPF_MAP_TYPE_RINGBUF, 0, 0, 8388608),
-    ("mv_bf_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 5),
+    ("mv_bf_offs", BPF_MAP_TYPE_ARRAY, 4, 8, MV_BF_OFFSETS as u32),
 ];
 
 /// Counter indices in probe order.
@@ -413,20 +413,8 @@ struct NativeSession {
     links: Vec<BuffersLink>,
 }
 
-/// One member-offset requirement: the BTF struct, member,
-/// and expected bit size for one buffer-identity offset.
-struct MemberNeed {
-    /// BTF struct name.
-    aggregate: &'static str,
-    /// Member name.
-    member: &'static str,
-    /// Expected member bit size.
-    bits: i64,
-}
-
-/// The five frozen buffer-identity resolution legs, in
-/// `mv_bf_offs` slot order.
-const MEMBER_NEEDS: [MemberNeed; 5] = [
+/// The member legs, in `mv_bf_offs` slot order.
+const MEMBER_NEEDS: [MemberNeed; MV_BF_OFFSETS] = [
     MemberNeed {
         aggregate: "task_struct",
         member: "start_boottime",
@@ -452,99 +440,40 @@ const MEMBER_NEEDS: [MemberNeed; 5] = [
         member: "i_ino",
         bits: 64,
     },
-];
-
-/// One BPF-embedded first-hop byte offset: the BPF side
-/// reads these three struct members at fixed immediates
-/// (no spare pin slots), so admission verifies each fixed
-/// value against live BTF and refuses on any mismatch
-/// instead of reading a moved field.
-struct FixedFirstHop {
-    /// Aggregate name.
-    aggregate: &'static str,
-    /// Member name.
-    member: &'static str,
-    /// Expected member bit size.
-    bits: i64,
-    /// Expected byte offset (mirrors the BPF immediate).
-    byte: u64,
-}
-
-/// The three fixed BPF first-hop offsets: `dentry.d_fsdata`
-/// (release identity; `d_inode` is already NULL at release
-/// fexit), `dma_buf_attachment.dmabuf` (attach identity),
-/// `dma_heap_allocation_data.fd` (alloc identity).
-const FIXED_FIRST_HOPS: [FixedFirstHop; 3] = [
-    FixedFirstHop {
+    // Release identity: `d_inode` is already NULL at release fexit.
+    MemberNeed {
         aggregate: "dentry",
         member: "d_fsdata",
         bits: 64,
-        byte: 120,
     },
-    FixedFirstHop {
+    MemberNeed {
         aggregate: "dma_buf_attachment",
         member: "dmabuf",
         bits: 64,
-        byte: 0,
     },
-    FixedFirstHop {
+    MemberNeed {
         aggregate: "dma_heap_allocation_data",
         member: "fd",
         bits: 32,
-        byte: 8,
+    },
+    MemberNeed {
+        aggregate: "dma_buf",
+        member: "size",
+        bits: 64,
     },
 ];
 
-/// Verify the three fixed BPF first-hop offsets against BTF
-/// data: each member must exist with the frozen bit size at
-/// exactly the frozen byte offset.
-pub fn fixed_first_hops_usable(data: &[u8]) -> bool {
-    for need in FIXED_FIRST_HOPS.iter() {
-        let resolved = resolve_btf_member(data, need.aggregate, need.member);
-        if !resolved.ok || !resolved.found || resolved.ambiguous || resolved.bitfield {
-            return false;
-        }
-        if resolved.bit_size != need.bits || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0
-        {
-            return false;
-        }
-        if (resolved.bit_offset / 8) as u64 != need.byte {
-            return false;
-        }
+/// Resolve the probe offsets from BTF data, or name what is missing.
+/// Each offset passes the rule that the probe enforces for its slot.
+pub fn resolve_buffers_offsets(data: &[u8]) -> Result<[u64; MV_BF_OFFSETS], OffsetRefusal> {
+    let mut out = [0u64; MV_BF_OFFSETS];
+    for (slot, (out, need)) in (0..).zip(out.iter_mut().zip(&MEMBER_NEEDS)) {
+        *out = resolve_member(data, "buffers", need, |off| mv_bf_offset_usable(slot, off))?;
     }
-    true
+    Ok(out)
 }
 
-/// Resolve the five buffer-identity byte offsets from BTF data.
-/// Each member must exist with the frozen bit size at a
-/// byte-aligned bit offset: slot 0 (birth) passes the shared
-/// birth rule and slots 1-4 pass the member rule.
-pub fn resolve_buffers_offsets(data: &[u8]) -> Option<[u64; 5]> {
-    let mut out = [0u64; 5];
-    for (i, need) in MEMBER_NEEDS.iter().enumerate() {
-        let resolved = resolve_btf_member(data, need.aggregate, need.member);
-        if !resolved.ok {
-            return None;
-        }
-        if resolved.bit_size != need.bits || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0
-        {
-            return None;
-        }
-        let offset = (resolved.bit_offset / 8) as u64;
-        let usable = if i == 0 {
-            mv_lt_birth_offset_usable(offset)
-        } else {
-            mv_bf_member_offset_usable(offset)
-        };
-        if !usable {
-            return None;
-        }
-        out[i] = offset;
-    }
-    Some(out)
-}
-
-/// One preflight verdict: the five offsets or a typed refusal.
+/// One preflight verdict: the offsets or a typed refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuffersPreflightVerdict {
     /// True when the offsets resolved and bind.
@@ -552,7 +481,7 @@ pub struct BuffersPreflightVerdict {
     /// True when the failure is environmental (partial grading).
     pub unknown: bool,
     /// Resolved offsets in slot order.
-    pub offsets: [u64; 5],
+    pub offsets: [u64; MV_BF_OFFSETS],
     /// True when the `bpf_iter_dmabuf` target exists in BTF.
     pub iter_target: bool,
     /// Refusal reason when not ok.
@@ -695,50 +624,61 @@ fn expected_tp_fields(event: &str) -> &'static [(&'static str, u64)] {
     }
 }
 
-/// True when all six tracepoint formats are present under
+/// Check that all six tracepoint formats are present under
 /// either tracefs mount and the five program events carry
-/// the fixed fields at the BPF read offsets. Missing files,
-/// unreadable files, and offset drift all read absent.
-pub fn buffers_tracepoints_present(root: &str) -> bool {
+/// the fixed fields at the BPF read offsets, or name the
+/// event or field that is not.
+pub fn check_buffers_tracepoints(root: &str) -> Result<(), String> {
     for event in BUFFERS_TRACEPOINT_EVENTS {
         let mut body = None;
+        let mut why = "not found";
         for mount in ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"] {
             let path = root_join(root, &format!("{mount}/events/dma_buf/{event}/format"));
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                body = Some(text);
-                break;
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    body = Some(text);
+                    break;
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => why = "not readable",
+                Err(_) => {}
             }
         }
         let Some(body) = body else {
-            return false;
+            return Err(format!("event {event} {why}"));
         };
         let fields = parse_tracepoint_fields(&body);
         for (name, offset) in expected_tp_fields(event) {
-            if !fields.iter().any(|(n, o)| n == name && o == offset) {
-                return false;
+            match fields.iter().find(|(n, _)| n == name) {
+                None => return Err(format!("event {event} has no field {name}")),
+                Some((_, live)) if live != offset => {
+                    return Err(format!(
+                        "event {event} has field {name} at byte {live}, not {offset}"
+                    ));
+                }
+                Some(_) => {}
             }
         }
     }
-    true
+    Ok(())
 }
 
 /// Passive preflight under one evidence root: the embedded
 /// object must be present and parse at the frozen
-/// geometry, and the five buffer-identity members must
+/// geometry, and the members that the probe reads must
 /// resolve from the root BTF. Admission refuses case (i)
 /// on any failure; the resolved offsets carry into the loader.
 pub fn buffers_preflight(root: &str) -> BuffersPreflightVerdict {
     let refused_verdict = |reason: String| BuffersPreflightVerdict {
         ok: false,
         unknown: false,
-        offsets: [0; 5],
+        offsets: [0; MV_BF_OFFSETS],
         iter_target: false,
         reason,
     };
     let unknown_verdict = |reason: String| BuffersPreflightVerdict {
         ok: false,
         unknown: true,
-        offsets: [0; 5],
+        offsets: [0; MV_BF_OFFSETS],
         iter_target: false,
         reason,
     };
@@ -760,57 +700,16 @@ pub fn buffers_preflight(root: &str) -> BuffersPreflightVerdict {
         }
         return refused_verdict(format!("buffers offsets unavailable: {}", bread.reason));
     }
-    for need in MEMBER_NEEDS {
-        let resolved = resolve_btf_member(&btf, need.aggregate, need.member);
-        if !resolved.ok {
-            return unknown_verdict(format!("buffers offsets unavailable: {}", resolved.message));
-        }
-        if resolved.ambiguous {
-            return refused_verdict(format!(
-                "buffers offsets unavailable: {}.{} ambiguous",
-                need.aggregate, need.member
-            ));
-        }
-        if resolved.bitfield {
-            return refused_verdict(format!(
-                "buffers offsets unavailable: {}.{} is a bitfield",
-                need.aggregate, need.member
-            ));
-        }
-        if !resolved.found {
-            return refused_verdict(format!(
-                "buffers offsets unavailable: {}.{} not found",
-                need.aggregate, need.member
-            ));
-        }
-        if resolved.bit_size != need.bits || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0
-        {
-            return refused_verdict(format!(
-                "buffers offsets unavailable: {}.{} size {}",
-                need.aggregate, need.member, resolved.bit_size
-            ));
-        }
-    }
-    if !fixed_first_hops_usable(&btf) {
-        return refused_verdict(
-            "buffers fixed first-hop offsets unavailable: live BTF moved a fixed member"
-                .to_string(),
-        );
-    }
-    // The checks above leave only the usability rules:
-    // resolve_buffers_offsets enforces the same shared
-    // definitions the probe enforces, so a present but
-    // unusable member refuses here before loading.
-    let iter_target = buffers_iter_target_present(&btf);
     match resolve_buffers_offsets(&btf) {
-        Some(offsets) => BuffersPreflightVerdict {
+        Ok(offsets) => BuffersPreflightVerdict {
             ok: true,
             unknown: false,
             offsets,
-            iter_target,
+            iter_target: buffers_iter_target_present(&btf),
             reason: String::new(),
         },
-        None => refused_verdict("buffers offsets unavailable: member unusable".to_string()),
+        Err(refusal) if refusal.unknown => unknown_verdict(refusal.reason),
+        Err(refusal) => refused_verdict(refusal.reason),
     }
 }
 
@@ -847,8 +746,8 @@ fn judge_buffers_preflight(
     preflight: BuffersPreflightVerdict,
     scope: BuffersScope,
     heap_present: impl FnOnce() -> bool,
-    tracepoints_present: impl FnOnce() -> bool,
-) -> Result<[u64; 5], BuffersGateFailure> {
+    tracepoints: impl FnOnce() -> Result<(), String>,
+) -> Result<[u64; MV_BF_OFFSETS], BuffersGateFailure> {
     let refused = |reason: &str| BuffersGateFailure {
         reason: reason.to_string(),
         unknown: false,
@@ -865,8 +764,10 @@ fn judge_buffers_preflight(
     if scope.scans() && !preflight.iter_target {
         return Err(refused("buffers iterator unavailable: no bpf_iter_dmabuf"));
     }
-    if !tracepoints_present() {
-        return Err(refused("buffers tracepoints unavailable"));
+    if let Err(missing) = tracepoints() {
+        return Err(refused(&format!(
+            "buffers tracepoints unavailable: {missing}"
+        )));
     }
     Ok(preflight.offsets)
 }
@@ -876,12 +777,12 @@ fn judge_buffers_preflight(
 pub(crate) fn buffers_gate(
     root: &str,
     scope: BuffersScope,
-) -> Result<[u64; 5], BuffersGateFailure> {
+) -> Result<[u64; MV_BF_OFFSETS], BuffersGateFailure> {
     judge_buffers_preflight(
         buffers_preflight(root),
         scope,
         || buffers_heap_present(root),
-        || buffers_tracepoints_present(root),
+        || check_buffers_tracepoints(root),
     )
 }
 
@@ -890,7 +791,7 @@ fn checked_buffers_gate() -> BuffersPreflightVerdict {
     BuffersPreflightVerdict {
         ok: true,
         unknown: false,
-        offsets: [1, 2, 3, 4, 5],
+        offsets: [1, 2, 3, 4, 5, 6, 7, 8, 9],
         iter_target: false,
         reason: String::new(),
     }
@@ -901,8 +802,8 @@ fn checked_buffers_gate() -> BuffersPreflightVerdict {
 fn events_only_still_requires_all_the_event_legs() {
     let scope = BuffersScope::EventsOnly;
     assert_eq!(
-        judge_buffers_preflight(checked_buffers_gate(), scope, || true, || true),
-        Ok([1, 2, 3, 4, 5])
+        judge_buffers_preflight(checked_buffers_gate(), scope, || true, || Ok(())),
+        Ok([1, 2, 3, 4, 5, 6, 7, 8, 9])
     );
     let full = judge_buffers_preflight(
         checked_buffers_gate(),
@@ -923,11 +824,12 @@ fn events_only_still_requires_all_the_event_legs() {
         .reason
         .contains("heap unavailable")
     );
-    assert!(
-        judge_buffers_preflight(checked_buffers_gate(), scope, || true, || false)
+    let missing = || Err("event dma_buf_put not found".to_string());
+    assert_eq!(
+        judge_buffers_preflight(checked_buffers_gate(), scope, || true, missing)
             .unwrap_err()
-            .reason
-            .contains("tracepoints unavailable")
+            .reason,
+        "buffers tracepoints unavailable: event dma_buf_put not found"
     );
     let unreadable = BuffersPreflightVerdict {
         ok: false,
@@ -958,7 +860,7 @@ pub struct NativeBuffers {
     /// Object bytes to load at prepare.
     elf: Vec<u8>,
     /// Checked offsets carried from admission preflight.
-    preflighted_offsets: Option<[u64; 5]>,
+    preflighted_offsets: Option<[u64; MV_BF_OFFSETS]>,
     /// Owned session while open.
     session: Option<NativeSession>,
 }
@@ -981,7 +883,7 @@ impl NativeBuffers {
     /// Carry the admission-preflighted offsets into the
     /// loader: prepare writes them verbatim instead of
     /// re-resolving.
-    pub fn set_preflighted_offsets(&mut self, offsets: [u64; 5]) {
+    pub fn set_preflighted_offsets(&mut self, offsets: [u64; MV_BF_OFFSETS]) {
         self.preflighted_offsets = Some(offsets);
     }
 
@@ -999,15 +901,13 @@ impl NativeBuffers {
     /// Resolve the buffer-identity byte offsets from live
     /// BTF: the carried preflight values when admission
     /// set them, else a live re-resolution.
-    fn member_offsets(&self) -> Option<[u64; 5]> {
+    fn member_offsets(&self) -> Result<[u64; MV_BF_OFFSETS], String> {
         if let Some(offsets) = self.preflighted_offsets {
-            return Some(offsets);
+            return Ok(offsets);
         }
-        let data = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES).ok()?;
-        if !fixed_first_hops_usable(&data) {
-            return None;
-        }
-        resolve_buffers_offsets(&data)
+        let data = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES)
+            .map_err(|_| "buffers offsets unavailable".to_string())?;
+        resolve_buffers_offsets(&data).map_err(|refusal| refusal.reason)
     }
 
     /// Detach every live link in reverse order.
@@ -1208,8 +1108,9 @@ impl BuffersKernel for NativeBuffers {
                 return refused("buffers map geometry");
             }
         }
-        let Some(offsets) = self.member_offsets() else {
-            return refused("buffers offsets unavailable");
+        let offsets = match self.member_offsets() {
+            Ok(offsets) => offsets,
+            Err(reason) => return refused(&reason),
         };
         for (slot, offset) in offsets.iter().enumerate() {
             if !write_array_u64(&mut bpf, "mv_bf_offs", slot as u32, *offset)
@@ -1948,6 +1849,9 @@ pub fn build_unavailable_buffers_coverage(
 mod tests {
     use super::*;
     use memveil_ebpf_common::encode_bf;
+    use memveil_ebpf_common::{
+        MV_BF_SLOT_ATTACH_DMABUF, MV_BF_SLOT_FSDATA, MV_BF_SLOT_HEAP_FD, MV_BF_SLOT_SIZE,
+    };
 
     fn sample_buffer() -> Bf {
         Bf {
@@ -1981,21 +1885,119 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fixed_first_hops_fail_closed_without_btf() {
-        assert!(!fixed_first_hops_usable(&[]));
-        assert!(!fixed_first_hops_usable(&[0u8; 64]));
+    /// Member with its bit size and byte offset on the common kernels.
+    type Member = (&'static str, &'static str, u32, u32);
+    const MEMBERS: [Member; MV_BF_OFFSETS] = [
+        ("task_struct", "start_boottime", 64, 1592),
+        ("dma_buf", "file", 64, 8),
+        ("dma_buf", "exp_name", 64, 64),
+        ("file", "f_inode", 64, 32),
+        ("inode", "i_ino", 64, 64),
+        ("dentry", "d_fsdata", 64, 120),
+        ("dma_buf_attachment", "dmabuf", 64, 0),
+        ("dma_heap_allocation_data", "fd", 32, 8),
+        ("dma_buf", "size", 64, 0),
+    ];
+
+    /// Minimal BTF with these members, one or more per struct.
+    fn members_btf(members: &[Member]) -> Vec<u8> {
+        let mut strings = vec![0u8];
+        let mut name = |text: &str| {
+            let at = strings.len() as u32;
+            strings.extend_from_slice(text.as_bytes());
+            strings.push(0);
+            at
+        };
+        let mut types: Vec<u32> = Vec::new();
+        types.extend([name("unsigned int"), 1 << 24, 4, 32]);
+        types.extend([name("long unsigned int"), 1 << 24, 8, 64]);
+        let mut owners: Vec<&str> = members.iter().map(|m| m.0).collect();
+        owners.sort_unstable();
+        owners.dedup();
+        for owner in owners {
+            let own: Vec<_> = members.iter().filter(|m| m.0 == owner).collect();
+            types.extend([name(owner), (4 << 24) | own.len() as u32, 4096]);
+            for (_, member, bits, byte) in own {
+                types.extend([name(member), bits / 32, byte * 8]);
+            }
+        }
+        let type_len = (types.len() * 4) as u32;
+        let mut out = vec![0x9F, 0xEB, 1, 0];
+        for word in [24, 0, type_len, type_len, strings.len() as u32] {
+            out.extend_from_slice(&u32::to_le_bytes(word));
+        }
+        for word in types {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out.extend_from_slice(&strings);
+        out
     }
 
     #[test]
-    fn fixed_first_hops_match_live_btf() {
-        let path = std::path::Path::new("/sys/kernel/btf/vmlinux");
-        if !path.is_file() {
-            eprintln!("SKIP fixed_first_hops_match_live_btf: host BTF missing");
-            return;
+    fn every_member_is_read_where_the_running_kernel_has_it() {
+        let common = [1592, 8, 64, 32, 64, 120, 0, 8, 0];
+        assert_eq!(resolve_buffers_offsets(&members_btf(&MEMBERS)), Ok(common));
+        // Each member moves alone, to a place that is no other member's.
+        for (slot, to) in (0..MV_BF_OFFSETS).zip([1600, 16, 72, 40, 72, 136, 24, 12, 56]) {
+            let mut members = MEMBERS;
+            members[slot].3 = to;
+            let mut want = common;
+            want[slot] = u64::from(to);
+            assert_eq!(
+                resolve_buffers_offsets(&members_btf(&members)),
+                Ok(want),
+                "{}",
+                MEMBERS[slot].1
+            );
         }
-        let data = std::fs::read(path).expect("live BTF reads");
-        assert!(fixed_first_hops_usable(&data));
+        // The slots that the probe reads by name.
+        for (slot, member) in [
+            (MV_BF_SLOT_FSDATA, "d_fsdata"),
+            (MV_BF_SLOT_ATTACH_DMABUF, "dmabuf"),
+            (MV_BF_SLOT_HEAP_FD, "fd"),
+            (MV_BF_SLOT_SIZE, "size"),
+        ] {
+            assert_eq!(MEMBER_NEEDS[slot as usize].member, member);
+        }
+    }
+
+    #[test]
+    fn live_type_data_has_every_member() {
+        let Ok(data) = std::fs::read(VMLINUX_BTF) else {
+            eprintln!("SKIP live_type_data_has_every_member: host BTF missing");
+            return;
+        };
+        resolve_buffers_offsets(&data).expect("live members resolve");
+    }
+
+    #[test]
+    fn a_refused_member_is_named() {
+        for (slot, (owner, member, bits, _)) in MEMBERS.into_iter().enumerate() {
+            let mut gone = MEMBERS;
+            gone[slot].1 = "other";
+            let mut resized = MEMBERS;
+            resized[slot].2 = 96 - bits;
+            let mut odd = MEMBERS;
+            odd[slot].3 += 2;
+            for (members, what) in [
+                (gone, "not found".to_string()),
+                (resized, format!("size {}", 96 - bits)),
+                (odd, "offset unusable".to_string()),
+            ] {
+                let refusal = resolve_buffers_offsets(&members_btf(&members)).unwrap_err();
+                assert_eq!(
+                    (refusal.unknown, refusal.reason),
+                    (
+                        false,
+                        format!("buffers offsets unavailable: {owner}.{member} {what}")
+                    )
+                );
+            }
+        }
+        // Unreadable type data is no verdict about the kernel.
+        for data in [&[][..], &[0u8; 64]] {
+            assert!(resolve_buffers_offsets(data).unwrap_err().unknown);
+        }
     }
 
     #[test]
@@ -2023,7 +2025,7 @@ mod tests {
         }
         assert_eq!(EXPECTED_BF_MAPS.len(), 10);
         assert_eq!(nonpercpu, BUFFERS_MAPS_NONPERCPU);
-        assert_eq!(nonpercpu, 9339236);
+        assert_eq!(nonpercpu, 9339284);
         assert_eq!(percpu_per_cpu, BUFFERS_PERCPU_BYTES_PER_CPU);
         assert_eq!(percpu_per_cpu, 8);
     }
@@ -2065,7 +2067,7 @@ mod tests {
         );
         // At two CPUs the whole fits under the ceiling with margin.
         let at_two = ALL_LOADERS_MAPS_NONPERCPU + 2 * ALL_LOADERS_PERCPU_BYTES_PER_CPU;
-        assert_eq!(at_two, 114866824);
+        assert_eq!(at_two, 114866872);
     }
 
     #[test]
@@ -2202,7 +2204,20 @@ mod tests {
         // Buffer identity reads through the shared usability
         // predicates on every build.
         assert!(probe.contains("mv_lt_birth_offset_usable"));
-        assert!(probe.contains("mv_bf_member_offset_usable"));
+        assert!(probe.contains("mv_bf_offset_usable"));
+        // Every resolved slot past the identity five is read from
+        // the table, never at a fixed byte.
+        for slot in [
+            "MV_BF_SLOT_FSDATA",
+            "MV_BF_SLOT_ATTACH_DMABUF",
+            "MV_BF_SLOT_HEAP_FD",
+            "MV_BF_SLOT_SIZE",
+        ] {
+            assert!(
+                probe.contains(&format!("mv_off({slot}, ")),
+                "probe reads {slot}"
+            );
+        }
         // The iterator stamps identity from the buffer
         // table through the frozen text grammar.
         assert!(probe.contains("iter/dmabuf"));
@@ -2403,9 +2418,44 @@ mod tests {
         assert!(expected_tp_fields("dma_buf_detach").is_empty());
         // Absent roots read absent, never error.
         assert!(!buffers_heap_present("/nonexistent-root-xyz"));
-        assert!(!buffers_tracepoints_present("/nonexistent-root-xyz"));
+        assert_eq!(
+            check_buffers_tracepoints("/nonexistent-root-xyz"),
+            Err("event dma_buf_export not found".to_string())
+        );
         assert!(!buffers_iter_target_present(b""));
         assert!(!buffers_iter_target_present(b"short"));
+    }
+
+    #[test]
+    fn a_missing_or_moved_event_field_is_named() {
+        let tmp =
+            crate::platform::test_support::TestDir::create("memveil-events").expect("mkdtemp");
+        let root = tmp.path().to_str().expect("utf-8 path").to_string();
+        let write = |event: &str, fields: &[(&str, u64)]| {
+            let dir = format!("{root}/sys/kernel/tracing/events/dma_buf/{event}");
+            std::fs::create_dir_all(&dir).expect("event directory");
+            let body: String = fields
+                .iter()
+                .map(|(name, at)| format!("\tfield:u64 {name};\toffset:{at};\tsize:8;\n"))
+                .collect();
+            std::fs::write(format!("{dir}/format"), body).expect("event format");
+        };
+        for event in BUFFERS_TRACEPOINT_EVENTS {
+            let before = check_buffers_tracepoints(&root);
+            assert_eq!(before, Err(format!("event {event} not found")));
+            write(event, expected_tp_fields(event));
+        }
+        assert_eq!(check_buffers_tracepoints(&root), Ok(()));
+        write("dma_buf_put", &[("exp_name", 8), ("size", 16), ("ino", 32)]);
+        assert_eq!(
+            check_buffers_tracepoints(&root),
+            Err("event dma_buf_put has field ino at byte 32, not 24".to_string())
+        );
+        write("dma_buf_put", &[("exp_name", 8), ("ino", 24)]);
+        assert_eq!(
+            check_buffers_tracepoints(&root),
+            Err("event dma_buf_put has no field size".to_string())
+        );
     }
 
     #[test]

@@ -55,6 +55,12 @@
   `length_bytes_reason` or `mapped_bytes_reason` beside it. A kernel whose
   type data lacks the layout of a list entry refuses this source and names
   what is missing.
+- `shared-buffers` finds each kernel structure member in the type data of the
+  running kernel. Before, the size of a buffer was read at a fixed place
+  without a check, and a kernel that has one of three other members at
+  another place was refused. A refusal now names the member, event or event
+  field that is missing. The copy source refuses a kernel whose copy-length
+  rule is not known; no kernel on which it works today is affected.
 - The security walkthrough page, the run logs of the exposure examples, the
   review backlog page and the frozen 0.3.0 test cells file are removed. The
   known limits of policies are in [exposure-policy.md](exposure-policy.md).

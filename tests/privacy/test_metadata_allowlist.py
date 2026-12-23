@@ -235,9 +235,10 @@ def audit_journal_inventory(code):
 def audit_buffers_user_reads(code):
     # The buffers ioctl legs bind the UAPI-fixed allocation
     # struct (len at entry, fd result at exit) through
-    # exactly two checked user reads at the frozen offsets;
-    # any third user read, or a read off those offsets,
-    # fails here until reviewed.
+    # exactly two checked user reads: `len` at the head of the
+    # struct, and `fd` where the kernel's type data has it. Any
+    # third user read, or a read at another place, fails here
+    # until reviewed.
     sites = [line for line in code.splitlines()
              if re.search(r"bpf_probe_read_user\s*\(", line)]
     check("bpf-buffers-user-reads", len(sites) == 2,
@@ -245,8 +246,14 @@ def audit_buffers_user_reads(code):
     for site in sites:
         check("bpf-buffers-user-offset",
               "MV_BF_ALLOC_LEN_OFF" in site
-              or "MV_BF_ALLOC_FD_OFF" in site,
+              or ".add(fd_off as usize) as *const u32" in site,
               site.strip()[:80])
+    # `fd_off` has one source: the slot of that member.
+    writes = re.findall(r"&mut fd_off\b|\bfd_off\s*=[^=].*", code)
+    check("bpf-buffers-user-fd-source",
+          writes == ["fd_off = 0u64;", "&mut fd_off"]
+          and "mv_off(MV_BF_SLOT_HEAP_FD, &mut fd_off)" in code,
+          str(writes))
 
 
 def lifetimes_stack(code):

@@ -151,6 +151,14 @@ signatures. Layout identity still rides the whole-BTF
 narrow binding, which refuses admission on any BTF change
 before load; CO-RE success alone never establishes it.
 
+`mv_bounce` repeats the length rule of `swiotlb_bounce`, and no type
+data states that rule. A kernel whose `io_tlb_slot` has no `pad_slots`
+may have the older rule, so it refuses the copy source: the copy-length
+rule of this kernel is not known. Mainline has the member and the
+current rule from 6.9. Stable 6.6 kernels have the member and the older
+rule; there the bounce functions take other arguments, which refuses the
+copy source as well.
+
 Argument lists are the kernel function signatures as the probes
 read them. Map, unmap, sync and bounce probes use the (device,
 tlb address) pair only as a kernel-private table key;

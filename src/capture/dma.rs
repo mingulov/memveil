@@ -21,7 +21,8 @@ use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGB
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::{
-    btf_funcs_present, read_btf_func_sig, resolve_btf_member, resolve_btf_type,
+    MemberNeed, OffsetRefusal, btf_funcs_present, read_btf_func_sig, resolve_btf_type,
+    resolve_member,
 };
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
@@ -528,17 +529,6 @@ struct NativeSession {
     links: Vec<DmaLink>,
 }
 
-/// One member-offset requirement: the BTF struct, member,
-/// and expected bit size for one probe offset.
-struct MemberNeed {
-    /// BTF struct name.
-    aggregate: &'static str,
-    /// Member name.
-    member: &'static str,
-    /// Expected member bit size.
-    bits: i64,
-}
-
 /// The member legs, in `mv_dm_offs` slot order: queue identity,
 /// then the two parts of a scatter-list entry.
 const MEMBER_NEEDS: [MemberNeed; 5] = [
@@ -573,48 +563,14 @@ const SG_ENTRY: &str = "scatterlist";
 /// Probe offset slots: the members, then the size of one entry.
 pub const DMA_OFFSETS: usize = MEMBER_NEEDS.len() + 1;
 
-/// Why the probe offsets did not resolve.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OffsetRefusal {
-    /// True when the BTF itself was not usable.
-    pub unknown: bool,
-    /// What is missing, by name.
-    pub reason: String,
-}
-
 /// Resolve the probe offsets from BTF data, or name what is missing.
-/// Each member must exist with the expected bit size at a byte
-/// offset that passes the shared usability rule
+/// Each offset passes the shared usability rule
 /// (`mv_dm_offset_usable`: below 4096 and 4-aligned, byte 0 usable).
 pub fn resolve_dma_offsets(data: &[u8]) -> Result<[u64; DMA_OFFSETS], OffsetRefusal> {
-    let refuse = |unknown, what: String| OffsetRefusal {
-        unknown,
-        reason: format!("dma offsets unavailable: {what}"),
-    };
+    let refuse = |unknown, what: String| OffsetRefusal::new("dma", unknown, what);
     let mut out = [0u64; DMA_OFFSETS];
     for (slot, need) in out.iter_mut().zip(&MEMBER_NEEDS) {
-        let name = format!("{}.{}", need.aggregate, need.member);
-        let resolved = resolve_btf_member(data, need.aggregate, need.member);
-        if resolved.ambiguous {
-            return Err(refuse(false, format!("{name} ambiguous")));
-        }
-        if !resolved.ok {
-            return Err(refuse(true, resolved.message));
-        }
-        if resolved.bitfield {
-            return Err(refuse(false, format!("{name} is a bitfield")));
-        }
-        if !resolved.found {
-            return Err(refuse(false, format!("{name} not found")));
-        }
-        if resolved.bit_size != need.bits {
-            return Err(refuse(false, format!("{name} size {}", resolved.bit_size)));
-        }
-        let offset = u64::try_from(resolved.bit_offset / 8).unwrap_or(u64::MAX);
-        if resolved.bit_offset % 8 != 0 || !mv_dm_offset_usable(offset) {
-            return Err(refuse(false, format!("{name} offset unusable")));
-        }
-        *slot = offset;
+        *slot = resolve_member(data, "dma", need, mv_dm_offset_usable)?;
     }
     let entry = resolve_btf_type(data, SG_ENTRY, "struct");
     if entry.ambiguous {
