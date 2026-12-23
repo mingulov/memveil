@@ -157,7 +157,8 @@ may have the older rule, so it refuses the copy source: the copy-length
 rule of this kernel is not known. Mainline has the member and the
 current rule from 6.9. Stable 6.6 kernels have the member and the older
 rule; there the bounce functions take other arguments, which refuses the
-copy source as well.
+copy source as well. A kernel with the member, the pool argument and the
+older rule would not be recognised; none is known.
 
 Argument lists are the kernel function signatures as the probes
 read them. Map, unmap, sync and bounce probes use the (device,
