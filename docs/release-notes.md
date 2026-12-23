@@ -3,6 +3,15 @@
 
 ## 0.6.1 (in development)
 
+- **A null cipher is no longer called encryption.** 0.6.0 listed every LUKS
+  volume as `dm-crypt`. With the cipher `cipher_null` such a volume writes plain
+  text, and a drive that encrypts itself uses the same kind of name without
+  dm-crypt. `shared`, `report --assessment` and `doctor` now ask the kernel for
+  the cipher and list a volume as `dm-crypt` only when it has a real one.
+- **Without root the cipher is unknown.** Encrypted volumes are then `cipher not
+  read`, and `--strict` exits 4. `doctor` says `cipher_not_read` for swap.
+- **Storage that is not a disk is listed.** `NOT DISKS` names filesystems that
+  the host or the network serves, such as virtiofs, 9p and NFS.
 - `memveil profile residence` and `memveil profile cleanup` are removed, with
   `examples/cleanup-050`. They gave results only for synthetic recordings.
   `profile compare` no longer prints state residence lines or the
