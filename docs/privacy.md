@@ -107,6 +107,9 @@ text. A caller without a symbol comes out as an address: such
 text stays in memory, is dropped, and gives the reason
 `symbol-not-found`. So does every name that is not made of plain
 letters, digits, `_`, `.` or, for a module, `-` (`name-not-plain`).
+The addresses and the text are in kernel maps of the recorder.
+While it records, root can read these maps; they are gone when
+the recording ends.
 The list of loaded modules is read once at the end, and only the
 answer for the named modules is kept.
 

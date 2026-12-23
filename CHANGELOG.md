@@ -18,7 +18,7 @@ and `page-table-check`, which compares the calls with the page tables when
 report a difference where there was none. Any gap in the evidence makes a row
 `unknown` with the reason. Page numbers stay in memory and are never stored.
 `not-given-back` lists the kernel functions and modules that shared what is still
-shared, and says when such a module is no longer loaded. A name in doubt is
+shared, and says when the module in a call stack is no longer loaded. A name in doubt is
 `unknown` with a reason. Captures store these names, never an address or offset.
 
 The direct-map sweep refuses when the kernel masks `/proc/iomem`. It used to

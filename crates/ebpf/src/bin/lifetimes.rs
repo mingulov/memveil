@@ -9,7 +9,7 @@
 //! a result record. Each requested range `(start_page, pages)`
 //! owns one opaque token; the first share mints generation 1 and
 //! every share-after-release (or share-after-quarantine) mints
-//! the next generation on the same token. Exits emit MVLT v2
+//! the next generation on the same token. Exits emit MVLT v3
 //! transition records (`created`, `live`, `released`,
 //! `quarantined`) on `mv_lifetimes`.
 //!

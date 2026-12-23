@@ -28,8 +28,7 @@ const SHARED_LAYERS: [&str; 13] = [
     "free_shared_pages",
 ];
 
-/// What the kernel prints for start-up code of a module whose own symbol is
-/// gone.
+/// Names that start-up and exit code of every module has besides its own.
 const NO_FUNCTION: [&str; 2] = ["init_module", "cleanup_module"];
 
 /// A sharer without a name.

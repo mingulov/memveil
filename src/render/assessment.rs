@@ -91,7 +91,7 @@ fn sharers_text(groups: &[SharerGroup]) -> String {
         }
         write!(out, ": ranges={} pages={}", g.ranges, g.pages).unwrap();
         if s.module_loaded_at_end == Some(false) {
-            out.push_str("\n    the module that shared this is no longer loaded");
+            out.push_str("\n    the module in this call stack is no longer loaded");
         }
     }
     if !rest.is_empty() {

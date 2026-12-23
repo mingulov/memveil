@@ -193,10 +193,17 @@ fn decode_stack(raw: &[u8; MV_LT_STACK_BYTES], limit: u64) -> Vec<String> {
 }
 
 /// Frames this kernel reads of one stack at most; 0 when it does not say.
-fn stack_limit() -> u64 {
-    let kernel = read_host_file("/proc/sys/kernel/perf_event_max_stack", "sysctl", 32).ok();
-    let set = kernel.and_then(|text| std::str::from_utf8(&text).ok()?.trim().parse().ok());
-    set.unwrap_or(0).min(MV_LT_STACK_FRAMES as u64 + 1)
+#[derive(Default)]
+struct StackLimit(Option<u64>);
+
+impl StackLimit {
+    fn get(&mut self, read: impl FnOnce() -> Option<Vec<u8>>) -> u64 {
+        *self.0.get_or_insert_with(|| {
+            let parse = |text: Vec<u8>| std::str::from_utf8(&text).ok()?.trim().parse().ok();
+            let set: Option<u64> = read().and_then(parse);
+            set.unwrap_or(0).min(MV_LT_STACK_FRAMES as u64 + 1)
+        })
+    }
 }
 
 /// Encode one 48-byte admission control block.
@@ -457,6 +464,8 @@ struct NativeSession {
     links: Vec<LifetimesLink>,
     /// True once the name program could not be loaded or attached.
     names_refused: bool,
+    /// Read once, when the first stack is.
+    stack_limit: StackLimit,
 }
 
 /// Passive preflight verdict: the layout and object checks
@@ -753,6 +762,7 @@ impl LifetimesKernel for NativeLifetimes {
             consumer,
             links: Vec::new(),
             names_refused: false,
+            stack_limit: StackLimit::default(),
         };
         for index in 0..LIFETIMES_NATIVE_COUNTERS {
             match read_array_u64(&session.bpf, "mv_lt_counts", index as u32) {
@@ -940,8 +950,11 @@ impl LifetimesKernel for NativeLifetimes {
     }
 
     fn share_stack(&mut self, key: u64) -> Option<Vec<String>> {
-        let limit = stack_limit();
-        let map = self.session.as_ref()?.bpf.map("mv_lt_stacks")?;
+        let session = self.session.as_mut()?;
+        let limit = session
+            .stack_limit
+            .get(|| read_host_file("/proc/sys/kernel/perf_event_max_stack", "sysctl", 32).ok());
+        let map = session.bpf.map("mv_lt_stacks")?;
         let stacks = HashMap::<_, u64, [u8; MV_LT_STACK_BYTES]>::try_from(map).ok()?;
         stacks
             .get(&key, 0)
@@ -1778,6 +1791,20 @@ mod tests {
         // As many as this kernel reads at all: it may go on too.
         assert_eq!(kept_at(3, 2, &["f", "g"]), ["f", "g"]);
         assert_eq!(kept_at(2, 2, &["f", "g"]), ["f", "g", MORE_FRAMES]);
+    }
+
+    #[test]
+    fn stack_limit_is_read_once_and_doubt_is_no_limit_known() {
+        let mut limit = StackLimit::default();
+        assert_eq!(limit.get(|| Some(b"3\n".to_vec())), 3);
+        assert_eq!(limit.get(|| panic!("read twice")), 3);
+        // One more than the text holds is as good as any number above.
+        assert_eq!(StackLimit::default().get(|| Some(b"127\n".to_vec())), 17);
+        for bad in [None, Some(b"".to_vec()), Some(b"many".to_vec())] {
+            let mut limit = StackLimit::default();
+            assert_eq!(limit.get(|| bad), 0);
+            assert_eq!(limit.get(|| Some(b"127".to_vec())), 0);
+        }
     }
 
     #[test]
