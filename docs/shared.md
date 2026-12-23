@@ -93,6 +93,21 @@ could not be named, the line says `if this is a virtual machine`.
 This screen needs a kernel that reports no memory encryption, with nothing that
 contradicts it, and no isolation that Hyper-V states. `--format json` still has
 every line about sharing as `unknown` with its reason, so `--strict` exits 4.
+`CHANGED SINCE LAST` leaves out the total and the sharers there; JSON keeps them.
+
+On a CPU that is not from Intel, a guest with plain SEV or SEV-ES can look the
+same as an ordinary VM, because its kernel shows the `sev` flag only when the
+host passes on a CPU register. There the page tables decide, and reading them
+needs root:
+
+- No page carries the encryption mark: the screen above.
+- Some do: the first line says `memory encryption is active, type not known`, and
+  the lines about sharing are `not supported here yet`.
+- They were not read: the first line says `no sign of memory encryption, not
+  proven on this CPU`, and the lines about sharing are `unknown: it is not known
+  whether memory is encrypted`.
+
+This was tested with made-up recordings, not on a guest with plain SEV.
 
 ### Disks and other storage
 
@@ -225,6 +240,8 @@ The common reasons:
 
 - `not supported here yet`: this is another confidential guest than AMD SEV-SNP,
   or it runs on Hyper-V.
+- `it is not known whether memory is encrypted`: on this CPU only the page tables
+  tell, and they were not read. Usually the recording ran without root.
 - `the guest type was not identified`: usually the recording ran without root.
 - `the calls were not recorded`: the kernel does not allow the recording of the
   calls that share memory. The program prints why before the screen.
@@ -333,8 +350,9 @@ itself is killed with SIGKILL, the recording stops, but the command runs on.
 Two sources need no root: the disks and the device memory. Only the cipher of
 dm-crypt does: without root such a disk is `cipher not read`. The screen shows
 both and says `The shared total needs root: sudo memveil shared`. It does not say
-so where root gives no total either, such as on an ordinary guest, on Intel TDX
-or on Hyper-V.
+so where root gives no total either, such as on an ordinary guest with an Intel
+CPU, on Intel TDX or on Hyper-V. On another CPU it does, because root also shows
+whether memory is encrypted at all.
 
 ## What it cannot show
 

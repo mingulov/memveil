@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What changed between two recordings of one guest. Each part is judged on
 //! its own: a gap in one withholds that part only.
-use super::shared_total::{SharedTotal, closing_row, identified_snp, pool_pages, total_of};
+use super::shared_total::{
+    SharedTotal, closing_row, identified_snp, not_supported, pool_pages, total_of,
+};
 use super::sharing::{FAILED_CALL, SOURCE, all_doubtful, kept_pages, settled};
 use crate::capture::pools::POOL_SWIOTLB_POOL_ID;
 use crate::model::{
@@ -454,7 +456,7 @@ struct Seen {
 /// Only a recording that missed nothing can say who shared.
 fn seen(session: &Session) -> Result<Seen, &'static str> {
     if !identified_snp(session) {
-        return Err("platform-not-supported");
+        return Err(not_supported(session));
     }
     let mut rows = session
         .exposure

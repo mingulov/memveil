@@ -92,7 +92,7 @@ Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not sup
   Azure confidential VMs. The program gives no total there, says why, and shows
   the rest.
 - **An ordinary VM** has no memory encryption: the host can read all of it. The
-  program says that in one line. On a machine that is no VM it says that there is
+  program says that in one line, on a CPU that is not from Intel only with root. On a machine that is no VM it says that there is
   no host. It lists the disks on both.
 
 [Support](docs/support.md) lists the kernels and what was compared on each.

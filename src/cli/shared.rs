@@ -807,6 +807,7 @@ mod tests {
     use super::*;
     use crate::analysis::changes::tests::guest;
     use crate::model::exposure::CoverageSource;
+    use crate::model::fingerprint::GuestFacts;
     use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
 
     fn words(list: &[&str]) -> Vec<OsString> {
@@ -893,8 +894,20 @@ mod tests {
         assert!(!named(true, &snp));
         let mut open = known("unknown", "unverified");
         assert!(named(false, &open));
-        for mode in ["none", "tdx", "sev", "sev_es"] {
+        for mode in ["tdx", "sev", "sev_es"] {
             assert!(!named(false, &known(mode, "kernel_reported")), "{mode}");
+        }
+        // Only root reads the page tables, and they show the marks.
+        let mut plain = known("none", "kernel_reported");
+        assert!(named(false, &plain));
+        assert!(!named(true, &plain));
+        for (cpu, hypervisor) in [("GenuineIntel-6", "kvm"), ("AuthenticAMD-25", "none")] {
+            plain.exposure.guest_facts = Some(GuestFacts {
+                cpu_family: cpu.into(),
+                hypervisor: hypervisor.into(),
+                ..GuestFacts::default()
+            });
+            assert!(!named(false, &plain), "{cpu} {hypervisor}");
         }
         assert!(!named(false, &known("sev_snp", "conflicting")));
         // SEV-SNP on Hyper-V: only the cell tells.
