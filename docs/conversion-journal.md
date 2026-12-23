@@ -398,9 +398,13 @@ In the journal, only `--journal-callers` permits transient stack processing. Res
 No addresses, raw frames, symbol offsets, task names, payloads or memory-content
 hashes enter events, logs, debug output or ignored artifacts. A capture-file hash
 is permitted. No arbitrary kernel page read or virtual-to-physical inference is
-needed. Function and module names of other callers do not enter the journal:
+needed. Some kernels leave the direct caller out of the stack. The probe then
+takes it from its own kernel stack, if the call before that address is one of the
+hooked function; otherwise the sample is `unresolved`, never labelled from further
+up. Function and module names of other callers do not enter the journal:
 `object-lifetimes` reads call stacks too and stores those names, see
-[privacy](privacy.md). Finite labels describe observed paths, not causal origin or a device.
+[privacy](privacy.md). Finite labels describe observed paths, not causal origin or
+a device.
 
 | Code | Exact label | Class |
 | --- | --- | --- |

@@ -17,7 +17,7 @@ use memveil::capture::collector::{
     ClockSource, Collector, CollectorConfig, GeomOut, KernelSource, MAP_TYPE_ARRAY,
     MAP_TYPE_RINGBUF, MissOut, PollOut, SignalSource, SnapOut, StatsOut,
 };
-use memveil::capture::journal_capture::{JournalKernel, JournalPoll};
+use memveil::capture::journal_capture::{JournalKernel, JournalPoll, encode_journal_control};
 use memveil::capture::lifetimes::{
     CONTROL_LEN, FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_ACTIVE, LT_CNT_EMITTED,
     LT_CNT_OVERFLOW, LT_OVERFLOW_OVERLAP_BIT, LifetimesCounters, LifetimesKernel, LifetimesPoll,
@@ -3647,6 +3647,80 @@ impl SignalSource for Witness {
         }
         QuietSignal.check()
     }
+}
+
+/// Give the journal's labels `direct` and `outer` to the code of the witness
+/// module and to its caller in the kernel, in the table that the probe reads.
+fn label_witness(direct: u32, outer: u32) {
+    let text = std::fs::read_to_string("/proc/kallsyms").expect("symbols");
+    let symbols: Vec<(u64, &str)> = text
+        .lines()
+        .filter_map(|line| {
+            let (at, rest) = line.split_once(' ')?;
+            let code = rest.starts_with(['t', 'T']);
+            code.then_some((u64::from_str_radix(at, 16).ok()?, &rest[2..]))
+        })
+        .collect();
+    let module = |name: &str| name.ends_with("[memveil_shared_witness]");
+    let own = symbols.iter().filter(|(_, n)| module(n)).map(|(at, _)| *at);
+    let own: Vec<u64> = own.collect();
+    let start = symbols.iter().find(|(_, n)| *n == "param_attr_store");
+    let start = start.expect("symbol").0;
+    let end = symbols.iter().map(|(at, _)| *at).filter(|at| *at > start);
+    let ranges = [
+        (
+            direct,
+            *own.iter().min().unwrap(),
+            own.iter().max().unwrap() + 4096,
+        ),
+        (outer, start, end.min().unwrap()),
+    ];
+    let info = aya::maps::loaded_maps()
+        .map(|map| map.expect("map reads"))
+        .find(|map| map.name() == b"mv_jr_symbols")
+        .expect("journal is loaded");
+    let data = aya::maps::MapData::from_id(info.id()).expect("map opens");
+    let mut map =
+        aya::maps::Array::<_, [u8; 24]>::try_from(aya::maps::Map::Array(data)).expect("array");
+    for label in 0..10 {
+        map.set(label, [0; 24], 0).expect("cleared");
+    }
+    for (label, start, end) in ranges {
+        let mut value = [0; 24];
+        value[..8].copy_from_slice(&start.to_le_bytes());
+        value[8..16].copy_from_slice(&end.to_le_bytes());
+        map.set(label - 1, value, 0).expect("written");
+    }
+}
+
+/// Caller status, class and label of one share, with those labels.
+fn journal_caller(direct: u32, outer: u32) -> [u16; 3] {
+    use memveil::capture::journal_kernel::JournalKernel as Native;
+    let object = memveil::platform::runtime::embedded_object("journal");
+    let mut kernel = Native::new();
+    kernel.setup(object.expect("embedded").to_vec(), false);
+    let control = |on| encode_journal_control(1, 1, 0, on, on, true);
+    assert!(kernel.prepare(&control(false)).ok && kernel.attach().ok);
+    label_witness(direct, outer);
+    assert!(kernel.control(&control(true)).ok);
+    std::fs::write(WITNESS, "share 9 1").expect("shares");
+    let raw = kernel.poll(1000).data;
+    assert!(kernel.close().ok);
+    std::fs::write(WITNESS, "return 9 0 1").expect("returns");
+    let at = |off: usize| u16::from_le_bytes([raw[off], raw[off + 1]]);
+    [at(64), at(66), at(68)]
+}
+
+#[test]
+#[ignore = "needs root and the witness module in a throwaway VM"]
+fn live_journal_sees_the_direct_caller() {
+    // Labels 4 and 9 are of two classes: seeing both is ambiguous.
+    let two = journal_caller(4, 9);
+    // Labels 7 and 9 are of one class: the lower one counts.
+    let one = journal_caller(7, 9);
+    println!("vm-sweep: journal callers {two:?} {one:?}");
+    assert_eq!((two, one), ([3, 0, 0], [1, 3, 7]));
+    println!("vm-sweep: the journal saw the direct caller");
 }
 
 #[test]

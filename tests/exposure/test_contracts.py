@@ -4634,7 +4634,8 @@ def test_sharing_section_schema(version):
              "module_loaded_at_end": False, "reason": "named"}
     unnamed = {"function": "unknown", "module": None,
                "module_loaded_at_end": None, "reason": "stack-too-deep"}
-    for sharer in (named, unnamed):
+    skipped = dict(unnamed, reason="direct-caller-not-known")
+    for sharer in (named, unnamed, skipped):
         check.validate(dict(section, ranges=[dict(first, sharer=sharer)]))
     for change in ({"function": "f-g"}, {"function": "0x10"},
                    {"function": "f\x1b"}, {"function": "f" * 129},

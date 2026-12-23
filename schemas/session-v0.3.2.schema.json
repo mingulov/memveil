@@ -1550,6 +1550,7 @@
             "names-refused-by-the-kernel",
             "stack-not-read",
             "stack-not-kept",
+            "direct-caller-not-known",
             "stack-too-deep",
             "symbol-not-found",
             "name-not-plain",

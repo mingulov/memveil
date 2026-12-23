@@ -61,7 +61,7 @@ use aya_ebpf::{
 mod common;
 
 use crate::common::{
-    count_cas, count_fetch_add, count_or, func_arg_cnt, slot_load, slot_store,
+    count_cas, count_fetch_add, count_or, direct_caller, func_arg_cnt, slot_load, slot_store,
 };
 use memveil_ebpf_common::{
     mv_lt_birth_offset_usable, MV_LT_FRAME_BYTES, MV_LT_STACK_BYTES, MV_LT_STACK_FAILED,
@@ -263,6 +263,8 @@ struct LtStack {
     count: u64,
     /// NUL-terminated text per frame, zero-filled.
     text: [[u64; MV_LT_FRAME_WORDS]; MV_LT_STACK_FRAMES],
+    /// Text of the direct caller; empty when it is not known.
+    caller: [u64; MV_LT_FRAME_WORDS],
 }
 
 const _: () = assert!(core::mem::size_of::<LtStack>() == MV_LT_STACK_BYTES);
@@ -272,6 +274,8 @@ const _: () = assert!(core::mem::size_of::<LtStack>() == MV_LT_STACK_BYTES);
 struct LtScratch {
     /// Return addresses; they never leave this map.
     frames: [u64; MV_LT_STACK_FRAMES + 1],
+    /// The one to the direct caller; zero when it is not known.
+    caller: u64,
     /// The stack being printed.
     stack: LtStack,
 }
@@ -847,6 +851,10 @@ fn mv_stack(ctx: &FEntryContext) -> u64 {
         return MV_LT_STACK_FAILED;
     }
     let count = got as u64 / 8;
+    let caller = unsafe { core::ptr::addr_of_mut!((*scratch).caller) };
+    // Before printing, which changes the addresses.
+    let known = unsafe { direct_caller(ctx.as_ptr(), &(*scratch).frames) };
+    unsafe { slot_store(caller, known) };
     unsafe { slot_store(core::ptr::addr_of_mut!((*stack).count), count) };
     let text = unsafe { core::ptr::addr_of_mut!((*stack).text) as *mut u64 };
     let mut hash = count;
@@ -861,6 +869,8 @@ fn mv_stack(ctx: &FEntryContext) -> u64 {
             )
         };
     }
+    let last = unsafe { core::ptr::addr_of_mut!((*stack).caller) as *mut u64 };
+    hash = unsafe { mv_print_frame(caller, last, known != 0, hash) };
     let key = hash | MV_LT_STACK_KEY;
     if MV_LT_STACKS.get_ptr(&key).is_some() {
         return key;

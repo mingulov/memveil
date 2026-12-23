@@ -11,6 +11,26 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Frame text that stands for frames beyond the ones read.
 pub(crate) const MORE_FRAMES: &str = "...";
 
+/// Frame text that stands for a direct caller nobody can name.
+pub(crate) const NO_CALLER: &str = "!";
+
+/// What the probes attach to; it can be listed below its caller.
+const SHARED: &str = "set_memory_decrypted";
+
+/// The frames from the direct caller on. The unwinder can leave it out, so
+/// `caller` is what the stack itself holds; empty when that is not known.
+pub(crate) fn from_caller(frames: Vec<String>, caller: &str) -> Vec<String> {
+    // Without a symbol it is no kernel text.
+    if caller.is_empty() || caller.starts_with("0x") {
+        return vec![NO_CALLER.to_string()];
+    }
+    let probe = |f: &String| f.starts_with("bpf_prog_") || f.starts_with("bpf_trampoline_");
+    let mut rest = frames.into_iter().skip_while(probe).peekable();
+    rest.next_if(|frame| frame == SHARED);
+    rest.next_if(|frame| frame == caller);
+    std::iter::once(caller.to_string()).chain(rest).collect()
+}
+
 /// Layers every share passes through, and the probe's own frames.
 const SHARED_LAYERS: [&str; 13] = [
     "set_memory_",
@@ -45,6 +65,9 @@ pub(crate) fn unnamed(reason: &str) -> Sharer {
 fn parse(frame: &str) -> Result<(&str, Option<&str>), &'static str> {
     if frame == MORE_FRAMES {
         return Err("stack-too-deep");
+    }
+    if frame == NO_CALLER {
+        return Err("direct-caller-not-known");
     }
     // The kernel prints the address of code it has no symbol for.
     if frame.is_empty() || frame.starts_with("0x") {

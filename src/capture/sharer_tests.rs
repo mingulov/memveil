@@ -283,3 +283,76 @@ fn a_missing_stack_says_why() {
     assert_eq!(sharer.reason, "names-refused-by-the-kernel");
     sharer.validate().expect("can be stored");
 }
+
+/// Function, module and reason for listed frames and the direct caller.
+fn called(listed: &[&str], caller: &str) -> (String, Option<String>, String) {
+    let probe = [
+        "bpf_prog_9b8d6f02d6b5c0a1_mv_lt_dec_name",
+        "bpf_trampoline_6442565199",
+    ];
+    let all = probe.iter().chain(listed);
+    let frames = from_caller(all.map(|s| s.to_string()).collect(), caller);
+    let frames: Vec<&str> = frames.iter().map(String::as_str).collect();
+    named(&frames)
+}
+
+#[test]
+fn a_direct_caller_the_unwinder_skips_is_put_first() {
+    let up = [
+        "set_memory_decrypted",
+        "param_attr_store",
+        "module_attr_store",
+    ];
+    let witness = "witness_command_set [memveil_shared_witness]";
+    let sharer = called(&up, witness);
+    let want = is("witness_command_set", Some("memveil_shared_witness"), NAMED);
+    assert_eq!(sharer, want);
+    // A layer that was skipped is skipped again, and changes no name.
+    let up = [
+        "set_memory_decrypted",
+        "snp_msg_alloc",
+        "init_module [sev_guest]",
+    ];
+    let want = is("snp_msg_alloc", Some("sev_guest"), NAMED);
+    assert_eq!(called(&up, "alloc_shared_pages.constprop.0"), want);
+}
+
+#[test]
+fn a_listed_direct_caller_is_not_doubled() {
+    let frames = |all: &[&str], caller: &str| {
+        from_caller(all.iter().map(|s| s.to_string()).collect(), caller)
+    };
+    let want = ["f [m]", "g", MORE_FRAMES];
+    let called = [
+        "bpf_prog_1",
+        "bpf_trampoline_2",
+        "set_memory_decrypted",
+        "f [m]",
+        "g",
+        "...",
+    ];
+    assert_eq!(frames(&called, "f [m]"), want);
+    // Entered by a jump: the function itself is not listed.
+    let jumped = ["bpf_prog_1", "bpf_trampoline_2", "f [m]", "g", "..."];
+    assert_eq!(frames(&jumped, "f [m]"), want);
+}
+
+#[test]
+fn a_direct_caller_in_doubt_gives_no_name_from_further_up() {
+    let up = ["set_memory_decrypted", "param_attr_store", "f [m]"];
+    for caller in ["", "0xffffffff81234567"] {
+        assert_eq!(
+            called(&up, caller),
+            is("unknown", None, "direct-caller-not-known")
+        );
+        assert_eq!(
+            called(&up[1..], caller),
+            is("unknown", None, "direct-caller-not-known")
+        );
+    }
+    // A name that is not plain has its own reason.
+    assert_eq!(
+        called(&up, "f+0x10/0x20"),
+        is("unknown", None, "name-not-plain")
+    );
+}

@@ -54,8 +54,13 @@ find, with `--la57` on an emulated CPU with 5-level
 page tables, and with `--witness` against the count
 of an independent kernel module. With `--witness`
 it also checks that a recording names that module as
-the caller of its shares: run it after a change to
-the lifetimes probe.
+the caller of its shares, and that the conversion
+journal sees that caller. Run it after a change to
+either probe, on one kernel of each unwinder:
+`CONFIG_UNWINDER_ORC` and
+`CONFIG_UNWINDER_FRAME_POINTER`. Among the latter,
+take one with `CONFIG_DYNAMIC_FTRACE_WITH_JMP` and
+one without: they enter a probe in different ways.
 
 ## Style and scope
 

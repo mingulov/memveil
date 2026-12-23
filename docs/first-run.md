@@ -219,6 +219,7 @@ the same:
 | `names-refused-by-the-kernel` | This kernel does not let the recorder read call stacks here. |
 | `stack-not-read` | The call stack could not be read for this share. |
 | `stack-not-kept` | More than 1024 different call stacks were seen, or this one could not be read back. |
+| `direct-caller-not-known` | The function that called for the share itself could not be proved from the stack. No function further up is named instead. |
 | `stack-too-deep` | The stack has more callers than are read: 16, or fewer with a low `kernel.perf_event_max_stack`. The first module can be beyond them. |
 | `symbol-not-found` | A caller has no name in the kernel's symbol table. |
 | `name-not-plain` | A name has unusual characters or is too long. |
@@ -231,7 +232,8 @@ module further up may be missing.
 For a function without a symbol of its own the kernel prints the function before
 it, so the name can be that of a neighbour. This happens in modules stripped of
 their symbols. The module in brackets is right all the same. Start-up code is
-named while its module loads, when the module has the symbols.
+named while its module loads, when the module has the symbols. A function whose
+last step is the call can have left the stack already; then its caller is named.
 
 Any gap makes a row `unknown` with the reason and no number:
 

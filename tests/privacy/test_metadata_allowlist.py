@@ -745,7 +745,9 @@ def main():
         "attempt.rs": (1, 0, 0),
         "copy.rs": (0, 4, 0),
         "lifecycle.rs": (0, 0, 0),
-        "common.rs": (0, 0, 1),
+        # The words above a program's context and the call before the caller
+        # they name; both stay in the probe (`direct_caller`).
+        "common.rs": (0, 2, 1),
         "bin/attempt.rs": (0, 0, 0),
         "bin/copy.rs": (0, 0, 0),
         "bin/lifecycle.rs": (0, 0, 0),
