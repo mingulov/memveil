@@ -69,14 +69,14 @@ as they exit. Such a range is counted apart from those that are certainly late:
 
 ```text
 GIVEN BACK LATE       at least 1 range and 4 KiB, the longest certain delay 1.99-2.02 s after the workload ended
-                      1 more range came back just as the workload ended, at most 8 ms after it
+                      1 more range, at most 16 KiB, came back just as the workload ended, at most 8 ms after it
 ```
 
 Without a range that is certainly late the line says how late it was at most:
 
 ```text
-GIVEN BACK LATE       none later than 8 ms after the workload ended, in 10.0 s
-                      1 range came back just as the workload ended
+GIVEN BACK LATE       none later than 8 ms after the workload ended (watched for 10.0 s)
+                      1 range, at most 16 KiB, came back just as the workload ended
 ```
 
 This is known, so `--strict` does not count it. Memory that was shared just as

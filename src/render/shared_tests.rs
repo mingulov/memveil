@@ -625,9 +625,9 @@ fn late_lines(pair: &Pair) -> Vec<String> {
 #[test]
 fn a_late_range_shows_beside_one_that_is_not_certain() {
     const LATE: &str = "at least 1 range and 4 KiB, the longest certain delay 1.90-2.01 s after the workload ended";
-    const BACK: &str = "1 more range came back just as the workload ended, at most 8 ms after it";
-    const SHARED: &str =
-        "1 more range was shared just as the workload ended and came back then or later";
+    const BACK: &str =
+        "1 more range, at most 16 KiB, came back just as the workload ended, at most 8 ms after it";
+    const SHARED: &str = "1 more range was shared just as the workload ended; at most 8 KiB of it came back, then or later";
     let pair = beside(true, &[AT_END]);
     assert_eq!(late_lines(&pair), [LATE, BACK]);
     assert!(!has_unknown(&show(&pair)));
@@ -642,12 +642,14 @@ fn a_late_range_shows_beside_one_that_is_not_certain() {
         ("ranges", "1"),
         ("pages", "1"),
         ("bytes", "4096"),
-        ("pages-in-these-ranges-at-most", "1"),
+        ("pages-in-late-ranges-at-most", "1"),
         ("longest-certain-delay-at-least-ns", "1900000000"),
         ("longest-certain-delay-at-most-ns", "2010000000"),
         ("ranges-returned-as-the-workload-ended", "1"),
-        ("their-longest-delay-at-most-ns", "7200000"),
+        ("pages-returned-as-the-workload-ended-at-most", "4"),
+        ("longest-delay-as-the-workload-ended-at-most-ns", "7200000"),
         ("ranges-shared-as-the-workload-ended", "1"),
+        ("returned-pages-in-ranges-shared-as-the-workload-ended", "2"),
     ] {
         assert_eq!(value(fact, key), want, "{key}");
         assert!(json(&screen).contains(&format!("\"{key}\":\"{want}\"")));
@@ -671,15 +673,18 @@ fn nothing_later_than_the_end_is_known() {
     assert_eq!(
         late_lines(&pair),
         [
-            "none later than 8 ms after the workload ended, in 10.0 s",
-            "2 ranges came back just as the workload ended",
+            "none later than 8 ms after the workload ended (watched for 10.0 s)",
+            "2 ranges, at most 32 KiB, came back just as the workload ended",
         ]
     );
     let screen = show(&pair);
     assert!(!has_unknown(&screen), "--strict does not count it");
     let known = fact(&screen, "given-back-late");
     assert_eq!((known.status, value(known, "ranges")), (Status::Known, "0"));
-    assert_eq!(value(known, "their-longest-delay-at-most-ns"), "7200000");
+    assert_eq!(
+        value(known, "longest-delay-as-the-workload-ended-at-most-ns"),
+        "7200000"
+    );
     // Shared at the end: nobody can say.
     for more in [&[UNCLEAR][..], &[UNCLEAR, AT_END]] {
         let screen = show(&beside(false, more));
