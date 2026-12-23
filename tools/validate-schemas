@@ -656,26 +656,6 @@ def check_source(source, where):
                "%s.correlation" % where)
 
 
-def check_context(context, where):
-    check_keys(context, ("relation",),
-               ("cpu", "pid", "tgid", "comm", "cgroup_id"), where)
-    if context["relation"] != "execution_context_only":
-        fail("bad-context", "%s.relation" % where)
-    for key, limit in (("cpu", 1048575), ("pid", 4194304),
-                       ("tgid", 4194304)):
-        if key in context:
-            value = context[key]
-            if (not isinstance(value, int)
-                    or isinstance(value, bool)
-                    or value < 0 or value > limit):
-                fail("bad-context", "%s.%s out of range" % (where, key))
-    if "comm" in context:
-        check_text(context["comm"], 64, "%s.comm" % where,
-                   allow_empty=True)
-    if "cgroup_id" in context:
-        check_id(context["cgroup_id"], "%s.cgroup_id" % where)
-
-
 def check_return_code(value, where):
     if value is not None and (not isinstance(value, int)
                               or isinstance(value, bool)):
@@ -911,7 +891,7 @@ def check_event(obj, lineno, session):
     check_keys(obj,
                ("schema_version", "session_id", "seq", "ts_ns", "kind",
                 "source", "data"),
-               ("observer_context",), where)
+               (), where)
     if obj["schema_version"] not in (EVENT_VERSION,
                                       EVENT_VERSION_NEXT):
         fail("bad-version", "%s schema_version %r"
@@ -934,9 +914,6 @@ def check_event(obj, lineno, session):
     check_source(obj["source"], "%s.source" % where)
     if obj["kind"] == "copy" and obj["source"]["measurement"] != "observed":
         fail("bad-copy-measurement", "Executed copies require observed measurement")
-    if "observer_context" in obj:
-        check_context(obj["observer_context"],
-                      "%s.observer_context" % where)
     summary = check_data(kind, obj["data"], "%s.data" % where,
                          session["devices"],
                          obj["schema_version"] == EVENT_VERSION_NEXT)

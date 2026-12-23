@@ -16,7 +16,7 @@ bin/memveil report --format markdown examples/ordinary-dma-synthetic
 For terminal replay:
 
 ```sh
-bin/memveil top --compact --interval 1s examples/ordinary-dma-synthetic
+bin/memveil top --interval 1s examples/ordinary-dma-synthetic
 ```
 
 Expect 3 map/allocation results (2 successful, 1 failed), 2 unmap/free

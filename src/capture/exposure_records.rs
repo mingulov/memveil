@@ -1464,59 +1464,6 @@ fn shaped_keys(data: &[(String, JsonValue)], required: &[&str], allowed: &[&str]
         && data.iter().all(|(key, _)| allowed.contains(&key.as_str()))
 }
 
-/// True when a legacy observer context keeps its schema shape.
-///
-/// The relation is fixed; cpu, pid, tgid, comm and cgroup_id are
-/// optional bounded leaves. Only legacy lines carry one.
-fn observer_context_valid(value: &JsonValue) -> bool {
-    const LEAVES: [&str; 6] = ["cpu", "pid", "tgid", "comm", "cgroup_id", "relation"];
-    let JsonValue::Object(context) = value else {
-        return false;
-    };
-    for (key, _) in context {
-        if !LEAVES.contains(&key.as_str()) {
-            return false;
-        }
-    }
-    let Some(JsonValue::Str(relation)) = find_field(context, "relation") else {
-        return false;
-    };
-    if relation != "execution_context_only" {
-        return false;
-    }
-    for (leaf, limit) in [
-        ("cpu", 1_048_575_i64),
-        ("pid", 4_194_304),
-        ("tgid", 4_194_304),
-    ] {
-        if let Some(value) = find_field(context, leaf) {
-            let JsonValue::Num(text) = value else {
-                return false;
-            };
-            let Ok(number) = text.parse::<i64>() else {
-                return false;
-            };
-            if !(0..=limit).contains(&number) {
-                return false;
-            }
-        }
-    }
-    if let Some(value) = find_field(context, "comm") {
-        let JsonValue::Str(comm) = value else {
-            return false;
-        };
-        if comm.chars().count() > 64 {
-            return false;
-        }
-    }
-    if let Some(value) = find_field(context, "cgroup_id")
-        && !is_opaque_value(value)
-    {
-        return false;
-    }
-    true
-}
-
 fn sealed_str<'v>(data: &'v [(String, JsonValue)], key: &str) -> Option<&'v str> {
     match find_field(data, key) {
         Some(JsonValue::Str(text)) => Some(text.as_str()),
@@ -1674,8 +1621,7 @@ fn fact_from_data(data: &[(String, JsonValue)]) -> Option<ExposureFact> {
 
 /// True when one event envelope keeps its canonical shape.
 ///
-/// The seven envelope keys are present with nothing unknown, except
-/// that a legacy line may carry a validated observer context; the
+/// The seven envelope keys are present with nothing unknown; the
 /// version is the session's contract, the timestamp is a canonical
 /// u64, and the source carries its five string leaves within their
 /// bounds with frozen labels. Sequence and session checks stay with
@@ -1711,14 +1657,9 @@ fn event_envelope_valid(fields: &[(String, JsonValue)], contract: SealContract) 
                 }
             }
             for (key, _) in fields {
-                if key != "observer_context" && !ENVELOPE_FIELDS.contains(&key.as_str()) {
+                if !ENVELOPE_FIELDS.contains(&key.as_str()) {
                     return false;
                 }
-            }
-            if let Some(context) = find_field(fields, "observer_context")
-                && !observer_context_valid(context)
-            {
-                return false;
             }
         }
     }
@@ -7093,54 +7034,25 @@ mod tests {
     }
 
     #[test]
-    fn seal_validates_observer_context() {
-        let context = FieldValue::Object(vec![
-            ("cpu", FieldValue::Int(3)),
-            ("pid", FieldValue::Int(100)),
-            ("tgid", FieldValue::Int(100)),
-            ("comm", FieldValue::Text("memveil")),
-            ("cgroup_id", FieldValue::Text("cgroup-1")),
-            ("relation", FieldValue::Text("execution_context_only")),
-        ]);
-        let line = versioned_line(
-            0,
-            "0.1.1",
-            "bounce_attempt",
-            probe_source(),
-            bounce_payload(),
-            Some(context.clone()),
-        );
-        let snapshot =
-            sealed_legacy_snapshot(std::slice::from_ref(&line), &[("bounce_attempt", 1)]);
-        let report = verify_sealed_snapshot(&snapshot).expect("control parses");
-        assert!(report.verified, "legacy context must verify");
-        let bad = FieldValue::Object(vec![("relation", FieldValue::Text("owner"))]);
-        let line = versioned_line(
-            0,
-            "0.1.1",
-            "bounce_attempt",
-            probe_source(),
-            bounce_payload(),
-            Some(bad),
-        );
-        let snapshot =
-            sealed_legacy_snapshot(std::slice::from_ref(&line), &[("bounce_attempt", 1)]);
-        let report = verify_sealed_snapshot(&snapshot).expect("tainted parses");
-        assert!(!report.verified, "bad legacy context cannot verify");
-        let modern = versioned_line(
-            0,
-            "0.3.0",
-            "marker",
-            probe_source(),
-            FieldValue::Object(vec![("text", FieldValue::Text("census sealed"))]),
-            Some(context),
-        );
-        let snapshot = sealed_kind_snapshot(std::slice::from_ref(&modern), &[("marker", 1)]);
-        let report = verify_sealed_snapshot(&snapshot).expect("tainted parses");
-        assert!(
-            !report.verified,
-            "0.3.0 line with observer context cannot verify"
-        );
+    fn seal_refuses_observer_context() {
+        let context = FieldValue::Object(vec![(
+            "relation",
+            FieldValue::Text("execution_context_only"),
+        )]);
+        for (context, expect) in [(None, true), (Some(context), false)] {
+            let line = versioned_line(
+                0,
+                "0.1.1",
+                "bounce_attempt",
+                probe_source(),
+                bounce_payload(),
+                context,
+            );
+            let snapshot =
+                sealed_legacy_snapshot(std::slice::from_ref(&line), &[("bounce_attempt", 1)]);
+            let report = verify_sealed_snapshot(&snapshot).expect("probe parses");
+            assert_eq!(report.verified, expect);
+        }
     }
 
     /// One quality block with every channel reporting the given

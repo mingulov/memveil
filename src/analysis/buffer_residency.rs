@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::capture::buffer_ledger::{
     BF_CALLER_UNOBSERVED, BF_FACT_BUFFER_TRANSITION, BF_FACT_EDGE_TRANSITION,
-    BF_FACT_SCAN_AGREEMENT, BF_REF_GET, BF_REF_LEGACY, BF_REF_PUT, BF_SOURCE,
+    BF_FACT_SCAN_AGREEMENT, BF_REF_GET, BF_REF_PUT, BF_SOURCE,
 };
 use crate::capture::buffers::{BUFFERS_CAPABILITY, BUFFERS_PHASE, BUFFERS_SUBJECT_ID};
 use crate::model::exposure::{BASELINE, ChannelQuality, DETAIL, ExposureFact, IDENTITY};
@@ -57,7 +57,6 @@ pub(crate) fn withheld_fact_may_affect_turnover(fact: Option<&ExposureFact>) -> 
                 | "unknown-unlinked-put"
                 | BF_REF_GET
                 | BF_REF_PUT
-                | BF_REF_LEGACY
         ),
         _ => true,
     }
@@ -814,7 +813,6 @@ mod tests {
             ("unknown", true),
             ("future-role", true),
             ("use-observed", false),
-            (BF_REF_LEGACY, false),
         ] {
             fact.direction = role.into();
             assert_eq!(
@@ -993,7 +991,6 @@ mod tests {
                 reference("a", 1, "ref-put-observed", 130, 133),
                 reference("b", 1, "ref-get-observed", 131, 135),
                 reference("b", 1, "ref-put-observed", 140, 140),
-                reference("b", 1, "importer-ref", 141, 141),
                 reference("b", 1, "unknown-unlinked-put", 145, 145),
                 reference("c", 1, "ref-put-observed", 150, 150),
             ],
@@ -1192,7 +1189,7 @@ mod tests {
             event("third", 1, "born", 200, 205),
             event("third", 1, "released", 275, 280),
             event("open", 1, "born", 150, 153),
-            event("open", 1, "importer-ref", 240, 240),
+            event("open", 1, "ref-put-observed", 240, 240),
             event("pre-existing", 1, "released", 380, 390),
         ];
         facts.reverse(); // Ingest/emit ordering is not the lifetime axis.

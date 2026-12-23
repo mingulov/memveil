@@ -909,7 +909,7 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
 /// generic bytes or equating a quiet/partial capture with absent activity.
 /// The same bounded view is used by text, Markdown and replay top.
 fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
-    use crate::capture::buffer_ledger::{BF_REF_GET, BF_REF_LEGACY, BF_REF_PUT};
+    use crate::capture::buffer_ledger::{BF_REF_GET, BF_REF_PUT};
     const DMA: &str = "dma-virtio-paths";
     const BUFFERS: &str = "heap-dmabuf-objects";
     let saw_source = |id| rep.exposure.sources.iter().any(|row| row.source_id == id);
@@ -1052,7 +1052,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
             lines.push("DMA-BUF scope: events only; baseline inventory and scan-dependent conclusions unavailable".to_string());
         }
         let mut events = [0; 5];
-        let mut references = [0; 3];
+        let mut references = [0; 2];
         for fact in buffer_facts {
             if fact.kind == "buffer-transition"
                 && fact.semantics == "result"
@@ -1061,7 +1061,6 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
                 let bucket = match fact.direction.as_str() {
                     BF_REF_GET => Some(0),
                     BF_REF_PUT => Some(1),
-                    BF_REF_LEGACY => Some(2),
                     _ => None,
                 };
                 if let Some(bucket) = bucket {
@@ -1079,7 +1078,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
             }] += 1;
         }
         if generations == 0 && events.iter().all(|n| *n == 0) {
-            if references == [0; 3] {
+            if references == [0; 2] {
                 lines.push(
                     "DMA-BUF: no generations or matching lifecycle facts retained".to_string(),
                 );
@@ -1099,12 +1098,6 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         }
         if references[1] > 0 {
             roles.push(count(references[1], "retained put"));
-        }
-        if references[2] > 0 {
-            roles.push(format!(
-                "{} (direction unknown)",
-                count(references[2], "legacy observation")
-            ));
         }
         if !roles.is_empty() {
             lines.push(format!(
@@ -2135,7 +2128,7 @@ mod tests {
     }
 
     #[test]
-    fn buffer_reference_summary_separates_typed_hooks_from_legacy_rows() {
+    fn buffer_reference_summary_counts_typed_hooks_only() {
         let source = "heap-dmabuf-objects";
         let fact = |direction: &str| ExposureFact {
             kind: "buffer-transition".into(),
@@ -2148,7 +2141,6 @@ mod tests {
                 fact("ref-get-observed"),
                 fact("ref-put-observed"),
                 fact("ref-put-observed"),
-                fact("importer-ref"),
                 fact("unknown-unlinked-put"),
                 ExposureFact {
                     source_id: "dma-virtio-paths".into(),
@@ -2162,30 +2154,10 @@ mod tests {
             ..Default::default()
         };
         let out = ordinary_observation_lines(&report).join("\n");
-        assert!(
-            out.contains(
-                "1 retained get, 2 retained puts, 1 legacy observation (direction unknown)"
-            ),
-            "{out}"
-        );
+        assert!(out.contains("1 retained get, 2 retained puts"), "{out}");
         assert!(out.contains("not holder counts"), "{out}");
         assert!(out.contains("inventory can contribute puts"), "{out}");
         assert!(!out.contains("1234567"), "{out}");
-
-        let legacy = Report {
-            exposure_facts: vec![fact("importer-ref")],
-            ..Default::default()
-        };
-        let out = ordinary_observation_lines(&legacy).join("\n");
-        assert!(
-            out.contains("1 legacy observation (direction unknown)"),
-            "{out}"
-        );
-        assert!(!out.contains("0 retained"), "{out}");
-        assert!(
-            !out.contains("no generations or matching lifecycle facts"),
-            "{out}"
-        );
     }
 
     #[test]
@@ -2917,7 +2889,6 @@ mod tests {
         rep.integrity_context = "live stream".to_string();
         let text = render_compact(&rep);
         assert!(text.contains("integrity: unverified live stream"));
-        assert!(!text.contains("legacy_unverified"));
         assert!(!text.contains("checkpoint_prefix"));
         assert!(!text.contains("complete_for_scope"));
         rep.integrity_context = "replay prefix".to_string();

@@ -11,7 +11,6 @@ pub mod host;
 pub mod identity;
 pub mod integrity;
 pub mod journal;
-pub mod journal_composition;
 pub mod journal_event;
 pub mod journal_session;
 pub mod metric;

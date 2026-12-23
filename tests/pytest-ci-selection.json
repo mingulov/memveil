@@ -1,7 +1,6 @@
 {
   "exclude": {
     "tests/cli/test_adversarial_cli.py": "script-driven via tools/test reader-adversarial; collects no tests under pytest",
-    "tests/cli/test_checkpoint_recovery.py": "Mojo-cutover gap: pytest legs need the retired checkpoint_probe/shim; script lane is tools/test reader-adversarial",
     "tests/cli/test_output_paths.py": "script-driven via tools/test output-paths; collects no tests under pytest",
     "tests/cli/test_record_failures.py": "script-driven via tools/test record-failures; collects no tests under pytest",
     "tests/cli/test_stdout_errors.py": "script-driven via tools/test record-failures; collects no tests under pytest",
@@ -106,7 +105,6 @@
     "tests/vm/test_core_layouts.py",
     "tests/vm/test_export_validation.py",
     "tests/vm/test_faults_binding.py",
-    "tests/vm/test_fixture_generation.py",
     "tests/vm/test_gate_kernel.py",
     "tests/vm/test_guest_teardown.py",
     "tests/vm/test_harness_env.py",

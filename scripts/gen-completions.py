@@ -56,7 +56,7 @@ FROZEN_FLAGS = {
     "activity": ("--allow-partial", "--bins", "--format", "--help",
                  "--pool-windows", "-h"),
     "top": ("--allow-partial", "--bridge", "--capability",
-            "--compact", "--compare-at", "--cp-object", "--device",
+            "--compare-at", "--cp-object", "--device",
             "--duration", "--full", "--help", "--host-object",
             "--host-profile", "--interval", "--journal-callers",
             "--journal-object", "--journal-profile",
@@ -77,7 +77,7 @@ FROZEN_FORMAT_VALUES = {
     "profile": ("text", "json"),
     "activity": ("text", "json"),
 }
-FROZEN_NOVALUE_FLAGS = ("--assessment", "--explain", "--help", "--allow-partial", "--compact", "--full",
+FROZEN_NOVALUE_FLAGS = ("--assessment", "--explain", "--help", "--allow-partial", "--full",
                           "--json", "--load-check", "--strict",
                           "--journal-callers", "--exercise-sev-guest", "--show-samples",
                           "--no-wait", "--pool-windows", "-h")
@@ -92,7 +92,6 @@ _ZSH_DESC = {
     "--bins": "number of equal time bins",
     "--bridge": "explicit bridge path",
     "--capability": "extra channel ids",
-    "--compact": "short verdict headlines",
     "--completed-bytes": "caller-declared completed logical bytes",
     "--context": "caller-declared experiment context KEY=ID (repeatable)",
     "--compare-at": "compare file order and event time at this replay cut",

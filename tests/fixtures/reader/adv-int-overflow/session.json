@@ -27,28 +27,28 @@
     "end_reason": "duration",
     "integrity": {
       "algorithm": "sha256",
-      "events_bytes": "330",
+      "events_bytes": "275",
       "line_count": "1",
       "first_seq": "0",
       "last_seq": "0",
-      "events_sha256": "94d1c134bc0a526f218ed8fb719c5421ed4c1cb054c577b85649ae0bd4dcec27",
+      "events_sha256": "0ab79704ea40bcfaaee716b330f518a13ea87b9af59d580eca26adcec76eee91",
       "kinds": {
         "bounce_attempt": "0",
         "map_result": "0",
         "unmap": "0",
         "copy": "0",
         "sync_request": "0",
-        "transition_result": "0",
+        "transition_result": "1",
         "pool_sample": "0",
         "gap": "0",
-        "marker": "1",
+        "marker": "0",
         "counter_snapshot": "0"
       }
     },
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "0e756b54798e74b5605dd197f101182ea56fa88ef72657444cb01c3212d7755d"
+      "sealed_sha256": "9bd6cd8abe845a22ae2e0e65264d0499cea8a512ce25951e8b976cbd2ce5455b"
     }
   },
   "device_catalog": {

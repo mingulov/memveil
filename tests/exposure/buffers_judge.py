@@ -53,14 +53,11 @@ K_DETACH = 9
 K_MAP = 10
 K_UNMAP = 11
 
-# Preserve historical inputs without accepting reversed new labels.
-TYPED_REFERENCE = {K_GET: "ref-get-observed", K_PUT: "ref-put-observed"}
-
 # Verdicts that assert a positive observation (everything else
 # is unknown-family, use-qualified, or scan-level).
 POSITIVES = frozenset([
     "born", "alloc-confirmed", "live-observation", "use-observed",
-    "released", "importer-ref", *TYPED_REFERENCE.values(), "edge-attached",
+    "released", "ref-get-observed", "ref-put-observed", "edge-attached",
     "edge-attached-dynamic", "edge-attached-pre-existing",
     "edge-mapped", "edge-unmapped", "edge-detached",
 ])
@@ -480,14 +477,9 @@ def check_exact_object_tuples(judgment, facts, allowed, lineages):
             continue
         _, kind, _, _ = evidence_parts(fact)
         direction = fact.get("direction")
-        # A typed hook must match that exact kind and the same
-        # workload position that admitted the historical fact.
-        expected = direction
-        if direction is not None and TYPED_REFERENCE.get(kind) == direction:
-            expected = "importer-ref"
         judgment.check(
             "exact-object-tuple",
-            (kind, expected) in allowed,
+            (kind, direction) in allowed,
             "kind %s verdict %s" % (kind, direction))
         token = token_of(fact)
         if token is not None:
@@ -1018,8 +1010,8 @@ def judge_w2(session, facts, witness, oracle, tracefs):
         judgment, facts,
         {(K_EXPORT, "born"),
          (K_FD_INSTALL, "alloc-confirmed"),
-         (K_GET, "importer-ref"),
-         (K_PUT, "importer-ref"),
+         (K_GET, "ref-get-observed"),
+         (K_PUT, "ref-put-observed"),
          (K_RELEASE, "released")},
         lineages)
     check_exact_edge_tuples(
@@ -1116,8 +1108,8 @@ def judge_w2s(session, facts, witness, oracle, tracefs):
         judgment, facts,
         {(K_EXPORT, "born"),
          (K_FD_INSTALL, "alloc-confirmed"),
-         (K_GET, "importer-ref"),
-         (K_PUT, "importer-ref"),
+         (K_GET, "ref-get-observed"),
+         (K_PUT, "ref-put-observed"),
          (K_RELEASE, "released")},
         lineages)
     check_exact_edge_tuples(
@@ -1248,7 +1240,7 @@ def judge_w4(session, facts, witness, oracle, tracefs):
         judgment, facts,
         {(K_EXPORT, "born"),
          (K_FD_INSTALL, "alloc-confirmed"),
-         (K_PUT, "importer-ref"),
+         (K_PUT, "ref-put-observed"),
          (K_RELEASE, "released")},
         session_lineages(session))
     disagrees = [f for f in scans

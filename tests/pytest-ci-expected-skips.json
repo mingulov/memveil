@@ -42,22 +42,7 @@
       "reason": "checkpoint_probe retired with the Mojo tree (cutover); durability oracle needs a Rust probe binary"
     },
     {
-      "count": 3,
-      "id": "tests/vm/test_core_layouts.py",
-      "reason": "fixture regen inputs retired with the C/Mojo tree; committed fixtures carry the suites"
-    },
-    {
-      "count": 20,
-      "id": "tests/vm/test_fixture_generation.py",
-      "reason": "fixture regen inputs retired with the C/Mojo tree; committed fixtures carry the suites"
-    },
-    {
-      "count": 1,
-      "id": "tests/vm/test_gate_kernel.py",
-      "reason": "fixture regen inputs retired with the C/Mojo tree; committed fixtures carry the suites"
-    },
-    {
-      "count": 9,
+      "count": 7,
       "id": "tests/vm/test_gate_kernel.py",
       "reason": "needs build/bpf objects"
     },

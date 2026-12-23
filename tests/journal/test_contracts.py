@@ -232,7 +232,7 @@ class ReportValidation(unittest.TestCase):
             (['journal', 'censored'], '1', 'report journal'),
             (['integrity', 'verified_bytes'], '0', 'report integrity'),
             (['integrity', 'verified_events'], '0', 'report integrity'),
-            (['integrity', 'status'], 'legacy_unverified', 'schema.*quality.detail.status'),
+            (['integrity', 'status'], 'legacy_unverified', 'schema.*integrity.status enum'),
             (['session_id'], 'foreign', 'report provenance'),
             (['synthetic'], False, 'report provenance'),
             (['environment', 'mode'], 'sev_snp', 'report provenance'),

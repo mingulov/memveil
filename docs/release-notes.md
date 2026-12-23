@@ -43,6 +43,11 @@
   start. Nothing reads the old files in `/var/lib/memveil/receipts`; an upgrade
   leaves them there and you can delete them. A recording with the grade
   `local-auto` is refused.
+- Things that nothing wrote are removed. `top --compact` is a usage error; it
+  did nothing. The event format has no `observer_context` block for process
+  names and ids any more; an event with it is refused. An exposure fact with
+  the label `importer-ref` is refused. The report schemas no longer list the
+  integrity status `legacy_unverified`.
 
 ## 0.6.0 - What the host can read, on one screen
 

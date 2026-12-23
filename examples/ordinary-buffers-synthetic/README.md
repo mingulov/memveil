@@ -16,7 +16,7 @@ bin/memveil report --format markdown examples/ordinary-buffers-synthetic
 For terminal replay:
 
 ```sh
-bin/memveil top --compact --interval 1s examples/ordinary-buffers-synthetic
+bin/memveil top --interval 1s examples/ordinary-buffers-synthetic
 ```
 
 Expect 2 retained buffer generations: 1 released and 1 pre-existing.

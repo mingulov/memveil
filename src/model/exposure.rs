@@ -172,8 +172,8 @@ pub const PEER_CLASSES: [&str; 7] = [
 /// Frozen units.
 pub const UNITS: [&str; 3] = ["bytes", "count", "unknown"];
 /// Planned exposure capability identifiers: [`PLANNED_CAPABILITIES`]
-/// plus the reserved journal-composition capability that feeds
-/// composed rows. The family test below pins the exact relation.
+/// plus the reserved journal-composition capability. The family
+/// test below pins the exact relation.
 pub const EXPOSURE_CAPABILITIES: [&str; 8] = [
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,
@@ -192,7 +192,7 @@ pub const CAP_MAPPING_LIFECYCLE: &str = "mapping-lifecycle";
 pub const CAP_COPY_ACTUAL: &str = "copy-actual";
 /// Capability id: reserved conversion-observation channel.
 pub const CAP_CONVERSION_OBSERVE: &str = "conversion-observe";
-/// Capability id: opt-in conversion journal; also feeds composed rows.
+/// Capability id: opt-in conversion journal.
 pub const CAP_CONVERSION_JOURNAL: &str = "conversion-journal";
 /// Capability id: planned sharing census.
 pub const CAP_CENSUS: &str = "census";
@@ -283,7 +283,7 @@ pub fn capability_sources(capability: &str) -> Vec<&'static str> {
 }
 
 /// Planned exposure source identifiers, plus the reserved
-/// journal-composition source that feeds composed rows.
+/// journal-composition source.
 pub const EXPOSURE_SOURCES: [&str; 12] = [
     "sharing-census",
     "direct-map-census",
@@ -968,6 +968,10 @@ impl ExposureFact {
         }
         check_id("kind", &self.kind)?;
         check_id("direction", &self.direction)?;
+        // The untyped reference label: no writer emits it.
+        if self.direction == "importer-ref" {
+            return Err(ExposureError::new("direction", "unknown value"));
+        }
         self.object_token.validate_shape("object_token")?;
         if let Some(token) = self.object_token.value.as_ref() {
             check_id("object_token", token)?;
@@ -1341,6 +1345,21 @@ impl ComparisonResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_importer_ref_label_is_refused() {
+        let mut fact = ExposureFact::example("bfb-7-1-1", "heap-dmabuf-objects", 1);
+        for direction in ["ref-get-observed", "ref-put-observed"] {
+            fact.direction = direction.to_string();
+            fact.validate().expect("typed reference label");
+        }
+        fact.direction = "importer-ref".to_string();
+        let err = fact.validate().unwrap_err();
+        assert_eq!(
+            (err.what.as_str(), err.message.as_str()),
+            ("direction", "unknown value")
+        );
+    }
 
     #[test]
     fn versions_and_bounds_match_contract() {

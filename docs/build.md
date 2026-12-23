@@ -109,8 +109,8 @@ a real cipher inside it, and compares what `memveil shared`
 says with the text found on the disks below. It needs the
 release build, `vng`, `/dev/kvm`, `cryptsetup` and `dmsetup`.
 
-See [offline fixture generation](fixture-generation.md)
-for compiler-bound provisional fixtures and the complete
+See [committed fixtures and the VM runner
+preflight](fixture-generation.md) for the complete
 isolated-runner preflight.
 
 ## Application behavior

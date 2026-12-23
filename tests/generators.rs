@@ -140,7 +140,6 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
             "--allow-partial",
             "--bridge",
             "--capability",
-            "--compact",
             "--compare-at",
             "--cp-object",
             "--device",
@@ -206,13 +205,12 @@ const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 5] = [
     ("profile", &["text", "json"]),
     ("activity", &["text", "json"]),
 ];
-const FROZEN_NOVALUE_FLAGS: [&str; 15] = [
+const FROZEN_NOVALUE_FLAGS: [&str; 14] = [
     "--exercise-sev-guest",
     "--assessment",
     "--explain",
     "--help",
     "--allow-partial",
-    "--compact",
     "--full",
     "--json",
     "--load-check",

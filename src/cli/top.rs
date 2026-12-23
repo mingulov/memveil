@@ -96,9 +96,6 @@ pub struct TopOptions {
     pub allow_partial: bool,
     /// Exit 4 unless the final verdict is complete.
     pub strict: bool,
-    /// No-op alias kept one release: refreshes already print the
-    /// short verdict-plus-headlines block; see `full`.
-    pub compact: bool,
     /// Print the full report per refresh instead of the headlines.
     pub full: bool,
     /// True when --long-lived-after was passed.
@@ -130,7 +127,6 @@ impl Default for TopOptions {
             device: String::new(),
             allow_partial: false,
             strict: false,
-            compact: false,
             full: false,
             has_long_lived_after: false,
             long_lived_after_ns: 0,
@@ -161,7 +157,6 @@ impl TopOptions {
                 || self.has_device
                 || self.has_long_lived_after
                 || self.full
-                || self.compact
                 || self.strict
             {
                 return Err(CliError {
@@ -215,7 +210,7 @@ pub fn top_usage() -> String {
     concat!(
         "usage: memveil top [--interval DURATION] [--device NAME]\n",
         "       [--refresh-range START:END] [--no-wait]\n",
-        "       [--strict] [--compact] [--full] [--long-lived-after DURATION]\n",
+        "       [--strict] [--full] [--long-lived-after DURATION]\n",
         "       [--allow-partial] [--max-line-bytes N]\n",
         "       [--max-session-bytes N] [--max-events-bytes N] DIR\n",
         "   or: memveil top DIR --compare-at DURATION [--allow-partial]\n",
@@ -228,7 +223,7 @@ pub fn top_usage() -> String {
         "       [--journal-profile ID|PATH]\n",
         "       [--host-object PATH] [--host-profile ID|PATH]\n",
         "       [--interval DURATION] [--device NAME]\n",
-        "       [--strict] [--compact] [--full] [--long-lived-after DURATION]\n",
+        "       [--strict] [--full] [--long-lived-after DURATION]\n",
         "\n",
         "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
         "Journal-only uses no attempts. The journal rejects --device.\n",
@@ -274,6 +269,8 @@ pub fn top_usage() -> String {
         "                    analysis still covers the whole capture.\n",
         "                    Blocks name the active filter; a filter\n",
         "                    matching no device warns once.\n",
+        "                    Refresh headlines stay global; the\n",
+        "                    final block honors the filter.\n",
         "  --long-lived-after DURATION\n",
         "                    enable the informational long-lived\n",
         "                    finding past this open age. Replay also\n",
@@ -282,10 +279,6 @@ pub fn top_usage() -> String {
         "  --strict          exit 4 unless the final verdict is\n",
         "                    complete (live mode also runs the\n",
         "                    collection strictly).\n",
-        "  --compact         accepted for compatibility; refreshes\n",
-        "                    already print the short headlines block.\n",
-        "                    Combines with --device: headlines stay\n",
-        "                    global, the final block honors the filter.\n",
         "  --full            print the full report per refresh\n",
         "                    instead of the short headlines block.\n",
         "\n",
@@ -619,9 +612,6 @@ pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
         } else if tok == "--strict" {
             opts.strict = true;
             i += 1;
-        } else if tok == "--compact" {
-            opts.compact = true;
-            i += 1;
         } else if tok == "--full" {
             opts.full = true;
             i += 1;
@@ -892,9 +882,6 @@ fn parse_top_args_os(args: &[OsString]) -> Result<TopOsArgs, TopOsFail> {
             i += 1;
         } else if tok == b"--strict" {
             opts.strict = true;
-            i += 1;
-        } else if tok == b"--compact" {
-            opts.compact = true;
             i += 1;
         } else if tok == b"--full" {
             opts.full = true;
@@ -2510,7 +2497,6 @@ mod tests {
         assert_eq!(opts.dir, "capdir");
         assert!(!opts.allow_partial);
         assert!(!opts.strict);
-        assert!(!opts.compact);
         assert!(!opts.full);
         assert!(!opts.has_output);
         assert_eq!(opts.max_line_bytes, 65536);
@@ -2593,17 +2579,9 @@ mod tests {
         let err = parse_top_args(&args(&["--output", "out", "--allow-partial"]))
             .expect_err("live partial rejects");
         assert_eq!(err.message, "--allow-partial requires replay DIR");
-        // --compact is a no-op alias: refreshes are headlines
-        // either way, so --device combines freely.
-        let opts = parse_top_args(&args(&["--compact", "--device", "d", "capdir"]))
-            .expect("compact plus device parses");
-        assert!(opts.compact);
-        assert!(opts.has_device);
-        assert_eq!(opts.device, "d");
         // --full restores the full report per refresh.
         let opts = parse_top_args(&args(&["--full", "capdir"])).expect("full parses");
         assert!(opts.full);
-        assert!(!opts.compact);
         // Live flags without --output refuse.
         let err = parse_top_args(&args(&["--profiles-dir", "/alt", "capdir"]))
             .expect_err("replay profiles-dir rejects");
@@ -2713,7 +2691,6 @@ mod tests {
                 "capdir",
             ],
             vec![
-                "--compact",
                 "--long-lived-after",
                 "1h",
                 "--max-line-bytes",
@@ -2725,7 +2702,6 @@ mod tests {
                 "capdir",
             ],
             vec!["--full", "--device", "d", "capdir"],
-            vec!["--compact", "--device", "d", "capdir"],
             vec!["--interval=2s", "--device=d", "capdir"],
         ] {
             let text: Vec<String> = words.iter().map(|w| w.to_string()).collect();
@@ -2747,6 +2723,7 @@ mod tests {
         for words in [
             vec!["--interval", "nope", "capdir"],
             vec!["--nope", "capdir"],
+            vec!["--compact", "capdir"],
             vec!["a", "b"],
             vec!["--profiles-dir", "/alt", "capdir"],
             vec!["--max-events-bytes", "99999999999", "capdir"],
@@ -2793,16 +2770,6 @@ mod tests {
                 assert_eq!(got.dir_os.to_str(), None);
             }
             _ => panic!("raw device and dir must parse to replay"),
-        }
-        // --compact no longer refuses a device: a non-UTF-8
-        // device parses and fails at the first block instead.
-        match parse_top_args_os(&os(&[b"--compact", b"--device", b"\xff", b"cap"])) {
-            Ok(TopOsArgs::Replay(got)) => {
-                assert!(got.opts.compact);
-                assert!(got.opts.has_device);
-                assert_eq!(got.device_os.as_ref().expect("raw device").to_str(), None);
-            }
-            _ => panic!("compact plus raw device must parse to replay"),
         }
     }
 
@@ -3312,7 +3279,6 @@ mod tests {
             let replay_text = read_scratch(&replay_out);
             assert!(live_text.contains("integrity: unverified live stream"));
             assert!(replay_text.contains("integrity: unverified replay prefix"));
-            assert!(!live_text.contains("legacy_unverified"));
             assert!(!live_text.contains("checkpoint_prefix"));
             assert!(!live_text.contains(": complete_for_scope loss="));
             assert!(!live_text.contains(", complete_for_scope,"));

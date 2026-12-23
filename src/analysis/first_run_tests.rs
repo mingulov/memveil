@@ -221,7 +221,7 @@ fn existing_policy_and_attestation_do_not_drive_observation_outcomes() {
     rep.has_policy_results = true;
     rep.policy_overall = "violates".into();
     assert_eq!(project(&rep, &session), observed);
-    rep.integrity_status = "legacy_unverified".into();
+    rep.integrity_status = "unverified".into();
     assert!(
         project(&rep, &session)
             .iter()

@@ -186,12 +186,14 @@ def main():
     check("unknown-flag", p.returncode == 2, "exit %d" % p.returncode)
     p = run(["top", "--long-lived-after", "0s", NESTED])
     check("zero-long-lived", p.returncode == 2, "exit %d" % p.returncode)
-    # --compact is a no-op alias now: it combines with --device,
-    # headlines stay global, the final block honors the filter.
-    p = run(["top", "--compact", "--device", "dev-1", NESTED])
-    check("compact-device-accepted", p.returncode == 0,
+    p = run(["top", "--compact", NESTED])
+    check("compact-is-unknown", p.returncode == 2 and p.stdout == "",
+          "exit %d" % p.returncode)
+    # Headlines stay global, the final block honors the filter.
+    p = run(["top", "--device", "dev-1", NESTED])
+    check("device-accepted", p.returncode == 0,
           "exit %d: %s" % (p.returncode, p.stderr))
-    check("compact-device-filter", "[device: dev-1]" in p.stdout)
+    check("device-filter", "[device: dev-1]" in p.stdout)
     p = run(["top", "--full", "--device", "dev-1", NESTED])
     check("full-device-accepted", p.returncode == 0,
           "exit %d: %s" % (p.returncode, p.stderr))
@@ -228,21 +230,13 @@ def main():
     check("replay-equivalence", final_body == rep.stdout,
           "final top block differs from report output")
 
-    p = run(["top", "--compact", "--interval", "1s", NESTED])
-    check("compact-exit", p.returncode == 0, "exit %d: %s"
-          % (p.returncode, p.stderr))
-    cblocks = [b for b in p.stdout.split("--- refresh ") if b.strip()]
-    check("compact-blocks", len(cblocks) == 2,
-          "%d blocks" % len(cblocks))
-    check("compact-verdict", "verdict: " in cblocks[-1])
-    check("compact-headlines", "attempts: " in cblocks[0]
-          and "detail: " in cblocks[0]
-          and "terminal: " in cblocks[0]
-          and "findings: " in cblocks[0])
-    check("compact-short", "memveil report " not in cblocks[0]
-          and "metrics (" not in cblocks[0])
-    check("compact-final-full", "memveil report " in cblocks[-1]
-          and "metrics (" in cblocks[-1])
+    check("headline-rows", "verdict: " in blocks[-1]
+          and "detail: " in blocks[0]
+          and "terminal: " in blocks[0]
+          and "findings: " in blocks[0]
+          and "metrics (" not in blocks[0])
+    check("final-full", "memveil report " in blocks[-1]
+          and "metrics (" in blocks[-1])
 
     # Compact-by-default oracle: the shipped ~20 s example stays
     # small at 1 s refreshes (the old full default measured 1859

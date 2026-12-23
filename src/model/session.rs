@@ -3951,17 +3951,27 @@ mod tests {
             ("size-over", 0, "event", "expected byte 123"),
             ("unsanitized-error", 0, "event", "unknown event field"),
             // Bare integer failures (Mojo ScanError): one fixture
-            // per message class through observer.cpu.
-            ("adv-int-bad", 0, "observer.cpu", "bad integer"),
-            ("adv-int-leading-zero", 0, "observer.cpu", "leading zero"),
-            ("adv-int-overflow", 0, "observer.cpu", "integer overflow"),
+            // per message class through transition.generation.
+            ("adv-int-bad", 0, "transition.generation", "bad integer"),
+            (
+                "adv-int-leading-zero",
+                0,
+                "transition.generation",
+                "leading zero",
+            ),
+            (
+                "adv-int-overflow",
+                0,
+                "transition.generation",
+                "integer overflow",
+            ),
         ];
         // Cursor offsets for the bare integer fixtures above,
         // verified against the Mojo parser's ScanError offsets.
         let int_offsets: &[(&str, usize, usize)] = &[
-            ("adv-int-bad", 0, 243),
-            ("adv-int-leading-zero", 0, 252),
-            ("adv-int-overflow", 0, 266),
+            ("adv-int-bad", 0, 16),
+            ("adv-int-leading-zero", 0, 16),
+            ("adv-int-overflow", 0, 34),
         ];
         let session_rejects: &[(&str, &str, &str)] = &[
             (
