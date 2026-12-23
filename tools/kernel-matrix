@@ -179,14 +179,32 @@ def _write_transcript(export, out):
     return ""
 
 
+def owned_tree(path):
+    """True when we own path and everything under it."""
+    unread = []
+    paths = [path]
+    for base, dirs, files in os.walk(path, onerror=unread.append):
+        paths += [os.path.join(base, name)
+                  for name in dirs + files]
+    try:
+        return not unread and all(
+            os.lstat(item).st_uid == os.getuid()
+            for item in paths)
+    except OSError:
+        return False
+
+
 def chown_guest_tree(path):
     """Chown one guest-written tree to us, or an error.
 
     Guest files land root-owned through sudo vng; the
     host must own the busy tree before it writes the
     validate transcript, the events summary, and the
-    post-evaluation unlink.
+    post-evaluation unlink. A rootless vng leaves them
+    ours already, so no sudo runs then.
     """
+    if owned_tree(path):
+        return None
     proc = subprocess.run(
         ["sudo", "-n", "chown", "-R",
          "%d:%d" % (os.getuid(), os.getgid()), path],

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -675,7 +676,7 @@ def test_parse_committed_lock():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "kernels.lock.json")
     doc = km.parse_lock(path)
-    assert len(doc["kernels"]) == 20
+    assert len(doc["kernels"]) == 22
     assert doc["tools"]["bpftrace"].startswith("bpftrace v")
     assert doc["tools"]["bpftool"].startswith("bpftool v")
     by_id = {e["id"]: e for e in doc["kernels"]}
@@ -690,7 +691,8 @@ def test_parse_committed_lock():
     for ident in ("6.11", "6.12", "6.12.114-btf", "6.12.114-nobtf",
                   "6.12.114-rt", "6.12.114-debug", "6.12.0",
                   "6.18", "6.18.0", "7.0", "7.1", "7.2",
-                  "7.3-rc3", "7.3", "debian13"):
+                  "7.3.0", "7.3.0-nodyn", "7.3", "7.4",
+                  "debian13"):
         assert by_id[ident]["oracle"]["omitted"] == []
     assert sorted(
         by_id["7.0.14-lockdown"]["oracle"]["omitted"]) == [
@@ -707,9 +709,44 @@ def test_lock_has_every_matrix_row():
         "5.15", "6.0", "6.6", "6.10", "6.11", "6.12",
         "6.12.114-btf", "6.12.114-nobtf", "6.12.114-rt",
         "6.12.114-debug", "6.12.0", "6.18", "6.18.0", "7.0",
-        "7.0.14-lockdown", "7.1", "7.2", "7.3-rc3", "7.3",
-        "debian13",
+        "7.0.14-lockdown", "7.1", "7.2", "7.3.0",
+        "7.3.0-nodyn", "7.3", "7.4", "debian13",
     }
+
+
+def test_released_7_3_and_7_4_are_archive_rows():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "kernels.lock.json")
+    by_id = {e["id"]: e for e in km.parse_lock(path)["kernels"]}
+    for ident, tag, release in (
+            ("7.3.0", "v7.3", "7.3.0-070300-generic"),
+            ("7.3", "v7.3.11", "7.3.11-070311-generic"),
+            ("7.4", "v7.4", "7.4.0-070400-generic")):
+        row = by_id[ident]
+        assert row["source"]["kind"] == "archive"
+        assert row["source"]["vng_version"] == tag
+        assert row["release"] == release
+        assert {cap["verdict"] for cap in
+                row["expected"].values()} == {"admitted"}
+    # The archive builds set SWIOTLB_DYNAMIC, this one does not.
+    assert by_id["7.3.0-nodyn"]["source"]["kind"] == "built"
+
+
+def test_probe_load_defaults_reach_the_newest_archive_row():
+    tool = _load_tool("vm-probe-load")
+    rows = tool.lock_rows(tool.DEFAULT_ROWS)
+    assert [row["id"] for row in rows[-2:]] == ["7.3", "7.4"]
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "kernels.lock.json")
+
+    def version(row):
+        return tuple(int(part) for part in
+                     row["release"].split("-")[0].split("."))
+
+    newest = max(version(row) for row in
+                 km.parse_lock(path)["kernels"]
+                 if row["source"]["kind"] == "archive")
+    assert version(rows[-1]) == newest
 
 
 def test_parse_rejects_vng_tag_with_suffix(tmp_path):
@@ -6186,17 +6223,43 @@ def test_evaluate_non_dict_detail_quality_fails_closed():
     assert not _check(rec, "window")["ok"]
 
 
-def _tool_module():
+def _load_tool(name):
     import importlib.machinery
     import importlib.util
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "..", "..", "tools", "kernel-matrix")
-    loader = importlib.machinery.SourceFileLoader(
-        "matrix_tool", path)
-    spec = importlib.util.spec_from_loader("matrix_tool", loader)
+                        "..", "..", "tools", name)
+    label = name.replace("-", "_") + "_tool"
+    loader = importlib.machinery.SourceFileLoader(label, path)
+    spec = importlib.util.spec_from_loader(label, loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
+
+
+def _tool_module():
+    return _load_tool("kernel-matrix")
+
+
+def test_chown_skips_sudo_for_an_owned_tree(tmp_path,
+                                            monkeypatch):
+    tool = _tool_module()
+    (tmp_path / "cap").mkdir()
+    (tmp_path / "cap" / "events.ndjson").write_text("")
+    os.symlink("/nonexistent", str(tmp_path / "link"))
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 1, "", "denied")
+
+    monkeypatch.setattr(tool.subprocess, "run", fake_run)
+    assert tool.chown_guest_tree(str(tmp_path)) is None
+    assert calls == []
+    # Any foreign owner still goes through sudo.
+    uid = os.getuid()
+    monkeypatch.setattr(tool.os, "getuid", lambda: uid + 1)
+    assert tool.chown_guest_tree(str(tmp_path)) == "denied"
+    assert calls[0][:3] == ["sudo", "-n", "chown"]
 
 
 def test_collect_one_crash_fails_row_closed(tmp_path,

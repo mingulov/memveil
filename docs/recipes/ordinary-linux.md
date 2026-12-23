@@ -29,8 +29,8 @@ with the same three channels and no oracle module, see
   The headers must include a built tree at
   `/lib/modules/7.0.0-34-generic/build` with `make` on
   PATH, so the oracle module builds for the guest kernel.
-- The frozen harness: `vng` 1.41, `qemu-system-x86_64`
-  10.2.2, `/dev/kvm`, and passwordless sudo for the guest
+- The frozen harness: `vng` 1.42, `qemu-system-x86_64`
+  11.1.3, `/dev/kvm`, and passwordless sudo for the guest
   runner.
 - Artifacts from a single build: use one build's binary
   and BPF objects throughout. A rebuilt object

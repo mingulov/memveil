@@ -121,6 +121,24 @@ def test_build_env_refuses_unpinned_influencers(monkeypatch):
     assert env["KBUILD_BUILD_USER"] == "memveil"
 
 
+def test_build_name_comes_from_the_release():
+    # The name is part of the pinned bytes, so a row id can change.
+    tool = _tool_module()
+    lock = km.parse_lock(os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "kernels.lock.json"))
+    names = {row["id"]: tool.build_name(row)
+             for row in lock["kernels"]
+             if row["source"]["kind"] == "built"}
+    assert names.pop("7.3.0-nodyn") == "7.3"
+    assert names
+    assert all(ident == name for ident, name in names.items())
+    for release in ("7.3.0", "7.3.0-mv-", "7.3.0-mv-a/b",
+                    "7.3.0-mv-..", "7.3.0-mv-a b"):
+        with pytest.raises(tool.BuildError):
+            tool.build_name({"release": release})
+
+
 def test_build_links_removed_before_hash(tmp_path):
     tool = _tool_module()
     mods = tmp_path / "lib" / "modules" / "6.12.114-test"
