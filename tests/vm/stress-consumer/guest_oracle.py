@@ -358,9 +358,7 @@ def rebuild_from_kbuild(scratch, kbuild=None):
     build_dir = tempfile.mkdtemp(prefix="oracle-rebuild-",
                                  dir=scratch)
     kernel = os.path.join(REPO, "tests", "kernel")
-    for name in ("Makefile", "memveil_dma_oracle.c",
-                 "memveil_region_oracle.c",
-                 "memveil_exposure_oracle.c"):
+    for name in ("Makefile", "memveil_dma_oracle.c"):
         shutil.copyfile(os.path.join(kernel, name),
                         os.path.join(build_dir, name))
     kflags = "-g0 -ffile-prefix-map=%s=. " \
@@ -372,7 +370,9 @@ def rebuild_from_kbuild(scratch, kbuild=None):
     # Bytes read before either deadline survive it,
     # even when make outlives its closed pipes.
     make = subprocess.Popen(
-        ["make", "-C", tree, "M=" + build_dir, "modules",
+        ["make", "-C", tree, "M=" + build_dir,
+         # Only this module: the Makefile names more than is copied here.
+         "memveil_dma_oracle.ko",
          "CC=gcc", "KCFLAGS=" + kflags],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     first_out, first_err, done = _collect(

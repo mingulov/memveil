@@ -126,11 +126,9 @@ substitution step is needed.
        mkdir -p "$ROOT/build/vm/oracle-manual"
        cp "$ROOT/tests/kernel/Makefile" \
            "$ROOT/tests/kernel/memveil_dma_oracle.c" \
-           "$ROOT/tests/kernel/memveil_region_oracle.c" \
-           "$ROOT/tests/kernel/memveil_exposure_oracle.c" \
            "$ROOT/build/vm/oracle-manual/"
-       make -C "$ROOT/build/vm/oracle-manual" \
-           KDIR=/lib/modules/7.0.0-34-generic/build
+       make -C /lib/modules/7.0.0-34-generic/build \
+           M="$ROOT/build/vm/oracle-manual" memveil_dma_oracle.ko
        modinfo -F vermagic \
            "$ROOT/build/vm/oracle-manual/memveil_dma_oracle.ko"
        sudo -n rm -rf "$ROOT/build/vm/rec-shared"
