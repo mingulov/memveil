@@ -66,7 +66,7 @@ tested less than the shared total. A source that cannot be used says why.
 | Capability | Shipping collection | Offline/laboratory boundary |
 | --- | --- | --- |
 | Bounce attempts/requested bytes | `swiotlb_bounced` attempts on an admitted profile; attempts are not successful DMA or actual copies | Report and replay `top` reduce captured attempts/counters without adding alternative measurements |
-| Default-pool capacity/used/high-water | Readable debugfs samples at start, on a best-effort 1 s cadence (cap 4,096; missed ticks skipped), and close; unreadable reads persist as unavailable, never failed runs | Pool reducers require matching generation/scope; samples are opportunistic reads with possible gaps, so they cannot establish sustained pressure alone |
+| Default-pool capacity/used/high-water | Readable debugfs samples at start, on a best-effort 1 s cadence (cap 4,096; missed ticks skipped), and close; unreadable reads persist as unavailable, never failed runs. The high-water mark is not measured (`untracked`) when it reads 0 or below the use: some kernels track it only with `track_hiwater` in the `swiotlb=` boot option | Pool reducers require matching generation/scope; samples are opportunistic reads with possible gaps, so they cannot establish sustained pressure alone |
 | Allocation occupancy, copy, sync, lifetimes | Eligible only on source-admitted profiles, with runtime attachment plus exact-artifact evidence (see Kernel generations); collect with `--capability` (with `--lc-object`/`--cp-object` as optional overrides). Exact bindings and live checks refuse anything else | Offline reducers accept corresponding records; laboratory probes and scripted DMA comparisons do not qualify packaged lifecycle collection |
 | Sharing census (0.3.0 exposure) | `record --capability census` runs a hookless sweep under any admitted profile (candidate): pool byte classes plus attempt/map/unmap/copy count classes from 6.0 up with no hook or BTF requirement, plus a direct-map traversal (attach baseline and close re-measurement with exact per-class deltas; needs BPF plus readable kallsyms, 4- or 5-level paging, degrades per source). Exposure-only runs attach nothing and record no attempts. Unknown classes stay omitted, never zeroed | Point samples with interval atomicity; a sample never proves absence over the capture window. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)); compared census values refuse across differing windows, profiles, or bounded scans |
 | Mapping inventory (0.3.0 exposure) | `record --capability mapping-inventory` runs a hookless scan under any admitted profile (candidate): one fact event per label-matched MMIO/DAX `/proc/iomem` entry (classes match kernel label keywords; unmatched labels are out of scope and uncounted) plus PCI/DAX count classes from 6.0 up with no hook or BTF requirement. Exposure-only runs attach nothing and record no attempts. Unknown classes stay omitted, never zeroed | Point scans with interval atomicity; a scan never proves absence over the capture window. Report JSON 0.4.0 gives source rows and named measurements (see [format compatibility](format-compatibility.md)) |
@@ -274,15 +274,16 @@ verdict, and nothing changes a kernel setting.
   encryption: the branch is `no_encryption_observed
   (null_cipher)`. Without root, or on a kernel that does not
   tell the cipher, swap on dm-crypt is `unknown
-  (cipher_not_read)`. The resolved-negative value needs
-  every branch resolved with no guest encryption layer
-  observed, and means only that observed configuration
-  fact, never plaintext, host-read, or hardware-encryption
-  proof. Mixed, denied, unresolved, unsupported, or
-  unproved branches keep the aggregate `unknown` while
-  each branch keeps its own fact; a branch with both an
-  encrypted path and one without encryption is `unknown`
-  with reason `mixed`. No configured swap, or
+  (cipher_not_read)`. One path without encryption decides:
+  its branch is `no_encryption_observed` and the whole is
+  `no_guest_encryption_observed`, whatever is beside it.
+  Only a branch whose layers could not all be followed is
+  `unknown` even with such a path. The negative value
+  means only this observed configuration fact, never
+  plaintext, host-read, or hardware-encryption proof.
+  Otherwise denied, unresolved, unsupported, or unproved
+  branches keep the aggregate `unknown`. Each branch keeps
+  its own fact. No configured swap, or
   RAM-only zram without writeback, yields a null backing
   with its reason.
 

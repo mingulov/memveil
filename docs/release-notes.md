@@ -17,6 +17,20 @@
   known`, not `dm-crypt`.
 - **Long lists are counted in full.** 0.6.0 stopped at 64 mounts. A recording now
   keeps up to 64 names of each kind, and the numbers have all.
+- **A machine without memory encryption gets one clear answer.** `shared` printed
+  six lines of `not supported here yet` there. An ordinary VM now reads `all of
+  it: without memory encryption the host can read all memory of this VM`, and a
+  machine that is no VM is told that it has no host. JSON and `--strict` are the
+  same as before.
+- **A peak that the kernel does not track is not measured.** Kernel 7.3 tracks
+  the peak use of the bounce pool only with `track_hiwater` in the `swiotlb=` boot
+  option and shows 0 without it. Recordings had that 0 as the peak. Now a peak of
+  0, or below the use, is left out with the reason `untracked`.
+- **One open swap path decides in `doctor` too.** Encrypted swap beside swap
+  without encryption was `unknown (mixed)`. It is now
+  `no_guest_encryption_observed`, as in `shared`. The reason `mixed` is gone.
+- The docs name two more limits: memory shared through `memremap()`, and old data
+  in unused slots of the bounce pool.
 - **No private pool on a machine without private memory.** On Linux 7.3, an
   ordinary machine reported every copy through the bounce pool as
   `copy_private_pool_bytes`. That row is gone there. In a guest with encrypted

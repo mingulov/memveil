@@ -14,8 +14,9 @@ back, and what is not known. The recording is an ordinary capture in a new
 directory, so every other verb can read it.
 
 The total and the lines about sharing need root and an AMD SEV-SNP guest that
-is not on Hyper-V. Elsewhere they say `not supported here yet`, and the rest is
-still shown.
+is not on Hyper-V. Other confidential guests say `not supported here yet`, and
+the rest is still shown. A machine without memory encryption gets [one
+line](#without-memory-encryption) instead.
 
 ## The lines
 
@@ -63,6 +64,35 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 | `DISKS` | Mounted filesystems and swap, by what dm-crypt does below them. See [disks and other storage](#disks-and-other-storage). | Whether something above encrypts, such as fscrypt or ZFS, and who holds the key. |
 | `NOT DISKS` | Mounted storage that comes from the host, over the network or from a program. The line is missing when there is none. | Whether a network filesystem encrypts, and where a program keeps its data. |
 | `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. `no range with a known label is listed` does not mean that there is no device memory. |
+
+### Without memory encryption
+
+An ordinary VM, with test data:
+
+```text
+Memory this guest shares with the host        ordinary VM, no memory encryption, kernel 7.0.0-1021-aws
+
+SHARED WITH THE HOST  all of it: without memory encryption the host can read all memory of this VM
+
+DISKS                 2 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
+  no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
+  dm-crypt            data on dm-0 (xfs)
+DEVICE MEMORY         8 ranges listed, outside RAM
+```
+
+A machine that is no VM has no host. There the same line says
+
+```text
+SHARED WITH THE HOST  nothing to show: no hypervisor is reported, so there is no host
+```
+
+and `DISKS` only says what dm-crypt does not encrypt. `shared folder` in `NOT
+DISKS` is a filesystem that a host usually serves, such as 9p. If the hypervisor
+could not be named, the line says `if this is a virtual machine`.
+
+This screen needs a kernel that reports no memory encryption, with nothing that
+contradicts it, and no isolation that Hyper-V states. `--format json` still has
+every line about sharing as `unknown` with its reason, so `--strict` exits 4.
 
 ### Disks and other storage
 
@@ -193,9 +223,8 @@ command there is no end of a workload that something could be late for.
 
 The common reasons:
 
-- `not supported here yet`: this is not an AMD SEV-SNP guest, or it runs on
-  Hyper-V. On an ordinary guest nothing is encrypted, so without anything else
-  the host can read all of its memory.
+- `not supported here yet`: this is another confidential guest than AMD SEV-SNP,
+  or it runs on Hyper-V.
 - `the guest type was not identified`: usually the recording ran without root.
 - `the calls were not recorded`: the kernel does not allow the recording of the
   calls that share memory. The program prints why before the screen.
@@ -312,3 +341,10 @@ or on Hyper-V.
 - What the host did read. Nothing inside a guest can show that.
 - A guest kernel that lies. MemVeil trusts it. This is not attestation.
 - Whether network traffic is encrypted.
+- Memory that the kernel maps as shared with `memremap()`. That makes no call that
+  MemVeil watches, and the total can miss it too.
+- What is in the bounce pool. Its slots that are not in use are shared as well,
+  and still hold old data until something overwrites them.
+
+A [one-line bpftrace script](https://github.com/mingulov/memveil#is-this-more-than-a-bpftrace-script)
+answers a smaller question.
