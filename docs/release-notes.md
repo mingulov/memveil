@@ -104,6 +104,8 @@
   `shared` makes, keep their format.
 - In a recording with a journal or with exposure sources, a line in the version
   of an ordinary recording is refused.
+- A recording of `mapping-inventory` or `exposure-context` that was killed can be
+  recovered with `report --allow-partial`. It was refused.
 
 ## 0.6.0 - What the host can read, on one screen
 
