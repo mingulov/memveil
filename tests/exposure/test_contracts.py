@@ -796,7 +796,7 @@ def pool_sample_valid(data):
             if hiwater is not None and not is_u64_text(hiwater):
                 return False
         if "reason" in data and data["reason"] not in (
-                "denied", "absent", "unparseable"):
+                "denied", "absent", "unparseable", "untracked"):
             return False
     except (AttributeError, KeyError, TypeError):
         return False

@@ -75,7 +75,7 @@ use super::normalize::{
 use super::page_ledger;
 use super::pools::{
     NormalizedPoolSample, POOL_SWIOTLB_ALLOCATOR, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT,
-    pool_sample_pressured, sample_default_pool,
+    POOL_UNTRACKED, pool_sample_pressured, sample_default_pool,
 };
 use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
@@ -1048,6 +1048,8 @@ pub struct Collector {
     context_outer_bounded: bool,
     pool_ok: bool,
     pool_reason: String,
+    /// The latest sample had no usable peak.
+    pool_untracked: bool,
     pool_next_ts: u64,
     pool_periodic: i64,
     pool_periodic_capped: bool,
@@ -1410,6 +1412,7 @@ impl Collector {
             context_outer_bounded: false,
             pool_ok: false,
             pool_reason: String::new(),
+            pool_untracked: false,
             pool_next_ts: 0,
             pool_periodic: 0,
             pool_periodic_capped: false,
@@ -5133,9 +5136,7 @@ impl Collector {
             if base.1 > self.max_persisted_ts {
                 self.max_persisted_ts = base.1;
             }
-            if !base.0.reason.is_empty() {
-                self.pool_reason = base.0.reason.clone();
-            }
+            self.note_pool_reason(&base.0);
         }
         self.pool_next_ts = checked_add(self.attach_ns, POOL_SAMPLE_INTERVAL_NS);
         // The open context sample anchors the resample
@@ -6963,11 +6964,18 @@ impl Collector {
         if fired.0.has_used_bytes || fired.0.has_capacity_bytes {
             self.pool_ok = true;
         }
-        if self.pool_reason.is_empty() && !fired.0.reason.is_empty() {
-            self.pool_reason = fired.0.reason.clone();
-        }
+        self.note_pool_reason(&fired.0);
         self.pool_periodic += 1;
         String::new()
+    }
+
+    /// Keep the first read failure. A peak without use is none, and is over
+    /// once a sample has a good one.
+    fn note_pool_reason(&mut self, sample: &NormalizedPoolSample) {
+        self.pool_untracked = sample.reason == POOL_UNTRACKED;
+        if self.pool_reason.is_empty() && !self.pool_untracked {
+            self.pool_reason.clone_from(&sample.reason);
+        }
     }
 
     /// Persist one pressurized sample past the routine cap.
@@ -7006,9 +7014,7 @@ impl Collector {
         if fired.0.has_used_bytes || fired.0.has_capacity_bytes {
             self.pool_ok = true;
         }
-        if self.pool_reason.is_empty() && !fired.0.reason.is_empty() {
-            self.pool_reason = fired.0.reason.clone();
-        }
+        self.note_pool_reason(&fired.0);
         self.pool_postcap += 1;
         String::new()
     }
@@ -7080,9 +7086,7 @@ impl Collector {
             if ts_ns > self.max_persisted_ts {
                 self.max_persisted_ts = ts_ns;
             }
-            if self.pool_reason.is_empty() && !sample.reason.is_empty() {
-                self.pool_reason = sample.reason.clone();
-            }
+            self.note_pool_reason(sample);
             return;
         }
         self.next_seq -= 1;
@@ -8768,6 +8772,9 @@ impl Collector {
             }
             if !self.pool_reason.is_empty() {
                 cadence += &format!("; first read failure: {}", self.pool_reason);
+            }
+            if self.pool_untracked {
+                cadence += "; peak not measured: the kernel gives no usable one";
             }
             pcap.reason = cadence;
             pcap.hooks.push("swiotlb:debugfs".to_string());
@@ -15312,6 +15319,25 @@ mod tests {
             "{}",
             session2.cap_pool_stats.reason
         );
+    }
+
+    #[test]
+    fn an_untracked_peak_is_not_a_read_failure() {
+        let mut coll = capped_collector(&pool_fixture("debugfs-ok"));
+        coll.pool_ok = true;
+        let sample = |reason: &str| crate::capture::pools::NormalizedPoolSample {
+            reason: reason.into(),
+            ..Default::default()
+        };
+        coll.note_pool_reason(&sample("untracked"));
+        let reason = coll.assemble().expect("assemble").cap_pool_stats.reason;
+        assert!(reason.contains("peak not measured"), "{reason}");
+        assert!(!reason.contains("read failure"), "{reason}");
+        // A real failure after it is still named.
+        coll.note_pool_reason(&sample("denied"));
+        let reason = coll.assemble().expect("assemble").cap_pool_stats.reason;
+        assert!(reason.contains("first read failure: denied"), "{reason}");
+        assert!(!reason.contains("peak not measured"), "{reason}");
     }
 
     #[test]

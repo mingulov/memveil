@@ -1028,7 +1028,7 @@ fn parse_pool(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
                     return Err(ValidationError::new("reason", "duplicate"));
                 }
                 let r = scan.parse_string("pool_sample")?;
-                if r != "denied" && r != "absent" && r != "unparseable" {
+                if !matches!(&r[..], "denied" | "absent" | "unparseable" | "untracked") {
                     return Err(ValidationError::new("pool.reason", "bad enum"));
                 }
                 out.pool.reason = r;
@@ -2659,6 +2659,8 @@ mod tests {
         assert_eq!(event.pool.unit_bytes, 512);
         assert!(!event.pool.has_hiwater);
         assert_eq!(event.pool.reason, "denied");
+        let untracked = pool.replace("denied", "untracked");
+        assert_eq!(parse(&untracked).unwrap().pool.reason, "untracked");
         // Allocator, unit size, high-water, and reason stay optional.
         let minimal = doc(
             "pool_sample",

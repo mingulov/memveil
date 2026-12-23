@@ -25,6 +25,8 @@ pub const POOL_SWIOTLB_ALLOCATOR: &str = "swiotlb";
 pub const POOL_SWIOTLB_UNIT: u64 = 2048;
 /// Default-pool pool id.
 pub const POOL_SWIOTLB_POOL_ID: &str = "swiotlb-default";
+/// Reason of a sample whose peak reads zero or below the use.
+pub const POOL_UNTRACKED: &str = "untracked";
 /// Debugfs counter read cap in bytes.
 const COUNTER_CAP: usize = 64;
 
@@ -83,8 +85,8 @@ pub fn slots_to_bytes(
 /// One default-pool counter read with per-half status.
 ///
 /// Each half is known or it is not; reason names the first
-/// failure in used/capacity/hiwater order, and stays empty
-/// when all three halves are known.
+/// failure in used/capacity/hiwater order, then a peak without
+/// use, and stays empty when all three are known.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PoolCounterRead {
     /// True when the used half read.
@@ -148,10 +150,11 @@ fn read_counter(reader: &EvidenceReader, path: &str) -> (bool, u64, String) {
 /// Sample the default SWIOTLB pool counters; never raises.
 ///
 /// Absent, denied, and unparseable files yield unknown halves
-/// with a reason, never zeros. The hiwater file needs
-/// track_hiwater and a reset discipline the sampler does not
-/// perform; its value is historical, and analysis scopes it
-/// as allocator-lifetime with an unproved reset epoch.
+/// with a reason, never zeros. Kernels that do not track the
+/// peak still show a file: a peak of zero, or below the use
+/// read just before it, is not measured. The value is
+/// historical, and analysis scopes it as allocator-lifetime
+/// with an unproved reset epoch.
 pub fn read_pool_counters(reader: &EvidenceReader) -> PoolCounterRead {
     let mut out = PoolCounterRead::default();
     let used = read_counter(reader, POOL_SWIOTLB_USED);
@@ -161,14 +164,19 @@ pub fn read_pool_counters(reader: &EvidenceReader) -> PoolCounterRead {
     out.has_cap = cap.0;
     out.cap_slots = cap.1;
     let water = read_counter(reader, POOL_SWIOTLB_HIWATER);
-    out.has_hiwater = water.0;
-    out.hiwater_slots = water.1;
+    let tracked = water.1 > 0 && (!used.0 || water.1 >= used.1);
+    out.has_hiwater = water.0 && tracked;
+    if out.has_hiwater {
+        out.hiwater_slots = water.1;
+    }
     if !used.0 {
         out.reason = used.2;
     } else if !cap.0 {
         out.reason = cap.2;
     } else if !water.0 {
         out.reason = water.2;
+    } else if !tracked {
+        out.reason = POOL_UNTRACKED.to_string();
     }
     out
 }
@@ -289,7 +297,10 @@ pub fn normalize_pool_sample(
         return Err(PoolSamplerError::new("empty source"));
     }
     check_opaque_id(allocator).map_err(|e| PoolSamplerError::new(e.to_string()))?;
-    if !reason.is_empty() && reason != "denied" && reason != "absent" && reason != "unparseable" {
+    if !matches!(
+        reason,
+        "" | "denied" | "absent" | "unparseable" | POOL_UNTRACKED
+    ) {
         return Err(PoolSamplerError::new(format!("bad reason: {reason}")));
     }
     if has_unit_size && unit_size == 0 {
@@ -351,12 +362,13 @@ pub fn pool_sample_pressured(sample: &NormalizedPoolSample) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        NormalizedPoolSample, POOL_SWIOTLB_ALLOCATOR, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT,
-        check_field_admitted, normalize_pool_sample, pool_sample_pressured, read_pool_counters,
-        sample_default_pool, slots_to_bytes,
+        NormalizedPoolSample, POOL_SWIOTLB_ALLOCATOR, POOL_SWIOTLB_HIWATER, POOL_SWIOTLB_NSLABS,
+        POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT, POOL_SWIOTLB_USED, check_field_admitted,
+        normalize_pool_sample, pool_sample_pressured, read_pool_counters, sample_default_pool,
+        slots_to_bytes,
     };
     use crate::platform::reader::open_evidence_reader;
-    use crate::platform::test_support::repo_root;
+    use crate::platform::test_support::{TestDir, repo_root};
 
     fn fixture(name: &str) -> String {
         repo_root()
@@ -431,6 +443,79 @@ mod tests {
         assert!(got.has_capacity_bytes);
         assert_eq!(got.reason, "denied");
         assert!(got.notes.contains("usage unavailable"));
+    }
+
+    /// One reading of these three files; `None` is a missing file.
+    fn sampled(used: Option<u64>, peak: Option<u64>) -> NormalizedPoolSample {
+        let tmp = TestDir::create("memveil-pool-peak").expect("mkdtemp");
+        let meta = "arch=x86_64\nrelease=7.0.0-test\neuid=0\n";
+        std::fs::write(tmp.path().join("meta.txt"), meta).expect("meta");
+        let files = [
+            (POOL_SWIOTLB_USED, used),
+            (POOL_SWIOTLB_NSLABS, Some(32768)),
+            (POOL_SWIOTLB_HIWATER, peak),
+        ];
+        for (path, value) in files {
+            let path = tmp.path().join(path.trim_start_matches('/'));
+            std::fs::create_dir_all(path.parent().expect("above")).expect("dir");
+            if let Some(value) = value {
+                std::fs::write(path, format!("{value}\n")).expect("counter");
+            }
+        }
+        let reader = open_evidence_reader(tmp.as_str()).expect("reader");
+        sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT)
+    }
+
+    fn assert_not_measured(used: u64, peak: u64) {
+        let got = sampled(Some(used), Some(peak));
+        assert!(!got.has_hiwater_bytes, "{got:?}");
+        assert_eq!(got.hiwater_bytes, 0);
+        assert_eq!(got.reason, "untracked");
+        // The other two still stand.
+        assert_eq!((got.has_used_bytes, got.used_bytes), (true, used * 2048));
+        assert!(got.has_capacity_bytes);
+    }
+
+    #[test]
+    fn a_zero_peak_is_not_measured() {
+        assert_not_measured(5, 0);
+        // An idle pool looks the same as one that nobody watches.
+        assert_not_measured(0, 0);
+    }
+
+    #[test]
+    fn a_peak_below_the_use_is_not_measured() {
+        assert_not_measured(5, 3);
+    }
+
+    fn assert_kept(used: u64, peak: u64) {
+        let got = sampled(Some(used), Some(peak));
+        assert_eq!(
+            (got.has_hiwater_bytes, got.hiwater_bytes),
+            (true, peak * 2048)
+        );
+        assert_eq!(got.reason, "");
+    }
+
+    #[test]
+    fn a_peak_is_kept() {
+        assert_kept(5, 64);
+        assert_kept(0, 64);
+    }
+
+    #[test]
+    fn a_peak_equal_to_the_use_is_kept() {
+        assert_kept(5, 5);
+    }
+
+    #[test]
+    fn a_failed_read_is_named_before_an_untracked_peak() {
+        let got = sampled(None, Some(0));
+        assert!(!got.has_hiwater_bytes);
+        assert_eq!(got.reason, "absent");
+        let got = sampled(None, Some(7));
+        assert!(got.has_hiwater_bytes);
+        assert_eq!(sampled(Some(5), None).reason, "absent");
     }
 
     #[test]
