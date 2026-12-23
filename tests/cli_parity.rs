@@ -157,6 +157,40 @@ fn verb_help_flags_exit_zero() {
 }
 
 #[test]
+fn the_removed_profile_modes_are_usage_errors() {
+    // A capture both modes read before, so only the mode is at fault.
+    let capture = repo_root().join("examples/lifecycle-copy");
+    let capture = capture.to_str().unwrap();
+    for args in [
+        vec!["profile"],
+        vec!["profile", "bogus"],
+        vec!["profile", "residence", capture],
+        vec![
+            "profile",
+            "cleanup",
+            capture,
+            "--expect",
+            "temporary-private",
+            "--deadline",
+            "10ms",
+        ],
+    ] {
+        let out = run(&bin(), &args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(
+            err.starts_with("memveil profile: expected save or compare\n"),
+            "{args:?}: {err}"
+        );
+        assert!(
+            err.contains("usage: memveil profile save "),
+            "{args:?}: {err}"
+        );
+    }
+}
+
+#[test]
 fn report_missing_dir_exits_two() {
     let out = run(&bin(), &["report"]);
     assert_eq!(out.status.code(), Some(2));
@@ -456,9 +490,6 @@ verifies. Roles are logical names, never capture ids. Exits: 0 exact rows,
    or: memveil profile compare REFERENCE CANDIDATE --workload ID --epoch N
        [--completed-bytes BYTES] [--input-class ID] [--context KEY=ID ...] [--vary ID]
        [--metric ID ...] [--format text|json]
-   or: memveil profile residence CAPTURE [--format text|json]
-   or: memveil profile cleanup CAPTURE --expect temporary-private
-       --deadline DURATION [--format text|json] [--strict]
 
 Save a standalone copy of a sealed capture with a versioned reference.
 Workload is an opaque name, never a path; it, epoch and completed bytes are caller assertions.
@@ -467,7 +498,6 @@ Use --vary KEY for one changed context field. Missing or unknown fields withhold
 The reference includes the capture; no overwrite. Compare re-verifies it.
 A local integrity digest establishes consistency, not authenticity.
 Results are descriptive; a single pair is not a regression or safety verdict.
-Cleanup is synthetic-only; unqualified live state remains inconclusive.
 "#;
     const RECORD_HELP: &str = r#"usage: memveil record --output DIR [--object PATH]
        [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]

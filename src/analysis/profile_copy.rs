@@ -5,13 +5,23 @@
 
 use std::num::NonZeroU64;
 
-use crate::analysis::region_cleanup_replay::Verification;
 use crate::capture::lifecycle::{HOOK_BOUNCE as COPY_HOOK, HOOK_BOUNCE_EXIT};
 use crate::model::{
     event::Event,
     integrity::WORKLOAD_COMMITMENT_VERSION,
     session::{Channel, Session},
 };
+
+/// Evidence that the retained stream and its own session reached checked EOF.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Verification {
+    /// Event digest verified at EOF.
+    pub events: bool,
+    /// Metadata commitment verified at EOF.
+    pub metadata: bool,
+    /// Checkpoint or otherwise recovered input.
+    pub recovered: bool,
+}
 
 /// Selected guest-clock window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

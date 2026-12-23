@@ -1173,7 +1173,6 @@ mod tests {
     #[test]
     fn baseline_seeds_tracker() {
         use crate::model::session::parse_session;
-        use crate::platform::baseline::read_baseline;
         let path = format!(
             "{}/tests/fixtures/baseline/session.json",
             env!("CARGO_MANIFEST_DIR")
@@ -1181,8 +1180,7 @@ mod tests {
         let bytes = std::fs::read(&path).expect("read baseline session");
         let s = parse_session(&bytes).expect("parse baseline session");
         let mut t: RegionTracker = RegionTracker::new(true, s.baseline_complete);
-        let obs = read_baseline(&s);
-        t.seed_baseline(&obs);
+        t.seed_baseline(&s.baseline_regions);
         assert!(t.sees_regions());
         let rows = t.metrics("window [0,2000)", false);
         let mut shared = 0;

@@ -34,7 +34,6 @@ idle control for each run. Do not equate guest-wide activity with a process.
 | Can I reuse one verified baseline and see why a delta is unavailable? | Compare two capture directories; interpret refusals separately. | Save a self-contained reference and explain its comparison with retained readings and per-metric next checks. Synthetic example; ordinary terminal gaps still withhold deltas. |
 | Did the source I need settle? | Whole-report strict verdict and source rows. | Ask for named quality channels; a source can meet an aggregate requirement while detail is unavailable, or fail terminal quality even when global strict succeeds. Not a proof that an operation occurred. |
 | How long did recording continue after my read finished? | Helper-side workload bracket; recording end includes finalization. | Opt-in bound receipt plus recorder-loop cutoff. Verified on ordinary Linux; completion is controller-declared, the clock is the guest's and the bound is not continuous source coverage. |
-| Did temporary pages meet my cleanup deadline? | Equal final counters can hide different histories. | Try the six **synthetic** fixtures below: a supported delay, witnessed breach, censoring or explicit abstention. Live resolved private/shared state is not qualified. |
 | Did actual copy activity occur between equal pool gauges? | Already supported: event-time pool windows. | Same historical replay, not a new sensor: count retained records across the capture, never assign them to a pool or a workload based solely on timing. |
 
 For live comparisons, supply [comparison context](comparison-context.md)
@@ -62,26 +61,6 @@ Run the self-contained positive, unchanged, zero and refusal controls:
 ```sh
 python3 examples/copy-profile-050/run.py --memveil ./bin/memveil
 ```
-
-Run every shipped cleanup case without a compiler or privileges:
-
-```sh
-python3 examples/cleanup-050/run.py --memveil ./bin/memveil
-```
-
-To inspect only the Slow case:
-
-```sh
-./bin/memveil profile cleanup examples/cleanup-050/slow \
-  --expect temporary-private --deadline 10ms --format json --strict
-```
-
-The second command exits 5: in this model, the last temporary 4 KiB
-returns to private 50 ms after completion. Fast returns after 2 ms even
-though the final state is identical. Pending is a **witnessed lower bound**,
-not a completed duration; failure preserves its native error without
-inferring a state transition. The 10 ms requirement belongs only to this
-example. It does not describe security or prohibit sharing in the first place.
 
 For a real operation use the [owned, read-only storage control](ordinary-io.md).
 Keep the same device, profile, I/O size, completed bytes, concurrency, duration

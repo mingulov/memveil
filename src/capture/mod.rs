@@ -34,7 +34,6 @@ pub mod normalize;
 pub(crate) mod page_ledger;
 pub mod pools;
 pub mod reader;
-pub mod regions;
 pub mod run;
 pub mod shared_places;
 pub(crate) mod sharer;

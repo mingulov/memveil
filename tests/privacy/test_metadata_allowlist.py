@@ -171,7 +171,7 @@ ALLOWED_FLAGS = {
     # observe-after is bounded guest time via a checked local pipe; quality
     # selects registered source channels; profile context is caller-declared.
     # --assessment renders scoped observations from the existing checked report.
-    "--assessment", "--completed-bytes", "--context", "--deadline", "--epoch", "--expect", "--explain",
+    "--assessment", "--completed-bytes", "--context", "--epoch", "--explain",
     "--input-class", "--observe-after-ms", "--require-channels",
     "--source", "--source-profile", "--vary", "--workload",
     # Reloads the sev-guest module before the window under trial journal

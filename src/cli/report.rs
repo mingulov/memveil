@@ -22,8 +22,7 @@ use crate::analysis::exposure_policy::{
 };
 use crate::analysis::journal_conversions::{JournalAnalyzer, apply_journal_checkpoint};
 use crate::analysis::lifetime_timing::LifetimeTiming;
-use crate::analysis::profile_copy::{CopyReadout, CopyReplay};
-use crate::analysis::region_cleanup_replay::Verification;
+use crate::analysis::profile_copy::{CopyReadout, CopyReplay, Verification};
 use crate::analysis::tdx_phase_timing::TdxTiming;
 use crate::capture::exposure_records::snapshot_json;
 use crate::capture::reader::{

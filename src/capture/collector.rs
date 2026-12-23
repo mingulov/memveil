@@ -20329,8 +20329,7 @@ mod tests {
     #[test]
     fn marked_native_copy_reaches_verified_reader_as_a_retained_observation() {
         use super::script::{LiveOpts, live_attach, live_clock_values, run_live_case};
-        use crate::analysis::profile_copy::CopyReplay;
-        use crate::analysis::region_cleanup_replay::Verification;
+        use crate::analysis::profile_copy::{CopyReplay, Verification};
         use crate::capture::reader::{default_limits, read_capture};
         let tmp = TestDir::create("memveil-marked-copy").unwrap();
         let times = live_clock_values(1000000000, false, true);

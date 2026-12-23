@@ -122,7 +122,7 @@ remain visible. Use identical labels and omit `--vary` for a repeat.
   can withhold a result. Read the per-phase reasons. A refusal withholds
   both the delta and the normalized ratio while preserving available raw
   evidence. Selecting an explicit metric keeps the exit tied to that
-  metric. State residence remains descriptive.
+  metric.
 
 The reference index carries optional `context`, `context_provenance` and
 `context_sha256` fields. The digest covers the canonical index prefix through

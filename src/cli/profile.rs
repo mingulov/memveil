@@ -24,18 +24,14 @@ pub fn profile_usage() -> String {
         "       [--completed-bytes BYTES] [--input-class ID] [--context KEY=ID ...]\n",
         "   or: memveil profile compare REFERENCE CANDIDATE --workload ID --epoch N\n",
         "       [--completed-bytes BYTES] [--input-class ID] [--context KEY=ID ...] [--vary ID]\n",
-        "       [--metric ID ...] [--format text|json]\n",
-        "   or: memveil profile residence CAPTURE [--format text|json]\n",
-        "   or: memveil profile cleanup CAPTURE --expect temporary-private\n",
-        "       --deadline DURATION [--format text|json] [--strict]\n\n",
+        "       [--metric ID ...] [--format text|json]\n\n",
         "Save a standalone copy of a sealed capture with a versioned reference.\n",
         "Workload is an opaque name, never a path; it, epoch and completed bytes are caller assertions.\n",
         "For live comparisons declare kernel, device, driver, runtime, settings, concurrency and background.\n",
         "Use --vary KEY for one changed context field. Missing or unknown fields withhold deltas.\n",
         "The reference includes the capture; no overwrite. Compare re-verifies it.\n",
         "A local integrity digest establishes consistency, not authenticity.\n",
-        "Results are descriptive; a single pair is not a regression or safety verdict.\n",
-        "Cleanup is synthetic-only; unqualified live state remains inconclusive.\n"
+        "Results are descriptive; a single pair is not a regression or safety verdict.\n"
     )
     .to_string()
 }
@@ -433,12 +429,14 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
             1
         };
     }
-    let Some(mode) = args.first().map(String::as_str) else {
-        return fail("expected save, compare, residence or cleanup");
+    let Some(mode @ ("save" | "compare")) = args.first().map(String::as_str) else {
+        let code = fail("expected save or compare");
+        return if write_stderr(&profile_usage()).is_err() {
+            1
+        } else {
+            code
+        };
     };
-    if matches!(mode, "cleanup" | "residence") {
-        return crate::cli::profile_cleanup::run(&args[1..], mode == "residence");
-    }
     let mut pos = Vec::new();
     let mut output: Option<String> = None;
     let mut workload: Option<String> = None;
