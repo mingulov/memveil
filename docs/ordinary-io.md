@@ -132,9 +132,13 @@ windows.
 - The size of a scatter/gather operation is the sum of all entries of its
   list, or unknown. It is unknown when the list has more than 2,560
   entries (links between its parts count too), ends before the stated
-  count, or cannot be read. The fact then shows `size=unknown` with the reason, the
-  operation joins no attempt by size, and byte totals that would include
-  it are withheld.
+  count, or cannot be read. The fact then shows `size=unknown` with the
+  reason, the operation joins no attempt by size, and byte totals that
+  would include it are withheld.
+  Reading a list takes time in the driver's own call: measured in a VM, a
+  recording added 1 to 2 microseconds to one map of a single entry, about
+  12 for 128 entries and about 240 for 2,048, and about half of that or
+  less to the unmap.
 - Default-pool samples are point observations. Do not extrapolate a
   missing sample or treat byte movement as a private/shared conversion.
 

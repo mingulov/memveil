@@ -929,7 +929,7 @@ fn mv_sg_read(at: u64, bytes: usize) -> (u64, i64) {
 fn mv_sg_op(kind: u16, sg: u64, nents: i32, size: &mut u64) -> u16 {
     *size = 0;
     if mv_observing() == 0 {
-        return kind;
+        return kind | (MV_SG_UNREAD << MV_DM_KIND_SIZE_SHIFT);
     }
     let mut at = SgLayout {
         link: 0,

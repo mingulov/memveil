@@ -81,6 +81,11 @@ Scope limits:
   devices, and refuses to load without `mv_oracle_arm=1`.
   Loading happens only inside the disposable VM gate.
 
+The scatter-list oracle (`tests/kernel/memveil_sg_oracle.c`) maps lists of
+known size, also chained ones, and logs the true byte total of each. It
+can also time one map and one unmap. It has no automatic lane: load it by
+hand in a disposable guest.
+
 The region oracle (`tests/kernel/memveil_region_oracle.c`) allocates and
 zeros 1 to 256 owned contiguous pages. An explicit `share` command retains
 the allocation; `restore` requests encryption of the entire range before

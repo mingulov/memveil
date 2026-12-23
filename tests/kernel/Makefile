@@ -8,6 +8,7 @@ obj-m += memveil_region_oracle.o
 obj-m += memveil_exposure_oracle.o
 obj-m += memveil_dmabuf_oracle.o
 obj-m += memveil_shared_witness.o
+obj-m += memveil_sg_oracle.o
 
 # Ask the kernel tree, not the version: enterprise kernels backport.
 ifdef KERNELRELEASE
