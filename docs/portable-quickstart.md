@@ -31,8 +31,8 @@ with a current, authenticated GitHub CLI. Do it on another machine and
 copy only the checked file into the VM:
 
 ```sh
-gh attestation verify memveil-0.5.0-linux-x86_64-musl.tar.gz --repo mingulov/memveil \
-  --source-ref refs/tags/v0.5.0
+gh attestation verify memveil-0.6.0-linux-x86_64-musl.tar.gz --repo mingulov/memveil \
+  --source-ref refs/tags/v0.6.0
 ```
 
 Local and PR candidates have no release provenance.
@@ -48,7 +48,7 @@ has the same name as the standalone executable, so keep that executable
 outside the extraction directory. Set `version` to the release version.
 
 ```sh
-version=0.5.0
+version=0.6.0
 tar -xzf "memveil-${version}-linux-x86_64-musl.tar.gz"
 cd "memveil-${version}-linux-x86_64-musl"
 ```

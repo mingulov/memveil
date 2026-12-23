@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil release notes
 
-## 0.6.0 (in development)
+## 0.6.0 - What the host can read, on one screen
 
 `sudo memveil shared` is the new first command. It records for ten seconds, or
 while a command runs, and prints one screen: what memory the host can read, what

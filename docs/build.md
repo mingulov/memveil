@@ -234,10 +234,10 @@ pass its directory to both package adapters:
 
 ```sh
 python3 scripts/package-tarball.py --build --out dist
-python3 scripts/package-deb.py --bundle "$PWD/dist/memveil-0.6.0-dev" --out dist
+python3 scripts/package-deb.py --bundle "$PWD/dist/memveil-0.6.0" --out dist
 python3 scripts/package-rpm.py --work build/rpm --out dist \
-    --bundle "$PWD/dist/memveil-0.6.0-dev"
-python3 scripts/package-portable.py --bundle "$PWD/dist/memveil-0.6.0-dev"
+    --bundle "$PWD/dist/memveil-0.6.0"
+python3 scripts/package-portable.py --bundle "$PWD/dist/memveil-0.6.0"
 ```
 
 These commands prepare local, unqualified artifacts and
