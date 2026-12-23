@@ -452,10 +452,9 @@ pub fn resolve_copy_offsets_from_btf(
     }
     let slot_orig_off = need_member(&btf, "io_tlb_slot", slot_size, "orig_addr", 8)?;
     let slot_alloc_off = need_member(&btf, "io_tlb_slot", slot_size, "alloc_size", 8)?;
-    // The probe repeats the length rule of `swiotlb_bounce`. The rule is
-    // not in the type data. In mainline this member came with the rule;
-    // a stable kernel with the member and the older rule has no pool
-    // argument, which the hook signatures require.
+    // The type data does not state the length rule of `swiotlb_bounce` that
+    // the probe repeats: without this member the rule is unknown, with it
+    // and the pool argument an older rule is possible, but none is known.
     if btf.struct_member_opt("io_tlb_slot", "pad_slots")?.is_none() {
         return Err(SessionError::Offsets(
             "the copy-length rule of this kernel is not known: io_tlb_slot has no pad_slots"

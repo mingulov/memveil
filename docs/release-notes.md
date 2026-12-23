@@ -60,7 +60,7 @@
   without a check, and a kernel that has one of three other members at
   another place was refused. A refusal now names the member, event or event
   field that is missing. The copy source refuses a kernel whose copy-length
-  rule is not known; no kernel on which it works today is affected.
+  rule is not known; none of the kernels we tested is affected.
 - The security walkthrough page, the run logs of the exposure examples, the
   review backlog page and the frozen 0.3.0 test cells file are removed. The
   known limits of policies are in [exposure-policy.md](exposure-policy.md).

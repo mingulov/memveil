@@ -2205,18 +2205,21 @@ mod tests {
         // predicates on every build.
         assert!(probe.contains("mv_lt_birth_offset_usable"));
         assert!(probe.contains("mv_bf_offset_usable"));
-        // Every resolved slot past the identity five is read from
-        // the table, never at a fixed byte.
-        for slot in [
-            "MV_BF_SLOT_FSDATA",
-            "MV_BF_SLOT_ATTACH_DMABUF",
-            "MV_BF_SLOT_HEAP_FD",
-            "MV_BF_SLOT_SIZE",
+        // Each slot past the identity five is read in the one
+        // function that needs that member, and nowhere else.
+        for (function, slot) in [
+            ("mv_dentry_ino", "MV_BF_SLOT_FSDATA"),
+            ("mv_attach_db", "MV_BF_SLOT_ATTACH_DMABUF"),
+            ("mv_ioctl_exit", "MV_BF_SLOT_HEAP_FD"),
+            ("mv_bf_iter", "MV_BF_SLOT_SIZE"),
         ] {
-            assert!(
-                probe.contains(&format!("mv_off({slot}, ")),
-                "probe reads {slot}"
-            );
+            let (_, rest) = probe
+                .split_once(&format!("fn {function}("))
+                .expect("probe function");
+            let (body, _) = rest.split_once("\n}\n").expect("function end");
+            let read = format!("mv_off({slot}, ");
+            assert!(body.contains(&read), "{function} reads {slot}");
+            assert_eq!(probe.matches(&read).count(), 1, "{slot} has one reader");
         }
         // The iterator stamps identity from the buffer
         // table through the frozen text grammar.
