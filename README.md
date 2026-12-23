@@ -26,9 +26,9 @@ SHARED AT THE END     258.2 MiB of 3.85 GiB mapped RAM (6.6%)
   other               192 KiB, owner not identified
 
 SHARED DURING THE RECORDING
-  not given back      8 KiB in 2 ranges, each open for at least 6.93 s
+  not given back      8 KiB in 2 ranges, each open for at least 7.20 s
     called from       witness_share, module memveil_shared_witness, 8 KiB in 2 ranges
-  given back          20 KiB, held for at most 2.52 s
+  given back          20 KiB, held for at most 2.82 s
   could not be undone none seen
   page tables         agree with the recorded calls
 
@@ -79,9 +79,10 @@ never as zero.
 
 Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
 
-- **Tested:** Ubuntu 22.04, 24.04 and 26.04, AlmaLinux 9 and 10, and Amazon
-  Linux 2023. The total was the same as an independent count on each. Every
-  system was tested with 4 GiB of memory, and Ubuntu 24.04 also with 128 GiB.
+- **Tested:** Ubuntu 22.04, 24.04 and 26.04, Red Hat Enterprise Linux 9,
+  AlmaLinux 9 and 10, and Amazon Linux 2023. The total was the same as an
+  independent count on each. Every system was tested with 4 GiB of memory, and
+  Ubuntu 24.04 also with 128 GiB.
 - **Not tested on real hardware:** more than 128 GiB, and guests with several
   memory nodes (NUMA).
 - **Not supported yet:** the total on Intel TDX and on Hyper-V, which includes
