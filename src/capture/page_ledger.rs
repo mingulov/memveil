@@ -165,6 +165,8 @@ struct Book {
     shared: u64,
     returned: u64,
     unseen: u64,
+    /// Disjoint runs whose return failed without a share seen.
+    failed_unseen: BTreeMap<u64, u64>,
     /// A return without a seen share named pages of another mapping.
     unseen_elsewhere: bool,
     /// Pages still shared, and those of them that another mapping named.
@@ -172,6 +174,22 @@ struct Book {
     open_elsewhere: u64,
     /// A call may have changed other pages than its address says.
     ambiguous: bool,
+}
+
+/// Take `[first, end)` out of disjoint runs.
+fn cut(runs: &mut BTreeMap<u64, u64>, first: u64, end: u64) {
+    if let Some((&start, &stop)) = runs.range(..first).next_back()
+        && stop > first
+    {
+        runs.insert(start, first);
+        runs.insert(first, stop);
+    }
+    while let Some((&start, &stop)) = runs.range(first..end).next() {
+        runs.remove(&start);
+        if stop > end {
+            runs.insert(end, stop);
+        }
+    }
 }
 
 impl Book {
@@ -201,8 +219,17 @@ impl Book {
         self.ambiguous |= self.may_name_others(call, &runs);
         let named: u64 = runs.iter().map(len).sum();
         let unnamed = call.end - call.first - named;
+        if !call.share {
+            cut(&mut self.failed_unseen, call.first, call.end);
+        }
         if !call.ok {
+            if !call.share {
+                self.failed_unseen.insert(call.first, call.end);
+            }
             for (start, stop, mut state) in runs {
+                if !call.share && matches!(state, State::Open { .. }) {
+                    cut(&mut self.failed_unseen, start, stop);
+                }
                 if let State::Open { range, failed } = &mut state
                     && !call.share
                     && !std::mem::replace(failed, true)
@@ -490,6 +517,7 @@ impl PageLedger {
             shared_pages: book.shared,
             returned_pages: book.returned,
             returned_unseen_pages: book.unseen,
+            failed_unseen_pages: book.failed_unseen.iter().map(|(from, to)| to - from).sum(),
             crosscheck: crosscheck.to_string(),
             crosscheck_reason: crosscheck_reason.to_string(),
             crosscheck_pages: compared.ok(),

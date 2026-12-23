@@ -2313,6 +2313,7 @@
         "shared_pages",
         "returned_pages",
         "returned_unseen_pages",
+        "failed_unseen_pages",
         "crosscheck",
         "crosscheck_reason",
         "crosscheck_pages"
@@ -2355,6 +2356,10 @@
         "returned_unseen_pages": {
           "$ref": "#/$defs/u64",
           "description": "Pages returned without a share seen: shared before the recording, or never shared."
+        },
+        "failed_unseen_pages": {
+          "$ref": "#/$defs/u64",
+          "description": "Pages whose return failed while no share of them was seen, and that did not come back later."
         },
         "crosscheck": {
           "enum": [

@@ -3,7 +3,9 @@
 //! It says nothing that the capture does not hold.
 use crate::analysis::first_run::{AssessmentRow, BlockDevice, SHARED_WITH_HOST, project};
 use crate::analysis::shared_total::hypervisor_states_isolation;
-use crate::analysis::sharing::{self, DOUBTFUL, FAILED_CALL, SharerGroup};
+use crate::analysis::sharing::{
+    self, DOUBTFUL, DOUBTFUL_UNSEEN, FAILED, FAILED_CALL, FAILED_UNSEEN, SharerGroup,
+};
 use crate::model::report::Report;
 use crate::model::session::{HYPERVISOR_ISOLATION, Session};
 use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN};
@@ -355,18 +357,19 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
     }
 
     let count = |key| observation(&kept, key).and_then(|n| u64::try_from(n).ok());
-    out.push(
-        match (count("pages-with-a-failed-return"), count(DOUBTFUL)) {
-            (_, Some(pages)) => {
+    let unseen = count(DOUBTFUL_UNSEEN).or(count(FAILED_UNSEEN)).unwrap_or(0);
+    let doubtful = count(DOUBTFUL).or(count(DOUBTFUL_UNSEEN)).is_some();
+    out.push(match count(DOUBTFUL).or(count(FAILED)) {
+        None => withheld("failed-returns", &kept, session),
+        Some(seen) => {
+            let fact = if doubtful {
                 Fact::unknown("failed-returns", FAILED_CALL, &words(FAILED_CALL, session))
-                    .pages(pages)
-            }
-            (Some(pages), None) => {
-                Fact::known("failed-returns", "returns-that-failed").pages(pages)
-            }
-            (None, None) => withheld("failed-returns", &kept, session),
-        },
-    );
+            } else {
+                Fact::known("failed-returns", "returns-that-failed")
+            };
+            fact.pages(seen + unseen).with(FAILED_NO_SHARE, unseen)
+        }
+    });
 
     out.push(late_fact(&late, session));
 
@@ -388,6 +391,7 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
     out
 }
 
+const FAILED_NO_SHARE: &str = "of-these-pages-without-a-share-seen";
 const BACK_AT_END: &str = "ranges-returned-as-the-workload-ended";
 const BACK_AT_END_PAGES: &str = "pages-returned-as-the-workload-ended-at-most";
 const BACK_AT_END_DELAY: &str = "longest-delay-as-the-workload-ended-at-most-ns";
@@ -677,7 +681,8 @@ impl<'a> Page<'a> {
                 Status::Unknown => {
                     let of = fact.number("bytes").map(size_text);
                     let of = of.map(|size| format!(" for {size}")).unwrap_or_default();
-                    format!("unknown{of}: {}", fact.get("why").unwrap_or_default())
+                    let why = fact.get("why").unwrap_or_default();
+                    format!("unknown{of}: {why}{}", no_share(fact))
                 }
                 Status::NotMeasured => {
                     format!("not measured: {}", fact.reason.replace('-', " "))
@@ -847,7 +852,7 @@ fn call_lines(page: &mut Page<'_>) {
     page.fact("failed-returns", "  could not be undone", |f| {
         match f.number("pages") {
             Some(0) => "none seen".to_string(),
-            _ => size(f.number("bytes")) + ": the return failed",
+            _ => format!("{}: the return failed{}", f.size(), no_share(f)),
         }
     });
     page.fact("page-table-check", "  page tables", |f| {
@@ -902,6 +907,18 @@ fn caller_lines(page: &mut Page<'_>) {
     let all = of(sum.size(), rest.iter().map(|f| ranges(f)).sum(), first);
     let count = plural(rest.len() as u128, "more caller");
     page.line("", &format!("and {count}, {all} (--format json lists all)"));
+}
+
+/// The part of a failed return without a share seen, when there is one.
+fn no_share(f: &Fact) -> String {
+    match f.number(FAILED_NO_SHARE) {
+        None | Some(0) => String::new(),
+        all if all == f.number("pages") => "; not seen being shared".to_string(),
+        Some(pages) => {
+            let size = size_text(pages * u128::from(PAGE_BYTES));
+            format!("; {size} of it not seen being shared")
+        }
+    }
 }
 
 /// Pages that came back without a share seen, when there are any.

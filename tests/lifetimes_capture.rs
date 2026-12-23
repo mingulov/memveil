@@ -3296,6 +3296,10 @@ fn sharing_section_is_sealed() {
             r#""returned_unseen_pages":"1""#,
         ),
         (
+            r#""failed_unseen_pages":"0""#,
+            r#""failed_unseen_pages":"1""#,
+        ),
+        (
             r#""complete":true,"reason":"complete","ranges""#,
             r#""complete":false,"reason":"share-failed","ranges""#,
         ),

@@ -156,9 +156,44 @@ fn failed_return_is_counted_apart() {
     assert_eq!(rows(&run(&calls)), [(4, 0, 3)]);
     calls.push(give(8, 2, 600));
     assert_eq!(rows(&run(&calls)), [(4, 2, 1)]);
-    // Pages shared before the recording stay out of the unseen count.
-    let out = run(&[failed(give(30, 2, 500))]);
+}
+
+#[test]
+fn failed_return_without_a_share_seen_is_counted() {
+    let failed_unseen = |calls: &[LifetimeObservation]| {
+        let out = run(calls);
+        assert!(out.complete);
+        out.failed_unseen_pages
+    };
+    let mut calls = vec![failed(give(30, 4, 400))];
+    let out = run(&calls);
     assert_eq!((out.returned_unseen_pages, out.ranges.len()), (0, 0));
+    assert_eq!(failed_unseen(&calls), 4);
+    // The same pages failing again count once.
+    calls.push(failed(give(32, 4, 500)));
+    assert_eq!(failed_unseen(&calls), 6);
+    // What came back later was undone.
+    calls.push(give(31, 2, 600));
+    assert_eq!(failed_unseen(&calls), 4);
+    assert_eq!(run(&calls).returned_unseen_pages, 2);
+    // A share does not undo a failure, and a later return does.
+    calls.push(share(33, 3, 700));
+    assert_eq!(failed_unseen(&calls), 4);
+    calls.push(give(33, 3, 800));
+    assert_eq!(failed_unseen(&calls), 1);
+    // No page counts in both places.
+    let out = run(&[share(8, 2, 400), failed(give(6, 6, 500))]);
+    assert_eq!((rows(&out), out.failed_unseen_pages), (vec![(2, 0, 2)], 4));
+    let calls = [
+        failed(give(8, 2, 400)),
+        share(8, 2, 500),
+        failed(give(8, 2, 600)),
+    ];
+    let out = run(&calls);
+    assert_eq!((rows(&out), out.failed_unseen_pages), (vec![(2, 0, 2)], 0));
+    // Also after it was returned once.
+    let out = run(&[give(8, 1, 400), failed(give(8, 1, 500))]);
+    assert_eq!((out.returned_unseen_pages, out.failed_unseen_pages), (1, 1));
 }
 
 #[test]
@@ -631,6 +666,7 @@ fn random_calls_match_a_page_by_page_model() {
     };
     for _ in 0..500 {
         let mut pages = [None; 24];
+        let mut tried = [false; 24];
         let mut want: Vec<(u64, u64, u64)> = Vec::new();
         let (mut unseen, mut net) = (0u64, 0i64);
         let mut calls = Vec::new();
@@ -644,7 +680,11 @@ fn random_calls_match_a_page_by_page_model() {
             obs.native_result = -i32::from(fails);
             calls.push(obs);
             let (range, mut new) = (want.len(), 0);
-            for page in &mut pages[first as usize..(first + count) as usize] {
+            for at in first as usize..(first + count) as usize {
+                let page = &mut pages[at];
+                if !opens {
+                    tried[at] = fails && !matches!(page, Some(Page::Open(..)));
+                }
                 match (*page, opens, fails) {
                     (Some(Page::Open(..)), true, _) => {}
                     (_, true, _) => {
@@ -681,6 +721,8 @@ fn random_calls_match_a_page_by_page_model() {
         let out = swept(&calls, net);
         assert_eq!(rows(&out), want);
         assert_eq!(out.returned_unseen_pages, unseen);
+        let tried = tried.iter().filter(|tried| **tried).count() as u64;
+        assert_eq!(out.failed_unseen_pages, tried);
         assert_eq!(verdict(&out), ("agrees", "compared", Some(0)));
     }
 }

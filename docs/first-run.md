@@ -175,7 +175,7 @@ sudo "$MV" report --assessment "$work/shared"
 
 | Row | Says |
 |---|---|
-| `not-given-back` | Ranges and pages shared while recording and still shared at the end. `pages-with-a-failed-return` counts those whose return was tried and failed. Without a comparison with the page tables such pages are not counted as kept: `pages-with-a-failed-return-state-not-known` lists them apart. |
+| `not-given-back` | Ranges and pages shared while recording and still shared at the end. `pages-with-a-failed-return` counts those whose return was tried and failed. Without a comparison with the page tables such pages are not counted as kept: `pages-with-a-failed-return-state-not-known` lists them apart, and the other numbers, also those of the callers, end in `-at-least`. `pages-with-a-failed-return-and-no-share-seen` counts pages whose return failed and that were shared before the recording, or never. |
 | `given-back` | Pages shared and returned. Pages returned without a share seen are counted apart: they were shared before the recording, or never. |
 | `given-back-late` | Ranges shared while recording and before the workload ended whose last return came after it, with bounds on the longest delay. When a call ran just as the workload ended, `late-ranges-at-least` and `late-pages-at-least` count what is certainly late, and the ranges that cannot be sorted are counted apart: see below. Pages returned without a share seen are listed, but nobody knows when they came back. It needs a recording with a workload boundary. |
 | `page-table-check` | Whether the calls explain the net change in the page tables between the first and the last sweep, or by how many pages they differ. |

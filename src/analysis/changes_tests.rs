@@ -94,6 +94,7 @@ fn sharing(calls: &[(u64, u64, Option<Sharer>)]) -> Sharing {
         shared_pages: calls.iter().map(|c| c.0).sum(),
         returned_pages: calls.iter().map(|c| c.1).sum(),
         returned_unseen_pages: 0,
+        failed_unseen_pages: 0,
         ranges,
         crosscheck: "agrees".into(),
         crosscheck_reason: COMPARED.into(),

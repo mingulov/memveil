@@ -85,6 +85,9 @@ pub struct Sharing {
     /// Pages returned without a share seen: shared before the recording, or
     /// never shared.
     pub returned_unseen_pages: u64,
+    /// Pages whose return failed while no share of them was seen, and that did
+    /// not come back later.
+    pub failed_unseen_pages: u64,
     /// `agrees`, `differs` or `unknown`: the calls against the page tables.
     pub crosscheck: String,
     /// [`COMPARED`], or one of [`CROSSCHECK_REASONS`].
@@ -380,6 +383,7 @@ pub(crate) fn parse_sharing(scan: &mut Scanner) -> Result<Sharing, ValidationErr
         shared_pages: 0,
         returned_pages: 0,
         returned_unseen_pages: 0,
+        failed_unseen_pages: 0,
         crosscheck: String::new(),
         crosscheck_reason: String::new(),
         crosscheck_pages: None,
@@ -391,6 +395,7 @@ pub(crate) fn parse_sharing(scan: &mut Scanner) -> Result<Sharing, ValidationErr
         "shared_pages",
         "returned_pages",
         "returned_unseen_pages",
+        "failed_unseen_pages",
         "crosscheck",
         "crosscheck_reason",
         "crosscheck_pages",
@@ -417,8 +422,9 @@ pub(crate) fn parse_sharing(scan: &mut Scanner) -> Result<Sharing, ValidationErr
             3 => out.shared_pages = parse_u64_field(scan, FIELD)?,
             4 => out.returned_pages = parse_u64_field(scan, FIELD)?,
             5 => out.returned_unseen_pages = parse_u64_field(scan, FIELD)?,
-            6 => out.crosscheck = scan.parse_string(FIELD)?,
-            7 => out.crosscheck_reason = scan.parse_string(FIELD)?,
+            6 => out.failed_unseen_pages = parse_u64_field(scan, FIELD)?,
+            7 => out.crosscheck = scan.parse_string(FIELD)?,
+            8 => out.crosscheck_reason = scan.parse_string(FIELD)?,
             _ => out.crosscheck_pages = parse_optional(scan, parse_signed)?,
         }
         Ok(())
@@ -462,6 +468,7 @@ impl Sharing {
             shared_pages: 7,
             returned_pages: 2,
             returned_unseen_pages: 5,
+            failed_unseen_pages: 2,
             crosscheck: "differs".to_string(),
             crosscheck_reason: COMPARED.to_string(),
             crosscheck_pages: Some(-3),
@@ -583,7 +590,7 @@ mod tests {
 
     #[test]
     fn parser_refuses_what_the_encoder_never_writes() {
-        let good = r#"{"complete":false,"reason":"records-lost","ranges":[],"shared_pages":"0","returned_pages":"0","returned_unseen_pages":"0","crosscheck":"unknown","crosscheck_reason":"records-lost","crosscheck_pages":null}"#;
+        let good = r#"{"complete":false,"reason":"records-lost","ranges":[],"shared_pages":"0","returned_pages":"0","returned_unseen_pages":"0","failed_unseen_pages":"0","crosscheck":"unknown","crosscheck_reason":"records-lost","crosscheck_pages":null}"#;
         let parse = |text: &str| parse_sharing(&mut Scanner::new(text.as_bytes()));
         assert!(!parse(good).expect("parses").complete);
         for (from, to) in [

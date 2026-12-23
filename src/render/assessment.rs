@@ -57,8 +57,9 @@ fn sharers_json(groups: &[SharerGroup]) -> String {
     let rows: Vec<String> = groups
         .iter()
         .map(|g| {
+            let at_least = if g.at_least { "_at_least" } else { "" };
             format!(
-                "{{\"function\":{},\"module\":{},\"module_loaded_at_end\":{},\"reason\":{},\"ranges\":\"{}\",\"pages\":\"{}\"}}",
+                "{{\"function\":{},\"module\":{},\"module_loaded_at_end\":{},\"reason\":{},\"ranges{at_least}\":\"{}\",\"pages{at_least}\":\"{}\"}}",
                 q(&g.sharer.function),
                 g.sharer.module.as_deref().map_or_else(null, q),
                 g.sharer.module_loaded_at_end.map_or_else(null, |b| b.to_string()),
@@ -75,6 +76,8 @@ fn sharers_text(groups: &[SharerGroup]) -> String {
     let e = escape_text;
     let (shown, rest) = groups.split_at(groups.len().min(SHARERS_SHOWN));
     let mut out = String::new();
+    let doubt = groups.iter().any(|g| g.at_least);
+    let at_least = if doubt { "-at-least" } else { "" };
     for g in shown {
         let s = &g.sharer;
         write!(out, "\n  called from {}", e(&s.function)).unwrap();
@@ -89,7 +92,12 @@ fn sharers_text(groups: &[SharerGroup]) -> String {
             };
             write!(out, " ({what}{})", e(&s.reason)).unwrap();
         }
-        write!(out, ": ranges={} pages={}", g.ranges, g.pages).unwrap();
+        write!(
+            out,
+            ": ranges{at_least}={} pages{at_least}={}",
+            g.ranges, g.pages
+        )
+        .unwrap();
         if s.module_loaded_at_end == Some(false) {
             out.push_str("\n    the module in this call stack is no longer loaded");
         }
@@ -98,7 +106,7 @@ fn sharers_text(groups: &[SharerGroup]) -> String {
         let sum = |of: fn(&SharerGroup) -> u64| rest.iter().map(of).sum::<u64>();
         write!(
             out,
-            "\n  and {} more callers: ranges={} pages={}",
+            "\n  and {} more callers: ranges{at_least}={} pages{at_least}={}",
             rest.len(),
             sum(|g| g.ranges),
             sum(|g| g.pages)
