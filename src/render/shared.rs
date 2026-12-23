@@ -442,6 +442,7 @@ fn name_words(reason: &str) -> &'static str {
         "names-refused-by-the-kernel" => "this kernel lets nobody read call stacks here",
         "stack-not-read" => "the call stack could not be read",
         "stack-not-kept" => "too many different call stacks to keep this one",
+        "direct-caller-not-known" => "the direct caller could not be told from the stack",
         "stack-too-deep" => "the call stack is longer than what is read",
         "symbol-not-found" => "the kernel has no name for a caller",
         "name-not-plain" => "a name is too long or has unusual characters",
