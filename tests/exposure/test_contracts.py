@@ -4657,5 +4657,34 @@ def test_sharing_section_schema(version):
         assert not check.is_valid(bad)
 
 
+@pytest.mark.parametrize("version", ["0.3.2", "0.3.3"])
+def test_guest_facts_section_schema(version):
+    schema = load_schema("session-v%s.schema.json" % version)
+    check = jsonschema.Draft202012Validator(
+        {"$ref": "#/$defs/guest_facts", "$defs": schema["$defs"]})
+    options = {"swiotlb": "65536,force", "mem_encrypt": "not-set",
+               "iommu": "pt", "kexec_load_disabled": "0"}
+    section = {
+        "cpu_family": "AuthenticAMD-25", "hypervisor": "kvm",
+        "ram_class_gib": "4", "options": options,
+        "modules": ["ena", "sev_guest"],
+        "device_types": ["pci-network-0200", "virtio-block"]}
+    check.validate(section)
+    check.validate(dict.fromkeys(section))
+    exposure = schema["properties"]["exposure"]
+    assert exposure["properties"]["guest_facts"] == {
+        "$ref": "#/$defs/guest_facts"}
+    assert "guest_facts" not in exposure["required"]
+    for bad in (dict(section, serial="7"),
+                dict(section, hypervisor="mine"),
+                dict(section, options=dict(options, root="x")),
+                dict(section, options=dict(options, iommu="secret")),
+                dict(section, options=dict(options, mem_encrypt="1")),
+                dict(section, modules=["/lib/a"]),
+                dict(section, modules=[]),
+                dict(section, device_types=["0000:00:01.0"])):
+        assert not check.is_valid(bad)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

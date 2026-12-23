@@ -92,6 +92,24 @@ activity on the recording machine.
 - With `shared -- COMMAND`: when the command ended, never what it was. Its exit
   status is on the screen only.
 
+- With any exposure source, what the guest is and how it is
+  configured, read once at the end, for a later comparison
+  (`exposure.guest_facts`):
+  - CPU vendor and family, the name of the hypervisor, and mapped
+    RAM rounded up to whole GiB;
+  - the names of **all loaded kernel modules**, also modules of
+    your own. They tell which drivers and features the guest uses;
+  - the kinds of PCI and virtio devices present, such as
+    `pci-network-0200`: never which device, its address or how many;
+  - four settings by name: the boot options `swiotlb`, `mem_encrypt`
+    and `iommu`, and the running setting `kexec_load_disabled`. Only
+    documented words and pool sizes are kept; other text becomes
+    `unknown`. Nothing else of the kernel command line is stored or
+    shown.
+
+  Serial numbers, machine ids, and device or network addresses are
+  not read for this.
+
 ## In memory only
 
 Page numbers may be held in memory while recording and are
@@ -116,8 +134,8 @@ letters, digits, `_`, `.` or, for a module, `-` (`name-not-plain`).
 The addresses and the text are in kernel maps of the recorder.
 While it records, root can read these maps; they are gone when
 the recording ends.
-The list of loaded modules is read once at the end, and only the
-answer for the named modules is kept.
+Of the list of loaded modules only the names are kept, and whether a
+module that shared memory is among them. Its sizes and addresses are not.
 
 ## Never persisted
 

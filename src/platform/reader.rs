@@ -1184,7 +1184,10 @@ fn evidence_listable(path: &str) -> bool {
     if path == "/sys/block" {
         return true;
     }
-    if path == "/sys/bus/pci/devices" || path == "/sys/bus/dax/devices" {
+    if matches!(
+        path,
+        "/sys/bus/pci/devices" | "/sys/bus/dax/devices" | "/sys/bus/virtio/devices"
+    ) {
         return true;
     }
     if let Some(rest) = path.strip_prefix("/sys/fs/btrfs") {

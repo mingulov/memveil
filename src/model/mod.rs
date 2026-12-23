@@ -6,6 +6,7 @@ pub mod common;
 pub mod encode;
 pub mod event;
 pub mod exposure;
+pub mod fingerprint;
 pub mod host;
 pub mod identity;
 pub mod integrity;

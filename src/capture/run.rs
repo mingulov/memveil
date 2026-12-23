@@ -3173,6 +3173,8 @@ fn collector_config(
         // The traversal follows the same root for the
         // same reason.
         direct_map_root: root.to_string(),
+        // The same root again: never facts of another guest.
+        guest_facts_root: Some(root.to_string()),
         has_attempt: caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
         has_lifetimes: caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES),
         lifetimes_cell: cells.lifetimes,
