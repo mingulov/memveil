@@ -443,8 +443,16 @@ fn reader_refuses_one_profile_for_all_sources() {
     assert_eq!(refuse_code(&old), "bad-version");
     assert_eq!(
         refuse_code(&old.replace(r#""0.1.0""#, r#""0.2.0""#)),
-        "unknown-field"
+        "single-profile"
     );
+    // The version is checked before keys that this version does
+    // not know.
+    let extra = old.replace(
+        r#""schema": "policy","#,
+        r#""mystery": 1, "schema": "policy","#,
+    );
+    assert_ne!(extra, old);
+    assert_eq!(refuse_code(&extra), "bad-version");
 }
 
 #[test]

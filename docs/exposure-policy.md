@@ -108,12 +108,15 @@ bindings, rules and bounded exceptions:
 ```
 
 `source_profiles` names the profile that each source must have
-in the capture. Every required source needs an entry, and so
-does every other source that a rule reasons over: the
-`source_id` that the rule selects, all sources of the
+in the capture. Every source in `required_sources` needs an
+entry; a policy without one is refused with exit 2. Add an entry
+for each other source that a rule covers and that the capture can
+have: the `source_id` that the rule selects, all sources of the
 capability that it selects, or all sources when it names
-neither. An exposure policy without `source_profiles` or with
-another `schema_version` is refused with exit 2.
+neither. Without that entry the rule is inconclusive when the
+capture has usable evidence from the source. An exposure policy
+without `source_profiles` or with another `schema_version` is
+refused with exit 2.
 
 Rules have stable ids, selector AND constraints over
 finite enumerated fields and exact labels, a permitted
@@ -163,13 +166,18 @@ verification artifacts; the scope id stays a join key
 naming which policy evaluates the run. Scopes run on the
 schema-defined capture-window frame.
 A scope or platform mismatch refuses the whole input. Profiles
-are compared for each source that a rule reasons over: when the
-policy or the capture has no profile for it, when its rows
-disagree, or when the profiles differ, that rule is
-inconclusive, also when an unexpected record was seen, and the
-reason names the source and counts the records. Rules over
-other sources keep their results. A mismatch on a required
-source blocks every rule. With no proved
+are compared for each source with usable evidence that a rule
+covers, and for each required source with usable evidence, which
+counts for every rule. When the policy or the capture has no
+profile for such a source, when its rows disagree, or when the
+profiles differ, the rule is blocked: it is inconclusive, or
+unavailable when a required source is missing as well, also when
+an unexpected record was seen. The reason names the source and
+the cause; an inconclusive one also counts the records. Other
+rules keep their results, so a violation of another rule still
+decides the exit. A source without usable evidence has no profile
+to compare: it hides no violation, and a rule that covers it
+never passes. With no proved
 violation, a clock mismatch is inconclusive (presence is
 frame-free, so a matched violation still reports); a required
 source without usable evidence is missing, which makes a rule

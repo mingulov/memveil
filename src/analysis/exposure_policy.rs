@@ -548,10 +548,12 @@ fn sole_string(values: &[String], what: &str) -> Result<String, ScopeError> {
 ///
 /// A rule depends on its implied sources plus every required
 /// source; each depended source needs an authored binding and
-/// a matching capture binding. A missing required source has
-/// no profile to compare: it stays in `missing`, which blocks
-/// absence on its own. Returns the sorted blocked list with
-/// per-source causes, or `None` when every other depended
+/// a matching capture binding. A source without usable
+/// evidence has nothing whose profile could be wrong, so it
+/// never blocks here: the checks for missing sources and for
+/// unresolved sources, capabilities and classes keep such a
+/// rule from passing. Returns the sorted blocked list with
+/// per-source causes, or `None` when every usable depended
 /// source binds.
 fn binding_blocked(
     policy: &Policy,
@@ -561,7 +563,7 @@ fn binding_blocked(
 ) -> Option<Vec<(String, String)>> {
     let mut depended: Vec<&str> = implied.to_vec();
     depended.extend(ctx.required.iter().copied());
-    depended.retain(|source| !ctx.missing.iter().any(|known| known == source));
+    depended.retain(|source| input.scope.usable(source));
     depended.sort();
     depended.dedup();
     let mut blocked = Vec::new();
@@ -596,6 +598,14 @@ fn binding_blocked(
     } else {
         Some(blocked)
     }
+}
+
+/// One note for each blocked binding, for the rule reasons.
+fn binding_notes(blocked: &[(String, String)]) -> Vec<String> {
+    blocked
+        .iter()
+        .map(|(source, cause)| format!("binding blocked for '{source}' ({cause})"))
+        .collect()
 }
 
 /// Full evaluation: per-rule results plus capture-level notes.
@@ -1124,11 +1134,17 @@ fn unreportable_suffix(unreportable: u64) -> String {
 fn unavailable_reason(
     rule_id: &str,
     missing: &[String],
+    blocked: &[(String, String)],
     gaps: &[String],
     unreportable: u64,
 ) -> String {
+    let bindings = if blocked.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", render_list(&binding_notes(blocked), 0))
+    };
     format!(
-        "rule '{rule_id}': required sources unavailable: [{}]{}{}; next: re-run with the required collection admitted",
+        "rule '{rule_id}': required sources unavailable: [{}]{bindings}{}{}; next: re-run with the required collection admitted",
         render_list(missing, 0),
         unreportable_suffix(unreportable),
         gap_suffix(gaps)
@@ -1325,7 +1341,7 @@ fn eval_fact_rule(
                 detail_gaps: ctx.detail_gaps.to_vec(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
-                reason: unavailable_reason(&rule.rule_id, ctx.missing, ctx.detail_gaps, 0),
+                reason: unavailable_reason(&rule.rule_id, ctx.missing, &[], ctx.detail_gaps, 0),
             };
             return (result, Vec::new());
         }
@@ -1461,10 +1477,7 @@ fn eval_fact_rule(
     if let Some(blocked) = &blocked
         && ctx.missing.is_empty()
     {
-        let details: Vec<String> = blocked
-            .iter()
-            .map(|(source, cause)| format!("binding blocked for '{source}' ({cause})"))
-            .collect();
+        let details = binding_notes(blocked);
         let hits_note = unexpected_suffix(unexpected.len(), rule.limit_max);
         let result = PolicyResult {
             rule_id: rule.rule_id.clone(),
@@ -1553,7 +1566,13 @@ fn eval_fact_rule(
             detail_gaps: gaps.clone(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: unavailable_reason(&rule.rule_id, ctx.missing, &gaps, 0),
+            reason: unavailable_reason(
+                &rule.rule_id,
+                ctx.missing,
+                blocked.as_deref().unwrap_or_default(),
+                &gaps,
+                0,
+            ),
         },
         "inconclusive" => {
             let mut details: Vec<String> = Vec::new();
@@ -1733,7 +1752,7 @@ fn eval_obligation_rule(
                 detail_gaps: ctx.detail_gaps.to_vec(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
-                reason: unavailable_reason(&rule.rule_id, ctx.missing, ctx.detail_gaps, 0),
+                reason: unavailable_reason(&rule.rule_id, ctx.missing, &[], ctx.detail_gaps, 0),
             };
             return (result, Vec::new());
         }
@@ -1902,10 +1921,7 @@ fn eval_obligation_rule(
     if let Some(blocked) = &blocked
         && ctx.missing.is_empty()
     {
-        let details: Vec<String> = blocked
-            .iter()
-            .map(|(source, cause)| format!("binding blocked for '{source}' ({cause})"))
-            .collect();
+        let details = binding_notes(blocked);
         let hits_note = obligation_hits_suffix(hits, &obligation.status, rule.limit_max);
         let result = PolicyResult {
             rule_id: rule.rule_id.clone(),
@@ -1985,7 +2001,13 @@ fn eval_obligation_rule(
             detail_gaps: gaps.clone(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: unavailable_reason(&rule.rule_id, ctx.missing, &gaps, unreportable),
+            reason: unavailable_reason(
+                &rule.rule_id,
+                ctx.missing,
+                blocked.as_deref().unwrap_or_default(),
+                &gaps,
+                unreportable,
+            ),
         },
         "inconclusive" => {
             if class_unresolved {

@@ -2777,17 +2777,35 @@ fn a_single_profile_policy_is_refused_with_the_new_form() {
             &format!("\"profile\": \"{POLICY_PROFILE}\""),
         );
     assert!(old.contains("\"profile\"") && !old.contains("source_profiles"));
-    let policy = write_policy("single-profile", &old);
-    let out = run_report(&report_policy_args(&dir, &policy, &[]));
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty(), "no report on a refused policy");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("source_profiles"), "{stderr}");
-    assert!(stderr.contains("docs/exposure-policy.md"), "{stderr}");
-    assert!(
-        stderr.lines().count() == 2 && stderr.len() < 240,
-        "{stderr}"
-    );
+    let version_only = old.replace("\"0.1.0\"", "\"0.2.0\"");
+    let extra_key = old.replacen('{', "{\"mystery\": 1, ", 1);
+    // Another mistake in a current file gets no advice on profiles.
+    let bad_clock = violates_policy().replace("guest_monotonic_active", "wallclock");
+    let extra_applies =
+        violates_policy().replace("\"applies_to\": {", "\"applies_to\": {\"mystery\": 1, ");
+    assert!(bad_clock != violates_policy() && extra_applies != violates_policy());
+    for (name, text, advised) in [
+        ("old", &old, true),
+        ("version-only", &version_only, true),
+        ("extra-key", &extra_key, true),
+        ("bad-clock", &bad_clock, false),
+        ("extra-applies", &extra_applies, false),
+    ] {
+        let policy = write_policy(&format!("single-profile-{name}"), text);
+        for format in ["text", "json", "markdown"] {
+            let out = run_report(&report_policy_args(&dir, &policy, &["--format", format]));
+            assert_eq!(out.status.code(), Some(2), "{name} {format}");
+            assert!(out.stdout.is_empty(), "no report: {name} {format}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            for part in ["source_profiles", "docs/exposure-policy.md"] {
+                assert_eq!(stderr.contains(part), advised, "{name} {format}: {stderr}");
+            }
+            assert!(
+                stderr.lines().count() == 1 + usize::from(advised) && stderr.len() < 260,
+                "{name} {format}: {stderr}"
+            );
+        }
+    }
 }
 
 // Journal-only captures refuse --policy with exit 2 and no
