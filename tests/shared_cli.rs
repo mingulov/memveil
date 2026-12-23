@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `memveil shared` as a program. Without root it records the two sources
+//! that need no privilege, so most tests run anywhere with kernel BTF.
+
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+fn dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("memveil-shared-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch");
+    dir
+}
+
+fn memveil() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_memveil"));
+    command.stdin(Stdio::null());
+    command
+}
+
+fn shared(output: &Path, args: &[&str]) -> Command {
+    let mut command = memveil();
+    command
+        .args(["shared", "--output"])
+        .arg(output)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+fn run(output: &Path, args: &[&str]) -> Output {
+    shared(output, args).output().expect("runs")
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// Whether this machine records anything at all; says so when not.
+fn records() -> bool {
+    static RECORDS: OnceLock<bool> = OnceLock::new();
+    let can = *RECORDS.get_or_init(|| {
+        let caps = "mapping-inventory,exposure-context";
+        let probe = memveil()
+            .args(["record", "--capability", caps, "--duration", "1"])
+            .arg("--output")
+            .arg(dir("probe").join("cap"))
+            .output()
+            .expect("runs");
+        assert!(
+            matches!(probe.status.code(), Some(0 | 3)),
+            "{}",
+            err(&probe)
+        );
+        probe.status.success()
+    });
+    if !can {
+        eprintln!("NOT RUN: no recording is possible on this machine");
+    }
+    can
+}
+
+fn is_root() -> bool {
+    // SAFETY: no arguments, cannot fail.
+    unsafe { libc::geteuid() == 0 }
+}
+
+#[test]
+fn usage_errors_refuse_before_recording() {
+    let at = dir("usage");
+    let cap = at.join("cap");
+    let cases: [&[&str]; 11] = [
+        &["--duration", "5", "--", "true"],
+        &["--duration", "0"],
+        &["--duration", "x"],
+        &["--after", "0", "--", "true"],
+        &["--after", "301", "--", "true"],
+        &["--after", "5"],
+        &["--"],
+        &["--format", "xml"],
+        &["--bogus"],
+        &["true"],
+        &["--output", ""],
+    ];
+    for args in cases {
+        let got = run(&cap, args);
+        assert_eq!(got.status.code(), Some(2), "{args:?}: {}", err(&got));
+        assert!(err(&got).starts_with("memveil shared: "), "{}", err(&got));
+        assert!(!cap.exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn missing_command_is_a_usage_error() {
+    let at = dir("missing");
+    let cap = at.join("cap");
+    let plain = at.join("not-executable");
+    std::fs::write(&plain, "x").unwrap();
+    let not_there = at.join("secret-name");
+    let cases = [
+        (not_there.to_str().unwrap(), "was not found"),
+        ("memveil-no-such-command", "was not found"),
+        ("", "was not found"),
+        (plain.to_str().unwrap(), "cannot be executed"),
+        (at.to_str().unwrap(), "cannot be executed"),
+    ];
+    for (command, why) in cases {
+        let got = run(&cap, &["--", command, "planted-argument"]);
+        assert_eq!(got.status.code(), Some(2), "{command}: {}", err(&got));
+        assert!(err(&got).contains(why), "{command}: {}", err(&got));
+        for private in ["planted-argument", "secret-name", "no-such-command"] {
+            assert!(!err(&got).contains(private), "{}", err(&got));
+        }
+        assert!(got.stdout.is_empty());
+        assert!(!cap.exists(), "recorded for {command}");
+    }
+}
+
+#[test]
+fn bad_since_or_output_refuses_before_recording() {
+    let at = dir("output");
+    let marker = at.join("ran");
+    std::fs::create_dir(at.join("exists")).unwrap();
+    std::fs::write(at.join("file"), "x").unwrap();
+    symlink(at.join("nowhere"), at.join("dangling")).unwrap();
+    let start = Instant::now();
+    for (name, why) in [
+        ("exists", "already exists"),
+        ("file", "already exists"),
+        ("dangling", "already exists"),
+        ("none/cap", "the directory above it does not exist"),
+        ("file/cap", "the directory above it does not exist"),
+    ] {
+        let got = run(&at.join(name), &["--", "touch", marker.to_str().unwrap()]);
+        assert_eq!(got.status.code(), Some(3), "{name}: {}", err(&got));
+        assert!(err(&got).contains(why), "{name}: {}", err(&got));
+    }
+    assert!(start.elapsed() < Duration::from_secs(8));
+    assert!(!marker.exists(), "the command ran");
+    assert!(!at.join("nowhere").exists());
+}
+
+#[test]
+fn prints_the_screen_and_names_what_needs_root() {
+    if !records() {
+        return;
+    }
+    let cap = dir("plain").join("cap");
+    let got = run(&cap, &["--duration", "1"]);
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    let text = out(&got);
+    for line in [
+        "Memory this guest shares with the host",
+        "SHARED AT THE END",
+        "GIVEN BACK LATE       not measured: no workload was given",
+        "DISKS",
+        "It cannot show what the host DID read.",
+        "Saved in ",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(!text.contains("COMMAND"), "{text}");
+    assert_eq!(
+        text.contains("shared total needs root: sudo memveil shared"),
+        !is_root(),
+        "{text}"
+    );
+    // The recorder's own lines stay out.
+    assert!(!text.contains("ready session="), "{text}");
+    assert!(cap.join("session.json").is_file());
+    // The total is unknown on this machine.
+    let strict = run(
+        &cap.with_file_name("strict"),
+        &["--duration", "1", "--strict"],
+    );
+    assert_eq!(strict.status.code(), Some(4), "{}", err(&strict));
+}
+
+#[test]
+fn command_line_is_not_stored() {
+    if !records() {
+        return;
+    }
+    let cap = dir("private").join("cap");
+    let got = shared(
+        &cap,
+        &[
+            "--after",
+            "1",
+            "--",
+            "sh",
+            "-c",
+            "exit 3",
+            "planted-argument",
+        ],
+    )
+    .env("PLANTED_NAME", "planted-value")
+    .output()
+    .expect("runs");
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    assert!(
+        out(&got).contains("COMMAND               ended with exit status 3"),
+        "{}",
+        out(&got)
+    );
+    let session = std::fs::read_to_string(cap.join("session.json")).unwrap();
+    // Its end was accepted as the end of the workload.
+    assert!(session.contains("\"completion_latest_ns\""), "{session}");
+    assert!(session.contains("\"rejected\":false"), "{session}");
+    let events = std::fs::read_to_string(cap.join("events.ndjson")).unwrap();
+    for text in [session, events, out(&got), err(&got)] {
+        for private in ["planted", "PLANTED", "exit 3"] {
+            assert!(!text.contains(private), "{private}: {text}");
+        }
+    }
+}
+
+#[test]
+fn json_is_the_last_line_of_the_output() {
+    if !records() {
+        return;
+    }
+    let cap = dir("json").join("cap");
+    let got = run(
+        &cap,
+        &[
+            "--format",
+            "json",
+            "--after",
+            "1",
+            "--",
+            "printf",
+            "no newline",
+        ],
+    );
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    let text = out(&got);
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("no newline"));
+    let last = lines.next_back().unwrap();
+    assert!(
+        last.starts_with("{\"screen_version\":\"1\",\"facts\":["),
+        "{text}"
+    );
+    let want = "{\"id\":\"command\",\"status\":\"known\",\"reason\":\"ended\",\"values\":{\"exit-status\":\"0\"}}";
+    assert!(last.contains(want), "{text}");
+}
+
+#[test]
+fn the_command_starts_with_clean_signals_and_files() {
+    if !records() {
+        return;
+    }
+    let at = dir("clean");
+    let script = "grep -E '^Sig(Blk|Ign)' /proc/self/status; ls /proc/self/fd; pwd; \
+                  echo ${MEMVEIL_SIGBLK-unset}";
+    let got = shared(&at.join("cap"), &["--after", "1", "--", "sh", "-c", script])
+        .current_dir(&at)
+        .output()
+        .expect("runs");
+    let text = out(&got);
+    assert!(text.contains("SigBlk:\t0000000000000000"), "{text}");
+    // This program ignores broken pipes. `nohup` around it stays in force.
+    let ignored = text.lines().find_map(|l| l.strip_prefix("SigIgn:\t"));
+    let ignored = u64::from_str_radix(ignored.expect("a mask"), 16).unwrap();
+    assert_eq!(ignored & 1 << (libc::SIGPIPE - 1), 0, "{text}");
+    // `ls` opens the directory as 3.
+    assert!(text.contains("\n0\n1\n2\n3\n"), "{text}");
+    assert!(text.contains(at.canonicalize().unwrap().to_str().unwrap()));
+    assert!(text.contains("\nunset\n"), "{text}");
+}
+
+fn wait_for(path: &Path) {
+    let start = Instant::now();
+    while !path.exists() {
+        assert!(start.elapsed() < Duration::from_secs(60), "never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Start in an own process group, as a shell does, and wait for the command.
+fn started(at: &Path, script: &str) -> Child {
+    let marker = at.join("started");
+    let script = format!("echo $$ > {}; {script}", marker.display());
+    let child = shared(&at.join("cap"), &["--", "sh", "-c", &script])
+        .process_group(0)
+        .spawn()
+        .expect("spawns");
+    wait_for(&marker);
+    std::thread::sleep(Duration::from_millis(200));
+    child
+}
+
+fn signal(pid: i32, signal: i32) {
+    // SAFETY: plain system call on processes of this test.
+    assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+}
+
+fn command_pid(at: &Path) -> i32 {
+    let text = std::fs::read_to_string(at.join("started")).unwrap();
+    text.trim().parse().unwrap()
+}
+
+#[test]
+fn interrupt_finishes_and_prints() {
+    if !records() {
+        return;
+    }
+    // To the whole group, as from a terminal, and to this program alone.
+    for (tag, whole, sent) in [
+        ("group", true, libc::SIGINT),
+        ("alone", false, libc::SIGTERM),
+    ] {
+        let at = dir(tag);
+        let child = started(&at, "exec sleep 60");
+        let pid = child.id() as i32;
+        let start = Instant::now();
+        signal(if whole { -pid } else { pid }, sent);
+        let got = child.wait_with_output().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(20));
+        assert_eq!(got.status.code(), Some(0), "{tag}: {}", err(&got));
+        let text = out(&got);
+        assert!(text.contains("SHARED AT THE END"), "{text}");
+        let name = if sent == libc::SIGINT {
+            "2 (SIGINT)"
+        } else {
+            "15 (SIGTERM)"
+        };
+        assert!(
+            text.contains(&format!("COMMAND               ended by signal {name}")),
+            "{text}"
+        );
+        let session = std::fs::read_to_string(at.join("cap/session.json")).unwrap();
+        assert!(session.contains("\"finalized\":true"), "{session}");
+    }
+}
+
+#[test]
+fn a_command_that_ignores_signals_does_not_hang_the_tool() {
+    if !records() {
+        return;
+    }
+    let at = dir("stubborn");
+    let child = started(
+        &at,
+        "trap '' INT TERM; exec > /dev/null 2>&1; while :; do sleep 1; done",
+    );
+    let start = Instant::now();
+    signal(-(child.id() as i32), libc::SIGINT);
+    let got = child.wait_with_output().unwrap();
+    let stubborn = command_pid(&at);
+    signal(stubborn, libc::SIGKILL);
+    assert!(start.elapsed() < Duration::from_secs(30));
+    assert!(out(&got).contains("SHARED AT THE END"), "{}", out(&got));
+    assert!(
+        out(&got).contains("COMMAND               unknown: it did not stop and still runs"),
+        "{}",
+        out(&got)
+    );
+    assert!(
+        err(&got).contains(&format!("still runs as process {stubborn}")),
+        "{}",
+        err(&got)
+    );
+}
+
+/// The command runs as the user who called sudo, and cannot get back.
+#[test]
+#[ignore = "needs root in a container or a throwaway VM"]
+fn runs_as_the_sudo_caller() {
+    assert!(is_root(), "run as root");
+    let at = dir("caller");
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let script = "id -u; id -g; id -G; grep -E '^(Uid|Gid|Cap(Prm|Eff|Amb))' /proc/self/status; \
+                  echo home=$HOME user=$USER sudo=${SUDO_UID-unset}; touch mine; exit 4";
+    let got = shared(&at.join("cap"), &["--after", "1", "--", "sh", "-c", script])
+        .current_dir(&at)
+        .env("SUDO_UID", "54321")
+        .env("SUDO_GID", "54322")
+        .env("SUDO_USER", "nobody-by-that-name")
+        .env("HOME", "/root")
+        .env("USER", "root")
+        .output()
+        .expect("runs");
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    let text = out(&got);
+    assert!(text.contains("\n54321\n54322\n54322\n") || text.starts_with("54321\n54322\n54322\n"));
+    assert!(
+        text.contains("Uid:\t54321\t54321\t54321\t54321"),
+        "saved ids too: {text}"
+    );
+    assert!(text.contains("Gid:\t54322\t54322\t54322\t54322"), "{text}");
+    for set in ["Prm", "Eff", "Amb"] {
+        assert!(
+            text.contains(&format!("Cap{set}:\t0000000000000000")),
+            "{text}"
+        );
+    }
+    assert!(
+        !text.contains("home=/root") && !text.contains("user=root"),
+        "{text}"
+    );
+    assert!(text.contains("sudo=unset"), "{text}");
+    assert!(text.contains("ended with exit status 4"), "{text}");
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(std::fs::metadata(at.join("mine")).unwrap().uid(), 54321);
+    // The capture is his too.
+    assert_eq!(std::fs::metadata(at.join("cap")).unwrap().uid(), 54321);
+
+    // Nonsense in the sudo variables never runs the command as root.
+    for (uid, gid) in [("-1", "0"), ("4294967295", "1"), ("1000", ""), ("01", "1")] {
+        let marker = at.join("ran");
+        let cap = at.join("refused");
+        let got = shared(&cap, &["--", "touch", marker.to_str().unwrap()])
+            .env("SUDO_UID", uid)
+            .env("SUDO_GID", gid)
+            .output()
+            .expect("runs");
+        assert_eq!(got.status.code(), Some(2), "{uid}:{gid}: {}", err(&got));
+        assert!(!marker.exists() && !cap.exists());
+    }
+
+    // A file only root can execute is not a command of this user.
+    let private = at.join("root-only");
+    std::fs::copy("/bin/true", &private).unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let got = shared(&at.join("private"), &["--", private.to_str().unwrap()])
+        .env("SUDO_UID", "54321")
+        .env("SUDO_GID", "54322")
+        .output()
+        .expect("runs");
+    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    assert!(err(&got).contains("cannot be executed"), "{}", err(&got));
+}

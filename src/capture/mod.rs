@@ -5,6 +5,7 @@ pub mod block_facts;
 pub mod budget;
 pub mod buffer_ledger;
 pub mod buffers;
+pub(crate) mod child;
 pub mod collector;
 pub mod correlation;
 pub mod direct_map;

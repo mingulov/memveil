@@ -177,6 +177,9 @@ ALLOWED_FLAGS = {
     # Reloads the sev-guest module before the window under trial journal
     # probes; records only share and restore counts, never their pages.
     "--exercise-sev-guest",
+    # How long `shared` records after its command ended. The command itself
+    # comes after `--` and reaches no capture.
+    "--after",
 }
 
 # SUDO_UID/SUDO_GID reviewed 2026-10-11: read once by
@@ -184,11 +187,13 @@ ALLOWED_FLAGS = {
 # user's ids. They select no artifact, enter no capture,
 # report, provenance, or receipt, and are never
 # attested; any other use fails review here.
+# `shared` reads the same two to start its command as that user.
+# PATH: `shared` looks its command up there and names no result.
 # LMB_NATIVE_LIB is read then ignored (the statically linked
 # loader takes no environment-selected bridge); MEMVEIL_SIGBLK
 # arms the signal guard; MEMVEIL_* is otherwise the
 # test-child coordination namespace.
-ALLOWED_ENV = {"LMB_NATIVE_LIB", "MEMVEIL_SIGBLK", "SUDO_UID", "SUDO_GID"}
+ALLOWED_ENV = {"LMB_NATIVE_LIB", "MEMVEIL_SIGBLK", "PATH", "SUDO_UID", "SUDO_GID"}
 
 FORBIDDEN_BPF = (
     "bpf_probe_read_user", "bpf_probe_read_compat",

@@ -1,0 +1,859 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The one-screen answer of `memveil shared`, from a finished capture.
+//! It says nothing that the capture does not hold.
+use crate::analysis::first_run::{AssessmentRow, BlockDevice, SHARED_WITH_HOST, project};
+use crate::analysis::sharing::{self, DOUBTFUL, FAILED_CALL};
+use crate::model::session::{HYPERVISOR_ISOLATION, Session};
+use crate::model::{report::Report, sharing::SharedRange};
+use crate::render::assessment::{size_text, total_text};
+use crate::render::{escape_json, escape_text};
+use std::fmt::Write as _;
+
+const PAGE_BYTES: u64 = 4096;
+/// Most disks or callers named in the text; JSON has all.
+const NAMED: usize = 6;
+const LIMITS: [&str; 2] = [
+    "This shows what the host CAN read. It cannot show what the host DID read.",
+    "It trusts the guest kernel. It is not attestation and not a verdict.",
+];
+const NOT_CONFIDENTIAL: &str = "The guest kernel reports no memory encryption. Without it the host can read all of this guest's memory.";
+
+/// One line of the screen, with exact numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fact {
+    pub id: &'static str,
+    pub status: Status,
+    pub reason: String,
+    pub values: Vec<(&'static str, String)>,
+}
+
+impl Fact {
+    fn new(id: &'static str, status: Status, reason: &str) -> Self {
+        Self {
+            id,
+            status,
+            reason: reason.to_string(),
+            values: Vec::new(),
+        }
+    }
+
+    pub(crate) fn known(id: &'static str, reason: &str) -> Self {
+        Self::new(id, Status::Known, reason)
+    }
+
+    pub(crate) fn not_measured(id: &'static str, reason: &str) -> Self {
+        Self::new(id, Status::NotMeasured, reason)
+    }
+
+    pub(crate) fn unknown(id: &'static str, reason: &str, why: &str) -> Self {
+        Self::new(id, Status::Unknown, reason).with("why", why)
+    }
+
+    pub(crate) fn with(mut self, key: &'static str, value: impl ToString) -> Self {
+        self.values.push((key, value.to_string()));
+        self
+    }
+
+    fn pages(self, pages: u64) -> Self {
+        self.with("pages", pages)
+            .with("bytes", u128::from(pages) * u128::from(PAGE_BYTES))
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        let found = self.values.iter().find(|(k, _)| *k == key);
+        found.map(|(_, value)| value.as_str())
+    }
+
+    fn number(&self, key: &str) -> Option<u128> {
+        self.get(key)?.parse().ok()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Status {
+    Known,
+    /// Asked for, but the capture cannot say.
+    Unknown,
+    /// Nobody asked.
+    NotMeasured,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Screen {
+    pub lines: Vec<Fact>,
+}
+
+/// Project the capture; reads nothing else.
+pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
+    let rows = project(rep, session);
+    let row = |question: &str| rows.iter().find(|row| row.question == question);
+    let mut lines = vec![guest(session)];
+    if let Some(row) = row(SHARED_WITH_HOST) {
+        lines.push(total(row, session));
+        lines.extend(places(row));
+    }
+    if let Some(row) = row("pool-occupancy") {
+        lines.push(counted(
+            "bounce-pool-in-use",
+            row,
+            session,
+            &[
+                ("in-use-bytes", "in-use-bytes"),
+                ("pool-total-bytes", "pool-bytes"),
+            ],
+        ));
+    }
+    lines.extend(calls(rep, session));
+    if let Some(row) = row("block-io-protection") {
+        lines.extend(disks(row, session));
+    }
+    if let Some(row) = row("mmio-extents") {
+        lines.push(counted(
+            "device-memory",
+            row,
+            session,
+            &[("labels", "ranges")],
+        ));
+    }
+    Screen { lines }
+}
+
+/// Whether a line that was asked for is unknown.
+pub(crate) fn has_unknown(screen: &Screen) -> bool {
+    screen.lines.iter().any(|f| f.status == Status::Unknown)
+}
+
+fn evidence<'a>(session: &'a Session, source: &str) -> Option<&'a str> {
+    let found = session.evidence.iter().find(|item| item.source == source);
+    found.map(|item| item.interpretation.as_str())
+}
+
+fn guest(session: &Session) -> Fact {
+    let hyperv = session
+        .exposure
+        .sources
+        .iter()
+        .any(|s| s.platform_cell == "hyper-v");
+    let platform = match session.env_mode.as_str() {
+        "sev_snp" => "AMD SEV-SNP",
+        "sev" | "sev_es" => "AMD SEV without SNP",
+        "tdx" => "Intel TDX",
+        "none" => "ordinary guest, no memory encryption",
+        _ => "guest type not identified",
+    };
+    let platform = if hyperv {
+        format!("{platform} on Hyper-V")
+    } else {
+        platform.to_string()
+    };
+    let fact = match session.env_detection.as_str() {
+        "kernel_reported" if session.env_mode != "unknown" => {
+            Fact::known("guest", "reported-by-the-guest-kernel").with("platform", platform)
+        }
+        "conflicting" => Fact::unknown("guest", "guest-type-conflicting", guest_words(session)),
+        _ => Fact::unknown("guest", "guest-type-not-identified", guest_words(session)),
+    };
+    let fact = match evidence(session, HYPERVISOR_ISOLATION) {
+        Some(stated) => fact.with("hypervisor-states", stated),
+        None => fact,
+    };
+    match evidence(session, "kernel.release") {
+        Some(release) if !release.starts_with("unavailable") => fact.with("kernel", release),
+        _ => fact,
+    }
+}
+
+fn guest_words(session: &Session) -> &'static str {
+    match session.env_detection.as_str() {
+        "conflicting" => "the kernel reports more than one guest type",
+        "unverified" => "the guest type was not identified",
+        _ => "not supported here yet",
+    }
+}
+
+/// An assessment row that says nothing, with its reason in words.
+fn withheld(id: &'static str, row: &AssessmentRow, session: &Session) -> Fact {
+    let note = match row.reason {
+        "platform-not-supported" if session.env_mode == "none" => NOT_CONFIDENTIAL,
+        _ => row.next_check,
+    };
+    Fact::unknown(id, row.reason, &words(row.reason, session)).with("note", note)
+}
+
+fn answered(row: &AssessmentRow) -> bool {
+    row.outcome != "unknown"
+}
+
+fn observation(row: &AssessmentRow, key: &str) -> Option<u128> {
+    let found = row.observations.iter().find(|(k, _)| *k == key);
+    found.map(|(_, n)| *n)
+}
+
+/// A row whose numbers go to the screen under other names.
+fn counted(
+    id: &'static str,
+    row: &AssessmentRow,
+    session: &Session,
+    keys: &[(&'static str, &'static str)],
+) -> Fact {
+    if !answered(row) {
+        // The advice of these rows is for readers of the capture.
+        return Fact::unknown(id, row.reason, &words(row.reason, session));
+    }
+    let mut fact = Fact::known(id, row.reason);
+    for (from, to) in keys {
+        if let Some(n) = observation(row, from) {
+            fact = fact.with(to, n);
+        }
+    }
+    fact
+}
+
+fn total(row: &AssessmentRow, session: &Session) -> Fact {
+    const ID: &str = "shared-at-end";
+    if !answered(row) {
+        return withheld(ID, row, session);
+    }
+    let mut fact = Fact::known(ID, row.reason);
+    for (bytes, pages) in [
+        ("shared-bytes", "shared-pages"),
+        ("mapped-bytes", "mapped-pages"),
+    ] {
+        if let Some(n) = observation(row, bytes) {
+            fact = fact.with(bytes, n).with(pages, n / u128::from(PAGE_BYTES));
+        }
+    }
+    fact.with("note", row.next_check)
+}
+
+/// Where the shared memory is; empty when the capture does not split it.
+fn places(row: &AssessmentRow) -> Vec<Fact> {
+    let place = |id, key| {
+        let bytes = observation(row, key)?;
+        let pages = u64::try_from(bytes / u128::from(PAGE_BYTES)).ok()?;
+        Some(Fact::known(id, "counted-in-the-page-tables").pages(pages))
+    };
+    let pool = place("bounce-pool", "bounce-pool-bytes");
+    let image = place("kernel-image", "kernel-image-bytes");
+    let other = place("other", "other-bytes");
+    if !answered(row) || (image.is_none() && other.is_none()) {
+        return Vec::new();
+    }
+    let image = image.unwrap_or_else(|| {
+        let why = "its size could not be read, so it is not in the total";
+        Fact::unknown("kernel-image", "size-not-read", why)
+    });
+    let Some(other) = other else {
+        let why = "the parts of the total could not be told apart";
+        return vec![Fact::unknown("places", "not-split", why), image];
+    };
+    let pools = place("dma-pools", "dma-pool-bytes").unwrap_or_else(|| {
+        let why = "they could not be read and are part of other";
+        Fact::unknown("dma-pools", "pools-not-read", why)
+    });
+    pool.into_iter().chain([pools, image, other]).collect()
+}
+
+/// What was shared while recording, what came back, and whether the page
+/// tables agree.
+fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
+    let [kept, back, late, check] = sharing::rows(rep, session);
+    let recorded = sharing::section(rep, session).ok();
+    let end = kept.time_ns.map(|(_, end)| end);
+    let mut out = Vec::new();
+
+    if let (true, Some(s), Some(end)) = (answered(&kept), recorded, end) {
+        let open = sharing::not_given_back(s).unwrap_or_default();
+        let mut fact = Fact::known("not-given-back", kept.reason).with("ranges", open.len());
+        fact = fact.pages(open.iter().map(|r| sharing::kept_pages(s, r)).sum());
+        // True of every range: the one shared last.
+        if let Some(since) = open.iter().map(|r| r.opened.1).max() {
+            fact = fact.with("open-at-least-ns", end.saturating_sub(since));
+        }
+        out.push(fact);
+        out.extend(callers(&open, |r| sharing::kept_pages(s, r)));
+    } else {
+        out.push(withheld("not-given-back", &kept, session));
+    }
+
+    if let (true, Some(s)) = (answered(&back), recorded) {
+        let mut fact = Fact::known("given-back", back.reason).pages(s.returned_pages);
+        // Entry of the share to exit of the last return: never too short.
+        let held = |r: &SharedRange| match (r.opened.0, r.last_return) {
+            (0, Some(_)) => Some(None),
+            (from, Some((_, to))) => Some(to.checked_sub(from)),
+            (_, None) => None,
+        };
+        let held: Option<Vec<u64>> = s.ranges.iter().filter_map(held).collect();
+        if let Some(longest) = held.and_then(|all| all.into_iter().max()) {
+            fact = fact.with("held-at-most-ns", longest);
+        }
+        fact = fact.with(
+            "pages-returned-without-a-share-seen",
+            s.returned_unseen_pages,
+        );
+        out.push(fact);
+    } else {
+        out.push(withheld("given-back", &back, session));
+    }
+
+    let count = |key| observation(&kept, key).and_then(|n| u64::try_from(n).ok());
+    out.push(
+        match (count("pages-with-a-failed-return"), count(DOUBTFUL)) {
+            (_, Some(pages)) => {
+                Fact::unknown("failed-returns", FAILED_CALL, &words(FAILED_CALL, session))
+                    .pages(pages)
+            }
+            (Some(pages), None) => {
+                Fact::known("failed-returns", "returns-that-failed").pages(pages)
+            }
+            (None, None) => withheld("failed-returns", &kept, session),
+        },
+    );
+
+    out.push(late_fact(&late, session));
+
+    let differs = [
+        "pages-more-shared-than-the-calls-say",
+        "pages-fewer-shared-than-the-calls-say",
+    ];
+    out.push(if answered(&check) {
+        let mut fact = Fact::known("page-table-check", check.reason);
+        for key in differs {
+            if let Some(pages) = observation(&check, key) {
+                fact = fact.with(key, pages);
+            }
+        }
+        fact
+    } else {
+        withheld("page-table-check", &check, session)
+    });
+    out
+}
+
+fn late_fact(late: &AssessmentRow, session: &Session) -> Fact {
+    const ID: &str = "given-back-late";
+    let Some(boundary) = &session.workload_boundary else {
+        return Fact::not_measured(ID, "no-workload-was-given");
+    };
+    let (true, Some(end)) = (answered(late), boundary.receipt) else {
+        return withheld(ID, late, session);
+    };
+    let count = |key| {
+        let n = observation(late, key).and_then(|n| u64::try_from(n).ok());
+        n.unwrap_or(0)
+    };
+    // The pages of these ranges, some perhaps returned before the end.
+    let fact = Fact::known(ID, late.reason)
+        .with("ranges", count("ranges"))
+        .with("pages-at-most", count("returned-pages-in-these-ranges"))
+        .with("longest-delay-at-least-ns", count("longest-delay-lower-ns"))
+        .with("longest-delay-at-most-ns", count("longest-delay-upper-ns"))
+        .with(
+            "watched-for-ns",
+            boundary
+                .active_end_ns
+                .saturating_sub(end.completion_latest_ns),
+        );
+    fact.with(
+        "pages-returned-without-a-share-seen",
+        count("returned-pages-without-a-share-seen-time-not-known"),
+    )
+}
+
+/// Who shared these ranges, most pages first; empty when nobody was named.
+fn callers(ranges: &[&SharedRange], pages: impl Fn(&SharedRange) -> u64) -> Vec<Fact> {
+    let mut all: Vec<(Fact, u64)> = Vec::new();
+    for range in ranges {
+        let Some(who) = &range.sharer else { continue };
+        let fact = if who.reason == "named" {
+            Fact::known("called-from", &who.reason)
+        } else {
+            let why = "not every name could be read";
+            Fact::unknown("called-from", &who.reason, why)
+        };
+        let mut fact = fact.with("function", &who.function);
+        if let Some(module) = &who.module {
+            fact = fact.with("module", module);
+        }
+        if let Some(loaded) = who.module_loaded_at_end {
+            fact = fact.with("module-loaded-at-end", loaded);
+        }
+        match all.iter_mut().find(|(known, _)| *known == fact) {
+            Some((_, sum)) => *sum += pages(range),
+            None => all.push((fact, pages(range))),
+        }
+    }
+    all.sort_by_key(|(_, pages)| std::cmp::Reverse(*pages));
+    all.into_iter()
+        .map(|(fact, pages)| fact.pages(pages))
+        .collect()
+}
+
+fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
+    if !answered(row) {
+        return vec![counted("disks", row, session, &[])];
+    }
+    let count = |key| observation(row, key).unwrap_or(0);
+    let mut out = vec![
+        Fact::known("disks", row.reason)
+            .with("without-dm-crypt", count("no-dm-crypt"))
+            .with("with-dm-crypt", count("dm-crypt")),
+    ];
+    let fact = |d: &BlockDevice| {
+        let fact = match &d.reason {
+            Some(why) => Fact::unknown("disk", why, "the layers below it could not be followed"),
+            None => Fact::known("disk", d.protection),
+        };
+        fact.with("use", &d.role)
+            .with("device", &d.device)
+            .with("filesystem", &d.fstype)
+    };
+    out.extend(row.devices.iter().flatten().map(fact));
+    let missing = count("not-listed") + count("tables-unread") + count("not-named");
+    if missing > 0 {
+        out.push(
+            Fact::unknown(
+                "disks-not-listed",
+                "disk-list-incomplete",
+                "some disks or lists of disks could not be read",
+            )
+            .with("entries", missing),
+        );
+    }
+    out
+}
+
+/// A reason code in plain words.
+fn words(reason: &str, session: &Session) -> String {
+    let known = match reason {
+        "platform-not-supported" => guest_words(session),
+        "capture-or-metadata-unverified" | "mixed-report-and-session" => {
+            "the recording did not finish cleanly"
+        }
+        "census-not-recorded" => "the page tables were not read",
+        "source-not-recorded" | "sharing-not-recorded" => "the calls were not recorded",
+        "sweep-incomplete" => "the page tables could not be read in full",
+        "sweep-missing" => "the page tables were not read twice",
+        "sweep-outside-the-window" => "the page tables were read outside the recording",
+        "sweeps-differ-in-extent" => "memory was added or removed between the two readings",
+        "no-encrypted-pages-seen" => "no page is marked as encrypted, so the mark says nothing",
+        "table-full" => "more calls at once than the recorder can follow",
+        "records-lost" => "some calls were lost",
+        "call-start-unknown" => "a call was already running when recording started",
+        "call-at-the-window-edge" => "a call was running when recording started or ended",
+        "page-count-invalid" => "a call named an impossible number of pages",
+        "overlapping-operations" => "two calls changed the same pages at the same time",
+        "operation-during-a-sweep" => "a call ran while the page tables were read",
+        "share-failed" => "a call to share memory failed and may have shared some of it",
+        FAILED_CALL => "a call failed and may have changed some pages",
+        "other-mapping" => "a call used another address, perhaps for the same memory",
+        "direct-map-unknown" => "the addresses of the calls could not be told apart",
+        "too-many-ranges" => "too many ranges were shared to list them",
+        "page-tables-differ" => "the page tables do not match the recorded calls",
+        "workload-end-not-recorded" => "the end of the workload was not recorded",
+        "workload-end-rejected" => "the reported end of the workload was not usable",
+        "shared-while-the-workload-ended" => "memory was shared just as the workload ended",
+        "returned-while-the-workload-ended" => "memory came back just as the workload ended",
+        "block-stack-unreadable" => "the storage layers could not be read",
+        "no-block-device-mounted-in-this-view" => "no mounted disk is visible from here",
+        "no-usable-observation" | "sample-counter-unavailable" => "it could not be read",
+        "sample-not-recorded" | "source-unavailable" => "it was not read in this recording",
+        "sample-scope-unverified" => "there is no usable reading in this recording",
+        "no-retained-labels-not-absence" => {
+            "none was listed, which does not mean that there is none"
+        }
+        "extents-redacted" => "the kernel hides the addresses",
+        other => return other.replace('-', " "),
+    };
+    known.to_string()
+}
+
+/// A lower bound: rounded down.
+fn at_least(ns: u64) -> String {
+    duration(ns, |n, unit| n / unit)
+}
+
+/// An upper bound: rounded up.
+fn at_most(ns: u64) -> String {
+    duration(ns, u64::div_ceil)
+}
+
+fn duration(ns: u64, round: fn(u64, u64) -> u64) -> String {
+    let ms = round(ns, 1_000_000);
+    let hundredths = round(ns, 10_000_000);
+    let tenths = round(ns, 100_000_000);
+    if tenths >= 100 && hundredths >= 1000 {
+        format!("{}.{} s", tenths / 10, tenths % 10)
+    } else if hundredths >= 100 {
+        format!("{}.{:02} s", hundredths / 100, hundredths % 100)
+    } else {
+        format!("{ms} ms")
+    }
+}
+
+fn size(bytes: Option<u128>) -> String {
+    bytes.map_or_else(|| "size not known".to_string(), size_text)
+}
+
+fn plural(n: u128, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+fn capped(names: Vec<String>) -> String {
+    let more = names.len().saturating_sub(NAMED);
+    let mut out = names.into_iter().take(NAMED).collect::<Vec<_>>().join(", ");
+    if more > 0 {
+        write!(out, " and {more} more (--format json lists all)").unwrap();
+    }
+    out
+}
+
+/// The screen as text; one line per answer.
+struct Page<'a> {
+    facts: &'a [Fact],
+    out: String,
+    notes: Vec<&'a str>,
+}
+
+impl<'a> Page<'a> {
+    fn all(&self, id: &str) -> impl Iterator<Item = &'a Fact> + use<'a> {
+        let id = id.to_string();
+        self.facts.iter().filter(move |f| f.id == id)
+    }
+
+    fn line(&mut self, label: &str, text: &str) {
+        writeln!(self.out, "{label:<21} {}", escape_text(text)).unwrap();
+    }
+
+    fn gap(&mut self) {
+        self.out.push('\n');
+    }
+
+    /// One fact: `say` when known, else why not and once what to do.
+    fn fact(&mut self, id: &str, label: &str, say: impl Fn(&Fact) -> String) {
+        for fact in self.all(id) {
+            let text = match fact.status {
+                Status::Known => say(fact),
+                Status::Unknown => format!("unknown: {}", fact.get("why").unwrap_or_default()),
+                Status::NotMeasured => {
+                    format!("not measured: {}", fact.reason.replace('-', " "))
+                }
+            };
+            self.line(label, &text);
+            let note = fact.get("note").filter(|_| fact.status == Status::Unknown);
+            if let Some(note) = note.filter(|note| !self.notes.contains(note)) {
+                self.notes.push(note);
+                self.line("", note);
+            }
+        }
+    }
+}
+
+pub(crate) fn text(screen: &Screen) -> String {
+    let mut page = Page {
+        facts: &screen.lines,
+        out: String::new(),
+        notes: Vec::new(),
+    };
+    header(&mut page);
+    page.fact("shared-at-end", "SHARED AT THE END", |f| {
+        let (shared, mapped) = (f.number("shared-bytes"), f.number("mapped-bytes"));
+        let total = shared.zip(mapped).and_then(|(s, m)| total_text(s, m));
+        total.unwrap_or_else(|| "size not known".to_string())
+    });
+    place_lines(&mut page);
+    page.gap();
+    page.out.push_str("SHARED DURING THE RECORDING\n");
+    call_lines(&mut page);
+    page.gap();
+    page.fact("given-back-late", "GIVEN BACK LATE", late_text);
+    page.fact("command", "COMMAND", |f| {
+        match (f.get("exit-status"), f.get("signal")) {
+            (Some(code), _) => format!("ended with exit status {code}"),
+            (None, Some(signal)) => format!("ended by signal {signal}"),
+            (None, None) => "ended".to_string(),
+        }
+    });
+    page.gap();
+    disk_lines(&mut page);
+    page.fact("device-memory", "DEVICE MEMORY", |f| {
+        let ranges = plural(f.number("ranges").unwrap_or(0), "range");
+        format!("{ranges} listed, outside RAM and not in the total")
+    });
+    page.gap();
+    for limit in LIMITS {
+        writeln!(page.out, "{limit}").unwrap();
+    }
+    for fact in page.all("saved-in") {
+        let path = quoted(fact.get("directory").unwrap_or_default());
+        writeln!(
+            page.out,
+            "Saved in {path}   Details: memveil report --assessment {path}"
+        )
+        .unwrap();
+    }
+    page.out
+}
+
+fn header(page: &mut Page<'_>) {
+    let guest = page.all("guest").next();
+    let get = |key| guest.and_then(|f| f.get(key));
+    let mut platform = get("platform")
+        .or(get("why"))
+        .unwrap_or("guest type not known")
+        .to_string();
+    if let Some(stated) = get("hypervisor-states") {
+        write!(platform, ", hypervisor says {stated}").unwrap();
+    }
+    if let Some(kernel) = get("kernel") {
+        write!(platform, ", kernel {kernel}").unwrap();
+    }
+    writeln!(
+        page.out,
+        "{:<45} {}",
+        "Memory this guest shares with the host",
+        escape_text(&platform)
+    )
+    .unwrap();
+    page.out
+        .push_str("State at the end of the recording, as the guest kernel sees it.\n");
+    for _ in page.all("root") {
+        page.out
+            .push_str("The shared total needs root: sudo memveil shared\n");
+    }
+    page.gap();
+}
+
+fn place_lines(page: &mut Page<'_>) {
+    let in_use = |f: &Fact| match f.number("pool-bytes") {
+        Some(all) => format!("{} of {}", size(f.number("in-use-bytes")), size_text(all)),
+        None => size(f.number("in-use-bytes")),
+    };
+    let used = page.all("bounce-pool-in-use").next();
+    if page.all("bounce-pool").next().is_some() {
+        page.fact("bounce-pool", "  I/O bounce pool", |f| {
+            let used = used.filter(|used| used.status == Status::Known);
+            let used = used.map(|used| {
+                let used = size(used.number("in-use-bytes"));
+                format!(" ({used} in use at the last reading)")
+            });
+            size(f.number("bytes")) + &used.unwrap_or_default()
+        });
+        if used.is_some_and(|used| used.status != Status::Known) {
+            page.fact("bounce-pool-in-use", "    in use", in_use);
+        }
+    } else {
+        page.fact("bounce-pool-in-use", "  I/O bounce pool", |f| {
+            in_use(f) + " in use at the last reading"
+        });
+    }
+    page.fact("places", "  where it is", |_| String::new());
+    page.fact("dma-pools", "  DMA pools", |f| {
+        size(f.number("bytes")) + ", kernel reserve for device buffers"
+    });
+    page.fact("kernel-image", "  kernel image", |f| {
+        size(f.number("bytes"))
+    });
+    page.fact("other", "  other", |f| {
+        size(f.number("bytes")) + ", owner not identified"
+    });
+}
+
+fn call_lines(page: &mut Page<'_>) {
+    page.fact("not-given-back", "  not given back", |f| {
+        let ranges = f.number("ranges").unwrap_or(0);
+        if ranges == 0 {
+            return if f.reason == "nothing-shared-while-recording" {
+                "none: no new sharing was seen".to_string()
+            } else {
+                "none".to_string()
+            };
+        }
+        let each = if ranges > 1 { "each " } else { "" };
+        let open = f.number("open-at-least-ns").and_then(|n| n.try_into().ok());
+        format!(
+            "{} in {}, {each}open for at least {}",
+            size(f.number("bytes")),
+            plural(ranges, "range"),
+            at_least(open.unwrap_or(0))
+        )
+    });
+    let callers: Vec<&Fact> = page.all("called-from").collect();
+    for fact in callers.iter().take(NAMED) {
+        let module = match (fact.get("module"), fact.get("module-loaded-at-end")) {
+            (None, _) => String::new(),
+            (Some(name), Some("true")) => format!(", module {name} (still loaded)"),
+            (Some(name), Some(_)) => format!(", module {name} (no longer loaded)"),
+            (Some(name), None) => format!(", module {name}"),
+        };
+        let gap = if fact.status == Status::Unknown {
+            format!(": {}", fact.reason.replace('-', " "))
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "{}{gap}{module}, {}",
+            fact.get("function").unwrap_or("unknown"),
+            size(fact.number("bytes"))
+        );
+        page.line("    called from", &text);
+    }
+    if callers.len() > NAMED {
+        let more = callers.len() - NAMED;
+        page.line("", &format!("and {more} more (--format json lists all)"));
+    }
+    page.fact("given-back", "  given back", |f| {
+        let mut out = match f.number("pages") {
+            Some(0) => "none".to_string(),
+            _ => size(f.number("bytes")),
+        };
+        if let Some(ns) = f.number("held-at-most-ns").and_then(|n| n.try_into().ok()) {
+            write!(out, ", held for at most {}", at_most(ns)).unwrap();
+        }
+        out + &unseen(f, "not seen being shared")
+    });
+    page.fact("failed-returns", "  could not be undone", |f| {
+        match f.number("pages") {
+            Some(0) => "none seen".to_string(),
+            _ => size(f.number("bytes")) + ": the return failed",
+        }
+    });
+    page.fact("page-table-check", "  page tables", |f| {
+        let more = f.number("pages-more-shared-than-the-calls-say");
+        let (pages, what) = match more {
+            Some(pages) => (Some(pages), "more"),
+            None => (f.number("pages-fewer-shared-than-the-calls-say"), "less"),
+        };
+        match pages {
+            Some(0) => "agree with the recorded calls".to_string(),
+            _ => {
+                let size = size(pages.map(|n| n * u128::from(PAGE_BYTES)));
+                format!("{size} {what} shared than the recorded calls say")
+            }
+        }
+    });
+}
+
+/// Pages that came back without a share seen, when there are any.
+fn unseen(fact: &Fact, what: &str) -> String {
+    match fact.number("pages-returned-without-a-share-seen") {
+        None | Some(0) => String::new(),
+        Some(pages) => {
+            let size = size_text(pages * u128::from(PAGE_BYTES));
+            format!("; {size} more came back, {what}")
+        }
+    }
+}
+
+fn late_text(f: &Fact) -> String {
+    let ns = |key| f.number(key).and_then(|n| u64::try_from(n).ok());
+    let ranges = f.number("ranges").unwrap_or(0);
+    let out = if ranges == 0 {
+        let watched = at_least(ns("watched-for-ns").unwrap_or(0));
+        format!("none in the {watched} after the workload ended")
+    } else {
+        let bytes = f
+            .number("pages-at-most")
+            .map(|n| n * u128::from(PAGE_BYTES));
+        let from = at_least(ns("longest-delay-at-least-ns").unwrap_or(0));
+        let to = at_most(ns("longest-delay-at-most-ns").unwrap_or(0));
+        let unit = |text: &str| text.rsplit(' ').next().map(str::to_string);
+        let delay = if unit(&from) == unit(&to) {
+            format!("{}-{to}", from.split(' ').next().unwrap_or_default())
+        } else {
+            format!("{from} to {to}")
+        };
+        let longest = if ranges > 1 { "the longest " } else { "" };
+        format!(
+            "{}, at most {}, {longest}{delay} after the workload ended",
+            plural(ranges, "range"),
+            size(bytes)
+        )
+    };
+    out + &unseen(f, "time not known")
+}
+
+fn disk_lines(page: &mut Page<'_>) {
+    page.fact("disks", "DISKS", |f| {
+        match f.number("without-dm-crypt").unwrap_or(0) {
+            0 => "no disk without dm-crypt was found".to_string(),
+            n => {
+                format!("{n} without dm-crypt: the host can read their blocks unless encrypted higher up")
+            }
+        }
+    });
+    let named = |f: &Fact| {
+        let get = |key| f.get(key).unwrap_or("unknown");
+        format!(
+            "{} on {} ({})",
+            get("use"),
+            get("device"),
+            get("filesystem")
+        )
+    };
+    for (label, reason) in [("  no dm-crypt", "no-dm-crypt"), ("  dm-crypt", "dm-crypt")] {
+        let of = |f: &&Fact| f.status == Status::Known && f.reason == reason;
+        let names: Vec<_> = page.all("disk").filter(of).map(named).collect();
+        if !names.is_empty() {
+            page.line(label, &capped(names));
+        }
+    }
+    let open: Vec<_> = page
+        .all("disk")
+        .filter(|f| f.status == Status::Unknown)
+        .collect();
+    if let Some(first) = open.first() {
+        let why = first.get("why").unwrap_or_default().to_string();
+        let names = capped(open.iter().map(|f| named(f)).collect());
+        page.line("  not known", &format!("{why}: {names}"));
+    }
+    page.fact("disks-not-listed", "  not listed", |_| String::new());
+}
+
+/// A path as a shell takes it.
+fn quoted(path: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-+:=@%,".contains(&b);
+    let path = escape_text(path);
+    if !path.is_empty() && path.bytes().all(plain) {
+        path
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
+/// The same facts as one JSON line; every value is a string.
+pub(crate) fn json(screen: &Screen) -> String {
+    let facts: Vec<String> = screen
+        .lines
+        .iter()
+        .map(|fact| {
+            let values: Vec<String> = fact
+                .values
+                .iter()
+                .map(|(key, value)| format!("{}:{}", escape_json(key), escape_json(value)))
+                .collect();
+            let status = match fact.status {
+                Status::Known => "known",
+                Status::Unknown => "unknown",
+                Status::NotMeasured => "not_measured",
+            };
+            format!(
+                "{{\"id\":\"{}\",\"status\":\"{status}\",\"reason\":{},\"values\":{{{}}}}}",
+                fact.id,
+                escape_json(&fact.reason),
+                values.join(",")
+            )
+        })
+        .collect();
+    let limits: Vec<String> = LIMITS.iter().map(|limit| escape_json(limit)).collect();
+    format!(
+        "{{\"screen_version\":\"1\",\"facts\":[{}],\"limits\":[{}]}}\n",
+        facts.join(","),
+        limits.join(",")
+    )
+}
+
+#[cfg(test)]
+#[path = "shared_tests.rs"]
+mod tests;

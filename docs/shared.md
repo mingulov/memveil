@@ -1,0 +1,159 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# What can the host read? `memveil shared`
+
+```sh
+sudo memveil shared                      # record for 10 seconds
+sudo memveil shared -- ./my-workload     # record while a command runs
+```
+
+A confidential VM encrypts its memory, but shares some of it with the host on
+purpose: network and disk data, messages to the hypervisor. This command
+records for a while, then prints one screen: how much is shared, what was given
+back, and what is not known. The recording is an ordinary capture in a new
+directory, so every other verb can read it.
+
+The total and the lines about sharing need root and an AMD SEV-SNP guest that
+is not on Hyper-V. Elsewhere they say `not supported here yet`, and the rest is
+still shown.
+
+## The lines
+
+An example, put together from test data:
+
+```text
+Memory this guest shares with the host        AMD SEV-SNP, kernel 7.0.0-1021-aws
+State at the end of the recording, as the guest kernel sees it.
+
+SHARED AT THE END     257.7 MiB of 3.85 GiB mapped RAM (6.5%)
+  I/O bounce pool     8.0 MiB of 256.0 MiB in use at the last reading
+
+SHARED DURING THE RECORDING
+  not given back      8 KiB in 1 range, open for at least 16.9 s
+  given back          20 KiB, held for at most 4.00 s
+  could not be undone none seen
+  page tables         agree with the recorded calls
+
+GIVEN BACK LATE       1 range, at most 4 KiB, 1.90-2.01 s after the workload ended
+COMMAND               ended with exit status 0
+
+DISKS                 2 without dm-crypt: the host can read their blocks unless encrypted higher up
+  no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
+DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
+```
+
+| Line | Says | Does not say |
+|---|---|---|
+| `SHARED AT THE END` | Memory that the guest's own page tables show without the encryption mark, when the recording ended. | Who shared it, or whether the host read it. Memory shared only through another mapping can be missing: see [first run](first-run.md#how-much-memory-is-shared-with-the-host). |
+| `I/O bounce pool` | How much of the kernel's copy buffer for devices was in use at the last reading. | How much of it is shared: on an SEV-SNP guest usually all of it, used or not. |
+| `not given back` | Memory shared during the recording and still shared at its end. | That this is a fault. A driver keeps shared memory while it works. Memory shared before the recording is only in the total. |
+| `given back` | Memory shared during the recording and returned, and the longest time any of it was shared. | That the contents were erased. |
+| `could not be undone` | Returns that the kernel tried and that failed. | |
+| `page tables` | Whether the recorded calls explain how the page tables changed. If not, memory was shared or returned in a way that was not recorded, and the lines above are withheld. | |
+| `GIVEN BACK LATE` | Memory shared before the command ended and returned after it. The delay lies between the two times; with several ranges it is the longest one. | That the command shared it. Any part of the guest can. |
+| `COMMAND` | How the command ended. This is the only line that is not in the capture. | |
+| `DISKS` | Mounted filesystems and swap without dm-crypt below them. | Whether something above encrypts, such as fscrypt or ZFS. See [first run](first-run.md#which-disks-can-the-host-read). |
+| `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. |
+
+A capture that names who shared the memory adds `called from` lines. "Called
+from" is where the call came from, not who wanted it: a kernel worker can act
+for somebody else.
+
+Every number is right for what was recorded, or not shown. Times that are a
+limit are rounded away from the claim.
+
+## Unknown and not measured
+
+`unknown: REASON` means that the line was asked for and the capture cannot
+answer. It never means zero. `not measured` means that nobody asked: without a
+command there is no end of a workload that something could be late for.
+
+The common reasons:
+
+- `not supported here yet`: this is not an AMD SEV-SNP guest, or it runs on
+  Hyper-V. On an ordinary guest nothing is encrypted, so without anything else
+  the host can read all of its memory.
+- `the guest type was not identified`: usually the recording ran without root.
+- `the calls were not recorded`: the kernel does not allow the recording of the
+  calls that share memory. The program prints why before the screen.
+- `some calls were lost`, `a call was running when recording started or ended`
+  and similar: the recording has a gap, so it cannot be sure. Record again.
+
+[First run](first-run.md#what-was-given-back) lists all reason codes. `--format
+json` carries them.
+
+## Options
+
+`--output DIR` names the new directory. The default is
+`./memveil-shared-YYYYMMDD-HHMMSS`, in UTC. An existing path, also a link, is
+refused before anything starts. The directory above it must exist.
+
+`--duration SECONDS` is the length of a recording without a command.
+
+`--after SECONDS` is how long to go on after the command ended, from 1 to 300.
+Memory that comes back later than that is in `not given back`.
+
+`--format json` prints the same facts as one line of JSON:
+
+```json
+{"screen_version":"1","facts":[{"id":"shared-at-end","status":"known","reason":"...","values":{"shared-bytes":"270180352","shared-pages":"65962"}}],"limits":["..."]}
+```
+
+`status` is `known`, `unknown` or `not_measured`. `reason` is a code. All values
+are strings, with exact bytes, 4 KiB pages and nanoseconds. The output of a
+command comes first on the same stream, so read the last line:
+`... | tail -n 1 | jq`.
+
+`--strict` exits 4 when any line is `unknown`. `not measured` does not count.
+
+| Exit | Meaning |
+|---|---|
+| 0 | The screen was printed. This never means that all is fine. It is also 0 when the command failed; its exit status is on the screen. |
+| 1 | An error: the command could not be started after all, or the recording could not be read. |
+| 2 | Wrong options, or the command does not exist or cannot be executed. Nothing was recorded. |
+| 3 | Recording is not possible, or the output exists. |
+| 4 | With `--strict`: at least one line is unknown. |
+
+## The command
+
+It starts when the recording listens. Only the process started here counts: if
+it leaves others behind in the background, its end is still the end.
+
+**User.** Under `sudo` the command runs as the user who called `sudo`, with the
+groups of that user from the local group file, and cannot become root again.
+Groups that come only from a directory service such as LDAP are missing. If
+`SUDO_UID` and `SUDO_GID` do not name a user, the program refuses. Without
+`sudo` the command runs as the current user: in a root shell, and under other
+tools such as `doas`, that is root.
+
+**Files and terminal.** It has the same input, output and working directory.
+Other open files are closed. The screen comes after its output.
+
+**Environment.** It gets what `sudo` left of your environment, with `HOME`,
+`USER`, `LOGNAME` and `SHELL` of its user and without the `SUDO_` variables.
+`sudo` drops most other variables and can replace `PATH`. Give a full path, and
+set variables like this:
+
+```sh
+sudo memveil shared -- env MODE=test ./my-workload
+```
+
+**Privacy.** The name, arguments and environment of the command are never
+stored, logged or shown. As for every program, other users of the guest can
+see them in the process list while it runs.
+
+**Stop.** Ctrl-C reaches the command and ends the recording. The screen still
+appears, for what was recorded. A command that goes on after five seconds gets
+SIGTERM. If it goes on after five more, it is left alone and its process number
+is printed. A second Ctrl-C ends the last reading of the page tables early, and
+then there is no total.
+
+## Without root
+
+Two sources need no root: the disks and the device memory. The screen shows
+them and says `The shared total needs root: sudo memveil shared`.
+
+## What it cannot show
+
+- What the host did read. Nothing inside a guest can show that.
+- A guest kernel that lies. MemVeil trusts it. This is not attestation.
+- Whether network traffic is encrypted.

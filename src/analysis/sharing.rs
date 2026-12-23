@@ -62,7 +62,7 @@ fn doubtful(s: &Sharing, range: &SharedRange) -> u64 {
 }
 
 /// Pages of a range known to be still shared.
-fn kept_pages(s: &Sharing, range: &SharedRange) -> u64 {
+pub(crate) fn kept_pages(s: &Sharing, range: &SharedRange) -> u64 {
     range.pages - range.returned_pages - doubtful(s, range)
 }
 
@@ -154,7 +154,7 @@ pub(crate) fn late(s: &Sharing, boundary: &WorkloadBoundary) -> Result<Late, &'s
 }
 
 /// The section of a sealed capture of an identified guest.
-fn section<'a>(rep: &Report, session: &'a Session) -> Result<&'a Sharing, &'static str> {
+pub(crate) fn section<'a>(rep: &Report, session: &'a Session) -> Result<&'a Sharing, &'static str> {
     if !sealed(rep, session)
         || rep.has_exposure != session.has_exposure
         || rep.exposure != session.exposure
@@ -169,8 +169,8 @@ fn section<'a>(rep: &Report, session: &'a Session) -> Result<&'a Sharing, &'stat
     section.ok_or("sharing-not-recorded")
 }
 
-const FAILED_CALL: &str = "failed-call";
-const DOUBTFUL: &str = "pages-with-a-failed-return-state-not-known";
+pub(crate) const FAILED_CALL: &str = "failed-call";
+pub(crate) const DOUBTFUL: &str = "pages-with-a-failed-return-state-not-known";
 const RECORDED: &str = "guest-wide.pages-shared-while-recording";
 const CALLS: &str = "object-lineage/sharing";
 

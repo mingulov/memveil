@@ -3,6 +3,12 @@
 
 ## 0.6.0 (in development)
 
+`sudo memveil shared` is the new first command. It records for ten seconds, or
+while a command runs, and prints one screen: what memory the host can read, what
+was given back or came back late, and what is not known, each with its reason.
+The total and the lines about sharing need an AMD SEV-SNP guest that is not on
+Hyper-V. See [what the host can read](shared.md).
+
 The assessment now opens with the total: how much of its mapped memory an AMD
 SEV-SNP guest shares with the host at the end of a recording that selected
 `census`. When the evidence does not carry the number, the row says why and

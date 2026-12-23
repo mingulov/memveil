@@ -19,6 +19,7 @@ mod observations;
 // which collides with this directory module by design.
 #[allow(clippy::module_inception)]
 pub mod render;
+pub(crate) mod shared;
 pub mod text;
 
 pub use crate::model::report::REPORT_SCHEMA_VERSION;

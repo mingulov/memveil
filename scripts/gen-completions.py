@@ -32,10 +32,12 @@ identical.
 import os
 import sys
 
-FROZEN_VERBS = ("record", "report", "compare", "profile", "activity", "top",
-                "doctor", "qualify", "bind-profile", "help", "version")
+FROZEN_VERBS = ("shared", "record", "report", "compare", "profile", "activity",
+                "top", "doctor", "qualify", "bind-profile", "help", "version")
 FROZEN_TOP_FLAGS = ("--help", "--version", "-h")
 FROZEN_FLAGS = {
+    "shared": ("--after", "--duration", "--format", "--help", "--output",
+               "--strict", "-h"),
     "record": ("--bridge", "--capability", "--cp-object",
                "--device", "--duration", "--exercise-sev-guest", "--help", "--host-object",
                "--host-profile", "--journal-callers",
@@ -77,6 +79,7 @@ FROZEN_FLAGS = {
                      "-h"),
 }
 FROZEN_FORMAT_VALUES = {
+    "shared": ("text", "json"),
     "report": ("text", "json", "markdown", "conversion-timing", "virtio-hook-mix", "source-quality"),
     "compare": ("text", "json"),
     "profile": ("text", "json"),
@@ -91,6 +94,7 @@ FROZEN_NOVALUE_FLAGS = ("--assessment", "--explain", "--help", "--allow-partial"
 # is what the drift guard pins.
 _ZSH_DESC = {
     "-h": "show help",
+    "--after": "seconds to record after the command ended",
     "--assessment": "summarize the guest evidence and remaining questions",
     "--allow-partial": "drop a truncated final record",
     "--bins": "number of equal time bins",

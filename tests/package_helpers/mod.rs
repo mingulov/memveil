@@ -53,7 +53,7 @@ pub const BPF_OBJECTS: [&str; 12] = [
 /// directories, and format-only files. The single source both the .deb
 /// and the .rpm fixed-set gates consume, so the two formats cannot
 /// drift (the .rpm maps each entry to its /-rooted form).
-pub const FHS_FIXED_FILES: [&str; 70] = [
+pub const FHS_FIXED_FILES: [&str; 71] = [
     "usr/bin/memveil",
     "usr/lib/memveil/swiotlb_attempt.bpf.o",
     "usr/lib/memveil/swiotlb_lifecycle.bpf.o",
@@ -113,6 +113,7 @@ pub const FHS_FIXED_FILES: [&str; 70] = [
     "usr/share/memveil/docs/examples/exposure/seeded-sharing/live-leg-receipt.md",
     "usr/share/memveil/docs/examples/exposure/seeded-sharing/policy.json",
     "usr/share/man/man1/memveil.1",
+    "usr/share/man/man1/memveil-shared.1",
     "usr/share/man/man1/memveil-record.1",
     "usr/share/man/man1/memveil-report.1",
     "usr/share/man/man1/memveil-compare.1",
