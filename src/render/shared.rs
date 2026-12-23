@@ -552,7 +552,7 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         "no-encrypted-pages-seen" => "no page is marked as encrypted, so the mark says nothing",
         "table-full" => "more ranges or calls than the recorder can follow",
         "records-lost" => "some calls were lost",
-        "call-start-unknown" => "a call was already running when recording started",
+        "call-start-unknown" => "the start of a call was not recorded",
         "call-at-the-window-edge" => "a call was running when recording started or ended",
         "page-count-invalid" => "a call named an impossible number of pages",
         "overlapping-operations" => "two calls changed the same pages at the same time",

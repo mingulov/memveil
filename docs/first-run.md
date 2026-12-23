@@ -240,7 +240,8 @@ Any gap makes a row `unknown` with the reason and no number:
 | Reason | Meaning |
 |---|---|
 | `records-lost`, `table-full` | Not every call was recorded. |
-| `call-start-unknown`, `call-at-the-window-edge` | A call was running when recording started or ended. |
+| `call-start-unknown` | The start of a call was not recorded, for example because it was already running. |
+| `call-at-the-window-edge` | A call was running when recording started or ended. |
 | `overlapping-operations` | Two calls named the same page at the same time, so their order is unknown. |
 | `share-failed` | A share failed. The kernel may have shared some of its pages. |
 | `failed-call` | A return failed, and the kernel may have taken back some of its pages. |
