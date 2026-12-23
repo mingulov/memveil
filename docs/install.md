@@ -88,7 +88,7 @@ Uninstall and confirm nothing remains:
                                # all absent
 
 
-Versions up to 0.6.0 could keep files of `memveil qualify` in
+Versions up to 0.6.0 could keep files of the `qualify` verb in
 `/var/lib/memveil/receipts`. Nothing reads them now. An upgrade
 or a removal leaves them there; you can delete `/var/lib/memveil`.
 
