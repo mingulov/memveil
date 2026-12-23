@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import ExitStack
+from unittest.mock import Mock, patch
 
 SCRIPT = Path(__file__).resolve().parents[2] / "examples/ordinary-observations/snapshot-control.py"
 MAPPING = "mapping-inventory-scan"
@@ -42,6 +43,28 @@ def native():
 
 
 class NativeSnapshotControl(unittest.TestCase):
+    def test_waits_two_minutes_for_ready_and_not_for_a_dead_recorder(self):
+        module = runpy.run_path(str(SCRIPT))
+        wait = module["await_ready"]
+        clock = [0]
+        def after(seconds, ends=None):
+            """What the helper gets when ready comes, or the recorder ends, that late."""
+            clock[0] = 0
+            record = Mock(poll=lambda: 3 if ends is not None and clock[0] >= ends * N else None)
+            def ready(_path):
+                return ("id", 1) if clock[0] >= seconds * N else None
+            with patch.dict(wait.__globals__, now=lambda: clock[0], read_ready=ready), \
+                    patch("time.sleep", lambda _s: clock.__setitem__(0, clock[0] + N)):
+                try:
+                    return wait(record, "unused")
+                except ValueError:
+                    return None
+        self.assertEqual(after(100)[0], ("id", 1))
+        self.assertIsNone(after(130))
+        self.assertLess(clock[0], 125 * N)
+        self.assertIsNone(after(100, ends=5))
+        self.assertLess(clock[0], 10 * N)
+
     def setUp(self):
         self.assertTrue(SCRIPT.is_file(), "the opt-in snapshot boundary control is missing")
         self.module = runpy.run_path(str(SCRIPT))

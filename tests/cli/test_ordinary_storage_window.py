@@ -141,6 +141,28 @@ fi
 
 
 class OrdinaryStorageWindow(unittest.TestCase):
+    def test_waits_two_minutes_for_ready_and_not_for_a_dead_recorder(self):
+        module = runpy.run_path(str(SCRIPT))
+        wait = module["wait_ready"]
+        clock = [0]
+        def after(seconds, ends=None):
+            """What the helper gets when ready comes, or the recorder ends, that late."""
+            clock[0] = 0
+            record = Mock(poll=lambda: 3 if ends is not None and clock[0] >= ends * 1_000_000_000 else None)
+            def ready(_path):
+                return ("id", 1) if clock[0] >= seconds * 1_000_000_000 else None
+            with patch.dict(wait.__globals__, now=lambda: clock[0], ready_from=ready), \
+                    patch("time.sleep", lambda _s: clock.__setitem__(0, clock[0] + 1_000_000_000)):
+                try:
+                    return wait(record, "unused")
+                except ValueError:
+                    return None
+        self.assertEqual(after(100)[0], ("id", 1))
+        self.assertIsNone(after(130))
+        self.assertLess(clock[0], 125 * 1_000_000_000)
+        self.assertIsNone(after(100, ends=5))
+        self.assertLess(clock[0], 10 * 1_000_000_000)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

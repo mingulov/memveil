@@ -190,8 +190,9 @@ substitution step is needed.
            --capability attempt-trace,mapping-lifecycle,copy-actual \
            >/tmp/rec/record.out 2>/tmp/rec/record.err &
        REC=$!
-       for _ in $(seq 1 60); do
+       for _ in $(seq 1 120); do
            grep -q "ready session=" /tmp/rec/record.out && break
+           kill -0 "$REC" 2>/dev/null || break
            sleep 1
        done
        grep "ready session=" /tmp/rec/record.out
