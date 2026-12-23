@@ -61,7 +61,7 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 | `GIVEN BACK LATE` | Memory shared before the command ended and returned after it. The delay lies between the two times; with several ranges it is the longest one. `at least` and a second line stand there when a call ran just as the command ended: see below. | That the command shared it. Any part of the guest can. |
 | `COMMAND` | How the command ended. This is the only line that is not in the capture. | |
 | `DISKS` | Mounted filesystems and swap without dm-crypt below them. | Whether something above encrypts, such as fscrypt or ZFS. See [first run](first-run.md#which-disks-can-the-host-read). |
-| `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. |
+| `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. `no range with a known label is listed` does not mean that there is no device memory. |
 
 ### Late, or just at the end
 

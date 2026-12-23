@@ -16,6 +16,8 @@ SEV-SNP guest shares with the host at the end of a recording with `census`, or
 the reason there is no total. It splits the total into the I/O bounce pool, the
 DMA pools, the kernel image's decrypted section and the rest, or says why it
 does not. Other guests are not supported there yet.
+A complete sweep of `/proc/iomem` without a known device label is now a zero in
+`mmio-extents`; a masked or empty file stays unknown.
 See [first run](docs/first-run.md).
 
 Recordings with `object-lifetimes` keep an exact account of memory shared and
@@ -39,6 +41,7 @@ sample could be labelled from callers further up. One that cannot be proved is n
 `memveil report --since OLD NEW` says what changed between two recordings of one
 guest: platform, kernel, configuration, shared total and sharers. Each part is
 judged on its own and is `unknown` with a reason when it cannot be compared.
+Without a total the size of the bounce pool comes from the pool samples.
 Recordings with an exposure source now store the CPU family, the hypervisor, RAM
 in whole GiB, four kernel settings, the names of all loaded modules and the
 kinds of devices; see [privacy](docs/privacy.md). `compare` no longer withholds

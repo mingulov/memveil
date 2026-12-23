@@ -3,7 +3,9 @@
 //! its own: a gap in one withholds that part only.
 use super::shared_total::{SharedTotal, closing_row, identified_snp, pool_pages, total_of};
 use super::sharing::{FAILED_CALL, SOURCE, all_doubtful, kept_pages, settled};
+use crate::capture::pools::POOL_SWIOTLB_POOL_ID;
 use crate::model::{
+    event::Event,
     fingerprint::{Config, Fingerprint, GuestFacts, Kernel, NOT_SET, Platform},
     session::Session,
     sharing::{NAMED, Sharer, UNKNOWN},
@@ -12,6 +14,28 @@ use crate::render::assessment::size_text;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PAGE_BYTES: u64 = 4096;
+
+/// Size of the default bounce pool in the samples of one recording.
+#[derive(Default)]
+pub(crate) struct PoolSize(Option<Option<u64>>);
+
+impl PoolSize {
+    pub(crate) fn add(&mut self, event: &Event) {
+        if event.kind != "pool_sample" || event.pool.pool_id != POOL_SWIOTLB_POOL_ID {
+            return;
+        }
+        let size = event.pool.has_capacity.then_some(event.pool.capacity_bytes);
+        self.0 = Some(match self.0 {
+            Some(before) if before != size => None,
+            _ => size,
+        });
+    }
+
+    /// `None` without a sample, or unless all say the same.
+    pub(crate) fn bytes(&self) -> Option<u64> {
+        self.0.flatten()
+    }
+}
 
 /// One change, or something that could not be compared beside the changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,8 +119,12 @@ impl Part {
 
 /// Compare two sessions whose seals the caller has checked. `Err` when they
 /// are not recordings of one kind of guest, count in different units, or are
-/// given in the wrong order.
-pub(crate) fn changes(old: &Session, new: &Session) -> Result<Changes, &'static str> {
+/// given in the wrong order. `sampled` are both sizes of [`PoolSize`].
+pub(crate) fn changes(
+    old: &Session,
+    new: &Session,
+    sampled: [Option<u64>; 2],
+) -> Result<Changes, &'static str> {
     let (a, b) = (fingerprint(old), fingerprint(new));
     let platform = platform(&a.platform, &b.platform)?;
     same_units(old, new)?;
@@ -108,7 +136,7 @@ pub(crate) fn changes(old: &Session, new: &Session) -> Result<Changes, &'static 
     Ok(Changes {
         platform,
         kernel: kernel(&a.kernel, &b.kernel),
-        config: config(old, new, &a.config, &b.config),
+        config: config(old, new, &a.config, &b.config, sampled),
         total: total(old, new),
         sharers: sharers(old, new),
     })
@@ -248,7 +276,13 @@ fn kernel(old: &Kernel, new: &Kernel) -> PartChange {
     part.verdict()
 }
 
-fn config(old_session: &Session, new_session: &Session, old: &Config, new: &Config) -> PartChange {
+fn config(
+    old_session: &Session,
+    new_session: &Session,
+    old: &Config,
+    new: &Config,
+    sampled: [Option<u64>; 2],
+) -> PartChange {
     let mut part = Part::default();
     let recorded = [old_session, new_session]
         .iter()
@@ -259,15 +293,18 @@ fn config(old_session: &Session, new_session: &Session, old: &Config, new: &Conf
             "guest-facts-not-recorded",
         );
     }
-    match (old.pool_bytes, new.pool_bytes) {
-        (Some(a), Some(b)) => {
+    // Both from the same source: two sources can count in different ways.
+    let swept = old.pool_bytes.zip(new.pool_bytes);
+    let [before, after] = sampled;
+    match swept.or(before.zip(after)) {
+        Some((a, b)) => {
             let (a, b) = (a / PAGE_BYTES, b / PAGE_BYTES);
             if let Some(text) = change(a, b) {
                 let text = format!("I/O bounce pool: {text}");
                 part.add("bounce-pool-size", text, sizes(a, b));
             }
         }
-        _ => part.gap("I/O bounce pool size", "bounce-pool-size-not-recorded"),
+        None => part.gap("I/O bounce pool size", "bounce-pool-size-not-recorded"),
     }
     if !recorded {
         return part.verdict();

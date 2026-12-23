@@ -5,7 +5,7 @@ use super::report::{
     EXIT_INCOMPLETE, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, sanitize_diagnostic,
     split_flag_eq_bytes, write_stderr,
 };
-use crate::analysis::changes::changes;
+use crate::analysis::changes::{PoolSize, changes};
 use crate::capture::reader::{default_limits, read_capture_os};
 use crate::model::session::Session;
 use crate::platform::stdout::write_stdout;
@@ -25,11 +25,15 @@ pub(crate) fn wanted(args: &[OsString]) -> bool {
     args.iter().any(is)
 }
 
+/// A recording and the size of its bounce pool by [`PoolSize`].
+pub(crate) type Loaded = (Session, Option<u64>);
+
 /// Read a whole finished recording and check its seals.
-pub(crate) fn load(dir: &OsStr) -> Result<Session, String> {
+pub(crate) fn load(dir: &OsStr) -> Result<Loaded, String> {
     let mut reader = read_capture_os(dir, false, default_limits()).map_err(|e| e.message)?;
+    let mut pool = PoolSize::default();
     while reader.has_more().map_err(|e| e.message)? {
-        reader.next_event().map_err(|e| e.message)?;
+        pool.add(&reader.next_event().map_err(|e| e.message)?);
     }
     let whole = reader.session.finalized && !reader.partial && !reader.checkpoint_prefix;
     if !whole || !reader.integrity_verified {
@@ -38,7 +42,7 @@ pub(crate) fn load(dir: &OsStr) -> Result<Session, String> {
     if !reader.commitment_verified {
         return Err("the recording has no verified metadata seal".into());
     }
-    Ok(std::mem::take(&mut reader.session))
+    Ok((std::mem::take(&mut reader.session), pool.bytes()))
 }
 
 struct Options {
@@ -101,15 +105,15 @@ pub(crate) fn run(args: &[OsString]) -> i64 {
         Ok(options) => options,
         Err(message) => return refused(&message),
     };
-    let old = match load(&options.old) {
-        Ok(session) => session,
+    let (old, old_pool) = match load(&options.old) {
+        Ok(loaded) => loaded,
         Err(why) => return refused(&format!("cannot read the earlier capture: {why}")),
     };
-    let new = match load(&options.new) {
-        Ok(session) => session,
+    let (new, new_pool) = match load(&options.new) {
+        Ok(loaded) => loaded,
         Err(why) => return refused(&format!("cannot read the later capture: {why}")),
     };
-    let found = match changes(&old, &new) {
+    let found = match changes(&old, &new, [old_pool, new_pool]) {
         Ok(found) => found,
         Err(why) => {
             return refused(&format!(

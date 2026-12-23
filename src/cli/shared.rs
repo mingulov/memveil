@@ -4,7 +4,7 @@
 //! It starts `memveil record` and the command, and reads everything on the
 //! screen from the finished capture, except how the command ended.
 
-use crate::analysis::changes::changes;
+use crate::analysis::changes::{PoolSize, changes};
 use crate::analysis::engine::Analyzer;
 use crate::analysis::first_run::sealed;
 use crate::capture::child::{
@@ -17,7 +17,7 @@ use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INCOMPLETE, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL,
     sanitize_diagnostic, write_capture_location, write_stderr,
 };
-use crate::cli::since;
+use crate::cli::since::{self, Loaded};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::model::session::Session;
 use crate::platform::clock::MonoClock;
@@ -536,14 +536,16 @@ fn record(
 
 /// Read the finished capture. Another user can own the directory above it,
 /// so it counts only when it is the recording of this run.
-fn read_back(output: &str, session_id: &str) -> Result<(Report, Session), String> {
+fn read_back(output: &str, session_id: &str) -> Result<(Report, Loaded), String> {
     let mut reader = read_capture(output, true, default_limits()).map_err(|e| e.message)?;
     if reader.session.session_id != session_id {
         return Err("another recording is at the output now".to_string());
     }
     let mut analyzer = Analyzer::with_lifetime_threshold(reader.session.clone(), None);
+    let mut pool = PoolSize::default();
     while reader.has_more().map_err(|e| e.message)? {
         let event = reader.next_event().map_err(|e| e.message)?;
+        pool.add(&event);
         analyzer.consume(&event).map_err(|e| e.message)?;
     }
     let mut rep = analyzer
@@ -562,7 +564,7 @@ fn read_back(output: &str, session_id: &str) -> Result<(Report, Session), String
         reader.session.has_commitment,
         reader.commitment_verified,
     );
-    Ok((rep, reader.session.clone()))
+    Ok((rep, (reader.session.clone(), pool.bytes())))
 }
 
 fn refused(message: &str, code: i64) -> i64 {
@@ -712,13 +714,13 @@ fn is_denied(dir: &str) -> bool {
 }
 
 /// Read and check the recording to compare with, as the user who asks.
-fn earlier(dir: &str) -> Result<Option<Session>, String> {
+fn earlier(dir: &str) -> Result<Option<Loaded>, String> {
     if dir.is_empty() {
         return Ok(None);
     }
     with_access_of_caller(|caller| {
         let why = match since::load(dir.as_ref()) {
-            Ok(session) => return Ok(Some(session)),
+            Ok(loaded) => return Ok(Some(loaded)),
             Err(why) => why,
         };
         match caller {
@@ -732,9 +734,10 @@ fn earlier(dir: &str) -> Result<Option<Session>, String> {
 
 /// Add what changed. Returns whether the two can be compared, or true when
 /// this recording did not finish: that is its own fault, not of the pair.
-fn add_since(screen: &mut Screen, old: &Session, new: &Session, finished: bool) -> bool {
+fn add_since(screen: &mut Screen, old: &Loaded, new: &Loaded, finished: bool) -> bool {
+    let ((old, old_pool), (new, new_pool)) = (old, new);
     let (why, words) = if finished {
-        match changes(old, new) {
+        match changes(old, new, [*old_pool, *new_pool]) {
             Ok(found) => {
                 screen.lines.extend(facts(&found, old, new));
                 screen.since = Some(block(&found, old, new));
@@ -763,8 +766,8 @@ fn exit_code(screen: &Screen, comparable: bool, strict: bool) -> i64 {
 }
 
 /// Print the screen of a finished recording.
-fn show(options: &Options, ran: Ran, earlier: Option<&Session>) -> i64 {
-    let (rep, session) = match read_back(&options.output, &ran.session_id) {
+fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> i64 {
+    let (rep, loaded) = match read_back(&options.output, &ran.session_id) {
         Ok(pair) => pair,
         Err(why) => {
             return refused(
@@ -773,12 +776,13 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Session>) -> i64 {
             );
         }
     };
-    let mut screen = screen(&rep, &session);
+    let session = &loaded.0;
+    let mut screen = screen(&rep, session);
     // The command can have left the cursor in the middle of a line.
     let gap = if ran.command.is_some() { "\n" } else { "" };
-    add_run(&mut screen, ran.command, is_root(), &session);
-    let finished = sealed(&rep, &session);
-    let comparable = earlier.is_none_or(|old| add_since(&mut screen, old, &session, finished));
+    add_run(&mut screen, ran.command, is_root(), session);
+    let finished = sealed(&rep, session);
+    let comparable = earlier.is_none_or(|old| add_since(&mut screen, old, &loaded, finished));
     let under_sudo = is_root() && std::env::var_os("SUDO_UID").is_some();
     screen
         .lines
@@ -967,7 +971,8 @@ mod tests {
             lines: vec![Fact::known("guest", "x")],
             since: None,
         };
-        let comparable = add_since(&mut screen, old, new, finished);
+        let whole = |s: &Session| (s.clone(), None);
+        let comparable = add_since(&mut screen, &whole(old), &whole(new), finished);
         let code = |strict| exit_code(&screen, comparable, strict);
         let codes = (code(false), code(true));
         (screen, codes.0, codes.1)
