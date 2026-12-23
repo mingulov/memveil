@@ -80,7 +80,7 @@ use crate::platform::narrow::{
 use crate::platform::profiles::{
     BUFFERS_EVENTS_ONLY_PROFILE, Profile, ProfileHook, explicit_profile, hook_site_paths_agree,
     load_profiles, named_profile, select_attempt_hook, select_profile, tracing_gap,
-    verify_live_interfaces,
+    under_named_profile, verify_live_interfaces,
 };
 use crate::platform::reader::{open_evidence_reader, read_evidence, read_host_file, readlink_self};
 use crate::platform::runtime::{discover_bridge, discover_object, embedded_object, live_uids};
@@ -430,6 +430,13 @@ fn refuse_scan_live(reason: String, code: &str, unknown: bool) -> ScanDecision {
         fix,
         ..Default::default()
     }
+}
+
+/// [`refuse_scan_live`] under a profile that the user named.
+fn refuse_named_live(reason: &str, code: &str, unknown: bool) -> ScanDecision {
+    let mut out = refuse_scan_live(under_named_profile(reason), code, unknown);
+    out.fix = under_named_profile(&out.fix);
+    out
 }
 
 /// Last path component: refusal reasons leak no layout.
@@ -1860,8 +1867,8 @@ pub fn decide_record(
                 let lt = verify_live_interfaces(root, &doc, &lt_caps);
                 if !lt.ok {
                     if want_explicit {
-                        return refuse_scan_live(
-                            format!("live check failed: {}", lt.reason),
+                        return refuse_named_live(
+                            &format!("live check failed: {}", lt.reason),
                             LIFETIMES_PROFILE_NOT_ADMITTED,
                             lt.unknown,
                         );
@@ -1877,8 +1884,8 @@ pub fn decide_record(
                 let dm = verify_live_interfaces(root, &doc, &dm_caps);
                 if !dm.ok {
                     if want_explicit {
-                        return refuse_scan_live(
-                            format!("live check failed: {}", dm.reason),
+                        return refuse_named_live(
+                            &format!("live check failed: {}", dm.reason),
                             DMA_PROFILE_NOT_ADMITTED,
                             dm.unknown,
                         );
@@ -1897,8 +1904,8 @@ pub fn decide_record(
                 if !live.ok {
                     if want_explicit {
                         if want_extra {
-                            return refuse_scan_live(
-                                format!("live check failed: {}", live.reason),
+                            return refuse_named_live(
+                                &format!("live check failed: {}", live.reason),
                                 &live.code,
                                 live.unknown,
                             );
@@ -1907,7 +1914,8 @@ pub fn decide_record(
                         out.kind = "partial".to_string();
                         out.reason = format!(
                             "explicit {} (reference, live check failed: {})",
-                            doc.profile_id, live.reason
+                            doc.profile_id,
+                            under_named_profile(&live.reason)
                         );
                         out.profile = doc;
                         apply_hook(&mut out, &admitted);
@@ -4122,6 +4130,38 @@ mod tests {
             "{}",
             decision.refusal
         );
+    }
+
+    #[test]
+    fn a_signature_refusal_under_a_named_profile_speaks_of_that_profile() {
+        let id = "linux-x86_64-7.0-reference";
+        let mut text = std::fs::read_to_string(fixture(&format!("profiles/{id}.json")))
+            .expect("packaged doc reads");
+        // Without its second spelling the profile does not fit a 7.3 kernel.
+        let start = text.find("\"signature_alt\"").expect("second spelling");
+        let end = start + text[start..].find("],").expect("end of the list") + 2;
+        text.replace_range(start..end, "");
+        let doc = crate::platform::profiles::parse_profile_bytes(text.as_bytes())
+            .expect("packaged doc parses");
+        let decision = decide_record(
+            &fixture("tests/fixtures/capabilities/kernel-38-73"),
+            &scan_kernel(),
+            &[doc],
+            id,
+            true,
+            &fixture("tests/fixtures/elf/ok.o"),
+            &fixture("tests/fixtures/elf/lc-ok.o"),
+            &fixture("tests/fixtures/elf/cp-ok.o"),
+            "mapping-lifecycle",
+        );
+        assert_eq!(
+            decision.refusal_code, "signature-mismatch",
+            "{}",
+            decision.refusal
+        );
+        let words = "so this source cannot run here with this profile";
+        assert!(decision.refusal.contains(words), "{}", decision.refusal);
+        assert!(decision.fix.contains(words), "{}", decision.fix);
     }
 
     fn packaged_snp_doc() -> crate::platform::profiles::Profile {

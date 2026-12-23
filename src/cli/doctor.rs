@@ -524,6 +524,8 @@ pub struct DoctorReport2 {
     pub verdict: String,
     /// Human verdict line.
     pub summary: String,
+    /// True when the clock of this process refuses recording.
+    pub clock_refused: bool,
     /// `passive` or `load-check`.
     pub mode: String,
     /// Kernel gate BTF facts.
@@ -570,6 +572,7 @@ impl Default for DoctorReport2 {
             denied: Vec::new(),
             verdict: "unavailable".to_string(),
             summary: String::new(),
+            clock_refused: false,
             mode: "passive".to_string(),
             btf: BtfFacts {
                 state: String::new(),
@@ -2455,6 +2458,7 @@ fn apply_record_clock_preflight(
     };
     out.verdict = "unavailable".to_string();
     out.summary = format!("unavailable: {reason}");
+    out.clock_refused = true;
 }
 
 /// Most swap-branch notes per report; more collapse into one truncation note.
@@ -2882,9 +2886,10 @@ fn pasteable(path: &str) -> bool {
 /// observe. A privilege-only failure, or an unknown row from unprivileged
 /// evidence, does not: sudo overcomes it. Ready reports carry no next step.
 /// The example is named only where it exists: a program downloaded alone
-/// has none.
+/// has none. A refused clock has no next step: `shared` would refuse for
+/// it too.
 fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
-    if rep.verdict != "unavailable" {
+    if rep.verdict != "unavailable" || rep.clock_refused {
         return None;
     }
     let replay = if rep.example.is_empty() {
@@ -3825,6 +3830,73 @@ mod tests {
             swapped.profile_reason,
             "profile test-second covers this identity but identity mismatch: format"
         );
+    }
+
+    #[test]
+    fn doctor2_does_not_blame_the_kernel_for_the_request() {
+        use super::{BUFFERS_PROFILE_NOT_ADMITTED, DMA_PROFILE_NOT_ADMITTED};
+        // A profile of the user's that declares a path without all of its hooks.
+        let tmp = TestDir::create("memveil-doctor-wrong").expect("scratch");
+        let renamed = |id: &str| {
+            let text = std::fs::read_to_string(format!("{}/explicit/{id}.json", profiles_dir()))
+                .expect("profile reads");
+            let path = tmp.path().join(format!("mine-{id}.json"));
+            std::fs::write(&path, text.replace(id, "mine")).expect("write");
+            path.to_str().expect("utf-8").to_string()
+        };
+        let page = "linux-x86-64-dma-page-coherent";
+        let events = "linux-7.0.14-x86-buffers-events-only";
+        let (wrong_dma, wrong_buffers) = (renamed(page), renamed(events));
+        // Mixed requests with a limited profile, then wrong profiles: the
+        // kernel is not at fault in any of them.
+        for (caps, profile, id, code) in [
+            (
+                "dma-paths,mapping-lifecycle",
+                page,
+                "mapping-lifecycle",
+                DMA_PROFILE_NOT_ADMITTED,
+            ),
+            (
+                "shared-buffers,mapping-lifecycle",
+                events,
+                "mapping-lifecycle",
+                BUFFERS_PROFILE_NOT_ADMITTED,
+            ),
+            (
+                "dma-paths",
+                wrong_dma.as_str(),
+                "dma-paths",
+                DMA_PROFILE_NOT_ADMITTED,
+            ),
+            (
+                "shared-buffers",
+                wrong_buffers.as_str(),
+                "shared-buffers",
+                BUFFERS_PROFILE_NOT_ADMITTED,
+            ),
+        ] {
+            let mut opts = doctor2_opts(
+                fx("ready-validated"),
+                profiles_dir(),
+                caps,
+                &elf("ok.o"),
+                &elf("lc-ok.o"),
+                &elf("cp-ok.o"),
+            );
+            opts.profile = profile.to_string();
+            opts.has_profile = true;
+            let rep = assess_doctor(&opts);
+            let row = rep.caps.iter().find(|c| c.id == id).expect("row");
+            assert_eq!(row.reason_code, code, "{}", row.reason);
+            assert!(
+                row.remedy.contains(
+                    "the reason says why. Without --profile, memveil picks a profile itself"
+                ),
+                "{caps} {profile}: {} / {}",
+                row.reason,
+                row.remedy
+            );
+        }
     }
 
     #[test]
@@ -6453,7 +6525,10 @@ mod tests {
             assert_eq!(result.summary, format!("unavailable: {reason}"));
             assert_eq!(result.caps, ready.caps);
             assert!(render_doctor_json2(&result).contains(reason));
-            assert!(render_doctor_text2(&result).contains(reason));
+            let text = render_doctor_text2(&result);
+            assert!(text.contains(reason));
+            // The suggested command would refuse for the same clock.
+            assert!(!text.contains("next: "), "{text}");
         }
         let mut fixture = ready.clone();
         fixture.origin = "fixture".to_string();
