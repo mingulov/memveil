@@ -92,7 +92,7 @@ Every download now holds the same static program:
   `memveil-VERSION-linux-x86_64-musl.tar.gz`.
 - The program runs on any 64-bit x86 CPU; the packages no longer ask for
   x86-64-v3.
-- The RPM is in format 4 with SHA-256 digests, so Enterprise Linux 8 and
+- The RPM is in format 4 with SHA-256 digests, so Enterprise Linux 9 and
   newer read it without extra tools.
 - The single file `memveil-VERSION-linux-x86_64-musl` works on its own:
   download it, `chmod +x`, run. `doctor`, `record`, `top` and the profile
