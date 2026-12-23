@@ -17,6 +17,9 @@ and `page-table-check`, which compares the calls with the page tables when
 `census` is recorded too. It replaces a check that counted calls and could
 report a difference where there was none. Any gap in the evidence makes a row
 `unknown` with the reason. Page numbers stay in memory and are never stored.
+`not-given-back` lists the kernel functions and modules that shared what is still
+shared, and says when such a module is no longer loaded. A name in doubt is
+`unknown` with a reason. Captures store these names, never an address or offset.
 
 The direct-map sweep refuses when the kernel masks `/proc/iomem`. It used to
 sweep 1 GiB and call the result complete. It now covers exactly the RAM span,

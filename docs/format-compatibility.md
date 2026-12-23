@@ -41,7 +41,8 @@ those three formats in place, so the 0.5.0 binary refuses a capture that
 carries the label; captures without it are unchanged in both directions.
 Their exposure block also has an optional `sharing` section, written by
 recordings with `object-lifetimes`: how many pages were shared, which of them
-were returned and when, and whether the page tables agree. It was added in place
+were returned and when, which function and module shared them, and whether the
+page tables agree. It was added in place
 too, so an older binary refuses a capture that carries it; captures without it
 are unchanged. The metadata commitment covers it.
 A field that belongs to another version is refused. Reports are output only;

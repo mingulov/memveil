@@ -4630,6 +4630,21 @@ def test_sharing_section_schema(version):
     assert exposure["properties"]["sharing"] == {"$ref": "#/$defs/sharing"}
     assert "sharing" not in exposure["required"]
     first = section["ranges"][0]
+    named = {"function": "snp_msg_alloc", "module": "sev-guest_2",
+             "module_loaded_at_end": False, "reason": "named"}
+    unnamed = {"function": "unknown", "module": None,
+               "module_loaded_at_end": None, "reason": "stack-too-deep"}
+    for sharer in (named, unnamed):
+        check.validate(dict(section, ranges=[dict(first, sharer=sharer)]))
+    for change in ({"function": "f-g"}, {"function": "0x10"},
+                   {"function": "f\x1b"}, {"function": "f" * 129},
+                   {"function": None}, {"module": "m.n"},
+                   {"module": "m" * 65}, {"module": ""},
+                   {"module_loaded_at_end": "no"},
+                   {"reason": "deep"}, {"reason": ""},
+                   {"address": "7"}):
+        assert not check.is_valid(dict(section, ranges=[
+            dict(first, sharer=dict(named, **change))])), change
     for bad in (dict(section, start_page="7"),
                 dict(section, reason="page 7"),
                 dict(section, crosscheck_pages="+2"),

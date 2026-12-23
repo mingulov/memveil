@@ -52,7 +52,10 @@ A change to the direct-map sweep also needs
 with `--pool` in one that has an I/O bounce pool to
 find, with `--la57` on an emulated CPU with 5-level
 page tables, and with `--witness` against the count
-of an independent kernel module.
+of an independent kernel module. With `--witness`
+it also checks that a recording names that module as
+the caller of its shares: run it after a change to
+the lifetimes probe.
 
 ## Style and scope
 

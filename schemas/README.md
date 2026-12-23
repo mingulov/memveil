@@ -42,7 +42,8 @@ them and exposure captures emit them (fact lines only for
 events). Report 0.4.0 carries the observation summary and also the policy results
 when a policy was evaluated. Raw records are not duplicated by either version.
 The exposure block's optional `sharing` section holds page counts and times of
-memory shared and returned, never a page number or address.
+memory shared and returned, and names of the kernel function and module that
+shared it, never a page number, address or offset.
 The [policy reader](../docs/exposure-policy.md) accepts exposure
 policies 0.2.0 and 0.1.0. Use [policy 0.3.0](policy-v0.3.0.schema.json)
 for one directional copy cap over a whole capture.

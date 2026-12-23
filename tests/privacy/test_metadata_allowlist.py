@@ -371,6 +371,26 @@ def audit_buffers_user_reads(code):
               site.strip()[:80])
 
 
+def lifetimes_stack(code):
+    # The caller's stack is read once and printed as symbol names without
+    # offsets (`%ps`), into a kernel map. The ring record carries a hash of
+    # that text, never a frame.
+    stacks = len(re.findall(r"bpf_get_stack\s*\(", code))
+    prints = len(re.findall(r"bpf_snprintf\s*\(", code))
+    formats = re.findall(r'b"(%[^"]*)"', code)
+    return (stacks, prints, formats) == (1, 1, ["%ps\\0"])
+
+
+def audit_lifetimes_stack(code):
+    check("bpf-lifetimes-stack", lifetimes_stack(code))
+    for old, new in (("%ps", "%pS"), ("%ps", "%px"),
+                     ("bpf_get_stack(", "bpf_get_stack(x); bpf_get_stack("),
+                     ("bpf_snprintf(", "bpf_snprintf(x); bpf_snprintf(")):
+        mutant = code.replace(old, new)
+        check("bpf-lifetimes-stack-sensitivity",
+              mutant != code and not lifetimes_stack(mutant), new)
+
+
 # Three host-facing producers, reviewed as guest-side metadata only. In
 # particular no GHCB page, VE argument, VMBus payload/GUID, raw IDs or address
 # is covered. This pins source inventory, not verifier or hardware approval.
@@ -694,7 +714,9 @@ def main():
     # page of each range crosses the ring with tokens,
     # generations, counts, timestamps, and results. Page
     # and base stay in process memory while recording:
-    # never stored, logged, or shown. The dma
+    # never stored, logged, or shown. A program of its own
+    # takes the caller's stack of a share, which is no read
+    # site here: the stack audit above pins it. The dma
     # bin reads queue-identity words (vdev/queue
     # indices at host-resolved tabled offsets) through
     # five checked width reads; pairing keys stay in
@@ -746,6 +768,8 @@ def main():
             audit_journal_inventory(text)
         if base == "bin/shared_buffers.rs":
             audit_buffers_user_reads(strip_line_comments(text))
+        if base == "bin/lifetimes.rs":
+            audit_lifetimes_stack(strip_line_comments(text))
         for token in FORBIDDEN_BPF:
             if base == "bin/shared_buffers.rs" \
                     and token == "bpf_probe_read_user":
