@@ -36,7 +36,7 @@ Analysis and replay must not import collection or live environment readers. No G
 
 ## Kernel and probe rules
 
-- Supported collection: the live checks decide, never the release; qualification ceiling 7.3, BTF required. Never add a kernel-version gate: probe the running kernel, since distribution kernels backport interfaces. Help, version, passive diagnostics, and offline reporting do not require collection privileges.
+- Supported collection: the live checks decide, never the release; qualification ceiling 7.4, BTF required. Never add a kernel-version gate: probe the running kernel, since distribution kernels backport interfaces. Help, version, passive diagnostics, and offline reporting do not require collection privileges.
 - A release string does not prove support. Record exact source/config/BTF/event layout, hook signatures, parameter/return semantics, successful attachment, and validation evidence. Keep availability, attachment, and semantic qualification distinct.
 - Prefer semantic tracepoints for attempts and validated fentry/fexit or other justified kernel hooks for lifecycle data. `uprobe_multi` is a userspace-function attachment mechanism, not a DMA probe substitute.
 - Use bounded maps, explicit exhaustion/loss accounting, bounded records and loops, and allowlisted metadata reads. Do not silently evict correctness state with an LRU map.

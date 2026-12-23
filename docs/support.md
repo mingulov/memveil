@@ -382,7 +382,7 @@ preflight notes.
 ## Kernel generations
 
 Supported collection: the live checks decide, never the
-release; qualification ceiling 7.3, BTF required. Mainline
+release; qualification ceiling 7.4, BTF required. Mainline
 passes attempt-trace from 6.0 and mapping-lifecycle and
 copy-actual from 6.11; kernels with backported interfaces
 pass earlier (RHEL 9-family 5.14 kernels record all three
@@ -409,12 +409,53 @@ way it skips the attempt hook, then reads whether the skip was counted
 (`attempt.loss_check`).
 Counts are exact only when it was; otherwise they are a lower bound
 and the quality rows say so. Mainline counts these skips from 6.7.
-7.3 is a qualification ceiling, not a code refusal ceiling.
+7.4 is a qualification ceiling, not a code refusal ceiling.
 Kernels above
 it still need live semantic admission, and never become support claims
 without exact-artifact booted evidence. The conversion journal requires BTF;
 its production profile admits only with matching runtime
 evidence.
+
+The results below come from different builds, and each table
+names its own: the released Linux 7.3 and 7.4 ran with a
+development build of 0.6.1, the older rows with 0.2.0 or
+0.1.0. No row says anything about another build.
+
+### Linux 7.3 and 7.4
+
+Booted 2026-12-24 with a development build of 0.6.1 (source
+`8b77a379` plus the new rows, binary sha256
+`02c7b9b24bc4f6f27b95857f7562c1af05f3f3a72860578ede7f70a198caafd3`),
+bpftrace 0.26.0 and bpftool 7.7.0. 7.2 ran as the control for
+these tool versions. The kernels are the archive builds named in
+`tests/vm/kernels.lock.json`. An independent bpftrace program
+counted the same calls: `EXACT` means equal counts, and
+`SHORT-COVERED` is explained below.
+
+| Lock id | Booted release | attempt-trace | mapping-lifecycle | copy-actual | Row |
+| --- | --- | --- | --- | --- | --- |
+| 7.2 | 7.2.6-070206-generic | available | available | available | PASS (partial, loss 58: map and copy SHORT-COVERED) |
+| 7.3.0 | 7.3.0-070300-generic | available | available | available | PASS (partial, loss 79: map SHORT-COVERED) |
+| 7.3 | 7.3.11-070311-generic | available | available | available | PASS (partial, loss 26: map SHORT-COVERED) |
+| 7.4 | 7.4.0-070400-generic | available | available | available | PASS (partial, loss 31: map SHORT-COVERED), see below |
+
+The other channels were EXACT, every missing event was declared
+as loss, and the bytes agreed with the block device.
+
+7.4 booted four times and passed twice. One boot failed on the
+short recording under overload, which declares unknown loss: it
+held no sync record. The copy hook is attached about half a
+second before the sync hook, and at about 200,000 copies a second
+the reader did not get past that time. 7.3.0 kept its first sync
+record late for the same reason. The other boot passed every
+other check, but the VM did not power off at the end; the cause
+is not known.
+
+The hooks and the tracepoint fields that MemVeil reads are the
+same in 7.3.0, 7.3.11 and 7.4, in the source and in the types of
+the booted kernels.
+
+### Rows of the 0.2.0 build
 
 Booted 2026-11-23 with the sealed 0.2.0 build
 (seal `08bdeaed2e8646c28b1a6dda760ae9071f603816ab8e219600cb465749b890c9`,
@@ -472,11 +513,12 @@ Notes:
 - Rows not listed above carry no verdict in this table:
   5.15, 6.10, 6.12, 6.12.0,
   6.12.114-rt, 6.12.114-debug, 6.18, 6.18.0, 7.1, 7.2,
-  7.3-rc3, 7.3. A later run measured all of them on
+  7.3-rc3 and the self-built 7.3.0. A later run measured all of them on
   these bytes (all PASS — see `evidence/matrix/` in the
   archive); the 0.1.0 rows for some of them sit in the
   historical appendix below and do not qualify this
-  build.
+  build. The lock no longer has 7.3-rc3; the self-built
+  7.3.0, once `7.3`, is now `7.3.0-nodyn`.
 - A positive `stop.open_mappings` count means the
   kernel never released those mappings, not that the
   product lost their unmaps; see
@@ -565,7 +607,8 @@ The table below ran the CI-built 0.1.0 `.deb` (binary
 sha256 `ae2d3c13ddad4c093317b90b0e2975cc388ff8566ae8bd4d0c13b7e9ecb2ae5e`)
 on 2026-10-24, all rows in one run with no re-boot. It is
 kept as history only: these rows do not qualify the
-sealed 0.2.0 build or any other bytes.
+sealed 0.2.0 build or any other bytes. Its `7.3` row is the
+self-built kernel that the lock now calls `7.3.0-nodyn`.
 
 | Lock id | Booted release | attempt-trace | mapping-lifecycle | copy-actual | Row |
 | --- | --- | --- | --- | --- | --- |
@@ -599,7 +642,7 @@ Historical notes (0.1.0 rows only):
   declared omits.
 - 7.3 changes one detail: `swiotlb_tbl_map_single`
   takes `attrs` as a pointer (present since rc1,
-  verified through rc3, the newest 7.3 in the lock).
+  unchanged in 7.4).
   The shipped probe never reads map-side `attrs`
   (`fexit` map ignores it; `unmap` still passes it by
   value), so the same object serves both shapes and the
@@ -610,7 +653,7 @@ Historical notes (0.1.0 rows only):
   by the same live checks. They are moving targets: a
   newer rc that changes a shape is refused fail-closed
   with the exact diff, never silently admitted.
-- Trying a 7.4 pre-alpha above the ceiling means
+- Trying a kernel above the ceiling means
   two checks: a source check (re-fetch
   mainline `kernel/dma/swiotlb.c` and the trace
   header, diff the five hooks plus the tracepoint

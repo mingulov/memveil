@@ -12,7 +12,7 @@ host read.
 
 Machine-readable requirements are in `tests/confidential/recipe.json`.
 Journal eligibility starts at Linux 6.11, with BTF required and a qualification
-ceiling of 7.3. The version alone never admits a kernel. Review the exact
+ceiling of 7.4. The version alone never admits a kernel. Review the exact
 kernel conversion wrapper, callback, partial-failure and full-range restore
 semantics before any real platform run. Inventory flags alone are insufficient.
 
