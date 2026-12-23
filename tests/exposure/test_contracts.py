@@ -4676,6 +4676,12 @@ def test_guest_facts_section_schema(version):
         "$ref": "#/$defs/guest_facts"}
     assert "guest_facts" not in exposure["required"]
     for bad in (dict(section, serial="7"),
+                dict(section, ram_class_gib="0"),
+                dict(section, cpu_family="SomebodyElse-6"),
+                dict(section, cpu_family="AuthenticAMD"),
+                dict(section, modules=["ffffffff81000000"]),
+                dict(section, modules=["0xabc"]),
+                dict(section, device_types=["ffffffff81000000"]),
                 dict(section, hypervisor="mine"),
                 dict(section, options=dict(options, root="x")),
                 dict(section, options=dict(options, iommu="secret")),

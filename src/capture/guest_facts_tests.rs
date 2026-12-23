@@ -3,7 +3,8 @@ use super::*;
 use crate::platform::{reader::open_evidence_reader, test_support::TestDir};
 
 const CPUINFO: &str = "processor\t: 0\nvendor_id\t: AuthenticAMD\ncpu family\t: 25\nmodel\t\t: 1\nflags\t\t: fpu hypervisor sev_snp\n";
-const MEMINFO: &str = "MemTotal:  3000000 kB\nDirectMap4k:   86412 kB\nDirectMap2M: 3950592 kB\nDirectMap1G:       0 kB\n";
+/// 3999 + 780000 + 200000 pages are 3.75 GiB; `Device` is not RAM.
+const ZONEINFO: &str = "Node 0, zone      DMA\n  per-node stats\n      nr_inactive_anon 0\n  pages free     3840\n        spanned  4095\n        present  3999\n        managed  3840\n        protection: (0, 2939, 3843)\n      nr_free_pages 3840\n  pagesets\n    cpu: 0\n              count:    0\nNode 0, zone    DMA32\n        present  780000\nNode 1, zone   Normal\n        present  200000\nNode 1, zone  Movable\n        present  0\nNode 1, zone   Device\n        present  9000000\n";
 const MODULES: &str = "sev_guest 24576 0 - Live 0x0000000000000000\nena 135168 0 - Live 0xffffffffc0a00000 (OE)\nold 1 0 - Unloading 0x0\n";
 
 struct Guest(TestDir);
@@ -18,7 +19,7 @@ impl Guest {
             "40000000=40000001,4b4d564b,564b4d56,0000004d\n",
         );
         guest.put("proc/cpuinfo", CPUINFO);
-        guest.put("proc/meminfo", MEMINFO);
+        guest.put("proc/zoneinfo", ZONEINFO);
         guest.put("proc/modules", MODULES);
         guest.put(
             "proc/cmdline",
@@ -55,7 +56,6 @@ fn facts_come_from_their_files_and_nothing_else_is_kept() {
     let facts = Guest::new().read();
     assert_eq!(facts.cpu_family, "AuthenticAMD-25");
     assert_eq!(facts.hypervisor, "kvm");
-    // 3.85 GiB in the direct map; the smaller total is not used.
     assert_eq!(facts.ram_class_gib, 4);
     assert_eq!(facts.modules, ["ena", "sev_guest"]);
     assert_eq!(
@@ -82,6 +82,7 @@ fn option_text_that_is_not_documented_becomes_unknown() {
         ("note=\"a iommu=pt b\"", "not-set"),
         ("note=\"a b\" iommu=soft", "soft"),
         ("amd_iommu=off", "not-set"),
+        ("iommu=pt iommu-x=soft", "pt"),
     ] {
         guest.put("proc/cmdline", line);
         assert_eq!(guest.option("iommu"), want, "{line}");
@@ -91,11 +92,66 @@ fn option_text_that_is_not_documented_becomes_unknown() {
 }
 
 #[test]
+fn an_option_is_found_with_either_dash() {
+    let guest = Guest::new();
+    guest.put("proc/cmdline", "mem-encrypt=on mem_encrypt=off\n");
+    assert_eq!(guest.option("mem_encrypt"), "on,off");
+}
+
+#[test]
+fn only_ram_counts_for_its_size() {
+    let guest = Guest::new();
+    let size = |text: &str| {
+        guest.put("proc/zoneinfo", text);
+        guest.read().ram_class_gib
+    };
+    assert_eq!(size(ZONEINFO), 4);
+    assert_eq!(size(&ZONEINFO.replace("9000000", "0")), 4);
+    assert_eq!(size(&ZONEINFO.replace("200000", "270000")), 5);
+    let exact = "Node 0, zone Normal\n present 262144\n";
+    assert_eq!(size(exact), 1);
+    // A list that is not understood in full gives no size.
+    for (from, to) in [
+        ("262144", "x"),
+        ("262144", "-1"),
+        ("262144", "0"),
+        (
+            "262144",
+            "18446744073709551615\nNode 1, zone DMA\n present 1",
+        ),
+        ("262144", "1\n present 1"),
+        (" present 262144\n", ""),
+        ("Normal", "Other"),
+        ("Node 0, zone Normal\n", ""),
+    ] {
+        let text = exact.replace(from, to);
+        assert_ne!(text, exact);
+        assert_eq!(size(&text), 0, "{text}");
+    }
+}
+
+#[test]
+fn only_known_cpu_vendors_are_kept() {
+    let guest = Guest::new();
+    for (vendor, want) in [
+        ("GenuineIntel", "GenuineIntel-25"),
+        ("HygonGenuine", "HygonGenuine-25"),
+        ("SomebodyElse", ""),
+        ("", ""),
+    ] {
+        guest.put("proc/cpuinfo", &CPUINFO.replace("AuthenticAMD", vendor));
+        assert_eq!(guest.read().cpu_family, want);
+    }
+    guest.put("proc/cpuinfo", &CPUINFO.replace(": 25", ": 4000000000"));
+    assert_eq!(guest.read().cpu_family, "");
+}
+
+#[test]
 fn what_cannot_be_read_stays_empty() {
     let guest = Guest::new();
     guest.put(
         "meta.txt",
-        "arch=x86_64\nrelease=7.0.0-test\neuid=1000\ndenied=/proc/cpuinfo,/proc/meminfo,/proc/modules,/proc/cmdline,/sys/bus/pci/devices\n",
+        "arch=x86_64\nrelease=7.0.0-test\neuid=1000\ndenied=/proc/cpuinfo,/proc/zoneinfo,/proc/modules,/proc/cmdline,/sys/bus/pci/devices\n",
     );
     assert_eq!(guest.read(), GuestFacts::default());
     // One device that does not say what it is.

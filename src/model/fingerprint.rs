@@ -21,6 +21,8 @@ pub const NOT_PRESENT: &str = "not-present";
 pub const HYPERVISORS: [&str; 8] = [
     "none", "kvm", "hyper-v", "vmware", "xen", "tcg", "bhyve", "acrn",
 ];
+/// CPU vendors told apart.
+pub const VENDORS: [&str; 3] = ["AuthenticAMD", "GenuineIntel", "HygonGenuine"];
 /// Longest option value kept.
 const MAX_VALUE: usize = 64;
 
@@ -71,7 +73,7 @@ pub struct Platform {
     pub cpu_family: String,
     /// One of [`HYPERVISORS`].
     pub hypervisor: String,
-    /// Mapped RAM, rounded up to whole GiB; 0 was not read.
+    /// RAM, rounded up to whole GiB; 0 was not read.
     pub ram_class_gib: u64,
 }
 
@@ -130,6 +132,18 @@ pub(crate) fn plain_option(name: &str, value: &str) -> bool {
                 .all(|word| !word.is_empty() && (words.contains(&word) || number(word))))
 }
 
+/// Vendor and family number, such as `AuthenticAMD-25`.
+pub(crate) fn plain_family(name: &str) -> bool {
+    let number = |text: &str| {
+        text.len() <= 3
+            && text.bytes().all(|b| b.is_ascii_digit())
+            && (text == "0" || !text.starts_with('0'))
+            && !text.is_empty()
+    };
+    name.split_once('-')
+        .is_some_and(|(vendor, family)| VENDORS.contains(&vendor) && number(family))
+}
+
 /// Sorted, without repeats, plain names only.
 fn names(list: &[String]) -> bool {
     list.len() <= MAX_NAMES
@@ -140,8 +154,8 @@ fn names(list: &[String]) -> bool {
 impl GuestFacts {
     /// Check that nothing but allowed names and values is kept.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if !self.cpu_family.is_empty() && !plain_module(&self.cpu_family) {
-            return Err(bad("CPU family is not plain"));
+        if !self.cpu_family.is_empty() && !plain_family(&self.cpu_family) {
+            return Err(bad("unknown CPU family"));
         }
         if !self.hypervisor.is_empty() && !HYPERVISORS.contains(&self.hypervisor.as_str()) {
             return Err(bad("unknown hypervisor"));
@@ -304,7 +318,12 @@ mod tests {
         GuestFacts::example().validate().expect("allowed");
         GuestFacts::default().validate().expect("nothing was read");
         type Edit = fn(&mut GuestFacts);
-        let edits: [(&str, Edit); 12] = [
+        let edits: [(&str, Edit); 15] = [
+            ("another vendor", |f| f.cpu_family = "SomebodyElse-6".into()),
+            ("vendor alone", |f| f.cpu_family = "AuthenticAMD".into()),
+            ("family with a zero", |f| {
+                f.cpu_family = "AuthenticAMD-025".into()
+            }),
             ("text as a CPU", |f| f.cpu_family = "AMD EPYC".into()),
             ("free hypervisor", |f| f.hypervisor = "mine".into()),
             ("another option", |f| f.options[0].0 = "root".into()),
@@ -358,6 +377,14 @@ mod tests {
             let pattern = format!("^({NOT_SET}|{UNKNOWN}|{word}(,{word})*)$");
             assert!(new.contains(&pattern), "{name}");
         }
+        let family = format!("\"^({})-(0|[1-9][0-9]{{0,2}})$\"", VENDORS.join("|"));
+        assert!(new.contains(&family));
+        // As `plain_module`, for both lists.
+        let name = r#""^(?!0x)(?![0-9A-Fa-f]{8,}$)[A-Za-z0-9_-]+$""#;
+        assert_eq!(new.matches(name).count(), 2);
+        let size = new.split("\"ram_class_gib\": {").nth(1).unwrap();
+        let size = &size[..size.find("\"options\"").unwrap()];
+        assert!(size.contains("\"not\"") && size.contains("\"const\": \"0\""));
     }
 
     #[test]

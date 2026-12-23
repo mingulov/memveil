@@ -2189,7 +2189,7 @@
           ],
           "minLength": 1,
           "maxLength": 64,
-          "pattern": "^[A-Za-z0-9_-]+$",
+          "pattern": "^(AuthenticAMD|GenuineIntel|HygonGenuine)-(0|[1-9][0-9]{0,2})$",
           "description": "CPU vendor and family number."
         },
         "hypervisor": {
@@ -2209,7 +2209,10 @@
         "ram_class_gib": {
           "anyOf": [
             {
-              "$ref": "#/$defs/u64"
+              "$ref": "#/$defs/u64",
+              "not": {
+                "const": "0"
+              }
             },
             {
               "type": "null"
@@ -2271,7 +2274,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9_-]+$"
+                "pattern": "^(?!0x)(?![0-9A-Fa-f]{8,}$)[A-Za-z0-9_-]+$"
               }
             },
             {
@@ -2291,7 +2294,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9_-]+$"
+                "pattern": "^(?!0x)(?![0-9A-Fa-f]{8,}$)[A-Za-z0-9_-]+$"
               }
             },
             {

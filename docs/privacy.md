@@ -95,8 +95,8 @@ activity on the recording machine.
 - With any exposure source, what the guest is and how it is
   configured, read once at the end, for a later comparison
   (`exposure.guest_facts`):
-  - CPU vendor and family, the name of the hypervisor, and mapped
-    RAM rounded up to whole GiB;
+  - CPU vendor (AMD, Intel or Hygon, else nothing) and family, the
+    name of the hypervisor, and RAM rounded up to whole GiB;
   - the names of **all loaded kernel modules**, also modules of
     your own. They tell which drivers and features the guest uses;
   - the kinds of PCI and virtio devices present, such as
