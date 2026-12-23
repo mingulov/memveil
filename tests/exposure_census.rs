@@ -1209,6 +1209,20 @@ fn sweep_denied_pool_maps_residual_first() {
 }
 
 #[test]
+fn sweep_without_a_tracked_peak_is_partial() {
+    let mut input = sweep_input();
+    let all = sweep_census(&input).samples[0].counts.len();
+    input.pool_hiwater_bytes = None;
+    input.pool_residual = "untracked".to_string();
+    let out = sweep_census(&input);
+    assert_eq!(out.coverage.status, "partial");
+    assert_eq!(out.coverage.reason, "no-safe-source");
+    // Only the peak is missing.
+    assert_eq!(out.samples[0].counts.len(), all - 1);
+    out.coverage.validate().expect("coverage validates");
+}
+
+#[test]
 fn sweep_byte_overflow_quarantines() {
     // Counted attempts with unsummable bytes mean the sum
     // overflowed: the class is held out, never wrapped.

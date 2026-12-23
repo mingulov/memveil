@@ -248,12 +248,12 @@ fn ordinary() -> Pair {
     })
 }
 
-/// Marked slots of both sweeps, or no closing sweep.
+/// Marked slots of both sweeps, or no sweep.
 fn set_marks(s: &mut Session, marked: Option<u64>) {
     let Some(marked) = marked else {
         s.exposure
             .samples
-            .retain(|s| s.sample_id != "direct-map-close");
+            .retain(|s| s.source_id != "direct-map-census");
         return;
     };
     for sample in &mut s.exposure.samples {
@@ -274,7 +274,7 @@ fn vm(cpu: &str, marked: Option<u64>) -> Pair {
 }
 
 /// Without `sev*` flags only the mark in the page tables tells on these.
-const NOT_INTEL: [&str; 3] = ["AuthenticAMD-25", "HygonGenuine-24", ""];
+const NOT_INTEL: [&str; 2] = ["AuthenticAMD-25", "HygonGenuine-24"];
 
 /// An ordinary machine whose recording names this hypervisor.
 fn machine_on(hypervisor: &str) -> Pair {
@@ -316,6 +316,7 @@ fn every() -> Vec<Pair> {
     out.extend(NOT_INTEL.map(|cpu| vm(cpu, None)));
     out.push(vm("AuthenticAMD-25", Some(900_000)));
     out.push(edited(machine_on("none"), |s| set_marks(s, None)));
+    out.extend([sev_flag(None), sev_flag(Some(0)), sev_flag(Some(900_000))]);
     for reason in INCOMPLETE_REASONS {
         out.push(with_sharing(|s| {
             s.complete = false;
@@ -549,8 +550,7 @@ const ALL_OF_IT: &str = "can read all";
 
 #[test]
 fn a_vm_without_marked_pages_is_ordinary_on_every_cpu() {
-    let intel = ["GenuineIntel-6"];
-    for cpu in NOT_INTEL.into_iter().chain(intel) {
+    for cpu in NOT_INTEL.into_iter().chain(["GenuineIntel-6", ""]) {
         let screen = show(&vm(cpu, Some(0)));
         assert_eq!(screen.machine, Machine::OrdinaryVm, "{cpu}");
         assert!(text(&screen).contains(ALL_OF_IT) && json(&screen).contains(ALL_OF_IT));
@@ -571,7 +571,7 @@ fn a_vm_without_marked_pages_is_ordinary_on_every_cpu() {
 
 #[test]
 fn marked_pages_mean_that_memory_encryption_is_active() {
-    for cpu in NOT_INTEL {
+    for cpu in NOT_INTEL.into_iter().chain([""]) {
         let screen = show(&vm(cpu, Some(900_000)));
         let (page, line) = (text(&screen), json(&screen));
         assert_eq!(screen.machine, Machine::Other, "{cpu}");
@@ -600,7 +600,8 @@ fn marked_pages_mean_that_memory_encryption_is_active() {
 #[test]
 fn without_the_marks_only_intel_is_called_ordinary() {
     let nothing_mapped = |s: &mut Session| {
-        for (key, n) in &mut s.exposure.samples[1].counts {
+        let sweeps = s.exposure.samples[..2].iter_mut();
+        for (key, n) in sweeps.flat_map(|sample| &mut sample.counts) {
             if key != "direct-unmapped-slots" {
                 *n = 0;
             }
@@ -609,9 +610,10 @@ fn without_the_marks_only_intel_is_called_ordinary() {
     let mut pairs: Vec<Pair> = NOT_INTEL.map(|cpu| vm(cpu, None)).into();
     pairs.push(edited(vm("AuthenticAMD-25", Some(0)), nothing_mapped));
     pairs.push(edited(vm("AuthenticAMD-25", Some(0)), |s| {
-        s.exposure.samples[1].counts.clear();
+        for sample in &mut s.exposure.samples[..2] {
+            sample.counts.clear();
+        }
     }));
-    pairs.push(edited(ordinary(), |s| set_marks(s, None)));
     for pair in pairs {
         let screen = show(&pair);
         let (page, line) = (text(&screen), json(&screen));
@@ -624,10 +626,94 @@ fn without_the_marks_only_intel_is_called_ordinary() {
         let why = "SHARED AT THE END     unknown: it is not known whether memory is encrypted\n";
         assert!(page.contains(why), "{page}");
         assert_eq!(page.matches("only the page tables show").count(), 1);
+        assert!(page.contains("sudo and a kernel that"), "{page}");
         for said in [&page, &line] {
             for word in [ALL_OF_IT, "ordinary", "supported"] {
                 assert!(!said.contains(word), "{word}: {said}");
             }
+        }
+    }
+}
+
+/// A stopped closing sweep does not take the proof of the first one away.
+#[test]
+fn either_sweep_can_show_that_no_page_is_marked() {
+    for gone in ["direct-map-baseline", "direct-map-close"] {
+        let pair = edited(vm("AuthenticAMD-25", Some(0)), |s| {
+            s.exposure.samples.retain(|s| s.sample_id != gone);
+        });
+        assert_eq!(show(&pair).machine, Machine::OrdinaryVm, "{gone}");
+    }
+}
+
+/// A killed recorder leaves no guest facts.
+#[test]
+fn a_cpu_that_was_not_recorded_is_not_judged() {
+    let no_facts = edited(ordinary(), |s| set_marks(s, None));
+    for pair in [no_facts, vm("", None)] {
+        let screen = show(&pair);
+        let (page, line) = (text(&screen), json(&screen));
+        assert_eq!(screen.machine, Machine::Other);
+        let first = "Memory this guest shares with the host        no sign of memory encryption, the CPU was not recorded, kernel ";
+        assert!(page.starts_with(first), "{page}");
+        assert_eq!(
+            fact(&screen, "shared-at-end").reason,
+            "encryption-not-known"
+        );
+        assert!(page.contains("let the recording finish"), "{page}");
+        for said in [&page, &line] {
+            for word in [ALL_OF_IT, "ordinary", "this CPU", "sudo"] {
+                assert!(!said.contains(word), "{word}: {said}");
+            }
+        }
+        assert!(!page.contains("needs root"), "{page}");
+    }
+}
+
+/// A guest whose kernel shows the `sev` flag and no guest node.
+fn sev_flag(marked: Option<u64>) -> Pair {
+    edited(vm("AuthenticAMD-25", marked), |s| {
+        s.env_mode = "unknown".into();
+        s.env_detection = "unverified".into();
+        for source in &mut s.exposure.sources {
+            source.platform_cell = "unverified".into();
+        }
+    })
+}
+
+#[test]
+fn a_guest_with_the_sev_flag_alone_gets_the_long_screen() {
+    let active = "memory encryption is active, type not known";
+    for (marked, platform, why) in [
+        (Some(900_000), active, "not supported here yet"),
+        (
+            Some(0),
+            "the guest type was not identified",
+            "the guest type was not identified",
+        ),
+        (
+            None,
+            "the guest type was not identified",
+            "the guest type was not identified",
+        ),
+    ] {
+        let screen = show(&sev_flag(marked));
+        let (page, line) = (text(&screen), json(&screen));
+        assert_eq!(screen.machine, Machine::Other);
+        assert_eq!(fact(&screen, "guest").status, Status::Unknown);
+        let first = format!("Memory this guest shares with the host        {platform}, kernel ");
+        assert!(page.starts_with(&first), "{page}");
+        let total = format!("SHARED AT THE END     unknown: {why}\n");
+        assert!(page.contains(&total), "{page}");
+        assert!(page.contains("\nDISKS                 2 not encrypted"));
+        assert!(page.contains("\nDEVICE MEMORY         8 ranges listed"));
+        for said in [&page, &line] {
+            for word in [ALL_OF_IT, "no memory encryption", "ordinary"] {
+                assert!(!said.contains(word), "{word}: {said}");
+            }
+        }
+        if marked == Some(900_000) {
+            assert!(!page.contains("sudo"), "{page}");
         }
     }
 }
@@ -642,6 +728,9 @@ fn json_names_no_host_where_there_is_none() {
         let limits = format!("\"limits\":[{}]}}\n", escape_json(LIMIT_WITHOUT_HOST));
         assert!(line.ends_with(&limits), "{line}");
         assert!(line.contains(&escape_json(NO_HOST)), "{line}");
+        let platform = value(fact(&screen, "guest"), "platform");
+        assert_eq!(platform, "not a virtual machine");
+        assert!(!line.contains("ordinary"), "{line}");
         for word in ["the host can", "the guest", "this guest", "the host CAN"] {
             assert!(!line.contains(word), "{word}: {line}");
         }
@@ -664,6 +753,7 @@ fn a_comparison_leaves_out_what_the_one_answer_covers() {
         for word in ["shared total", "sharers", "not supported"] {
             assert!(!block.contains(word), "{word}: {block}");
         }
+        assert!(block.contains("  sharing        unknown  not compared: "));
         for id in ["changed-shared-total", "changed-sharers"] {
             let fact = facts.iter().find(|f| f.id == id).unwrap();
             assert_eq!(fact.reason, "platform-not-supported");
@@ -712,6 +802,9 @@ fn every_other_guest_keeps_the_long_screen() {
         let page = text(&show(&pair));
         assert!(!page.contains("SHARED WITH THE HOST"), "{page}");
         assert!(!page.contains("ordinary VM"), "{page}");
+        for said in [&page, &json(&show(&pair))] {
+            assert!(!said.contains("all of this guest's memory"), "{said}");
+        }
         assert!(
             page.contains("\nState at the end of the recording"),
             "{page}"

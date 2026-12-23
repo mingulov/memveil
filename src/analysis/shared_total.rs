@@ -166,17 +166,22 @@ pub(crate) enum Encryption {
     On,
     /// Only the page tables could tell, and they were not read.
     NotKnown,
+    /// The same, and nobody knows whether this CPU can have SEV.
+    CpuNotRecorded,
 }
 
-/// `None` where the kernel names a type, or nothing that can be relied on.
+/// `None` where the kernel names a type, or nothing that can be relied on;
+/// without an identified type only marked pages say something.
 ///
 /// The kernel shows the `sev*` flags only when the host passes on a register,
 /// so without them a guest can still have plain SEV. Intel has no SEV, and a
 /// TDX guest shows its flag.
 pub(crate) fn encryption(session: &Session) -> Option<Encryption> {
-    if session.env_detection != "kernel_reported" || session.env_mode != "none" {
-        return None;
-    }
+    let plain = match session.env_detection.as_str() {
+        "kernel_reported" if session.env_mode == "none" => true,
+        "unverified" => false,
+        _ => return None,
+    };
     let sweeps = || {
         let samples = session.exposure.samples.iter();
         samples.filter(|s| s.source_id == TRAVERSAL_SOURCE_ID)
@@ -185,17 +190,21 @@ pub(crate) fn encryption(session: &Session) -> Option<Encryption> {
     if sweeps().any(|s| marked(s).is_some_and(|n| n > 0)) {
         return Some(Encryption::On);
     }
+    if !plain {
+        return None;
+    }
     let facts = session.exposure.guest_facts.as_ref();
-    let intel = facts.is_some_and(|facts| facts.cpu_family.starts_with("GenuineIntel-"));
+    let cpu = facts.map_or("", |facts| &facts.cpu_family);
     let mapped = |s: &BaselineSample| {
         ["direct-4k-slots", "direct-2m-leaves", "direct-1g-leaves"]
             .iter()
             .any(|key| count(s, key).is_some_and(|n| n > 0))
     };
-    let unmarked = sweeps()
-        .any(|s| s.sample_id == TRAVERSAL_CLOSE_HANDLE && marked(s) == Some(0) && mapped(s));
-    Some(if intel || unmarked {
+    let unmarked = sweeps().any(|s| marked(s) == Some(0) && mapped(s));
+    Some(if unmarked || cpu.starts_with("GenuineIntel-") {
         Encryption::Off
+    } else if cpu.is_empty() {
+        Encryption::CpuNotRecorded
     } else {
         Encryption::NotKnown
     })
@@ -204,7 +213,7 @@ pub(crate) fn encryption(session: &Session) -> Option<Encryption> {
 /// Why a guest that is not [`identified_snp`] gets no answer about sharing.
 pub(crate) fn not_supported(session: &Session) -> &'static str {
     match encryption(session) {
-        Some(Encryption::NotKnown) => "encryption-not-known",
+        Some(Encryption::NotKnown | Encryption::CpuNotRecorded) => "encryption-not-known",
         _ => "platform-not-supported",
     }
 }
@@ -316,14 +325,20 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
         {
             "The hypervisor states isolation, not attested. The total is not supported on Hyper-V."
         }
-        "platform-not-supported" if session.env_detection == "unverified" => {
+        "platform-not-supported"
+            if session.env_detection == "unverified"
+                && encryption(session) != Some(Encryption::On) =>
+        {
             "The guest type was not identified. If the recording ran without root, record again with sudo."
         }
         "platform-not-supported" => {
             "The total is supported only on an AMD SEV-SNP guest that is not on Hyper-V."
         }
+        "encryption-not-known" if encryption(session) == Some(Encryption::CpuNotRecorded) => {
+            "The recording does not name the CPU. Record again and let the recording finish."
+        }
         "encryption-not-known" => {
-            "On this CPU only the page tables show whether memory is encrypted. If the recording ran without root, record again with sudo."
+            "On this CPU only the page tables show whether memory is encrypted. Reading them needs sudo and a kernel that lists their symbols."
         }
         "census-not-recorded" => {
             "On an SEV-SNP guest that is not on Hyper-V, record with sudo and --capability census."

@@ -23,12 +23,14 @@
   machine that is no VM is told that it has no host. On a CPU that is not from
   Intel this needs root: a guest with plain SEV can look like an ordinary VM, and
   only the page tables tell. Facts in JSON keep their ids; `--strict` still exits 4.
-- **A `sev` flag alone is no longer an ordinary guest.** `doctor` says `unknown`
-  with the conflict, and `shared` refuses there and says why.
+- **A `sev` flag alone is no longer an ordinary guest.** `doctor` says `unknown`.
+  `shared` lists the disks and says `memory encryption is active` when the page
+  tables show it.
 - **A peak that the kernel does not track is not measured.** Kernel 7.3 tracks
   the peak use of the bounce pool only with `track_hiwater` in the `swiotlb=` boot
   option and shows 0 without it. Recordings had that 0 as the peak. Now a peak of
-  0, or below the use, is left out with the reason `untracked`.
+  0, or below the use, is left out with the reason `untracked`. On such a kernel
+  the `sharing-census` source of a full recording is then `partial`.
 - **One open swap path decides in `doctor` too.** Encrypted swap beside swap
   without encryption was `unknown (mixed)`. It is now
   `no_guest_encryption_observed`, as in `shared`. The reason `mixed` is gone.

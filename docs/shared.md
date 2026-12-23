@@ -14,8 +14,9 @@ back, and what is not known. The recording is an ordinary capture in a new
 directory, so every other verb can read it.
 
 The total and the lines about sharing need root and an AMD SEV-SNP guest that
-is not on Hyper-V. Other confidential guests say `not supported here yet`, and
-the rest is still shown. A machine without memory encryption gets [one
+is not on Hyper-V. On Intel TDX they say `not supported here yet`. A guest behind
+a paravisor, or whose kernel shows only the `sev` flag, says that its type was not
+identified. The rest is still shown. A machine without memory encryption gets [one
 line](#without-memory-encryption) instead.
 
 ## The lines
@@ -93,12 +94,13 @@ could not be named, the line says `if this is a virtual machine`.
 This screen needs a kernel that reports no memory encryption, with nothing that
 contradicts it, and no isolation that Hyper-V states. `--format json` still has
 every line about sharing as `unknown` with its reason, so `--strict` exits 4.
-`CHANGED SINCE LAST` leaves out the total and the sharers there; JSON keeps them.
+`CHANGED SINCE LAST` has one line for the total and the sharers there; JSON keeps
+both.
 
 On a CPU that is not from Intel, a guest with plain SEV or SEV-ES can look the
 same as an ordinary VM, because its kernel shows the `sev` flag only when the
-host passes on a CPU register. There the page tables decide, and reading them
-needs root:
+host passes on a CPU register. There the page tables decide. Reading them needs
+root and a kernel that lists their symbols:
 
 - No page carries the encryption mark: the screen above.
 - Some do: the first line says `memory encryption is active, type not known`, and
@@ -106,6 +108,14 @@ needs root:
 - They were not read: the first line says `no sign of memory encryption, not
   proven on this CPU`, and the lines about sharing are `unknown: it is not known
   whether memory is encrypted`.
+
+A recorder that was killed leaves no name of the CPU. Then the first line says
+`the CPU was not recorded`, unless the page tables were read before.
+
+A kernel that shows the `sev` flag, but no `sev_snp` and no guest device, does not
+say what the guest is: the flag can also mean that this guest may start encrypted
+guests of its own. The type is then not identified. With marked pages the screen
+says that memory encryption is active.
 
 This was tested with made-up recordings, not on a guest with plain SEV.
 
@@ -240,9 +250,10 @@ The common reasons:
 
 - `not supported here yet`: this is another confidential guest than AMD SEV-SNP,
   or it runs on Hyper-V.
-- `it is not known whether memory is encrypted`: on this CPU only the page tables
-  tell, and they were not read. Usually the recording ran without root.
-- `the guest type was not identified`: usually the recording ran without root.
+- `it is not known whether memory is encrypted`: only the page tables tell, and
+  they were not read. Usually the recording ran without root, or was killed.
+- `the guest type was not identified`: usually the recording ran without root. A
+  guest behind a paravisor, or with only the `sev` flag, says so as root too.
 - `the calls were not recorded`: the kernel does not allow the recording of the
   calls that share memory. The program prints why before the screen.
 - `some calls were lost`, `a call was running when recording started or ended`

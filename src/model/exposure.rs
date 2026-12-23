@@ -301,7 +301,8 @@ pub const EXPOSURE_SOURCES: [&str; 12] = [
 /// Exact platform cells.
 pub const PLATFORM_CELLS: [&str; 4] = ["ordinary-linux", "sev-snp", "tdx-standalone", "hyper-v"];
 /// Coverage recorded without an identified platform: the guest device
-/// node exists but this user cannot read it. Not a platform cell.
+/// node exists but this user cannot read it, or the kernel shows only the
+/// `sev` flag. Not a platform cell.
 pub const UNVERIFIED_CELL: &str = "unverified";
 /// Source reason codes.
 pub const SOURCE_REASONS: [&str; 10] = [
@@ -497,9 +498,15 @@ pub fn is_exposure_source(value: &str) -> bool {
 }
 
 /// True for the hookless scanners whose meaning does not depend on
-/// the guest technology; only these may record [`UNVERIFIED_CELL`].
+/// the guest technology.
 pub fn is_platform_independent(capability: &str) -> bool {
     matches!(capability, CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT)
+}
+
+/// True for the sources that may record [`UNVERIFIED_CELL`]: those above,
+/// and the census, which shows the encryption mark of any type.
+pub fn may_be_unverified(capability: &str) -> bool {
+    is_platform_independent(capability) || capability == CAP_CENSUS
 }
 
 /// True for an exact platform cell.
@@ -841,7 +848,7 @@ impl CoverageSource {
         check_closed("subject_id", &self.subject_id, &SUBJECT_CLASSES)?;
         if !self.is_unverified() {
             check_closed("platform_cell", &self.platform_cell, &PLATFORM_CELLS)?;
-        } else if !is_platform_independent(&self.capability) {
+        } else if !may_be_unverified(&self.capability) {
             return Err(ExposureError::new(
                 "platform_cell",
                 "capability needs an identified platform",

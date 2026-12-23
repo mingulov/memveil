@@ -1649,6 +1649,37 @@ fn report_since_says_what_changed() {
     assert_eq!((code, same), (Some(4), text));
 }
 
+/// The parts about sharing are left out on such a machine, never silently.
+#[test]
+fn report_since_says_why_sharing_is_not_compared() {
+    use memveil::model::fingerprint::GuestFacts;
+    let on = |tag: &str, hypervisor: &str| {
+        mint_compare_capture(tag, false, true, |s: &mut Session| {
+            s.env_mode = "none".into();
+            s.env_detection = "kernel_reported".into();
+            s.exposure.guest_facts = Some(GuestFacts {
+                cpu_family: "GenuineIntel-6".into(),
+                hypervisor: hypervisor.into(),
+                ..GuestFacts::default()
+            });
+        })
+    };
+    let since = std::ffi::OsStr::new("--since");
+    let strict = std::ffi::OsStr::new("--strict");
+    for (hypervisor, why) in [
+        ("kvm", "no memory encryption"),
+        ("none", "not a virtual machine"),
+    ] {
+        let old = on(&format!("since-old-{hypervisor}"), hypervisor);
+        let new = on(&format!("since-new-{hypervisor}"), hypervisor);
+        let (code, text, _) = run_since(&[strict, since, old.as_os_str(), new.as_os_str()]);
+        assert_eq!(code, Some(4), "{text}");
+        let line = format!("\n  sharing        unknown  not compared: {why}\n");
+        assert!(text.contains(&line), "{text}");
+        assert!(!text.contains("not supported") && !text.contains("shared total"));
+    }
+}
+
 #[test]
 fn report_since_says_how_the_guests_or_the_order_differ() {
     use memveil::model::fingerprint::GuestFacts;

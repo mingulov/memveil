@@ -1271,7 +1271,7 @@ pub fn capture_traversal(
     let marked = outcome.complete && outcome.gaps.is_empty() && outcome.counts.enc_marked > 0;
     if marked && platform_cell == "ordinary-linux" && !inputs.virtual_machine {
         // Bare metal with memory encryption marks its pages too. A guest
-        // with plain SEV has the same cell, and does share.
+        // with plain SEV can have the same cell, and does share.
         outcome.places = SharedPlaces::default();
         lines.push(format!(
             "{handle}: no shared memory by place: this is not a virtual machine"

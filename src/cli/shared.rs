@@ -897,17 +897,23 @@ mod tests {
         for mode in ["tdx", "sev", "sev_es"] {
             assert!(!named(false, &known(mode, "kernel_reported")), "{mode}");
         }
-        // Only root reads the page tables, and they show the marks.
+        // Only root reads the page tables, and they show the marks. A killed
+        // recorder leaves no facts, so the CPU can be one without SEV.
         let mut plain = known("none", "kernel_reported");
-        assert!(named(false, &plain));
-        assert!(!named(true, &plain));
-        for (cpu, hypervisor) in [("GenuineIntel-6", "kvm"), ("AuthenticAMD-25", "none")] {
+        assert!(!named(false, &plain));
+        for (cpu, hypervisor, helps) in [
+            ("AuthenticAMD-25", "kvm", true),
+            ("AuthenticAMD-25", "none", false),
+            ("GenuineIntel-6", "kvm", false),
+            ("", "kvm", false),
+        ] {
             plain.exposure.guest_facts = Some(GuestFacts {
                 cpu_family: cpu.into(),
                 hypervisor: hypervisor.into(),
                 ..GuestFacts::default()
             });
-            assert!(!named(false, &plain), "{cpu} {hypervisor}");
+            assert_eq!(named(false, &plain), helps, "{cpu} {hypervisor}");
+            assert!(!named(true, &plain));
         }
         assert!(!named(false, &known("sev_snp", "conflicting")));
         // SEV-SNP on Hyper-V: only the cell tells.
