@@ -1734,6 +1734,7 @@ fn put_sharing(buf: &mut Vec<u8>, sharing: &Sharing) -> Result<(), EncodeError> 
         ("shared_pages", sharing.shared_pages),
         ("returned_pages", sharing.returned_pages),
         ("returned_unseen_pages", sharing.returned_unseen_pages),
+        ("failed_unseen_pages", sharing.failed_unseen_pages),
     ] {
         buf.push(b',');
         put_key(buf, key)?;
@@ -2776,8 +2777,9 @@ mod tests {
         // Every number and word of the section is part of the commitment.
         let sealed = canonical_commitment(&s).unwrap();
         assert_ne!(sealed, bare.1);
-        let edits: [fn(&mut Sharing); 7] = [
+        let edits: [fn(&mut Sharing); 8] = [
             |s| s.returned_unseen_pages = 6,
+            |s| s.failed_unseen_pages = 3,
             |s| s.crosscheck_pages = Some(-4),
             |s| s.ranges[1].failed_pages = 2,
             |s| s.ranges[0].opened.0 = 1101,

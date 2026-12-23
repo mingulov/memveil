@@ -103,6 +103,7 @@ fn sharing() -> Sharing {
         shared_pages: 7,
         returned_pages: 5,
         returned_unseen_pages: 0,
+        failed_unseen_pages: 0,
         crosscheck: "agrees".into(),
         crosscheck_reason: COMPARED.into(),
         crosscheck_pages: Some(0),
@@ -526,6 +527,48 @@ fn a_failed_return_is_shown_or_withheld() {
     // Settled numbers carry no such field.
     assert!(!json(&failed("agrees")).contains("lower-bound"));
     assert!(!json(&show(&snp())).contains("lower-bound"));
+}
+
+#[test]
+fn a_failed_return_of_memory_shared_before_is_shown() {
+    let show = |seen: u64, unseen: u64, compared: bool| {
+        show(&with_sharing(move |s| {
+            s.ranges[0].failed_pages = seen;
+            s.failed_unseen_pages = unseen;
+            if !compared {
+                s.crosscheck = "unknown".into();
+                s.crosscheck_reason = "sweep-missing".into();
+                s.crosscheck_pages = None;
+            }
+        }))
+    };
+    let tail = |screen: &Screen| line(&text(screen), "could not be undone")[22..].to_string();
+    let screen = show(0, 2, true);
+    assert_eq!(
+        tail(&screen),
+        "8 KiB: the return failed; not seen being shared"
+    );
+    let failed = fact(&screen, "failed-returns");
+    assert_eq!(
+        (failed.status, value(failed, "pages")),
+        (Status::Known, "2")
+    );
+    assert_eq!(value(failed, "of-these-pages-without-a-share-seen"), "2");
+    assert_eq!(
+        tail(&show(1, 2, true)),
+        "12 KiB: the return failed; 8 KiB of it not seen being shared"
+    );
+    // Without a comparison the kernel may have taken pages back.
+    let screen = show(0, 2, false);
+    assert_eq!(fact(&screen, "failed-returns").status, Status::Unknown);
+    assert_eq!(
+        tail(&screen),
+        "unknown for 8 KiB: a call failed and may have changed some pages; not seen being shared"
+    );
+    // What was seen being shared is not in doubt.
+    let kept = fact(&screen, "not-given-back");
+    assert!(kept.values.iter().all(|(key, _)| *key != "lower-bound"));
+    assert_eq!(tail(&show(0, 0, true)), "none seen");
 }
 
 #[test]

@@ -4623,7 +4623,8 @@ def test_sharing_section_schema(version):
             "last_return": {"entry_ns": "30", "exit_ns": "40"},
             "sharer": None}],
         "shared_pages": "4", "returned_pages": "1",
-        "returned_unseen_pages": "3", "crosscheck": "differs",
+        "returned_unseen_pages": "3", "failed_unseen_pages": "0",
+        "crosscheck": "differs",
         "crosscheck_reason": "compared", "crosscheck_pages": "-2"}
     check.validate(section)
     exposure = schema["properties"]["exposure"]

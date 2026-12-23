@@ -44,6 +44,8 @@ pub(crate) struct SharerGroup {
     pub ranges: u64,
     /// Pages known to be still shared.
     pub pages: u64,
+    /// The numbers are what is certain; a failed return leaves the rest open.
+    pub at_least: bool,
 }
 
 /// The ranges when they can be relied on.
@@ -79,6 +81,12 @@ pub(crate) fn kept_pages(s: &Sharing, range: &SharedRange) -> u64 {
 
 pub(crate) fn all_doubtful(s: &Sharing) -> u64 {
     s.ranges.iter().map(|r| doubtful(s, r)).sum()
+}
+
+/// Pages whose return failed: with a share seen, and without one.
+fn failed_returns(s: &Sharing) -> (u64, u64) {
+    let seen = s.ranges.iter().map(|r| r.failed_pages).sum();
+    (seen, s.failed_unseen_pages)
 }
 
 fn known(words: &[&'static str], reason: &str) -> &'static str {
@@ -119,6 +127,7 @@ pub(crate) fn by_sharer(s: &Sharing) -> Result<Vec<SharerGroup>, &'static str> {
             sharer,
             ranges: 0,
             pages: 0,
+            at_least: all_doubtful(s) > 0,
         });
         group.ranges += 1;
         group.pages += kept_pages(s, range);
@@ -196,6 +205,10 @@ pub(crate) fn section<'a>(rep: &Report, session: &'a Session) -> Result<&'a Shar
 
 pub(crate) const FAILED_CALL: &str = "failed-call";
 pub(crate) const DOUBTFUL: &str = "pages-with-a-failed-return-state-not-known";
+pub(crate) const FAILED: &str = "pages-with-a-failed-return";
+pub(crate) const FAILED_UNSEEN: &str = "pages-with-a-failed-return-and-no-share-seen";
+pub(crate) const DOUBTFUL_UNSEEN: &str =
+    "pages-with-a-failed-return-and-no-share-seen-state-not-known";
 const RECORDED: &str = "guest-wide.pages-shared-while-recording";
 const CALLS: &str = "object-lineage/sharing";
 
@@ -261,14 +274,28 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
         "A fact, not a fault: a driver keeps shared memory while it works. Memory shared before the recording is not counted.",
     );
     if let (Ok(kept), Ok(s)) = (&kept, section) {
-        not_given_back.add("ranges", kept.len() as u64);
-        not_given_back.add("pages", kept.iter().map(|r| kept_pages(s, r)).sum());
-        match all_doubtful(s) {
-            0 => not_given_back.add(
-                "pages-with-a-failed-return",
-                kept.iter().map(|r| r.failed_pages).sum(),
-            ),
+        let doubtful = all_doubtful(s);
+        let (ranges, pages) = match doubtful {
+            0 => ("ranges", "pages"),
+            _ => ("ranges-at-least", "pages-at-least"),
+        };
+        not_given_back.add(ranges, kept.len() as u64);
+        not_given_back.add(pages, kept.iter().map(|r| kept_pages(s, r)).sum());
+        let (failed, unseen) = failed_returns(s);
+        match doubtful {
+            0 => not_given_back.add(FAILED, failed),
             pages => not_given_back.add(DOUBTFUL, pages),
+        }
+        if unseen > 0 {
+            let agrees = s.crosscheck == "agrees";
+            not_given_back.add(
+                if agrees {
+                    FAILED_UNSEEN
+                } else {
+                    DOUBTFUL_UNSEEN
+                },
+                unseen,
+            );
         }
         not_given_back.sharers = by_sharer(s).ok();
         not_given_back.observed("shared-while-recording-and-not-returned");
@@ -291,16 +318,24 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
     );
     if let Ok(s) = counts {
         given_back.add("shared-pages", s.shared_pages);
-        given_back.add("returned-pages", s.returned_pages);
+        let doubtful = all_doubtful(s);
+        let returned = match doubtful {
+            0 => "returned-pages",
+            _ => "returned-pages-at-least",
+        };
+        given_back.add(returned, s.returned_pages);
         given_back.add(
             "returned-pages-without-a-share-seen",
             s.returned_unseen_pages,
         );
         given_back.observed("successful-calls-counted-in-pages");
-        let doubtful = all_doubtful(s);
         if doubtful > 0 {
             given_back.add(DOUBTFUL, doubtful);
-        } else if s.returned_pages == 0 && s.returned_unseen_pages == 0 {
+        } else if s.returned_pages == 0
+            && s.returned_unseen_pages == 0
+            // A failed return can have taken back some pages.
+            && (s.failed_unseen_pages == 0 || s.crosscheck == "agrees")
+        {
             given_back.outcome = "measured-zero";
         }
     }

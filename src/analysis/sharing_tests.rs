@@ -29,6 +29,7 @@ fn sharing(mut ranges: Vec<SharedRange>) -> Sharing {
         shared_pages: ranges.iter().map(|r| r.pages).sum(),
         returned_pages: ranges.iter().map(|r| r.returned_pages).sum(),
         returned_unseen_pages: 3,
+        failed_unseen_pages: 0,
         ranges,
         crosscheck: "agrees".into(),
         crosscheck_reason: COMPARED.into(),
@@ -434,11 +435,12 @@ fn a_failed_return_is_not_called_kept() {
     assert_eq!(
         got[0].2,
         [
-            ("ranges", 1),
-            ("pages", 3),
+            ("ranges-at-least", 1),
+            ("pages-at-least", 3),
             ("pages-with-a-failed-return-state-not-known", 5)
         ]
     );
+    assert_eq!(got[1].2[1], ("returned-pages-at-least", 1));
     assert_eq!(
         got[1].2.last(),
         Some(&("pages-with-a-failed-return-state-not-known", 5))
@@ -461,6 +463,42 @@ fn a_failed_return_is_not_called_kept() {
         ]
     );
     assert_eq!(got[2].0, "measured-zero");
+}
+
+#[test]
+fn a_failed_return_without_a_share_seen_is_in_the_row() {
+    let mut s = sharing(Vec::new());
+    (s.returned_unseen_pages, s.failed_unseen_pages) = (0, 6);
+    let got = answers(&pair(Some(s.clone())));
+    assert_eq!(got[0].1, "nothing-shared-while-recording");
+    let key = "pages-with-a-failed-return-and-no-share-seen";
+    assert_eq!(got[0].2.last(), Some(&(key, 6)));
+    assert_eq!(got[1].0, "measured-zero");
+    // Nothing to compare with: some may have come back.
+    (s.crosscheck, s.crosscheck_reason) = ("unknown".into(), "sweep-missing".into());
+    s.crosscheck_pages = None;
+    let got = answers(&pair(Some(s)));
+    let key = "pages-with-a-failed-return-and-no-share-seen-state-not-known";
+    assert_eq!(got[0].2.last(), Some(&(key, 6)));
+    assert_eq!(got[1].0, "observed");
+}
+
+#[test]
+fn a_lower_bound_says_so_in_text_and_json() {
+    let mut part = shared_by(open(5), "f_a", None, "named");
+    part.failed_pages = 1;
+    let s = uncompared(vec![part], "sweep-missing");
+    let text = rendered(s.clone(), false);
+    assert!(
+        text.contains(" ranges-at-least=1 pages-at-least=4 "),
+        "{text}"
+    );
+    assert!(text.contains("called from f_a: ranges-at-least=1 pages-at-least=4\n"));
+    let json = rendered(s, true);
+    assert!(
+        json.contains(r#""ranges_at_least":"1","pages_at_least":"4"}]"#),
+        "{json}"
+    );
 }
 
 #[test]
@@ -665,6 +703,7 @@ fn names_are_untrusted_text() {
         },
         ranges: 1,
         pages: 1,
+        at_least: false,
     }]);
     let (rep, session) = pair(None);
     for json in [false, true] {
