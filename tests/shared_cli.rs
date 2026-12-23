@@ -351,9 +351,12 @@ fn prints_the_screen_and_names_what_needs_root() {
     let late = "GIVEN BACK LATE       not measured: no workload was given";
     assert_eq!(text.contains(late), !ordinary, "{text}");
     assert!(!text.contains("COMMAND"), "{text}");
-    // Root gives no total on an ordinary guest.
+    // Root shows nothing more on an ordinary guest.
+    let promises = ["The shared total needs root", "Root can show more"];
     assert_eq!(
-        text.contains("shared total needs root: sudo memveil shared"),
+        promises
+            .iter()
+            .any(|p| text.contains(&format!("{p}: sudo memveil shared"))),
         !is_root() && !ordinary,
         "{text}"
     );

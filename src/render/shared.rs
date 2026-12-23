@@ -975,9 +975,12 @@ fn header(page: &mut Page<'_>) {
         page.out
             .push_str("State at the end of the recording, as the guest kernel sees it.\n");
     }
-    for _ in page.all("root") {
-        page.out
-            .push_str("The shared total needs root: sudo memveil shared\n");
+    for fact in page.all("root") {
+        let what = match fact.reason.as_str() {
+            "the-shared-total-needs-root" => "The shared total needs root",
+            _ => "Root can show more",
+        };
+        writeln!(page.out, "{what}: sudo memveil shared").unwrap();
     }
     page.gap();
 }

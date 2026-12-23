@@ -194,20 +194,23 @@ pub(crate) fn encryption(session: &Session) -> Option<Encryption> {
         return None;
     }
     let facts = session.exposure.guest_facts.as_ref();
-    let cpu = facts.map_or("", |facts| &facts.cpu_family);
+    // Empty for a vendor that the recorder does not know.
+    let cpu = facts.map(|facts| facts.cpu_family.as_str());
     let mapped = |s: &BaselineSample| {
         ["direct-4k-slots", "direct-2m-leaves", "direct-1g-leaves"]
             .iter()
             .any(|key| count(s, key).is_some_and(|n| n > 0))
     };
     let unmarked = sweeps().any(|s| marked(s) == Some(0) && mapped(s));
-    Some(if unmarked || cpu.starts_with("GenuineIntel-") {
-        Encryption::Off
-    } else if cpu.is_empty() {
-        Encryption::CpuNotRecorded
-    } else {
-        Encryption::NotKnown
-    })
+    Some(
+        if unmarked || cpu.is_some_and(|cpu| cpu.starts_with("GenuineIntel-")) {
+            Encryption::Off
+        } else if cpu.is_none() {
+            Encryption::CpuNotRecorded
+        } else {
+            Encryption::NotKnown
+        },
+    )
 }
 
 /// Why a guest that is not [`identified_snp`] gets no answer about sharing.
