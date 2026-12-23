@@ -164,8 +164,9 @@ fn name_spec() -> AttachSpec {
 /// Stands for a frame whose text was cut; no name looks like it.
 const CUT_FRAME: &str = "?";
 
-/// The frames of one kept stack, innermost first.
-fn decode_stack(raw: &[u8; MV_LT_STACK_BYTES]) -> Vec<String> {
+/// The frames of one kept stack, innermost first. A stack of `limit` frames
+/// may go on.
+fn decode_stack(raw: &[u8; MV_LT_STACK_BYTES], limit: u64) -> Vec<String> {
     let (count, text) = raw.split_at(8);
     let given = count
         .iter()
@@ -173,7 +174,9 @@ fn decode_stack(raw: &[u8; MV_LT_STACK_BYTES]) -> Vec<String> {
         .fold(0, |sum, byte| (sum << 8) | u64::from(*byte));
     let read = usize::try_from(given).map_or(MV_LT_STACK_FRAMES, |n| n.min(MV_LT_STACK_FRAMES));
     let mut frames: Vec<String> = text
-        .chunks_exact(MV_LT_FRAME_BYTES)
+        .as_chunks::<MV_LT_FRAME_BYTES>()
+        .0
+        .iter()
         .take(read)
         .map(|frame| {
             let len = frame.iter().position(|b| *b == 0).unwrap_or(frame.len());
@@ -183,10 +186,17 @@ fn decode_stack(raw: &[u8; MV_LT_STACK_BYTES]) -> Vec<String> {
             String::from_utf8_lossy(&frame[..len]).into_owned()
         })
         .collect();
-    if given > MV_LT_STACK_FRAMES as u64 {
+    if given >= limit {
         frames.push(MORE_FRAMES.to_string());
     }
     frames
+}
+
+/// Frames this kernel reads of one stack at most; 0 when it does not say.
+fn stack_limit() -> u64 {
+    let kernel = read_host_file("/proc/sys/kernel/perf_event_max_stack", "sysctl", 32).ok();
+    let set = kernel.and_then(|text| std::str::from_utf8(&text).ok()?.trim().parse().ok());
+    set.unwrap_or(0).min(MV_LT_STACK_FRAMES as u64 + 1)
 }
 
 /// Encode one 48-byte admission control block.
@@ -930,9 +940,13 @@ impl LifetimesKernel for NativeLifetimes {
     }
 
     fn share_stack(&mut self, key: u64) -> Option<Vec<String>> {
+        let limit = stack_limit();
         let map = self.session.as_ref()?.bpf.map("mv_lt_stacks")?;
         let stacks = HashMap::<_, u64, [u8; MV_LT_STACK_BYTES]>::try_from(map).ok()?;
-        stacks.get(&key, 0).ok().map(|raw| decode_stack(&raw))
+        stacks
+            .get(&key, 0)
+            .ok()
+            .map(|raw| decode_stack(&raw, limit))
     }
 
     fn names_refused(&self) -> bool {
@@ -1738,15 +1752,16 @@ mod tests {
     #[test]
     fn kept_stack_decodes_to_frame_text() {
         use memveil_ebpf_common::{MV_LT_FRAME_BYTES, MV_LT_STACK_BYTES, MV_LT_STACK_FRAMES};
-        let kept = |count: u64, texts: &[&str]| {
+        let kept_at = |limit: u64, count: u64, texts: &[&str]| {
             let mut raw = [0u8; MV_LT_STACK_BYTES];
             raw[..8].copy_from_slice(&count.to_le_bytes());
             for (i, text) in texts.iter().enumerate() {
                 let at = 8 + i * MV_LT_FRAME_BYTES;
                 raw[at..at + text.len()].copy_from_slice(text.as_bytes());
             }
-            decode_stack(&raw)
+            decode_stack(&raw, limit)
         };
+        let kept = |count, texts: &[&str]| kept_at(17, count, texts);
         assert_eq!(kept(2, &["f", "g [m]"]), ["f", "g [m]"]);
         // Text that could not be made stays a frame.
         assert_eq!(kept(3, &["f", "", "g"]), ["f", "", "g"]);
@@ -1760,6 +1775,9 @@ mod tests {
         assert_eq!(deep[MV_LT_STACK_FRAMES], MORE_FRAMES);
         let full = kept(MV_LT_STACK_FRAMES as u64, &["f"; MV_LT_STACK_FRAMES]);
         assert_eq!(full, ["f"; MV_LT_STACK_FRAMES]);
+        // As many as this kernel reads at all: it may go on too.
+        assert_eq!(kept_at(3, 2, &["f", "g"]), ["f", "g"]);
+        assert_eq!(kept_at(2, 2, &["f", "g"]), ["f", "g", MORE_FRAMES]);
     }
 
     #[test]
