@@ -21,9 +21,10 @@ use super::btf::MAX_KERNEL_BTF_BYTES;
 use super::gzip::gunzip_member;
 use super::hash::{bytes_to_hex, sha256_hex};
 use super::reader::{
-    EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, file_state, read_evidence,
-    read_host_file,
+    EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, file_state, open_evidence_reader,
+    read_evidence, read_host_file,
 };
+use super::tracefs::{probe_tracefs, tracefs_translate};
 
 /// Kernel-config read cap: 8 MiB.
 pub const MAX_NARROW_CONFIG_BYTES: usize = 8_388_608;
@@ -1634,14 +1635,127 @@ fn verify_object_inner(data: &[u8], want_program: &str, prefix: &str) -> ObjectC
     refuse("program symbol missing".to_string())
 }
 
+/// Translate one profile format path onto the live tracefs root.
+///
+/// An unopenable root keeps the profile path: the read
+/// itself still fails closed downstream.
+pub fn tracefs_format_path(root: &str, format_path: &str) -> String {
+    match open_evidence_reader(root) {
+        Ok(reader) => tracefs_translate(&probe_tracefs(&reader), format_path),
+        Err(_) => format_path.to_string(),
+    }
+}
+
+/// Check identity bindings against live reads (no object/ring).
+///
+/// Compares config_src, config, btf, format, image, and
+/// image_bid from the note against the evidence tree under
+/// root, in grammar order with first failure winning. The
+/// object and ring bindings stay record-time checks: object
+/// bytes come from an explicit path and ring sizes from the
+/// loaded object, neither of which passive selection owns.
+pub fn check_identity_bindings(
+    root: &str,
+    release: &str,
+    note: &str,
+    format_path: &str,
+) -> NarrowVerdict {
+    let mut out = NarrowVerdict::new();
+    let parsed = parse_narrow_note(note);
+    if !parsed.ok {
+        out.state = "uncheckable".to_string();
+        out.key = "note".to_string();
+        return out;
+    }
+    let bind = parsed.bindings;
+    let cfg = read_live_config(root, release);
+    if cfg.src.is_empty() {
+        out.state = "uncheckable".to_string();
+        out.key = "config".to_string();
+        return out;
+    }
+    if cfg.src != bind.config_src {
+        out.state = "mismatch".to_string();
+        out.key = "config_src".to_string();
+        return out;
+    }
+    if cfg.value.state != "value" {
+        out.state = "uncheckable".to_string();
+        out.key = "config".to_string();
+        return out;
+    }
+    if cfg.value.value != bind.config {
+        out.state = "mismatch".to_string();
+        out.key = "config".to_string();
+        return out;
+    }
+    let btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", MAX_NARROW_BTF_BYTES);
+    if btf.state != "value" {
+        out.state = "uncheckable".to_string();
+        out.key = "btf".to_string();
+        return out;
+    }
+    if btf.value != bind.btf {
+        out.state = "mismatch".to_string();
+        out.key = "btf".to_string();
+        return out;
+    }
+    let form = read_live_bytes(
+        root,
+        &tracefs_format_path(root, format_path),
+        "format",
+        MAX_NARROW_FORMAT_BYTES,
+    );
+    if form.state != "value" {
+        out.state = "uncheckable".to_string();
+        out.key = "format".to_string();
+        return out;
+    }
+    if form.value != bind.format {
+        out.state = "mismatch".to_string();
+        out.key = "format".to_string();
+        return out;
+    }
+    let image = read_live_bytes(
+        root,
+        &format!("/boot/vmlinuz-{release}"),
+        "image",
+        MAX_NARROW_IMAGE_BYTES,
+    );
+    if image.state != "value" {
+        out.state = "uncheckable".to_string();
+        out.key = "image".to_string();
+        return out;
+    }
+    if image.value != bind.image {
+        out.state = "mismatch".to_string();
+        out.key = "image".to_string();
+        return out;
+    }
+    let bid = read_live_bid(root);
+    if bid.state != "value" {
+        out.state = "uncheckable".to_string();
+        out.key = "image_bid".to_string();
+        return out;
+    }
+    if bid.value != bind.image_bid {
+        out.state = "mismatch".to_string();
+        out.key = "image_bid".to_string();
+        return out;
+    }
+    out.state = "bound".to_string();
+    out.key = String::new();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         MAX_NARROW_OBJECT_BYTES, MV_FIXED_MAX, MV_OFF_TABLE_MAGIC, MV_OFF_TABLE_VERSION,
-        MV_OFFSETS_TABLE_LEN, NarrowLive, check_narrow, check_narrow_extra, encode_offsets_table,
-        parse_narrow_note, parse_notes_bid, parse_trace_format, probe_trace_offsets, read_live_bid,
-        read_live_bytes, read_live_config, read_live_config_text, validate_table_extents,
-        verify_object, verify_object_program,
+        MV_OFFSETS_TABLE_LEN, NarrowLive, check_identity_bindings, check_narrow,
+        check_narrow_extra, encode_offsets_table, parse_narrow_note, parse_notes_bid,
+        parse_trace_format, probe_trace_offsets, read_live_bid, read_live_bytes, read_live_config,
+        read_live_config_text, validate_table_extents, verify_object, verify_object_program,
     };
     use crate::platform::reader::open_evidence_reader;
     use crate::platform::test_support::{gate_fixture, repo_root};
@@ -2838,5 +2952,36 @@ mod tests {
             super::MAX_NARROW_BTF_BYTES,
             crate::platform::btf::MAX_KERNEL_BTF_BYTES
         );
+    }
+
+    #[test]
+    fn identity_bindings_hold() {
+        let note = join(&fields("gz", "8388608"));
+        let v = check_identity_bindings(&narrow_root("ok"), REL, &note, FMT_PATH);
+        assert_eq!(v.state, "bound");
+        assert_eq!(v.key, "");
+    }
+
+    #[test]
+    fn identity_bindings_mismatch() {
+        let note = join(&fields("gz", "8388608"));
+        let v = check_identity_bindings(&narrow_root("skew"), REL, &note, FMT_PATH);
+        assert_eq!(v.state, "mismatch");
+        assert_eq!(v.key, "image");
+    }
+
+    #[test]
+    fn identity_bindings_uncheckable() {
+        let note = join(&fields("gz", "8388608"));
+        let v = check_identity_bindings(&narrow_root("missing-root"), REL, &note, FMT_PATH);
+        assert_eq!(v.state, "uncheckable");
+        assert_eq!(v.key, "config");
+    }
+
+    #[test]
+    fn identity_bindings_bad_note() {
+        let v = check_identity_bindings(&narrow_root("ok"), REL, "not a note", FMT_PATH);
+        assert_eq!(v.state, "uncheckable");
+        assert_eq!(v.key, "note");
     }
 }

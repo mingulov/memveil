@@ -197,8 +197,8 @@ is parsed and probed from the same bytes used for its binding. The load-time
 offset table must remain bounded and nonoverlapping (fixed-region cap 128
 bytes). Extra fields do not excuse missing, duplicate, retyped, resized,
 malformed, overlapping or out-of-bound fields; those refuse with reasons.
-Offset-only admission is not semantic qualification. The full recipe and
-exact binding checks live in [profiles](profiles.md#4-record-hook-evidence).
+Offset-only admission is not semantic qualification. See
+[how live checks decide](profiles.md#how-live-checks-decide).
 
 ## Requirements
 
