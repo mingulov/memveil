@@ -128,7 +128,6 @@ and no capture directory.
 
 Match: yes. Record the five answer slots in
 `answer-template.md` with the stimulus log, the refusal
-evidence, and safe quarantine as the next-action; the
-exercise grader holds the independent expected answers.
+evidence, and safe quarantine as the next-action.
 
 See also: `../README.md`.

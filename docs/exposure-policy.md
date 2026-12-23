@@ -5,19 +5,17 @@ This document freezes the planned policy file format,
 its evaluation rules and the comparison contract. Policy
 files are local, authored and immutable for a run. There
 is no learning and no automatic broadening of an
-allowlist. The report policy option and the offline
-compare verb evaluate it: `memveil report --policy FILE`
-shows per-rule results beside the report, and
-`memveil compare` explains metric differences between
-two captures.
+allowlist. `memveil report --policy FILE` evaluates it and
+shows per-rule results beside the report. `memveil compare`
+reads no policy: it explains metric differences between two
+captures.
 
 ## Status
 
 The evaluator is an experimental offline API in
-the 0.x series. The `report --policy` option and the
-`compare` verb call it from the command line; deeper
-experiments reach it through the test and example
-harnesses. Run `memveil report --policy FILE DIR` to
+the 0.x series. The `report --policy` option calls it from
+the command line; deeper experiments reach it through the
+test and example harnesses. Run `memveil report --policy FILE DIR` to
 show per-rule results beside the report, adding
 `--strict` for the enforcing exits; JSON policy
 documents ride the exposure report line. Refusal codes
@@ -271,8 +269,8 @@ and answer sheet.
   `/usr/share/memveil/docs/examples/policies/README.md` in a
   DEB or RPM install, for both outcomes from one synthetic
   capture.
-- A rule that names neither a source nor a capability claims
-  every source; an object-class rule does so whenever it names
-  no source. A later MemVeil version with more sources can
+- An exposure rule that names neither a source nor a
+  capability claims every source; an object-class rule does so
+  whenever it names no source. A later MemVeil version with more sources can
   therefore move the same policy from conforms to inconclusive
   or unavailable.

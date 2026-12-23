@@ -115,7 +115,6 @@ and no capture directory.
 Match: yes. The seeded finding is unverifiable on the
 exercise build: record the five answer slots in
 `answer-template.md` with the refusal evidence and
-`finding unverifiable` as the next-action; the exercise
-grader holds the independent expected answers.
+`finding unverifiable` as the next-action.
 
 See also: `../README.md`.

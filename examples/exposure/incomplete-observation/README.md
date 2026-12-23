@@ -106,7 +106,6 @@ unprivileged build-host check, not a lease leg):
 `partial_unknown_loss` verdicts (30 and 208 delivered
 events); conversion and region rows render `unavailable`
 with reasons, never zero. Record the five answer slots in
-`answer-template.md`; the exercise grader holds the
-independent expected answers.
+`answer-template.md`.
 
 See also: `../README.md`.

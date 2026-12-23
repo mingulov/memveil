@@ -112,8 +112,7 @@ with no capture directory, nothing attached, and nothing
 finalized.
 
 Match: yes. Record the five answer slots per leg in
-`answer-template.md`; the exercise grader holds the
-independent expected answers. Absence of a baseline is
+`answer-template.md`. Absence of a baseline is
 not a zero-sharing claim.
 
 See also: `../README.md`.
