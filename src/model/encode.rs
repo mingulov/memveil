@@ -2987,12 +2987,12 @@ mod tests {
     fn session_capability_grade_roundtrip() {
         let mut s = base_session();
         s.cap_bounce_attempts.has_grade = true;
-        s.cap_bounce_attempts.grade = "local-auto".to_string();
+        s.cap_bounce_attempts.grade = "candidate".to_string();
         let text = encode_session(&s).unwrap();
-        assert!(text.contains("\"grade\":\"local-auto\""));
+        assert!(text.contains("\"grade\":\"candidate\""));
         let back = parse_session(text.as_bytes()).unwrap();
         assert!(back.cap_bounce_attempts.has_grade);
-        assert_eq!(back.cap_bounce_attempts.grade, "local-auto");
+        assert_eq!(back.cap_bounce_attempts.grade, "candidate");
         assert!(!back.cap_mapping_lifecycle.has_grade);
         assert_eq!(encode_session(&back).unwrap(), text);
     }

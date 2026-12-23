@@ -11,7 +11,6 @@ external schema family are independent. The current exact contracts are:
 | Profile | 0.1.3 | Authored profile documents |
 | Report | None (output only) | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (exposure observations, optionally with policy) |
 | Doctor | None (output only) | 0.1.1 |
-| Receipt | 0.1.0 | 0.1.0 |
 
 Every other version is refused with exit 2. Sessions 0.1.1 to 0.1.5, 0.3.0 and
 0.3.1 and profiles 0.1.1 and 0.1.2 were accepted up to memveil 0.5.0; use that

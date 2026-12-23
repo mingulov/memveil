@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Shared collection service: admission plus the collector run.
 //!
-//! The record verb, live top, and the qualify smoke share
+//! The record verb and live top share
 //! this one narrow boundary: run options with fixed
 //! defaults, capability parsing, profile admission
 //! ([`decide_record`]), artifact discovery, and
@@ -76,13 +76,11 @@ use crate::platform::narrow::{
     read_live_config, verify_object, verify_object_program,
 };
 use crate::platform::profiles::{
-    BUFFERS_EVENTS_ONLY_PROFILE, Profile, ProfileHook, default_receipts_dir, explicit_profile,
-    hook_site_paths_agree, load_profiles, named_profile, select_attempt_hook, select_profile,
-    tracing_gap, verify_live_interfaces, verify_live_receipt, verify_qualification_receipt,
+    BUFFERS_EVENTS_ONLY_PROFILE, Profile, ProfileHook, explicit_profile, hook_site_paths_agree,
+    load_profiles, named_profile, select_attempt_hook, select_profile, tracing_gap,
+    verify_live_interfaces,
 };
-use crate::platform::reader::{
-    host_file_denied, open_evidence_reader, read_evidence, read_host_file, readlink_self,
-};
+use crate::platform::reader::{open_evidence_reader, read_evidence, read_host_file, readlink_self};
 use crate::platform::runtime::{discover_bridge, discover_object, embedded_object, live_uids};
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
@@ -95,8 +93,6 @@ pub const DEFAULT_MAX_EVENTS_BYTES: u64 = REPLAY_MAX_EVENTS_BYTES as u64;
 pub const MIN_RECORD_BYTES: u64 = 131072;
 /// Maximum record budget in bytes.
 pub const MAX_RECORD_BYTES: u64 = 4294967296;
-/// Profile document read cap in bytes.
-pub const MAX_PROFILE_DOC_BYTES: usize = 1048576;
 /// Capabilities that attach no hook, so a profile need not declare them.
 pub const HOOKLESS_CAPS: [&str; 3] = [CAP_CENSUS, CAP_MAPPING_INVENTORY, CAP_EXPOSURE_CONTEXT];
 /// The capabilities one recording of shared memory takes together.
@@ -224,7 +220,7 @@ pub struct ExtraChannel {
 /// One admission decision: mode, hook, identity, bytes.
 ///
 /// `ok` False carries an exit-3 `refusal`; otherwise
-/// `kind` is validated, local-auto, candidate, or partial, `hook`
+/// `kind` is validated, candidate, or partial, `hook`
 /// is the selected tracepoint hook with a verified live
 /// layout, and `elf` is the verified object bytes (read
 /// once, hashed and handed to the session unchanged).
@@ -255,7 +251,7 @@ pub struct ScanDecision {
     pub refusal_unknown: bool,
     /// User fix line.
     pub fix: String,
-    /// validated, local-auto, candidate, or partial.
+    /// validated, candidate, or partial.
     pub kind: String,
     /// Admitted profile.
     pub profile: Profile,
@@ -983,78 +979,6 @@ fn covers(kernel: &KernelInfo, doc: &Profile) -> bool {
     select_profile(kernel, std::slice::from_ref(doc)).has_profile
 }
 
-/// True when a verifying receipt covers every wanted cap.
-///
-/// The receipt at <receipts-dir>/<id>.json must verify
-/// against the doc, the live kernel, and the resolved
-/// bridge hash, and qualify each requested capability.
-/// Docs with a parseable narrow note verify exactly;
-/// docs with no usable note verify against fresh live
-/// measurements plus the given live-resolved object
-/// shas. An empty pdir, a missing file, or any verify
-/// failure yields False: scan falls through to the next
-/// candidate. `bridge_mismatch` reports True when the
-/// receipt was otherwise valid but named another
-/// bridge, so the fallback reason can name it. Never
-/// raises.
-#[allow(clippy::too_many_arguments)]
-fn receipt_covers(
-    doc: &Profile,
-    kernel: &KernelInfo,
-    want: &[String],
-    pdir: &str,
-    bridge_sha: &str,
-    root: &str,
-    obj_attempt: &str,
-    obj_lc: &str,
-    obj_cp: &str,
-) -> (bool, bool) {
-    if pdir.is_empty() {
-        return (false, false);
-    }
-    let path = format!("{}/{}.json", default_receipts_dir(pdir), doc.profile_id);
-    let raw = match read_host_file(&path, "receipt", MAX_PROFILE_DOC_BYTES) {
-        Ok(raw) => raw,
-        Err(_) => return (false, false),
-    };
-    let noted = doc.identity.source.has_note && parse_narrow_note(&doc.identity.source.note).ok;
-    let hit_caps: Vec<String> = if noted {
-        let v = verify_qualification_receipt(&raw, doc, kernel, bridge_sha);
-        if !v.ok {
-            return (false, v.bridge_mismatch);
-        }
-        v.caps
-    } else {
-        let v = verify_live_receipt(
-            &raw,
-            doc,
-            kernel,
-            bridge_sha,
-            root,
-            obj_attempt,
-            obj_lc,
-            obj_cp,
-        );
-        if !v.ok {
-            return (false, v.bridge_mismatch);
-        }
-        v.caps
-    };
-    for cap in want {
-        let mut found = false;
-        for hit in &hit_caps {
-            if hit == cap {
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            return (false, false);
-        }
-    }
-    (true, false)
-}
-
 /// Read hook format bytes; "" when readable.
 ///
 /// Failures name the translated path and the evidence
@@ -1525,43 +1449,6 @@ fn lifetimes_default_doc(doc: &Profile) -> bool {
     doc.status == "validated" || doc.profile_id == LIFETIMES_RETAINED_SNP_ID
 }
 
-/// True when the doc carries a parseable narrow note.
-fn noted_doc(doc: &Profile) -> bool {
-    if !doc.identity.source.has_note {
-        return false;
-    }
-    parse_narrow_note(&doc.identity.source.note).ok
-}
-
-/// True when a noted-doc receipt routes without privilege.
-///
-/// Reuses receipt coverage for noted docs only; callers
-/// must never pass a live doc here, whose receipt check
-/// reads fresh live measurements behind the gate. Sets
-/// denied_drop when the receipt file itself is denied,
-/// bridge_drop when the receipt is blocked only by the
-/// bridge.
-fn static_receipt_ok(
-    doc: &Profile,
-    kernel: &KernelInfo,
-    want: &[String],
-    pdir: &str,
-    bridge_sha: &str,
-) -> (bool, bool, bool) {
-    let (ok, bridge_drop) = receipt_covers(doc, kernel, want, pdir, bridge_sha, "", "", "", "");
-    if ok {
-        return (true, false, false);
-    }
-    let mut denied_drop = false;
-    if !pdir.is_empty() {
-        let path = format!("{}/{}.json", default_receipts_dir(pdir), doc.profile_id);
-        if host_file_denied(&path) {
-            denied_drop = true;
-        }
-    }
-    (false, denied_drop, bridge_drop)
-}
-
 /// One unreadable-gate refusal: unknown, never admitted.
 fn refuse_gate_unreadable(detail: String) -> ScanDecision {
     let mut out = refuse_scan(format!("kernel gate unreadable: {detail}"));
@@ -1609,18 +1496,9 @@ fn explicit_ordinary_scope(profile_id: &str) -> Option<(&'static str, &'static s
 /// Explicit mode resolves one doc (id first, then file)
 /// and enforces full binding when bindings exist. Scan
 /// mode tries each covering validated doc in order, then
-/// each covering reference doc whose receipt under
-/// the receipts dir for the profiles dir verifies
-/// (against the doc, the live kernel, and
-/// ``bridge_sha``, the bare hex sha256 of the
-/// resolved bridge) and covers the
-/// requested capabilities ("" disables receipts), and
-/// falls back to the first covering doc as partial. A
-/// receipt blocked only by the bridge falls through to
-/// partial with a reason naming the bridge mismatch,
-/// never local-auto; requested extras with an unchecked
-/// bridge ("") refuse unknown as bridge-unchecked
-/// instead. Static object failures refuse
+/// each covering reference doc against the live host, and
+/// falls back to the first covering doc as partial.
+/// Static object failures refuse
 /// everywhere; identity failures fall through in scan
 /// mode only. Requested extra capabilities need a
 /// supported declaration, a resolvable object path, and
@@ -1644,8 +1522,6 @@ pub fn decide_record(
     lc_object: &str,
     cp_object: &str,
     want_caps: &str,
-    profiles_dir: &str,
-    bridge_sha: &str,
 ) -> ScanDecision {
     let mut out = ScanDecision::default();
     let ask = parse_requested_caps(want_caps);
@@ -1813,8 +1689,7 @@ pub fn decide_record(
         Err(e) => return refuse_gate_unreadable(e.to_string()),
     };
     // Privilege-independent selection refuses before the
-    // kernel gate. Receipt checks against fresh live
-    // measurements, hook format reads, live checks, and
+    // kernel gate. Hook format reads, live checks, and
     // bindings all run after it.
     if ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
         // Explicit docs bind the leg on their declarations;
@@ -1846,51 +1721,20 @@ pub fn decide_record(
             return refuse_binding(&candidates[0], &ask.caps, egap);
         }
     } else if want_extra {
-        let mut pool: Vec<usize> = Vec::new();
-        let mut denied_drop = false;
-        let mut bridge_drop = false;
-        for (i, candidate) in candidates.iter().enumerate() {
-            if candidate.status == "validated" || live_doc(candidate) {
-                pool.push(i);
-            } else if noted_doc(candidate) {
-                let (ok_static, dd, bd) =
-                    static_receipt_ok(candidate, kernel, &ask.caps, profiles_dir, bridge_sha);
-                if ok_static {
-                    pool.push(i);
-                } else if dd {
-                    denied_drop = true;
-                } else if bd {
-                    bridge_drop = true;
-                }
-            }
-        }
-        let bridge_open = bridge_drop && bridge_sha.is_empty();
-        if !pool.is_empty() {
-            // One doc without a gap goes on to the live checks.
-            let docs: Vec<&Profile> = pool.iter().map(|r| &candidates[*r]).collect();
-            if docs
-                .iter()
-                .all(|doc| !static_gap(doc, &ask.caps).is_empty())
-            {
-                if bridge_open {
-                    return refuse_scan_live(
-                        "bridge unchecked: cannot verify receipts".to_string(),
-                        "bridge-unchecked",
-                        true,
-                    );
-                }
-                let (gap, doc) = scan_gap(&docs, &ask.caps, &detect_environment(&gate_reader));
-                return refuse_binding(doc, &ask.caps, gap);
-            }
-        } else if !denied_drop {
-            if bridge_open {
-                return refuse_scan_live(
-                    "bridge unchecked: cannot verify receipts".to_string(),
-                    "bridge-unchecked",
-                    true,
-                );
-            }
+        let docs: Vec<&Profile> = candidates
+            .iter()
+            .filter(|doc| doc.status == "validated" || live_doc(doc))
+            .collect();
+        if docs.is_empty() {
             return refuse_scan("no profile satisfies requested capabilities".to_string());
+        }
+        // One doc without a gap goes on to the live checks.
+        if docs
+            .iter()
+            .all(|doc| !static_gap(doc, &ask.caps).is_empty())
+        {
+            let (gap, doc) = scan_gap(&docs, &ask.caps, &detect_environment(&gate_reader));
+            return refuse_binding(doc, &ask.caps, gap);
         }
     }
     let gated = kernel_gate(&gate_reader, &kernel.release, &ask.caps);
@@ -1898,72 +1742,28 @@ pub fn decide_record(
         return refuse_scan_gate(&gated);
     }
     let mut order: Vec<usize> = Vec::new();
-    let mut order_receipt: Vec<bool> = Vec::new();
     let mut order_live: Vec<bool> = Vec::new();
-    let mut saw_bridge_mismatch = false;
-    let mut saw_noted_bridge_mismatch = false;
     if want_explicit {
         order.push(0);
-        order_receipt.push(false);
         order_live.push(live_doc(&candidates[0]));
     } else {
-        // Default lifetimes binding takes validated documents,
-        // then the packaged SNP document checked live; no other
-        // receipt-backed or live candidate enters the order.
-        let validated_only = want_lifetimes && !want_explicit;
         for (i, candidate) in candidates.iter().enumerate() {
             if candidate.status == "validated" {
                 order.push(i);
-                order_receipt.push(false);
                 order_live.push(false);
             }
         }
-        if validated_only {
-            for (i, candidate) in candidates.iter().enumerate() {
-                if candidate.profile_id == LIFETIMES_RETAINED_SNP_ID
-                    && candidate.status != "validated"
-                {
-                    order.push(i);
-                    order_receipt.push(false);
-                    order_live.push(true);
-                }
-            }
-        } else {
-            for (i, candidate) in candidates.iter().enumerate() {
-                if candidate.status == "validated" {
-                    continue;
-                }
-                let (covers, mism) = receipt_covers(
-                    candidate,
-                    kernel,
-                    &ask.caps,
-                    profiles_dir,
-                    bridge_sha,
-                    root,
-                    &sha,
-                    &lc.sha,
-                    &cp.sha,
-                );
-                if covers {
-                    order.push(i);
-                    order_receipt.push(true);
-                    order_live.push(false);
-                } else if mism {
-                    saw_bridge_mismatch = true;
-                    if !live_doc(candidate) {
-                        saw_noted_bridge_mismatch = true;
-                    }
-                }
-            }
-            for (i, candidate) in candidates.iter().enumerate() {
-                if candidate.status == "validated" {
-                    continue;
-                }
-                if live_doc(candidate) {
-                    order.push(i);
-                    order_receipt.push(false);
-                    order_live.push(true);
-                }
+        // Default lifetimes binding takes validated documents, then
+        // only the packaged SNP document, checked live.
+        for (i, candidate) in candidates.iter().enumerate() {
+            let checked_live = if want_lifetimes {
+                candidate.status != "validated" && candidate.profile_id == LIFETIMES_RETAINED_SNP_ID
+            } else {
+                live_doc(candidate)
+            };
+            if checked_live {
+                order.push(i);
+                order_live.push(true);
             }
         }
     }
@@ -1988,7 +1788,6 @@ pub fn decide_record(
         .count();
     let first_foreign = ranks.iter().filter(|rank| **rank <= FOREIGN_RANK).count();
     let order: Vec<usize> = slots.iter().map(|oi| order[*oi]).collect();
-    let order_receipt: Vec<bool> = slots.iter().map(|oi| order_receipt[*oi]).collect();
     let order_live: Vec<bool> = slots.iter().map(|oi| order_live[*oi]).collect();
     let mut skip_reason = String::new();
     let mut skip_code = "profile".to_string();
@@ -2208,7 +2007,7 @@ pub fn decide_record(
             out.selected_caps = selected.clone();
             return out;
         }
-        // Binding-checked paths (validated, receipt, narrow
+        // Binding-checked paths (validated, narrow
         // note) verify attempt-channel artifacts a hookless
         // request never admits: without an attempt hook
         // there is nothing to bind, so the check fails
@@ -2249,12 +2048,6 @@ pub fn decide_record(
         if doc.status == "validated" {
             out.kind = "validated".to_string();
             out.reason = format!("validated {}: bindings hold", doc.profile_id);
-        } else if order_receipt[oi] {
-            out.kind = "local-auto".to_string();
-            out.reason = format!(
-                "local-auto {}: receipt verified, bindings hold",
-                doc.profile_id
-            );
         } else {
             out.kind = "candidate".to_string();
             out.reason = format!(
@@ -2285,13 +2078,6 @@ pub fn decide_record(
         (skip_reason, skip_code, skip_unknown) = own;
     }
     if want_extra {
-        if bridge_sha.is_empty() && saw_noted_bridge_mismatch {
-            return refuse_scan_live(
-                "bridge unchecked: cannot verify receipts".to_string(),
-                "bridge-unchecked",
-                true,
-            );
-        }
         if skip_reason.is_empty() {
             return refuse_scan("no profile satisfies requested capabilities".to_string());
         }
@@ -2348,9 +2134,7 @@ pub fn decide_record(
             break;
         }
     }
-    if saw_bridge_mismatch {
-        out.reason = format!("partial {}: receipt bridge mismatch", first.profile_id);
-    } else if had_validated {
+    if had_validated {
         out.reason = format!("partial {}: narrow identity unverified", first.profile_id);
     } else {
         out.reason = format!("partial {}: no validated profile", first.profile_id);
@@ -2373,16 +2157,6 @@ pub(crate) fn resolve_channel_object(path: &str, kind: &str) -> Result<Vec<u8>, 
         return read_host_file(path, "object", MAX_NARROW_OBJECT_BYTES).map_err(|_| ());
     }
     embedded_object(kind).map(|b| b.to_vec()).ok_or(())
-}
-/// Sha256 of the resolved bridge, else "" when unreadable.
-///
-/// Load-check admission binds receipts to the resolved
-/// bridge bytes; an unresolvable bridge leaves every
-/// receipt unchecked.
-pub fn loadcheck_bridge_sha(bridge: &str, has_bridge: bool) -> String {
-    let path = resolve_bridge(bridge, has_bridge);
-    let snap = open_bridge_snapshot(&path);
-    snap.sha.clone()
 }
 
 /// Explicit --bridge verbatim, else zero-config discovery.
@@ -2864,7 +2638,7 @@ pub(crate) fn journal_only_config(
 }
 
 /// Budget and time-namespace gates mirror the ordinary path;
-/// ordinary profiles and receipts do not apply (the kernel
+/// ordinary profiles do not apply (the kernel
 /// floor already applied at admission; capability failures
 /// surface as prepare/attach refusals instead). No
 /// load-replay tail: journal failures are fixed messages
@@ -3489,16 +3263,10 @@ pub fn run_collector_with<W: WriterSource>(
     }
     // The statically linked loader needs no bridge file:
     // an empty bridge is the normal case, not a refusal.
-    // The snapshot's open file description feeds the
-    // admission hash and the provenance below, so no
-    // pathname swap can slip a different bridge between
-    // the receipt check and the run. An unreadable
-    // bridge hashes to "": receipts cannot admit
-    // local-auto, and provenance marks the identity
-    // uncheckable.
+    // Its hash only reaches the provenance below; an
+    // unreadable file is marked uncheckable there.
     let bridge = resolve_bridge(&opts.bridge, opts.has_bridge);
-    let snap = open_bridge_snapshot(&bridge);
-    let bridge_sha = snap.sha.clone();
+    let bridge_sha = open_bridge_snapshot(&bridge).sha.clone();
     let mut bridge_v = LiveValue {
         state: String::new(),
         value: String::new(),
@@ -3679,8 +3447,6 @@ pub fn run_collector_with<W: WriterSource>(
         &lc_object,
         &cp_object,
         &ordinary_caps,
-        profiles_dir,
-        &bridge_sha,
     );
     if !decision.ok {
         return RunResult {
@@ -3963,10 +3729,6 @@ pub fn run_collector_with<W: WriterSource>(
     } else {
         collector.run(&mut kernel, &mut clock, &mut signal, writer)
     };
-    // Retain the bridge snapshot through the run above and
-    // the load replay below: this explicit binding keeps
-    // the fd open across the whole collection.
-    let _snap = snap;
     let mut replay_lines = false;
     // One parse feeds routing, replay eligibility, and the stamp
     // below: the three read the same structure, never free text.
@@ -4046,8 +3808,8 @@ fn stamp_load_refusal_code(out: &mut RunResult, replay_lines: bool) {
 /// Warn-once line for a failed ownership repair, with newline.
 ///
 /// The record-flow wording stays fixed across callers:
-/// live top and the qualify smoke reuse the record
-/// flow, so their repair warnings keep the record
+/// live top reuses the record
+/// flow, so its repair warnings keep the record
 /// prefix, as before.
 pub fn ownership_warning(uid: i64, gid: i64) -> String {
     format!("memveil record: warning: cannot restore capture ownership to {uid}:{gid}\n")
@@ -4130,11 +3892,10 @@ mod tests {
     use super::{
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
         is_load_errno_failure, journal_owned_module_stable, journal_takes_ordinary_path,
-        lifetimes_pre_decision, lifetimes_runtime_decision, load_fail_channel,
-        loadcheck_bridge_sha, ownership_warning, parse_requested_caps, refusal_fix,
-        render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
-        resolve_explicit_doc, resolve_object, run_collector_with, split_site,
-        stamp_load_refusal_code,
+        lifetimes_pre_decision, lifetimes_runtime_decision, load_fail_channel, ownership_warning,
+        parse_requested_caps, refusal_fix, render_provenance, repair_warning_for, resolve_bridge,
+        resolve_channel_object, resolve_explicit_doc, resolve_object, run_collector_with,
+        split_site, stamp_load_refusal_code,
     };
     use crate::bpf::session::{Channel, SessionError, format_failed_link, spec_for_program};
     use crate::capture::collector::EXIT_REFUSAL;
@@ -4348,8 +4109,6 @@ mod tests {
                 "",
                 "",
                 capability,
-                "",
-                "",
             )
         };
         let automatic = decide(doc.clone(), false, CAP_SHARED_BUFFERS);
@@ -4392,8 +4151,6 @@ mod tests {
             &fixture("tests/fixtures/elf/lc-ok.o"),
             &fixture("tests/fixtures/elf/cp-ok.o"),
             "object-lifetimes",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(!decision.ok, "live failure must refuse");
         assert_ne!(decision.kind, "partial", "live failure never partial");
@@ -4518,8 +4275,6 @@ mod tests {
             &fixture("tests/fixtures/elf/lc-ok.o"),
             &fixture("tests/fixtures/elf/cp-ok.o"),
             "mapping-lifecycle",
-            &fixture("profiles"),
-            "",
         );
         assert!(!decision.ok, "admission failures refuse");
         assert!(
@@ -4558,8 +4313,6 @@ mod tests {
             &fixture("tests/fixtures/elf/lc-ok.o"),
             &fixture("tests/fixtures/elf/cp-ok.o"),
             "mapping-lifecycle",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(!decision.ok, "all pool docs gap");
         assert!(
@@ -4855,8 +4608,6 @@ mod tests {
             &fixture("tests/fixtures/elf/lc-ok.o"),
             &fixture("tests/fixtures/elf/cp-ok.o"),
             "attempt-trace,mapping-lifecycle,copy-actual",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(decision.ok, "{}", decision.refusal);
         assert_eq!(decision.kind, "validated");
@@ -4908,8 +4659,6 @@ mod tests {
                 "",
                 "",
                 want,
-                &fixture("tests/fixtures/scan/profiles"),
-                "",
             );
             assert!(!decision.ok, "want {want}");
             assert_eq!(decision.refusal_code, "profile", "want {want}");
@@ -4930,8 +4679,6 @@ mod tests {
             "",
             "",
             "",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(!decision.ok);
         assert!(decision.refusal.contains("unknown --profile"));
@@ -4951,8 +4698,6 @@ mod tests {
             "",
             "",
             "attempt-trace,nope",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(!decision.ok);
         assert!(decision.refusal.contains("unknown capability"));
@@ -4971,8 +4716,6 @@ mod tests {
             "",
             "",
             "attempt-trace,conversion-observe",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(!decision.ok);
         assert!(
@@ -4996,8 +4739,6 @@ mod tests {
                 "",
                 "",
                 want,
-                &fixture("tests/fixtures/scan/profiles"),
-                "",
             );
             assert!(!decision.ok, "{want}");
             assert_eq!(decision.refusal, "journal_profile_not_admitted", "{want}");
@@ -5016,8 +4757,6 @@ mod tests {
             "/nonexistent/object.o",
             "",
             "",
-            "",
-            &fixture("tests/fixtures/scan/profiles"),
             "",
         );
         assert!(!decision.ok);
@@ -5041,8 +4780,6 @@ mod tests {
             "",
             "",
             "",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(!decision.ok);
         assert_eq!(decision.refusal, "no profile covers this kernel");
@@ -5062,8 +4799,6 @@ mod tests {
             "/nonexistent/lc.o",
             "",
             "attempt-trace,mapping-lifecycle",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(!decision.ok);
         assert_eq!(decision.refusal, "lc object unreadable");
@@ -5129,13 +4864,6 @@ mod tests {
     #[test]
     fn resolve_bridge_explicit_verbatim() {
         assert_eq!(resolve_bridge("/x/y.so", true), "/x/y.so");
-    }
-
-    #[test]
-    fn loadcheck_bridge_sha_empty() {
-        // No bridge anywhere: empty hash, never raises.
-        let sha = loadcheck_bridge_sha("/nonexistent-bridge.so", true);
-        assert_eq!(sha, "");
     }
 
     #[test]
@@ -5335,8 +5063,6 @@ mod tests {
             "",
             "",
             "census",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(decision.ok, "{}", decision.refusal);
         assert_eq!(decision.kind, "candidate");
@@ -5403,8 +5129,6 @@ mod tests {
             "",
             "",
             "mapping-inventory",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(decision.ok, "{}", decision.refusal);
         assert_eq!(decision.kind, "candidate");
@@ -5430,8 +5154,6 @@ mod tests {
             "",
             "",
             "exposure-context",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(decision.ok, "{}", decision.refusal);
         assert_eq!(decision.kind, "candidate");
@@ -5456,8 +5178,6 @@ mod tests {
             "",
             "",
             "attempt-trace",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(!decision.ok);
         assert!(
@@ -5478,7 +5198,6 @@ mod tests {
         assert_eq!(doc.profile_id, super::DMA_PAGE_PROFILE);
         let kernel = scan_kernel();
         let root = fixture("tests/fixtures/scan/notracing");
-        let profiles_dir = fixture("tests/fixtures/scan/profiles");
         let decide = |docs: &[crate::platform::profiles::Profile], selector: &str, caps: &str| {
             decide_record(
                 &root,
@@ -5490,8 +5209,6 @@ mod tests {
                 "",
                 "",
                 caps,
-                &profiles_dir,
-                "",
             )
         };
         let default = decide(std::slice::from_ref(&doc), "", "dma-paths");
@@ -5551,8 +5268,6 @@ mod tests {
                 "",
                 "",
                 cap,
-                &fixture("tests/fixtures/scan/profiles"),
-                "",
             )
         };
         for cap in super::HOOKLESS_CAPS {
@@ -5689,8 +5404,6 @@ mod tests {
                 "",
                 "",
                 "census",
-                &fixture("tests/fixtures/scan/profiles"),
-                "",
             )
         };
         let taken = decide(&[denies.clone(), valid.clone()]);
@@ -5721,8 +5434,6 @@ mod tests {
             "",
             "",
             "census",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(decision.ok, "{}", decision.refusal);
         assert_eq!(decision.profile.profile_id, declares.profile_id);
@@ -5743,8 +5454,6 @@ mod tests {
             "",
             "",
             "census",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(decision.ok, "{}", decision.refusal);
         assert_eq!(decision.kind, "partial");
@@ -5766,8 +5475,6 @@ mod tests {
             "",
             "",
             "mapping-inventory",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(decision.ok, "{}", decision.refusal);
         assert_eq!(decision.kind, "partial");
@@ -5792,8 +5499,6 @@ mod tests {
             "",
             "",
             "census",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(!decision.ok);
         assert!(
@@ -5823,8 +5528,6 @@ mod tests {
             "",
             "",
             "mapping-inventory",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(!decision.ok);
         assert!(
@@ -5850,8 +5553,6 @@ mod tests {
             "",
             "",
             "exposure-context",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(decision.ok, "{}", decision.refusal);
         assert_eq!(decision.kind, "partial");
@@ -5877,8 +5578,6 @@ mod tests {
             "",
             "",
             "exposure-context",
-            &fixture("tests/fixtures/scan/profiles"),
-            "",
         );
         assert!(!decision.ok);
         assert!(

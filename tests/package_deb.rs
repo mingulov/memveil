@@ -23,7 +23,7 @@ use std::path::PathBuf;
 
 const SHORT_DESC: &str = "guest-side memory sharing and I/O tracing for x86-64 Linux";
 
-const MAN_FILES: [&str; 11] = [
+const MAN_FILES: [&str; 9] = [
     "usr/share/man/man1/memveil.1",
     "usr/share/man/man1/memveil-shared.1",
     "usr/share/man/man1/memveil-record.1",
@@ -33,8 +33,6 @@ const MAN_FILES: [&str; 11] = [
     "usr/share/man/man1/memveil-activity.1",
     "usr/share/man/man1/memveil-top.1",
     "usr/share/man/man1/memveil-doctor.1",
-    "usr/share/man/man1/memveil-qualify.1",
-    "usr/share/man/man1/memveil-bind-profile.1",
 ];
 
 const COMPLETION_FILES: [&str; 2] = [
@@ -47,18 +45,8 @@ const DEB_ONLY_FILES: [&str; 2] = [
     "usr/share/lintian/overrides/memveil",
 ];
 
-const FROZEN_VERBS: [&str; 12] = [
-    "shared",
-    "record",
-    "report",
-    "compare",
-    "profile",
-    "activity",
-    "top",
-    "doctor",
-    "qualify",
-    "bind-profile",
-    "help",
+const FROZEN_VERBS: [&str; 10] = [
+    "shared", "record", "report", "compare", "profile", "activity", "top", "doctor", "help",
     "version",
 ];
 
@@ -561,16 +549,7 @@ fn installed_man_matches_current_help() {
     let bin = binary.to_str().unwrap();
     let mut pages = vec![("".to_string(), "memveil.1".to_string())];
     for verb in [
-        "shared",
-        "record",
-        "report",
-        "compare",
-        "profile",
-        "activity",
-        "top",
-        "doctor",
-        "qualify",
-        "bind-profile",
+        "shared", "record", "report", "compare", "profile", "activity", "top", "doctor",
     ] {
         pages.push((verb.to_string(), format!("memveil-{verb}.1")));
     }
@@ -680,15 +659,14 @@ fn markdown_links(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn receipts_state_dir_staged() {
+fn no_state_dir_is_staged() {
+    // The package owns nothing under /var, so an upgrade or a removal
+    // cannot delete what an older version kept there.
     let deb = h::ensure_deb();
     let (files, dirs) = h::deb_listing(&deb);
-    assert!(dirs.contains("var/lib/memveil/receipts"), "{dirs:?}");
-    assert!(dirs.contains("var/lib/memveil"), "{dirs:?}");
-    assert!(
-        !files.keys().any(|p| p.starts_with("var/lib/memveil/")),
-        "state dir must ship empty"
-    );
+    for path in files.keys().chain(dirs.iter()) {
+        assert!(!path.starts_with("var"), "{path}");
+    }
 }
 
 #[test]
@@ -759,37 +737,6 @@ fn lintian_overrides_exact() {
         }
     }
     assert_eq!(tags.len(), 2);
-}
-
-/// Fresh-state prelude: package absent (dpkg probe), then the
-/// shared retained-receipts refusal. Returns pre-run names.
-fn preflight_fresh_state(receipts: &str) -> BTreeSet<String> {
-    let probe = h::run("dpkg", &["-s", "memveil"], None);
-    assert!(
-        !probe.status.success(),
-        "memveil is already installed: remove it and rerun"
-    );
-    j::refuse_retained_receipts(receipts)
-}
-
-#[test]
-fn journey_refuses_retained_receipts() {
-    // Needs no .deb/sudo: the retained-receipts predicate the
-    // journey prelude uses must name survivors and pass fresh dirs.
-    let tmp = h::scratch("retained");
-    let receipts = tmp.join("receipts");
-    fs::create_dir(&receipts).unwrap();
-    fs::write(
-        receipts.join("pre-existing-receipt.json"),
-        "{\"profile_id\": \"x\"}\n",
-    )
-    .unwrap();
-    let names = j::retained_receipts(&receipts);
-    assert_eq!(names, vec!["pre-existing-receipt.json".to_string()]);
-    assert!(j::retained_receipts(&tmp.join("missing")).is_empty());
-    let empty = tmp.join("empty");
-    fs::create_dir(&empty).unwrap();
-    assert!(j::retained_receipts(&empty).is_empty());
 }
 
 #[test]
@@ -887,12 +834,15 @@ fn install_doctor_uninstall_smoke() {
     }
     let deb = h::ensure_deb();
     let version = h::engine_version();
-    let receipts = j::RECEIPTS;
-    let _preexisting = preflight_fresh_state(receipts);
+    let probe = h::run("dpkg", &["-s", "memveil"], None);
+    assert!(
+        !probe.status.success(),
+        "memveil is already installed: remove it and rerun"
+    );
     // Serialize with the sibling rpm journey: both drive the
     // same installed tree and cargo runs suites in parallel.
     let _lock = j::install_lock();
-    let (tmp, qdirs) = j::journey_scratch("journey");
+    let tmp = h::scratch("journey");
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let proc = h::run("sudo", &["-n", "dpkg", "-i", deb.to_str().unwrap()], None);
         assert!(
@@ -918,15 +868,11 @@ fn install_doctor_uninstall_smoke() {
             "dpkg --verify noisy: {}",
             String::from_utf8_lossy(&verify.stdout)
         );
-        j::assert_receipts_installed(receipts);
         h::assert_static(std::path::Path::new(j::INSTALLED_BIN));
         j::assert_doctor_and_version(&version);
         j::record_probe(&tmp);
-        j::qualify_legs(&tmp, &qdirs, receipts);
     }));
-    // Teardown always runs: remove run residue, then uninstall.
-    j::clear_receipts(receipts);
-    j::remove_qualify_scratch(&qdirs);
+    // Teardown always runs.
     let uninst = h::run("sudo", &["-n", "dpkg", "-r", "memveil"], None);
     if failed.is_err() {
         assert!(uninst.status.success(), "teardown dpkg -r failed");

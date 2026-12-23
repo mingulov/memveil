@@ -3,11 +3,9 @@
 
 use memveil::ENGINE_VERSION;
 use memveil::capture::collector::EXIT_REFUSAL;
-use memveil::cli::bind::{bind_usage, run_bind};
 use memveil::cli::compare::{compare_usage, run_compare_os};
 use memveil::cli::doctor::{doctor_usage, run_doctor_os};
 use memveil::cli::profile::{profile_usage, run_profile_os};
-use memveil::cli::qualify::{qualify_usage, run_qualify};
 use memveil::cli::record::{record_usage, run_record};
 use memveil::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, report_usage, run_report_os, write_stderr,
@@ -25,7 +23,7 @@ use std::process::ExitCode;
 /// Usage text for the memveil program.
 fn top_usage() -> String {
     concat!(
-        "usage: memveil <shared|record|report|compare|profile|activity|top|doctor|qualify|bind-profile|help|version> [args]\n",
+        "usage: memveil <shared|record|report|compare|profile|activity|top|doctor|help|version> [args]\n",
         "\n",
         "Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:\n",
         "  shared        show what memory the host can read, on one screen\n",
@@ -36,9 +34,6 @@ fn top_usage() -> String {
         "  profile       save and compare a local workload reference\n",
         "  activity      find bounce and copy bursts, including between pool samples\n",
         "  top           watch live, or replay a capture over time\n",
-        "advanced:\n",
-        "  qualify       run a local smoke test and save a receipt for extra channels\n",
-        "  bind-profile  create a host-bound profile for qualify\n",
         "Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND\n",
         "More: memveil doctor \u{2192} sudo memveil record --output /tmp/cap1 --duration 10 \u{2192} memveil report /tmp/cap1\n",
         "Run 'memveil <verb> --help' for verb options.\n",
@@ -133,7 +128,7 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
         if let Some(second) = raw.get(1).and_then(|w| w.to_str()) {
             match second {
                 "shared" | "record" | "report" | "compare" | "profile" | "activity" | "top"
-                | "doctor" | "qualify" | "bind-profile" => {
+                | "doctor" => {
                     return Dispatch::VerbHelp {
                         verb: second.to_string(),
                     };
@@ -168,7 +163,7 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
         };
     }
     match verb {
-        "record" | "top" | "qualify" | "bind-profile" => {}
+        "record" | "top" => {}
         _ => return Dispatch::InvalidUsage,
     }
     // Mojo's per-verb entry scans every word for --help/-h before
@@ -228,9 +223,7 @@ fn main() -> ExitCode {
                 "profile" => profile_usage(),
                 "activity" => memveil::cli::activity::usage(),
                 "top" => top_verb_usage(),
-                "doctor" => doctor_usage(),
-                "qualify" => qualify_usage(),
-                _ => bind_usage(),
+                _ => doctor_usage(),
             };
             match write_stdout(&text) {
                 Ok(()) => ExitCode::from(EXIT_OK as u8),
@@ -283,31 +276,25 @@ fn run_text_verb(verb: &str, rest: &[String], raw: &[OsString]) -> ExitCode {
     // worker and never reaches signalfd. The guard applies to the
     // help path too, exactly as the Mojo entry does (a preset
     // sentinel with an unblocked mask refuses even --help).
-    if verb == "record" || verb == "top" || verb == "qualify" {
-        // The re-exec guard resolves /proc/self/exe for argv[0] and
-        // only forwards words from index 1 on, so element 0 is a
-        // placeholder and the raw verb and rest words follow.
-        // Raw bytes are required here, never the decoded rest:
-        // see the dispatch note on lossy E2BIG expansion.
-        let mut full = Vec::with_capacity(raw.len() + 1);
-        full.push(OsString::new());
-        full.extend(raw.iter().cloned());
-        let note = ensure_inherited_signal_block(&full);
-        if !note.is_empty() {
-            let _ = write_stderr(&format!("memveil {verb}: {note}\n"));
-            return ExitCode::from(EXIT_REFUSAL as u8);
-        }
+    // The re-exec guard resolves /proc/self/exe for argv[0] and
+    // only forwards words from index 1 on, so element 0 is a
+    // placeholder and the raw verb and rest words follow.
+    // Raw bytes are required here, never the decoded rest:
+    // see the dispatch note on lossy E2BIG expansion.
+    let mut full = Vec::with_capacity(raw.len() + 1);
+    full.push(OsString::new());
+    full.extend(raw.iter().cloned());
+    let note = ensure_inherited_signal_block(&full);
+    if !note.is_empty() {
+        let _ = write_stderr(&format!("memveil {verb}: {note}\n"));
+        return ExitCode::from(EXIT_REFUSAL as u8);
     }
-    // Dispatch guarantees one of the four text verbs here;
-    // report, doctor, and undecodable top run through the raw arm above.
+    // Dispatch guarantees record or top here; the other verbs and
+    // undecodable top run through the raw arm above.
     let code = if verb == "record" {
         run_record(rest)
-    } else if verb == "top" {
-        run_top(rest)
-    } else if verb == "qualify" {
-        run_qualify(rest)
     } else {
-        run_bind(rest)
+        run_top(rest)
     };
     ExitCode::from(code as u8)
 }
@@ -383,16 +370,7 @@ mod tests {
         // `help <verb>` prints that verb's usage; unknown and
         // undecodable second words keep the top-level text, and
         // extra words past the verb are ignored.
-        for verb in [
-            "record",
-            "report",
-            "compare",
-            "activity",
-            "top",
-            "doctor",
-            "qualify",
-            "bind-profile",
-        ] {
+        for verb in ["record", "report", "compare", "activity", "top", "doctor"] {
             for flag in [b"help".as_slice(), b"--help", b"-h"] {
                 match dispatch(&os(&[flag, verb.as_bytes()])) {
                     Dispatch::VerbHelp { verb: v } => assert_eq!(v, verb),
@@ -442,24 +420,19 @@ mod tests {
         // a normal usage error (exit 2), never an args() panic.
         // Report and doctor take raw words (see below), and top
         // replays raw words (see below).
-        for verb in [b"record".as_slice(), b"qualify", b"bind-profile"] {
-            assert!(is_invalid(&os(&[verb, b"\xff"])), "{verb:?}");
-            assert!(
-                is_invalid(&os(&[verb, b"--output", b"\xfe\xfd"])),
-                "{verb:?}"
-            );
-        }
+        assert!(is_invalid(&os(&[b"record", b"\xff"])));
+        assert!(is_invalid(&os(&[b"record", b"--output", b"\xfe\xfd"])));
     }
 
     #[test]
     fn help_wins_over_undecodable_siblings() {
         // Mojo's per-verb entry scans every word for --help/-h
         // before parsing with a byte-wise comparison, so an
-        // undecodable sibling never blocks help: all four text
+        // undecodable sibling never blocks help: both text
         // verbs forward and print help (exit 0) instead of
         // failing usage (exit 2). The flag keeps its bytes and
         // position does not matter.
-        for verb in [b"record".as_slice(), b"top", b"qualify", b"bind-profile"] {
+        for verb in [b"record".as_slice(), b"top"] {
             for flag in [b"--help".as_slice(), b"-h"] {
                 let shapes: &[&[&[u8]]] = &[
                     &[verb, flag, b"\xff"],
@@ -527,7 +500,7 @@ mod tests {
 
     #[test]
     fn known_verbs_decode_and_forward_rest() {
-        for verb in [b"record".as_slice(), b"top", b"qualify", b"bind-profile"] {
+        for verb in [b"record".as_slice(), b"top"] {
             match dispatch(&os(&[verb, b"cap", b"--flag"])) {
                 Dispatch::Run { verb: v, rest, raw } => {
                     assert_eq!(v, String::from_utf8_lossy(verb));
@@ -547,7 +520,7 @@ mod tests {
         // The verb still runs on the lossy words and returns
         // before consuming any of them.
         let big = vec![0xff; 44_000];
-        for verb in [b"record".as_slice(), b"top", b"qualify", b"bind-profile"] {
+        for verb in [b"record".as_slice(), b"top"] {
             let words = os(&[verb, big.as_slice(), b"--help"]);
             match dispatch(&words) {
                 Dispatch::Run { verb: v, rest, raw } => {

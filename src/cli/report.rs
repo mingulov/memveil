@@ -153,23 +153,18 @@ impl Default for ReportOptions {
 }
 
 /// Name only successfully retained output paths, escaping their control bytes.
-pub fn write_capture_location(path: &str, receipt: &str) -> Result<(), StderrError> {
-    let mut note = format!(
-        "memveil: cannot write stdout; capture retained at {}",
+pub fn write_capture_location(path: &str) -> Result<(), StderrError> {
+    let note = format!(
+        "memveil: cannot write stdout; capture retained at {}\n",
         escape_text(path)
     );
-    if !receipt.is_empty() {
-        note.push_str("; receipt=");
-        note.push_str(&escape_text(receipt));
-    }
-    note.push('\n');
     write_fd2(note.as_bytes())
 }
 
 /// A lost summary cannot undo a durable capture publication.
 pub fn final_capture_summary(text: &str, path: &str, capture_exit: i64) -> i64 {
     if write_stdout(text).is_err() {
-        let _ = write_capture_location(path, "");
+        let _ = write_capture_location(path);
     }
     capture_exit
 }
@@ -441,11 +436,6 @@ pub fn no_profiles_lines(verb: &str, dir: &str) -> Vec<String> {
         ),
         format!("memveil {verb}: fix: {fix}\n"),
     ]
-}
-
-/// Where a program without a package beside it gets the object files.
-pub fn no_object_fix(verb: &str) -> String {
-    format!("memveil {verb}: fix: the object files are in bpf/ of the release archive\n")
 }
 
 /// Prefix of a refused profiles load.

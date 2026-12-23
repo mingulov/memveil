@@ -408,8 +408,7 @@ pub fn remedy_for(code: &str) -> String {
         || code == "btf-split"
         || code == "btf-unreadable"
     {
-        return "use a kernel built with CONFIG_DEBUG_INFO_BTF=y; memveil qualify cannot help"
-            .to_string();
+        return "use a kernel built with CONFIG_DEBUG_INFO_BTF=y".to_string();
     }
     if code == "btf-hook-not-in-btf" {
         return "this kernel's BTF does not describe the hook function; use a kernel whose BTF includes it"
@@ -442,7 +441,7 @@ pub fn remedy_for(code: &str) -> String {
             .to_string();
     }
     if code == "signature-mismatch" || code == "signature-width" {
-        return "refresh the profile's recorded signatures from this kernel, then re-prove with memveil qualify (see memveil qualify --help)"
+        return "this kernel's hook function has a signature that the profile does not record; this capability cannot run here with this profile"
             .to_string();
     }
     if code == "memcg-headroom" || code == "load-enomem" {
@@ -454,9 +453,6 @@ pub fn remedy_for(code: &str) -> String {
     }
     if code == "verifier-rejected" {
         return "the kernel verifier rejected the object; see the verifier lines above".to_string();
-    }
-    if code == "bridge-unchecked" {
-        return "run memveil doctor --load-check or memveil record to check the bridge".to_string();
     }
     if code == "lifetimes_profile_not_admitted" {
         return "record on a kernel whose BTF and symbol table have set_memory_decrypted and set_memory_encrypted, or pass --profile with a lifetimes profile"
@@ -1005,11 +1001,10 @@ mod tests {
     #[test]
     fn remedy_per_code() {
         let priv_remedy = "run as root: BPF load needs CAP_BPF+CAP_PERFMON (or CAP_SYS_ADMIN), and tracefs reads follow libbpf's existence-order tree, which needs root while /sys/kernel/debug/tracing exists; there is no supported capabilities-only setup";
-        let btfbuild =
-            "use a kernel built with CONFIG_DEBUG_INFO_BTF=y; memveil qualify cannot help";
+        let btfbuild = "use a kernel built with CONFIG_DEBUG_INFO_BTF=y";
         let nohook = "this kernel does not expose the hook function for tracing; this capability cannot run here";
         let layout = "this kernel's struct layout differs from what the objects were built for; this capability cannot run here";
-        let sig = "refresh the profile's recorded signatures from this kernel, then re-prove with memveil qualify (see memveil qualify --help)";
+        let sig = "this kernel's hook function has a signature that the profile does not record; this capability cannot run here with this profile";
         let mem = "raise the cgroup memory limit (memory.max) or RLIMIT_MEMLOCK";
         let cases = [
             (
@@ -1074,10 +1069,6 @@ mod tests {
             (
                 "object-missing",
                 "install the memveil BPF objects or pass --object, --lc-object, --cp-object",
-            ),
-            (
-                "bridge-unchecked",
-                "run memveil doctor --load-check or memveil record to check the bridge",
             ),
             (
                 "verifier-rejected",

@@ -10,7 +10,6 @@ the first failing gate in validation order (see
 
 | stderr | Meaning | Fix |
 |---|---|---|
-| `bridge unchecked: ...` | receipt needs a bridge hash but none was bound | pass `--bridge PATH` naming the file to bind (the engine binary binds the loader itself) |
 | `unknown --profile: ...` | typo or unshipped id | drop `--profile` for auto-select, or check `profiles/manifest.txt` |
 | `object unreadable` | `--object` path missing | point at the shipped `bpf/swiotlb_attempt.bpf.o` |
 | `object refused: ...` | file is not a usable BPF object | use the shipped object; ELFs from other tools are refused |

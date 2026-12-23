@@ -18,18 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
-const FROZEN_VERBS: [&str; 12] = [
-    "shared",
-    "record",
-    "report",
-    "compare",
-    "profile",
-    "activity",
-    "top",
-    "doctor",
-    "qualify",
-    "bind-profile",
-    "help",
+const FROZEN_VERBS: [&str; 10] = [
+    "shared", "record", "report", "compare", "profile", "activity", "top", "doctor", "help",
     "version",
 ];
 const FROZEN_TOP_FLAGS: [&str; 3] = ["--help", "--version", "-h"];
@@ -40,7 +30,7 @@ const FROZEN_TOP_FLAGS: [&str; 3] = ["--help", "--version", "-h"];
 /// binds FROZEN_TOP_FLAGS alone); they are pinned here so a
 /// typo'd example token fails naming it.
 const FROZEN_TOP_EXAMPLE_FLAGS: [&str; 3] = ["--output", "--duration", "--strict"];
-const FROZEN_FLAGS: [(&str, &[&str]); 10] = [
+const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
     (
         "shared",
         &[
@@ -198,38 +188,6 @@ const FROZEN_FLAGS: [(&str, &[&str]); 10] = [
             "-h",
         ],
     ),
-    (
-        "qualify",
-        &[
-            "--bridge",
-            "--capability",
-            "--cp-object",
-            "--help",
-            "--journal-callers",
-            "--journal-object",
-            "--lc-object",
-            "--object",
-            "--output",
-            "--profile",
-            "--profiles-dir",
-            "-h",
-        ],
-    ),
-    (
-        "bind-profile",
-        &[
-            "--capability",
-            "--cp-object",
-            "--help",
-            "--lc-object",
-            "--object",
-            "--output",
-            "--profile",
-            "--profile-id",
-            "--profiles-dir",
-            "-h",
-        ],
-    ),
 ];
 const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 5] = [
     ("shared", &["text", "json"]),
@@ -265,17 +223,8 @@ const FROZEN_NOVALUE_FLAGS: [&str; 15] = [
     "--no-wait",
     "--pool-windows",
 ];
-const MAN_VERBS: [&str; 10] = [
-    "shared",
-    "record",
-    "report",
-    "compare",
-    "profile",
-    "activity",
-    "top",
-    "doctor",
-    "qualify",
-    "bind-profile",
+const MAN_VERBS: [&str; 8] = [
+    "shared", "record", "report", "compare", "profile", "activity", "top", "doctor",
 ];
 
 fn frozen_flags(verb: &str) -> &'static [&'static str] {

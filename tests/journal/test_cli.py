@@ -36,13 +36,12 @@ def main():
     binary = resolve_memveil_bin()
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        for verb in ("record", "top", "qualify"):
+        for verb in ("record", "top"):
             # Without a profile the running kernel and guest are checked, so
             # the failed check depends on the test machine.
-            live = ("journal_profile_not_admitted" if verb == "qualify" else
-                    ("journal_runtime_technology_not_bound",
-                     "journal_hooks_not_usable",
-                     "journal_peer_topology_not_bound"))
+            live = ("journal_runtime_technology_not_bound",
+                    "journal_hooks_not_usable",
+                    "journal_peer_topology_not_bound")
             # Live top has no combined view, so it refuses a mixed
             # selection before admission.
             mixed = (2, "only on its own") if verb == "top" else (3, live)

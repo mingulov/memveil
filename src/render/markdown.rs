@@ -816,7 +816,7 @@ mod tests {
             name: "bounce_attempts".to_string(),
             status: "partial".to_string(),
             has_grade: true,
-            grade: "local-auto".to_string(),
+            grade: "candidate".to_string(),
             reason: "capture ok".to_string(),
         });
         rep.caps.push(ReportCap {
@@ -827,7 +827,7 @@ mod tests {
         });
         let md = render_markdown(&rep, "");
         assert!(md.contains(
-            "| bounce\\_attempts | partial | local-auto | capture ok |\n| mapping\\_lifecycle | unavailable | none | no source |\n"
+            "| bounce\\_attempts | partial | candidate | capture ok |\n| mapping\\_lifecycle | unavailable | none | no source |\n"
         ));
     }
 

@@ -17,8 +17,7 @@ Description: guest-side memory sharing and I/O tracing for x86-64 Linux
  Third-party binary package: built outside the archive from the
  MemVeil sources with the pinned Rust toolchain. Installed
  runs need no flags or environment: profiles resolve from
- the installed share dir and qualify receipts land under
- /var/lib/memveil/receipts.
+ the installed share dir.
 X-Memveil-Revision: @REVISION@
 X-Memveil-Cargo-Lock: @CARGO_LOCK@
 X-Memveil-Build-Tools: @BUILD_TOOLS@

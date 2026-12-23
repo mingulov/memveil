@@ -5,8 +5,7 @@
 //! with inherent methods. Signals stay blocked during record, so
 //! the sleep never EINTRs. The timens check refuses virtualized
 //! clocks: any nonzero integer token in timens_offsets is an
-//! offset. [`wall_ns`] reads CLOCK_REALTIME for receipt
-//! timestamps; it is wall time, never capture time.
+//! offset.
 //!
 //! Trait seam: this module ships inherent methods only, with
 //! signatures the collector's `ClockSource` trait adopts
@@ -15,18 +14,6 @@
 //! land with the collector task; nothing here changes then.
 
 use super::reader::read_host_file;
-
-/// CLOCK_REALTIME nanoseconds since the epoch, 0 on failure.
-pub fn wall_ns() -> u64 {
-    // SAFETY: zeroed timespec outlives the call.
-    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    let rc = unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
-    if rc != 0 {
-        return 0;
-    }
-    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
-}
 
 /// CLOCK_MONOTONIC nanoseconds plus settle sleeps.
 pub struct MonoClock {
@@ -227,7 +214,7 @@ fn resolve_hookless_timens(
 
 #[cfg(test)]
 mod tests {
-    use super::{MonoClock, check_timens_live, timens_has_offset, wall_ns};
+    use super::{MonoClock, check_timens_live, timens_has_offset};
 
     #[test]
     fn config_proof_is_only_for_two_live_hookless_scanners() {
@@ -348,17 +335,5 @@ mod tests {
             // evidence do not silently make this environmental test pass.
             assert!(out.ok, "timens unreadable: {}", out.message);
         }
-    }
-
-    #[test]
-    fn wall_ns_live() {
-        // CLOCK_REALTIME can step backwards (NTP/VM), so this
-        // asserts sample validity, never ordering.
-        let t0 = wall_ns();
-        assert!(t0 > 1_600_000_000_000_000_000);
-        let mut clock = MonoClock::new();
-        clock.sleep_ms(5);
-        let t1 = wall_ns();
-        assert!(t1 > 1_600_000_000_000_000_000);
     }
 }

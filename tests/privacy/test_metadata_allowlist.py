@@ -133,9 +133,8 @@ OBSERVER_FROZEN = {
     "type": "object",
 }
 
-# --profiles-dir reviewed 2026-10-11: a profile/receipt
-# directory selector (read by doctor/record, read and
-# written by qualify). It adds no data source, no
+# --profiles-dir reviewed 2026-10-11: a profile
+# directory selector (read by doctor/record/top). It adds no data source, no
 # payload/cmdline/environ access, and no exfiltration
 # channel; the invoking operator chooses which profile
 # set to trust, exactly like --profile/--object.
@@ -144,9 +143,8 @@ OBSERVER_FROZEN = {
 # reports instead of headlines. Both add no collection,
 # environment or payload source.
 # --strict: parse_report_args/parse_top_args/parse_record_args select partial-evidence exit policy.
-# --profile-id: cli/bind.rs parse_bind_args names the profile being generated.
 # These existing selectors add no collection, environment or payload source.
-# --journal-object: cli/record.rs + cli/qualify.rs + cli/doctor.rs
+# --journal-object: cli/record.rs + cli/doctor.rs
 # (+ top live forwarding) select the journal object override
 # for an explicit path. --journal-callers: the same parsers
 # enable bounded caller classification. Both require
@@ -159,7 +157,7 @@ ALLOWED_FLAGS = {
     "--interval", "--json", "--lc-object", "--load-check",
     "--long-lived-after", "--max-events-bytes", "--max-line-bytes",
     "--max-session-bytes", "--object", "--output", "--profile",
-    "--profiles-dir", "--compact", "--strict", "--profile-id",
+    "--profiles-dir", "--compact", "--strict",
     "--journal-object", "--journal-callers", "--journal-profile",
     # Existing public selectors: profile/object for a packaged hook, exact
     # source/metric/role/context names, report policy and replay presentation.

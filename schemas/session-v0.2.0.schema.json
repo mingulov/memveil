@@ -1435,7 +1435,6 @@
         "grade": {
           "enum": [
             "validated",
-            "local-auto",
             "candidate",
             "partial",
             null

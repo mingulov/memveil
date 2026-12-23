@@ -553,7 +553,7 @@ def run_binary(binary, args, timeout=120):
 
 def leg_admission_refusals(binary, profiles_dir):
     with tempfile.TemporaryDirectory() as tmp:
-        for verb in ("record", "top", "qualify"):
+        for verb in ("record", "top"):
             target = os.path.join(tmp, verb)
             proc = run_binary(binary, [verb, "--output", target,
                                        "--capability", "conversion-journal",
@@ -570,8 +570,7 @@ def leg_admission_refusals(binary, profiles_dir):
             # dir passes EXPLICITLY (the resolved packaged
             # dir — bundle-first), so an out-of-tree binary
             # copy probes the same packaged profile.
-            if verb in ("record", "top") and \
-                    FLOOR_FIX not in proc.stderr and \
+            if FLOOR_FIX not in proc.stderr and \
                     UNADMITTED_FIX not in proc.stderr:
                 raise ValueError(
                     "%s refusal names no documented gate" % verb)

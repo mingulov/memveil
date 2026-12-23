@@ -7,7 +7,6 @@
 //! from reader output.
 
 use memveil::analysis::exposure_context::{ContextFact, Gap, project_fact, read_context};
-use memveil::cli::qualify::smoke_context_observed_usable_bytes;
 
 const ENCRYPTED: &str = include_str!("exposure/fixtures/context/swap-encrypted.json");
 const MIXED: &str = include_str!("exposure/fixtures/context/swap-mixed-unresolved.json");
@@ -566,80 +565,4 @@ fn unknown_top_level_and_resample_keys_refuse() {
     );
     let err = read_context(&resample).expect_err("unknown resample key must refuse");
     assert_eq!(err.what, "payload", "{err}");
-}
-
-/// Native session input for the mint predicate, derived only from the
-/// deterministic synthetic mixed mapping/context fixture.
-fn synthetic_context_session(returned: u64, usable: Option<u64>) -> (String, u64) {
-    use memveil::model::encode::encode_session;
-    use memveil::model::session::parse_session;
-
-    let mut session = parse_session(include_bytes!(
-        "fixtures/reader/context-030-synthetic/session.json"
-    ))
-    .expect("synthetic context session parses");
-    assert!(session.synthetic && !session.has_boot_id && returned <= 2);
-    // The smoke predicate takes already-bound session bytes and only checks
-    // parsed source/sample eligibility. These edited controls are not replay
-    // captures; leave no stale metadata commitment on them.
-    session.has_commitment = false;
-    let sample = session
-        .exposure
-        .samples
-        .iter_mut()
-        .find(|sample| sample.source_id == "egress-controls")
-        .expect("context sample");
-    sample.returned = returned;
-    sample.counts = vec![
-        ("swap-facts".to_string(), returned.min(1)),
-        ("dump-facts".to_string(), returned.saturating_sub(1)),
-        ("hibernation-facts".to_string(), 0),
-        ("module-facts".to_string(), 0),
-    ];
-    if let Some(usable) = usable {
-        sample.counts.push(("usable-facts".to_string(), usable));
-    }
-    let bytes = encode_session(&session).expect("synthetic context mutations encode");
-    let parsed = parse_session(bytes.as_bytes()).expect("synthetic context mutations parse");
-    let returned = parsed
-        .exposure
-        .samples
-        .iter()
-        .find(|sample| sample.source_id == "egress-controls")
-        .expect("context sample survives")
-        .returned;
-    (bytes, returned)
-}
-
-#[test]
-fn zero_fact_context_smoke_observes_nothing_usable() {
-    // All-skipped resample: a partial row with zero returned facts
-    // does not mint, even alongside positive ordinary mapping evidence.
-    let (bytes, returned) = synthetic_context_session(0, None);
-    assert_eq!(returned, 0);
-    assert!(!smoke_context_observed_usable_bytes(bytes.as_bytes()));
-}
-
-#[test]
-fn usable_fact_context_smoke_observes_usable() {
-    let (bytes, returned) = synthetic_context_session(2, Some(1));
-    assert_eq!(returned, 2);
-    assert!(smoke_context_observed_usable_bytes(bytes.as_bytes()));
-}
-
-#[test]
-fn all_unknown_context_smoke_observes_nothing_usable() {
-    // A nonzero returned tally includes denied/unusable samples.
-    // The explicit usable count, not the returned count, is decisive.
-    let (bytes, returned) = synthetic_context_session(2, Some(0));
-    assert_eq!(returned, 2);
-    assert!(!smoke_context_observed_usable_bytes(bytes.as_bytes()));
-}
-
-#[test]
-fn missing_usable_count_refuses_closed() {
-    // Older session shape has a positive return tally but no usable field.
-    let (bytes, returned) = synthetic_context_session(2, None);
-    assert_eq!(returned, 2);
-    assert!(!smoke_context_observed_usable_bytes(bytes.as_bytes()));
 }

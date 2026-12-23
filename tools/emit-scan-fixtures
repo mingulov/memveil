@@ -25,9 +25,6 @@ grammar bindings computed from the CURRENT fixture bytes:
   movedok.json reference-unvalidated, bindings re-authored
                for moved/ (drifted format admitted with
                probed offsets).
-  ref-stale.json reference-unvalidated, current bindings;
-               its receipt still names the previous format
-               hash (stale-receipt stand-in).
   valid-lc.json validated, 12-field note binding elf/lc-ok.o
                and elf/cp-ok.o with both caps supported and the
                frozen tracing hook sets.
@@ -39,13 +36,6 @@ grammar bindings computed from the CURRENT fixture bytes:
 Manifest lists valid.json only; tests address the rest by
 path. All hashes are recomputed here, so editing any input
 fixture regenerates consistent bindings.
-
-Receipts under profiles/receipts/ back the reference docs
-for local-auto admission tests:
-  scan-ref.json       attempt-trace receipt for scan-ref.
-  scan-ref-lc.json    three-capability receipt for scan-ref-lc.
-  scan-ref-stale.json attempt-trace receipt for scan-ref-stale
-                      with a superseded format binding.
 """
 import hashlib
 import json
@@ -330,43 +320,6 @@ def parse_bid(notes_path: Path) -> str:
     raise AssertionError("no build-id note")
 
 
-def receipt_doc(
-    pid: str, bind: dict, caps: dict, objects: dict | None = None
-) -> dict:
-    return {
-        "schema_version": "0.1.0",
-        "kind": "memveil-qualification-receipt",
-        "profile_id": pid,
-        "grade": "local-auto",
-        "created_ns": "123456789",
-        "kernel": {"arch": "x86_64", "release": REL},
-        "bindings": {
-            "config": f"sha256:{bind['config']}",
-            "config_src": bind["config_src"],
-            "btf": f"sha256:{bind['btf']}",
-            "format": f"sha256:{bind['format']}",
-            "image": f"sha256:{bind['image']}",
-            "image_bid": bind["image_bid"],
-        },
-        "capabilities": {
-            cid: {"status": "qualified", "detail": detail}
-            for cid, detail in caps.items()
-        },
-        "artifacts": {
-            "memveil": "0.1.0",
-            "bridge": "sha256:" + sha(ELF_OK),
-            "objects": {"attempt": "sha256:" + sha(ELF_OK)}
-            | (objects or {}),
-        },
-        "workload": {
-            "kind": "smoke",
-            "duration_s": "3",
-            "traffic_required": False,
-            "note": "scan fixture receipt",
-        },
-    }
-
-
 def main() -> int:
     for need in [
         NARROW,
@@ -404,12 +357,6 @@ def main() -> int:
         "valid.json": ("scan-valid", "validated", note_for(bind), "supported"),
         "ref.json": (
             "scan-ref",
-            "reference-unvalidated",
-            note_for(bind),
-            "candidate",
-        ),
-        "ref-stale.json": (
-            "scan-ref-stale",
             "reference-unvalidated",
             note_for(bind),
             "candidate",
@@ -615,51 +562,6 @@ def main() -> int:
     ref_lc["status"] = "reference-unvalidated"
     (prof / "ref-lc.json").write_text(
         json.dumps(ref_lc, indent=2) + "\n"
-    )
-    receipts = prof / "receipts"
-    receipts.mkdir(exist_ok=True)
-    (receipts / "scan-ref.json").write_text(
-        json.dumps(
-            receipt_doc(
-                "scan-ref",
-                bind,
-                {"attempt-trace": "smoke attached, layout holds"},
-            ),
-            indent=2,
-        )
-        + "\n"
-    )
-    stale_bind = dict(bind)
-    stale_bind["format"] = "0" * 64
-    (receipts / "scan-ref-stale.json").write_text(
-        json.dumps(
-            receipt_doc(
-                "scan-ref-stale",
-                stale_bind,
-                {"attempt-trace": "smoke attached, layout holds"},
-            ),
-            indent=2,
-        )
-        + "\n"
-    )
-    (receipts / "scan-ref-lc.json").write_text(
-        json.dumps(
-            receipt_doc(
-                "scan-ref-lc",
-                bind,
-                {
-                    "attempt-trace": "smoke attached, layout holds",
-                    "mapping-lifecycle": "fentry/fexit smoke ok",
-                    "copy-actual": "fentry smoke ok",
-                },
-                {
-                    "lifecycle": "sha256:" + sha(ELF_LC_OK),
-                    "copy": "sha256:" + sha(ELF_CP_OK),
-                },
-            ),
-            indent=2,
-        )
-        + "\n"
     )
     (prof / "manifest.txt").write_text("valid.json\n")
     print(f"wrote scan fixtures to {SCAN}")

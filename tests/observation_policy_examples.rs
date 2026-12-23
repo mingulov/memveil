@@ -72,7 +72,7 @@ fn five_authored_examples_preserve_scope_and_missing_evidence() {
 
 #[test]
 fn help_distinguishes_explicit_snapshot_request_from_implicit_attempt_channel() {
-    for verb in ["record", "top", "qualify"] {
+    for verb in ["record", "top"] {
         let r = Command::new(env!("CARGO_BIN_EXE_memveil"))
             .args([verb, "--help"])
             .output()

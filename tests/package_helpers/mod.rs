@@ -53,7 +53,7 @@ pub const BPF_OBJECTS: [&str; 12] = [
 /// directories, and format-only files. The single source both the .deb
 /// and the .rpm fixed-set gates consume, so the two formats cannot
 /// drift (the .rpm maps each entry to its /-rooted form).
-pub const FHS_FIXED_FILES: [&str; 71] = [
+pub const FHS_FIXED_FILES: [&str; 69] = [
     "usr/bin/memveil",
     "usr/lib/memveil/swiotlb_attempt.bpf.o",
     "usr/lib/memveil/swiotlb_lifecycle.bpf.o",
@@ -121,8 +121,6 @@ pub const FHS_FIXED_FILES: [&str; 71] = [
     "usr/share/man/man1/memveil-activity.1",
     "usr/share/man/man1/memveil-top.1",
     "usr/share/man/man1/memveil-doctor.1",
-    "usr/share/man/man1/memveil-qualify.1",
-    "usr/share/man/man1/memveil-bind-profile.1",
     "usr/share/bash-completion/completions/memveil",
     "usr/share/zsh/vendor-completions/_memveil",
 ];
@@ -288,7 +286,7 @@ pub fn scrub_loader_env(cmd: &mut Command) {
 /// Cargo injects `LD_LIBRARY_PATH` into every test process and
 /// an operator value would ride along too: both are stripped
 /// on every spawn of installed bytes (the installed
-/// doctor/version/qualify legs), so the suite can never
+/// doctor/version legs), so the suite can never
 /// execute the product under a redirected loader. Tool
 /// spawns (cargo, python probes, package managers) stay on
 /// `run`: they never execute installed bytes.

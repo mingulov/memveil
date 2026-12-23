@@ -32,7 +32,6 @@ code resolves with zero flags or environment::
     vendor-completions/             zsh vendor dir)
     usr/share/lintian/overrides/    justified lintian overrides (BPF arch
     memveil                         false positive, uncompressed man)
-    var/lib/memveil/receipts/       empty state dir (0755 root:root)
 
 Control notes: no ``Depends`` (the program is static); no
 maintainer scripts (no collection runs at install);
@@ -45,8 +44,7 @@ X-Memveil-Build-Tools the assembly dpkg-deb version.
 Third-party origin: this package is built outside the archive
 from the MemVeil sources with the pinned Rust toolchain.
 Installed runs need no flags or environment: profiles resolve
-from the installed share dir and qualify receipts land under
-/var/lib/memveil/receipts. Man pages are generated at build
+from the installed share dir. Man pages are generated at build
 time from the --help texts (scripts/gen-man.py) and
 completions from the frozen verb/flag sets
 (scripts/gen-completions.py); the same generators feed
@@ -572,11 +570,8 @@ def main(argv):
                                "profiles")
         docdir = os.path.join(root, "usr", "share", "memveil", "docs")
         licdir = os.path.join(root, "usr", "share", "doc", "memveil")
-        receipts = os.path.join(root, "var", "lib", "memveil",
-                                "receipts")
         debdir = os.path.join(root, "DEBIAN")
-        for path in (bindir, libdir, profdir, docdir, licdir,
-                     receipts, debdir):
+        for path in (bindir, libdir, profdir, docdir, licdir, debdir):
             os.makedirs(path)
 
         binary = os.path.join(bindir, "memveil")

@@ -188,8 +188,7 @@ uses `--profile`, then falls back to the checks on the running kernel.
 `--journal-object PATH` overrides the embedded conversion object; the object
 must still match the selected binding. `--journal-callers` enables bounded
 caller processing and is off by default. `doctor --capability conversion-journal
-[--profile ID|PATH]` checks the journal alone without loading anything. `qualify`
-mints local receipts for ordinary channels only and refuses journal requests.
+[--profile ID|PATH]` checks the journal alone without loading anything.
 
 ## Related guest observations
 

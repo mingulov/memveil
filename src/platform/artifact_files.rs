@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pinned artifact files: snapshots, root joining, ownership repair.
 //!
-//! Collection resolves bridge and BPF object pathnames once, pins
-//! each behind one open file description, and hashes and loads
-//! through the pin's /proc/self/fd/N alias, so a pathname swap
-//! after resolution changes neither the hashed nor the loaded
-//! bytes. Captures finalized by a root run are handed back to the
+//! Collection resolves the bridge pathname once, pins it behind
+//! one open file description, and hashes through the pin's
+//! /proc/self/fd/N alias. Captures finalized by a root run are handed back to the
 //! invoking user through retained descriptors with dev/inode
 //! continuity. Helpers return explicit owned results and never
 //! write diagnostics; callers render those.
@@ -113,20 +111,6 @@ pub fn open_bridge_snapshot(path: &str) -> BridgeSnapshot {
         }
     }
     snap
-}
-
-/// Pin one BPF object file for smoke input and minting.
-///
-/// The same mechanism as `open_bridge_snapshot`: one
-/// O_RDONLY open, hashed and read through its
-/// /proc/self/fd/N alias, degrading to the plain
-/// pathname with an empty hash when uncheckable.
-/// Qualify snapshots each object before the smoke,
-/// feeds the alias to the smoke as its load input,
-/// and mints from the snapshot hash, so the receipt
-/// binds the exercised bytes. Never fails.
-pub fn open_object_snapshot(path: &str) -> BridgeSnapshot {
-    open_bridge_snapshot(path)
 }
 
 /// Parse a SUDO_UID/SUDO_GID value, or -1 when insane.
@@ -510,68 +494,11 @@ pub fn restore_capture_ownership(output: &str, want: &[u64]) -> OwnershipRepair 
     repair
 }
 
-/// Read one capture child bound to writer-pinned identity.
-///
-/// Opens the directory, then the child through that
-/// directory descriptor, and reads from the open file
-/// description only when its (dev, ino) matches the
-/// pinned pair, so a mid-read replacement cannot
-/// redirect the bytes. Past `cap` bytes refuses like
-/// the host read. `None` on any mismatch or I/O
-/// failure: the caller must fail closed, never fall
-/// back to a pathname read.
-///
-/// The pin defeats replacement, not in-place edits:
-/// callers read before handing the files to another
-/// user (while 0600 root ownership still denies anyone
-/// else the write side).
-pub fn read_bound_child(
-    output: &str,
-    name: &str,
-    want_dev: u64,
-    want_ino: u64,
-    cap: usize,
-) -> Option<Vec<u8>> {
-    use std::io::Read;
-    use std::os::unix::io::FromRawFd;
-    let dir_fd = own_open_dir(output);
-    if dir_fd < 0 {
-        return None;
-    }
-    let fd = own_open_child(dir_fd, name);
-    own_close_quiet(dir_fd);
-    if fd < 0 {
-        return None;
-    }
-    // From here the open description is the only
-    // handle: identity, shape, and bytes all come
-    // from it, never from a re-resolved path.
-    let ok = own_child_ok(fd) && own_fd_matches(fd, want_dev, want_ino);
-    if !ok {
-        own_close_quiet(fd);
-        return None;
-    }
-    // SAFETY: live owned fd; File takes it and closes on drop.
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
-    let mut bytes = Vec::new();
-    let over = file
-        .by_ref()
-        .take(cap as u64 + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-        || bytes.len() > cap;
-    if over {
-        return None;
-    }
-    Some(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        join_root, open_bridge_snapshot, open_object_snapshot, own_child_ok, own_fd_matches,
-        own_fd_uid, own_fstat_devino, own_fstat_ids, parse_sudo_id, read_bound_child,
-        restore_capture_ownership,
+        join_root, open_bridge_snapshot, own_child_ok, own_fd_matches, own_fd_uid,
+        own_fstat_devino, own_fstat_ids, parse_sudo_id, restore_capture_ownership,
     };
     use crate::platform::hash::sha256_hex;
     use crate::platform::reader::{geteuid_live, read_host_file};
@@ -598,37 +525,10 @@ mod tests {
     }
 
     #[test]
-    fn bound_child_refuses_swapped_identity() {
-        // A pinned (dev, ino) reads; a replacement file
-        // under the same name refuses instead of
-        // returning the swapped bytes.
-        use std::os::unix::fs::MetadataExt;
-        let tmp = TestDir::create("memveil-bound").expect("mkdtemp");
-        let dir = tmp.as_str().to_string();
-        let path = tmp.path().join("session.json");
-        std::fs::write(&path, b"{\"v\":1}").expect("write");
-        let meta = std::fs::metadata(&path).expect("stat");
-        let back =
-            read_bound_child(&dir, "session.json", meta.dev(), meta.ino(), 4096).expect("reads");
-        assert_eq!(back, b"{\"v\":1}");
-        let repl = tmp.path().join("replacement.json");
-        std::fs::write(&repl, b"{\"v\":2}").expect("write repl");
-        std::fs::rename(&repl, &path).expect("rename over");
-        assert!(read_bound_child(&dir, "session.json", meta.dev(), meta.ino(), 4096).is_none());
-        // Over-cap and missing children refuse too.
-        let meta2 = std::fs::metadata(&path).expect("stat2");
-        assert!(read_bound_child(&dir, "session.json", meta2.dev(), meta2.ino(), 4).is_none());
-        assert!(read_bound_child(&dir, "nope.json", meta.dev(), meta.ino(), 4096).is_none());
-    }
-
-    #[test]
     fn snapshot_missing_degrades() {
         let snap = open_bridge_snapshot("/nonexistent/memveil-bridge.so.1");
         assert_eq!(snap.sha, "");
         assert_eq!(snap.load_path, "/nonexistent/memveil-bridge.so.1");
-        let obj = open_object_snapshot("/nonexistent/memveil-object.o");
-        assert_eq!(obj.sha, "");
-        assert_eq!(obj.load_path, "/nonexistent/memveil-object.o");
     }
 
     #[test]

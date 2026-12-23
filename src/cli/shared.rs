@@ -796,7 +796,7 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> i64 {
         text(&screen)
     };
     if write_stdout(&format!("{gap}{body}")).is_err() {
-        let _ = write_capture_location(&options.output, "");
+        let _ = write_capture_location(&options.output);
         return EXIT_INTERNAL;
     }
     exit_code(&screen, comparable, options.strict)

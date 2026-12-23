@@ -17,7 +17,6 @@ use memveil::capture::exposure_context_scan::{
     read_inputs, scan_ticks,
 };
 use memveil::capture::mapping_scan::{CoverageCtx, SourceRead};
-use memveil::cli::qualify::smoke_context_observed_usable_bytes;
 use memveil::model::encode::encode_session;
 use memveil::model::session::{Session, SessionExposure, parse_session};
 use memveil::platform::reader::open_evidence_reader;
@@ -1628,10 +1627,6 @@ fn all_unknown_resample_mints_nothing_usable() {
             .any(|(name, value)| name == "usable-facts" && *value == 0),
         "the producer persists zero usable facts: {:?}",
         persisted.counts
-    );
-    assert!(
-        !smoke_context_observed_usable_bytes(text.as_bytes()),
-        "all-unknown facts mint nothing usable"
     );
 }
 

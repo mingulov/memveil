@@ -27,7 +27,7 @@ import subprocess
 import sys
 
 VERBS = ("shared", "record", "report", "compare", "profile", "activity", "top",
-         "doctor", "qualify", "bind-profile")
+         "doctor")
 
 
 def fail(message):

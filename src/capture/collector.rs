@@ -18156,7 +18156,7 @@ mod tests {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let payloads = vec![cp_raw(1, 1, 1, 201, 2001, 4096, 0, 4)];
         let opts = RunOpts {
-            grade: "local-auto".to_string(),
+            grade: "candidate".to_string(),
             ..RunOpts::default()
         };
         let c = run_case(
@@ -18171,13 +18171,13 @@ mod tests {
         );
         let s = parse_session(c.session.as_bytes()).expect("parse");
         assert!(s.cap_bounce_attempts.has_grade);
-        assert_eq!(s.cap_bounce_attempts.grade, "local-auto");
+        assert_eq!(s.cap_bounce_attempts.grade, "candidate");
         assert!(s.cap_mapping_lifecycle.has_grade);
-        assert_eq!(s.cap_mapping_lifecycle.grade, "local-auto");
+        assert_eq!(s.cap_mapping_lifecycle.grade, "candidate");
         assert!(s.cap_copy_bytes.has_grade);
-        assert_eq!(s.cap_copy_bytes.grade, "local-auto");
+        assert_eq!(s.cap_copy_bytes.grade, "candidate");
         assert!(s.cap_sync_requests.has_grade);
-        assert_eq!(s.cap_sync_requests.grade, "local-auto");
+        assert_eq!(s.cap_sync_requests.grade, "candidate");
         assert!(!s.cap_pool_stats.has_grade);
         assert!(!s.cap_conversion_results.has_grade);
         assert!(!s.cap_region_state.has_grade);

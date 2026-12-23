@@ -20,7 +20,7 @@ no handling: the parser only accepts space-separated values.
 
 Deliberate deviation from the retired Mojo-authored generator:
 bash per-verb variables sanitize hyphens to underscores in the
-stem (`bind-profile` becomes `_memveil_flags_bind_profile`).
+stem.
 The old Mojo output emitted the hyphenated stem verbatim, which
 is not a valid bash identifier: sourcing it prints
 `command not found` and the verb's flags never complete.
@@ -33,7 +33,7 @@ import os
 import sys
 
 FROZEN_VERBS = ("shared", "record", "report", "compare", "profile", "activity",
-                "top", "doctor", "qualify", "bind-profile", "help", "version")
+                "top", "doctor", "help", "version")
 FROZEN_TOP_FLAGS = ("--help", "--version", "-h")
 FROZEN_FLAGS = {
     "shared": ("--after", "--duration", "--format", "--help", "--output",
@@ -69,14 +69,6 @@ FROZEN_FLAGS = {
                "--journal-callers", "--journal-object",
                "--json", "--lc-object", "--load-check",
                "--object", "--profile", "--profiles-dir", "-h"),
-    "qualify": ("--bridge", "--capability", "--cp-object",
-                "--help", "--journal-callers", "--journal-object",
-                "--lc-object", "--object",
-                "--output", "--profile", "--profiles-dir", "-h"),
-    "bind-profile": ("--capability", "--cp-object", "--help",
-                     "--lc-object", "--object", "--output",
-                     "--profile", "--profile-id", "--profiles-dir",
-                     "-h"),
 }
 FROZEN_FORMAT_VALUES = {
     "shared": ("text", "json"),
@@ -138,7 +130,6 @@ _ZSH_DESC = {
     "--policy": "authored policy file",
     "--pool-windows": "include retained pool sample windows",
     "--profile": "profile id or path",
-    "--profile-id": "minted profile id",
     "--profiles-dir": "profiles directory",
     "--refresh-range": "capture-relative replay refresh range",
     "--right-epoch": "right epoch",

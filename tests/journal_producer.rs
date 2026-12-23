@@ -1748,8 +1748,6 @@ fn conversion_observe_still_refused() {
             "",
             "",
             want,
-            "tests/fixtures/scan/profiles",
-            "",
         );
         assert!(!decision.ok, "{want}");
         assert!(
@@ -1776,8 +1774,6 @@ fn decide_record_journal_reports_frozen_code() {
             "",
             "",
             want,
-            "tests/fixtures/scan/profiles",
-            "",
         );
         assert!(!decision.ok, "{want}");
         assert_eq!(decision.refusal, "journal_profile_not_admitted", "{want}");

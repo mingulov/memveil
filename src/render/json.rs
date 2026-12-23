@@ -963,7 +963,7 @@ mod tests {
             name: "bounce_attempts".to_string(),
             status: "partial".to_string(),
             has_grade: true,
-            grade: "local-auto".to_string(),
+            grade: "candidate".to_string(),
             reason: "capture ok".to_string(),
         });
         rep.caps.push(ReportCap {
@@ -974,7 +974,7 @@ mod tests {
         });
         let doc = render_json(&rep, "");
         assert!(doc.contains(
-            "\"bounce_attempts\": {\"status\": \"partial\", \"grade\": \"local-auto\", \"reason\": \"capture ok\"}"
+            "\"bounce_attempts\": {\"status\": \"partial\", \"grade\": \"candidate\", \"reason\": \"capture ok\"}"
         ));
         assert!(doc.contains(
             "\"mapping_lifecycle\": {\"status\": \"unavailable\", \"grade\": null, \"reason\": \"no source\"}"

@@ -79,21 +79,14 @@ including zero-event and signal stops; inspect the recorded verdict. With
 (profile, bridge, privilege); exit 2 is a usage error; exit 1 is an error.
 `--object`, `--lc-object`, and `--cp-object` are optional
 overrides for non-embedded artifacts, taken verbatim;
-`--bridge` names the file bound into receipt checks.
+`--bridge` only names a file whose hash the session keeps.
 Without them the embedded objects and the linked loader
 run.
 
-Attempt-only recording needs no qualification: without a
-receipt it reports partial diagnostics instead of refusing.
-Anything but the exact bound kernel and objects refuses with
-exit 3 instead of recording an unverified channel. Exception:
-an explicit `--profile` whose bindings note is unparseable
-proceeds as unbound partial instead of refusing (see
-[permissions](permissions.md)). On a
-qualified host the receipt admits the channel as `local-auto`
-(see step 6); a stale receipt loses that admission until
-qualification is re-run, with attempt-only recording falling
-back to partial.
+The running kernel is checked at every start. When no profile
+passes, attempt-only recording reports partial diagnostics, and
+a request for another channel refuses with exit 3. See
+[profiles](profiles.md).
 
 To narrow one capture to a single device, pass its exact
 observed name:
@@ -168,12 +161,6 @@ new workload live. Each summary shows its own measured prefix duration.
 Refreshes print the short verdict-plus-headlines block; `--compact`
 is accepted for compatibility and combines with `--device`
 (headlines stay global, the final block honors the filter).
-
-## 6. Advanced: qualify this machine (privileged)
-
-Qualification now lives in [the bundle-only qualify
-path](profiles.md#bundle-only-qualify-path-from-quickstart).
-The receipt does not hash the memveil executable; re-run `qualify` after any reinstall/upgrade.
 
 ## Limits
 

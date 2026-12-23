@@ -239,15 +239,7 @@ fn t35_capability_invalid_lists_valid_ids() {
 
 #[test]
 fn t35_help_verb_routes() {
-    for verb in [
-        "shared",
-        "record",
-        "report",
-        "top",
-        "doctor",
-        "qualify",
-        "bind-profile",
-    ] {
+    for verb in ["shared", "record", "report", "top", "doctor"] {
         let via_help = run(&bin(), &["help", verb]);
         assert_eq!(via_help.status.code(), Some(0), "help {verb}");
         assert!(via_help.stderr.is_empty(), "help {verb}");

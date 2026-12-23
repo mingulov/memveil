@@ -2766,7 +2766,7 @@ def verify_worker_receipt(receipt, cycle, pages, caller):
 def test_offline_admission_refuses_before_output():
     binary = binary_under_test()
     with tempfile.TemporaryDirectory() as tmp:
-        for verb in ("record", "top", "qualify"):
+        for verb in ("record", "top"):
             target = os.path.join(tmp, verb)
             proc = subprocess.run(
                 [binary, verb, "--output", target,

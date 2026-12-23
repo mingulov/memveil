@@ -1734,7 +1734,7 @@ fn journal_finish_after_signal(
     .is_err()
     {
         if capture_exit >= 0 {
-            let _ = write_capture_location(retained_path, "");
+            let _ = write_capture_location(retained_path);
             return capture_exit;
         }
         return EXIT_INTERNAL;
@@ -2349,7 +2349,7 @@ fn finish_after_signal<A: TopReducer>(
     .is_err()
     {
         if capture_exit >= 0 {
-            let _ = write_capture_location(retained_path, "");
+            let _ = write_capture_location(retained_path);
             return capture_exit;
         }
         return EXIT_INTERNAL;
