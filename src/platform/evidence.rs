@@ -1119,6 +1119,8 @@ struct CpuScan {
     hits: FlagHits,
     flags_ok: bool,
     read_error: bool,
+    /// The CPU names Intel, which has no SEV.
+    intel: bool,
     isolation: Option<HypervIsolation>,
 }
 
@@ -1135,12 +1137,14 @@ fn scan_cpu(reader: &EvidenceReader) -> CpuScan {
         },
         flags_ok: false,
         read_error: false,
+        intel: false,
         isolation: None,
     };
     if cpu != EVIDENCE_DENIED && cpu != EVIDENCE_ABSENT {
         match read_evidence(reader, P_CPUINFO, CPUINFO_CAP) {
             Ok(data) => {
                 scan.hits = scan_flags(&data);
+                scan.intel = names_intel(&data);
                 scan.flags_ok = true;
             }
             Err(_) => scan.read_error = true,
@@ -1150,6 +1154,14 @@ fn scan_cpu(reader: &EvidenceReader) -> CpuScan {
         scan.isolation = hyperv_isolation(reader);
     }
     scan
+}
+
+/// Whether a `vendor_id` line of cpuinfo names Intel.
+fn names_intel(cpuinfo: &[u8]) -> bool {
+    cpuinfo.split(|b| *b == b'\n').any(|line| {
+        let mut parts = line.splitn(2, |b| *b == b':').map(<[u8]>::trim_ascii);
+        parts.next() == Some(b"vendor_id") && parts.next() == Some(b"GenuineIntel")
+    })
 }
 
 /// Scan cpuinfo `flags` lines for sev/sev_snp/tdx_guest.
@@ -1537,6 +1549,13 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
                  \u{20}absent, or flags spoofed"
                 .to_string();
             signals.push("cc-flags:without-node:tdx_guest".to_string());
+        } else if has_hypervisor && has_sev {
+            tech = "unknown".to_string();
+            conflict = "cpu flag sev without guest node:\
+                 \u{20}SEV or SEV-ES guest without SNP, which has\
+                 \u{20}no attestation device, or flags spoofed"
+                .to_string();
+            signals.push("cc-flags:without-node:sev".to_string());
         } else if !device_sig.is_empty() {
             // Denied: absence is unproven, so ordinary is withheld.
             signals.push(device_sig.to_string());
@@ -1547,6 +1566,10 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
         } else {
             tech = "ordinary".to_string();
             signals.push("ordinary:absent-nodes-inference".to_string());
+            // The kernel hides the flag when the host hides a register.
+            if has_hypervisor && !scan.intel {
+                signals.push("ordinary:sev-not-excluded".to_string());
+            }
         }
     } else if !device_sig.is_empty() {
         signals.push(device_sig.to_string());
@@ -1749,6 +1772,7 @@ mod tests {
             },
             flags_ok,
             read_error: false,
+            intel: true,
             isolation: None,
         }
     }
@@ -2882,6 +2906,17 @@ mod tests {
             "cpu flag tdx_guest without guest node: confidential guest\
              \u{20}with attestation device absent, or flags spoofed"
         );
+        let sev = detect_environment(
+            &open_evidence_reader(&gate("cc-sev-nonode")).expect("fixture opens"),
+        );
+        assert_eq!(sev.guest.tech, "unknown");
+        assert_eq!(
+            sev.guest.conflict,
+            "cpu flag sev without guest node: SEV or SEV-ES guest\
+             \u{20}without SNP, which has no attestation device, or flags spoofed"
+        );
+        assert!(has_signal(&sev.guest.signals, "cc-flags:without-node:sev"));
+        assert_eq!(platform_cell_for_environment(&sev.guest, &sev.hyperv), None);
         let host = detect_environment(
             &open_evidence_reader(&gate("cc-flags-host")).expect("fixture opens"),
         );
@@ -2890,6 +2925,24 @@ mod tests {
         let tsm =
             detect_environment(&open_evidence_reader(&gate("cc-tsm")).expect("fixture opens"));
         assert!(has_signal(&tsm.guest.signals, "tsm:present"));
+    }
+
+    #[test]
+    fn a_plain_sev_guest_is_not_excluded_without_an_intel_cpu() {
+        const SIGNAL: &str = "ordinary:sev-not-excluded";
+        let of = |root: String| {
+            detect_environment(&open_evidence_reader(&root).expect("fixture opens")).guest
+        };
+        let amd = of(gate("cc-amd-noflags"));
+        assert_eq!((&*amd.tech, &*amd.conflict), ("ordinary", ""));
+        assert!(has_signal(&amd.signals, "ordinary:absent-nodes-inference"));
+        assert!(has_signal(&amd.signals, SIGNAL));
+        // Intel has no SEV, and a host is no guest.
+        for root in [fx("ordinary-7.0"), gate("cc-flags-host")] {
+            let guest = of(root.clone());
+            assert_eq!(guest.tech, "ordinary", "{root}");
+            assert!(!has_signal(&guest.signals, SIGNAL), "{root}");
+        }
     }
 
     #[test]
