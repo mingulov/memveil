@@ -107,7 +107,6 @@ pub(crate) fn sealed(rep: &Report, session: &Session) -> bool {
         && rep.integrity_status == "verified"
         && rep.commitment_status == "verified"
         && session.finalized
-        && session.has_integrity
         && session.has_commitment
         && matches!(session.commitment.version.as_str(), "3" | "4")
 }

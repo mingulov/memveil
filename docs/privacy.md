@@ -195,7 +195,7 @@ resolved topology, never that any bytes are plaintext.
 ## How this is tested
 
 - `privacy-canary` fixture: control bytes, terminal
-  sequences, and markdown-active punctuation in device names,
+  sequences, and markdown-active punctuation in device names
   and drivers replay neutralized in every format; an event
   with an `observer_context` block is refused; opaque
   identities refuse hostile punctuation at parse.

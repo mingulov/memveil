@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parents[2]
 # here retired with the Mojo tree; their suites gate with cause.)
 SHIMS = {
     'build/shim/capture_faults.so': 'tests/cli/capture_faults.c',
-    'build/shim/checkpoint_faults.so': 'tests/shim/checkpoint_faults.c',
     'build/shim/mvshim.so': 'tests/shim/mvshim.c',
 }
 CC = ['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',

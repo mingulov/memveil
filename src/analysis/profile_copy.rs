@@ -382,7 +382,6 @@ impl CopyReplay {
     pub fn finish(self, session: &Session, verified: Verification) -> CopyReadout {
         let bound = self.same_header(session)
             && session.finalized
-            && session.has_integrity
             && session.has_commitment
             && session.commitment.version == WORKLOAD_COMMITMENT_VERSION
             && verified.events

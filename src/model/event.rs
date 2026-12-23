@@ -2,16 +2,15 @@
 //! Typed normalized event: one events.ndjson line.
 //!
 //! The parser validates a single line against the frozen event schema:
-//! record version, opaque IDs, canonical u64 strings, source and observer
-//! bounds, and the kind-specific payload. Unknown kinds, unknown fields,
+//! record version, opaque IDs, canonical u64 strings, source bounds, and
+//! the kind-specific payload. Unknown kinds, unknown fields,
 //! and duplicated keys are refused. Cross-record rules (session match,
 //! strictly increasing sequence, window membership) belong to the capture
 //! reader, not to this per-line parse.
 //!
 //! Key order is free: the `data` object is captured as a source span on
 //! first sight and parsed after the kind is known. JSON integers are
-//! accepted within the int64 domain; schema maxima for observer cpu,
-//! pid, and tgid are enforced exactly.
+//! accepted within the int64 domain.
 
 use super::exposure::{ChannelQuality, EXPOSURE_EVENT_VERSION, ExposureFact};
 use super::journal::JOURNAL_SCHEMA_VERSION;
