@@ -685,8 +685,12 @@ fn saved(directory: &str, finished: bool, under_sudo: bool) -> Fact {
 /// What only this run knows.
 fn add_run(screen: &mut Screen, command: Option<Fact>, root: bool, session: &Session) {
     if !root && root_helps(session) {
-        let fact = Fact::not_measured("root", "the-shared-total-needs-root");
-        screen.lines.push(fact);
+        let why = if session.env_mode == "sev_snp" {
+            "the-shared-total-needs-root"
+        } else {
+            "root-can-show-more"
+        };
+        screen.lines.push(Fact::not_measured("root", why));
     }
     if !root {
         cipher_needs_root(screen);
@@ -889,6 +893,18 @@ mod tests {
             add_run(&mut screen, None, root, session);
             screen.lines.iter().any(|f| f.id == "root")
         };
+        // Only an identified SEV-SNP guest is promised the total.
+        let line = |session: &Session| {
+            let mut screen = Screen::default();
+            add_run(&mut screen, None, false, session);
+            text(&screen)
+        };
+        let total = "The shared total needs root: sudo memveil shared\n";
+        let more = "Root can show more: sudo memveil shared\n";
+        let page = line(&known("sev_snp", "kernel_reported"));
+        assert!(page.contains(total) && !page.contains(more), "{page}");
+        let page = line(&known("unknown", "unverified"));
+        assert!(page.contains(more) && !page.contains(total), "{page}");
         let snp = known("sev_snp", "kernel_reported");
         assert!(named(false, &snp));
         assert!(!named(true, &snp));
@@ -905,7 +921,8 @@ mod tests {
             ("AuthenticAMD-25", "kvm", true),
             ("AuthenticAMD-25", "none", false),
             ("GenuineIntel-6", "kvm", false),
-            ("", "kvm", false),
+            // A vendor that is not one of the known ones.
+            ("", "kvm", true),
         ] {
             plain.exposure.guest_facts = Some(GuestFacts {
                 cpu_family: cpu.into(),

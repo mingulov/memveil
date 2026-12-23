@@ -649,25 +649,37 @@ fn either_sweep_can_show_that_no_page_is_marked() {
 /// A killed recorder leaves no guest facts.
 #[test]
 fn a_cpu_that_was_not_recorded_is_not_judged() {
-    let no_facts = edited(ordinary(), |s| set_marks(s, None));
-    for pair in [no_facts, vm("", None)] {
-        let screen = show(&pair);
-        let (page, line) = (text(&screen), json(&screen));
-        assert_eq!(screen.machine, Machine::Other);
-        let first = "Memory this guest shares with the host        no sign of memory encryption, the CPU was not recorded, kernel ";
-        assert!(page.starts_with(first), "{page}");
-        assert_eq!(
-            fact(&screen, "shared-at-end").reason,
-            "encryption-not-known"
-        );
-        assert!(page.contains("let the recording finish"), "{page}");
-        for said in [&page, &line] {
-            for word in [ALL_OF_IT, "ordinary", "this CPU", "sudo"] {
-                assert!(!said.contains(word), "{word}: {said}");
-            }
+    let screen = show(&edited(ordinary(), |s| set_marks(s, None)));
+    let (page, line) = (text(&screen), json(&screen));
+    assert_eq!(screen.machine, Machine::Other);
+    let first = "Memory this guest shares with the host        no sign of memory encryption, the CPU was not recorded, kernel ";
+    assert!(page.starts_with(first), "{page}");
+    assert_eq!(
+        fact(&screen, "shared-at-end").reason,
+        "encryption-not-known"
+    );
+    assert!(page.contains("let the recording finish"), "{page}");
+    for said in [&page, &line] {
+        for word in [ALL_OF_IT, "ordinary", "this CPU", "sudo"] {
+            assert!(!said.contains(word), "{word}: {said}");
         }
-        assert!(!page.contains("needs root"), "{page}");
     }
+    assert!(!page.contains("sudo memveil"), "{page}");
+}
+
+/// The recorder names only the CPU vendors it knows. Recording again does not
+/// change that.
+#[test]
+fn a_cpu_of_another_vendor_is_not_called_unrecorded() {
+    let screen = show(&vm("", None));
+    let page = text(&screen);
+    assert_eq!(screen.machine, Machine::Other);
+    let first = "no sign of memory encryption, not proven on this CPU, kernel ";
+    assert!(page.contains(first), "{page}");
+    assert!(page.contains("only the page tables show"), "{page}");
+    assert!(!page.contains("let the recording finish"), "{page}");
+    // The page tables settle it.
+    assert_eq!(show(&vm("", Some(0))).machine, Machine::OrdinaryVm);
 }
 
 /// A guest whose kernel shows the `sev` flag and no guest node.
