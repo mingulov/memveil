@@ -5,7 +5,7 @@ use crate::analysis::shared_total::identified_snp;
 use crate::model::session::Session;
 use crate::render::{
     escape_text,
-    shared::{Fact, words},
+    shared::{Fact, Machine, machine, words},
 };
 
 /// Most entries of one part in the text.
@@ -13,6 +13,9 @@ const SHOWN: usize = 12;
 const TITLE: &str = "CHANGED SINCE LAST";
 /// Id of the part about sharers in a list of facts.
 pub(crate) const SHARERS_ID: &str = "changed-sharers";
+/// Ids of the parts in the text that the one answer for a machine without
+/// memory encryption covers.
+const ABOUT_SHARING: [&str; 2] = ["shared-total", "sharers"];
 /// Ids of the parts in a list of facts, in the order of [`lines`].
 const FACT_IDS: [&str; 5] = [
     "changed-platform",
@@ -86,7 +89,11 @@ fn pair_words(why: &str, old: &Session, new: &Session) -> String {
 /// The block as text.
 pub(crate) fn block(changes: &Changes, old: &Session, new: &Session) -> String {
     let mut out = format!("{TITLE}\n");
+    let one_answer = machine(new) != Machine::Other;
     for line in lines(changes) {
+        if one_answer && ABOUT_SHARING.contains(&line.id) {
+            continue;
+        }
         let id = line.id.replace('-', " ");
         // Gaps are never cut.
         let texts = |gap| {

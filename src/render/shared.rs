@@ -5,7 +5,7 @@ use crate::analysis::first_run::{
     AssessmentRow, BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CIPHER_NOT_READ, NULL_CIPHER,
     SHARED_WITH_HOST, ServedMount, project,
 };
-use crate::analysis::shared_total::hypervisor_states_isolation;
+use crate::analysis::shared_total::{Encryption, encryption, hypervisor_states_isolation};
 use crate::analysis::sharing::{
     self, DOUBTFUL, DOUBTFUL_UNSEEN, FAILED, FAILED_CALL, FAILED_UNSEEN, SharerGroup,
 };
@@ -28,6 +28,8 @@ const LIMITS: [&str; 2] = [
 const LIMIT_WITHOUT_HOST: &str =
     "It trusts the kernel of this machine. It is not attestation and not a verdict.";
 const NOT_CONFIDENTIAL: &str = "The guest kernel reports no memory encryption. Without it the host can read all of this guest's memory.";
+
+const NO_HOST: &str = "No hypervisor is reported, so there is no host.";
 
 /// One line of the screen, with exact numbers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,7 +115,7 @@ pub(crate) enum Status {
     NotMeasured,
 }
 
-/// What the text can say about a machine without memory encryption.
+/// What can be said about a machine without memory encryption.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Machine {
     /// Memory encryption that is there, stated or in doubt.
@@ -126,10 +128,20 @@ pub(crate) enum Machine {
     Ordinary,
 }
 
+impl Machine {
+    /// What the screen cannot show, as text and as JSON.
+    fn limits(self) -> &'static [&'static str] {
+        match self {
+            Self::NotVirtual => &[LIMIT_WITHOUT_HOST],
+            _ => &LIMITS,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Screen {
     pub lines: Vec<Fact>,
-    /// Only the text depends on it.
+    /// The facts are the same for all; lines, notes and limits are not.
     pub machine: Machine,
     /// The comparison with an earlier recording as text; its facts are in
     /// `lines` too.
@@ -175,15 +187,18 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
     }
 }
 
-fn machine(session: &Session) -> Machine {
-    let plain = session.env_detection == "kernel_reported" && session.env_mode == "none";
-    if !plain || on_hyperv(session) || hypervisor_states_isolation(session) {
+pub(crate) fn machine(session: &Session) -> Machine {
+    let Some(encryption) = encryption(session) else {
+        return Machine::Other;
+    };
+    if on_hyperv(session) || hypervisor_states_isolation(session) {
         return Machine::Other;
     }
     let facts = session.exposure.guest_facts.as_ref();
     match facts.map_or("", |facts| &facts.hypervisor) {
-        "" => Machine::Ordinary,
         "none" => Machine::NotVirtual,
+        _ if encryption != Encryption::Off => Machine::Other,
+        "" => Machine::Ordinary,
         _ => Machine::OrdinaryVm,
     }
 }
@@ -203,9 +218,14 @@ fn on_hyperv(session: &Session) -> bool {
     sources.iter().any(|s| s.platform_cell == "hyper-v")
 }
 
-/// Whether a recording as root would give a total that this one does not.
+/// Whether a recording as root would give a total that this one does not, or
+/// show that there is no memory encryption.
 pub(crate) fn root_helps(session: &Session) -> bool {
     let guest = match session.env_detection.as_str() {
+        "kernel_reported" if session.env_mode == "none" => {
+            encryption(session) == Some(Encryption::NotKnown)
+                && machine(session) != Machine::NotVirtual
+        }
         "kernel_reported" => session.env_mode == "sev_snp",
         "unverified" => !hypervisor_states_isolation(session),
         _ => false,
@@ -219,7 +239,11 @@ fn guest(session: &Session) -> Fact {
         "sev_snp" => "AMD SEV-SNP",
         "sev" | "sev_es" => "AMD SEV without SNP",
         "tdx" => "Intel TDX",
-        "none" => "ordinary guest, no memory encryption",
+        "none" => match encryption(session) {
+            Some(Encryption::On) => "memory encryption is active, type not known",
+            Some(Encryption::NotKnown) => "no sign of memory encryption, not proven on this CPU",
+            _ => "ordinary guest, no memory encryption",
+        },
         _ => "guest type not identified",
     };
     let platform = if hyperv {
@@ -254,8 +278,13 @@ fn guest_words(session: &Session) -> &'static str {
 
 /// An assessment row that says nothing, with its reason in words.
 fn withheld(id: &'static str, row: &AssessmentRow, session: &Session) -> Fact {
-    let note = match row.reason {
-        "platform-not-supported" if session.env_mode == "none" => NOT_CONFIDENTIAL,
+    let refused = matches!(
+        row.reason,
+        "platform-not-supported" | "encryption-not-known"
+    );
+    let note = match encryption(session) {
+        Some(_) if refused && machine(session) == Machine::NotVirtual => NO_HOST,
+        Some(Encryption::Off) if refused => NOT_CONFIDENTIAL,
         _ => row.next_check,
     };
     Fact::unknown(id, row.reason, &words(row.reason, session)).with("note", note)
@@ -641,6 +670,7 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         "capture-or-metadata-unverified" | "mixed-report-and-session" => {
             "the recording did not finish cleanly"
         }
+        "encryption-not-known" => "it is not known whether memory is encrypted",
         "census-not-recorded" => "the page tables were not read",
         "source-not-recorded" | "sharing-not-recorded" => "the calls were not recorded",
         "sweep-incomplete" => "the page tables could not be read in full",
@@ -867,11 +897,7 @@ pub(crate) fn text(screen: &Screen) -> String {
         page.out.push_str(block);
         page.gap();
     }
-    let limits = match page.machine {
-        Machine::NotVirtual => &[LIMIT_WITHOUT_HOST][..],
-        _ => &LIMITS,
-    };
-    for limit in limits {
+    for limit in page.machine.limits() {
         writeln!(page.out, "{limit}").unwrap();
     }
     for fact in page.all("saved-in") {
@@ -1345,11 +1371,8 @@ pub(crate) fn json(screen: &Screen) -> String {
         .collect();
     let sharers = |f: &Fact| f.id == SHARERS_ID && f.reason == "changed";
     let note = screen.lines.iter().any(sharers).then_some(&NOTE);
-    let limits: Vec<String> = LIMITS
-        .iter()
-        .chain(note)
-        .map(|limit| escape_json(limit))
-        .collect();
+    let limits = screen.machine.limits().iter();
+    let limits: Vec<String> = limits.chain(note).map(|limit| escape_json(limit)).collect();
     format!(
         "{{\"screen_version\":\"1\",\"facts\":[{}],\"limits\":[{}]}}\n",
         facts.join(","),

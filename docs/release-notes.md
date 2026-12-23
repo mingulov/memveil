@@ -20,8 +20,11 @@
 - **A machine without memory encryption gets one clear answer.** `shared` printed
   six lines of `not supported here yet` there. An ordinary VM now reads `all of
   it: without memory encryption the host can read all memory of this VM`, and a
-  machine that is no VM is told that it has no host. JSON and `--strict` are the
-  same as before.
+  machine that is no VM is told that it has no host. On a CPU that is not from
+  Intel this needs root: a guest with plain SEV can look like an ordinary VM, and
+  only the page tables tell. Facts in JSON keep their ids; `--strict` still exits 4.
+- **A `sev` flag alone is no longer an ordinary guest.** `doctor` says `unknown`
+  with the conflict, and `shared` refuses there and says why.
 - **A peak that the kernel does not track is not measured.** Kernel 7.3 tracks
   the peak use of the bounce pool only with `track_hiwater` in the `swiotlb=` boot
   option and shows 0 without it. Recordings had that 0 as the peak. Now a peak of

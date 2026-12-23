@@ -66,7 +66,7 @@ pub(crate) fn shared_total(rep: &Report, session: &Session) -> Result<SharedTota
 /// The same for a session whose seal the caller has checked.
 pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
     if !identified_snp(session) {
-        return Err("platform-not-supported");
+        return Err(not_supported(session));
     }
     let exposure = &session.exposure;
     let recorded = exposure
@@ -155,6 +155,58 @@ pub(crate) fn identified_snp(session: &Session) -> bool {
             .sources
             .iter()
             .all(|s| s.platform_cell == "sev-snp")
+}
+
+/// What a recording says about memory encryption where the guest kernel names
+/// no type of confidential guest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Encryption {
+    Off,
+    /// Pages carry the mark.
+    On,
+    /// Only the page tables could tell, and they were not read.
+    NotKnown,
+}
+
+/// `None` where the kernel names a type, or nothing that can be relied on.
+///
+/// The kernel shows the `sev*` flags only when the host passes on a register,
+/// so without them a guest can still have plain SEV. Intel has no SEV, and a
+/// TDX guest shows its flag.
+pub(crate) fn encryption(session: &Session) -> Option<Encryption> {
+    if session.env_detection != "kernel_reported" || session.env_mode != "none" {
+        return None;
+    }
+    let sweeps = || {
+        let samples = session.exposure.samples.iter();
+        samples.filter(|s| s.source_id == TRAVERSAL_SOURCE_ID)
+    };
+    let marked = |s: &BaselineSample| count(s, "direct-enc-marked-slots");
+    if sweeps().any(|s| marked(s).is_some_and(|n| n > 0)) {
+        return Some(Encryption::On);
+    }
+    let facts = session.exposure.guest_facts.as_ref();
+    let intel = facts.is_some_and(|facts| facts.cpu_family.starts_with("GenuineIntel-"));
+    let mapped = |s: &BaselineSample| {
+        ["direct-4k-slots", "direct-2m-leaves", "direct-1g-leaves"]
+            .iter()
+            .any(|key| count(s, key).is_some_and(|n| n > 0))
+    };
+    let unmarked = sweeps()
+        .any(|s| s.sample_id == TRAVERSAL_CLOSE_HANDLE && marked(s) == Some(0) && mapped(s));
+    Some(if intel || unmarked {
+        Encryption::Off
+    } else {
+        Encryption::NotKnown
+    })
+}
+
+/// Why a guest that is not [`identified_snp`] gets no answer about sharing.
+pub(crate) fn not_supported(session: &Session) -> &'static str {
+    match encryption(session) {
+        Some(Encryption::NotKnown) => "encryption-not-known",
+        _ => "platform-not-supported",
+    }
 }
 
 struct Sweep {
@@ -269,6 +321,9 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
         }
         "platform-not-supported" => {
             "The total is supported only on an AMD SEV-SNP guest that is not on Hyper-V."
+        }
+        "encryption-not-known" => {
+            "On this CPU only the page tables show whether memory is encrypted. If the recording ran without root, record again with sudo."
         }
         "census-not-recorded" => {
             "On an SEV-SNP guest that is not on Hyper-V, record with sudo and --capability census."

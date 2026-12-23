@@ -244,8 +244,37 @@ fn ordinary() -> Pair {
         for source in &mut s.exposure.sources {
             source.platform_cell = "ordinary-linux".into();
         }
+        set_marks(s, Some(0));
     })
 }
+
+/// Marked slots of both sweeps, or no closing sweep.
+fn set_marks(s: &mut Session, marked: Option<u64>) {
+    let Some(marked) = marked else {
+        s.exposure
+            .samples
+            .retain(|s| s.sample_id != "direct-map-close");
+        return;
+    };
+    for sample in &mut s.exposure.samples {
+        for (key, n) in &mut sample.counts {
+            if key == "direct-enc-marked-slots" {
+                *n = marked;
+            }
+        }
+    }
+}
+
+/// A virtual machine that names no guest type, with this CPU and these marks.
+fn vm(cpu: &str, marked: Option<u64>) -> Pair {
+    edited(machine_on("kvm"), |s| {
+        s.exposure.guest_facts.as_mut().unwrap().cpu_family = cpu.into();
+        set_marks(s, marked);
+    })
+}
+
+/// Without `sev*` flags only the mark in the page tables tells on these.
+const NOT_INTEL: [&str; 3] = ["AuthenticAMD-25", "HygonGenuine-24", ""];
 
 /// An ordinary machine whose recording names this hypervisor.
 fn machine_on(hypervisor: &str) -> Pair {
@@ -283,6 +312,10 @@ fn line<'a>(text: &'a str, start: &str) -> &'a str {
 /// Every pair the tests build, to check words and formats on all of them.
 fn every() -> Vec<Pair> {
     let mut out = vec![snp(), ordinary(), machine_on("kvm"), machine_on("none")];
+    out.push(vm("GenuineIntel-6", None));
+    out.extend(NOT_INTEL.map(|cpu| vm(cpu, None)));
+    out.push(vm("AuthenticAMD-25", Some(900_000)));
+    out.push(edited(machine_on("none"), |s| set_marks(s, None)));
     for reason in INCOMPLETE_REASONS {
         out.push(with_sharing(|s| {
             s.complete = false;
@@ -510,6 +543,136 @@ fn an_ordinary_machine_without_a_named_hypervisor_makes_no_claim() {
             assert!(!page.contains(word), "{word}: {page}");
         }
     }
+}
+
+const ALL_OF_IT: &str = "can read all";
+
+#[test]
+fn a_vm_without_marked_pages_is_ordinary_on_every_cpu() {
+    let intel = ["GenuineIntel-6"];
+    for cpu in NOT_INTEL.into_iter().chain(intel) {
+        let screen = show(&vm(cpu, Some(0)));
+        assert_eq!(screen.machine, Machine::OrdinaryVm, "{cpu}");
+        assert!(text(&screen).contains(ALL_OF_IT) && json(&screen).contains(ALL_OF_IT));
+    }
+    // SEV does not exist on Intel, and a TDX guest shows its flag.
+    let screen = show(&vm("GenuineIntel-6", None));
+    assert_eq!(screen.machine, Machine::OrdinaryVm);
+    assert_eq!(
+        value(fact(&screen, "guest"), "platform"),
+        "ordinary guest, no memory encryption"
+    );
+    // A sweep that is not complete can still have read the marks.
+    let partial = edited(vm("AuthenticAMD-25", Some(0)), |s| {
+        s.exposure.samples[1].quality[0].status = "partial".into();
+    });
+    assert_eq!(show(&partial).machine, Machine::OrdinaryVm);
+}
+
+#[test]
+fn marked_pages_mean_that_memory_encryption_is_active() {
+    for cpu in NOT_INTEL {
+        let screen = show(&vm(cpu, Some(900_000)));
+        let (page, line) = (text(&screen), json(&screen));
+        assert_eq!(screen.machine, Machine::Other, "{cpu}");
+        let first = "Memory this guest shares with the host        memory encryption is active, type not known, kernel 7.0.0-1021-aws\n";
+        assert!(page.starts_with(first), "{page}");
+        assert_eq!(
+            fact(&screen, "shared-at-end").reason,
+            "platform-not-supported"
+        );
+        assert!(page.contains("SHARED AT THE END     unknown: not supported here yet\n"));
+        for said in [&page, &line] {
+            for word in [ALL_OF_IT, "no memory encryption", "ordinary"] {
+                assert!(!said.contains(word), "{word}: {said}");
+            }
+        }
+    }
+    // One sweep with marks is enough.
+    let first_only = edited(vm("AuthenticAMD-25", Some(900_000)), |s| {
+        let close = &mut s.exposure.samples[1].counts;
+        let mark = close.iter_mut().find(|(k, _)| k.contains("enc-marked"));
+        mark.unwrap().1 = 0;
+    });
+    assert_eq!(show(&first_only).machine, Machine::Other);
+}
+
+#[test]
+fn without_the_marks_only_intel_is_called_ordinary() {
+    let nothing_mapped = |s: &mut Session| {
+        for (key, n) in &mut s.exposure.samples[1].counts {
+            if key != "direct-unmapped-slots" {
+                *n = 0;
+            }
+        }
+    };
+    let mut pairs: Vec<Pair> = NOT_INTEL.map(|cpu| vm(cpu, None)).into();
+    pairs.push(edited(vm("AuthenticAMD-25", Some(0)), nothing_mapped));
+    pairs.push(edited(vm("AuthenticAMD-25", Some(0)), |s| {
+        s.exposure.samples[1].counts.clear();
+    }));
+    pairs.push(edited(ordinary(), |s| set_marks(s, None)));
+    for pair in pairs {
+        let screen = show(&pair);
+        let (page, line) = (text(&screen), json(&screen));
+        assert_eq!(screen.machine, Machine::Other);
+        let first = "Memory this guest shares with the host        no sign of memory encryption, not proven on this CPU, kernel 7.0.0-1021-aws\n";
+        assert!(page.starts_with(first), "{page}");
+        for id in ["shared-at-end", "not-given-back", "given-back-late"] {
+            assert_eq!(fact(&screen, id).reason, "encryption-not-known", "{id}");
+        }
+        let why = "SHARED AT THE END     unknown: it is not known whether memory is encrypted\n";
+        assert!(page.contains(why), "{page}");
+        assert_eq!(page.matches("only the page tables show").count(), 1);
+        for said in [&page, &line] {
+            for word in [ALL_OF_IT, "ordinary", "supported"] {
+                assert!(!said.contains(word), "{word}: {said}");
+            }
+        }
+    }
+}
+
+/// JSON makes the same choice of limits and notes as the text.
+#[test]
+fn json_names_no_host_where_there_is_none() {
+    for marked in [Some(0), None, Some(900_000)] {
+        let screen = show(&edited(machine_on("none"), |s| set_marks(s, marked)));
+        assert_eq!(screen.machine, Machine::NotVirtual);
+        let line = json(&screen);
+        let limits = format!("\"limits\":[{}]}}\n", escape_json(LIMIT_WITHOUT_HOST));
+        assert!(line.ends_with(&limits), "{line}");
+        assert!(line.contains(&escape_json(NO_HOST)), "{line}");
+        for word in ["the host can", "the guest", "this guest", "the host CAN"] {
+            assert!(!line.contains(word), "{word}: {line}");
+        }
+    }
+    let line = json(&show(&machine_on("kvm")));
+    assert!(line.contains(&escape_json(LIMITS[0])) && line.contains(ALL_OF_IT));
+}
+
+#[test]
+fn a_comparison_leaves_out_what_the_one_answer_covers() {
+    use crate::analysis::changes::changes;
+    use crate::render::changes::{block, facts};
+    let of = |new: &Pair| {
+        let found = changes(&new.1, &new.1, [None, None]).unwrap();
+        (block(&found, &new.1, &new.1), facts(&found, &new.1, &new.1))
+    };
+    for pair in [ordinary(), machine_on("kvm"), machine_on("none")] {
+        let (block, facts) = of(&pair);
+        assert!(block.contains("\n  configuration "), "{block}");
+        for word in ["shared total", "sharers", "not supported"] {
+            assert!(!block.contains(word), "{word}: {block}");
+        }
+        for id in ["changed-shared-total", "changed-sharers"] {
+            let fact = facts.iter().find(|f| f.id == id).unwrap();
+            assert_eq!(fact.reason, "platform-not-supported");
+        }
+    }
+    let (block, _) = of(&vm("AuthenticAMD-25", None));
+    let why = "  shared total   unknown  it is not known whether memory is encrypted\n";
+    assert!(block.contains(why), "{block}");
+    assert!(of(&snp()).0.contains("\n  sharers "));
 }
 
 #[test]
@@ -1439,7 +1602,8 @@ fn json_and_text_carry_the_same_facts() {
                 fact.id, fact.reason
             );
             assert!(json.contains(&start), "{start}: {json}");
-            let left_out = one_answer && fact.reason == "platform-not-supported";
+            let sharing = ["platform-not-supported", "encryption-not-known"];
+            let left_out = one_answer && sharing.contains(&&*fact.reason);
             if fact.status == Status::Unknown && !left_out {
                 assert!(text.contains(value(fact, "why")), "{fact:?}: {text}");
             }
@@ -1505,6 +1669,7 @@ fn every_reason_of_a_comparison_has_words() {
     let mut codes = INCOMPLETE_REASONS.to_vec();
     codes.extend([
         "platform-not-supported",
+        "encryption-not-known",
         "guest-type-not-identified",
         "cpu-family-not-recorded",
         "hypervisor-not-recorded",
