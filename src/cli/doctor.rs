@@ -2730,8 +2730,16 @@ fn translate_signal(code: &str) -> Option<String> {
             "TDX CPU flag without guest node",
         ),
         (
+            "cc-flags:without-node:sev",
+            "SEV CPU flag without guest node",
+        ),
+        (
             "ordinary:absent-nodes-inference",
             "ordinary guest inferred (no attestation devices)",
+        ),
+        (
+            "ordinary:sev-not-excluded",
+            "a guest with SEV or SEV-ES but no SNP can look the same",
         ),
         ("vmbus-bus:present", "VMBus device present"),
         ("vmbus-bus:absent", "VMBus device absent"),
@@ -4260,8 +4268,16 @@ mod tests {
                 "TDX CPU flag without guest node",
             ),
             (
+                "cc-flags:without-node:sev",
+                "SEV CPU flag without guest node",
+            ),
+            (
                 "ordinary:absent-nodes-inference",
                 "ordinary guest inferred (no attestation devices)",
+            ),
+            (
+                "ordinary:sev-not-excluded",
+                "a guest with SEV or SEV-ES but no SNP can look the same",
             ),
             ("asserted:snp", "caller-asserted technology: snp"),
             ("vmbus-bus:present", "VMBus device present"),

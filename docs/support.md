@@ -116,8 +116,15 @@ Incomplete or contradicting evidence is `unknown`, never a guess:
   read or holds something else, unless the flags settle it.
 - The platform device or the `vmpl` file without `/dev/sev-guest`. Usually the
   `sev-guest` module is not loaded; load it with `sudo modprobe sev-guest`.
+- The `sev` flag without `sev_snp`, `/dev/sev-guest` or other SNP evidence, when
+  a hypervisor is reported.
 - SNP evidence together with TDX evidence.
 - An evidence file this user cannot read. Run the command as root.
+
+`ordinary` is inferred from the absence of all this evidence. A guest with plain
+SEV or SEV-ES can look the same, so on a CPU that is not from Intel `doctor` adds
+the signal `ordinary:sev-not-excluded`, and [`memveil shared`](shared.md#without-memory-encryption)
+decides from the encryption mark in the page tables.
 
 A Hyper-V guest whose own kernel shows this SNP evidence is recorded as
 Hyper-V, not as plain SEV-SNP.

@@ -12,7 +12,7 @@ mkdir -p "$GATE"
 
 # Every generated tree; later tasks extend this list alongside
 # their variants. Only these directories are ever removed.
-VARIANTS="base ftrace-off ftrace-denied ftrace-malformed aff-dup aff-module aff-clone aff-prefix debugfs-root debug-denied lockdown-conf lockdown-integrity lockdown-nosecfs lockdown-dashdash lockdown-config lockdown-nolsm lockdown-forcenone lockdown-twobrackets lockdown-bogus lockdown-denied notracing-config notracing-bpfevents tracefs-noevents tracefs-noevents-nolock tracefs-unmounted tracefs-hidden tracefs-gone events-denied btf-absent-config btf-absent-unknown btf-not-visible btf-denied btf-split btf-truncated sig-rename sig-swap sig-width hook-absent hook-not-in-btf hook-clone hook-module hook-nokallsyms denied-all container-view format-denied id-absent cc-flags-nonode cc-tdx-nonode cc-flags-host cc-tsm cc-snp-vmpl cc-snp-vmpl-tdx cc-snp-vmpl-bad cc-vmpl-nonode cc-vmpl-denied-nonode caps-none caps-bpf-perfmon caps-sysadmin caps-malformed caps-short caps-userns memcg-small memcg-ancestor memcg-malformed memcg-huge memcg-empty memcg-v1 memcg-root unpriv-bpf swiotlb-noforce swiotlb-inactive swiotlb-noslabs swiotlb-debugonly swiotlb-active"
+VARIANTS="base ftrace-off ftrace-denied ftrace-malformed aff-dup aff-module aff-clone aff-prefix debugfs-root debug-denied lockdown-conf lockdown-integrity lockdown-nosecfs lockdown-dashdash lockdown-config lockdown-nolsm lockdown-forcenone lockdown-twobrackets lockdown-bogus lockdown-denied notracing-config notracing-bpfevents tracefs-noevents tracefs-noevents-nolock tracefs-unmounted tracefs-hidden tracefs-gone events-denied btf-absent-config btf-absent-unknown btf-not-visible btf-denied btf-split btf-truncated sig-rename sig-swap sig-width hook-absent hook-not-in-btf hook-clone hook-module hook-nokallsyms denied-all container-view format-denied id-absent cc-flags-nonode cc-sev-nonode cc-amd-noflags cc-tdx-nonode cc-flags-host cc-tsm cc-snp-vmpl cc-snp-vmpl-tdx cc-snp-vmpl-bad cc-vmpl-nonode cc-vmpl-denied-nonode caps-none caps-bpf-perfmon caps-sysadmin caps-malformed caps-short caps-userns memcg-small memcg-ancestor memcg-malformed memcg-huge memcg-empty memcg-v1 memcg-root unpriv-bpf swiotlb-noforce swiotlb-inactive swiotlb-noslabs swiotlb-debugonly swiotlb-active"
 for v in $VARIANTS; do
   rm -rf "$GATE/$v"
 done
@@ -294,6 +294,15 @@ rm "$GATE/id-absent/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/id"
 mk cc-flags-nonode
 write_gate_cpuinfo "$GATE/cc-flags-nonode/proc/cpuinfo" \
   " sev sev_es sev_snp hypervisor"
+
+mk cc-sev-nonode
+write_gate_cpuinfo "$GATE/cc-sev-nonode/proc/cpuinfo" \
+  " sev sev_es hypervisor"
+
+mk cc-amd-noflags
+write_gate_cpuinfo "$GATE/cc-amd-noflags/proc/cpuinfo" \
+  " hypervisor"
+sed -i 's/GenuineIntel/AuthenticAMD/' "$GATE/cc-amd-noflags/proc/cpuinfo"
 
 mk cc-tdx-nonode
 write_gate_cpuinfo "$GATE/cc-tdx-nonode/proc/cpuinfo" \
