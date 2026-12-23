@@ -237,7 +237,7 @@ SCHEMA_CONTRACTS = {
     "report_retained_versions": [],
     "schema_retained_versions": ["0.3.3", "0.3.2", "0.1.7", "0.1.6"],
     "policy_schema_version": "0.3.0",
-    "policy_retained_versions": ["0.2.0", "0.1.0"],
+    "policy_retained_versions": ["0.2.0"],
 }
 
 

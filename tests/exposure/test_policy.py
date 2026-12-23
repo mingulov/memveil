@@ -143,7 +143,7 @@ def static_defects(name, doc, text):
             defects.append("missing-%s" % key)
     if doc.get("schema") != "policy":
         defects.append("bad-schema")
-    if doc.get("schema_version") != "0.1.0":
+    if doc.get("schema_version") != "0.2.0":
         defects.append("bad-schema-version")
     for key in ("policy_id", "subject_scope"):
         value = doc.get(key, "")
@@ -151,6 +151,9 @@ def static_defects(name, doc, text):
             defects.append("empty-%s" % key)
     if not doc.get("required_sources"):
         defects.append("empty-required-sources")
+    bound = doc.get("applies_to", {}).get("source_profiles", {})
+    if set(doc.get("required_sources", [])) - set(bound):
+        defects.append("missing-binding")
     if not doc.get("rules"):
         defects.append("empty-rules")
     if len(doc.get("rules", [])) > 1024:

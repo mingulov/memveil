@@ -104,7 +104,7 @@ literal profile placeholder. The recipe binds *copies* to the
 declared synthetic demo profile and shows the five expected results.
 Non-strict exit 0 means the evaluation ran, not that the policy passed.
 Strict incomplete evidence returns 4; a proved violation returns 5.
-An inapplicable profile refuses with 2. Never substitute a different
+A profile that does not match its source leaves the rule `inconclusive`. Never substitute a different
 profile just to get a verdict about a real capture.
 
 ## Collect on an authorized ordinary guest

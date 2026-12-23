@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Policy file reader: bounded input plus strict shape checks.
 //!
-//! Reads one policy document, legacy single-profile or
-//! versioned per-source form (frozen public text
-//! `docs/exposure-policy.md`), into the evaluator model. The
+//! Reads one policy document (frozen public text
+//! `docs/exposure-policy.md`) into the evaluator model. The
 //! reader parses shapes with strict bounds — at most 1 MiB,
 //! duplicate-key detection, 64-char ASCII identifiers — while
 //! the model gate it calls as a backstop owns every
@@ -37,8 +36,8 @@
 //!
 use crate::model::exposure::{POLICY_MAX_BYTES, POLICY_MAX_ID_LEN, is_id, is_opaque_id};
 use crate::model::policy::{
-    CopyDirection, CopyPolicy, Exception, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION,
-    POLICY_SCHEMA_VERSION_V2, Policy, Prerequisites, Rule, validate_policy,
+    CopyDirection, CopyPolicy, Exception, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, Policy,
+    Prerequisites, Rule, validate_policy,
 };
 use std::collections::HashSet;
 use std::io::Read;
@@ -118,7 +117,7 @@ fn read_policy_text(path: &Path) -> Result<String, ReadError> {
     Ok(text)
 }
 
-/// Read and validate a legacy or per-source exposure policy.
+/// Read and validate an exposure policy.
 pub fn read_policy_file(path: &Path) -> Result<Policy, ReadError> {
     parse_policy_text(&read_policy_text(path)?)
 }
@@ -620,15 +619,12 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         ));
     }
     let version = text(field(top, "schema_version", "policy")?, "schema_version")?;
-    if version != POLICY_SCHEMA_VERSION && version != POLICY_SCHEMA_VERSION_V2 {
+    if version != POLICY_SCHEMA_VERSION {
         return Err(ReadError::new(
             "bad-version",
-            format!(
-                "schema_version must be {POLICY_SCHEMA_VERSION:?} or {POLICY_SCHEMA_VERSION_V2:?}"
-            ),
+            format!("schema_version must be {POLICY_SCHEMA_VERSION:?}"),
         ));
     }
-    let versioned = version == POLICY_SCHEMA_VERSION_V2;
     let policy_id = identifier(field(top, "policy_id", "policy")?, "policy_id")?;
     // Scope identity reads as text; the model backstop owns its
     // shape, like every structural check.
@@ -638,28 +634,19 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
     // shapes and vocabularies, so file and code-built
     // policies report the same first code in document order.
     let platform = text(field(applies, "platform", "applies_to")?, "platform")?.to_string();
-    let (profile, source_profiles) = if versioned {
-        unknown_fields(applies, &["platform", "source_profiles"], "applies_to")?;
-        let bindings = obj(
-            field(applies, "source_profiles", "applies_to")?,
-            "source_profiles",
-        )?;
-        // Keys and pins read as text; the parser's duplicate-key
-        // refusal does the uniqueness work, and the model
-        // backstop owns shapes, catalog, and bounds.
-        let mut parsed = Vec::with_capacity(bindings.len());
-        for (source, pin) in bindings {
-            parsed.push((source.clone(), text(pin, "source profile")?.to_string()));
-        }
-        parsed.sort();
-        (String::new(), parsed)
-    } else {
-        unknown_fields(applies, &["platform", "profile"], "applies_to")?;
-        (
-            text(field(applies, "profile", "applies_to")?, "profile")?.to_string(),
-            Vec::new(),
-        )
-    };
+    unknown_fields(applies, &["platform", "source_profiles"], "applies_to")?;
+    let bindings = obj(
+        field(applies, "source_profiles", "applies_to")?,
+        "source_profiles",
+    )?;
+    // Keys and pins read as text; the parser's duplicate-key
+    // refusal does the uniqueness work, and the model
+    // backstop owns shapes, catalog, and bounds.
+    let mut source_profiles = Vec::with_capacity(bindings.len());
+    for (source, pin) in bindings {
+        source_profiles.push((source.clone(), text(pin, "source profile")?.to_string()));
+    }
+    source_profiles.sort();
     let sources = arr(
         field(top, "required_sources", "policy")?,
         "required_sources",
@@ -733,10 +720,8 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
     }
     let policy = Policy {
         policy_id,
-        form: version.to_string(),
         subject_scope,
         platform,
-        profile,
         source_profiles,
         required_sources,
         clock: clock.to_string(),

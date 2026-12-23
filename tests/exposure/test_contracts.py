@@ -3781,7 +3781,7 @@ def test_missing_terminal_evidence_is_partial():
 def test_schema_files_wellformed():
     names = ("session-v0.3.2.schema.json",
              "event-v0.3.0.schema.json",
-             "report-v0.3.0.schema.json", "policy-v0.1.0.schema.json")
+             "report-v0.3.0.schema.json", "policy-v0.2.0.schema.json")
     for name in names:
         with open(os.path.join(REPO, "schemas", name),
                   encoding="utf-8") as handle:
@@ -3847,7 +3847,7 @@ def test_coverage_pairing_and_missing_sources_follow_catalog():
 def test_policy_file_shape():
     policy = load("policy_valid.json")
     assert policy["schema"] == "policy"
-    assert policy["schema_version"] == "0.1.0"
+    assert policy["schema_version"] == "0.2.0"
     for field in ("policy_id", "subject_scope", "applies_to",
                   "required_sources", "clock", "role_bindings",
                   "rules", "exceptions"):
@@ -3879,7 +3879,7 @@ def test_all_fixtures_validate_against_schemas():
     session_schema = load_schema("session-v0.3.2.schema.json")
     event_schema = load_schema("event-v0.3.0.schema.json")
     report_schema = load_schema("report-v0.3.0.schema.json")
-    policy_schema = load_schema("policy-v0.1.0.schema.json")
+    policy_schema = load_schema("policy-v0.2.0.schema.json")
     sealed_names = ("sealed_snapshot.json", "duplicate_evidence.json",
                     "cross_epoch_evidence.json", "missing_terminal.json",
                     "foreign_session.json", "sealed_with_bounce.json",
@@ -3955,7 +3955,7 @@ def test_schema_valid_oversized_policy_exists_for_reader_cap():
     doc["expected_findings"] = ["x" * 1024 for _ in range(1025)]
     text = json.dumps(doc, separators=(",", ":"))
     assert len(text.encode("utf-8")) > 1024 * 1024
-    policy_schema = load_schema("policy-v0.1.0.schema.json")
+    policy_schema = load_schema("policy-v0.2.0.schema.json")
     jsonschema.validate(doc, policy_schema)
 
 
@@ -4098,13 +4098,13 @@ def test_policy_bounds_enforced():
     capped = json.loads(json.dumps(policy))
     capped["exceptions"] = [dict(exc) for _ in range(64)]
     assert check_policy_bounds(capped, b"{}") == (1, 64)
-    schema = load_schema("policy-v0.1.0.schema.json")
+    schema = load_schema("policy-v0.2.0.schema.json")
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(empty, schema)
 
 
 def test_policy_obligation_shape_matches_reader():
-    schema = load_schema("policy-v0.1.0.schema.json")
+    schema = load_schema("policy-v0.2.0.schema.json")
     good = load("policy_valid.json")
     good["rules"][0]["selector"] = {"object_class": "queue"}
     good["rules"][0]["obligation"] = {"status": "released"}
@@ -4137,7 +4137,7 @@ def test_policy_obligation_shape_matches_reader():
 
 
 def test_policy_ids_reject_trailing_newline():
-    schema = load_schema("policy-v0.1.0.schema.json")
+    schema = load_schema("policy-v0.2.0.schema.json")
     good = load("policy_valid.json")
     cases = [
         (["policy_id"], "closed-scope\n"),
@@ -4160,7 +4160,7 @@ def test_policy_ids_reject_trailing_newline():
 
 
 def test_policy_integers_reject_trailing_newline():
-    schema = load_schema("policy-v0.1.0.schema.json")
+    schema = load_schema("policy-v0.2.0.schema.json")
     good = load("policy_valid.json")
     mutated = json.loads(json.dumps(good))
     mutated["rules"][0]["limit"]["max"] = "0\n"
@@ -4169,14 +4169,14 @@ def test_policy_integers_reject_trailing_newline():
 
 
 def test_policy_capability_accepts_composed_source():
-    schema = load_schema("policy-v0.1.0.schema.json")
+    schema = load_schema("policy-v0.2.0.schema.json")
     good = load("policy_valid.json")
     good["rules"][0]["selector"]["capability"] = "conversion-journal"
     jsonschema.validate(good, schema)
 
 
 def test_policy_exception_shape_matches_reader():
-    schema = load_schema("policy-v0.1.0.schema.json")
+    schema = load_schema("policy-v0.2.0.schema.json")
     good = load("policy_valid.json")
     good["exceptions"] = [
         {"exception_id": "admitted-device-path",

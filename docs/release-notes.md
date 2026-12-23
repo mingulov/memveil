@@ -48,6 +48,15 @@
   names and ids any more; an event with it is refused. An exposure fact with
   the label `importer-ref` is refused. The report schemas no longer list the
   integrity status `legacy_unverified`.
+- An exposure policy has one format, 0.2.0, with a profile for each source. A
+  policy file 0.1.0 is refused with exit 2. Change `schema_version` to `0.2.0`
+  and replace `"profile": "P"` in `applies_to` with
+  `"source_profiles": {"SOURCE": "P"}`, one entry for each source that the
+  rules use. A profile that does not match no longer refuses the whole report:
+  the rules over that source are `inconclusive`, and `--strict` exits 4.
+- A missing required source no longer hides a proved violation in a policy
+  0.2.0. The rule is `violates` with the missing source named, not
+  `unavailable`, and `--strict` exits 5.
 
 ## 0.6.0 - What the host can read, on one screen
 

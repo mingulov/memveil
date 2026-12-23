@@ -3474,9 +3474,9 @@ pub const JOURNAL_BOUND_SOURCE: &str = "conversion-requests";
 /// Scope inputs read from a snapshot in one parse: the session
 /// id and version, the terminal status, capture finalization,
 /// per-source evidence folded worst-first exactly like
-/// [`snapshot_source_evidence`], and the distinct coverage
-/// platforms and profiles in encounter order for run-context
-/// derivation.
+/// [`snapshot_source_evidence`], per-source profiles, and the
+/// distinct coverage platforms in encounter order for
+/// run-context derivation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopeInputs {
     /// Snapshot session id; records bind to this capture.
@@ -3498,8 +3498,6 @@ pub struct ScopeInputs {
     pub source_profiles: Vec<(String, Option<String>)>,
     /// Distinct row platform cells in encounter order.
     pub platforms: Vec<String>,
-    /// Distinct row profiles in encounter order.
-    pub profiles: Vec<String>,
 }
 
 /// Read every scope input in one snapshot parse.
@@ -3610,8 +3608,6 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
     let mut folds: HashMap<&str, SourceFold> = HashMap::new();
     let mut platforms: Vec<String> = Vec::new();
     let mut platform_seen: HashSet<&str> = HashSet::new();
-    let mut profiles: Vec<String> = Vec::new();
-    let mut profile_seen: HashSet<&str> = HashSet::new();
     let mut bound: HashMap<&str, Option<String>> = HashMap::new();
     for entry in entries {
         let JsonValue::Object(fields) = entry else {
@@ -3637,9 +3633,6 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
             platforms.push(cell.clone());
         }
         if let Some(JsonValue::Str(profile)) = find_field(fields, "profile_id") {
-            if profile_seen.insert(profile.as_str()) {
-                profiles.push(profile.clone());
-            }
             match bound.get_mut(id.as_str()) {
                 None => {
                     bound.insert(id.as_str(), Some(profile.clone()));
@@ -3727,7 +3720,6 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
             sources,
             source_profiles,
             platforms,
-            profiles,
         },
         session_clear: session_detail_clear(session),
         window,

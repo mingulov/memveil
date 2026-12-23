@@ -27,7 +27,7 @@ reader. Families version independently of the product and BPF wire version.
 | Report | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (observation summaries) | None (output only) |
 | Profile | 0.1.3 | None |
 | Doctor | 0.1.1 | None (output only) |
-| Policy | 0.3.0 (copy cap), 0.2.0 (exposure policy) | 0.1.0 (exposure policy) |
+| Policy | 0.3.0 (copy cap), 0.2.0 (exposure policy) | None |
 
 Never reuse a schema number. Every session carries the integrity record
 described in [capture integrity](../docs/capture-integrity.md). Session 0.1.7
@@ -47,7 +47,7 @@ Its optional `guest_facts` section holds what [a comparison of two
 recordings](../docs/comparison-context.md) needs and no other field has, never
 the kernel command line, a serial number or a machine id.
 The [policy reader](../docs/exposure-policy.md) accepts exposure
-policies 0.2.0 and 0.1.0. Use [policy 0.3.0](policy-v0.3.0.schema.json)
+policy 0.2.0, with one profile for each source. Use [policy 0.3.0](policy-v0.3.0.schema.json)
 for one directional copy cap over a whole capture.
 
 ## Files and integer representation

@@ -24,12 +24,12 @@ fn five_authored_examples_preserve_scope_and_missing_evidence() {
         }
     }
     let _cleanup = Cleanup(temp.clone());
-    for (name, expected) in [
-        ("cleanup-quarantine", "unavailable"),
-        ("healthy-sharing", "unavailable"),
-        ("incomplete-observation", "unavailable"),
-        ("pre-attach-baseline", "inconclusive"),
-        ("seeded-sharing", "unavailable"),
+    for (name, sources, expected) in [
+        ("cleanup-quarantine", 1, "unavailable"),
+        ("healthy-sharing", 1, "unavailable"),
+        ("incomplete-observation", 2, "unavailable"),
+        ("pre-attach-baseline", 1, "inconclusive"),
+        ("seeded-sharing", 1, "unavailable"),
     ] {
         let authored = root
             .join("examples/exposure")
@@ -44,28 +44,34 @@ fn five_authored_examples_preserve_scope_and_missing_evidence() {
             }
             cmd.arg(&capture).output().unwrap()
         };
-        let refusal = run(&authored, false);
-        assert_eq!(refusal.status.code(), Some(2), "{name}");
-        assert!(String::from_utf8_lossy(&refusal.stderr).contains("profile mismatch"));
         let src = std::fs::read_to_string(&authored).unwrap();
-        assert_eq!(src.matches("\"pinned-at-execution\"").count(), 1);
+        assert_eq!(src.matches("\"pinned-at-execution\"").count(), sources);
         let bound = temp.join(format!("{name}.json"));
         std::fs::write(&bound, src.replace("\"pinned-at-execution\"", "\"prof-1\"")).unwrap();
-        for (strict, code) in [(false, 0), (true, 4)] {
-            let result = run(&bound, strict);
-            assert_eq!(
-                result.status.code(),
-                Some(code),
-                "{name}: {}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            let out = String::from_utf8(result.stdout).unwrap();
-            assert!(out.contains("\"synthetic\": true"));
-            assert!(
-                out.contains(&format!("\"result\": \"{expected}\"")),
-                "{name}: {out}"
-            );
-            assert!(!out.contains("\"result\": \"conforms\""));
+        for (policy, pinned) in [(&authored, false), (&bound, true)] {
+            for (strict, code) in [(false, 0), (true, 4)] {
+                let result = run(policy, strict);
+                assert_eq!(
+                    result.status.code(),
+                    Some(code),
+                    "{name}: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                let out = String::from_utf8(result.stdout).unwrap();
+                assert!(out.contains("\"synthetic\": true"));
+                assert!(
+                    out.contains(&format!("\"result\": \"{expected}\"")),
+                    "{name}: {out}"
+                );
+                assert!(!out.contains("\"result\": \"conforms\""));
+                // The placeholder matches no source; a missing
+                // source is named before its profile is compared.
+                assert_eq!(
+                    out.contains("(profile mismatch)"),
+                    !pinned && expected == "inconclusive",
+                    "{name}: {out}"
+                );
+            }
         }
     }
 }

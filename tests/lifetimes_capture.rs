@@ -1846,10 +1846,10 @@ const S18_SEALED: &str = include_str!("exposure/fixtures/contracts/sealed_snapsh
 /// semantics no specimen fact carries.
 const S18_ABSENCE_POLICY: &str = r#"{
   "schema": "policy",
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "policy_id": "b8s1-s18",
   "subject_scope": "b8s1-s18",
-  "applies_to": {"platform": "ordinary-linux", "profile": "synthetic-census-1"},
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1"}},
   "required_sources": ["sharing-census"],
   "clock": "guest_monotonic_active",
   "role_bindings": {},

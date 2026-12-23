@@ -53,7 +53,7 @@ and `window` to `capture`. Set `direction` to `original_to_bounce` or
 `provenance` as `live` or `synthetic`. Write `max_bytes` as an unsigned
 64-bit decimal string without leading zeros. MemVeil sums the selected
 executed bytes as a 128-bit integer. Each repeated copy counts again.
-The older exposure policies keep their record count limits. Mixing
+Exposure policies limit record counts instead. Mixing
 their fields with this rule, using duplicate keys or passing a journal-only
 capture causes exit 2.
 
@@ -78,18 +78,19 @@ or a physical state transition.
 
 ## File format
 
-An exposure count policy (0.1.0 or 0.2.0) carries schema and version, a policy id, a
-subject scope, platform and profile applicability, the
+An exposure count policy (0.2.0, schema `schemas/policy-v0.2.0.schema.json`
+in the source tree) carries schema and version, a policy id, a
+subject scope, the platform, one profile for each source, the
 required sources, a clock contract, logical-role
 bindings, rules and bounded exceptions:
 
 ```json
 {
   "schema": "policy",
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "policy_id": "example-snp-virtio",
   "subject_scope": "virtio-queue-lifetimes",
-  "applies_to": {"platform": "sev-snp", "profile": "pinned"},
+  "applies_to": {"platform": "sev-snp", "source_profiles": {"dma-virtio-paths": "pinned"}},
   "required_sources": ["dma-virtio-paths"],
   "clock": "guest_monotonic_active",
   "role_bindings": {"queue": "snapshot-role-1"},
@@ -105,6 +106,14 @@ bindings, rules and bounded exceptions:
   "exceptions": []
 }
 ```
+
+`source_profiles` names the profile that each source must have
+in the capture. Every required source needs an entry, and so
+does every other source that a rule reasons over: the
+`source_id` that the rule selects, all sources of the
+capability that it selects, or all sources when it names
+neither. An exposure policy without `source_profiles` or with
+another `schema_version` is refused with exit 2.
 
 Rules have stable ids, selector AND constraints over
 finite enumerated fields and exact labels, a permitted
@@ -142,8 +151,9 @@ Evaluation takes a verified scope, never bare caller flags:
 production builds the whole bundle from sealed bytes, which
 verifies the seal, replays the fact lines and session objects
 bound to the snapshot's own capture, and derives seal,
-settlement, usability, platform, and profile by fixed rules,
-refusing incoherent or mixed-run snapshots. Sealed means the
+settlement, usability, platform, and one profile for each
+source by fixed rules, refusing incoherent snapshots and
+snapshots with more than one platform. Sealed means the
 capture's local integrity digest verifies. Settlement needs
 a complete terminal with known-zero loss plus finalization,
 and the session must carry the exposure session version: a
@@ -152,10 +162,19 @@ nothing. Scopes attest inside the crate from genuine
 verification artifacts; the scope id stays a join key
 naming which policy evaluates the run. Scopes run on the
 schema-defined capture-window frame.
-A scope, platform, or profile mismatch refuses; with no proved
+A scope or platform mismatch refuses the whole input. Profiles
+are compared for each source that a rule reasons over: when the
+policy or the capture has no profile for it, when its rows
+disagree, or when the profiles differ, that rule is
+inconclusive, also when an unexpected record was seen, and the
+reason names the source and counts the records. Rules over
+other sources keep their results. A mismatch on a required
+source blocks every rule. With no proved
 violation, a clock mismatch is inconclusive (presence is
 frame-free, so a matched violation still reports); a required
-source without usable evidence is missing; a capability selector
+source without usable evidence is missing, which makes a rule
+unavailable unless evidence from the matching sources proves a
+violation; a capability selector
 whose owning sources are not all required or usable stays
 unresolved on the absence path, as does an explicit source
 the named capability does not own.
@@ -249,8 +268,10 @@ Five authored policies in this file format ship with
 the ordinary exercise examples: the healthy allowlist,
 the strict seeded allowlist, the lifecycle boundary, the
 baseline scope, and the inconclusive context policy.
-Each names the placeholder profile `pinned-at-execution`;
-bind it to the capture's profile before `report --policy`.
+Each names the placeholder profile `pinned-at-execution`
+for each source; write the capture's profile there before
+`report --policy`. With the placeholder no rule can conform
+or violate.
 See the exercise index at `examples/exposure/README.md`;
 each case directory holds its policy beside its README
 and answer sheet.

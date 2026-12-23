@@ -1,9 +1,9 @@
 {
   "schema": "policy",
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "policy_id": "cleanup-lifecycle-boundary",
   "subject_scope": "virtio-queue-lifetimes",
-  "applies_to": {"platform": "ordinary-linux", "profile": "pinned-at-execution"},
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"object-lineage": "pinned-at-execution"}},
   "required_sources": ["object-lineage"],
   "clock": "guest_monotonic_active",
   "role_bindings": {},
