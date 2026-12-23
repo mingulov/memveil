@@ -246,11 +246,10 @@ def ensure_oracle_module(profiles=None):
             return
     module.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="oracle-build-", dir=module.parent) as tmp:
-        for name in ("Makefile", "memveil_dma_oracle.c",
-                     "memveil_region_oracle.c",
-                     "memveil_exposure_oracle.c"):
+        for name in ("Makefile", "memveil_dma_oracle.c"):
             shutil.copyfile(Path(KERNEL_DIR)/name, Path(tmp)/name)
-        build = subprocess.run(["make", "-C", tmp, "KDIR="+kdir],
+        # Only this module: the Makefile names more than is copied here.
+        build = subprocess.run(["make", "-C", kdir, "M="+tmp, module.name],
                                capture_output=True, text=True, timeout=120)
         made = Path(tmp)/module.name
         if build.returncode != 0 or not made.is_file():
