@@ -2017,8 +2017,9 @@ fn without_the_mark_no_place_is_recorded_as_shared() {
 }
 
 #[test]
-fn outside_a_confidential_guest_no_place_is_shared_with_a_host() {
-    // A bare-metal host with memory encryption marks its pages too.
+fn a_bare_metal_host_shares_no_place_with_a_host() {
+    // It marks its pages when memory encryption is on. A guest with plain
+    // SEV is called ordinary too, and does share.
     let guest = placed_guest("places-host");
     let mut scripted = Scripted {
         sweeps: 0,
@@ -2027,14 +2028,27 @@ fn outside_a_confidential_guest_no_place_is_shared_with_a_host() {
             outcome.places.pool = Ok(ONE_POOL);
         },
     };
-    let mut capture = |cell| guest.capture_on(cell, TRAVERSAL_BUDGET, &mut || false, &mut scripted);
-    let record = capture("ordinary-linux");
-    assert!(classes(&record).is_empty());
+    let mut capture = |flags: &str| {
+        guest.write(
+            "proc/cpuinfo",
+            &format!("processor\t: 0\nflags\t\t: fpu pse {flags}\n\n"),
+        );
+        guest.capture_on(
+            "ordinary-linux",
+            TRAVERSAL_BUDGET,
+            &mut || false,
+            &mut scripted,
+        )
+    };
+    let host = capture("sme sev sev_es");
+    assert!(classes(&host).is_empty());
     assert_eq!(
-        record.gap_evidence,
-        ["direct-map-close: no shared memory by place: this is not a confidential guest"]
+        host.gap_evidence,
+        ["direct-map-close: no shared memory by place: this is not a virtual machine"]
     );
-    assert!(!classes(&capture("sev-snp")).is_empty());
+    let sev = capture("hypervisor sev sev_es");
+    assert_eq!(classes(&sev)[0].1, ONE_POOL.shared);
+    assert!(sev.gap_evidence.is_empty());
 }
 
 #[test]

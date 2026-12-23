@@ -746,6 +746,8 @@ pub struct TraversalInputs {
     pub ram: Vec<(u64, u64)>,
     /// Page-table levels, 4 or 5.
     pub levels: u16,
+    /// The cpuinfo flags name a hypervisor.
+    pub virtual_machine: bool,
     /// Symbols of the known places of shared memory; may be missing.
     places: PlaceSymbols,
 }
@@ -830,6 +832,13 @@ fn span_of(ranges: &[(u64, u64)]) -> (u64, u64) {
         ranges.iter().map(|range| range.0).min().unwrap_or(0),
         ranges.iter().map(|range| range.1).max().unwrap_or(0),
     )
+}
+
+/// Whether a cpuinfo `flags` line has this token.
+fn has_cpu_flag(view: &[u8], flag: &[u8]) -> bool {
+    view.split(|b| *b == b'\n')
+        .filter_map(|line| line.strip_prefix(b"flags"))
+        .any(|line| line.split(|b| b" \t:".contains(b)).any(|t| t == flag))
 }
 
 /// Page-table levels from the cpuinfo `flags` lines. `pse` (huge-page
@@ -968,6 +977,7 @@ pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, Traver
     let cpuinfo = read_input(reader, P_CPUINFO, || {
         read_evidence(reader, P_CPUINFO, TEXT_CAP)
     })?;
+    let virtual_machine = has_cpu_flag(&cpuinfo, b"hypervisor");
     let levels = paging_levels(&cpuinfo).map_err(|why| TraversalRefusal {
         reason: "no-safe-source",
         detail: format!("direct-map-census: {why}"),
@@ -1007,6 +1017,7 @@ pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, Traver
         ram_max_slot: span.1,
         ram,
         levels,
+        virtual_machine,
         places: symbols.places,
     })
 }
@@ -1258,11 +1269,12 @@ pub fn capture_traversal(
     // These lines come first: the rest may be folded.
     let mut lines = Vec::new();
     let marked = outcome.complete && outcome.gaps.is_empty() && outcome.counts.enc_marked > 0;
-    if marked && platform_cell == "ordinary-linux" {
-        // A bare-metal host with memory encryption marks its pages too.
+    if marked && platform_cell == "ordinary-linux" && !inputs.virtual_machine {
+        // Bare metal with memory encryption marks its pages too. A guest
+        // with plain SEV has the same cell, and does share.
         outcome.places = SharedPlaces::default();
         lines.push(format!(
-            "{handle}: no shared memory by place: this is not a confidential guest"
+            "{handle}: no shared memory by place: this is not a virtual machine"
         ));
     } else if marked {
         lines.extend(match outcome.places.pool {
