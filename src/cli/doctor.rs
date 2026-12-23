@@ -63,10 +63,12 @@ use crate::platform::evidence::{
 use crate::platform::host_profile::discover_host_binding;
 use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
+use crate::platform::narrow::check_identity_bindings;
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
 use crate::platform::profiles::{
-    Profile, explicit_profile, load_profiles, named_profile, profiles_present, select_profile,
+    Profile, explicit_profile, load_profiles, named_profile, profiles_present, select_attempt_hook,
+    select_profile,
 };
 use crate::platform::reader::{
     EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceError, EvidenceReader, bytes_to_text, file_state,
@@ -1537,6 +1539,16 @@ fn traversal_readiness_lines(reader: &EvidenceReader, lockdown_mode: &str) -> Ve
     }
 }
 
+/// True when the release and the recorded identity hashes match `root`.
+fn identity_holds(root: &str, release: &str, profile: &Profile) -> bool {
+    let source = &profile.identity.source;
+    let hook = select_attempt_hook(profile);
+    hook.ok
+        && release == source.revision
+        && check_identity_bindings(root, release, &source.note, &hook.hook.format_path).state
+            == "bound"
+}
+
 pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     // Selection refusals precede journal dispatch, like
     // record: every refused set — unwired requests without
@@ -1660,6 +1672,14 @@ fn assess_doctor_inner(
             out.profile_sha256 = decision.profile.sha256.clone();
         }
         out.profile_reason = decision.reason.clone();
+        // A validated status alone is no match: its bindings must hold here.
+        if decision.matched && !identity_holds(&opts.root, &env.kernel.release, &decision.profile) {
+            out.matched = false;
+            out.profile_reason = format!(
+                "profile {} covers this identity but its bindings do not hold here",
+                out.profile_id
+            );
+        }
     }
     out.requested.clone_from(&ask.caps);
     let gated = kernel_gate(&reader, &env.kernel.release, &ask.caps);
@@ -1751,8 +1771,6 @@ fn assess_doctor_inner(
         journal_dispatch.as_ref(),
         host_dispatch.as_ref(),
     );
-    // Set when a row admits the default profile as validated.
-    let mut default_holds = false;
     for cap in &ask.caps {
         let mut entry = DoctorCap {
             id: cap.clone(),
@@ -2025,8 +2043,6 @@ fn assess_doctor_inner(
             out.caps.push(entry);
             continue;
         }
-        default_holds |=
-            pick.kind == "validated" && pick.profile.profile_id == decision.profile.profile_id;
         if cap == CAP_OBJECT_LIFETIMES {
             // The layout/object preflight judges after
             // live binding clears and before the runtime
@@ -2172,14 +2188,6 @@ fn assess_doctor_inner(
             }
         }
         out.caps.push(entry);
-    }
-    // A validated status alone is no match: its bindings must hold here.
-    if out.matched && !default_holds {
-        out.matched = false;
-        out.profile_reason = format!(
-            "profile {} covers this identity but admits no requested capability",
-            out.profile_id
-        );
     }
     // The displayed profile follows the effective ordinary
     // admission decision, like the rows and the verdict: a
@@ -3645,7 +3653,7 @@ mod tests {
         assert!(!drep.matched);
         assert_eq!(
             drep.profile_reason,
-            "profile test-validated covers this identity but admits no requested capability"
+            "profile test-validated covers this identity but its bindings do not hold here"
         );
     }
 
