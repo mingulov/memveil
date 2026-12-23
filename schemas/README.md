@@ -164,7 +164,8 @@ mappings or success from attempt events.
 Events `0.1.2` adds two true-only `copy` data markers,
 `pool_private` and `offset_past_allocation`: each is either
 present-and-true or absent, and an explicit false is refused.
-`pool_private` proves the allocator toggle saw a private pool;
+`pool_private` proves the allocator toggle saw a private pool in a
+guest identified as one with encrypted memory;
 absent means not proven private, never proven shared.
 `offset_past_allocation` proves the hook offset ran past the
 allocation end so the full size copied unchecked. Reports

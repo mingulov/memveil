@@ -228,12 +228,17 @@ never a bare assumption:
   expectation. Reports surface both markers as subset rows
   (`copy_private_pool_bytes` in bytes,
   `copy_offset_past_allocation_count` in counts), each
-  emitted only when nonzero. On 7.3 the toggle exists but
-  the default pool reads false (swiotlb.c:365-368), so
-  every default-pool copy there carries the private marker
-  on confidential and ordinary hosts alike; on 6.11 the
-  field is absent and the marker never sets. The marker is
-  a pool fact, never a confidentiality claim.
+  emitted only when nonzero. The toggle is
+  `io_tlb_mem.cc_shared`. Linux sets it for the default
+  pool only when the platform encrypts memory
+  (`swiotlb_update_mem_attributes()`), so there the default
+  pool reads shared and the private marker stays clear.
+  Without memory encryption it reads false although no pool
+  is private: MemVeil sets the marker only in a guest that
+  it identified, without a conflict, as SEV, SEV-SNP or
+  TDX. In every other guest, and on a kernel without the
+  field, the marker is never set. The marker is a pool
+  fact, never a confidentiality claim.
 - The argument-count counter flag is xcounter flag word
   bit 6 (`MV_FLAG_ARGCNT`, sticky). It sets when the
   observed hook argument count differs from the frozen

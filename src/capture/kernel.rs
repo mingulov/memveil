@@ -887,6 +887,7 @@ struct ChannelSlot {
     progs_known: bool,
     pins: Option<std::path::PathBuf>,
     attribution: bool,
+    memory_encrypted: bool,
 }
 
 /// bpffs `statfs` magic (`linux/magic.h`).
@@ -946,6 +947,7 @@ impl ChannelSlot {
             progs_known: false,
             pins: None,
             attribution: false,
+            memory_encrypted: false,
         }
     }
 
@@ -1046,7 +1048,7 @@ impl ChannelSlot {
         {
             return Ok(());
         }
-        let mut table = match resolve_copy_offsets() {
+        let mut table = match resolve_copy_offsets(self.memory_encrypted) {
             Ok(table) => table,
             Err(e) => return Err(session_message(OP_MAP_WRITE, &e)),
         };
@@ -1572,6 +1574,12 @@ impl AyaKernel {
             kernel.ch2.setup(elf_cp, RING_COPY, copy_specs());
         }
         kernel
+    }
+
+    /// Whether this guest's memory is encrypted; without it no copy is
+    /// marked as made in a private pool.
+    pub fn set_memory_encrypted(&mut self, encrypted: bool) {
+        self.ch2.memory_encrypted = encrypted;
     }
 
     /// True when the channel exists (attempt always does).

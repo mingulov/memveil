@@ -429,9 +429,14 @@ fn need_pointer(
 /// exactly one half present, downgrades to a flag-clear table (the
 /// probe then leaves the private marker clear): privacy is a marker
 /// the probes set only when fully provable, and ordinary kernels
-/// carry the mem half without `cc_shared`. Only a present-but-wrong
-/// half (bitfield, misalignment, oversize, corrupt image) refuses.
-pub fn resolve_copy_offsets_from_btf(data: &[u8]) -> Result<CopyOffsets, SessionError> {
+/// carry the mem half without `cc_shared`. Without `memory_encrypted`
+/// the table is flag-clear too: the kernel then clears `cc_shared` of
+/// the default pool, although nothing is private. Only a present-but-wrong half
+/// (bitfield, misalignment, oversize, corrupt image) refuses.
+pub fn resolve_copy_offsets_from_btf(
+    data: &[u8],
+    memory_encrypted: bool,
+) -> Result<CopyOffsets, SessionError> {
     let btf = Btf::parse(data)?;
     let pool_size = btf.struct_size("io_tlb_pool")?;
     let pool_start_off = need_member(&btf, "io_tlb_pool", pool_size, "start", 8)?;
@@ -510,9 +515,12 @@ pub fn resolve_copy_offsets_from_btf(data: &[u8]) -> Result<CopyOffsets, Session
         None => None,
     };
     let (flags, mem_off, mem_size, cc_off, cc_size) = match (mem, cc) {
-        (Some(mem_off), Some(cc_off)) => (MV_COPY_OFFS_HAS_PRIVATE, mem_off, 8, cc_off, 1),
-        // Absent or half-present: the marker is unprovable, so the
-        // table leaves it clear and the probe never sets it.
+        (Some(mem_off), Some(cc_off)) if memory_encrypted => {
+            (MV_COPY_OFFS_HAS_PRIVATE, mem_off, 8, cc_off, 1)
+        }
+        // Absent, half-present, or no encrypted memory: the marker is
+        // unprovable, so the table leaves it clear and the probe never
+        // sets it.
         _ => (0, 0, 0, 0, 0),
     };
     let dir_to = btf.enum_value("dma_data_direction", "DMA_TO_DEVICE")?;
@@ -608,9 +616,9 @@ pub fn resolve_pool_offsets_from_btf(data: &[u8]) -> Result<PoolOffsets, Session
 }
 
 /// Resolve the copy table from the live kernel BTF.
-pub fn resolve_copy_offsets() -> Result<CopyOffsets, SessionError> {
+pub fn resolve_copy_offsets(memory_encrypted: bool) -> Result<CopyOffsets, SessionError> {
     let bytes = read_capped(KERNEL_BTF, MAX_BTF_BYTES, "kernel BTF")?;
-    resolve_copy_offsets_from_btf(&bytes)
+    resolve_copy_offsets_from_btf(&bytes, memory_encrypted)
 }
 
 /// Frozen `enum dma_data_direction` encodings the Aya lifecycle probe
@@ -1232,7 +1240,7 @@ pub(crate) mod tests {
 
     #[test]
     fn private_chain_full_present_sets_flag() {
-        let table = resolve_copy_offsets_from_btf(&copy_btf_image(&PrivateShape::full()))
+        let table = resolve_copy_offsets_from_btf(&copy_btf_image(&PrivateShape::full()), true)
             .expect("full chain must resolve");
         assert_ne!(table.flags & MV_COPY_OFFS_HAS_PRIVATE, 0);
         assert_eq!((table.mem_off, table.mem_size), (8, 8));
@@ -1250,6 +1258,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_private_marker_needs_memory_encryption() {
+        use crate::platform::evidence::GuestInfo;
+        let image = copy_btf_image(&PrivateShape::full());
+        for (tech, conflict, marked) in [
+            ("snp", "", true),
+            ("tdx", "", true),
+            ("sev-classic", "", true),
+            ("ordinary", "", false),
+            ("unknown", "", false),
+            ("", "", false),
+            ("snp", "node and flags disagree", false),
+            ("unknown", "both guest nodes readable", false),
+        ] {
+            let guest = GuestInfo {
+                tech: tech.to_owned(),
+                signals: Vec::new(),
+                asserted: false,
+                conflict: conflict.to_owned(),
+            };
+            let table = resolve_copy_offsets_from_btf(&image, guest.memory_encrypted())
+                .expect("full chain must resolve");
+            assert_eq!(
+                table.flags & MV_COPY_OFFS_HAS_PRIVATE != 0,
+                marked,
+                "{tech:?} {conflict:?}"
+            );
+            let chain = (table.mem_off, table.mem_size, table.cc_off, table.cc_size);
+            assert_eq!(chain == (0, 0, 0, 0), !marked, "{tech:?} {conflict:?}");
+        }
+    }
+
+    #[test]
     fn private_chain_fully_absent_downgrades() {
         // Both halves missing downgrades whether the `io_tlb_mem` struct
         // itself is present or not.
@@ -1258,7 +1298,7 @@ pub(crate) mod tests {
                 with_mem_struct,
                 ..PrivateShape::absent()
             };
-            let table = resolve_copy_offsets_from_btf(&copy_btf_image(&shape))
+            let table = resolve_copy_offsets_from_btf(&copy_btf_image(&shape), true)
                 .expect("absent chain must downgrade");
             assert_eq!(table.flags & MV_COPY_OFFS_HAS_PRIVATE, 0);
             assert_eq!(
@@ -1271,7 +1311,7 @@ pub(crate) mod tests {
     /// The refusal message of a copy resolution that must fail.
     /// (`CopyOffsets` has no `Debug`, so `expect_err` is unavailable.)
     fn expect_refusal(image: &[u8], what: &str) -> String {
-        match resolve_copy_offsets_from_btf(image) {
+        match resolve_copy_offsets_from_btf(image, true) {
             Ok(_) => panic!("{what} must refuse"),
             Err(error) => error.to_string(),
         }
@@ -1296,7 +1336,7 @@ pub(crate) mod tests {
                 ..PrivateShape::absent()
             },
         ] {
-            let table = resolve_copy_offsets_from_btf(&copy_btf_image(&shape))
+            let table = resolve_copy_offsets_from_btf(&copy_btf_image(&shape), true)
                 .expect("half-present chain must downgrade");
             assert_eq!(table.flags & MV_COPY_OFFS_HAS_PRIVATE, 0);
             assert_eq!(
@@ -1379,7 +1419,8 @@ pub(crate) mod tests {
         let image = copy_btf_image_with_dirs(&PrivateShape::full(), 2, 1, 0);
         let (to, from, bidi) = lifecycle_dirs_from_btf(&image).expect("swapped enum must parse");
         assert_eq!((to, from, bidi), (2, 1, 0));
-        let copy = resolve_copy_offsets_from_btf(&image).expect("swapped enum keeps copy green");
+        let copy =
+            resolve_copy_offsets_from_btf(&image, true).expect("swapped enum keeps copy green");
         assert_eq!((copy.dir_to, copy.dir_from, copy.dir_bidi), (2, 1, 0));
         let message = match verify_lifecycle_dirs_from_btf(&image) {
             Ok(()) => panic!("swapped enum must refuse"),

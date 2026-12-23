@@ -791,7 +791,8 @@ fn copy_preflight_for(ti: i64, targets: &[LoadTarget]) -> Result<(), SessionErro
     if !declares_copy_table(&targets[ti as usize].elf) {
         return Ok(());
     }
-    resolve_copy_offsets().map(|_| ())
+    // Every refusal is the same with and without the private marker.
+    resolve_copy_offsets(false).map(|_| ())
 }
 
 /// Fold the copy-offset preflight into one load result.
@@ -6743,7 +6744,7 @@ mod tests {
             programs: Vec::new(),
         }];
         let doctor = copy_preflight_for(0, &targets);
-        let record = resolve_copy_offsets().map(|_| ());
+        let record = resolve_copy_offsets(true).map(|_| ());
         assert_eq!(doctor, record, "doctor and record must agree on live BTF");
     }
 
