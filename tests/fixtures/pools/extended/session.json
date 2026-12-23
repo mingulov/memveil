@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.6",
+  "schema_version": "0.1.7",
   "session_id": "pool-extended-session",
   "synthetic": true,
   "product": {
@@ -48,7 +48,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "93afa01824e533def0d0b4660b6ea4a79bac3f7f93de30be96ca0a5f77a33230"
+      "sealed_sha256": "6b513d9d6349d05c69ba874888df08d91cc9d886c8dc6075ddfedff04840a0f1"
     }
   },
   "device_catalog": {

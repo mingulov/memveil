@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.6",
+  "schema_version": "0.1.7",
   "session_id": "attempts-3-session",
   "synthetic": true,
   "product": {
@@ -32,7 +32,7 @@
       "line_count": "1",
       "first_seq": "0",
       "last_seq": "0",
-      "events_sha256": "34196511e967ea4464a43bf6bb8ff63f97c9a579e9cb04f63b7954d70ea0ecc6",
+      "events_sha256": "1fe19b031f62aa12478e96fdd772772f4dcb71eb70e9cc004d3c8dd7d380bde8",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "0",
@@ -49,7 +49,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "ead82a7f895877c2588f6187b61e8f19110c3bef8ec59d96d9cb8fecb4deebab"
+      "sealed_sha256": "ddc380c122b90939954fafc1404a4ac5d8c6cccba45ffc21cfe395cab32d35f6"
     }
   },
   "device_catalog": {

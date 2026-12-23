@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.6",
+  "schema_version": "0.1.7",
   "session_id": "lifecycle-dangling-session",
   "synthetic": true,
   "product": {
@@ -31,7 +31,7 @@
       "line_count": "8",
       "first_seq": "0",
       "last_seq": "7",
-      "events_sha256": "ed7eb4a55d0ec21d275765ab66811d3ed73a11a63ebe360868dff2a4136b0c33",
+      "events_sha256": "d81dbeae8ab87206d323f8338b85433086209b0375ffb2c9cdb0fa8a34fce264",
       "kinds": {
         "bounce_attempt": "2",
         "map_result": "2",
@@ -48,7 +48,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "16cc6e128c1640ac8d617e0222247ff48b812b430a292b4ed003e322fb460b49"
+      "sealed_sha256": "910342b01e53e4d1338b2730e04c7284c90d6b774a5e38ace6c52943d3eac96e"
     }
   },
   "device_catalog": {
