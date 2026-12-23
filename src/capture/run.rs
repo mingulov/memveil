@@ -1328,7 +1328,8 @@ pub(crate) fn lifetimes_pre_decision(
             gap
         };
         if !gap.is_empty() {
-            return Some(refused(gap, String::new(), LIFETIMES_PROFILE_NOT_ADMITTED));
+            let fix = OWN_CHOICE.to_string();
+            return Some(refused(gap, fix, LIFETIMES_PROFILE_NOT_ADMITTED));
         }
     } else {
         let bound = profiles
@@ -2440,6 +2441,9 @@ fn run_sev_guest_exercise(
     Ok(outcome.provenance())
 }
 
+/// The way out when the named profile lacks a capability or its hooks.
+const OWN_CHOICE: &str = "without --profile, memveil picks a profile itself";
+
 /// The refusal for a clock that may be shifted, or `None`.
 fn timens_refusal(timens: &TimensOut) -> Option<RunResult> {
     let (diagnostic, fix) = if !timens.ok {
@@ -3440,12 +3444,22 @@ pub fn run_collector_with<W: WriterSource>(
         &ordinary_caps,
     );
     if !decision.ok {
+        // Added here only: `doctor` has its own line for each profile code.
+        let lacks = opts.has_profile
+            && decision.fix.is_empty()
+            && decision.refusal.starts_with("capability ")
+            && !decision.refusal.ends_with(" has no record channel");
+        let fix = if lacks {
+            OWN_CHOICE.to_string()
+        } else {
+            decision.fix.clone()
+        };
         return RunResult {
             exit_code: EXIT_REFUSAL,
             end_reason: String::new(),
             outcome: String::new(),
             diagnostic: decision.refusal.clone(),
-            fix: decision.fix.clone(),
+            fix,
             code: decision.refusal_code.clone(),
             unknown: decision.refusal_unknown,
             trusted: true,
@@ -4162,6 +4176,48 @@ mod tests {
         let words = "so this source cannot run here with this profile";
         assert!(decision.refusal.contains(words), "{}", decision.refusal);
         assert!(decision.fix.contains(words), "{}", decision.fix);
+    }
+
+    #[test]
+    fn a_named_profile_that_lacks_the_capability_names_the_way_out() {
+        let tmp = TestDir::create("memveil-lacks").expect("mkdtemp");
+        // A file of the user's that declares the path without all of its hooks.
+        let page = "linux-x86-64-dma-page-coherent";
+        let text = std::fs::read_to_string(fixture(&format!("profiles/explicit/{page}.json")))
+            .expect("packaged doc reads");
+        let mine = format!("{}/mine.json", tmp.as_str());
+        std::fs::write(&mine, text.replace(page, "mine")).expect("write");
+        let reference = "linux-x86_64-7.0-reference";
+        for (capability, profile) in [
+            ("dma-paths", reference),
+            ("object-lifetimes", reference),
+            ("dma-paths", mine.as_str()),
+        ] {
+            let opts = RecordOptions {
+                output: format!("{}/cap", tmp.as_str()),
+                capabilities: capability.to_string(),
+                profile: profile.to_string(),
+                has_profile: true,
+                ..Default::default()
+            };
+            let out = run_collector_with(
+                &fixture("tests/fixtures/capabilities/kernel-38"),
+                &fixture("profiles"),
+                opts,
+                &mut NullWriter,
+            );
+            assert_eq!(out.exit_code, EXIT_REFUSAL);
+            assert!(
+                out.diagnostic.starts_with("capability "),
+                "{}",
+                out.diagnostic
+            );
+            assert_eq!(
+                out.fix, "without --profile, memveil picks a profile itself",
+                "{}",
+                out.diagnostic
+            );
+        }
     }
 
     fn packaged_snp_doc() -> crate::platform::profiles::Profile {

@@ -526,6 +526,8 @@ pub struct DoctorReport2 {
     pub summary: String,
     /// True when the clock of this process refuses recording.
     pub clock_refused: bool,
+    /// True when the named profile does not support a requested capability.
+    pub profile_lacks: bool,
     /// `passive` or `load-check`.
     pub mode: String,
     /// Kernel gate BTF facts.
@@ -573,6 +575,7 @@ impl Default for DoctorReport2 {
             verdict: "unavailable".to_string(),
             summary: String::new(),
             clock_refused: false,
+            profile_lacks: false,
             mode: "passive".to_string(),
             btf: BtfFacts {
                 state: String::new(),
@@ -2378,6 +2381,7 @@ fn assess_doctor_inner(
             }
         }
     }
+    out.profile_lacks = opts.has_profile && out.caps.iter().any(|c| c.status == "unsupported");
     let names = out.requested.join(", ");
     let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
     out.verdict = doctor_verdict_name(whole.ok, all_ok, loading, &ask.caps).to_string();
@@ -2912,6 +2916,11 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
     });
     if blocked {
         return Some(replay);
+    }
+    // `shared` records its own selection: it does not follow from a request
+    // that the named profile cannot serve.
+    if rep.profile_lacks {
+        return None;
     }
     let program = if rep.program.is_empty() {
         "memveil"
@@ -3897,6 +3906,25 @@ mod tests {
                 row.remedy
             );
         }
+    }
+
+    #[test]
+    fn doctor2_suggests_no_other_command_for_a_profile_that_lacks_the_capability() {
+        let mut opts = doctor2_opts(
+            fx("ready-validated"),
+            profiles_dir(),
+            "dma-paths",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        opts.profile = "linux-x86_64-7.0-reference".to_string();
+        opts.has_profile = true;
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.verdict, "unavailable");
+        assert_eq!(rep.caps[0].status, "unsupported", "{}", rep.caps[0].reason);
+        let text = render_doctor_text2(&rep);
+        assert!(!text.contains("next: "), "{text}");
     }
 
     #[test]
