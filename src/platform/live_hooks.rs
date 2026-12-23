@@ -52,7 +52,8 @@ pub fn check_hooks(btf: &[u8], symbols: &str, hooks: &[LiveHook]) -> Result<(), 
         }
         if !frozen_sig_matches(&live, signature, function) {
             return Err(format!(
-                "{function}: this kernel declares other arguments than the probe reads"
+                "{function}: this kernel declares other arguments or another return type than \
+                 the probe reads"
             ));
         }
         check_symbol(symbols, function)?;
@@ -169,7 +170,8 @@ mod tests {
         let check = |btf: &[u8]| check_hooks(btf, symbols, &JOURNAL_LIVE_HOOKS);
         assert_eq!(check(&btf(&names, false)), Ok(()));
         let other = check(&btf(&names, true)).expect_err("other arguments");
-        assert!(other.contains("other arguments"), "{other}");
+        let words = "other arguments or another return type";
+        assert!(other.contains(words), "{other}");
         let gone = check(&btf(&names[..1], false)).expect_err("one hook missing");
         assert!(gone.starts_with("set_memory_encrypted: "), "{gone}");
     }
