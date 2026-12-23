@@ -6489,6 +6489,33 @@ def test_scan_export_redaction_skips_digest_files(tmp_path):
     assert km.scan_export_redaction(str(tmp_path)) is None
 
 
+def test_scan_export_redaction_allows_only_the_profile_hash(
+        tmp_path):
+    # doctor and report name the chosen profile by its file hash.
+    doctor = '    "profile_sha256": "%s",\n'
+    report = "  live check: x-1: hooks match; profile built-in sha256:%s\n"
+    good, address = "a1" * 32, "ffff888123456789"
+    for name, line in (("doctor.json", doctor),
+                       ("doctor-passive.json", doctor),
+                       ("report.out", report)):
+        path = tmp_path / name
+        path.write_text(line % good)
+        assert km.scan_export_redaction(str(tmp_path)) is None
+        for leak in (line % address,
+                     line % (good + "a1"),
+                     line % good + good,
+                     line % good + address):
+            path.write_text(leak)
+            assert km.scan_export_redaction(
+                str(tmp_path)).startswith(name + ":")
+        path.unlink()
+        # Each form counts only in its own file.
+        other = tmp_path / "record.out"
+        other.write_text(line % good)
+        assert km.scan_export_redaction(str(tmp_path)) is not None
+        other.unlink()
+
+
 def test_scan_export_redaction_skips_capture_dir(tmp_path):
     cap = tmp_path / "cap"
     cap.mkdir()

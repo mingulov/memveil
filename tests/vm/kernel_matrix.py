@@ -2647,6 +2647,13 @@ REDACT_SKIP_FILES = ("artifacts.json", "progs0.json",
                      "progs3.json", "report.json",
                      "configid.txt", "btf-sha.txt",
                      "events_summary.json")
+# doctor and report name the chosen profile by its file hash.
+_DOCTOR_SHA_RE = re.compile(r'"profile_sha256": "[0-9a-f]{64}"')
+PROFILE_SHA_RES = {
+    "doctor.json": _DOCTOR_SHA_RE,
+    "doctor-passive.json": _DOCTOR_SHA_RE,
+    "report.out": re.compile(
+        r"; profile [a-z-]+ sha256:[0-9a-f]{64}$", re.M)}
 
 
 def scan_export_redaction(export, skip=()):
@@ -2654,7 +2661,9 @@ def scan_export_redaction(export, skip=()):
 
     Skips exactly the capture dirs (product output,
     covered by the product privacy suites) and the files
-    that carry hashes and bpftool tags by design. The
+    that carry hashes and bpftool tags by design; the
+    profile hash is dropped where doctor and report print
+    it, and the rest of those files is scanned. The
     skip set holds extra row-relative paths to ignore, so
     a later re-execution can exclude host files written
     after the collect-time scan. Returns None when clean,
@@ -2680,6 +2689,8 @@ def scan_export_redaction(export, skip=()):
             except (OSError, UnicodeDecodeError):
                 return "%s: unreadable as text" % os.path.relpath(
                     path, root)
+            if name in PROFILE_SHA_RES:
+                text = PROFILE_SHA_RES[name].sub("", text)
             try:
                 assert_redacted(text)
             except ValueError as exc:
