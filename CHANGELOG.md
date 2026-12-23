@@ -40,6 +40,8 @@ Recordings with an exposure source now store the CPU family, the hypervisor, RAM
 in whole GiB, four kernel settings, the names of all loaded modules and the
 kinds of devices; see [privacy](docs/privacy.md). `compare` no longer withholds
 a finished sweep of the page tables because the session is not settled.
+`memveil shared --since DIR` puts the same answer on its screen, and into its
+JSON as values.
 See [compare two recordings](docs/comparison-context.md).
 
 The direct-map sweep refuses when the kernel masks `/proc/iomem`. It used to

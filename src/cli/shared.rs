@@ -4,8 +4,12 @@
 //! It starts `memveil record` and the command, and reads everything on the
 //! screen from the finished capture, except how the command ended.
 
+use crate::analysis::changes::changes;
 use crate::analysis::engine::Analyzer;
-use crate::capture::child::{Child, End, Recorder, keep_ends_of_children, spawn_as_caller};
+use crate::analysis::first_run::sealed;
+use crate::capture::child::{
+    Child, End, Recorder, keep_ends_of_children, spawn_as_caller, with_access_of_caller,
+};
 use crate::capture::reader::{default_limits, read_capture};
 use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
@@ -13,11 +17,13 @@ use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INCOMPLETE, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL,
     sanitize_diagnostic, write_capture_location, write_stderr,
 };
+use crate::cli::since;
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::model::session::Session;
 use crate::platform::clock::MonoClock;
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
+use crate::render::changes::{block, facts, no_block, no_facts, refusal};
 use crate::render::shared::{Fact, Screen, Status, has_unknown, json, root_helps, screen, text};
 use std::ffi::{CString, OsString};
 use std::fs::File;
@@ -55,7 +61,7 @@ const ROOTLESS: &str = "mapping-inventory,exposure-context";
 pub fn shared_usage() -> String {
     concat!(
         "usage: memveil shared [--output DIR] [--duration SECONDS] [--after SECONDS]\n",
-        "       [--format text|json] [--strict] [-- COMMAND [ARG...]]\n",
+        "       [--since DIR] [--format text|json] [--strict] [-- COMMAND [ARG...]]\n",
         "\n",
         "Show on one screen what memory of this guest the host can read, what was\n",
         "given back, and what is not known. The total needs root and, for now, an\n",
@@ -69,6 +75,8 @@ pub fn shared_usage() -> String {
         "--duration SECONDS how long to record without a command (default: 10)\n",
         "--after SECONDS    how long to record after the command ended, to see\n",
         "                   what comes back late (1 to 300, default: 10)\n",
+        "--since DIR        also say what changed since the recording in DIR, which\n",
+        "                   must be of this guest\n",
         "--format json      the same facts as one JSON line, with exact numbers\n",
         "--strict           exit 4 when a line that was asked for is unknown\n",
         "\n",
@@ -78,7 +86,8 @@ pub fn shared_usage() -> String {
         "\n",
         "Exit 0 means the screen was printed, also when the command failed. It\n",
         "never means that all is fine. 1: error, 2: usage, 3: cannot record,\n",
-        "4: unknown lines under --strict. See docs/shared.md.\n",
+        "4: unknown lines under --strict. With --since, 2 also means that DIR is\n",
+        "from another guest; the screen was printed. See docs/shared.md.\n",
         "MemVeil performs no attestation and cannot observe host reads.\n",
     )
     .to_string()
@@ -88,6 +97,8 @@ pub fn shared_usage() -> String {
 struct Options {
     /// Empty: a new name in the current directory.
     output: String,
+    /// An earlier recording; empty: none.
+    since: String,
     duration_s: u64,
     after_s: u64,
     json: bool,
@@ -106,6 +117,7 @@ fn usage(message: impl Into<String>) -> CliError {
 fn parse(args: &[OsString]) -> Result<Options, CliError> {
     let mut out = Options {
         output: String::new(),
+        since: String::new(),
         duration_s: DEFAULT_SECONDS,
         after_s: DEFAULT_SECONDS,
         json: false,
@@ -132,6 +144,7 @@ fn parse(args: &[OsString]) -> Result<Options, CliError> {
         };
         match flag {
             "--output" => out.output = value()?.to_string(),
+            "--since" => out.since = value()?.to_string(),
             "--duration" | "--after" => {
                 let seconds = parse_duration_s(value()?)
                     .map_err(|_| usage(format!("{flag} needs a number of seconds from 1")))?;
@@ -596,6 +609,13 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
     if let Err(why) = check_output(&options.output) {
         return refused(&why, EXIT_REFUSAL);
     }
+    let earlier = match earlier(&options.since) {
+        Ok(earlier) => earlier,
+        Err(why) => {
+            let why = format!("cannot read the earlier capture: {why}");
+            return refused(&why, EXIT_INVALID);
+        }
+    };
     // Before any child: they inherit the mask, so no stop gets lost.
     let mut signals = LiveSignalSource::new();
     let armed = signals.setup();
@@ -631,7 +651,7 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
                 for line in narrowed(&refusals) {
                     say(&line);
                 }
-                return show(&options, ran);
+                return show(&options, ran, earlier.as_ref());
             }
         }
     }
@@ -660,8 +680,48 @@ fn add_run(screen: &mut Screen, command: Option<Fact>, root: bool, session: &Ses
     screen.lines.extend(command);
 }
 
+/// Read and check the recording to compare with, as the user who asks.
+fn earlier(dir: &str) -> Result<Option<Session>, String> {
+    if dir.is_empty() {
+        return Ok(None);
+    }
+    with_access_of_caller(|| since::load(dir.as_ref()))?.map(Some)
+}
+
+/// Add what changed. Returns whether the two can be compared, or true when
+/// this recording did not finish: that is its own fault, not of the pair.
+fn add_since(screen: &mut Screen, old: &Session, new: &Session, finished: bool) -> bool {
+    let (why, words) = if finished {
+        match changes(old, new) {
+            Ok(found) => {
+                screen.lines.extend(facts(&found));
+                screen.since = Some(block(&found));
+                return true;
+            }
+            Err(why) => (why, refusal(why, old, new)),
+        }
+    } else {
+        let words = "this recording did not finish cleanly";
+        ("recording-not-finished", words.to_string())
+    };
+    screen.lines.extend(no_facts(why, &words));
+    screen.since = Some(no_block(why, &words));
+    !finished
+}
+
+fn exit_code(screen: &Screen, comparable: bool, strict: bool) -> i64 {
+    if !comparable {
+        // As `report --since`.
+        EXIT_INVALID
+    } else if strict && has_unknown(screen) {
+        EXIT_INCOMPLETE
+    } else {
+        EXIT_OK
+    }
+}
+
 /// Print the screen of a finished recording.
-fn show(options: &Options, ran: Ran) -> i64 {
+fn show(options: &Options, ran: Ran, earlier: Option<&Session>) -> i64 {
     let (rep, session) = match read_back(&options.output, &ran.session_id) {
         Ok(pair) => pair,
         Err(why) => {
@@ -675,6 +735,8 @@ fn show(options: &Options, ran: Ran) -> i64 {
     // The command can have left the cursor in the middle of a line.
     let gap = if ran.command.is_some() { "\n" } else { "" };
     add_run(&mut screen, ran.command, is_root(), &session);
+    let finished = sealed(&rep, &session);
+    let comparable = earlier.is_none_or(|old| add_since(&mut screen, old, &session, finished));
     let saved = Fact::known("saved-in", "finished").with("directory", &options.output);
     screen.lines.push(saved);
     let body = if options.json {
@@ -686,16 +748,13 @@ fn show(options: &Options, ran: Ran) -> i64 {
         let _ = write_capture_location(&options.output, "");
         return EXIT_INTERNAL;
     }
-    if options.strict && has_unknown(&screen) {
-        EXIT_INCOMPLETE
-    } else {
-        EXIT_OK
-    }
+    exit_code(&screen, comparable, options.strict)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::changes::tests::guest;
     use crate::model::exposure::CoverageSource;
     use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
 
@@ -756,7 +815,10 @@ mod tests {
     #[test]
     fn root_is_named_only_where_it_can_help() {
         let named = |root, session: &Session| {
-            let mut screen = Screen { lines: Vec::new() };
+            let mut screen = Screen {
+                lines: Vec::new(),
+                since: None,
+            };
             add_run(&mut screen, None, root, session);
             screen.lines.iter().any(|f| f.id == "root")
         };
@@ -795,6 +857,7 @@ mod tests {
         let after = |command: Fact| {
             let mut screen = Screen {
                 lines: vec![late()],
+                since: None,
             };
             let session = known("sev_snp", "kernel_reported");
             add_run(&mut screen, Some(command), true, &session);
@@ -813,5 +876,95 @@ mod tests {
         assert_eq!(stamp(951_782_400), "20000229-000000");
         assert_eq!(stamp(1_798_761_599), "20261231-235959");
         assert_eq!(stamp(4_107_542_400), "21000301-000000");
+    }
+
+    /// The screen after a comparison, and its exit code with `--strict`.
+    fn since(old: &Session, new: &Session, finished: bool) -> (Screen, i64, i64) {
+        let mut screen = Screen {
+            lines: vec![Fact::known("guest", "x")],
+            since: None,
+        };
+        let comparable = add_since(&mut screen, old, new, finished);
+        let code = |strict| exit_code(&screen, comparable, strict);
+        let codes = (code(false), code(true));
+        (screen, codes.0, codes.1)
+    }
+
+    const PARTS: [&str; 5] = [
+        "changed-platform",
+        "changed-kernel",
+        "changed-configuration",
+        "changed-shared-total",
+        "changed-sharers",
+    ];
+
+    #[test]
+    fn the_same_guest_twice_is_the_same_everywhere() {
+        let (screen, plain, strict) = since(&guest(), &guest(), true);
+        assert_eq!((plain, strict), (EXIT_OK, EXIT_OK));
+        let facts = &screen.lines[1..];
+        let ids: Vec<_> = facts.iter().map(|f| f.id).collect();
+        assert_eq!(ids, PARTS);
+        for fact in facts {
+            assert_eq!((fact.status, &fact.reason[..]), (Status::Known, "same"));
+            assert!(fact.values.is_empty());
+        }
+        let page = text(&screen);
+        assert!(page.contains(&screen.since.unwrap()));
+    }
+
+    #[test]
+    fn changes_are_values_for_a_program() {
+        let mut new = guest();
+        // Five pages lost the mark, and one module came.
+        let marked = |(key, n): &mut (String, u64)| {
+            if key == "direct-enc-marked-slots" {
+                *n -= 5;
+            }
+        };
+        new.exposure.samples[0].counts.iter_mut().for_each(marked);
+        let facts = new.exposure.guest_facts.as_mut().unwrap();
+        facts.modules.insert(1, "nvme_tcp".into());
+        let (screen, plain, strict) = since(&guest(), &new, true);
+        assert_eq!((plain, strict), (EXIT_OK, EXIT_OK));
+        let line = json(&screen);
+        for want in [
+            r#"{"id":"changed-configuration","status":"known","reason":"changed","values":{}},{"id":"change","status":"known","reason":"module-new","values":{"part":"configuration","name":"nvme_tcp"}}"#,
+            r#"{"id":"changed-shared-total","status":"known","reason":"changed","values":{}},{"id":"change","status":"known","reason":"shared-total","values":{"part":"shared-total","from-bytes":"335872","to-bytes":"356352"}},{"id":"change","status":"known","reason":"shared-in-place","values":{"part":"shared-total","place":"other","from-bytes":"20480","to-bytes":"40960"}}"#,
+        ] {
+            assert!(line.contains(want), "{line}");
+        }
+        // A gap beside a change is unknown, so it counts for --strict.
+        new.exposure.guest_facts.as_mut().unwrap().options.clear();
+        let (screen, plain, strict) = since(&guest(), &new, true);
+        assert_eq!((plain, strict), (EXIT_OK, EXIT_INCOMPLETE));
+        let want = r#"{"id":"change","status":"unknown","reason":"kernel-options-not-read","values":{"why":"kernel options not read","part":"configuration","not-compared":"kernel options"}}"#;
+        assert!(json(&screen).contains(want), "{}", json(&screen));
+    }
+
+    #[test]
+    fn an_earlier_recording_without_the_facts_is_unknown() {
+        let mut old = guest();
+        old.exposure.guest_facts = None;
+        let (screen, plain, strict) = since(&old, &guest(), true);
+        assert_eq!((plain, strict), (EXIT_OK, EXIT_INCOMPLETE));
+        let want = r#"{"id":"changed-platform","status":"unknown","reason":"cpu-family-not-recorded","values":{"why":"cpu family not recorded"}}"#;
+        assert!(json(&screen).contains(want), "{}", json(&screen));
+    }
+
+    #[test]
+    fn what_cannot_be_compared_keeps_the_screen() {
+        let mut other = guest();
+        other.exposure.guest_facts.as_mut().unwrap().ram_class_gib = 8;
+        let (screen, plain, strict) = since(&guest(), &other, true);
+        assert_eq!((plain, strict), (EXIT_INVALID, EXIT_INVALID));
+        assert_eq!(screen.lines.len(), 2);
+        let words = "the guests have different RAM sizes, 4 GiB and 8 GiB";
+        let block = format!("\nCHANGED SINCE LAST\n  not compared: {words} (other-ram-size)\n\n");
+        assert!(text(&screen).contains(&block), "{}", text(&screen));
+        // A recording that did not finish keeps its own exit code.
+        let (screen, plain, strict) = since(&guest(), &other, false);
+        assert_eq!((plain, strict), (EXIT_OK, EXIT_INCOMPLETE));
+        assert_eq!(screen.lines[1].reason, "recording-not-finished");
     }
 }

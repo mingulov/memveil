@@ -4,6 +4,7 @@
 ```sh
 sudo memveil shared                      # record for 10 seconds
 sudo memveil shared -- ./my-workload     # record while a command runs
+sudo memveil shared --since DIR          # and say what changed since DIR
 ```
 
 A confidential VM encrypts its memory, but shares some of it with the host on
@@ -107,6 +108,44 @@ sums up the rest; `--format json` has all.
 Every number is right for what was recorded, or not shown. Times that are a
 limit are rounded away from the claim.
 
+## What changed since last time
+
+```sh
+sudo memveil shared --output monday
+sudo memveil shared --output tuesday --since monday
+```
+
+`--since DIR` compares this recording with an earlier one and adds a block. An
+example, put together from test data:
+
+```text
+CHANGED SINCE LAST
+  platform       same
+  kernel         changed  7.0.0-1019-aws -> 7.0.0-1021-aws
+  configuration  changed  new module: nvme_tcp
+  shared total   changed  +8.0 MiB (257.7 MiB -> 265.7 MiB)
+                          I/O bounce pool: +8.0 MiB
+  sharers        unknown  records-lost
+```
+
+**Both recordings must be of this guest.** No machine id is stored, so another
+machine of the same type looks like this one, and its differences like changes.
+
+- `unknown` and `not compared` mean that this part cannot be compared; the
+  reason follows as a code. They never mean `same`. `--strict` counts both.
+- A sharer that is `not seen this time` has not ended: a recording sees only
+  what happens while it runs. Compare recordings of similar length and work.
+- The block says what changed, not why, and not whether it is good or bad.
+- A guest of another type, or with another RAM size, is not compared. The rest
+  of the screen is printed, the block says why, and the exit code is 2.
+
+DIR is checked before anything is recorded and before the command starts. Under
+`sudo` it is read with the rights of the user who called `sudo`. Nothing of it,
+and not its path, is stored in the new recording. `memveil report --since OLD
+NEW` prints the same block for two finished recordings, and [compare two
+recordings](comparison-context.md#what-changed-since-an-earlier-recording) says
+what each part compares.
+
 ## Unknown and not measured
 
 `unknown: REASON` means that the line was asked for and the capture cannot
@@ -157,13 +196,28 @@ elsewhere:
 sudo memveil shared --format json -- sh -c './my-workload >my-workload.log 2>&1'
 ```
 
+With `--since` there is one fact for each part: `changed-platform`,
+`changed-kernel`, `changed-configuration`, `changed-shared-total` and
+`changed-sharers`. A `known` one has the reason `same` or `changed`. Behind it
+comes one fact `change` for each entry, with the exact values; an entry that
+could not be compared is `unknown`:
+
+```json
+{"id":"changed-configuration","status":"known","reason":"changed","values":{}}
+{"id":"change","status":"known","reason":"module-new","values":{"part":"configuration","name":"nvme_tcp"}}
+```
+
+If the two cannot be compared at all, there is one fact `changed-since-last`
+with the reason instead.
+
 `--strict` exits 4 when any line is `unknown`. `not measured` does not count.
 
 | Exit | Meaning |
 |---|---|
 | 0 | The screen was printed. This never means that all is fine. It is also 0 when the command failed; its exit status is on the screen. |
 | 1 | An error: the command could not be started after all, or the recording could not be read. |
-| 2 | Wrong options, or the command does not exist or cannot be executed. Nothing was recorded. |
+| 2 | Wrong options, the command does not exist or cannot be executed, or `--since` names no usable recording. Nothing was recorded. |
+| 2, with a screen | `--since` names a recording of another guest. The new recording is good and kept. |
 | 3 | Recording is not possible, or the output exists. |
 | 4 | With `--strict`: at least one line is unknown. |
 

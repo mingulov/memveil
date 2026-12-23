@@ -12,14 +12,22 @@ use crate::render::assessment::size_text;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PAGE_BYTES: u64 = 4096;
-/// Starts an entry for something that could not be compared beside the changes.
-pub(crate) const NOT_COMPARED: &str = "not compared: ";
+
+/// One change, or something that could not be compared beside the changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Change {
+    /// What changed, or why it was not compared.
+    pub code: &'static str,
+    pub gap: bool,
+    pub text: String,
+    /// The same as `text`, exact and by name.
+    pub values: Vec<(&'static str, String)>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PartChange {
     Same,
-    /// One text per change; those with [`NOT_COMPARED`] are gaps.
-    Changed(Vec<String>),
+    Changed(Vec<Change>),
     Unknown(&'static str),
 }
 
@@ -28,7 +36,7 @@ impl PartChange {
     pub(crate) fn is_whole(&self) -> bool {
         match self {
             Self::Same => true,
-            Self::Changed(all) => !all.iter().any(|text| text.starts_with(NOT_COMPARED)),
+            Self::Changed(all) => !all.iter().any(|change| change.gap),
             Self::Unknown(_) => false,
         }
     }
@@ -43,14 +51,25 @@ pub(crate) struct Changes {
     pub sharers: PartChange,
 }
 
+type Values = Vec<(&'static str, String)>;
+
 /// Collects the changes of one part, and what could not be compared.
 #[derive(Default)]
 struct Part {
-    changed: Vec<String>,
+    changed: Vec<Change>,
     gaps: Vec<(String, &'static str)>,
 }
 
 impl Part {
+    fn add(&mut self, code: &'static str, text: String, values: Values) {
+        self.changed.push(Change {
+            code,
+            gap: false,
+            text,
+            values,
+        });
+    }
+
     fn gap(&mut self, what: impl Into<String>, why: &'static str) {
         self.gaps.push((what.into(), why));
     }
@@ -62,9 +81,13 @@ impl Part {
                 None => PartChange::Same,
             };
         }
-        let gaps = self.gaps.iter();
         self.changed
-            .extend(gaps.map(|(what, why)| format!("{NOT_COMPARED}{what} ({why})")));
+            .extend(self.gaps.into_iter().map(|(what, why)| Change {
+                code: why,
+                gap: true,
+                text: format!("not compared: {what} ({why})"),
+                values: vec![("not-compared", what)],
+            }));
         PartChange::Changed(self.changed)
     }
 }
@@ -192,11 +215,18 @@ fn kernel(old: &Kernel, new: &Kernel) -> PartChange {
     if !release {
         part.gap("release", "kernel-release-not-recorded");
     } else if old.release != new.release {
-        part.changed
-            .push(format!("{} -> {}", old.release, new.release));
+        part.add(
+            "kernel-release",
+            format!("{} -> {}", old.release, new.release),
+            ends(&old.release, &new.release),
+        );
     }
     if build && old.build_id != new.build_id && old.release == new.release {
-        part.changed.push("another build of this release".into());
+        part.add(
+            "kernel-build",
+            "another build of this release".into(),
+            Vec::new(),
+        );
     }
     // Another release is another build.
     if !build && (!release || old.release == new.release) {
@@ -204,7 +234,11 @@ fn kernel(old: &Kernel, new: &Kernel) -> PartChange {
     }
     if known(&old.config_hash, &new.config_hash) {
         if old.config_hash != new.config_hash {
-            part.changed.push("another kernel configuration".into());
+            part.add(
+                "kernel-configuration",
+                "another kernel configuration".into(),
+                Vec::new(),
+            );
         }
     } else if !build || old.build_id != new.build_id {
         // One build has one configuration.
@@ -226,8 +260,10 @@ fn config(old_session: &Session, new_session: &Session, old: &Config, new: &Conf
     }
     match (old.pool_bytes, new.pool_bytes) {
         (Some(a), Some(b)) => {
-            if let Some(text) = change(a / PAGE_BYTES, b / PAGE_BYTES) {
-                part.changed.push(format!("I/O bounce pool: {text}"));
+            let (a, b) = (a / PAGE_BYTES, b / PAGE_BYTES);
+            if let Some(text) = change(a, b) {
+                let text = format!("I/O bounce pool: {text}");
+                part.add("bounce-pool-size", text, sizes(a, b));
             }
         }
         _ => part.gap("I/O bounce pool size", "bounce-pool-size-not-recorded"),
@@ -243,24 +279,32 @@ fn config(old_session: &Session, new_session: &Session, old: &Config, new: &Conf
             part.gap(format!("option {name}"), "kernel-option-not-known");
         } else if a != b {
             let shown = |v: &str| if v == NOT_SET { "not set" } else { v }.to_string();
-            part.changed
-                .push(format!("option {name}: {} -> {}", shown(a), shown(b)));
+            let mut values = vec![("name", name.clone())];
+            values.extend(ends(a, b));
+            part.add(
+                "kernel-option",
+                format!("option {name}: {} -> {}", shown(a), shown(b)),
+                values,
+            );
         }
     }
     for (a, b, came, went, what, why) in [
         (
             &old.modules,
             &new.modules,
-            "new module: ",
-            "module not loaded this time: ",
+            ("module-new", "new module: "),
+            ("module-not-loaded", "module not loaded this time: "),
             "modules",
             "modules-not-read",
         ),
         (
             &old.device_types,
             &new.device_types,
-            "new device type: ",
-            "device type not present this time: ",
+            ("device-type-new", "new device type: "),
+            (
+                "device-type-not-present",
+                "device type not present this time: ",
+            ),
             "device types",
             "device-types-not-read",
         ),
@@ -270,12 +314,12 @@ fn config(old_session: &Session, new_session: &Session, old: &Config, new: &Conf
             continue;
         }
         let (a, b): (BTreeSet<_>, BTreeSet<_>) = (a.iter().collect(), b.iter().collect());
-        let named = |name: &&&String| name.as_str() != UNKNOWN;
-        let text = |start: &str, name: &String| format!("{start}{name}");
-        part.changed
-            .extend(b.difference(&a).filter(named).map(|name| text(came, name)));
-        part.changed
-            .extend(a.difference(&b).filter(named).map(|name| text(went, name)));
+        for (names, (code, start)) in [(b.difference(&a), came), (a.difference(&b), went)] {
+            for name in names.filter(|name| name.as_str() != UNKNOWN) {
+                let text = format!("{start}{name}");
+                part.add(code, text, vec![("name", name.to_string())]);
+            }
+        }
         if a.union(&b).any(|name| name.as_str() == UNKNOWN) {
             part.gap(what, "name-not-plain");
         }
@@ -288,6 +332,15 @@ fn difference(old: u64, new: u64) -> Option<String> {
     let sign = if new > old { '+' } else { '-' };
     let bytes = u128::from(new.abs_diff(old)) * u128::from(PAGE_BYTES);
     (bytes > 0).then(|| format!("{sign}{}", size_text(bytes)))
+}
+
+fn ends(old: &str, new: &str) -> Values {
+    vec![("from", old.to_string()), ("to", new.to_string())]
+}
+
+fn sizes(old: u64, new: u64) -> Values {
+    let bytes = |pages| (u128::from(pages) * u128::from(PAGE_BYTES)).to_string();
+    vec![("from-bytes", bytes(old)), ("to-bytes", bytes(new))]
 }
 
 /// `+8.0 MiB (257.7 MiB -> 265.7 MiB)`. The ends can look equal, the
@@ -308,7 +361,10 @@ fn total(old: &Session, new: &Session) -> PartChange {
         return PartChange::Unknown("kernel-image-counted-only-once");
     }
     let mut part = Part::default();
-    part.changed.extend(change(a.shared_pages, b.shared_pages));
+    let (from, to) = (a.shared_pages, b.shared_pages);
+    if let Some(text) = change(from, to) {
+        part.add("shared-total", text, sizes(from, to));
+    }
     places(&mut part, &a, &b);
     part.verdict()
 }
@@ -316,17 +372,19 @@ fn total(old: &Session, new: &Session) -> PartChange {
 /// Where the difference is. The total holds without it, but pages can move
 /// between places that were not read, so those are gaps.
 fn places(part: &mut Part, old: &SharedTotal, new: &SharedTotal) {
-    let mut compare = |name: &str, a: u64, b: u64| {
+    let mut compare = |id: &str, name: &str, a: u64, b: u64| {
         if let Some(delta) = difference(a, b) {
-            part.changed.push(format!("{name}: {delta}"));
+            let mut values = vec![("place", id.to_string())];
+            values.extend(sizes(a, b));
+            part.add("shared-in-place", format!("{name}: {delta}"), values);
         }
     };
     let unread = match (&old.split, &new.split) {
         (Ok(a), Ok(b)) => {
-            compare("I/O bounce pool", a.pool, b.pool);
+            compare("bounce-pool", "I/O bounce pool", a.pool, b.pool);
             if let (Some(before), Some(after)) = (a.dma_pools, b.dma_pools) {
-                compare("DMA pools", before, after);
-                compare("other", a.other, b.other);
+                compare("dma-pools", "DMA pools", before, after);
+                compare("other", "other", a.other, b.other);
                 None
             } else {
                 // They are inside `other` then.
@@ -337,7 +395,7 @@ fn places(part: &mut Part, old: &SharedTotal, new: &SharedTotal) {
     };
     let image = old.image_pages.zip(new.image_pages);
     if let Some((a, b)) = image {
-        compare("kernel image", a, b);
+        compare("kernel-image", "kernel image", a, b);
     }
     if let Some(why) = unread {
         part.gap("where it is", why);
@@ -411,15 +469,20 @@ fn sharers(old: &Session, new: &Session) -> PartChange {
         Some(module) => format!("{function}, called from module {module}"),
         None => format!("{function}, no module in the call stack"),
     };
+    let values = |(function, module): &(String, Option<String>)| {
+        let mut out = vec![("function", function.clone())];
+        out.extend(module.iter().map(|module| ("module", module.clone())));
+        out
+    };
     let mut part = Part::default();
     let absent = |seen: &Seen, key: &_| !seen.unnamed && !seen.named.contains_key(key);
     for key in b.named.keys().filter(|key| absent(&a, key)) {
-        part.changed
-            .push(format!("sharer not seen last time: {}", name(key)));
+        let text = format!("sharer not seen last time: {}", name(key));
+        part.add("sharer-not-seen-last-time", text, values(key));
     }
     for key in a.named.keys().filter(|key| absent(&b, key)) {
-        part.changed
-            .push(format!("sharer not seen this time: {}", name(key)));
+        let text = format!("sharer not seen this time: {}", name(key));
+        part.add("sharer-not-seen-this-time", text, values(key));
     }
     if a.unnamed || b.unnamed {
         part.gap("sharers without a full name", "sharer-not-named");
@@ -428,8 +491,10 @@ fn sharers(old: &Session, new: &Session) -> PartChange {
     for (key, after) in &b.named {
         let before = a.named.get(key).copied().unwrap_or(0);
         if let Some(text) = change(before, *after) {
-            part.changed
-                .push(format!("not given back by {}: {text}", name(key)));
+            let text = format!("not given back by {}: {text}", name(key));
+            let mut values = values(key);
+            values.extend(sizes(before, *after));
+            part.add("not-given-back", text, values);
         }
     }
     part.verdict()
@@ -437,4 +502,4 @@ fn sharers(old: &Session, new: &Session) -> PartChange {
 
 #[cfg(test)]
 #[path = "changes_tests.rs"]
-mod tests;
+pub(crate) mod tests;

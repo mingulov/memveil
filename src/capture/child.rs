@@ -169,9 +169,7 @@ fn sudo_ids(euid: u32, uid: Option<&str>, gid: Option<&str>) -> Result<Option<(u
     match (id(uid), id(gid)) {
         (Some(0), Some(_)) => Ok(None),
         (Some(uid), Some(gid)) => Ok(Some((uid, gid))),
-        _ => {
-            Err("SUDO_UID and SUDO_GID do not name a user; the command was not started".to_string())
-        }
+        _ => Err("SUDO_UID and SUDO_GID do not name a user".to_string()),
     }
 }
 
@@ -240,6 +238,46 @@ fn caller() -> Result<Option<Caller>, String> {
         groups: groups_of(name, gid),
         login,
     }))
+}
+
+/// Groups of this process, without the first one.
+fn own_groups() -> Option<Vec<libc::gid_t>> {
+    // SAFETY: a count of zero only asks for the number.
+    let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    let mut groups = vec![0; usize::try_from(count).ok()?];
+    // SAFETY: room for `count` groups.
+    let got = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
+    (got == count).then_some(groups)
+}
+
+/// Take the file access of a user. Root loses its right to open everything
+/// with it, and gets it back with its own number.
+fn take_file_access(uid: u32, gid: u32, groups: &[libc::gid_t]) -> bool {
+    // SAFETY: live groups and plain numbers. The highest number changes
+    // nothing: these two calls only return what is in force.
+    unsafe {
+        libc::setgroups(groups.len(), groups.as_ptr()) == 0 && {
+            libc::setfsgid(gid);
+            libc::setfsuid(uid);
+            libc::setfsgid(u32::MAX) as u32 == gid && libc::setfsuid(u32::MAX) as u32 == uid
+        }
+    }
+}
+
+/// Do `work` with the file access of the user who called `sudo`: root must
+/// not read for him what he cannot. For one thread, as all of this file.
+pub(crate) fn with_access_of_caller<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    let Some(caller) = caller()? else {
+        return Ok(work());
+    };
+    let groups = own_groups().ok_or("cannot read the groups of this process")?;
+    // SAFETY: no arguments, cannot fail.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let done = take_file_access(caller.uid, caller.gid, &caller.groups).then(work);
+    if !take_file_access(uid, gid, &groups) {
+        return Err("cannot take back the file access of root".to_string());
+    }
+    done.ok_or_else(|| "cannot take the file access of the user who called sudo".to_string())
 }
 
 /// The environment of the command: what sudo left, but naming the user it
@@ -331,7 +369,7 @@ fn pipe() -> Result<(File, File), String> {
 /// and checked with the rights of that user. It waits until
 /// [`Child::start`]; dropping it before that ends it.
 pub(crate) fn spawn_as_caller(argv: &[OsString]) -> Result<Child, String> {
-    let caller = caller()?;
+    let caller = caller().map_err(|why| format!("{why}; the command was not started"))?;
     let command = argv.first().map_or(OsStr::new(""), OsString::as_os_str);
     let path = std::env::var_os("PATH");
     let places = candidates(command, path.as_deref());

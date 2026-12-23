@@ -7,6 +7,9 @@
 memveil report --since OLD NEW
 ```
 
+[`memveil shared --since OLD`](shared.md#what-changed-since-last-time) records and
+prints the same comparison in one step.
+
 You type no context: everything comes from the two capture directories. Record
 both with `sudo` and `--capability census,object-lifetimes` to fill all parts.
 

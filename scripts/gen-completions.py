@@ -37,7 +37,7 @@ FROZEN_VERBS = ("shared", "record", "report", "compare", "profile", "activity",
 FROZEN_TOP_FLAGS = ("--help", "--version", "-h")
 FROZEN_FLAGS = {
     "shared": ("--after", "--duration", "--format", "--help", "--output",
-               "--strict", "-h"),
+               "--since", "--strict", "-h"),
     "record": ("--bridge", "--capability", "--cp-object",
                "--device", "--duration", "--exercise-sev-guest", "--help", "--host-object",
                "--host-profile", "--journal-callers",

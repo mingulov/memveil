@@ -407,7 +407,7 @@ kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const SHARED_HELP: &str = r#"usage: memveil shared [--output DIR] [--duration SECONDS] [--after SECONDS]
-       [--format text|json] [--strict] [-- COMMAND [ARG...]]
+       [--since DIR] [--format text|json] [--strict] [-- COMMAND [ARG...]]
 
 Show on one screen what memory of this guest the host can read, what was
 given back, and what is not known. The total needs root and, for now, an
@@ -421,6 +421,8 @@ AMD SEV-SNP guest that is not on Hyper-V.
 --duration SECONDS how long to record without a command (default: 10)
 --after SECONDS    how long to record after the command ended, to see
                    what comes back late (1 to 300, default: 10)
+--since DIR        also say what changed since the recording in DIR, which
+                   must be of this guest
 --format json      the same facts as one JSON line, with exact numbers
 --strict           exit 4 when a line that was asked for is unknown
 
@@ -430,7 +432,8 @@ it ended. Ctrl-C ends the recording and still prints the screen.
 
 Exit 0 means the screen was printed, also when the command failed. It
 never means that all is fine. 1: error, 2: usage, 3: cannot record,
-4: unknown lines under --strict. See docs/shared.md.
+4: unknown lines under --strict. With --since, 2 also means that DIR is
+from another guest; the screen was printed. See docs/shared.md.
 MemVeil performs no attestation and cannot observe host reads.
 "#;
     const COMPARE_HELP: &str = r#"usage: memveil compare LEFT RIGHT --left-role ROLE --right-role ROLE \

@@ -2,6 +2,11 @@
 //! `memveil shared` as a program. Without root it records the two sources
 //! that need no privilege, so most tests run anywhere with kernel BTF.
 
+use memveil::model::{
+    encode::{canonical_commitment, encode_session},
+    session::{Session, parse_session},
+};
+use memveil::platform::hash::sha256_hex;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -158,9 +163,161 @@ fn bad_since_or_output_refuses_before_recording() {
             "memveil shared: cannot create the output: cannot write to the directory above it\n";
         assert_eq!(err(&got), why);
     }
+    // An earlier capture that cannot be compared with, whatever the reason.
+    let cap = at.join("cap");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reader/exposure-030-live-a");
+    let damaged = at.join("damaged");
+    std::fs::create_dir(&damaged).unwrap();
+    std::fs::copy(fixture.join("session.json"), damaged.join("session.json")).unwrap();
+    let events = std::fs::read_to_string(fixture.join("events.ndjson")).unwrap();
+    std::fs::write(damaged.join("events.ndjson"), events.replacen('1', "2", 1)).unwrap();
+    for (name, why) in [
+        ("missing", "does not exist"),
+        ("file", "is not a directory"),
+        ("exists", ""),
+        ("damaged", ""),
+    ] {
+        let old = at.join(name);
+        let args = ["--since", old.to_str().unwrap(), "--", "touch"];
+        let got = run(&cap, &[&args[..], &[marker.to_str().unwrap()]].concat());
+        assert_eq!(got.status.code(), Some(2), "{name}: {}", err(&got));
+        let start = "memveil shared: cannot read the earlier capture: ";
+        assert!(err(&got).starts_with(start), "{name}: {}", err(&got));
+        assert!(err(&got).contains(why), "{name}: {}", err(&got));
+        assert!(got.stdout.is_empty() && !cap.exists(), "{name}: recorded");
+    }
+    // Finished and whole, but without the seal over its metadata.
+    let bare = at.join("bare");
+    edited(&fixture, &bare, |s| s.has_commitment = false);
+    let got = run(&cap, &["--since", bare.to_str().unwrap()]);
+    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    assert!(
+        err(&got).contains("no verified metadata seal"),
+        "{}",
+        err(&got)
+    );
+    let got = run(&cap, &["--since"]);
+    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    assert!(!cap.exists());
     assert!(start.elapsed() < Duration::from_secs(8));
     assert!(!marker.exists(), "the command ran");
     assert!(!at.join("nowhere").exists());
+}
+
+/// A copy of a finished capture with other metadata and a valid seal.
+fn edited(from: &Path, to: &Path, edit: impl FnOnce(&mut Session)) {
+    std::fs::create_dir(to).unwrap();
+    std::fs::copy(from.join("events.ndjson"), to.join("events.ndjson")).unwrap();
+    let text = std::fs::read(from.join("session.json")).unwrap();
+    let mut session = parse_session(&text).expect("parses");
+    edit(&mut session);
+    if session.has_commitment {
+        let sealed = canonical_commitment(&session).expect("can be sealed");
+        session.commitment.sealed_sha256 = sha256_hex(sealed.as_bytes());
+    }
+    let text = encode_session(&session).expect("encodes");
+    std::fs::write(to.join("session.json"), text).unwrap();
+}
+
+/// The block of the screen, up to the empty line behind it.
+fn block(text: &str) -> &str {
+    let from = text.find("CHANGED SINCE LAST\n").expect(text);
+    let rest = &text[from..];
+    &rest[..rest.find("\n\n").map_or(rest.len(), |at| at + 1)]
+}
+
+fn report_since(old: &Path, new: &Path) -> Output {
+    let mut command = memveil();
+    command.args(["report", "--since"]).arg(old).arg(new);
+    command.output().expect("runs")
+}
+
+#[test]
+fn since_shows_the_block_of_the_report() {
+    if !records() {
+        return;
+    }
+    let at = dir("since");
+    let first = at.join("planted-earlier");
+    let got = run(&first, &["--duration", "1"]);
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    assert!(!out(&got).contains("CHANGED SINCE LAST"));
+    let bare = at.join("planted-bare");
+    edited(&first, &bare, |s| s.exposure.guest_facts = None);
+    for (tag, old) in [("facts", &first), ("no-facts", &bare)] {
+        let new = at.join(tag);
+        let since = old.to_str().unwrap();
+        let args = ["--since", since, "--after", "1", "--", "sh", "-c", "exit 3"];
+        let got = run(&new, &args);
+        let text = out(&got);
+        assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+        assert!(text.contains("ended with exit status 3"), "{text}");
+        let report = report_since(old, &new);
+        assert_eq!(report.status.code(), Some(0), "{}", err(&report));
+        assert_eq!(block(&text), block(&out(&report)));
+        let place = |what: &str| text.find(what).expect(what);
+        assert!(place("DEVICE MEMORY") < place("CHANGED SINCE LAST"));
+        assert!(place("CHANGED SINCE LAST") < place("This shows what the host CAN"));
+        assert!(text.contains("  kernel         same\n"), "{text}");
+        let platform = if tag == "facts" {
+            "same\n"
+        } else {
+            "unknown  cpu-family-not-recorded\n"
+        };
+        assert!(
+            text.contains(&format!("  platform       {platform}")),
+            "{text}"
+        );
+        // Nothing of the earlier capture is stored in this one.
+        let old_id = std::fs::read(old.join("session.json")).unwrap();
+        let old_id = parse_session(&old_id).unwrap().session_id;
+        for file in ["session.json", "events.ndjson"] {
+            let stored = std::fs::read_to_string(new.join(file)).unwrap();
+            assert!(
+                !stored.contains("planted") && !stored.contains(&old_id),
+                "{file}"
+            );
+        }
+    }
+}
+
+#[test]
+fn since_another_guest_still_prints_the_screen() {
+    if !records() {
+        return;
+    }
+    let at = dir("other-guest");
+    let (first, other) = (at.join("first"), at.join("other"));
+    let got = run(&first, &["--duration", "1"]);
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    edited(&first, &other, |s| {
+        s.exposure.guest_facts.as_mut().unwrap().cpu_family = "HygonGenuine-24".into();
+    });
+    // Through a link, as the reports take it too.
+    let link = at.join("link");
+    symlink(&other, &link).unwrap();
+    let since = link.to_str().unwrap();
+    let new = at.join("new");
+    let got = run(&new, &["--duration", "1", "--since", since]);
+    let report = report_since(&other, &new);
+    // The same exit code as the report.
+    assert_eq!(report.status.code(), Some(2), "{}", err(&report));
+    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    let text = out(&got);
+    for part in ["SHARED AT THE END", "DEVICE MEMORY", "Saved in "] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let why = "the guests have different CPU families (other-cpu-family)\n";
+    let want = format!("CHANGED SINCE LAST\n  not compared: {why}");
+    assert_eq!(block(&text), want);
+    assert!(err(&report).ends_with(why), "{}", err(&report));
+    let args = ["--duration", "1", "--since", since, "--format", "json"];
+    let got = run(&at.join("json"), &args);
+    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    let want =
+        "{\"id\":\"changed-since-last\",\"status\":\"unknown\",\"reason\":\"other-cpu-family\",";
+    assert!(out(&got).contains(want), "{}", out(&got));
 }
 
 #[test]
@@ -554,4 +711,53 @@ fn runs_as_the_sudo_caller() {
         .expect("runs");
     assert_eq!(got.status.code(), Some(2), "{}", err(&got));
     assert!(err(&got).contains("cannot be executed"), "{}", err(&got));
+}
+
+/// Root must not open for the caller what he cannot open himself.
+#[test]
+#[ignore = "needs root in a container or a throwaway VM"]
+fn since_is_read_as_the_sudo_caller() {
+    assert!(is_root(), "run as root");
+    let at = dir("since-caller");
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let old = at.join("old");
+    let got = run(&old, &["--duration", "1"]);
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    let link = at.join("link");
+    symlink(&old, &link).unwrap();
+    let since = |to: &str, uid: &str, gid: &str| {
+        shared(
+            &at.join(to),
+            &["--duration", "1", "--since", link.to_str().unwrap()],
+        )
+        .env("SUDO_UID", uid)
+        .env("SUDO_GID", gid)
+        .output()
+        .expect("runs")
+    };
+    // Written by root alone, for root alone.
+    let got = since("refused", "54321", "54322");
+    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    let why = "cannot read the earlier capture: ";
+    assert!(err(&got).contains(why), "{}", err(&got));
+    let got = since("nobody", "x", "54322");
+    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    assert!(!at.join("refused").exists() && !at.join("nobody").exists());
+    // His own, as sudo leaves it. The recorder is root again afterwards.
+    for path in [
+        old.clone(),
+        old.join("session.json"),
+        old.join("events.ndjson"),
+    ] {
+        std::os::unix::fs::chown(path, Some(54321), Some(54322)).unwrap();
+    }
+    let got = since("new", "54321", "54322");
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    assert!(
+        out(&got).contains("  kernel         same\n"),
+        "{}",
+        out(&got)
+    );
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(std::fs::metadata(at.join("new")).unwrap().uid(), 54321);
 }

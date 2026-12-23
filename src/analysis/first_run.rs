@@ -89,7 +89,7 @@ fn matched(rep: &Report, session: &Session) -> bool {
         && rep.window_start_ns < rep.window_end_ns
 }
 
-pub(super) fn sealed(rep: &Report, session: &Session) -> bool {
+pub(crate) fn sealed(rep: &Report, session: &Session) -> bool {
     matched(rep, session)
         && rep.integrity_status == "verified"
         && rep.commitment_status == "verified"
