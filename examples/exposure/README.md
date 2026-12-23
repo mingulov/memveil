@@ -6,8 +6,10 @@
 The procedures below describe a specific **historical 0.2.0
 exercise**. They are not the current capability list. The five authored
 policy files remain useful templates. Each has the literal profile ID
-`pinned-at-execution`: MemVeil deliberately refuses it with exit 2 if
-the capture has a different profile. Choose the exact profile required
+`pinned-at-execution` for every source it requires. It matches no
+capture, so a rule never conforms or violates with it: the result is
+`inconclusive`, or `unavailable` when a required source is missing.
+Choose the exact profile required
 by your experiment before collecting; do not broaden a policy or repin
 a failed real run to manufacture a match.
 
@@ -20,7 +22,7 @@ and published source policies remain unchanged:
 ```sh
 dir=$(mktemp -d)
 for name in healthy-sharing seeded-sharing cleanup-quarantine pre-attach-baseline incomplete-observation; do
-  sed 's/"pinned-at-execution"/"prof-1"/' "examples/exposure/$name/policy.json" > "$dir/$name.json"
+  sed 's/"pinned-at-execution"/"prof-1"/g' "examples/exposure/$name/policy.json" > "$dir/$name.json"
   ./bin/memveil report --policy "$dir/$name.json" --format json examples/observations-compare/reference
 done
 ```

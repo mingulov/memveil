@@ -1145,6 +1145,23 @@ fn report_failed(prefix: &str, detail: &str) -> i64 {
     }
 }
 
+/// Policy refusal, with what to write when the form is not the
+/// current one.
+fn report_policy_failed(detail: &str) -> i64 {
+    let failed = report_failed("memveil report: ", detail);
+    if failed != EXIT_INVALID || !detail.starts_with("invalid policy: bad-version: schema_version ")
+    {
+        return failed;
+    }
+    // Fixed text: the page keeps its directory.
+    match write_stderr_trusted(
+        "memveil report: fix: give each source its profile in applies_to.source_profiles; see docs/exposure-policy.md\n",
+    ) {
+        Ok(()) => EXIT_INVALID,
+        Err(_) => EXIT_INTERNAL,
+    }
+}
+
 /// Read failure with a remedy line when one applies.
 ///
 /// Open failures with a fixed cause print cause plus fix; every
@@ -1840,7 +1857,7 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         None => None,
         Some(path) => match prepare_policy(&reader, dir_path, path, limits, opts.assessment) {
             Ok(outcome) => Some(outcome),
-            Err(detail) => return report_failed("memveil report: ", &detail),
+            Err(detail) => return report_policy_failed(&detail),
         },
     };
     if reader.session.has_journal && !reader.session.journal_only() {

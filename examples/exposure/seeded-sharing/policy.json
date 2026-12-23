@@ -1,9 +1,9 @@
 {
   "schema": "policy",
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "policy_id": "seeded-sharing-strict",
   "subject_scope": "virtio-queue-requests",
-  "applies_to": {"platform": "ordinary-linux", "profile": "pinned-at-execution"},
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"dma-virtio-paths": "pinned-at-execution"}},
   "required_sources": ["dma-virtio-paths"],
   "clock": "guest_monotonic_active",
   "role_bindings": {},

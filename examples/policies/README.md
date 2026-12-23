@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Authored policy examples
 
-The three original small `policy-v0.1.0` documents show the shape
+Three small policies show the shape
 defined in the authored sharing policy manual
 (`docs/exposure-policy.md`):
 a closed scope with one bounded exception, a queue
@@ -54,7 +54,7 @@ constraints.
 
 ## dma-queue-demo.json: apply a real rule to a synthetic native capture
 
-This 0.2.0 policy pins the source profile already present in the shipped
+This policy pins the source profile already present in the shipped
 `ordinary-dma-synthetic` capture. Neither input needs editing:
 
 ```sh

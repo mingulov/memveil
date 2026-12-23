@@ -1,11 +1,13 @@
 {
   "schema": "policy",
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "policy_id": "example-snp-virtio",
   "subject_scope": "virtio-queue-lifetimes",
   "applies_to": {
     "platform": "sev-snp",
-    "profile": "pinned"
+    "source_profiles": {
+      "dma-virtio-paths": "pinned"
+    }
   },
   "required_sources": [
     "dma-virtio-paths"

@@ -18,8 +18,7 @@ use memveil::model::policy::{
 };
 use memveil::platform::policy_reader::{Json, parse_json};
 
-const POLICY_SCHEMA: &str = include_str!("../schemas/policy-v0.1.0.schema.json");
-const POLICY_V2_SCHEMA: &str = include_str!("../schemas/policy-v0.2.0.schema.json");
+const POLICY_SCHEMA: &str = include_str!("../schemas/policy-v0.2.0.schema.json");
 const REPORT_SCHEMA: &str = include_str!("../schemas/report-v0.3.0.schema.json");
 
 fn obj<'a>(value: &'a Json, what: &str) -> &'a [(String, Json)] {
@@ -136,15 +135,6 @@ fn policy_schema_mirrors_model_tables() {
             "platform enum"
         )),
         table(&PLATFORM_CELLS)
-    );
-    let profile = field(applies_props, "profile", "applies");
-    assert_eq!(
-        number(
-            field(obj(profile, "profile"), "maxLength", "profile"),
-            "profile cap"
-        ),
-        MAX_ID_LEN,
-        "profile pins match the opaque bound"
     );
     // role_bindings, prerequisites, and expected_findings are
     // optional documents; only their presence here is pinned,
@@ -358,8 +348,8 @@ fn policy_schema_mirrors_model_tables() {
 }
 
 #[test]
-fn policy_v2_schema_mirrors_model_tables() {
-    let root = parse_json(POLICY_V2_SCHEMA).expect("v2 schema parses");
+fn policy_schema_binds_one_profile_per_source() {
+    let root = parse_json(POLICY_SCHEMA).expect("policy schema parses");
     let props = obj(
         field(obj(&root, "schema"), "properties", "schema"),
         "properties",
@@ -374,7 +364,7 @@ fn policy_v2_schema_mirrors_model_tables() {
     assert!(required.contains(&"source_profiles".to_string()));
     assert!(
         !required.contains(&"profile".to_string()),
-        "versioned form binds per source, never one pin"
+        "profiles bind per source, never one pin"
     );
     let applies_props = obj(
         field(applies_obj, "properties", "applies"),

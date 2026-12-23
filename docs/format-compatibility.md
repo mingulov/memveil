@@ -102,8 +102,8 @@ captures on SEV-SNP guests that pass the
 - Exposure captures write session 0.3.2, 0.3.3 or 0.3.4 and event
   0.3.0 for exposure fact lines; other records keep their own
   versions. There is no session 0.3.0 any more.
-- The [policy reader](exposure-policy.md) accepts exposure policies
-  0.2.0 and 0.1.0. Policy 0.3.0 specifies a directional copy cap
+- The [policy reader](exposure-policy.md) accepts exposure policy
+  0.2.0. Policy 0.3.0 specifies a directional copy cap
   over a whole capture.
 
 No schema number may be reused. The schema file of a dropped version

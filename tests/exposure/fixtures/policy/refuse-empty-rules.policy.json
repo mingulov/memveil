@@ -1,9 +1,9 @@
 {
   "schema": "policy",
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "policy_id": "empty-scope",
   "subject_scope": "virtio-queue-lifetimes",
-  "applies_to": {"platform": "ordinary-linux", "profile": "synthetic-offline"},
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"dma-virtio-paths": "synthetic-offline"}},
   "required_sources": ["dma-virtio-paths"],
   "clock": "guest_monotonic_active",
   "role_bindings": {},

@@ -2312,7 +2312,7 @@ fn report_policy_args(
     args
 }
 
-/// Versioned policy forbidding any mapping inventory fact:
+/// Policy forbidding any mapping inventory fact:
 /// the recorded facts seed a proved violation.
 fn violates_policy() -> String {
     format!(
@@ -2369,7 +2369,7 @@ fn deviates_policy() -> String {
     )
 }
 
-/// Versioned policy over a source the capture never ran:
+/// Policy over a source the capture never ran:
 /// the dependent rule stays inconclusive with the source
 /// named, never conforms and never violates.
 fn missing_coverage_policy() -> String {
@@ -2758,6 +2758,36 @@ fn report_policy_recovered_non_utf8_tail_keeps_finding() {
             "finding rendered past the bad tail byte ({tag}): {stdout}"
         );
     }
+}
+
+// A policy with one profile for all sources is refused with the
+// form to write instead, and no report.
+#[test]
+fn a_single_profile_policy_is_refused_with_the_new_form() {
+    let dir = mint_compare_capture("single-profile", true, true, |session| {
+        add_mapping_state(session, 12);
+    });
+    let old = violates_policy()
+        .replace(
+            "\"schema_version\": \"0.2.0\"",
+            "\"schema_version\": \"0.1.0\"",
+        )
+        .replace(
+            &format!("\"source_profiles\": {{\"mapping-inventory-scan\": \"{POLICY_PROFILE}\"}}"),
+            &format!("\"profile\": \"{POLICY_PROFILE}\""),
+        );
+    assert!(old.contains("\"profile\"") && !old.contains("source_profiles"));
+    let policy = write_policy("single-profile", &old);
+    let out = run_report(&report_policy_args(&dir, &policy, &[]));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty(), "no report on a refused policy");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("source_profiles"), "{stderr}");
+    assert!(stderr.contains("docs/exposure-policy.md"), "{stderr}");
+    assert!(
+        stderr.lines().count() == 2 && stderr.len() < 240,
+        "{stderr}"
+    );
 }
 
 // Journal-only captures refuse --policy with exit 2 and no

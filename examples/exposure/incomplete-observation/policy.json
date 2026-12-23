@@ -1,9 +1,9 @@
 {
   "schema": "policy",
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "policy_id": "incomplete-context-inconclusive",
   "subject_scope": "virtio-queue-lifetimes",
-  "applies_to": {"platform": "ordinary-linux", "profile": "pinned-at-execution"},
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"egress-controls": "pinned-at-execution", "sharing-census": "pinned-at-execution"}},
   "required_sources": ["egress-controls", "sharing-census"],
   "clock": "guest_monotonic_active",
   "role_bindings": {},

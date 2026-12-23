@@ -22821,10 +22821,10 @@ mod tests {
         let absence_text = format!(
             r#"{{
   "schema": "policy",
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "policy_id": "s8-absence",
   "subject_scope": "s8-scope",
-  "applies_to": {{"platform": "ordinary-linux", "profile": "{profile}"}},
+  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"mapping-inventory-scan": "{profile}"}}}},
   "required_sources": ["mapping-inventory-scan"],
   "clock": "guest_monotonic_active",
   "role_bindings": {{}},
@@ -22892,9 +22892,11 @@ mod tests {
             .expect("census row");
         assert!(census.detail_complete, "complete row proves detail");
         assert_eq!(inputs.platforms.len(), 1);
-        assert_eq!(inputs.profiles.len(), 1);
         let platform = inputs.platforms[0].clone();
-        let profile = inputs.profiles[0].clone();
+        let profile = match inputs.source_profiles.as_slice() {
+            [(source, Some(pin))] if source == "sharing-census" => pin.clone(),
+            other => panic!("one bound census source: {other:?}"),
+        };
         let inputs = snapshot_scope_inputs(DENIED).expect("denied shapes");
         let (_, census) = inputs
             .sources
@@ -22908,10 +22910,10 @@ mod tests {
         let text = format!(
             r#"{{
   "schema": "policy",
-  "schema_version": "0.1.0",
+  "schema_version": "0.2.0",
   "policy_id": "s22-absence",
   "subject_scope": "s22-scope",
-  "applies_to": {{"platform": "{platform}", "profile": "{profile}"}},
+  "applies_to": {{"platform": "{platform}", "source_profiles": {{"sharing-census": "{profile}"}}}},
   "required_sources": ["sharing-census"],
   "clock": "guest_monotonic_active",
   "role_bindings": {{}},

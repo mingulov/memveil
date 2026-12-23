@@ -1284,7 +1284,13 @@ fn snapshot_scope_inputs_match_single_shot_readers() {
         snapshot_terminal_status(SEALED).expect("terminal reads")
     );
     assert_eq!(batch.platforms, vec!["ordinary-linux".to_string()]);
-    assert_eq!(batch.profiles, vec!["synthetic-census-1".to_string()]);
+    assert_eq!(
+        batch.source_profiles,
+        vec![(
+            "sharing-census".to_string(),
+            Some("synthetic-census-1".to_string())
+        )]
+    );
     assert_eq!(batch.sources.len(), 1);
     for (id, evidence) in &batch.sources {
         assert_eq!(
