@@ -205,8 +205,7 @@ def test_decision_shape_matches_product():
 
 def test_static_loader_phrase_in_record_source():
     record_rs = Path(REPO, "src", "cli", "record.rs").read_text()
-    assert "Without --bridge, the statically linked loader runs" \
-        in record_rs
+    assert "the statically linked loader reads none" in record_rs
 
 
 # -- Consumer/bridge removal proof --------------------------
@@ -275,8 +274,7 @@ def test_shipped_binary_needs_no_bridge_lib(tmp_path):
         [str(binary), "record", "--help"],
         capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr[-500:]
-    assert "Without --bridge, the statically linked loader runs" \
-        in proc.stdout
+    assert "the statically linked loader reads none" in proc.stdout
 
 
 def test_oracle_fixture_accepts():
