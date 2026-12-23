@@ -429,9 +429,9 @@ fn need_pointer(
 /// exactly one half present, downgrades to a flag-clear table (the
 /// probe then leaves the private marker clear): privacy is a marker
 /// the probes set only when fully provable, and ordinary kernels
-/// carry the mem half without `cc_shared`. Without `memory_encrypted`
-/// the table is flag-clear too: the kernel then clears `cc_shared` of
-/// the default pool, although nothing is private. Only a present-but-wrong half
+/// carry the mem half without `cc_shared`. Without memory
+/// encryption the kernel clears `cc_shared`, so a guest that is not
+/// known to be encrypted gets no marker. Only a present-but-wrong half
 /// (bitfield, misalignment, oversize, corrupt image) refuses.
 pub fn resolve_copy_offsets_from_btf(
     data: &[u8],

@@ -3,11 +3,6 @@
 
 ## 0.6.1 (in development)
 
-- **No private pool on a machine without private memory.** On Linux 7.3, an
-  ordinary machine reported every copy through the bounce pool as
-  `copy_private_pool_bytes`. The row now appears only in a guest identified as
-  SEV, SEV-SNP or TDX. The copy totals are unchanged. A recording made by an
-  earlier version still shows the row.
 - **A null cipher is no longer called encryption.** 0.6.0 listed every LUKS
   volume as `dm-crypt`. With the cipher `cipher_null` such a volume writes plain
   text, and a drive that encrypts itself uses the same kind of name without
@@ -22,6 +17,11 @@
   known`, not `dm-crypt`.
 - **Long lists are counted in full.** 0.6.0 stopped at 64 mounts. A recording now
   keeps up to 64 names of each kind, and the numbers have all.
+- **No private pool on a machine without private memory.** On Linux 7.3, an
+  ordinary machine reported every copy through the bounce pool as
+  `copy_private_pool_bytes`. That row is gone there. In a guest with encrypted
+  memory Linux 7.3 and 7.4 mark every bounce pool as shared, so no row is
+  expected there either. The copy totals are unchanged.
 - `memveil profile residence` and `memveil profile cleanup` are removed, with
   `examples/cleanup-050`. They gave results only for synthetic recordings.
   `profile compare` no longer prints state residence lines or the

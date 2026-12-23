@@ -229,16 +229,17 @@ never a bare assumption:
   (`copy_private_pool_bytes` in bytes,
   `copy_offset_past_allocation_count` in counts), each
   emitted only when nonzero. The toggle is
-  `io_tlb_mem.cc_shared`. Linux sets it for the default
-  pool only when the platform encrypts memory
-  (`swiotlb_update_mem_attributes()`), so there the default
-  pool reads shared and the private marker stays clear.
-  Without memory encryption it reads false although no pool
-  is private: MemVeil sets the marker only in a guest that
-  it identified, without a conflict, as SEV, SEV-SNP or
-  TDX. In every other guest, and on a kernel without the
-  field, the marker is never set. The marker is a pool
-  fact, never a confidentiality claim.
+  `io_tlb_mem.cc_shared`. Without memory encryption it
+  reads false although no pool is private, so MemVeil sets
+  the marker only in a guest that it identified, without a
+  conflict, as SEV-SNP or TDX. A plain SEV or SEV-ES guest
+  normally has no `/dev/sev-guest`; it is then not
+  identified and gets no marker. A kernel without the field
+  gives none either. With memory encryption Linux 7.3 and
+  7.4 set the toggle for every bounce pool, so on these
+  kernels no guest shows the row; a kernel that keeps a
+  pool private would. The marker is a pool fact, never a
+  confidentiality claim.
 - The argument-count counter flag is xcounter flag word
   bit 6 (`MV_FLAG_ARGCNT`, sticky). It sets when the
   observed hook argument count differs from the frozen

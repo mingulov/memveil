@@ -1578,7 +1578,7 @@ impl AyaKernel {
 
     /// Whether this guest's memory is encrypted; without it no copy is
     /// marked as made in a private pool.
-    pub fn set_memory_encrypted(&mut self, encrypted: bool) {
+    pub fn set_guest_encrypted(&mut self, encrypted: bool) {
         self.ch2.memory_encrypted = encrypted;
     }
 
