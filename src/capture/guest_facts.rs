@@ -3,7 +3,7 @@
 //! Of each file only the listed names and values leave this module.
 
 use crate::model::fingerprint::{
-    GuestFacts, HYPERVISORS, MAX_NAMES, NOT_PRESENT, NOT_SET, OPTIONS, plain_option,
+    GuestFacts, HYPERVISORS, MAX_NAMES, NOT_PRESENT, NOT_SET, OPTIONS, plain_family, plain_option,
 };
 use crate::model::sharing::{UNKNOWN, plain_module};
 use crate::platform::reader::{
@@ -13,7 +13,10 @@ use std::collections::BTreeSet;
 
 const CPUINFO_CAP: usize = 1 << 20;
 const MODULES_CAP: usize = 1 << 20;
+/// It has some lines for each CPU in each zone.
+const ZONEINFO_CAP: usize = 16 << 20;
 const SMALL_CAP: usize = 65_536;
+const PAGE_BYTES: u64 = 4096;
 const MAX_DEVICES: usize = 4096;
 /// Leaf where a hypervisor names itself.
 const VENDOR_LEAF: u32 = 0x4000_0000;
@@ -72,12 +75,12 @@ fn read_text(reader: &EvidenceReader, path: &str, cap: usize) -> Option<String> 
 /// Everything that could be read; the rest stays empty.
 pub(crate) fn read(reader: &EvidenceReader) -> GuestFacts {
     let cpuinfo = read_text(reader, "/proc/cpuinfo", CPUINFO_CAP).unwrap_or_default();
-    let meminfo = read_text(reader, "/proc/meminfo", SMALL_CAP).unwrap_or_default();
+    let zoneinfo = read_text(reader, "/proc/zoneinfo", ZONEINFO_CAP).unwrap_or_default();
     let modules = read_text(reader, "/proc/modules", MODULES_CAP);
     GuestFacts {
         cpu_family: cpu_family(&cpuinfo).unwrap_or_default(),
         hypervisor: hypervisor(reader, &cpuinfo).unwrap_or_default().into(),
-        ram_class_gib: ram_class(&meminfo).unwrap_or(0),
+        ram_class_gib: ram_class(&zoneinfo).unwrap_or(0),
         options: options(reader).unwrap_or_default(),
         modules: modules.and_then(|text| loaded(&text)).unwrap_or_default(),
         device_types: device_types(reader).unwrap_or_default(),
@@ -95,7 +98,7 @@ fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 fn cpu_family(cpuinfo: &str) -> Option<String> {
     let family: u32 = field(cpuinfo, "cpu family")?.parse().ok()?;
     let name = format!("{}-{family}", field(cpuinfo, "vendor_id")?);
-    plain_module(&name).then_some(name)
+    plain_family(&name).then_some(name)
 }
 
 /// Only a machine that says it is virtual has the vendor leaf.
@@ -110,15 +113,33 @@ fn hypervisor(reader: &EvidenceReader, cpuinfo: &str) -> Option<&'static str> {
     Some(HYPERVISORS[at + 1])
 }
 
-/// RAM in the kernel's direct map, in whole GiB, rounded up. Unlike the total
-/// the kernel reports, it does not shrink with the bounce pool.
-fn ram_class(meminfo: &str) -> Option<u64> {
-    let mut kib = 0u64;
-    for line in meminfo.lines().filter(|l| l.starts_with("DirectMap")) {
-        let value = line.split_once(':')?.1.trim().strip_suffix(" kB")?;
-        kib = kib.checked_add(value.parse().ok()?)?;
+/// Pages present in the zones of RAM, in whole GiB, rounded up. The kernel's
+/// own total shrinks with what it reserves; zone `Device` is persistent and
+/// device memory. A list not understood in full gives no size.
+fn ram_class(zoneinfo: &str) -> Option<u64> {
+    let mut pages = 0u64;
+    // Whether the current zone is RAM, until its size is seen.
+    let mut zone: Option<bool> = None;
+    for line in zoneinfo.lines() {
+        if line.starts_with("Node ") {
+            let (_, name) = line.split_once(", zone")?;
+            let ram = match name.trim() {
+                "DMA" | "DMA32" | "Normal" | "HighMem" | "Movable" => true,
+                "Device" => false,
+                _ => return None,
+            };
+            if zone.replace(ram).is_some() {
+                return None;
+            }
+        } else if let Some(size) = line.trim_start().strip_prefix("present ") {
+            let size: u64 = size.trim().parse().ok()?;
+            if zone.take()? {
+                pages = pages.checked_add(size)?;
+            }
+        }
     }
-    (kib > 0).then(|| kib.div_ceil(1 << 20))
+    let bytes = pages.checked_mul(PAGE_BYTES)?;
+    (zone.is_none() && bytes > 0).then(|| bytes.div_ceil(1 << 30))
 }
 
 /// The kernel's own splitting: quotes keep blanks, `--` ends its options.
@@ -143,7 +164,8 @@ fn options(reader: &EvidenceReader) -> Option<Vec<(String, String)>> {
         let values: Vec<_> = words
             .iter()
             .filter_map(|word| word.split_once('='))
-            .filter(|(key, _)| *key == name)
+            // The kernel takes `-` and `_` in a name as the same.
+            .filter(|(key, _)| key.replace('-', "_") == name)
             .map(|(_, value)| value)
             .collect();
         match values.is_empty() {
