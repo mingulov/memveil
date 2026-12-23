@@ -26,11 +26,12 @@
 - **A `sev` flag alone is no longer an ordinary guest.** `doctor` says `unknown`.
   `shared` lists the disks and says `memory encryption is active` when the page
   tables show it.
-- **A peak that the kernel does not track is not measured.** Kernel 7.3 tracks
-  the peak use of the bounce pool only with `track_hiwater` in the `swiotlb=` boot
-  option and shows 0 without it. Recordings had that 0 as the peak. Now a peak of
-  0, or below the use, is left out with the reason `untracked`. On such a kernel
-  the `sharing-census` source of a full recording is then `partial`.
+- **A peak that the kernel does not track is not measured.** Linux 7.3 and
+  7.4 track the peak use of the bounce pool only with `track_hiwater` in the
+  `swiotlb=` boot option and show 0 without it. Recordings had that 0 as the
+  peak. Now a peak of 0, or below the use, is left out with the reason
+  `untracked`. On such a kernel the `sharing-census` source of a full recording
+  is then `partial`.
 - **One open swap path decides in `doctor` too.** Encrypted swap beside swap
   without encryption was `unknown (mixed)`. It is now
   `no_guest_encryption_observed`, as in `shared`. The reason `mixed` is gone.

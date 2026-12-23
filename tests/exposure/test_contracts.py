@@ -46,6 +46,9 @@ FROZEN_SUBJECT = ("guest-kernel-memory-management", "guest-direct-map",
                   "capture-evidence")
 FROZEN_CELL = ("ordinary-linux", "sev-snp", "tdx-standalone",
                "hyper-v")
+# Sources that may record the cell "unverified".
+UNVERIFIED_CAPABILITIES = ("census", "mapping-inventory",
+                           "exposure-context")
 FROZEN_REASON = ("none", "channel-not-recorded", "adapter-unimplemented", "no-safe-source",
                  "lease-pending", "access-denied", "hook-absent",
                  "cell-unselected", "quarantined",
@@ -1334,7 +1337,10 @@ def source_row_valid(entry):
         check_source_capability(entry)
         check_opaque_id(entry["profile_id"], "profile_id")
         assert entry["subject_id"] in FROZEN_SUBJECT, "subject"
-        assert entry["platform_cell"] in FROZEN_CELL, "cell"
+        cell = entry["platform_cell"]
+        assert cell in FROZEN_CELL or (
+            cell == "unverified"
+            and entry["capability"] in UNVERIFIED_CAPABILITIES), "cell"
         assert entry["address_namespace"] in FROZEN_NAMESPACE, \
             "namespace"
         assert entry["phase"] in FROZEN_PHASE, "phase"
@@ -4539,6 +4545,18 @@ def test_invalid_source_metadata_cannot_satisfy():
     assert seal_verified(tainted)
     assert snapshot_verdict(tainted, required) == "incomplete", \
         "invalid metadata never supplies usability"
+
+
+def test_unverified_cell_only_for_sources_that_may_carry_it():
+    # A recording behind the bare sev flag carries this cell.
+    row = load("sealed_snapshot.json")["session"]["exposure"]["sources"][0]
+    may = {"census", "mapping-inventory", "exposure-context"}
+    assert may <= set(SOURCE_CAPABILITIES.values())
+    for source, capability in SOURCE_CAPABILITIES.items():
+        entry = dict(row, source_id=source, capability=capability)
+        assert source_row_valid(entry), source
+        entry["platform_cell"] = "unverified"
+        assert source_row_valid(entry) == (capability in may), source
 
 
 def test_unknown_coverage_fields_cannot_satisfy():
