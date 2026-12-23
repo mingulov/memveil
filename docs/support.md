@@ -442,14 +442,15 @@ counted the same calls: `EXACT` means equal counts, and
 The other channels were EXACT, every missing event was declared
 as loss, and the bytes agreed with the block device.
 
-7.4 booted four times and passed twice. One boot failed on the
-short recording under overload, which declares unknown loss: it
-held no sync record. The copy hook is attached about half a
+The 7.4 row ran four times: two runs passed and two failed. One
+failed on the short recording under overload, which declares
+unknown loss: it held no sync record. The likely cause is the
+start of the recording: the copy hook is attached up to half a
 second before the sync hook, and at about 200,000 copies a second
-the reader did not get past that time. 7.3.0 kept its first sync
-record late for the same reason. The other boot passed every
-other check, but the VM did not power off at the end; the cause
-is not known.
+the buffer can fill in that time. The events of that run were not
+kept, so this is not proven. The other failed run passed every
+other check, but the VM did not power off at the end; the cause is
+not known.
 
 The hooks and the tracepoint fields that MemVeil reads are the
 same in 7.3.0, 7.3.11 and 7.4, in the source and in the types of
