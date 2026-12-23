@@ -789,6 +789,36 @@ mod tests {
     }
 
     #[test]
+    fn an_early_view_claims_no_loss_of_the_whole_capture() {
+        // The recorder's loss count covers the whole recording:
+        // a refresh over the first event cannot place it.
+        let mut s = split_complete_session();
+        s.finalized = true;
+        s.q_detail.status = "partial".to_string();
+        s.q_detail.has_loss_count = true;
+        s.q_detail.loss_count = 7;
+        let mut a = Analyzer::new(s);
+        a.consume(&attempt("op1", 1)).unwrap();
+        let early = a.snapshot(1350000000, false).unwrap();
+        assert!(!early.q_detail.has_loss_count);
+        assert!(
+            early.q_detail.reason.contains("loss unknown"),
+            "{}",
+            early.q_detail.reason
+        );
+        assert_eq!(early.verdict.name, "partial_unknown_loss");
+        assert_eq!(early.verdict.loss_ratio_bps, 0);
+        let last = a.finish(2300000000, false).unwrap();
+        assert_eq!(last.q_detail.loss_count, 7);
+        assert!(
+            last.q_detail.reason.contains("loss 7"),
+            "{}",
+            last.q_detail.reason
+        );
+        assert_eq!(last.verdict.loss_ratio_bps, 8750);
+    }
+
+    #[test]
     fn split_detail_loss_degrades_copy_and_sync_rows() {
         // Replay probe: split relations with complete pairing
         // claims plus producer-declared detail loss labels copy

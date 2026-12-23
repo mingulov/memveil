@@ -1897,6 +1897,12 @@ fn journal_top_refreshes_claim_no_loss_floor() {
                 text.split_at(text.rfind("--- refresh ").expect("refresh headers"));
             assert!(!refreshes.contains("loss counters"), "{tag}: {refreshes}");
             assert!(!refreshes.contains("loss 7"), "{tag}: {refreshes}");
+            if !extra.is_empty() {
+                // Calls cut off by the end are known only at the end.
+                let cut_off = "  censored: unavailable (counted when the capture ends)\n";
+                assert_eq!(refreshes.matches(cut_off).count(), 3, "{refreshes}");
+                assert!(finale.contains("  censored: 0\n"), "{finale}");
+            }
             assert_eq!(finale.contains("loss counters: ring_drops=7"), counters);
             if extra.is_empty() {
                 // A refresh header and the six lines `top --help` names.

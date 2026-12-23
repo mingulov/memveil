@@ -368,6 +368,8 @@ impl JournalAnalyzer {
         let mut summary = self.summary();
         if !whole {
             summary.losses.clear();
+            summary.censored = None;
+            summary.censored_reason = "counted when the capture ends".to_string();
             summary.open.until(end_ns);
         }
         let mut out = Report {
