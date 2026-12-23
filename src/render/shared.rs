@@ -546,6 +546,9 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         "sweep-missing" => "the page tables were not read twice",
         "sweep-outside-the-window" => "the page tables were read outside the recording",
         "sweeps-differ-in-extent" => "memory was added or removed between the two readings",
+        "changed-after-the-last-sweep" => {
+            "memory was shared or returned after the last reading of the page tables"
+        }
         "no-encrypted-pages-seen" => "no page is marked as encrypted, so the mark says nothing",
         "table-full" => "more ranges or calls than the recorder can follow",
         "records-lost" => "some calls were lost",

@@ -471,10 +471,27 @@ fn operation_during_a_sweep_is_unknown() {
         assert_eq!(verdict(&out), ("unknown", "operation-during-a-sweep", None));
         assert!(out.complete, "the ledger does not need the sweeps");
     }
-    // Before the opening sweep it is in both sweeps, after the closing one in none.
+    // Before the opening sweep it is in both sweeps.
     assert_eq!(verdict(&swept(&at(150, 199), 0)).0, "agrees");
-    assert_eq!(verdict(&swept(&at(5101, 5110), 0)).0, "agrees");
     assert_eq!(verdict(&swept(&at(301, 4999), 4)).0, "agrees");
+}
+
+#[test]
+fn a_change_after_the_last_sweep_is_not_agreed_on() {
+    let why = "changed-after-the-last-sweep";
+    for calls in [vec![share(8, 4, 5200)], vec![give(8, 4, 5200)]] {
+        let out = swept(&calls, 0);
+        assert_eq!(verdict(&out), ("unknown", why, None));
+        assert!(out.complete);
+    }
+    // As many pages back: the total is still right.
+    let calls = [share(8, 4, 5200), give(8, 4, 5300)];
+    assert_eq!(verdict(&swept(&calls, 0)).0, "agrees");
+    // A page already shared changes nothing.
+    let calls = [share(8, 4, 400), share(8, 4, 5200)];
+    assert_eq!(verdict(&swept(&calls, 4)).0, "agrees");
+    // A difference stays one.
+    assert_eq!(verdict(&swept(&[share(8, 4, 5200)], 2)).2, Some(2));
 }
 
 #[test]

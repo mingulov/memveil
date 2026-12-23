@@ -256,8 +256,10 @@ Any gap makes a row `unknown` with the reason and no number:
 covers other memory (`sweep-missing`, `sweep-incomplete`,
 `sweeps-differ-in-extent`, `sweep-outside-the-window`), when no page carries the
 encryption mark (`no-encrypted-pages-seen`), when a call ran during a sweep
-(`operation-during-a-sweep`), and when a failed call could explain a difference
-or came before or after both sweeps (`failed-call`).
+(`operation-during-a-sweep`), when memory was shared or returned after the last
+sweep, so that the total misses it too (`changed-after-the-last-sweep`), and
+when a failed call could explain a difference or came before or after both
+sweeps (`failed-call`).
 
 ## Which disks can the host read?
 

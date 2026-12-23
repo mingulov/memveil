@@ -529,6 +529,9 @@ fn elsewhere(place: Place) -> &'static str {
 struct Comparison {
     sweeps: Result<Sweeps, &'static str>,
     net: i128,
+    /// The same for the calls after both sweeps: in neither the sweeps nor the
+    /// total.
+    after: i128,
     failed: bool,
 }
 
@@ -550,6 +553,7 @@ impl Comparison {
                 }
             }),
             net: 0,
+            after: 0,
             failed: false,
         }
     }
@@ -558,6 +562,9 @@ impl Comparison {
         let Ok(sweeps) = self.sweeps else {
             return;
         };
+        if call.entry > sweeps.closing.1 {
+            self.after += change;
+        }
         if call.exit < sweeps.opening.0 || call.entry > sweeps.closing.1 {
             // Before or after both sweeps: they do not show what it did.
             if !call.share && !call.ok {
@@ -581,6 +588,9 @@ impl Comparison {
         // A failed call may have changed some of its pages.
         if beyond != 0 && self.failed {
             return Err("failed-call");
+        }
+        if beyond == 0 && self.after != 0 {
+            return Err("changed-after-the-last-sweep");
         }
         i64::try_from(beyond).map_err(|_| "sweep-incomplete")
     }

@@ -2384,6 +2384,7 @@
             "sweep-incomplete",
             "sweep-outside-the-window",
             "sweeps-differ-in-extent",
+            "changed-after-the-last-sweep",
             "no-encrypted-pages-seen"
           ]
         },
