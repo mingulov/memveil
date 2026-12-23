@@ -221,72 +221,84 @@ pub fn default_profiles_dir(prog: &str) -> String {
 /// a planted tree's profiles, so resolution failure is an explicit error
 /// instead.
 pub fn resolve_profiles_dir() -> Result<String, EvidenceError> {
+    Ok(resolve_profiles()?.0)
+}
+
+/// [`resolve_profiles_dir`], with a note when a directory was passed over.
+pub(crate) fn resolve_profiles() -> Result<(String, String), EvidenceError> {
     note_profiles_discovery();
     Ok(profiles_dir_for(&readlink_self()?))
 }
 
-/// The profiles dir for one resolved program path.
+/// The profiles dir for one resolved program path, and why a directory
+/// that is there was not used ("" when none was).
 ///
 /// Only a program in a `bin` directory has a packaged one, and only if
-/// [`same_hands`] put it there: beside `/tmp/bin/memveil` it would be
-/// `/tmp/profiles`, which anyone can create.
-fn profiles_dir_for(exe: &str) -> String {
-    let packaged = default_profiles_dir(exe);
-    if exe.rsplit('/').nth(1) == Some("bin")
-        && profiles_present(&packaged)
-        && same_hands(exe, &packaged)
-    {
-        return packaged;
+/// [`distrust`] has nothing against it: beside `/tmp/bin/memveil` it
+/// would be `/tmp/profiles`, which anyone can create.
+fn profiles_dir_for(exe: &str) -> (String, String) {
+    let mut places = cargo_checkout_places(exe);
+    if exe.rsplit('/').nth(1) == Some("bin") {
+        places.insert(0, default_profiles_dir(exe));
     }
-    cargo_checkout_profiles(exe).unwrap_or_else(|| built_in_profiles::DIR.to_string())
+    let mut note = String::new();
+    for dir in places {
+        if !profiles_present(&dir) {
+            continue;
+        }
+        let Some(reason) = distrust(exe, &dir) else {
+            return (dir, note);
+        };
+        note = format!("packaged profiles directory not used: {reason}");
+    }
+    (built_in_profiles::DIR.to_string(), note)
 }
 
-/// True when `dir` belongs to the program's owner or to root, and others
-/// cannot write to it. A link counts with its own owner too.
-fn same_hands(exe: &str, dir: &str) -> bool {
+/// Why `dir` is not the program's own: it must belong to the program's
+/// owner or to root, and others must not write to it. A link counts with
+/// its own owner too.
+///
+/// A place that cannot be examined is not passed over: it is chosen, and
+/// then refuses.
+fn distrust(exe: &str, dir: &str) -> Option<&'static str> {
     let program = std::fs::metadata(exe).ok().map(|meta| meta.uid());
-    let Ok(entry) = std::fs::symlink_metadata(dir) else {
-        return false;
-    };
     let ours = |uid: u32| uid == 0 || Some(uid) == program;
+    let entry = std::fs::symlink_metadata(dir).ok()?;
     if !ours(entry.uid()) {
-        return false;
+        return Some("another user owns it");
     }
-    match std::fs::metadata(dir) {
-        Ok(target) => ours(target.uid()) && target.mode() & 0o002 == 0,
-        // A dangling link of ours is a broken package, which refuses.
-        Err(_) => true,
+    let target = std::fs::metadata(dir).ok()?;
+    if !ours(target.uid()) {
+        return Some("another user owns it");
     }
+    (target.mode() & 0o002 != 0).then_some("others can write to it")
 }
 
-/// Profiles dir for a cargo-built executable inside a checkout.
+/// Profiles places for a cargo-built executable inside a checkout.
 ///
 /// Cargo builds land at `<project>/target/{debug,release}/memveil`.
-/// When the executable path matches that shape, probe
-/// `<project>/profiles` then `<project>/../profiles` and return the
-/// first that is there. Every candidate
-/// anchors at the kernel-resolved executable path, never at argv[0] or
+/// When the executable path matches that shape, the places are
+/// `<project>/profiles` then `<project>/../profiles`. Both
+/// anchor at the kernel-resolved executable path, never at argv[0] or
 /// the working directory, so a planted cwd tree cannot hijack discovery.
-/// Returns `None` for non-cargo layouts or when neither is there.
-fn cargo_checkout_profiles(exe: &str) -> Option<String> {
+/// Empty for non-cargo layouts.
+fn cargo_checkout_places(exe: &str) -> Vec<String> {
     let parts: Vec<&str> = exe.split('/').collect();
     if parts.len() < 4 {
-        return None;
+        return Vec::new();
     }
     let tail = &parts[parts.len() - 3..];
     if tail[0] != "target" || (tail[1] != "debug" && tail[1] != "release") {
-        return None;
+        return Vec::new();
     }
     let project = parts[..parts.len() - 3].join("/");
     if project.is_empty() {
-        return None;
+        return Vec::new();
     }
-    [
+    vec![
         format!("{project}/profiles"),
         format!("{project}/../profiles"),
     ]
-    .into_iter()
-    .find(|candidate| profiles_present(candidate) && same_hands(exe, candidate))
 }
 
 /// The document `--profile` names, as the report shows it.
@@ -397,6 +409,8 @@ pub struct DoctorOptions {
     pub root: String,
     /// Profiles directory holding `manifest.txt`.
     pub profiles_dir: String,
+    /// Why a packaged profiles directory was not used, else "".
+    pub profiles_note: String,
     /// Render JSON instead of text.
     pub as_json: bool,
     /// Requested capability list.
@@ -436,6 +450,7 @@ impl Default for DoctorOptions {
         Self {
             root: String::new(),
             profiles_dir: String::new(),
+            profiles_note: String::new(),
             as_json: false,
             capabilities: "all".to_string(),
             object: String::new(),
@@ -2360,15 +2375,15 @@ fn assess_doctor_inner(
     if unp.state == "pass" {
         out.notes.push(unp.reason.clone());
     }
-    // At most 2 existing notes precede 7 fact notes, 6 branch
-    // notes, and 1 truncation note: the schema cap of 16 always
-    // holds, and the guard below never fires.
+    if !opts.profiles_note.is_empty() {
+        out.notes.push(opts.profiles_note.clone());
+    }
+    // At most 3 existing notes precede 7 fact notes, 6 branch
+    // notes, and 1 truncation note: one over the schema cap of 16.
     if !out.preflight.is_empty() {
-        for note in preflight_notes(&out.preflight) {
-            if out.notes.len() < 16 {
-                out.notes.push(note);
-            }
-        }
+        let room = 16 - out.notes.len();
+        out.notes
+            .extend(fit_preflight_notes(preflight_notes(&out.preflight), room));
     }
     // Record always checks this passive, host-local clock invariant before
     // starting collection.  Keep fixture assessments independent of the
@@ -2403,10 +2418,13 @@ fn apply_record_clock_preflight(
 
 /// Most swap-branch notes per report; more collapse into one truncation note.
 ///
-/// The notes channel caps at 16 entries: at most 2 existing
+/// The notes channel caps at 16 entries: at most 3 existing
 /// notes, 7 preflight fact notes, 6 branch notes, and 1
-/// truncation note always fit.
+/// truncation note; [`fit_preflight_notes`] cuts the one too many.
 const MAX_PREFLIGHT_BRANCH_NOTES: usize = 6;
+
+/// The note that stands for the branch notes left out.
+const BRANCHES_TRUNCATED: &str = "preflight branches truncated";
 
 /// Render observed preflight facts as `preflight ...` note lines.
 ///
@@ -2467,7 +2485,7 @@ fn preflight_notes(pre: &PreflightFacts) -> Vec<String> {
     notes.push(swap);
     for (shown, branch) in pre.swap.branches.iter().enumerate() {
         if shown >= MAX_PREFLIGHT_BRANCH_NOTES {
-            notes.push("preflight branches truncated".to_string());
+            notes.push(BRANCHES_TRUNCATED.to_string());
             break;
         }
         let mut line = format!("preflight branch {}", branch.source);
@@ -2479,6 +2497,15 @@ fn preflight_notes(pre: &PreflightFacts) -> Vec<String> {
             line += &format!(" ({})", branch.reason);
         }
         notes.push(line);
+    }
+    notes
+}
+
+/// Cut the branch notes at the end to `room`, and say so.
+fn fit_preflight_notes(mut notes: Vec<String>, room: usize) -> Vec<String> {
+    if notes.len() > room {
+        notes.truncate(room - 1);
+        notes.push(BRANCHES_TRUNCATED.to_string());
     }
     notes
 }
@@ -3069,6 +3096,7 @@ pub fn run_doctor(args: &[String]) -> i64 {
     let args = &expanded;
     let mut as_json = false;
     let mut profiles_dir = String::new();
+    let mut profiles_note = String::new();
     let mut has_profiles_dir = false;
     let mut capabilities = "all".to_string();
     let mut seen_capability = false;
@@ -3181,8 +3209,8 @@ pub fn run_doctor(args: &[String]) -> i64 {
     }
     let selection_refused = doctor_selection_refusal(&ask).is_some();
     if !has_profiles_dir && !selection_refused {
-        match resolve_profiles_dir() {
-            Ok(dir) => profiles_dir = dir,
+        match resolve_profiles() {
+            Ok(found) => (profiles_dir, profiles_note) = found,
             Err(e) => {
                 return doctor_failed(&format!("cannot resolve profiles location: {}", e.message));
             }
@@ -3191,6 +3219,7 @@ pub fn run_doctor(args: &[String]) -> i64 {
     run_doctor_opts(&DoctorOptions {
         root: String::new(),
         profiles_dir,
+        profiles_note,
         as_json,
         capabilities,
         object,
@@ -3246,6 +3275,7 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     let args = &expanded;
     let mut as_json = false;
     let mut profiles_dir = String::new();
+    let mut profiles_note = String::new();
     let mut has_profiles_dir = false;
     let mut capabilities = "all".to_string();
     let mut seen_capability = false;
@@ -3380,8 +3410,8 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     }
     let selection_refused = doctor_selection_refusal(&ask).is_some();
     if !has_profiles_dir && !selection_refused {
-        match resolve_profiles_dir() {
-            Ok(dir) => profiles_dir = dir,
+        match resolve_profiles() {
+            Ok(found) => (profiles_dir, profiles_note) = found,
             Err(e) => {
                 return Err(OsDoctorFail::Message(format!(
                     "cannot resolve profiles location: {}",
@@ -3393,6 +3423,7 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     Ok(DoctorOptions {
         root: String::new(),
         profiles_dir,
+        profiles_note,
         as_json,
         capabilities,
         object,
@@ -3447,7 +3478,7 @@ pub fn run_doctor_os(args: &[OsString]) -> i64 {
 mod tests {
     use super::{
         DoctorCap, DoctorOptions, DoctorReport2, EXIT_UNAVAILABLE, apply_copy_preflight,
-        apply_lifecycle_dma_verify, assess_doctor, built_in_profiles, cargo_checkout_profiles,
+        apply_lifecycle_dma_verify, assess_doctor, built_in_profiles, cargo_checkout_places,
         copy_preflight_for, default_profiles_dir, doctor_usage, host_dispatch_evals,
         journal_dispatch_evals, ordinary_manifest_loads, parse_doctor_args_os, precheck_demotes,
         profiles_dir_for, profiles_discoveries, render_doctor_json2, render_doctor_text2,
@@ -3496,6 +3527,7 @@ mod tests {
         DoctorOptions {
             root,
             profiles_dir,
+            profiles_note: String::new(),
             as_json: false,
             capabilities: capabilities.to_string(),
             object: obj.to_string(),
@@ -5346,7 +5378,7 @@ mod tests {
         }
         // Packaged first; a lone file never looks above its directory.
         assert_eq!(
-            profiles_dir_for(&format!("{root}/bin/memveil")),
+            profiles_dir_for(&format!("{root}/bin/memveil")).0,
             format!("{root}/bin/../profiles")
         );
         for lone in [
@@ -5355,19 +5387,19 @@ mod tests {
             "none/bin/memveil",
             "bin/x/memveil",
         ] {
-            let got = profiles_dir_for(&format!("{root}/{lone}"));
+            let got = profiles_dir_for(&format!("{root}/{lone}")).0;
             assert_eq!(got, built_in_profiles::DIR, "{lone}");
         }
         // Broken in its packaged place is chosen, and then refuses.
         std::fs::remove_file(tmp.path().join("profiles/manifest.txt")).expect("remove");
         assert_eq!(
-            profiles_dir_for(&format!("{root}/bin/memveil")),
+            profiles_dir_for(&format!("{root}/bin/memveil")).0,
             format!("{root}/bin/../profiles")
         );
         // A checkout with a broken directory does not try the next place.
         std::fs::create_dir_all(tmp.path().join("co/profiles")).expect("mkdir");
         assert_eq!(
-            profiles_dir_for(&format!("{root}/co/target/release/memveil")),
+            profiles_dir_for(&format!("{root}/co/target/release/memveil")).0,
             format!("{root}/co/profiles")
         );
     }
@@ -5400,28 +5432,60 @@ mod tests {
         let dir = tmp.path().join("profiles");
         std::fs::create_dir(&dir).expect("mkdir");
         let text = |path: &std::path::Path| path.to_str().expect("utf-8").to_string();
+        let others = Some("others can write to it");
+        let another = Some("another user owns it");
         for (mode, want) in [
-            (0o755, true),
-            (0o775, true),
-            (0o777, false),
-            (0o1777, false),
+            (0o755, None),
+            (0o775, None),
+            (0o777, others),
+            (0o1777, others),
         ] {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
-            assert_eq!(
-                super::same_hands(&text(&exe), &text(&dir)),
-                want,
-                "{mode:o}"
-            );
+            assert_eq!(super::distrust(&text(&exe), &text(&dir)), want, "{mode:o}");
         }
         let link = tmp.path().join("link");
         symlink(&dir, &link).expect("link");
-        assert!(!super::same_hands(&text(&exe), &text(&link)));
+        assert_eq!(super::distrust(&text(&exe), &text(&link)), others);
         // Root may own it, another user may not.
-        assert!(super::same_hands(&text(&exe), "/usr"));
+        assert_eq!(super::distrust(&text(&exe), "/usr"), None);
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } != 0 {
-            assert!(!super::same_hands("/usr/bin/env", &text(tmp.path())));
+            assert_eq!(super::distrust("/usr/bin/env", &text(tmp.path())), another);
         }
+    }
+
+    #[test]
+    fn a_place_that_cannot_be_examined_is_chosen() {
+        let tmp = TestDir::create("memveil-unexamined").expect("mkdtemp");
+        let root = tmp.as_str();
+        // The parent is a file, so looking inside fails, but not with "not found".
+        std::fs::write(tmp.path().join("bin"), "").expect("write");
+        assert_eq!(
+            profiles_dir_for(&format!("{root}/bin/memveil")),
+            (format!("{root}/bin/../profiles"), String::new())
+        );
+        assert!(
+            crate::platform::profiles::load_profiles(&format!("{root}/bin/../profiles")).is_err()
+        );
+    }
+
+    #[test]
+    fn a_checkout_directory_others_can_write_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TestDir::create("memveil-checkout-note").expect("mkdtemp");
+        write_manifest(tmp.path());
+        let exe = tmp.path().join("target/release/memveil");
+        std::fs::create_dir_all(exe.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&exe, "").expect("write exe");
+        let dir = tmp.path().join("profiles");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+        assert_eq!(
+            profiles_dir_for(exe.to_str().expect("utf-8")),
+            (
+                built_in_profiles::DIR.to_string(),
+                "packaged profiles directory not used: others can write to it".to_string()
+            )
+        );
     }
 
     #[test]
@@ -5449,6 +5513,12 @@ mod tests {
         );
         assert_eq!(default_profiles_dir("memveil"), "profiles");
         assert_eq!(default_profiles_dir("/memveil"), "/../profiles");
+    }
+
+    /// The first checkout place where something is.
+    fn cargo_checkout_profiles(exe: &str) -> Option<String> {
+        let mut places = cargo_checkout_places(exe).into_iter();
+        places.find(|dir| crate::platform::profiles::profiles_present(dir))
     }
 
     fn write_manifest(dir: &std::path::Path) {
@@ -7445,6 +7515,12 @@ mod tests {
         // Worst case still fits the channel: 2 existing notes
         // plus the longest preflight tail never exceed 16.
         assert!(2 + notes.len() <= 16);
+        // A third existing note takes the place of one branch.
+        let cut = super::fit_preflight_notes(notes.clone(), 13);
+        assert_eq!(cut.len(), 13);
+        assert_eq!(cut[..12], notes[..12]);
+        assert_eq!(cut[12], "preflight branches truncated");
+        assert_eq!(super::fit_preflight_notes(notes.clone(), 14), notes);
     }
 
     #[test]
