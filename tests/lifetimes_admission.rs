@@ -15,11 +15,8 @@ use memveil::capture::run::{
 };
 use memveil::cli::doctor::{DoctorOptions, DoctorReport2, assess_doctor};
 use memveil::platform::evidence::{KernelInfo, detect_environment};
-use memveil::platform::hash::sha256_hex;
-use memveil::platform::narrow::{read_live_bid, read_live_bytes, read_live_config};
 use memveil::platform::profiles::{load_profiles, parse_profile_bytes};
 use memveil::platform::reader::open_evidence_reader;
-use memveil::platform::runtime::embedded_object;
 
 fn repo_root() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1480,46 +1477,6 @@ fn a_refusal_gives_the_reason_of_the_profile_for_this_guest() {
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
 
-/// Write the receipt file that `qualify` of an earlier version left for `id`.
-fn leave_receipt(profiles: &std::path::Path, id: &str, root: &str, release: &str) {
-    let live = |path: &str| read_live_bytes(root, path, "file", 1 << 24).value;
-    let config = read_live_config(root, release);
-    let object = |kind| sha256_hex(embedded_object(kind).expect("embedded object"));
-    let caps: Vec<String> = SELECTIONS
-        .iter()
-        .flat_map(|caps| caps.split(','))
-        .filter(|cap| *cap != "all")
-        .map(|cap| format!(r#""{cap}": {{"status": "qualified", "detail": "smoke"}}"#))
-        .collect();
-    let text = format!(
-        r#"{{"schema_version": "0.1.0", "kind": "memveil-qualification-receipt",
-"profile_id": "{id}", "grade": "local-auto", "created_ns": "1",
-"kernel": {{"arch": "x86_64", "release": "{release}"}},
-"bindings": {{"config": "sha256:{}", "config_src": "{}", "btf": "sha256:{}",
-"format": "sha256:{}", "image": "sha256:{}", "image_bid": "{}"}},
-"capabilities": {{{}}},
-"artifacts": {{"memveil": "0.6.0", "bridge": "sha256:{RECEIPT_BRIDGE}",
-"objects": {{"attempt": "sha256:{}", "lifecycle": "sha256:{}", "copy": "sha256:{}"}}}},
-"workload": {{"kind": "smoke", "duration_s": "3", "traffic_required": false, "note": "n"}}}}
-"#,
-        config.value.value,
-        config.src,
-        live("/sys/kernel/btf/vmlinux"),
-        live("/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/format"),
-        live(&format!("/boot/vmlinuz-{release}")),
-        read_live_bid(root).value,
-        caps.join(", "),
-        object("attempt"),
-        object("lifecycle"),
-        object("copy"),
-    );
-    let dir = profiles.join("receipts");
-    std::fs::create_dir_all(&dir).expect("receipts dir");
-    std::fs::write(dir.join(format!("{id}.json")), text).expect("receipt writes");
-}
-
-const RECEIPT_BRIDGE: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
-
 /// Every capability set a recording can ask for by default.
 const SELECTIONS: [&str; 11] = [
     "attempt-trace",
@@ -1551,7 +1508,7 @@ fn selection(root: &str, profiles_dir: &std::path::Path, caps: &str) -> String {
 }
 
 #[test]
-fn selection_is_the_same_with_and_without_receipts() {
+fn default_selection_follows_the_running_kernel() {
     const MATCH: &str =
         "candidate linux-x86_64-7.0-reference: hooks match this kernel (profile unvalidated)";
     const SNP: &str =
@@ -1562,7 +1519,7 @@ fn selection_is_the_same_with_and_without_receipts() {
     const FORMAT: &str = "refused profile: layout: missing field common_type";
     const NO_BTF: &str =
         "refused lifetimes_profile_not_admitted: live check failed: bad BTF header";
-    let guest = packaged_binding_root("receipts");
+    let guest = packaged_binding_root("selection");
     let fixture = |name: &str| {
         let path = repo_root().join("tests/fixtures").join(name);
         path.to_str().expect("utf-8").to_string()
@@ -1620,26 +1577,14 @@ fn selection_is_the_same_with_and_without_receipts() {
     ];
     let shipped = repo_root().join("profiles");
     let scratch = guest.parent().expect("scratch parent");
-    for (n, (root, want)) in kernels.iter().enumerate() {
-        let left = scratch.join(format!("left-{n}"));
-        std::fs::create_dir_all(&left).expect("profiles dir");
-        copy_tree(&shipped, &left);
-        let env = detect_environment(&open_evidence_reader(root).expect("root opens"));
-        for doc in load_profiles(shipped.to_str().expect("utf-8")).expect("profiles load") {
-            leave_receipt(&left, &doc.profile_id, root, &env.kernel.release);
-        }
+    for (root, want) in &kernels {
         for (caps, want) in SELECTIONS.iter().zip(want) {
             assert_eq!(selection(root, &shipped, caps), *want, "{root} {caps}");
-            assert_eq!(
-                selection(root, &left, caps),
-                *want,
-                "{root} {caps}, receipts"
-            );
         }
     }
     // A listed profile whose note pins one kernel image is never checked
-    // live, so the sets that a receipt once unlocked have no profile.
-    let bound = bound_guest_root("receipts-bound");
+    // live, so it only serves as the fallback for attempts.
+    let bound = bound_guest_root("selection-bound");
     let root = bound.to_str().expect("utf-8");
     let noted = scratch.join("noted");
     std::fs::create_dir_all(&noted).expect("profiles dir");

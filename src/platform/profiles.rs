@@ -4204,6 +4204,42 @@ mod tests {
         );
     }
 
+    fn live_with_map_signature(signature: &str) -> super::LiveVerdict {
+        // live_ref_doc with another frozen text for the map hook.
+        let doc = live_ref_doc();
+        let start = doc
+            .find("phys_addr_t swiotlb_tbl_map_single(")
+            .expect("map signature");
+        let end = start + doc[start..].find('"').expect("closing quote");
+        let text = format!("{}{signature}{}", &doc[..start], &doc[end..]);
+        let doc = parse_profile_bytes(text.as_bytes()).expect("parses");
+        verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["mapping-lifecycle"]))
+    }
+
+    #[test]
+    fn verify_live_sig_param_count() {
+        // The kernel's types in order, then one more parameter.
+        let v = live_with_map_signature(
+            "phys_addr_t swiotlb_tbl_map_single(struct device *dev, \
+             phys_addr_t orig_addr, size_t mapping_size, \
+             unsigned int alloc_align_mask, \
+             enum dma_data_direction dir, unsigned long attrs, int extra)",
+        );
+        assert!(!v.ok);
+        assert_eq!(v.code, "signature-mismatch");
+        assert!(v.reason.contains("signature mismatch"), "{}", v.reason);
+    }
+
+    #[test]
+    fn verify_live_sig_malformed_frozen() {
+        let v = live_with_map_signature("phys_addr_t swiotlb_tbl_map_single");
+        assert!(!v.ok);
+        assert_eq!(
+            v.reason,
+            "fexit:swiotlb_tbl_map_single: frozen signature malformed"
+        );
+    }
+
     #[test]
     fn verify_live_unattachable() {
         // swiotlb_map_shadow is present in the fixture BTF (with
