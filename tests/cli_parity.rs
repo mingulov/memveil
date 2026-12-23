@@ -569,6 +569,7 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
        [--max-line-bytes N] [--max-session-bytes N]
        [--max-events-bytes N]
        [--source ID] [--source-profile PROFILE] [--require-channels CHANNELS] DIR
+       memveil report --since OLD NEW [--strict]
 
 Explain one capture: the common case is memveil report DIR
 (no root needed). Read the capture in DIR, reduce its events
@@ -592,6 +593,11 @@ stderr. Counts always cover the whole capture window.
                     a finalized capture with verified session commitment.
   --assessment      summarize guest-visible observations, gaps and next checks
                     (text/json; optional authored --policy, unchanged exits).
+  --since OLD NEW   say what changed between two recordings of one guest:
+                    platform, kernel, configuration, shared total, sharers.
+                    Only --strict can be added: exit 4 when a part, or
+                    something in it, could not be compared. Recordings of
+                    different guests are refused with exit 2.
   --policy FILE     evaluate one authored policy file
                     against the capture and show the
                     per-rule results.

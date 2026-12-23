@@ -180,6 +180,8 @@ ALLOWED_FLAGS = {
     # How long `shared` records after its command ended. The command itself
     # comes after `--` and reaches no capture.
     "--after",
+    # Names an earlier capture directory; the path is opened and never stored.
+    "--since",
 }
 
 # SUDO_UID/SUDO_GID reviewed 2026-10-11: read once by

@@ -33,6 +33,15 @@ On kernels that unwind by frame pointers, such as Ubuntu's, it was left out, and
 sample could be labelled from callers further up. One that cannot be proved is now
 `unresolved`.
 
+`memveil report --since OLD NEW` says what changed between two recordings of one
+guest: platform, kernel, configuration, shared total and sharers. Each part is
+judged on its own and is `unknown` with a reason when it cannot be compared.
+Recordings with an exposure source now store the CPU family, the hypervisor, RAM
+in whole GiB, four kernel settings, the names of all loaded modules and the
+kinds of devices; see [privacy](docs/privacy.md). `compare` no longer withholds
+a finished sweep of the page tables because the session is not settled.
+See [compare two recordings](docs/comparison-context.md).
+
 The direct-map sweep refuses when the kernel masks `/proc/iomem`. It used to
 sweep 1 GiB and call the result complete. It now covers exactly the RAM span,
 up to 16 TiB instead of 32 GiB, takes one step per page-table entry instead of
