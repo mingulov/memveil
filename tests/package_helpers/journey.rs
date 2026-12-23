@@ -51,8 +51,8 @@ pub fn have_passwordless_sudo() -> bool {
 ///
 /// A missing binary reads as unusable, never panics in the
 /// spawn: the install smoke tests call this before the gate,
-/// so an absent sudo must reach the gate as `false` (a clean
-/// dev skip), not abort the suite.
+/// so an absent sudo must reach the gate as `false`, which
+/// decides, not abort the suite.
 pub fn have_passwordless_sudo_with(sudo: &str) -> bool {
     if !super::tool_present(sudo) {
         return false;
@@ -87,22 +87,22 @@ pub enum JourneyGate {
 /// Decide the install-journey entry (pure: test the matrix directly).
 ///
 /// `tool` names the package manager ("dpkg"/"rpm") for
-/// diagnostics. Only `MV_INSTALL_JOURNEY=1` lets it run; missing
-/// tooling or missing passwordless sudo skips with a reason.
+/// diagnostics. Only `MV_INSTALL_JOURNEY=1` lets it run; then missing
+/// tooling or missing passwordless sudo is an error, never a skip.
 pub fn journey_gate(
     tool: &str,
     tool_present: bool,
     sudo_ok: bool,
     setting: Option<&str>,
-) -> JourneyGate {
+) -> Result<JourneyGate, String> {
     if setting != Some("1") {
-        return JourneyGate::Skip(NOT_ASKED_REASON.to_string());
+        return Ok(JourneyGate::Skip(NOT_ASKED_REASON.to_string()));
     }
     if !tool_present || !sudo_ok {
         let reason = format!("install smoke needs {tool} plus passwordless sudo");
-        return JourneyGate::Skip(reason);
+        return Err(reason);
     }
-    JourneyGate::Proceed
+    Ok(JourneyGate::Proceed)
 }
 
 /// Decide a tool-presence gate entry (pure: test the matrix directly).

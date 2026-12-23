@@ -394,7 +394,9 @@ fn rpm_install_doctor_uninstall_smoke() {
         h::tool_present("rpm"),
         j::have_passwordless_sudo(),
         j::journey_setting().as_deref(),
-    ) {
+    )
+    .unwrap_or_else(|reason| panic!("{reason}"))
+    {
         j::JourneyGate::Proceed => {}
         j::JourneyGate::Skip(reason) => {
             eprintln!("skip: {reason}");

@@ -799,21 +799,21 @@ fn journey_gate_matrix() {
     for tool in ["dpkg", "rpm"] {
         assert_eq!(
             j::journey_gate(tool, true, true, Some("1")),
-            j::JourneyGate::Proceed,
+            Ok(j::JourneyGate::Proceed),
             "{tool}"
         );
         for (present, sudo) in [(false, true), (true, false), (false, false)] {
             match j::journey_gate(tool, present, sudo, Some("1")) {
-                j::JourneyGate::Skip(reason) => {
+                Err(reason) => {
                     assert!(reason.contains(tool), "{tool}: {reason}");
                     assert!(reason.contains("passwordless sudo"), "{reason}");
                 }
-                other => panic!("{tool}: must skip cleanly, got {other:?}"),
+                other => panic!("{tool}: asked for, so it must fail, got {other:?}"),
             }
         }
         for setting in [None, Some(""), Some("0"), Some("yes")] {
             match j::journey_gate(tool, true, true, setting) {
-                j::JourneyGate::Skip(reason) => {
+                Ok(j::JourneyGate::Skip(reason)) => {
                     assert!(reason.contains("MV_INSTALL_JOURNEY=1"), "{reason}");
                 }
                 other => panic!("{tool} {setting:?}: must skip, got {other:?}"),
@@ -876,7 +876,9 @@ fn install_doctor_uninstall_smoke() {
         h::tool_present("dpkg"),
         j::have_passwordless_sudo(),
         j::journey_setting().as_deref(),
-    ) {
+    )
+    .unwrap_or_else(|reason| panic!("{reason}"))
+    {
         j::JourneyGate::Proceed => {}
         j::JourneyGate::Skip(reason) => {
             eprintln!("skip: {reason}");
