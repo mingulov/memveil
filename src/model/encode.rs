@@ -172,37 +172,6 @@ fn put_key(buf: &mut Vec<u8>, key: &str) -> Result<(), EncodeError> {
     Ok(())
 }
 
-fn put_observer(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
-    buf.push(b'{');
-    if ev.has_cpu {
-        buf.extend_from_slice(b"\"cpu\":");
-        put_i64(buf, ev.cpu);
-        buf.push(b',');
-    }
-    if ev.has_pid {
-        buf.extend_from_slice(b"\"pid\":");
-        put_i64(buf, ev.pid);
-        buf.push(b',');
-    }
-    if ev.has_tgid {
-        buf.extend_from_slice(b"\"tgid\":");
-        put_i64(buf, ev.tgid);
-        buf.push(b',');
-    }
-    if ev.has_comm {
-        buf.extend_from_slice(b"\"comm\":");
-        put_str(buf, &ev.comm)?;
-        buf.push(b',');
-    }
-    if ev.has_cgroup_id {
-        buf.extend_from_slice(b"\"cgroup_id\":");
-        put_str(buf, &ev.cgroup_id)?;
-        buf.push(b',');
-    }
-    buf.extend_from_slice(b"\"relation\":\"execution_context_only\"}");
-    Ok(())
-}
-
 fn put_opt_str(buf: &mut Vec<u8>, has: bool, v: &str) -> Result<(), EncodeError> {
     if has {
         put_str(buf, v)
@@ -635,10 +604,6 @@ fn put_event(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
     buf.extend_from_slice(b",\"correlation\":");
     put_str(buf, &ev.source_correlation)?;
     buf.push(b'}');
-    if ev.has_observer {
-        buf.extend_from_slice(b",\"observer_context\":");
-        put_observer(buf, ev)?;
-    }
     buf.extend_from_slice(b",\"data\":");
     put_data(buf, ev)?;
     buf.push(b'}');
@@ -2392,26 +2357,6 @@ mod tests {
     }
 
     #[test]
-    fn observer_shape() {
-        let mut ev = base_event();
-        ev.kind = "marker".to_string();
-        ev.marker.text = "m".to_string();
-        ev.has_observer = true;
-        ev.has_cpu = true;
-        ev.cpu = 3;
-        ev.has_comm = true;
-        ev.comm = "pc".to_string();
-        let text = encode_event(&ev).unwrap();
-        assert!(text.contains(
-            "\"observer_context\":{\"cpu\":3,\"comm\":\"pc\",\"relation\":\"execution_context_only\"}"
-        ));
-        let back = parse_event(text.as_bytes()).unwrap();
-        assert!(back.has_observer);
-        assert_eq!(back.cpu, 3);
-        assert!(!back.has_pid);
-    }
-
-    #[test]
     fn map_nulls() {
         let mut ev = base_event();
         ev.kind = "map_result".to_string();
@@ -3419,27 +3364,6 @@ mod tests {
         ])
     }
 
-    fn ref_encode_observer(ev: &Event) -> String {
-        let mut parts = Vec::new();
-        if ev.has_cpu {
-            parts.push(ref_member("cpu", format_i64(ev.cpu)));
-        }
-        if ev.has_pid {
-            parts.push(ref_member("pid", format_i64(ev.pid)));
-        }
-        if ev.has_tgid {
-            parts.push(ref_member("tgid", format_i64(ev.tgid)));
-        }
-        if ev.has_comm {
-            parts.push(ref_member("comm", ref_quote(&ev.comm)));
-        }
-        if ev.has_cgroup_id {
-            parts.push(ref_member("cgroup_id", ref_quote(&ev.cgroup_id)));
-        }
-        parts.push(ref_member("relation", ref_quote("execution_context_only")));
-        ref_jobj(parts)
-    }
-
     fn ref_opt_str(has: bool, v: &str) -> String {
         if has {
             ref_quote(v)
@@ -3618,9 +3542,6 @@ mod tests {
             ref_member("kind", ref_quote(&ev.kind)),
             ref_member("source", ref_encode_source(ev)),
         ];
-        if ev.has_observer {
-            parts.push(ref_member("observer_context", ref_encode_observer(ev)));
-        }
         parts.push(ref_member("data", ref_encode_data(ev)?));
         Ok(ref_jobj(parts))
     }
@@ -3768,7 +3689,7 @@ mod tests {
         (mask >> n) & 1 == 1
     }
 
-    /// One event; mask bits 0-5 payload flags, 6-11 observer.
+    /// One event; mask bits 0-5 payload flags.
     fn build(kind: &str, mask: usize, p: &mut Picker) -> Event {
         // Field order matches the picker stream of the oracle builder.
         let mut ev = Event {
@@ -3781,17 +3702,6 @@ mod tests {
             source_profile_id: p.s(),
             source_measurement: p.s(),
             source_correlation: p.s(),
-            has_observer: bit(mask, 6),
-            has_cpu: bit(mask, 7),
-            cpu: p.i(),
-            has_pid: bit(mask, 8),
-            pid: p.i(),
-            has_tgid: bit(mask, 9),
-            tgid: p.i(),
-            has_comm: bit(mask, 10),
-            comm: p.s(),
-            has_cgroup_id: bit(mask, 11),
-            cgroup_id: p.s(),
             ..Event::default()
         };
         ev.bounce.device_id = p.s();
@@ -3921,18 +3831,18 @@ mod tests {
 
     #[test]
     fn event_flag_matrix() {
-        // Every kind under every payload and observer flag combination.
+        // Every kind under every payload flag combination.
         let kinds = kinds();
         let mut p = Picker::new(1);
         let mut encoded = 0;
         for kind in &kinds {
-            for mask in 0..4096 {
+            for mask in 0..64 {
                 if assert_same(&build(kind, mask, &mut p)) {
                     encoded += 1;
                 }
             }
         }
-        assert_eq!(encoded, kinds.len() * 4096);
+        assert_eq!(encoded, kinds.len() * 64);
     }
 
     #[test]
@@ -3941,7 +3851,7 @@ mod tests {
         let mut p = Picker::new(20_261_021);
         for _ in 0..20_000 {
             let kind = kinds[p.next() % kinds.len()];
-            assert_same(&build(kind, p.next() % 4096, &mut p));
+            assert_same(&build(kind, p.next() % 64, &mut p));
         }
     }
 
@@ -3954,7 +3864,7 @@ mod tests {
         let mut p = Picker::new(7);
         for kind in &kinds {
             for v in &us {
-                let mut ev = build(kind, 4095, &mut p);
+                let mut ev = build(kind, 63, &mut p);
                 ev.seq = *v;
                 ev.ts_ns = *v;
                 ev.bounce.requested_bytes = *v;
@@ -3978,10 +3888,7 @@ mod tests {
                 assert!(assert_same(&ev));
             }
             for v in &vs {
-                let mut ev = build(kind, 4095, &mut p);
-                ev.cpu = *v;
-                ev.pid = *v;
-                ev.tgid = *v;
+                let mut ev = build(kind, 63, &mut p);
                 ev.map_result.return_code = *v;
                 ev.transition.return_code = *v;
                 ev.transition.generation = *v;

@@ -27,11 +27,11 @@
     "end_reason": "duration",
     "integrity": {
       "algorithm": "sha256",
-      "events_bytes": "1005",
+      "events_bytes": "762",
       "line_count": "2",
       "first_seq": "0",
       "last_seq": "1",
-      "events_sha256": "abbbd479ade34c07961cc1e3d60578d041d1a8190f9efec8196a2b44723acd85",
+      "events_sha256": "f2adcaeaa2cedab71dfca16dcd8cb4ba31d00365584d626efc522fc00cd25b4e",
       "kinds": {
         "bounce_attempt": "2",
         "map_result": "0",
@@ -48,7 +48,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "8f67a090d67deb1aa2bcd2e031957f1157b392df966e655c1c8fe31039e592c7"
+      "sealed_sha256": "1ea4f34b7bdbdf7e46e2a4e04d929a4d5bbfeb27126421ed9dd4fca19be0e3ea"
     }
   },
   "device_catalog": {

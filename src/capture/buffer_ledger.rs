@@ -54,8 +54,6 @@ pub const BF_CALLER_UNOBSERVED: &str = "unobserved";
 pub(crate) const BF_REF_GET: &str = "ref-get-observed";
 /// A linked dma_buf_put observation, including possible inventory activity.
 pub(crate) const BF_REF_PUT: &str = "ref-put-observed";
-/// Legacy fact emitted for either hook. Its direction is not typed.
-pub(crate) const BF_REF_LEGACY: &str = "importer-ref";
 
 /// One normalized buffer event (kinds 1-7).
 #[derive(Debug, Clone)]

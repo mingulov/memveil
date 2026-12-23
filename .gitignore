@@ -17,9 +17,7 @@ modules.order
 # narrow object.o files are static stubs).
 !tests/fixtures/elf/*.o
 !tests/fixtures/narrow/*/*.o
-# Runtime discovery markers are static readability stubs, never loaded.
-!tests/fixtures/runtime/bpf/*.bpf.o
-# CO-RE kind fixture (regenerate with tools/emit-core-fixtures).
+# CO-RE kind fixture, committed.
 !tests/fixtures/core/*.bpf.o
 # Toolchain BPF objects for the offline suites (rebuild per
 # tests/vm/fixtures/aya/README.md; debug paths remapped).

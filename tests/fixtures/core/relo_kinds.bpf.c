@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* CO-RE kind coverage fixture: one use of each layout-bearing builtin.
  *
- * Compiled by tools/emit-core-fixtures with the build's exact BPF
- * flags; the committed object feeds the extractor tests. Never
+ * The committed object feeds the extractor tests. Never
  * loaded: the pointer below is a fixture stand-in, and every
  * builtin result folds into the return so -O2 keeps its record.
  */

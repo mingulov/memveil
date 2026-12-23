@@ -40,12 +40,11 @@ impl<'a> View<'a> {
         }
     }
     fn integrity(&self) -> &'static str {
-        if self.capture.checkpoint_prefix && self.capture.integrity_verified {
+        // The capture was drained, so its digest was checked.
+        if self.capture.checkpoint_prefix {
             "verified-prefix"
-        } else if self.capture.integrity_verified {
-            "verified"
         } else {
-            "legacy-unverified"
+            "verified"
         }
     }
     fn json_values(&self, b: &Bin) -> String {

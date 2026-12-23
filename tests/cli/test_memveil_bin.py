@@ -47,7 +47,6 @@ DRIVERS = (
     "test_stdout_errors",
     "test_top",
     "test_output_paths",
-    "test_checkpoint_recovery",
     "test_capture_integrity",
     "test_report_context",
     "test_dangling_unmap",
@@ -457,8 +456,9 @@ class KnobContract(unittest.TestCase):
             env = dict(os.environ)
             env["MEMVEIL_BIN"] = wrapper
             code = ("import sys; sys.path.insert(0, %r); "
-                    "from test_checkpoint_recovery import run, FIXTURE; "
-                    "run(FIXTURE); print('driver-ran')"
+                    "from test_capture_integrity import report, FIXTURES; "
+                    "report(FIXTURES / 'sealed-complete'); "
+                    "print('driver-ran')"
                     % str(CLI))
             proc = subprocess.run([sys.executable, "-c", code], env=env,
                                   capture_output=True, text=True)

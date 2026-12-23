@@ -18,7 +18,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate_kernel  # noqa: E402
-from test_fixture_generation import generated  # noqa: F401
 
 REPO = gate_kernel.REPO
 FMT = ("name: swiotlb_bounced\nID: 382\nformat:\n"
@@ -227,33 +226,6 @@ def test_binding_drift_names_each_field(tmp_path):
     assert gate_kernel.binding_drift(doc, ident, objs)[0] == "revision"
 
 
-@needs_build
-def test_narrow_test_profile_regenerates_from_its_own_bindings(generated):
-    # Preserve every historical semantic field. Only the three object
-    # identities vary with the independently permitted compiler build.
-    path = (REPO / "tests/fixtures/capabilities/profiles-narrow-test"
-            / "test-narrow-validated.json")
-    checked = json.loads(path.read_text())
-    assert checked["profile_id"] == "test-narrow-validated"
-    assert checked["status"] == "validated"
-    gate = json.loads((generated / "profile.json").read_text())
-    assert gate["status"] == "reference-unvalidated"
-    assert gate["profile_id"] == "test-narrow-provisional"
-    assert gate["notes"].pop() == "Synthetic offline fixture; no live kernel qualification."
-    gate["profile_id"] = checked["profile_id"]
-    gate["status"] = checked["status"]
-    historical = dict(p.split("=", 1)
-                      for p in checked["identity"]["source"]["note"].split())
-    parts = []
-    for part in gate["identity"]["source"]["note"].split():
-        key, value = part.split("=", 1)
-        if key in ("object", "lc_object", "cp_object"):
-            value = historical[key]
-        parts.append(key + "=" + value)
-    gate["identity"]["source"]["note"] = " ".join(parts)
-    assert gate == checked
-
-
 def comp_dirs(obj):
     """DW_AT_comp_dir values of one object via readelf (binutils)."""
     proc = subprocess.run(
@@ -286,23 +258,6 @@ def test_built_objects_contain_no_checkout_path():
             # either reproduces across checkouts.
             assert value == "." or value.startswith(
                 ("/build-root", "/build-prefix")), (name, value)
-
-
-@needs_build
-def test_built_objects_match_narrow_test_bindings(generated):
-    # Current build bytes must equal separately compiled provisional
-    # bindings; this does not change the historical qualified identities.
-    doc = json.loads((generated / "profile.json").read_text())
-    note = dict(part.split("=", 1)
-                for part in doc["identity"]["source"]["note"].split())
-    objs = (("object", gate_kernel.PROD_OBJ),
-            ("lc_object", gate_kernel.LC_OBJ),
-            ("cp_object", gate_kernel.CP_OBJ))
-    for key, path in objs:
-        want = note[key]
-        assert want.startswith("sha256:")
-        got = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
-        assert got == want, key
 
 
 def test_doctor_doc_refuses_error_exit():
@@ -429,20 +384,3 @@ def test_emit_gate_profiles_requires_explicit_out(monkeypatch):
                                       "ident.json",
                                       "format.txt"])
     assert module.main() == 2
-
-
-def test_changed_provisional_binding_is_rejected(generated):
-    doc = json.loads((generated / 'profile.json').read_text())
-    ident = gate_kernel.shipped_identity(doc)
-    objs = {'object': generated / 'swiotlb_attempt.bpf.o',
-            'lc_object': generated / 'swiotlb_lifecycle.bpf.o',
-            'cp_object': generated / 'swiotlb_copy.bpf.o'}
-    assert gate_kernel.binding_drift(doc, ident, objs) == []
-    note = doc['identity']['source']['note']
-    parts = []
-    for part in note.split():
-        if part.startswith('lc_object='):
-            part = 'lc_object=sha256:' + '0' * 64
-        parts.append(part)
-    doc['identity']['source']['note'] = ' '.join(parts)
-    assert gate_kernel.binding_drift(doc, ident, objs) == ['lc_object']

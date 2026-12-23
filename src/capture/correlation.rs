@@ -15,8 +15,6 @@
 //!   Repeat or unknown releases stay unpaired; retired tombstones
 //!   are a bounded ring, so references older than retained
 //!   evidence stay uncertain instead of borrowing certainty.
-//! - Observer cpu/pid/tgid/comm is execution context and never
-//!   enters a pairing key.
 //! - Hook names map to address namespaces through the admitted
 //!   profile table only. Events from unadmitted hooks stay
 //!   unpaired.
@@ -1451,23 +1449,6 @@ mod tests {
             .unwrap();
         let late = reg.normalize(copy("op1", "", "h", 3), "ring").unwrap();
         assert!(!paired(&late));
-    }
-
-    #[test]
-    fn interrupt_context_not_origin() {
-        let mut reg = CorrelationRegistry::new();
-        reg.admit_hook("h", "iova").unwrap();
-        let mut a = attempt("op1", "d1", "h", 1);
-        a.has_observer = true;
-        a.has_pid = true;
-        a.pid = 11;
-        reg.normalize(a, "ring").unwrap();
-        let mut m = map("op1", true, "m1", "h", 2);
-        m.has_observer = true;
-        m.has_pid = true;
-        m.pid = 99;
-        let out = reg.normalize(m, "ring").unwrap();
-        assert!(paired(&out));
     }
 
     #[test]

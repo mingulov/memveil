@@ -291,6 +291,30 @@ fn report_checkpoint_recovery_exits() {
 }
 
 #[test]
+fn report_checkpoint_recovery_json_counts_the_prefix_only() {
+    // The fixture holds 3 events in 1155 bytes and 200 bytes after them.
+    let dir = checkpoint_capture_dir("json");
+    for extra in [
+        &["--allow-partial"][..],
+        &["--allow-partial", "--strict"][..],
+    ] {
+        let mut flags = vec!["--format", "json"];
+        flags.extend(extra);
+        let out = run_report(&bin(), &flags, &dir);
+        assert_eq!(out.status.code(), Some(4));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains(concat!(
+            r#""integrity": {"status": "checkpoint_prefix", "verified_bytes": "1155", "#,
+            r#""verified_events": "3", "unverified_bytes": "200", "commitment": "verified"}"#,
+        )));
+        assert!(text.contains(r#""name": "partial_unknown_loss""#));
+        assert!(text.contains(r#"{"name": "bounce_attempts", "value": "3","#));
+        assert!(text.contains(r#"{"name": "requested_bounce_bytes", "value": "9216","#));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn report_long_lived_flag_sensitive() {
     let dir = lifecycle("open-at-end");
     let plain = run_report(&bin(), &[], &dir);
@@ -673,7 +697,7 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const TOP_VERB_HELP: &str = r#"usage: memveil top [--interval DURATION] [--device NAME]
        [--refresh-range START:END] [--no-wait]
-       [--strict] [--compact] [--full] [--long-lived-after DURATION]
+       [--strict] [--full] [--long-lived-after DURATION]
        [--allow-partial] [--max-line-bytes N]
        [--max-session-bytes N] [--max-events-bytes N] DIR
    or: memveil top DIR --compare-at DURATION [--allow-partial]
@@ -686,7 +710,7 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
        [--journal-profile ID|PATH]
        [--host-object PATH] [--host-profile ID|PATH]
        [--interval DURATION] [--device NAME]
-       [--strict] [--compact] [--full] [--long-lived-after DURATION]
+       [--strict] [--full] [--long-lived-after DURATION]
 
 Only mapping-lifecycle and copy-actual imply attempt-trace.
 Journal-only uses no attempts. The journal rejects --device.
@@ -732,6 +756,8 @@ Diagnostics go to stderr.
                     analysis still covers the whole capture.
                     Blocks name the active filter; a filter
                     matching no device warns once.
+                    Refresh headlines stay global; the
+                    final block honors the filter.
   --long-lived-after DURATION
                     enable the informational long-lived
                     finding past this open age. Replay also
@@ -740,10 +766,6 @@ Diagnostics go to stderr.
   --strict          exit 4 unless the final verdict is
                     complete (live mode also runs the
                     collection strictly).
-  --compact         accepted for compatibility; refreshes
-                    already print the short headlines block.
-                    Combines with --device: headlines stay
-                    global, the final block honors the filter.
   --full            print the full report per refresh
                     instead of the short headlines block.
 
@@ -1073,11 +1095,19 @@ fn top_hostile_filter_stays_escaped() {
 }
 
 #[test]
-fn top_compact_blocks() {
-    // --compact is the default now: headlines per refresh, the
-    // full report as the final block.
+fn top_compact_is_a_usage_error() {
+    let out = run_top(&bin(), &["--compact"], &lifecycle("lifecycle-nested"));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("unknown option: --compact"), "{err}");
+}
+
+#[test]
+fn top_default_blocks() {
+    // Headlines per refresh, the full report as the final block.
     let dir = lifecycle("lifecycle-nested");
-    let out = run_top(&bin(), &["--compact"], &dir);
+    let out = run_top(&bin(), &[], &dir);
     assert_eq!(out.status.code(), Some(0));
     let text = String::from_utf8_lossy(&out.stdout);
     let blocks: Vec<&str> = text
@@ -1094,8 +1124,6 @@ fn top_compact_blocks() {
     assert!(!blocks[0].contains("metrics ("));
     assert!(blocks[1].contains("memveil report "));
     assert!(blocks[1].contains("metrics ("));
-    let plain = run_top(&bin(), &[], &dir);
-    assert_eq!(plain.stdout, out.stdout);
 }
 
 #[test]
@@ -1221,7 +1249,6 @@ fn top_bytes_equal_mojo_over_fixtures() {
         (&nested, vec!["--device", "dev-1"]),
         (&nested, vec!["--device", "testdev0"]),
         (&nested, vec!["--device", "nope"]),
-        (&nested, vec!["--compact"]),
         (&nested, vec!["--strict"]),
         (&nested, vec!["--long-lived-after", "1s"]),
         (&open, vec![]),
@@ -1416,7 +1443,6 @@ fn task2_errors_equal_mojo() {
         vec!["top", "--interval", "nope", nested.as_str()],
         vec!["top", "--nope", nested.as_str()],
         vec!["top", "--long-lived-after", "0s", nested.as_str()],
-        vec!["top", "--compact", "--device", "d", nested.as_str()],
         vec!["top", "--max-events-bytes", "64", nested.as_str()],
         vec!["top", "--max-line-bytes", "99999999", nested.as_str()],
         vec!["top", nested.as_str(), "--output", "o"],

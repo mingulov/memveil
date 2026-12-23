@@ -77,20 +77,6 @@
         }
       }
     },
-    "observer_context": {
-      "type": "object",
-      "required": ["relation"],
-      "additionalProperties": false,
-      "description": "Execution context only, unless a separate adapter proves ownership.",
-      "properties": {
-        "cpu": {"type": "integer", "minimum": 0, "maximum": 1048575},
-        "pid": {"type": "integer", "minimum": 0, "maximum": 4194304},
-        "tgid": {"type": "integer", "minimum": 0, "maximum": 4194304},
-        "comm": {"type": "string", "maxLength": 64},
-        "cgroup_id": {"$ref": "#/$defs/opaque_id"},
-        "relation": {"const": "execution_context_only"}
-      }
-    },
     "data": {
       "type": "object",
       "description": "Kind-specific payload; constrained by the kind below."

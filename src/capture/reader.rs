@@ -280,19 +280,17 @@ impl CaptureReader {
                 message: format!("line {lineno}: final record lacks trailing newline"),
             });
         }
-        if self.session.has_integrity {
-            if ev.seq != self.integrity.line_count {
-                return Err(ReadError {
-                    code: READ_INVALID,
-                    line_no: lineno,
-                    message: "capture integrity: sequence mismatch".to_string(),
-                });
-            }
-            if let Some(kind) = integrity_kind_index(&ev.kind) {
-                self.integrity.kinds[kind] += 1;
-            }
-            self.integrity.line_count += 1;
+        if ev.seq != self.integrity.line_count {
+            return Err(ReadError {
+                code: READ_INVALID,
+                line_no: lineno,
+                message: "capture integrity: sequence mismatch".to_string(),
+            });
         }
+        if let Some(kind) = integrity_kind_index(&ev.kind) {
+            self.integrity.kinds[kind] += 1;
+        }
+        self.integrity.line_count += 1;
         self.prev_seq = ev.seq;
         self.has_prev = true;
         self.pending.clear();
@@ -482,9 +480,7 @@ impl CaptureReader {
         }
         self.pos = 0;
         self.end = got as usize;
-        if self.session.has_integrity {
-            self.hash.update(&self.chunk[..got as usize]);
-        }
+        self.hash.update(&self.chunk[..got as usize]);
         Ok(())
     }
 
@@ -766,41 +762,39 @@ impl CaptureReader {
     /// dangling sync reference. A dangling reference while the session
     /// claims complete correlation contradicts the capture and refuses.
     fn finish_checks(&mut self) -> Result<(), ReadError> {
-        if self.session.has_integrity {
-            let expected = self.session.integrity.clone();
-            if self.total as u64 != expected.events_bytes {
+        let expected = self.session.integrity.clone();
+        if self.total as u64 != expected.events_bytes {
+            return Err(ReadError {
+                code: READ_INVALID,
+                line_no: 0,
+                message: "capture integrity: events_bytes mismatch".to_string(),
+            });
+        }
+        if self.integrity.line_count != expected.line_count {
+            return Err(ReadError {
+                code: READ_INVALID,
+                line_no: 0,
+                message: "capture integrity: line_count mismatch".to_string(),
+            });
+        }
+        for i in 0..INTEGRITY_KIND_COUNT {
+            if self.integrity.kinds[i] != expected.kinds[i] {
                 return Err(ReadError {
                     code: READ_INVALID,
                     line_no: 0,
-                    message: "capture integrity: events_bytes mismatch".to_string(),
+                    message: format!(
+                        "capture integrity: kind count mismatch: {}",
+                        integrity_kind(i)
+                    ),
                 });
             }
-            if self.integrity.line_count != expected.line_count {
-                return Err(ReadError {
-                    code: READ_INVALID,
-                    line_no: 0,
-                    message: "capture integrity: line_count mismatch".to_string(),
-                });
-            }
-            for i in 0..INTEGRITY_KIND_COUNT {
-                if self.integrity.kinds[i] != expected.kinds[i] {
-                    return Err(ReadError {
-                        code: READ_INVALID,
-                        line_no: 0,
-                        message: format!(
-                            "capture integrity: kind count mismatch: {}",
-                            integrity_kind(i)
-                        ),
-                    });
-                }
-            }
-            if self.hash.copy_finish() != expected.events_sha256 {
-                return Err(ReadError {
-                    code: READ_INVALID,
-                    line_no: 0,
-                    message: "capture integrity: events_sha256 mismatch".to_string(),
-                });
-            }
+        }
+        if self.hash.copy_finish() != expected.events_sha256 {
+            return Err(ReadError {
+                code: READ_INVALID,
+                line_no: 0,
+                message: "capture integrity: events_sha256 mismatch".to_string(),
+            });
         }
         if self.session.has_commitment {
             // The writer and the verifier share the canonical
@@ -864,7 +858,7 @@ impl CaptureReader {
                 message: e.to_string(),
             });
         }
-        self.integrity_verified = self.session.has_integrity;
+        self.integrity_verified = true;
         Ok(())
     }
 
@@ -1193,8 +1187,7 @@ fn read_capture_os_inner(
         }
     };
     if recover {
-        if !session.has_integrity
-            || session.finalized
+        if session.finalized
             || !session.has_checkpoint_generation
             || session.end_reason != "checkpoint"
         {
@@ -1211,7 +1204,7 @@ fn read_capture_os_inner(
                 message: "checkpoint prefix exceeds events file".to_string(),
             });
         }
-    } else if session.has_integrity && !session.finalized {
+    } else if !session.finalized {
         return Err(ReadError {
             code: READ_INVALID,
             line_no: 0,
@@ -1665,6 +1658,7 @@ mod tests {
     #[test]
     fn reader_unavailable_dangling_ok() {
         let mut r = CaptureReader::new();
+        r.session.integrity.events_sha256 = sha256_hex(b"");
         r.session.q_correlation.status = "unavailable".to_string();
         r.note_copy_ref("lc-9", 8);
         r.note_sync_ref("lc-10", 9);
@@ -1771,6 +1765,7 @@ mod tests {
     #[test]
     fn reader_ref_dedup() {
         let mut r = CaptureReader::new();
+        r.session.integrity.events_sha256 = sha256_hex(b"");
         r.note_copy_ref("m1", 5);
         r.note_copy_ref("m1", 7);
         r.note_sync_ref("m1", 9);
@@ -2346,7 +2341,9 @@ mod tests {
 
     #[test]
     fn recovery_corrupt_prefix_never_salvages() {
+        // No commitment: only the named mutation may cause the refusal.
         let kinds = [
+            "none",
             "digest",
             "literal",
             "identity",
@@ -2362,6 +2359,7 @@ mod tests {
             session.end_reason = "checkpoint".to_string();
             session.has_checkpoint_generation = true;
             session.checkpoint_generation = 1;
+            session.has_commitment = false;
             if mutation == "digest" {
                 session.integrity.events_sha256 = "f".repeat(64);
             } else if mutation == "identity" {
@@ -2398,6 +2396,10 @@ mod tests {
                     }
                     Err(e) => got_code = e.code,
                 }
+                if mutation == "none" && allow {
+                    assert_eq!(got_code, 0, "the unchanged prefix recovers");
+                    continue;
+                }
                 assert!(
                     got_code == READ_INVALID || got_code == READ_PARSE,
                     "mutation={mutation} allow={allow}: code={got_code}"
@@ -2408,7 +2410,7 @@ mod tests {
 
     #[test]
     fn recovery_invalid_prefix_and_generation() {
-        for spelling in ["0", "01"] {
+        for spelling in ["1", "0", "01"] {
             let original = fixture_bytes("reader/sealed-complete/session.json");
             let raw = fixture_bytes("reader/sealed-complete/events.ndjson");
             let mut session = parse_session(&original).expect("sealed parses");
@@ -2416,6 +2418,7 @@ mod tests {
             session.end_reason = "checkpoint".to_string();
             session.has_checkpoint_generation = true;
             session.checkpoint_generation = 1;
+            session.has_commitment = false;
             // Neither spelling is a valid generation; rewrite at text level.
             // Canonical encode spells `"key":"value"` with no space.
             let encoded = encode_session(&session).expect("encode").replacen(
@@ -2436,6 +2439,10 @@ mod tests {
                 }
                 Err(e) => got_code = e.code,
             }
+            if spelling == "1" {
+                assert_eq!(got_code, 0, "the control recovers");
+                continue;
+            }
             assert!(
                 got_code == READ_INVALID || got_code == READ_PARSE,
                 "spelling={spelling}: code={got_code}"
@@ -2449,6 +2456,7 @@ mod tests {
         session.end_reason = "checkpoint".to_string();
         session.has_checkpoint_generation = true;
         session.checkpoint_generation = 1;
+        session.has_commitment = false;
         let encoded = encode_session(&session).expect("encode");
         let tmp = TestDir::create("memveil-ckpt").expect("mkdtemp");
         std::fs::write(tmp.path().join("checkpoint.json"), encoded.as_bytes()).expect("ckpt");
@@ -2466,6 +2474,81 @@ mod tests {
             got_code == READ_INVALID || got_code == READ_PARSE,
             "short events: code={got_code}"
         );
+    }
+
+    /// Bytes this thread has asked `read` and `pread` for.
+    fn thread_rchar() -> u64 {
+        std::fs::read_to_string("/proc/thread-self/io")
+            .expect("thread io accounting")
+            .lines()
+            .find_map(|line| line.strip_prefix("rchar: "))
+            .and_then(|value| value.parse().ok())
+            .expect("rchar line")
+    }
+
+    #[test]
+    fn recovery_never_reads_the_unverified_suffix() {
+        let (tmp, raw) = checkpoint_case(b"");
+        let suffix: u64 = 8 << 20;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(tmp.path().join("events.ndjson"))
+            .and_then(|f| f.set_len(raw.len() as u64 + suffix))
+            .expect("sparse suffix");
+        let before = thread_rchar();
+        let mut r = read_capture(tmp.as_str(), true, default_limits()).expect("recover");
+        drain(&mut r).expect("drain prefix");
+        let read = thread_rchar() - before;
+        assert_eq!(r.unverified_bytes, suffix);
+        assert!(read >= raw.len() as u64, "the prefix reads are counted");
+        assert!(read < suffix / 2, "read {read} bytes");
+    }
+
+    #[test]
+    fn recovery_allows_another_reader() {
+        let (tmp, _) = checkpoint_case(b"");
+        let dir = std::fs::File::open(tmp.path()).expect("dir");
+        // SAFETY: live directory descriptor, closed on drop.
+        let rc = unsafe {
+            libc::flock(
+                std::os::fd::AsRawFd::as_raw_fd(&dir),
+                libc::LOCK_SH | libc::LOCK_NB,
+            )
+        };
+        assert_eq!(rc, 0);
+        let mut r = read_capture(tmp.as_str(), true, default_limits()).expect("shared");
+        assert_eq!(drain(&mut r).expect("drain").len(), 3);
+    }
+
+    #[test]
+    fn recovery_refuses_entries_replaced_while_reading() {
+        for name in ["directory", "checkpoint.json", "events.ndjson"] {
+            let (tmp, _) = checkpoint_case(b"");
+            let mut r = read_capture(tmp.as_str(), true, default_limits()).expect("recover");
+            let target = if name == "directory" {
+                tmp.path().to_path_buf()
+            } else {
+                tmp.path().join(name)
+            };
+            let mut displaced = target.clone().into_os_string();
+            displaced.push(".displaced");
+            std::fs::rename(&target, &displaced).expect("displace");
+            if name == "directory" {
+                std::fs::create_dir(&target).expect("new dir");
+            } else {
+                std::fs::write(&target, b"foreign evidence").expect("foreign");
+            }
+            let err = drain(&mut r).expect_err("replacement refuses");
+            assert_eq!(err.code, READ_INVALID, "{name}: {}", err.message);
+            assert!(
+                err.message.contains("during recovery"),
+                "{name}: {}",
+                err.message
+            );
+            if name == "directory" {
+                std::fs::remove_dir_all(&displaced).expect("remove displaced");
+            }
+        }
     }
 
     #[test]

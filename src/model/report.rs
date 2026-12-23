@@ -160,7 +160,7 @@ impl Default for Report {
     fn default() -> Self {
         Self {
             integrity_context: "capture".to_string(),
-            integrity_status: "legacy_unverified".to_string(),
+            integrity_status: "unverified".to_string(),
             commitment_status: String::new(),
             unverified_bytes: 0,
             verified_bytes: 0,
@@ -441,7 +441,7 @@ pub fn apply_integrity(rep: &mut Report, verified: bool, bytes: u64, events: u64
         rep.verified_events = events;
         return;
     }
-    rep.integrity_status = "legacy_unverified".to_string();
+    rep.integrity_status = "unverified".to_string();
     rep.verified_bytes = 0;
     rep.verified_events = 0;
     demote_integrity(rep, "Capture integrity unverified; ");
@@ -483,7 +483,7 @@ mod tests {
     fn report_defaults_echo_unverified_capture() {
         let r = Report::default();
         assert_eq!(r.integrity_context, "capture");
-        assert_eq!(r.integrity_status, "legacy_unverified");
+        assert_eq!(r.integrity_status, "unverified");
         assert_eq!(r.unverified_bytes, 0);
         assert_eq!(r.verified_bytes, 0);
         assert_eq!(r.verified_events, 0);
@@ -886,7 +886,7 @@ mod tests {
         r.metrics.push(m);
         r.metrics.push(m2);
         apply_integrity(&mut r, false, 0, 0);
-        assert_eq!(r.integrity_status, "legacy_unverified");
+        assert_eq!(r.integrity_status, "unverified");
         assert_eq!(r.verified_bytes, 0);
         assert_eq!(r.verified_events, 0);
         assert_eq!(r.verdict.name, "partial_unknown_loss");

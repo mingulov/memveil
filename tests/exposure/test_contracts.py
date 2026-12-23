@@ -492,50 +492,15 @@ def source_bounds_valid(source):
     return True
 
 
-def observer_context_valid(value):
-    """True when a legacy observer context keeps its schema shape.
-
-    The relation is fixed; cpu, pid, tgid, comm and cgroup_id are
-    optional bounded leaves. Only legacy lines carry one.
-    """
-    try:
-        if not isinstance(value, dict):
-            return False
-        allowed = {"cpu", "pid", "tgid", "comm", "cgroup_id",
-                   "relation"}
-        if set(value.keys()) - allowed:
-            return False
-        if value.get("relation") != "execution_context_only":
-            return False
-        for field, limit in (("cpu", 1048575), ("pid", 4194304),
-                             ("tgid", 4194304)):
-            if field in value:
-                number = value[field]
-                if not is_bare_int(number):
-                    return False
-                if not 0 <= number <= limit:
-                    return False
-        if "comm" in value:
-            comm = value["comm"]
-            if not isinstance(comm, str) or len(comm) > 64:
-                return False
-        if "cgroup_id" in value:
-            check_opaque_id(value["cgroup_id"], "cgroup_id")
-    except (AssertionError, KeyError, TypeError):
-        return False
-    return True
-
-
 def event_envelope_valid(event, contract):
     """True when one event envelope keeps its canonical shape.
 
-    The seven envelope keys are present with nothing unknown,
-    except that a legacy line may carry a validated observer
-    context; the version is the session's contract, the timestamp
-    is a canonical u64, and the source carries its five string
-    leaves within their bounds with frozen labels. Sequence and
-    session checks stay with the seal loop, as in Rust; the caller
-    owns kind membership.
+    The seven envelope keys are present with nothing unknown; the
+    version is the session's contract, the timestamp is a
+    canonical u64, and the source carries its five string leaves
+    within their bounds with frozen labels. Sequence and session
+    checks stay with the seal loop, as in Rust; the caller owns
+    kind membership.
     """
     try:
         if not isinstance(event, dict):
@@ -549,11 +514,7 @@ def event_envelope_valid(event, contract):
         elif contract == LEGACY_CONTRACT:
             if event.get("schema_version") not in LEGACY_LINE_VERSIONS:
                 return False
-            allowed = set(ENVELOPE_FIELDS) | {"observer_context"}
-            if keys - allowed or not set(ENVELOPE_FIELDS) <= keys:
-                return False
-            if "observer_context" in event and not observer_context_valid(
-                    event["observer_context"]):
+            if keys != set(ENVELOPE_FIELDS):
                 return False
         else:
             return False
@@ -3421,34 +3382,15 @@ def test_incomplete_required_evidence_yields_incomplete():
         "partial source with usable quality still satisfies"
 
 
-def test_legacy_observer_context_validated():
-    context = {"cpu": 3, "pid": 100, "tgid": 100, "comm": "memveil",
-               "cgroup_id": "cgroup-1",
-               "relation": "execution_context_only"}
-    snapshot = resealed_snapshot_lines(
-        load("legacy_sealed.json"),
-        lambda event: event.update(
-            observer_context=json.loads(json.dumps(context))), 0)
-    jsonschema.validate(json.loads(snapshot["event_lines"][0]),
-                        load_schema("event-v0.1.1.schema.json"))
-    assert seal_verified(snapshot), "legacy context must verify"
+def test_observer_context_refused():
+    context = {"comm": "memveil", "relation": "execution_context_only"}
     bad = resealed_snapshot_lines(
         load("legacy_sealed.json"),
-        lambda event: event.update(
-            observer_context={"relation": "owner"}), 0)
+        lambda event: event.update(observer_context=dict(context)), 0)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(json.loads(bad["event_lines"][0]),
                             load_schema("event-v0.1.1.schema.json"))
-    assert not seal_verified(bad), \
-        "bad legacy context must fail the seal"
-    modern = resealed_marker_event(
-        lambda event: event.update(
-            observer_context=json.loads(json.dumps(context))))
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(json.loads(modern["event_lines"][2]),
-                            load_schema("event-v0.3.0.schema.json"))
-    assert not seal_verified(modern), \
-        "0.3.0 line with observer context must fail the seal"
+    assert not seal_verified(bad), "a process name must fail the seal"
 
 
 def test_persisted_shape_refusals_refused():

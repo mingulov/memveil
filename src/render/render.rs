@@ -147,14 +147,6 @@ mod tests {
             assert!(!blob.contains(&0x1b), "no ESC in {name}");
             assert!(!blob.contains(&0x07), "no BEL in {name}");
             assert!(!blob.contains(&0x7f), "no DEL in {name}");
-            assert!(
-                !blob.windows(13).any(|w| w == b"MV-CANARY-COMM"),
-                "no observer context in {name}"
-            );
-            assert!(
-                !blob.windows(10).any(|w| w == b"plain-comm"),
-                "no plain observer context in {name}"
-            );
         }
         assert!(text.contains("MV-CANARY-DRIVER-L1\\nL2"));
         assert!(!text.contains("\x1b[2J"));

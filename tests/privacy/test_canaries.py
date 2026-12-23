@@ -6,8 +6,8 @@ Replays the privacy-canary capture (control bytes, terminal
 sequences, and markdown-active punctuation in every
 metadata-text channel) through report in all formats plus
 top. No output may carry a raw ESC/BEL/DEL byte or a raw
-control newline inside a rendered field; observer context
-never renders at all; opaque identities refuse canary
+control newline inside a rendered field; an event carrying
+process names is refused; opaque identities refuse canary
 punctuation at parse. Exits nonzero on the first failure.
 """
 
@@ -56,9 +56,6 @@ def main():
         check("no-esc-%s" % name, b"\x1b" not in blob)
         check("no-bel-%s" % name, b"\x07" not in blob)
         check("no-del-%s" % name, b"\x7f" not in blob)
-        # Observer context is execution context: it never renders.
-        check("no-comm-%s" % name, b"MV-CANARY-COMM" not in blob)
-        check("no-plain-comm-%s" % name, b"plain-comm" not in blob)
 
     # The driver canary's controls render neutralized in text.
     text = outputs["text"].decode("utf-8")
@@ -102,6 +99,16 @@ def main():
         check("opaque-refuses", p.returncode == 2,
               "exit %d" % p.returncode)
         check("opaque-silent", p.stdout == b"")
+        named = line.replace('"data":', '"observer_context": {"comm": '
+                             '"MV-CANARY-COMM", "relation": '
+                             '"execution_context_only"}, "data":')
+        check("comm-injected", named != line)
+        with open(os.path.join(tmp, "events.ndjson"), "w") as fh:
+            fh.write(named)
+        p = run(["report", tmp])
+        check("comm-refuses", p.returncode == 2, "exit %d" % p.returncode)
+        check("comm-silent", p.stdout == b"")
+        check("comm-not-echoed", b"MV-CANARY-COMM" not in p.stderr)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

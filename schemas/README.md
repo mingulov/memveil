@@ -269,8 +269,6 @@ schemas and any incompatible change requires the documented version policy:
   not break the major version.
 - `source.correlation` is `direct` or `unpaired`. No weaker in-between
   strength is representable in 0.1.0.
-- `observer_context.cpu/pid/tgid` are bounded JSON integers, not decimal
-  strings, because they are identifiers outside the u64 measurement class.
 - `pool_sample.unit` is `bytes` or `unknown`; unknown units disable ratio
   rules. Wider unit vocabularies need a minor version with reader rules.
 - `capture.end_reason` enumerates `duration`, `size_limit`, `signal`,

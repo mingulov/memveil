@@ -109,8 +109,7 @@ Reports expose the integrity status `verified` or `checkpoint_prefix`, plus
 canonical `verified_bytes` and `verified_events` strings. Text, Markdown and
 JSON explain the status. Recovery emits `checkpoint_prefix` and
 `unverified_bytes` for the excluded suffix, and no evidence channel of a
-recovered prefix is `complete`. The report schemas also define
-`legacy_unverified`; no accepted capture produces it. Verified integrity is
+recovered prefix is `complete`. Verified integrity is
 necessary but never sufficient for complete evidence: detail, aggregate,
 correlation, baseline and terminal quality stay independent. Unknown is not
 zero, and finalized is not settled.

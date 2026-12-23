@@ -67,7 +67,6 @@ def main():
     for branch in event['allOf']:
         if branch['if']['properties']['kind']['const'] == 'transition_result':
             branch['then']['properties']['data'] = data
-            branch['then']['properties']['observer_context'] = False
     data['allOf'] = [
         {'if': {'properties': {'direction': {'const': 'decrypt'}}},
          'then': {'properties': {'requested_state': {'const': 'shared'}}},

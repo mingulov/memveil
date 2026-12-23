@@ -26,8 +26,6 @@ use super::validate::{ValidationError, check_bounded_text, checked_add};
 pub const EVENT_SCHEMA_VERSION: &str = "0.1.2";
 /// Previous event-line schema version, still accepted per record.
 pub const EVENT_SCHEMA_VERSION_PREV: &str = "0.1.1";
-pub(crate) const MAX_CPU: i64 = 1048575;
-pub(crate) const MAX_PID: i64 = 4194304;
 
 /// One bounce-attempt observation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -276,28 +274,6 @@ pub struct Event {
     pub source_measurement: String,
     /// Correlation enum.
     pub source_correlation: String,
-    /// True when an observer block was present.
-    pub has_observer: bool,
-    /// True when a CPU was reported.
-    pub has_cpu: bool,
-    /// Observing CPU; zero unless `has_cpu`.
-    pub cpu: i64,
-    /// True when a PID was reported.
-    pub has_pid: bool,
-    /// Observing PID; zero unless `has_pid`.
-    pub pid: i64,
-    /// True when a TGID was reported.
-    pub has_tgid: bool,
-    /// Observing TGID; zero unless `has_tgid`.
-    pub tgid: i64,
-    /// True when a command name was reported.
-    pub has_comm: bool,
-    /// Command name; empty unless `has_comm`.
-    pub comm: String,
-    /// True when a cgroup token was reported.
-    pub has_cgroup_id: bool,
-    /// Cgroup token; empty unless `has_cgroup_id`.
-    pub cgroup_id: String,
     /// Bounce-attempt payload.
     pub bounce: BounceAttempt,
     /// Mapping-result payload.
@@ -1363,97 +1339,6 @@ pub(crate) fn parse_source(scan: &mut Scanner, out: &mut Event) -> Result<(), Va
     Ok(())
 }
 
-/// Parse one observer-context object into the event header fields.
-pub(crate) fn parse_observer(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
-    scan.begin_object("observer_context")?;
-    let mut has_cpu = false;
-    let mut has_pid = false;
-    let mut has_tgid = false;
-    let mut has_comm = false;
-    let mut has_cgroup = false;
-    let mut has_relation = false;
-    if !object_is_empty(scan, "observer_context")? {
-        loop {
-            scan.skip_ws();
-            let key = scan.parse_string("observer_context")?;
-            expect_colon(scan, "observer_context")?;
-            if key == "cpu" {
-                if has_cpu {
-                    return Err(ValidationError::new("observer.cpu", "duplicate"));
-                }
-                scan.skip_ws();
-                let v = scan.parse_int("observer.cpu")?;
-                if !(0..=MAX_CPU).contains(&v) {
-                    return Err(ValidationError::new("observer.cpu", "out of range"));
-                }
-                out.cpu = v;
-                out.has_cpu = true;
-                has_cpu = true;
-            } else if key == "pid" {
-                if has_pid {
-                    return Err(ValidationError::new("observer.pid", "duplicate"));
-                }
-                scan.skip_ws();
-                let v = scan.parse_int("observer.pid")?;
-                if !(0..=MAX_PID).contains(&v) {
-                    return Err(ValidationError::new("observer.pid", "out of range"));
-                }
-                out.pid = v;
-                out.has_pid = true;
-                has_pid = true;
-            } else if key == "tgid" {
-                if has_tgid {
-                    return Err(ValidationError::new("observer.tgid", "duplicate"));
-                }
-                scan.skip_ws();
-                let v = scan.parse_int("observer.tgid")?;
-                if !(0..=MAX_PID).contains(&v) {
-                    return Err(ValidationError::new("observer.tgid", "out of range"));
-                }
-                out.tgid = v;
-                out.has_tgid = true;
-                has_tgid = true;
-            } else if key == "comm" {
-                if has_comm {
-                    return Err(ValidationError::new("observer.comm", "duplicate"));
-                }
-                let v = scan.parse_string("observer_context")?;
-                check_bounded_text(&v, 0, 64, "observer.comm")?;
-                out.comm = v;
-                out.has_comm = true;
-                has_comm = true;
-            } else if key == "cgroup_id" {
-                if has_cgroup {
-                    return Err(ValidationError::new("observer.cgroup_id", "duplicate"));
-                }
-                out.cgroup_id = parse_id_field(scan, "observer.cgroup_id")?;
-                out.has_cgroup_id = true;
-                has_cgroup = true;
-            } else if key == "relation" {
-                if has_relation {
-                    return Err(ValidationError::new("observer.relation", "duplicate"));
-                }
-                let v = scan.parse_string("observer_context")?;
-                if v != "execution_context_only" {
-                    return Err(ValidationError::new("observer.relation", "bad const"));
-                }
-                has_relation = true;
-            } else {
-                return Err(ValidationError::new("observer", "unknown observer field"));
-            }
-            if !object_next(scan, "observer_context")? {
-                break;
-            }
-        }
-    }
-    scan.end_object("observer_context")?;
-    if !has_relation {
-        return Err(ValidationError::new("observer_context", "missing field"));
-    }
-    out.has_observer = true;
-    Ok(())
-}
-
 /// Parse one exposure-quality channel object.
 pub(crate) fn parse_fact_channel(
     scan: &mut Scanner,
@@ -1810,7 +1695,6 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
     let mut has_ts = false;
     let mut has_kind = false;
     let mut has_source = false;
-    let mut has_observer = false;
     let mut has_data = false;
     let mut data_span: Option<(usize, usize)> = None;
     if !object_is_empty(&mut scan, "event")? {
@@ -1864,12 +1748,6 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
                 }
                 parse_source(&mut scan, &mut out)?;
                 has_source = true;
-            } else if key == "observer_context" {
-                if has_observer {
-                    return Err(ValidationError::new("observer_context", "duplicate"));
-                }
-                parse_observer(&mut scan, &mut out)?;
-                has_observer = true;
             } else if key == "data" {
                 if has_data {
                     return Err(ValidationError::new("data", "duplicate"));
@@ -1889,18 +1767,6 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
         }
     }
     scan.end_object("event")?;
-    // Envelope contradictions precede completeness: the
-    // 0.3.0 envelope carries no execution-context block
-    // (frozen schema), so a line carrying one is
-    // definitively invalid even when truncated past it.
-    // (Legacy versions keep the block; journal scoping
-    // stays payload-dependent below.)
-    if out.has_observer && has_version && line_version == EXPOSURE_EVENT_VERSION {
-        return Err(ValidationError::new(
-            "observer_context",
-            "forbidden on line version 0.3.0",
-        ));
-    }
     // Fact records exist only on the exposure line
     // version: a legacy-labeled fact kind refuses here
     // (not only in the data arm below) so truncated
@@ -1937,12 +1803,6 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
     let kind = out.kind.clone();
     parse_data_span(&kind, span, &line_version, &mut out)?;
     if out.has_journal {
-        if out.has_observer {
-            return Err(ValidationError::new(
-                "journal",
-                "observer identity forbidden",
-            ));
-        }
         out.journal.to_result(out.ts_ns, 0)?;
     }
     Ok(out)
@@ -1998,7 +1858,6 @@ mod tests {
         assert_eq!(first.source_profile_id, "synthetic-attempts-1");
         assert_eq!(first.source_measurement, "observed");
         assert_eq!(first.source_correlation, "direct");
-        assert!(!first.has_observer);
         assert_eq!(first.bounce.device_id, "dev-1");
         assert_eq!(first.bounce.requested_bytes, 4096);
         assert!(first.bounce.forced);
@@ -2271,30 +2130,29 @@ mod tests {
     }
 
     #[test]
-    fn observer_context_forbidden_on_line_version_030() {
-        // The 0.3.0 envelope carries no execution-context
-        // block (frozen schema): the same observer block
-        // parses on a legacy line and refuses on 0.3.0.
-        let legacy = lines_of(MAPPING_030)[0].to_string();
-        let with_observer = legacy.replacen(
-            ", \"data\":",
-            ", \"observer_context\": {\"cpu\": 3, \"relation\": \"execution_context_only\"}, \"data\":",
-            1,
+    fn observer_context_is_an_unknown_field() {
+        // No version writes process names; an event that carries them is refused.
+        let line = concat!(
+            "{\"schema_version\": \"0.1.2\", \"session_id\": \"s\", \"seq\": \"0\", ",
+            "\"ts_ns\": \"1\", \"kind\": \"marker\", \"source\": {\"hook\": \"h\", ",
+            "\"backend\": \"b\", \"profile_id\": \"p\", \"measurement\": \"observed\", ",
+            "\"correlation\": \"direct\"}, \"observer_context\": ",
+            "{\"comm\": \"x\", \"relation\": \"execution_context_only\"}, ",
+            "\"data\": {\"text\": \"t\"}}"
         );
-        let parsed = parse(&with_observer).expect("legacy observer parses");
-        assert!(parsed.has_observer);
-        let fact = lines_of(MAPPING_030)[1].to_string();
-        let with_observer = fact.replacen(
+        let err = parse_event(line.as_bytes()).unwrap_err();
+        assert_eq!(
+            (err.what.as_str(), err.message.as_str()),
+            ("event", "unknown event field")
+        );
+        let fact = lines_of(MAPPING_030)[1].replacen(
             ", \"data\":",
-            ", \"observer_context\": {\"cpu\": 3, \"relation\": \"execution_context_only\"}, \"data\":",
+            ", \"observer_context\": {\"relation\": \"execution_context_only\"}, \"data\":",
             1,
         );
         assert_eq!(
-            err_of(&with_observer),
-            (
-                "observer_context".to_string(),
-                "forbidden on line version 0.3.0".to_string()
-            )
+            err_of(&fact),
+            ("event".to_string(), "unknown event field".to_string())
         );
     }
 
@@ -2440,14 +2298,6 @@ mod tests {
             err_of(&bounce),
             ("device_id".to_string(), "duplicate".to_string())
         );
-        let line = base.replace(
-            "\"data\": {\"text\": \"t\"}",
-            "\"observer_context\": {\"cpu\": 1, \"cpu\": 2, \"relation\": \"execution_context_only\"}, \"data\": {\"text\": \"t\"}",
-        );
-        assert_eq!(
-            err_of(&line),
-            ("observer.cpu".to_string(), "duplicate".to_string())
-        );
     }
 
     #[test]
@@ -2470,14 +2320,6 @@ mod tests {
         assert_eq!(
             err_of(&copy),
             ("copy".to_string(), "unknown copy field".to_string())
-        );
-        let line = base.replace(
-            "\"data\": {\"text\": \"t\"}",
-            "\"observer_context\": {\"zzz\": 1, \"relation\": \"execution_context_only\"}, \"data\": {\"text\": \"t\"}",
-        );
-        assert_eq!(
-            err_of(&line),
-            ("observer".to_string(), "unknown observer field".to_string())
         );
         let snap = doc(
             "counter_snapshot",
@@ -2520,102 +2362,15 @@ mod tests {
     }
 
     #[test]
-    fn observer_bounds_are_exact() {
-        let base = doc("marker", r#"{"text": "t"}"#);
-        let with = |observer: &str| {
-            base.replace(
-                "\"data\": {\"text\": \"t\"}",
-                &format!("\"observer_context\": {{{observer}}}, \"data\": {{\"text\": \"t\"}}"),
-            )
-        };
-        assert!(!parse(&base).unwrap().has_observer);
-        let event = parse(&with(
-            "\"cpu\": 1048575, \"relation\": \"execution_context_only\"",
-        ))
-        .unwrap();
-        assert!(event.has_observer);
-        assert!(event.has_cpu);
-        assert_eq!(event.cpu, 1048575);
-        assert_eq!(
-            err_of(&with(
-                "\"cpu\": 1048576, \"relation\": \"execution_context_only\""
-            )),
-            ("observer.cpu".to_string(), "out of range".to_string())
-        );
-        assert_eq!(
-            err_of(&with(
-                "\"cpu\": -1, \"relation\": \"execution_context_only\""
-            )),
-            ("observer.cpu".to_string(), "out of range".to_string())
-        );
-        assert!(
-            parse(&with(
-                "\"pid\": 4194304, \"relation\": \"execution_context_only\""
-            ))
-            .is_ok()
-        );
-        assert_eq!(
-            err_of(&with(
-                "\"pid\": 4194305, \"relation\": \"execution_context_only\""
-            )),
-            ("observer.pid".to_string(), "out of range".to_string())
-        );
-        assert_eq!(
-            err_of(&with(
-                "\"tgid\": -1, \"relation\": \"execution_context_only\""
-            )),
-            ("observer.tgid".to_string(), "out of range".to_string())
-        );
-        let event = parse(&with(
-            "\"comm\": \"\", \"relation\": \"execution_context_only\"",
-        ))
-        .unwrap();
-        assert!(event.has_comm);
-        assert_eq!(event.comm, "");
-        let long = "x".repeat(65);
-        assert_eq!(
-            err_of(&with(&format!(
-                "\"comm\": \"{long}\", \"relation\": \"execution_context_only\""
-            ))),
-            ("observer.comm".to_string(), "too long".to_string())
-        );
-        assert_eq!(
-            err_of(&with(
-                "\"cgroup_id\": \"bad id\", \"relation\": \"execution_context_only\""
-            )),
-            (
-                "observer.cgroup_id".to_string(),
-                "ValidationError(what=opaque_id, message=bad character)".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&with("\"cpu\": 1")),
-            ("observer_context".to_string(), "missing field".to_string())
-        );
-        assert_eq!(
-            err_of(&with("\"relation\": \"causal\"")),
-            ("observer.relation".to_string(), "bad const".to_string())
-        );
-    }
-
-    #[test]
     fn integer_and_u64_token_failure_shapes() {
         // Integers fail bare with the cursor offset (Mojo
         // ScanError); u64 tokens wrap under the field.
         let base = doc("marker", r#"{"text": "t"}"#);
-        let with = |observer: &str| {
-            base.replace(
-                "\"data\": {\"text\": \"t\"}",
-                &format!("\"observer_context\": {{{observer}}}, \"data\": {{\"text\": \"t\"}}"),
-            )
-        };
-        let err = parse(&with(
-            "\"cpu\": 01, \"relation\": \"execution_context_only\"",
-        ))
-        .unwrap_err();
-        assert_eq!(err.what, "observer.cpu");
+        let err = parse(&doc("transition_result", r#"{"generation": 01}"#)).unwrap_err();
+        assert_eq!(err.what, "transition.generation");
         assert_eq!(err.message, "leading zero");
-        assert_eq!(err.offset, Some(234));
+        // Span-relative: data re-parses on its own cursor.
+        assert_eq!(err.offset, Some(16));
         let map = |data: &str| doc("map_result", data);
         let err = parse(&map(
             r#"{"operation_id": "op", "success": true, "mapping_id": "m", "return_code": 01, "mapped_bytes": "4", "wire_generation": null, "wire_identity": null}"#,

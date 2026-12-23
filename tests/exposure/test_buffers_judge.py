@@ -153,7 +153,7 @@ def baseline_w2():
         buf(judge.K_EXPORT, INO_A, 1, "born", "tok-1", 1, 100),
         buf(judge.K_FD_INSTALL, INO_A, 2, "alloc-confirmed",
             "tok-1", 1, 120),
-        buf(judge.K_GET, INO_A, 3, "importer-ref", "tok-1", 1,
+        buf(judge.K_GET, INO_A, 3, "ref-get-observed", "tok-1", 1,
             140),
         edge(judge.K_ATTACH, INO_A, 4, "edge-attached-dynamic",
              "tok-9", 150),
@@ -162,7 +162,7 @@ def baseline_w2():
              170),
         edge(judge.K_DETACH, INO_A, 7, "edge-detached", "tok-9",
              180),
-        buf(judge.K_PUT, INO_A, 8, "importer-ref", "tok-1", 1,
+        buf(judge.K_PUT, INO_A, 8, "ref-put-observed", "tok-1", 1,
             190),
         buf(judge.K_RELEASE, INO_A, 9, "released", "tok-1", 1,
             200),
@@ -263,7 +263,7 @@ def baseline_w2s():
         buf(judge.K_EXPORT, INO_A, 1, "born", "tok-1", 1, 100),
         buf(judge.K_FD_INSTALL, INO_A, 2, "alloc-confirmed",
             "tok-1", 1, 120),
-        buf(judge.K_GET, INO_A, 3, "importer-ref", "tok-1", 1,
+        buf(judge.K_GET, INO_A, 3, "ref-get-observed", "tok-1", 1,
             140),
         edge(judge.K_ATTACH, INO_A, 4, "edge-attached",
              "tok-9", 150),
@@ -272,7 +272,7 @@ def baseline_w2s():
              170),
         edge(judge.K_DETACH, INO_A, 7, "edge-detached", "tok-9",
              180),
-        buf(judge.K_PUT, INO_A, 8, "importer-ref", "tok-1", 1,
+        buf(judge.K_PUT, INO_A, 8, "ref-put-observed", "tok-1", 1,
             190),
         buf(judge.K_RELEASE, INO_A, 9, "released", "tok-1", 1,
             200),
@@ -337,9 +337,9 @@ def baseline_w5():
             "tok-1", 1, 120),
         buf(judge.K_MMAP, INO_A, 3, "use-failed", "tok-1", 1,
             140),
-        buf(judge.K_PUT, INO_A, 4, "importer-ref", "tok-1", 1,
+        buf(judge.K_PUT, INO_A, 4, "ref-put-observed", "tok-1", 1,
             200),
-        buf(judge.K_PUT, INO_A, 5, "importer-ref", "tok-1", 1,
+        buf(judge.K_PUT, INO_A, 5, "ref-put-observed", "tok-1", 1,
             300),
     ]
     session = make_session([make_object("tok-1", 1, "live")])
@@ -600,14 +600,11 @@ def test_w6_recycle_passes():
     assert judgment.passed(), judgment.failures
 
 
-def test_w2_preserves_typed_get_put_and_rejects_reversed_legs():
+def test_w2_accepts_typed_get_put_and_rejects_reversed_legs():
     session, facts, witness, oracle, tracefs = baseline_w2()
-    hook_facts = [f for f in facts if f.get("direction") == "importer-ref"]
+    hook_facts = [f for f in facts
+                  if f.get("direction", "").startswith("ref-")]
     assert len(hook_facts) == 2
-    for fact in hook_facts:
-        kind = judge.evidence_parts(fact)[1]
-        fact["direction"] = {judge.K_GET: "ref-get-observed",
-                             judge.K_PUT: "ref-put-observed"}[kind]
     judgment = judge.judge("w2", session, facts, witness, oracle, tracefs)
     assert judgment.passed(), judgment.failures
     hook_facts[0]["direction"], hook_facts[1]["direction"] = (

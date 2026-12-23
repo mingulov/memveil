@@ -1078,19 +1078,7 @@ fn native_ordinary_examples() {
             assert_eq!(stored.session_id, session.session_id);
             let fresh_events = fs::read_to_string(generated.join("events.ndjson")).unwrap();
             let saved_events = fs::read_to_string(checked.join("events.ndjson")).unwrap();
-            // The old sealed fixture exercises backward replay; only this
-            // stricter label should differ in the fresh native capture.
-            if name == BUFFERS {
-                assert_eq!(
-                    fresh_events.replace(
-                        r#""direction":"ref-put-observed""#,
-                        r#""direction":"importer-ref""#
-                    ),
-                    saved_events
-                );
-            } else {
-                assert_eq!(fresh_events, saved_events);
-            }
+            assert_eq!(fresh_events, saved_events);
         }
     }
 }
