@@ -85,11 +85,6 @@ MODULE_PARM_DESC(mv_oracle_scenario,
 		 " 1 nested, 2 noop-sync, 3 clamp, 4 early-return, 5 reuse,"
 		 " 6 sg-cycles, 7 coherent-cycles)");
 
-static bool mv_oracle_sg_lists;
-module_param(mv_oracle_sg_lists, bool, 0444);
-MODULE_PARM_DESC(mv_oracle_sg_lists,
-		 "Map scatter lists of known size instead of a scenario (default off)");
-
 static struct platform_device *mv_pdev;
 static dma_addr_t mv_handle[MV_ORACLE_MAX_OPS];
 static void *mv_cpu[MV_ORACLE_MAX_OPS];
@@ -662,100 +657,6 @@ static void mv_run_coherent_cycles(struct device *dev)
 	}
 }
 
-/* Scatter lists of known size. A list has up to three parts, each a
- * separate array that ends in a link to the next one. The slots after
- * a link hold a length but are no entries: a reader that does not
- * follow the link adds them. parts[0] == 0 asks the kernel allocator,
- * which chains every 128 entries on its own. */
-#define MV_SG_PARTS 3
-#define MV_SG_STRAY 16u
-#define MV_SG_STRAY_LEN 0x100000u
-
-static const struct mv_sg_list {
-	const char *name;
-	unsigned int parts[MV_SG_PARTS];
-	unsigned int nents;
-} mv_sg_lists[] = {
-	{ "flat", { 4 }, 4 },
-	{ "chained", { 1, 4 }, 5 },
-	{ "chained-twice", { 1, 2, 4 }, 7 },
-	{ "flat", { 100 }, 100 },
-	{ "allocator", { 0 }, 300 },
-	{ "allocator", { 0 }, 2048 },
-	{ "allocator", { 0 }, 5000 },
-};
-
-static void mv_run_sg_list(struct device *dev, unsigned int i,
-			   const struct mv_sg_list *list)
-{
-	struct scatterlist *part[MV_SG_PARTS] = { NULL };
-	struct sg_table sgt = { NULL };
-	struct scatterlist *head, *sg;
-	unsigned int k, p, mapped;
-	size_t total = 0;
-	struct page *page;
-
-	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-	if (!page)
-		goto nomem;
-	if (list->parts[0] == 0) {
-		if (sg_alloc_table(&sgt, list->nents, GFP_KERNEL))
-			goto nomem;
-		head = sgt.sgl;
-	} else {
-		for (p = 0; p < MV_SG_PARTS && list->parts[p]; p++) {
-			unsigned int slots = list->parts[p] + 1;
-
-			part[p] = kcalloc(slots + MV_SG_STRAY,
-					  sizeof(*sg), GFP_KERNEL);
-			if (!part[p])
-				goto nomem;
-			sg_init_table(part[p], list->parts[p]);
-			for (k = 0; k < MV_SG_STRAY; k++)
-				part[p][slots + k].length = MV_SG_STRAY_LEN;
-			if (p)
-				sg_chain(part[p - 1],
-					 list->parts[p - 1] + 1, part[p]);
-		}
-		/* Only the last part keeps its end mark. */
-		while (p-- > 1)
-			sg_unmark_end(&part[p - 1][list->parts[p - 1] - 1]);
-		head = part[0];
-	}
-	for_each_sg(head, sg, list->nents, k) {
-		unsigned int len = 512 * (1 + k % 4);
-
-		sg_set_page(sg, page, len, 0);
-		total += len;
-	}
-	mapped = dma_map_sg(dev, head, list->nents, DMA_TO_DEVICE);
-	mv_log("op=%u sg-list shape=%s nents=%u mapped=%u total=%zu", i,
-	       list->name, list->nents, mapped, total);
-	if (mapped)
-		dma_unmap_sg(dev, head, list->nents, DMA_TO_DEVICE);
-	goto out;
-nomem:
-	mv_log("op=%u outcome=failure rc=-ENOMEM", i);
-out:
-	for (p = 0; p < MV_SG_PARTS; p++)
-		kfree(part[p]);
-	if (sgt.sgl)
-		sg_free_table(&sgt);
-	if (page)
-		__free_page(page);
-}
-
-static void mv_run_sg_lists(struct device *dev)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(mv_sg_lists); i++) {
-		if (mv_oracle_delay_ms && i > 0)
-			msleep(mv_oracle_delay_ms);
-		mv_run_sg_list(dev, i, &mv_sg_lists[i]);
-	}
-}
-
 static int __init mv_oracle_init(void)
 {
 	struct device *dev;
@@ -804,10 +705,6 @@ static int __init mv_oracle_init(void)
 		pr_err("mv-oracle: witness pattern selftest failed\n");
 		return -EIO;
 	}
-	if (mv_oracle_sg_lists && mv_oracle_scenario) {
-		pr_err("mv-oracle: scatter lists take no scenario\n");
-		return -EINVAL;
-	}
 	mv_pdev = platform_device_register_simple(MV_ORACLE_DRVNAME, -1,
 						  NULL, 0);
 	if (IS_ERR(mv_pdev))
@@ -823,10 +720,6 @@ static int __init mv_oracle_init(void)
 		mv_size[i] = sizes[i % ARRAY_SIZE(sizes)];
 	}
 
-	if (mv_oracle_sg_lists) {
-		mv_run_sg_lists(dev);
-		mv_nops = 0;
-	} else
 	switch (mv_oracle_scenario) {
 	case 1:
 		mv_run_nested(dev);

@@ -483,22 +483,6 @@ def oracle_without_comments(data):
         data)
 
 
-def oracle_only_adds(archived, current):
-    """True when every archived code line is kept, in order."""
-    rest = iter(oracle_without_comments(current).splitlines())
-    return all(line in rest
-               for line in oracle_without_comments(archived).splitlines())
-
-
-def test_oracle_source_may_only_grow():
-    old = b"int a = 1;\nint b = 2;\n"
-    assert oracle_only_adds(old, old)
-    assert oracle_only_adds(old, b"int a = 1;\nint c;\nint b = 2;\n")
-    assert not oracle_only_adds(old, b"int a = 1;\n")
-    assert not oracle_only_adds(old, b"int a = 1;\nint b = 3;\n")
-    assert not oracle_only_adds(old, b"int b = 2;\nint a = 1;\n")
-
-
 def test_oracle_source_comment_comparison_keeps_literal_and_code():
     old = b'char *s = "/*literal*/"; /* old */\nint x = 1; // previously\n'
     docs = b'char *s = "/*literal*/"; /* updated */\nint x = 1; // revised\n'
@@ -548,8 +532,8 @@ def self_test_green_fixture():
                == hashlib.sha256(archived).hexdigest(),
                "retained source does not match the fixture receipt") and ok
     ok = check("green-fixture-source-code",
-               oracle_only_adds(archived, current),
-               "maintained oracle changed or lost fixture code") and ok
+               oracle_without_comments(archived) == oracle_without_comments(current),
+               "maintained oracle changed outside comments") and ok
     doc = build_guest_inputs(
         "/w/inputs.json",
         {"path": "/w/stress-consume", "sha256": "c" * 64},

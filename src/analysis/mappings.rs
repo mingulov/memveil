@@ -2324,6 +2324,9 @@ mod tests {
     #[test]
     fn a_mapping_of_unknown_size_withholds_every_byte_total() {
         let mut fold: MappingTracker = MappingTracker::new();
+        for (op, device, seq) in [("op-1", "dev-1", 3), ("op-2", "dev-2", 4)] {
+            fold.consume(&attempt(op, device, seq)).unwrap();
+        }
         let mut unsized_map = map("op-1", true, "gen-1", 0, 1000, 1);
         unsized_map.map_result.has_mapped_bytes = false;
         unsized_map.map_result.mapped_bytes_reason = "scatter-list-too-long".to_string();
@@ -2341,6 +2344,12 @@ mod tests {
             assert!(!metric.has_value, "{name} is withheld");
             assert!(metric.notes.contains("1 mapping of unknown size"), "{name}");
         }
+        let of = |device| find(&metrics, "mapped_bytes_total", device);
+        assert!(!of("dev-1").has_value);
+        assert!(of("dev-1").notes.contains("1 mapping of unknown size"));
+        // The other device has only known sizes.
+        assert!(of("dev-2").has_value);
+        assert_eq!(of("dev-2").value, 4096);
         assert_eq!(global(&metrics, "open_mappings").value, 2);
     }
 

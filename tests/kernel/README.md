@@ -27,13 +27,6 @@ The scripted traffic covers four operations (512, 1024, 2048,
 mapping held open until unload to model an open mapping at the
 horizon.
 
-`mv_oracle_sg_lists=1` maps scatter lists of known size instead: flat
-lists, lists chained from two and three arrays, and lists from the
-kernel's own allocator with 300, 2048 and 5000 entries. The log has
-the entry count and the exact byte total of each. The slots after a
-link hold a length too, so a reader that does not follow the link
-reports a wrong size.
-
 # Test-only region oracle module
 
 `memveil_region_oracle.c` is an independent native request/result oracle.
@@ -221,3 +214,25 @@ Unload returns every page still shared, unless `leave=1`. Pages that stay
 shared, and pages whose conversion failed, are never converted again and
 never freed; the kernel log says how many. Reboot the guest to get them
 back. A result on an ordinary guest proves only that the calls run.
+
+# Test-only scatter-list oracle module
+
+`memveil_sg_oracle.c` maps and unmaps scatter lists of known size: flat
+lists, lists chained from two and three arrays, and lists from the
+kernel's own allocator with 300, 2048 and 5000 entries. The kernel log
+has the entry count and the exact byte total of each, with the prefix
+`mv-sg-oracle:`. The slots after a link hold a length too, so a reader
+that does not follow the link reports a wrong size.
+
+With `mv_sg_oracle_rounds=N` it instead times N rounds of one map and one
+unmap for lists of 1, 128 and 2048 entries, with interrupts off, and logs
+the median and the maximum. Compare a run without a recording and one
+with a recording to see what the recording costs.
+
+It refuses to load without `mv_sg_oracle_arm=1`, binds no real hardware
+and performs no DMA to real devices. All traffic happens while it loads.
+Load it only in a disposable guest:
+
+```sh
+make -C /path/to/guest/kernel/build M="$PWD/tests/kernel" memveil_sg_oracle.ko
+```

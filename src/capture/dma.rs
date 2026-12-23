@@ -2114,6 +2114,12 @@ mod tests {
     /// Minimal BTF with the five members, the two of a scatter-list entry
     /// at the given bytes, in an entry of `size` bytes. `rename` hides one.
     fn offsets_btf(link: u32, length: u32, size: u32, rename: &str) -> Vec<u8> {
+        entry_btf([(2, link * 8), (1, length * 8)], size, 0, rename)
+    }
+
+    /// The same with the type and the raw offset word of both members and
+    /// the flag that says a raw offset has a bitfield width in its top byte.
+    fn entry_btf(entry: [(u32, u32); 2], size: u32, widths: u32, rename: &str) -> Vec<u8> {
         let mut strings = vec![0u8];
         let mut name = |text: &str| {
             let at = strings.len() as u32;
@@ -2125,18 +2131,22 @@ mod tests {
         let mut types: Vec<u32> = Vec::new();
         types.extend([name("unsigned int"), 1 << 24, 4, 32]);
         types.extend([name("long unsigned int"), 1 << 24, 8, 64]);
-        for (aggregate, bytes, members) in [
-            ("virtqueue", 40, [("index", 1, 32), ("vdev", 2, 24)]),
-            ("virtio_device", 16, [("index", 1, 0), ("id", 1, 4)]),
+        for (aggregate, bytes, flag, members) in [
+            ("virtqueue", 40, 0, [("index", 1, 256), ("vdev", 2, 192)]),
+            ("virtio_device", 16, 0, [("index", 1, 0), ("id", 1, 32)]),
             (
                 "scatterlist",
                 size,
-                [("page_link", 2, link), ("length", 1, length)],
+                widths,
+                [
+                    ("page_link", entry[0].0, entry[0].1),
+                    ("length", entry[1].0, entry[1].1),
+                ],
             ),
         ] {
-            types.extend([name(aggregate), (4 << 24) | 2, bytes]);
+            types.extend([name(aggregate), (flag << 31) | (4 << 24) | 2, bytes]);
             for (member, ty, at) in members {
-                types.extend([name(member), ty, at * 8]);
+                types.extend([name(member), ty, at]);
             }
         }
         let type_len = (types.len() * 4) as u32;
@@ -2183,6 +2193,14 @@ mod tests {
             (
                 offsets_btf(0, 12, 12, ""),
                 "dma offsets unavailable: struct scatterlist size 12",
+            ),
+            (
+                entry_btf([(1, 0), (1, 96)], 32, 0, ""),
+                "dma offsets unavailable: scatterlist.page_link size 32",
+            ),
+            (
+                entry_btf([(2, 0), (1, (20 << 24) | 96)], 32, 1, ""),
+                "dma offsets unavailable: scatterlist.length is a bitfield",
             ),
         ] {
             let refusal = resolve_dma_offsets(&btf).expect_err(reason);
