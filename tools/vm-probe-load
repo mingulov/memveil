@@ -30,7 +30,8 @@ sys.path.insert(0, str(ROOT / "tests" / "vm"))
 import kernel_matrix as km
 
 # Archive rows from the oldest to the newest release.
-DEFAULT_ROWS = ("6.0", "6.6", "6.11", "6.12", "6.18", "7.0", "7.2", "7.3-rc3")
+DEFAULT_ROWS = ("6.0", "6.6", "6.11", "6.12", "6.18", "7.0", "7.2", "7.3",
+                "7.4")
 BOOT_TIMEOUT = 900
 TOTAL = re.compile(r"^probe-load: total loaded (\d+) absent (\d+) "
                    r"differs (\d+) refused (\d+)$", re.M)

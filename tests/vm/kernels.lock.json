@@ -3,8 +3,8 @@
   "recorded_on": "2026-10-22",
   "archive": "https://kernel.ubuntu.com/mainline",
   "archive_queried": "2026-10-22",
-  "tools": {"bpftrace": "bpftrace v0.24.2", "bpftool": "bpftool v7.6.0", "bpftrace_nobtf": "bpftrace v0.25.0-18a5ccb"},
-  "note": "Newest point release per generation on 2026-10-22. 7.3-rc3 is the newest 7.3 rc from the archive; built 7.3 release takes id 7.3. No 7.4 rc exists. Expectations from docs/support.md Kernel generations. CentOS Stream 10 is not a row: its kernel leaves CONFIG_NET_9P unset and guests mount root over 9p. No separate SWIOTLB_DYNAMIC=n row: every built row sets it =n. debian13 kept after a boot spike. nobtf oracle bytes unproven: the kernel lacks hist triggers (EINVAL on install) so bytes stay unproven; the attempt object loads without BTF and the row asserts oracle-proven counts. tools re-pinned 2026-11-30 to the observed qualification-host generations (bpftrace 0.24.2-3.fc44, bpftool 7.6.0; vng 1.41 and qemu 10.2.2 unchanged): the 0.25.0/7.7.0 pins came from the matrix author's machine and 0.25.0 is not in the fc44 repos, so no boot could pass the identity check on this host. tools 2026-12-01 gains bpftrace_nobtf (bpftrace v0.25.0-18a5ccb, pinned iovisor/bpftrace v0.25.0 build): the 6.12.114-nobtf row resolves its oracle bpftrace from MV_BPFTRACE_NOBTF with an exact version check because 0.24.2 cannot compile any program without BTF; all other rows stay on 0.24.2 via PATH.",
+  "tools": {"bpftrace": "bpftrace v0.26.0", "bpftool": "bpftool v7.7.0", "bpftrace_nobtf": "bpftrace v0.25.0-18a5ccb"},
+  "note": "Newest point release per generation on 2026-10-22; the 7.3 and 7.4 rows were added from the archive on 2026-12-24, after the packages matched its CHECKSUMS. Until then id 7.3 named the self-built 7.3.0, which is now 7.3.0-nodyn: the archive builds set SWIOTLB_DYNAMIC, it does not. Expectations from docs/support.md Kernel generations. CentOS Stream 10 is not a row: its kernel leaves CONFIG_NET_9P unset and guests mount root over 9p. No separate SWIOTLB_DYNAMIC=n row: every built row sets it =n. debian13 kept after a boot spike. nobtf oracle bytes unproven: the kernel lacks hist triggers (EINVAL on install) so bytes stay unproven; the attempt object loads without BTF and the row asserts oracle-proven counts. tools re-pinned 2026-12-24 to the generations of the current test host (bpftrace 0.26.0, bpftool 7.7.0); rows measured before that ran with bpftrace 0.24.2 and bpftool 7.6.0. tools 2026-12-01 gains bpftrace_nobtf (bpftrace v0.25.0-18a5ccb, pinned iovisor/bpftrace v0.25.0 build): the 6.12.114-nobtf row resolves its oracle bpftrace from MV_BPFTRACE_NOBTF with an exact version check because 0.24.2 cannot compile any program without BTF; all other rows take bpftrace from PATH.",
   "kernels": [
     {
       "id": "5.15",
@@ -347,9 +347,9 @@
       }
     },
     {
-      "id": "7.3-rc3",
-      "release": "7.3.0-070300rc3-generic",
-      "upstream": "7.3-rc3",
+      "id": "7.3.0",
+      "release": "7.3.0-070300-generic",
+      "upstream": "7.3.0",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
         "mapping-lifecycle": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -358,20 +358,14 @@
       "oracle": {"omitted": []},
       "source": {
         "kind": "archive",
-        "vng_version": "v7.3-rc3",
-        "archive_date": "2026-09-14 01:53",
-        "vmlinuz_sha256": "ee26ba7676c399f9c29628b98bb1ad1a3e0d29b149670171dda2b1c8ac2f1e70",
-        "modules_manifest_sha256": "3aa9803c1c2711dd0f62032f732444c143a6e21ddd21157f5eede877c544eda2",
-        "headers": [
-          {"url": "https://kernel.ubuntu.com/mainline/v7.3-rc3/amd64/linux-headers-7.3.0-070300rc3_7.3.0-070300rc3.202609132247_all.deb",
-           "sha256": "4a3b110059d7e6ef88614205810d66826eb12e390f20c77dd0cda3895d53b9a1"},
-          {"url": "https://kernel.ubuntu.com/mainline/v7.3-rc3/amd64/linux-headers-7.3.0-070300rc3-generic_7.3.0-070300rc3.202609132247_amd64.deb",
-           "sha256": "8729c4497868a83b9f89ed0c5daa3459faec7a6005817b7199cca315a33e1313"}
-        ]
+        "vng_version": "v7.3",
+        "archive_date": "2026-11-04 09:03",
+        "vmlinuz_sha256": "e4a00bdd3d424b9dc2e70d0d5cb2d0d1af42c2c8a3fc7726ebb76169d90beda9",
+        "modules_manifest_sha256": "8dafbd644f869f32e3ee36aa2af16719b5ac0ea51f45f218a37b6f15d4f89ae1"
       }
     },
     {
-      "id": "7.3",
+      "id": "7.3.0-nodyn",
       "release": "7.3.0-mv-7.3",
       "upstream": "7.3.0",
       "expected": {
@@ -392,6 +386,42 @@
         "config_sha256": "782cf49f5e43950b3dedb516598b06fbdb668008b18b91c484ce4841ed04649a",
         "bzimage_sha256": "70ec3d533e46fd855e651fb5c837855aa6b926c2902b56616c33f8342973f16b",
         "modules_manifest_sha256": "197375a266a0c4015fa7b95084c28dbf91c1e122b984bbf520b78b3212101c36"
+      }
+    },
+    {
+      "id": "7.3",
+      "release": "7.3.11-070311-generic",
+      "upstream": "7.3.11",
+      "expected": {
+        "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
+        "mapping-lifecycle": {"verdict": "admitted", "reason_class": "live-verified"},
+        "copy-actual": {"verdict": "admitted", "reason_class": "live-verified"}
+      },
+      "oracle": {"omitted": []},
+      "source": {
+        "kind": "archive",
+        "vng_version": "v7.3.11",
+        "archive_date": "2026-12-23 14:49",
+        "vmlinuz_sha256": "afbb85013fd21c0061461b4579424d769766ab68813e33f949690fdff74712a9",
+        "modules_manifest_sha256": "f4e8685a8b2542a9f689f9092719c0c2b353a223d0ed79e7f4a4f6c369a3017a"
+      }
+    },
+    {
+      "id": "7.4",
+      "release": "7.4.0-070400-generic",
+      "upstream": "7.4.0",
+      "expected": {
+        "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
+        "mapping-lifecycle": {"verdict": "admitted", "reason_class": "live-verified"},
+        "copy-actual": {"verdict": "admitted", "reason_class": "live-verified"}
+      },
+      "oracle": {"omitted": []},
+      "source": {
+        "kind": "archive",
+        "vng_version": "v7.4",
+        "archive_date": "2026-12-21 00:44",
+        "vmlinuz_sha256": "5374c815516d1e75dbb425baf517c7cf2a3275d73a6fde4f9ba3647f3820e996",
+        "modules_manifest_sha256": "8f9f71a5143913870041cc3c0e625b24e6d422a4e4d453b850497fb3e3ffde29"
       }
     },
     {

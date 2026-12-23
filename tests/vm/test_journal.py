@@ -91,8 +91,9 @@ RECEIPT_NAME_RX = re.compile(
     r"(?:cycle-[0-9]+-[0-3]|percpu-cycle)\.json\Z")
 
 # Claimed journal rows: eligible minors from the 6.11 floor
-# through the 7.3 ceiling, plus the below-floor reference.
-JOURNAL_ROWS = ("6.11", "6.12", "6.18", "7.0", "7.1", "7.2", "7.3")
+# through the 7.4 ceiling, plus the below-floor reference.
+JOURNAL_ROWS = ("6.11", "6.12", "6.18", "7.0", "7.1", "7.2", "7.3",
+                "7.4")
 SUBFLOOR_ROW = "6.8"
 
 # Gate request lifecycle: one machine per epoch, terminal
@@ -8814,7 +8815,7 @@ def test_matrix_rows_carry_lease_or_blocked_verdicts():
     # updating this guard must fail (the JOURNAL_ROWS constant
     # alone cannot prove the inventory is complete).
     expected = {"6.11", "6.12", "6.18", "7.0", "7.1", "7.2", "7.3",
-                "6.8"}
+                "7.4", "6.8"}
     assert set(JOURNAL_ROWS) | {SUBFLOOR_ROW} == expected
     held = {var for var in (LEASE_VAR, SUBFLOOR_VAR)
             if parse_lease(var) is not None}
@@ -8845,7 +8846,8 @@ def test_offline_row_guard_labels_lease_held_rows(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "row 7.0: lease-held" in out
     assert "row 7.0: live" not in out
-    for row in ("6.11", "6.12", "6.18", "7.1", "7.2", "7.3", "6.8"):
+    for row in ("6.11", "6.12", "6.18", "7.1", "7.2", "7.3", "7.4",
+                "6.8"):
         assert "row %s: BLOCKED" % row in out
     monkeypatch.setenv(SUBFLOOR_VAR, "tester@harness.example:2243")
     monkeypatch.delenv(LEASE_VAR, raising=False)
