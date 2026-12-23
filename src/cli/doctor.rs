@@ -63,12 +63,12 @@ use crate::platform::evidence::{
 use crate::platform::host_profile::discover_host_binding;
 use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
-use crate::platform::narrow::check_identity_bindings;
+use crate::platform::narrow::{NarrowVerdict, check_identity_bindings};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
 use crate::platform::profiles::{
-    Profile, explicit_profile, load_profiles, named_profile, profiles_present, select_attempt_hook,
-    select_profile,
+    Profile, ProfileDecision, explicit_profile, load_profiles, named_profile, profiles_present,
+    select_attempt_hook, select_profile,
 };
 use crate::platform::reader::{
     EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceError, EvidenceReader, bytes_to_text, file_state,
@@ -1539,14 +1539,53 @@ fn traversal_readiness_lines(reader: &EvidenceReader, lockdown_mode: &str) -> Ve
     }
 }
 
-/// True when the release and the recorded identity hashes match `root`.
-fn identity_holds(root: &str, release: &str, profile: &Profile) -> bool {
+/// The recorded identity of `profile` against `root`.
+fn identity_verdict(root: &str, release: &str, profile: &Profile) -> NarrowVerdict {
     let source = &profile.identity.source;
+    let stop = |state: &str, key: &str| NarrowVerdict {
+        state: state.to_string(),
+        key: key.to_string(),
+    };
+    if release != source.revision {
+        return stop("mismatch", "revision");
+    }
     let hook = select_attempt_hook(profile);
-    hook.ok
-        && release == source.revision
-        && check_identity_bindings(root, release, &source.note, &hook.hook.format_path).state
-            == "bound"
+    if !hook.ok {
+        return stop("uncheckable", "hook");
+    }
+    check_identity_bindings(root, release, &source.note, &hook.hook.format_path)
+}
+
+/// The profile to name without `--profile`: a validated one whose identity
+/// holds, else the first for this architecture. A validated status alone is
+/// no match, so the reason names what did not hold.
+fn default_profile(root: &str, kernel: &KernelInfo, profiles: &[Profile]) -> ProfileDecision {
+    let mut near = String::new();
+    for profile in profiles {
+        if profile.status != "validated" || profile.identity.arch != kernel.arch {
+            continue;
+        }
+        let verdict = identity_verdict(root, &kernel.release, profile);
+        if verdict.state == "bound" {
+            return select_profile(kernel, std::slice::from_ref(profile));
+        }
+        if near.is_empty() {
+            near = format!(
+                "{} identity {}: {}",
+                profile.profile_id, verdict.state, verdict.key
+            );
+        }
+    }
+    let mut out = select_profile(kernel, profiles);
+    if out.matched {
+        out.matched = false;
+        let id = &out.profile.profile_id;
+        let why = near.strip_prefix(id.as_str()).unwrap_or(&near);
+        out.reason = format!("profile {id} covers this identity but{why}");
+    } else if !near.is_empty() {
+        out.reason += &format!("; {near}");
+    }
+    out
 }
 
 pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
@@ -1649,7 +1688,7 @@ fn assess_doctor_inner(
     };
     out.example = find_example(&opts.profiles_dir);
     out.program = typed_program();
-    let decision = select_profile(&env.kernel, &profiles);
+    let decision = default_profile(&opts.root, &env.kernel, &profiles);
     if opts.has_profile {
         // Every row judges the named document, so the report names it too.
         if let Some(named) = named_document(&opts.profiles_dir, &profiles, &explicit) {
@@ -1672,14 +1711,6 @@ fn assess_doctor_inner(
             out.profile_sha256 = decision.profile.sha256.clone();
         }
         out.profile_reason = decision.reason.clone();
-        // A validated status alone is no match: its bindings must hold here.
-        if decision.matched && !identity_holds(&opts.root, &env.kernel.release, &decision.profile) {
-            out.matched = false;
-            out.profile_reason = format!(
-                "profile {} covers this identity but its bindings do not hold here",
-                out.profile_id
-            );
-        }
     }
     out.requested.clone_from(&ask.caps);
     let gated = kernel_gate(&reader, &env.kernel.release, &ask.caps);
@@ -3644,16 +3675,98 @@ mod tests {
         assert_eq!(drep.profile_status, "validated");
     }
 
+    /// Doctor for ready-validated with the shipped reference, then the
+    /// validated test profile after `edit`, or that profile alone.
+    fn drep2_validated(alone: bool, edit: impl Fn(String) -> String) -> super::DoctorReport2 {
+        let tmp = TestDir::create("memveil-doctor-valid").expect("scratch");
+        let read = |path: String| std::fs::read_to_string(path).expect("profile reads");
+        let name = "linux-x86_64-7.0-reference.json";
+        let text = read(format!("{}/{name}", profiles_dir()));
+        std::fs::write(tmp.path().join(name), text).expect("write");
+        let text = edit(read(fx("profiles-test/test-validated.json")));
+        std::fs::write(tmp.path().join("v.json"), text).expect("write");
+        let list = if alone {
+            "v.json\n".to_string()
+        } else {
+            format!("{name}\nv.json\n")
+        };
+        std::fs::write(tmp.path().join("manifest.txt"), list).expect("write");
+        drep2_for("ready-validated", tmp.as_str())
+    }
+
     #[test]
     fn doctor2_validated_status_alone_is_no_match() {
-        // The document is validated, its bindings do not hold on this kernel.
+        // The fixture has no kernel config, so nothing was compared.
         let drep = drep2_for("ordinary-7.0", &fx("profiles-test"));
         assert_eq!(drep.profile_id, "test-validated");
         assert_eq!(drep.profile_status, "validated");
         assert!(!drep.matched);
+        let want = "profile test-validated covers this identity but identity uncheckable: config";
+        assert_eq!(drep.profile_reason, want);
+        assert!(render_doctor_json2(&drep).contains(want));
+        assert!(render_doctor_text2(&drep).contains(want));
+    }
+
+    #[test]
+    fn doctor2_validated_mismatch_names_the_key() {
+        for (from, to, key) in [
+            ("7.0.0-34-generic", "7.0.0-35-generic", "revision"),
+            (
+                "note\": \"config=sha256:a5",
+                "note\": \"config=sha256:b5",
+                "config",
+            ),
+        ] {
+            let drep = drep2_validated(true, |text| {
+                assert!(text.contains(from), "{from}");
+                text.replace(from, to)
+            });
+            assert!(!drep.matched, "{key}");
+            assert_eq!(
+                drep.profile_reason,
+                format!("profile test-validated covers this identity but identity mismatch: {key}")
+            );
+        }
+    }
+
+    #[test]
+    fn doctor2_prefers_a_validated_profile_that_binds() {
+        // The reference is listed first.
+        let drep = drep2_validated(false, |text| text);
+        assert!(drep.matched);
+        assert_eq!(drep.profile_id, "test-validated");
         assert_eq!(
             drep.profile_reason,
-            "profile test-validated covers this identity but its bindings do not hold here"
+            "profile test-validated matched (validated)"
+        );
+    }
+
+    #[test]
+    fn doctor2_validated_binds_the_attempt_hook() {
+        // A tracepoint before the attempt hook does not stand in for it.
+        let decoy = r#""hooks": [
+    {
+      "name": "sched:sched_switch",
+      "kind": "tracepoint",
+      "id_path": "/sys/kernel/tracing/events/sched/sched_switch/id",
+      "format_path": "/sys/kernel/tracing/events/sched/sched_switch/format"
+    },"#;
+        let drep = drep2_validated(false, |text| text.replacen("\"hooks\": [", decoy, 1));
+        assert!(drep.matched, "{}", drep.profile_reason);
+        assert_eq!(drep.profile_id, "test-validated");
+    }
+
+    #[test]
+    fn doctor2_reference_names_the_validated_near_miss() {
+        let drep = drep2_validated(false, |text| {
+            text.replace("7.0.0-34-generic", "7.0.0-35-generic")
+        });
+        assert!(!drep.matched);
+        assert_eq!(drep.profile_id, "linux-x86_64-7.0-reference");
+        assert_eq!(
+            drep.profile_reason,
+            "profile linux-x86_64-7.0-reference covers this identity but is \
+             reference-unvalidated; test-validated identity mismatch: revision"
         );
     }
 
@@ -3747,7 +3860,8 @@ mod tests {
         let js = render_doctor_json2(&drep);
         assert!(js.contains("\"schema_version\": \"0.1.1\""));
         assert!(js.contains(
-            "profile linux-x86_64-7.0-reference covers this identity but is reference-unvalidated\""
+            "profile linux-x86_64-7.0-reference covers this identity but is reference-unvalidated;\
+             \u{20}test-narrow-validated identity uncheckable: config"
         ));
         assert!(js.contains("\"verdict\": \"unavailable\""));
     }
