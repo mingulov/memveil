@@ -105,8 +105,7 @@ memveil record: unknown capability: dma-paths; valid capabilities: attempt-trace
 and no capture directory.
 
 Match: yes. Record the five answer slots in
-`answer-template.md`; the exercise grader holds the
-independent expected answers. A quiet window with zero
+`answer-template.md`. A quiet window with zero
 attempts is honest (covered and quiet); only missing
 coverage is unknown.
 

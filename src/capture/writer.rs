@@ -331,7 +331,7 @@ fn sys_renameat2(
     _new_tag: &'static str,
 ) -> i32 {
     #[cfg(test)]
-    if let Some(outcome) = faults::rename_hook(_new_tag) {
+    if let Some(outcome) = faults::rename_hook(dir_fd, old, new, _new_tag) {
         return outcome;
     }
     // Keep libc interposition on GNU for the writer's native fault tests.
@@ -1656,6 +1656,8 @@ pub(crate) mod faults {
         pub truncate_fail: bool,
         /// Every renameat2 fails with EACCES.
         pub rename_fail: bool,
+        /// The published session.json is swapped for a FIFO.
+        pub fifo_after_publish: bool,
         /// Errno posix_fallocate reports (None means success).
         pub fallocate_errno: Option<i32>,
         /// Reserve stat reports zero allocated blocks.
@@ -1690,6 +1692,7 @@ pub(crate) mod faults {
             fsync_errno: 0,
             truncate_fail: false,
             rename_fail: false,
+            fifo_after_publish: false,
             fallocate_errno: None,
             sparse_blocks: false,
         },
@@ -1830,7 +1833,12 @@ pub(crate) mod faults {
     }
 
     /// Consult the armed plan for one renameat2; `None` passes through.
-    pub(super) fn rename_hook(new_tag: &'static str) -> Option<i32> {
+    pub(super) fn rename_hook(
+        dir_fd: i32,
+        old: *const u8,
+        new: *const u8,
+        new_tag: &'static str,
+    ) -> Option<i32> {
         let inj = lock();
         if !armed_here(&inj) {
             return None;
@@ -1844,6 +1852,15 @@ pub(crate) mod faults {
                 *libc::__errno_location() = libc::EACCES;
             }
             return Some(-1);
+        }
+        if inj.plan.fifo_after_publish && new_tag == "session.json" {
+            // SAFETY: the caller's live dir fd and NUL-terminated names.
+            unsafe {
+                libc::renameat(dir_fd, old.cast(), dir_fd, new.cast());
+                libc::renameat(dir_fd, new.cast(), dir_fd, c"session.displaced".as_ptr());
+                libc::mkfifoat(dir_fd, new.cast(), 0o600);
+            }
+            return Some(0);
         }
         None
     }
@@ -1877,13 +1894,12 @@ mod tests {
     use super::faults::{FaultPlan, arm, take_trace};
     use super::{
         CLOSING_RESERVE, CommittedStream, EventWriter, MAX_EVENTS_BUDGET, MIN_EVENTS_BUDGET,
-        RESIDUAL_DIR, RESIDUAL_EVENTS, fstat_ids, residual_text,
+        RESIDUAL_DIR, RESIDUAL_EVENTS, residual_text,
     };
     use crate::model::integrity::{INTEGRITY_KIND_COUNT, integrity_kind};
     use crate::platform::capturefiles::RecoveryFiles;
     use crate::platform::hash::sha256_hex;
     use crate::platform::test_support::TestDir;
-    use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
@@ -2475,7 +2491,11 @@ mod tests {
         let mut reader = RecoveryFiles::new();
         let err = reader.open(target.to_str().unwrap()).unwrap_err();
         assert_eq!(err.message, "active writer or unavailable capture lock");
-        std::fs::remove_file(target.join("checkpoint.json")).expect("remove");
+        std::fs::rename(
+            target.join("checkpoint.json"),
+            tmp.path().join("stolen.json"),
+        )
+        .expect("steal");
         std::fs::write(target.join("checkpoint.json"), b"FOREIGN\n").expect("plant");
         let err = w.checkpoint(b"two").unwrap_err();
         assert_eq!(err.kind, "io");
@@ -2486,21 +2506,85 @@ mod tests {
 
     #[test]
     fn session_pin_refuses_a_fifo_without_blocking() {
+        use std::os::unix::fs::OpenOptionsExt;
+        for prepared in [true, false] {
+            let tmp = scratch();
+            let target = tmp.path().join("cap");
+            let path = target.to_str().unwrap().to_string();
+            let (done, result) = std::sync::mpsc::channel();
+            let finalizer = std::thread::spawn(move || {
+                let mut w = EventWriter::new(&path, MIN_EVENTS_BUDGET).expect("create");
+                w.append(&line(0x41, 100)).expect("append");
+                if prepared {
+                    w.prepare().expect("prepare");
+                }
+                let _armed = arm(FaultPlan {
+                    fifo_after_publish: true,
+                    ..Default::default()
+                });
+                done.send(w.finalize(&line(0x7B, 10))).expect("send");
+            });
+            let Ok(outcome) = result.recv_timeout(std::time::Duration::from_secs(10)) else {
+                // Release the blocked open, so that other fault tests can arm.
+                let _ = std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(target.join("session.json"));
+                panic!("finalize blocked on the swapped session");
+            };
+            finalizer.join().expect("finalizer");
+            let outcome = outcome.expect("finalize runs");
+            assert_eq!(outcome.status, "unfinalized", "{prepared}");
+            assert_eq!(
+                outcome.message, "session replaced after rename",
+                "{prepared}"
+            );
+            assert!(target.join("session.displaced").is_file(), "{prepared}");
+        }
+    }
+
+    #[test]
+    fn finalize_preserves_a_replaced_staging_file() {
+        for name in ["session.finalizing", ".finalization-reserve"] {
+            let tmp = scratch();
+            let target = tmp.path().join("cap");
+            let mut w =
+                EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
+            w.append(&line(0x41, 100)).expect("append");
+            w.prepare().expect("prepare");
+            std::fs::rename(target.join(name), tmp.path().join("stolen")).expect("steal");
+            std::fs::write(target.join(name), b"FOREIGN\n").expect("plant");
+            let outcome = w.finalize(&line(0x7B, 10)).expect("finalize runs");
+            assert_eq!(outcome.status, "unfinalized", "{name}");
+            assert_eq!(
+                outcome.message, "reserve or finalization staging identity changed",
+                "{name}"
+            );
+            assert_eq!(read_bytes(&target.join(name)), b"FOREIGN\n", "{name}");
+            assert!(!target.join("session.json").exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn finalize_events_fsync_failure_publishes_no_session() {
         let tmp = scratch();
         let target = tmp.path().join("cap");
-        let w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        let session = target.join("session.json");
-        let file = std::fs::File::create(&session).expect("session");
-        let ids = fstat_ids(file.as_raw_fd()).expect("ids");
-        assert_eq!(w.pin_published_session(&ids), Ok(ids));
-        std::fs::rename(&session, target.join("session.displaced")).expect("swap");
-        let path = std::ffi::CString::new(session.as_os_str().as_bytes()).expect("cstr");
-        // SAFETY: NUL-terminated scratch path.
-        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-        assert_eq!(
-            w.pin_published_session(&ids),
-            Err("session replaced after rename".to_string())
+        let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
+        w.append(&line(0x41, 100)).expect("append");
+        w.prepare().expect("prepare");
+        let _armed = arm(FaultPlan {
+            fsync_fail_tags: vec!["events.ndjson"],
+            fsync_errno: libc::EIO,
+            ..Default::default()
+        });
+        let outcome = w.finalize(&line(0x7B, 10)).expect("finalize runs");
+        assert_eq!(outcome.status, "unfinalized");
+        assert!(
+            outcome.message.contains("events fsync"),
+            "{}",
+            outcome.message
         );
+        assert!(!target.join("session.json").exists());
     }
 
     #[test]
@@ -2982,6 +3066,8 @@ mod tests {
             "{}",
             err.message
         );
+        assert_eq!(w.abandon(), "");
+        assert!(!tmp.path().join("cap").exists());
     }
 
     #[test]
@@ -2996,5 +3082,7 @@ mod tests {
         let err = w.prepare().unwrap_err();
         assert_eq!(err.kind, "io");
         assert!(err.message.contains("reserve"), "{}", err.message);
+        assert_eq!(w.abandon(), "");
+        assert!(!tmp.path().join("cap").exists());
     }
 }

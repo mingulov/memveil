@@ -3,9 +3,8 @@
 
 Fill one row per executed leg. Leave every slot blank until
 its leg has actually run; a blocked leg stays blank with
-the blocker named. The exercise grader holds the
-independent expected answers. Pass rules below are
-pre-registered criteria, not results.
+the blocker named. Pass rules below are pre-registered
+criteria, not results.
 
 Provenance: sibling `README.md` (exercise build, harness
 and date). Exercise build
