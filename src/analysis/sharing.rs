@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 /// The source that records shares and returns.
 pub(crate) const SOURCE: &str = "object-lineage";
 
-/// Ranges shared before the workload ended and last returned after it.
+/// Ranges shared before the workload ended and last returned after it, and
+/// those that nobody can sort because a call overlaps that end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Late {
     pub ranges: u64,
@@ -24,6 +25,12 @@ pub(crate) struct Late {
     /// Bounds on the longest delay.
     pub lower_ns: u64,
     pub upper_ns: u64,
+    /// Ranges whose last return overlaps the end of the workload.
+    pub at_end: u64,
+    /// Longest possible delay of those.
+    pub at_end_upper_ns: u64,
+    /// Ranges shared just as the workload ended, back then or later.
+    pub unclear: u64,
 }
 
 /// Ranges still shared when the recording ended, by who shared them.
@@ -118,6 +125,13 @@ pub(crate) fn by_sharer(s: &Sharing) -> Result<Vec<SharerGroup>, &'static str> {
     Ok(out)
 }
 
+impl Late {
+    /// Whether every range could be sorted.
+    pub(crate) fn exact(&self) -> bool {
+        self.at_end == 0 && self.unclear == 0
+    }
+}
+
 /// What was shared before the workload ended and came back after it.
 pub(crate) fn late(s: &Sharing, boundary: &WorkloadBoundary) -> Result<Late, &'static str> {
     if boundary.rejected {
@@ -137,10 +151,14 @@ pub(crate) fn late(s: &Sharing, boundary: &WorkloadBoundary) -> Result<Late, &'s
             continue;
         }
         if range.opened.1 >= end.completion_earliest_ns {
-            return Err("shared-while-the-workload-ended");
+            out.unclear += 1;
+            continue;
         }
+        let upper_ns = exit - end.completion_earliest_ns;
         if entry <= end.completion_latest_ns {
-            return Err("returned-while-the-workload-ended");
+            out.at_end += 1;
+            out.at_end_upper_ns = out.at_end_upper_ns.max(upper_ns);
+            continue;
         }
         out.ranges += 1;
         out.pages = out
@@ -148,7 +166,10 @@ pub(crate) fn late(s: &Sharing, boundary: &WorkloadBoundary) -> Result<Late, &'s
             .checked_add(range.returned_pages)
             .ok_or("page-count-invalid")?;
         out.lower_ns = out.lower_ns.max(entry - end.completion_latest_ns);
-        out.upper_ns = out.upper_ns.max(exit - end.completion_earliest_ns);
+        out.upper_ns = out.upper_ns.max(upper_ns);
+    }
+    if out.ranges == 0 && out.unclear > 0 {
+        return Err("shared-while-the-workload-ended");
     }
     Ok(out)
 }
@@ -291,13 +312,32 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
         "Any part of the guest can share memory: the range need not belong to the workload. Some of its pages can have come back earlier.",
     );
     if let (Ok(late), Ok(s)) = (delay, section) {
-        given_back_late.add("ranges", late.ranges);
         given_back_late.observed("last-return-after-the-workload-ended");
-        if late.ranges == 0 {
+        if !late.exact() {
+            given_back_late.add("ranges-at-least", late.ranges);
+            if late.ranges == 0 {
+                given_back_late.reason = "last-return-as-the-workload-ended";
+            } else {
+                // Only the last return is timed, and it had a page at least.
+                given_back_late.add("pages-at-least", late.ranges);
+                given_back_late.add("returned-pages-in-these-ranges", late.pages);
+                given_back_late.add("longest-certain-delay-lower-ns", late.lower_ns);
+                given_back_late.add("longest-certain-delay-upper-ns", late.upper_ns);
+            }
+            if late.at_end > 0 {
+                given_back_late.add("ranges-returned-as-the-workload-ended", late.at_end);
+                given_back_late.add("their-longest-delay-upper-ns", late.at_end_upper_ns);
+            }
+            if late.unclear > 0 {
+                given_back_late.add("ranges-shared-as-the-workload-ended", late.unclear);
+            }
+        } else if late.ranges == 0 {
+            given_back_late.add("ranges", 0);
             given_back_late.outcome = "measured-zero";
             given_back_late.reason =
                 "no-page-shared-while-recording-and-before-the-end-was-returned-after-it";
         } else {
+            given_back_late.add("ranges", late.ranges);
             given_back_late.add("returned-pages-in-these-ranges", late.pages);
             given_back_late.add("longest-delay-lower-ns", late.lower_ns);
             given_back_late.add("longest-delay-upper-ns", late.upper_ns);

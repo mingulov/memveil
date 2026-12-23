@@ -177,8 +177,20 @@ sudo "$MV" report --assessment "$work/shared"
 |---|---|
 | `not-given-back` | Ranges and pages shared while recording and still shared at the end. `pages-with-a-failed-return` counts those whose return was tried and failed. Without a comparison with the page tables such pages are not counted as kept: `pages-with-a-failed-return-state-not-known` lists them apart. |
 | `given-back` | Pages shared and returned. Pages returned without a share seen are counted apart: they were shared before the recording, or never. |
-| `given-back-late` | Ranges shared while recording and before the workload ended whose last return came after it, with bounds on the longest delay. Pages returned without a share seen are listed, but nobody knows when they came back. It needs a recording with a workload boundary. |
+| `given-back-late` | Ranges shared while recording and before the workload ended whose last return came after it, with bounds on the longest delay. When a call ran just as the workload ended, `ranges-at-least` and `pages-at-least` count what is certainly late, and the ranges that cannot be sorted are counted apart: see below. Pages returned without a share seen are listed, but nobody knows when they came back. It needs a recording with a workload boundary. |
 | `page-table-check` | Whether the calls explain the net change in the page tables between the first and the last sweep, or by how many pages they differ. |
+
+The end of a workload is known only to some milliseconds, and programs return
+memory as they exit. So `given-back-late` can also hold:
+
+| Number | Meaning |
+|---|---|
+| `ranges-returned-as-the-workload-ended` | The last return overlaps that end. It came at most `their-longest-delay-upper-ns` after it. |
+| `ranges-shared-as-the-workload-ended` | The share overlaps that end, and the range came back then or later. |
+| `longest-certain-delay-lower-ns`, `longest-certain-delay-upper-ns` | Bounds on the longest delay among the ranges that are certainly late. Another one can have come back later still. |
+
+`ranges-at-least=0` with only returned ranges beside it means that nothing came
+back later than `their-longest-delay-upper-ns` after the workload ended.
 
 "Not given back" is a fact, not a fault: a driver keeps shared memory while it
 works. Memory shared before the recording that did not come back appears only in
@@ -236,7 +248,7 @@ Any gap makes a row `unknown` with the reason and no number:
 | `too-many-ranges` | More than 4096 ranges were shared. |
 | `page-tables-differ` | The page tables changed in a way the calls do not explain. `page-table-check` has the number of pages. |
 | `workload-end-not-recorded`, `workload-end-rejected` | There is no usable end of a workload to compare with. |
-| `shared-while-the-workload-ended`, `returned-while-the-workload-ended` | The call overlaps the end, so before or after is unknown. |
+| `shared-while-the-workload-ended` | A share overlaps the end of the workload and came back, so nobody knows whether it was shared before that end. No other range was certainly late. |
 
 `page-table-check` is also `unknown` when a sweep is missing, incomplete or
 covers other memory (`sweep-missing`, `sweep-incomplete`,

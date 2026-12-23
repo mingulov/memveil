@@ -300,6 +300,8 @@ fn every() -> Vec<Pair> {
     out.push(edited(snp(), |s| s.exposure.sources.clear()));
     out.push(edited(snp(), |s| s.workload_boundary = None));
     out.push(without(&["shared-pool-slots"]));
+    out.push(beside(true, &[UNCLEAR, AT_END]));
+    out.push(beside(false, &[AT_END]));
     out.push(with_sharing(|s| {
         let who = s.ranges[0].sharer.as_mut().unwrap();
         who.function = "unknown".into();
@@ -574,6 +576,117 @@ fn a_command_that_never_ended_in_the_recording_leaves_late_unknown() {
         (late.status, &late.reason[..]),
         (Status::Unknown, "workload-end-not-recorded")
     );
+}
+
+/// Pages, and entry and exit of the share and of the return.
+type Extra = (u64, (u64, u64), (u64, u64));
+
+/// The late page of [`sharing`] with more ranges beside it; the command
+/// ended between 24.99 s and 25 s.
+fn beside(late: bool, more: &[Extra]) -> Pair {
+    with_sharing(|s| {
+        if !late {
+            s.ranges.pop();
+        }
+        for (at, (pages, opened, back)) in more.iter().enumerate() {
+            let mut range = range(10 + at as u64, *pages, 0, Some(*back));
+            range.opened = *opened;
+            s.ranges.push(range);
+        }
+        s.shared_pages = s.ranges.iter().map(|r| r.pages).sum();
+        s.returned_pages = s.ranges.iter().map(|r| r.returned_pages).sum();
+    })
+}
+
+const MS: u64 = 1_000_000;
+/// Back at the end, at most 7.2 ms after it.
+const AT_END: Extra = (
+    4,
+    (20 * S, 20 * S + 1),
+    (24_997 * MS, 24_997 * MS + 200_000),
+);
+/// Shared at the end, back 4 s later.
+const UNCLEAR: Extra = (2, (24_995 * MS, 24_996 * MS), (29 * S, 29 * S + 1));
+
+/// The line about late returns with the lines that belong to it.
+fn late_lines(pair: &Pair) -> Vec<String> {
+    let text = text(&show(pair));
+    let lines = text
+        .lines()
+        .skip_while(|l| !l.starts_with("GIVEN BACK LATE"));
+    let own = |(at, line): &(usize, &str)| *at == 0 || line.starts_with(' ');
+    lines
+        .enumerate()
+        .take_while(own)
+        .map(|(_, line)| line[22..].to_string())
+        .collect()
+}
+
+#[test]
+fn a_late_range_shows_beside_one_that_is_not_certain() {
+    const LATE: &str = "at least 1 range and 4 KiB, the longest certain delay 1.90-2.01 s after the workload ended";
+    const BACK: &str = "1 more range came back just as the workload ended, at most 8 ms after it";
+    const SHARED: &str =
+        "1 more range was shared just as the workload ended and came back then or later";
+    let pair = beside(true, &[AT_END]);
+    assert_eq!(late_lines(&pair), [LATE, BACK]);
+    assert!(!has_unknown(&show(&pair)));
+    assert_eq!(late_lines(&beside(true, &[UNCLEAR])), [LATE, SHARED]);
+    let all = beside(true, &[UNCLEAR, AT_END]);
+    assert_eq!(late_lines(&all), [LATE, BACK, SHARED]);
+    let screen = show(&all);
+    let fact = fact(&screen, "given-back-late");
+    assert_eq!(fact.status, Status::Known);
+    for (key, want) in [
+        ("lower-bound", "true"),
+        ("ranges", "1"),
+        ("pages", "1"),
+        ("bytes", "4096"),
+        ("pages-in-these-ranges-at-most", "1"),
+        ("longest-certain-delay-at-least-ns", "1900000000"),
+        ("longest-certain-delay-at-most-ns", "2010000000"),
+        ("ranges-returned-as-the-workload-ended", "1"),
+        ("their-longest-delay-at-most-ns", "7200000"),
+        ("ranges-shared-as-the-workload-ended", "1"),
+    ] {
+        assert_eq!(value(fact, key), want, "{key}");
+        assert!(json(&screen).contains(&format!("\"{key}\":\"{want}\"")));
+    }
+    // Only the last return of a range is timed: its other pages may have
+    // come back before the end.
+    let more = beside(
+        true,
+        &[AT_END, (512, (S * 20, S * 20 + 1), (26 * S, 26 * S + 1))],
+    );
+    assert!(
+        late_lines(&more)[0].starts_with("at least 2 ranges and 8 KiB (up to 2.1 MiB in those), "),
+        "{:?}",
+        late_lines(&more)
+    );
+}
+
+#[test]
+fn nothing_later_than_the_end_is_known() {
+    let pair = beside(false, &[AT_END, AT_END]);
+    assert_eq!(
+        late_lines(&pair),
+        [
+            "none later than 8 ms after the workload ended, in 10.0 s",
+            "2 ranges came back just as the workload ended",
+        ]
+    );
+    let screen = show(&pair);
+    assert!(!has_unknown(&screen), "--strict does not count it");
+    let known = fact(&screen, "given-back-late");
+    assert_eq!((known.status, value(known, "ranges")), (Status::Known, "0"));
+    assert_eq!(value(known, "their-longest-delay-at-most-ns"), "7200000");
+    // Shared at the end: nobody can say.
+    for more in [&[UNCLEAR][..], &[UNCLEAR, AT_END]] {
+        let screen = show(&beside(false, more));
+        assert!(has_unknown(&screen));
+        let late = fact(&screen, "given-back-late");
+        assert_eq!(late.reason, "shared-while-the-workload-ended");
+    }
 }
 
 #[test]
