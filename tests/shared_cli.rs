@@ -50,6 +50,20 @@ fn err(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+/// Whether the screen gives the one answer for a machine without memory
+/// encryption. Otherwise it has the lines about sharing.
+fn one_answer(text: &str) -> bool {
+    let one = text.contains("\nSHARED WITH THE HOST  ");
+    assert_ne!(one, text.contains("\nSHARED AT THE END "), "{text}");
+    assert_ne!(one, text.contains("\nGIVEN BACK LATE "), "{text}");
+    assert_ne!(
+        one,
+        text.contains("\nSHARED DURING THE RECORDING\n"),
+        "{text}"
+    );
+    one
+}
+
 /// Whether this machine records anything at all; says so when not.
 fn records() -> bool {
     static RECORDS: OnceLock<bool> = OnceLock::new();
@@ -258,7 +272,7 @@ fn since_shows_the_block_of_the_report() {
         assert_eq!(block(&text), block(&out(&report)));
         let place = |what: &str| text.find(what).expect(what);
         assert!(place("DEVICE MEMORY") < place("CHANGED SINCE LAST"));
-        assert!(place("CHANGED SINCE LAST") < place("This shows what the host CAN"));
+        assert!(place("CHANGED SINCE LAST") < place("It is not attestation"));
         assert!(text.contains("  kernel         same\n"), "{text}");
         let platform = if tag == "facts" {
             "same\n"
@@ -305,7 +319,8 @@ fn since_another_guest_still_prints_the_screen() {
     assert_eq!(report.status.code(), Some(2), "{}", err(&report));
     assert_eq!(got.status.code(), Some(2), "{}", err(&got));
     let text = out(&got);
-    for part in ["SHARED AT THE END", "DEVICE MEMORY", "Saved in "] {
+    one_answer(&text);
+    for part in ["DEVICE MEMORY", "Saved in "] {
         assert!(text.contains(part), "{part}: {text}");
     }
     let why = "the guests have different CPU families";
@@ -329,21 +344,17 @@ fn prints_the_screen_and_names_what_needs_root() {
     let got = run(&cap, &["--duration", "1"]);
     assert_eq!(got.status.code(), Some(0), "{}", err(&got));
     let text = out(&got);
-    for line in [
-        "Memory this guest shares with the host",
-        "SHARED AT THE END",
-        "GIVEN BACK LATE       not measured: no workload was given",
-        "DISKS",
-        "It cannot show what the host DID read.",
-        "Saved in ",
-    ] {
+    for line in ["Memory ", "DISKS", "It is not attestation", "Saved in "] {
         assert!(text.contains(line), "{line}: {text}");
     }
+    let ordinary = one_answer(&text);
+    let late = "GIVEN BACK LATE       not measured: no workload was given";
+    assert_eq!(text.contains(late), !ordinary, "{text}");
     assert!(!text.contains("COMMAND"), "{text}");
     // Root gives no total on an ordinary guest.
     assert_eq!(
         text.contains("shared total needs root: sudo memveil shared"),
-        !is_root() && !text.contains("ordinary guest"),
+        !is_root() && !ordinary,
         "{text}"
     );
     // The recorder's own lines stay out.
@@ -538,7 +549,7 @@ fn interrupt_finishes_and_prints() {
         assert!(start.elapsed() < Duration::from_secs(20));
         assert_eq!(got.status.code(), Some(0), "{tag}: {}", err(&got));
         let text = out(&got);
-        assert!(text.contains("SHARED AT THE END"), "{text}");
+        one_answer(&text);
         let name = if sent == libc::SIGINT {
             "2 (SIGINT)"
         } else {
@@ -581,7 +592,7 @@ fn a_killed_recorder_leaves_no_false_answer() {
     let text = out(&got);
     assert!(text.contains("ended with exit status 0"), "{text}");
     let late = "GIVEN BACK LATE       unknown: the end of the workload was not recorded\n";
-    assert!(text.contains(late), "{text}");
+    assert_eq!(text.contains(late), !one_answer(&text), "{text}");
     // The last line names a command that works.
     let last = text.lines().last().unwrap();
     let command = last.split_once("Details: ").expect("advice").1;
@@ -609,7 +620,7 @@ fn a_command_that_ignores_signals_does_not_hang_the_tool() {
     let stubborn = command_pid(&at);
     signal(stubborn, libc::SIGKILL);
     assert!(start.elapsed() < Duration::from_secs(30));
-    assert!(out(&got).contains("SHARED AT THE END"), "{}", out(&got));
+    one_answer(&out(&got));
     assert!(
         out(&got).contains("COMMAND               unknown: it did not stop and still runs"),
         "{}",

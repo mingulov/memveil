@@ -2,6 +2,7 @@
 use super::*;
 use crate::capture::block_facts;
 use crate::model::exposure::{BLOCK_SCANNER, BaselineSample, CoverageSource, ExposureFact};
+use crate::model::fingerprint::GuestFacts;
 use crate::model::integrity::Commitment;
 use crate::model::metric::Metric;
 use crate::model::session::{EvidenceItem, SessionExposure};
@@ -246,6 +247,16 @@ fn ordinary() -> Pair {
     })
 }
 
+/// An ordinary machine whose recording names this hypervisor.
+fn machine_on(hypervisor: &str) -> Pair {
+    edited(ordinary(), |s| {
+        s.exposure.guest_facts = Some(GuestFacts {
+            hypervisor: hypervisor.into(),
+            ..GuestFacts::default()
+        });
+    })
+}
+
 fn show((rep, session): &Pair) -> Screen {
     screen(rep, session)
 }
@@ -271,7 +282,7 @@ fn line<'a>(text: &'a str, start: &str) -> &'a str {
 
 /// Every pair the tests build, to check words and formats on all of them.
 fn every() -> Vec<Pair> {
-    let mut out = vec![snp(), ordinary()];
+    let mut out = vec![snp(), ordinary(), machine_on("kvm"), machine_on("none")];
     for reason in INCOMPLETE_REASONS {
         out.push(with_sharing(|s| {
             s.complete = false;
@@ -366,22 +377,20 @@ fn non_snp_guest_withholds_the_total() {
             .iter()
             .all(|(k, _)| *k != "shared-bytes" && *k != "shared-pages")
     );
-    let text = text(&screen);
-    assert!(line(&text, "SHARED AT THE END").ends_with("unknown: not supported here yet"));
-    assert!(text.contains("ordinary guest"), "{text}");
-    assert!(
-        text.contains("Without it the host can read all of this guest's memory."),
-        "{text}"
-    );
-    for start in [
-        "not given back",
-        "given back",
-        "could not be undone",
-        "page tables",
-        "GIVEN BACK LATE",
+    // The text has one answer instead; the facts stay as they are.
+    for id in [
+        "not-given-back",
+        "given-back",
+        "failed-returns",
+        "page-table-check",
+        "given-back-late",
     ] {
-        assert!(line(&text, start).ends_with("unknown: not supported here yet"));
+        assert_eq!(fact(&screen, id).reason, "platform-not-supported", "{id}");
     }
+    assert_eq!(
+        value(fact(&screen, "guest"), "platform"),
+        "ordinary guest, no memory encryption"
+    );
     // What does not need SNP is still there.
     assert_eq!(fact(&screen, "disks").status, Status::Known);
     assert!(has_unknown(&screen));
@@ -397,6 +406,158 @@ fn non_snp_guest_withholds_the_total() {
         value(fact(&screen, "guest"), "platform"),
         "AMD SEV-SNP on Hyper-V"
     );
+}
+
+const LEFT_OUT: [&str; 6] = [
+    "not supported here yet",
+    "SHARED AT THE END",
+    "SHARED DURING THE RECORDING",
+    "GIVEN BACK LATE",
+    "I/O bounce pool",
+    "total",
+];
+
+#[test]
+fn an_ordinary_vm_gets_one_answer() {
+    for hypervisor in ["kvm", "hyper-v"] {
+        let screen = show(&machine_on(hypervisor));
+        let page = text(&screen);
+        assert_eq!(
+            page,
+            "\
+Memory this guest shares with the host        ordinary VM, no memory encryption, kernel 7.0.0-1021-aws
+
+SHARED WITH THE HOST  all of it: without memory encryption the host can read all memory of this VM
+
+DISKS                 2 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
+  no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
+  dm-crypt            data on dm-0 (xfs)
+DEVICE MEMORY         8 ranges listed, outside RAM
+
+This shows what the host CAN read. It cannot show what the host DID read.
+It trusts the guest kernel. It is not attestation and not a verdict.
+"
+        );
+        for word in LEFT_OUT {
+            assert!(!page.contains(word), "{word}: {page}");
+        }
+        // The facts and --strict do not depend on the hypervisor.
+        assert!(has_unknown(&screen));
+        assert_eq!(json(&screen), json(&show(&ordinary())));
+    }
+}
+
+#[test]
+fn a_machine_without_a_hypervisor_is_not_called_a_guest() {
+    let mut pair = machine_on("none");
+    pair.0.exposure_facts.extend([
+        disk("served-data-host-9p"),
+        disk("served-data-network-nfs4"),
+    ]);
+    let pair = edited(pair, |s| {
+        let sample = &mut s.exposure.samples[2];
+        let served = [("served-host", 1), ("served-network", 1)];
+        let served = served.map(|(k, n): (&str, u64)| (k.to_string(), n));
+        sample.counts.extend(served);
+    });
+    let screen = show(&pair);
+    let page = text(&screen);
+    assert_eq!(
+        page,
+        "\
+Memory shared with a host                     not a virtual machine, kernel 7.0.0-1021-aws
+
+SHARED WITH THE HOST  nothing to show: no hypervisor is reported, so there is no host
+
+DISKS                 2 not encrypted by dm-crypt
+  no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
+  dm-crypt            data on dm-0 (xfs)
+NOT DISKS             1 shared folder: data (9p)
+                      1 over the network: data (nfs4), encryption not known
+DEVICE MEMORY         8 ranges listed, outside RAM
+
+It trusts the kernel of this machine. It is not attestation and not a verdict.
+"
+    );
+    // Nobody is the host, below the line that says so.
+    let below = page.split_once("there is no host\n").unwrap().1;
+    for word in ["host", "guest"] {
+        assert!(!below.contains(word), "{word}: {below}");
+    }
+    for word in LEFT_OUT {
+        assert!(!page.contains(word), "{word}: {page}");
+    }
+    assert!(has_unknown(&screen));
+    let line = json(&screen);
+    assert!(line.contains(r#""served-by-the-host":"1""#), "{line}");
+    assert!(
+        line.contains(r#""id":"shared-at-end","status":"unknown""#),
+        "{line}"
+    );
+}
+
+#[test]
+fn an_ordinary_machine_without_a_named_hypervisor_makes_no_claim() {
+    for pair in [ordinary(), machine_on("")] {
+        let page = text(&show(&pair));
+        let first = "Memory shared with a host                     ordinary machine, no memory encryption, kernel 7.0.0-1021-aws\n";
+        assert!(page.starts_with(first), "{page}");
+        assert_eq!(
+            line(&page, "SHARED WITH"),
+            "SHARED WITH THE HOST  all of it, if this is a virtual machine: without memory encryption its host can read all memory"
+        );
+        for word in LEFT_OUT {
+            assert!(!page.contains(word), "{word}: {page}");
+        }
+    }
+}
+
+#[test]
+fn the_end_of_the_command_stays_on_an_ordinary_machine() {
+    let mut screen = show(&machine_on("kvm"));
+    let ended = Fact::known("command", "ended").with("exit-status", 3);
+    screen.lines.push(ended);
+    let page = text(&screen);
+    let lines = "of this VM\nCOMMAND               ended with exit status 3\n\nDISKS ";
+    assert!(page.contains(lines), "{page}");
+}
+
+/// Memory encryption that is there, stated or in doubt.
+#[test]
+fn every_other_guest_keeps_the_long_screen() {
+    let changed = |edit: fn(&mut Session)| edited(machine_on("hyper-v"), edit);
+    let stated = |s: &mut Session| {
+        s.evidence.push(EvidenceItem {
+            item_type: "provenance".into(),
+            source: HYPERVISOR_ISOLATION.into(),
+            interpretation: "vbs paravisor=absent".into(),
+        });
+    };
+    let isolated = |s: &mut Session| {
+        for source in &mut s.exposure.sources {
+            source.platform_cell = "hyper-v".into();
+        }
+    };
+    for pair in [
+        changed(|s| s.env_mode = "tdx".into()),
+        changed(|s| s.env_mode = "sev".into()),
+        changed(|s| s.env_mode = "sev_es".into()),
+        changed(|s| s.env_detection = "conflicting".into()),
+        changed(stated),
+        changed(isolated),
+    ] {
+        let page = text(&show(&pair));
+        assert!(!page.contains("SHARED WITH THE HOST"), "{page}");
+        assert!(!page.contains("ordinary VM"), "{page}");
+        assert!(
+            page.contains("\nState at the end of the recording"),
+            "{page}"
+        );
+        assert!(page.contains("\nSHARED DURING THE RECORDING\n"), "{page}");
+        assert!(line(&page, "SHARED AT THE END").contains("unknown: "));
+        assert!(line(&page, "GIVEN BACK LATE").contains("unknown: "));
+        assert!(page.ends_with(&format!("{}\n{}\n", LIMITS[0], LIMITS[1])));
+    }
 }
 
 #[test]
@@ -1029,6 +1190,49 @@ fn a_disk_with_a_second_device_says_so() {
 }
 
 #[test]
+fn a_cut_list_with_several_reasons_does_not_claim_all() {
+    let unknown = |n, why: &str| volumes(n, Protection::Unknown(why.into()));
+    let page = |consumers| {
+        storage(&text(&read_back(BlockStack {
+            consumers,
+            ..BlockStack::default()
+        })))
+    };
+    let mut cut = unknown(40, "denied");
+    cut.extend(unknown(30, "second_device"));
+    let cut = page(cut);
+    // 64 names: 40 of the first reason and 24 of the second.
+    for part in [
+        "data on dm-5 (xfs) and at least 34 more (--format json names 64)\n",
+        "data on dm-5 (xfs) and at least 18 more (--format json names 64)\n",
+        "  not named           6 of these are only counted\n",
+    ] {
+        assert!(cut.contains(part), "{part}: {cut}");
+    }
+    assert!(!cut.contains("lists all"), "{cut}");
+    // One reason among the names says nothing about the others.
+    let one = page(unknown(70, "denied"));
+    let part = "and at least 58 more (--format json names 64)\n";
+    assert!(one.contains(part), "{one}");
+    // With all names the number is exact.
+    let mut whole = unknown(40, "denied");
+    whole.extend(unknown(24, "second_device"));
+    let whole = page(whole);
+    for part in [
+        "dm-5 (xfs) and 34 more (--format json lists all)\n",
+        "dm-5 (xfs) and 18 more (--format json lists all)\n",
+    ] {
+        assert!(whole.contains(part), "{part}: {whole}");
+    }
+}
+
+#[test]
+fn a_path_that_was_not_followed_has_words() {
+    let said = words("block-path-not-followed", &snp().1);
+    assert_eq!(said, "the layers below a disk could not be followed");
+}
+
+#[test]
 fn storage_that_is_only_served_is_named() {
     let pair = with_storage(&["served-root-host-virtiofs"], &[("served-host", 1)]);
     assert_eq!(
@@ -1219,6 +1423,8 @@ fn json_and_text_carry_the_same_facts() {
     for pair in every() {
         let screen = show(&pair);
         let (text, json) = (text(&screen), json(&screen));
+        // An ordinary machine gets one answer for the facts about sharing.
+        let one_answer = text.contains("SHARED WITH THE HOST");
         assert_eq!(json.lines().count(), 1);
         let head = "{\"screen_version\":\"1\",\"facts\":[";
         assert!(json.starts_with(head) && json.ends_with("]}\n"), "{json}");
@@ -1233,7 +1439,8 @@ fn json_and_text_carry_the_same_facts() {
                 fact.id, fact.reason
             );
             assert!(json.contains(&start), "{start}: {json}");
-            if fact.status == Status::Unknown {
+            let left_out = one_answer && fact.reason == "platform-not-supported";
+            if fact.status == Status::Unknown && !left_out {
                 assert!(text.contains(value(fact, "why")), "{fact:?}: {text}");
             }
         }
