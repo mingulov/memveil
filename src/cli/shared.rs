@@ -21,6 +21,8 @@ use crate::cli::since::{self, Loaded};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::model::session::Session;
 use crate::platform::clock::MonoClock;
+use crate::platform::evidence::root_would_identify_snp;
+use crate::platform::reader::{EvidenceReader, open_evidence_reader};
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
 use crate::render::changes::{block, facts, no_block, no_facts, refusal};
@@ -682,10 +684,38 @@ fn saved(directory: &str, finished: bool, under_sudo: bool) -> Fact {
         .with("read-with", read)
 }
 
+/// Who ran, as far as the recording does not tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum User {
+    Root,
+    /// Without root; root would identify an SEV-SNP guest.
+    OnSnp,
+    Other,
+}
+
+impl User {
+    fn now() -> User {
+        if is_root() {
+            User::Root
+        } else {
+            open_evidence_reader("").map_or(User::Other, |reader| User::without_root(&reader))
+        }
+    }
+
+    fn without_root(reader: &EvidenceReader) -> User {
+        if root_would_identify_snp(reader) {
+            User::OnSnp
+        } else {
+            User::Other
+        }
+    }
+}
+
 /// What only this run knows.
-fn add_run(screen: &mut Screen, command: Option<Fact>, root: bool, session: &Session) {
+fn add_run(screen: &mut Screen, command: Option<Fact>, user: User, session: &Session) {
+    let root = user == User::Root;
     if !root && root_helps(session) {
-        let why = if session.env_mode == "sev_snp" {
+        let why = if session.env_mode == "sev_snp" || user == User::OnSnp {
             "the-shared-total-needs-root"
         } else {
             "root-can-show-more"
@@ -787,7 +817,7 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> i64 {
     let mut screen = screen(&rep, session);
     // The command can have left the cursor in the middle of a line.
     let gap = if ran.command.is_some() { "\n" } else { "" };
-    add_run(&mut screen, ran.command, is_root(), session);
+    add_run(&mut screen, ran.command, User::now(), session);
     let finished = sealed(&rep, session);
     let comparable = earlier.is_none_or(|old| add_since(&mut screen, old, &loaded, finished));
     let under_sudo = is_root() && std::env::var_os("SUDO_UID").is_some();
@@ -810,9 +840,12 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> i64 {
 mod tests {
     use super::*;
     use crate::analysis::changes::tests::guest;
+    use crate::capture::collector::{detection_for, env_mode_for};
+    use crate::capture::run::stated_isolation_item;
     use crate::model::exposure::CoverageSource;
     use crate::model::fingerprint::GuestFacts;
     use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
+    use crate::platform::evidence::{detect_environment, platform_cell_for_capability};
 
     fn words(list: &[&str]) -> Vec<OsString> {
         list.iter().map(OsString::from).collect()
@@ -870,41 +903,83 @@ mod tests {
 
     #[test]
     fn an_unread_cipher_asks_for_root_only_without_it() {
-        let said = |root| {
+        let said = |user| {
             let disk = Fact::unknown("disk", "cipher-not-read", "it could not be read");
             let mut screen = Screen {
                 lines: vec![disk],
                 ..Screen::default()
             };
-            add_run(&mut screen, None, root, &known("none", "kernel_reported"));
+            add_run(&mut screen, None, user, &known("none", "kernel_reported"));
             screen.lines[0].values[0].1.contains("needs root")
         };
-        assert!(said(false));
-        assert!(!said(true));
+        assert!(said(User::Other));
+        assert!(!said(User::Root));
+    }
+
+    /// The root line of a run without root, from the evidence of that run.
+    fn root_line(reader: &EvidenceReader) -> Option<String> {
+        let env = detect_environment(reader);
+        let mut session = known(&env_mode_for(&env.guest), &detection_for(&env.guest));
+        session.exposure.guest_facts = Some(crate::capture::guest_facts::read(reader));
+        session.evidence = stated_isolation_item(&env.guest).into_iter().collect();
+        for cap in ["mapping-inventory", "exposure-context"] {
+            let cell = platform_cell_for_capability(cap, &env.guest, &env.hyperv);
+            session.exposure.sources.push(CoverageSource {
+                platform_cell: cell.unwrap_or_default().into(),
+                ..CoverageSource::example()
+            });
+        }
+        let mut screen = Screen::default();
+        add_run(&mut screen, None, User::without_root(reader), &session);
+        let page = text(&screen);
+        let line = page.lines().find(|l| l.ends_with(": sudo memveil shared"));
+        line.map(str::to_string)
+    }
+
+    /// Only root can read the guest device, so without root the kernel names
+    /// no type on any confidential guest.
+    #[test]
+    fn a_run_without_root_promises_the_total_only_on_snp() {
+        let open = |root: &str| {
+            let root = format!("{}/tests/fixtures/{root}", env!("CARGO_MANIFEST_DIR"));
+            open_evidence_reader(&root).expect("fixture opens")
+        };
+        let total = Some("The shared total needs root: sudo memveil shared");
+        let more = Some("Root can show more: sudo memveil shared");
+        let snp = || open("gate/cc-snp-denied-node");
+        assert_eq!(detect_environment(&snp()).guest.tech, "unknown");
+        assert_eq!(root_line(&snp()).as_deref(), total);
+        // A closed directory does not show whether the node is there.
+        let mut closed = snp();
+        closed.denied = vec!["/dev".into(), "/dev/sev-guest".into()];
+        assert_eq!(root_line(&closed).as_deref(), more);
+        for root in [
+            "gate/cc-sev-nonode",
+            "gate/cc-amd-noflags",
+            "gate/cc-tdx-denied-node",
+            // The flags say SEV without SNP, and so would root.
+            "capabilities/denied-guest-node",
+        ] {
+            assert_eq!(root_line(&open(root)).as_deref(), more, "{root}");
+        }
+        // Hyper-V states isolation, whether the node can be read or not.
+        let mut stated = open("capabilities/hyperv-isolated-snp");
+        assert_eq!(root_line(&stated), None);
+        stated.denied.push("/dev/sev-guest".into());
+        assert_eq!(root_line(&stated), None);
     }
 
     #[test]
     fn root_is_named_only_where_it_can_help() {
         let named = |root, session: &Session| {
+            let user = if root { User::Root } else { User::Other };
             let mut screen = Screen {
                 lines: Vec::new(),
                 ..Screen::default()
             };
-            add_run(&mut screen, None, root, session);
+            add_run(&mut screen, None, user, session);
             screen.lines.iter().any(|f| f.id == "root")
         };
-        // Only an identified SEV-SNP guest is promised the total.
-        let line = |session: &Session| {
-            let mut screen = Screen::default();
-            add_run(&mut screen, None, false, session);
-            text(&screen)
-        };
-        let total = "The shared total needs root: sudo memveil shared\n";
-        let more = "Root can show more: sudo memveil shared\n";
-        let page = line(&known("sev_snp", "kernel_reported"));
-        assert!(page.contains(total) && !page.contains(more), "{page}");
-        let page = line(&known("unknown", "unverified"));
-        assert!(page.contains(more) && !page.contains(total), "{page}");
         let snp = known("sev_snp", "kernel_reported");
         assert!(named(false, &snp));
         assert!(!named(true, &snp));
@@ -962,7 +1037,7 @@ mod tests {
                 ..Screen::default()
             };
             let session = known("sev_snp", "kernel_reported");
-            add_run(&mut screen, Some(command), true, &session);
+            add_run(&mut screen, Some(command), User::Root, &session);
             screen.lines.swap_remove(0).status
         };
         let never = Fact::not_measured("command", "stopped-before-it-started");
@@ -981,7 +1056,7 @@ mod tests {
             add_run(
                 &mut screen,
                 command,
-                true,
+                User::Root,
                 &known("sev_snp", "kernel_reported"),
             );
             screen

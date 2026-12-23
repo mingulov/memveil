@@ -80,7 +80,7 @@
 use super::btf::MAX_KERNEL_BTF_BYTES;
 use super::reader::{
     EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, cpuid,
-    file_state, read_evidence,
+    exists_f_ok, file_state, read_evidence,
 };
 use crate::model::exposure::{UNVERIFIED_CELL, is_platform_independent, may_be_unverified};
 
@@ -670,6 +670,17 @@ pub fn guest_source_unread(guest: &GuestInfo) -> bool {
                 .iter()
                 .any(|source| s.starts_with(source))
     })
+}
+
+/// Whether root, but not this user, would identify an SEV-SNP guest that is
+/// not on Hyper-V. The node must be seen to be there: a closed directory
+/// does not show it.
+pub fn root_would_identify_snp(reader: &EvidenceReader) -> bool {
+    if file_state(reader, P_SEV_NODE) != EVIDENCE_DENIED || !exists_f_ok(reader, P_SEV_NODE) {
+        return false;
+    }
+    let (guest, hyperv, _) = detect_with_node(reader, &scan_cpu(reader), EVIDENCE_OK);
+    platform_cell_for_environment(&guest, &hyperv) == Some("sev-snp")
 }
 
 /// The guest contradiction as a refusal shows it, `""` when none.
@@ -1433,13 +1444,14 @@ fn missing_node_conflict(reader: &EvidenceReader, scan: &CpuScan, proof: &str) -
 
 /// Decide the guest technology from nodes, flags, and assertion.
 ///
+/// `sev` is the state of the sev-guest node.
+///
 /// Never fails: every unreadable input becomes an explicit
 /// unknown or conflict outcome. Denied paths are re-derived from
 /// the verdict signals by the caller.
-fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
+fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo {
     let mut signals = Vec::new();
     let asserted = reader.asserted_guest_tech.clone();
-    let sev = file_state(reader, P_SEV_NODE);
     let tdx = file_state(reader, P_TDX_NODE);
     if sev == EVIDENCE_OK {
         signals.push("sev-node:present".to_string());
@@ -1643,12 +1655,14 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
     }
 }
 
-/// Gather all profile-independent doctor evidence. Never fails.
-pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
-    let kernel = kernel_info(&reader.release, &reader.arch);
-    let scan = scan_cpu(reader);
-    let mut guest = detect_guest(reader, &scan);
-    let (hyperv, hyperv_signals) = detect_hyperv(reader, &guest, &scan);
+/// Guest and Hyper-V verdict for this state of the sev-guest node.
+fn detect_with_node(
+    reader: &EvidenceReader,
+    scan: &CpuScan,
+    sev: i32,
+) -> (GuestInfo, HypervInfo, Vec<String>) {
+    let mut guest = detect_guest(reader, scan, sev);
+    let (hyperv, hyperv_signals) = detect_hyperv(reader, &guest, scan);
     if let Some(cross) = cross_assertion_conflict(
         &reader.asserted_hyperv_topology,
         &reader.asserted_guest_tech,
@@ -1664,6 +1678,15 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
             guest.conflict = cross;
         }
     }
+    (guest, hyperv, hyperv_signals)
+}
+
+/// Gather all profile-independent doctor evidence. Never fails.
+pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
+    let kernel = kernel_info(&reader.release, &reader.arch);
+    let scan = scan_cpu(reader);
+    let sev = file_state(reader, P_SEV_NODE);
+    let (mut guest, hyperv, hyperv_signals) = detect_with_node(reader, &scan, sev);
     let mut denied = Vec::new();
     for s in &guest.signals {
         if s == "sev-node:denied" {

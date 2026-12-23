@@ -12,7 +12,7 @@ mkdir -p "$GATE"
 
 # Every generated tree; later tasks extend this list alongside
 # their variants. Only these directories are ever removed.
-VARIANTS="base ftrace-off ftrace-denied ftrace-malformed aff-dup aff-module aff-clone aff-prefix debugfs-root debug-denied lockdown-conf lockdown-integrity lockdown-nosecfs lockdown-dashdash lockdown-config lockdown-nolsm lockdown-forcenone lockdown-twobrackets lockdown-bogus lockdown-denied notracing-config notracing-bpfevents tracefs-noevents tracefs-noevents-nolock tracefs-unmounted tracefs-hidden tracefs-gone events-denied btf-absent-config btf-absent-unknown btf-not-visible btf-denied btf-split btf-truncated sig-rename sig-swap sig-width hook-absent hook-not-in-btf hook-clone hook-module hook-nokallsyms denied-all container-view format-denied id-absent cc-flags-nonode cc-sev-nonode cc-amd-noflags cc-tdx-nonode cc-flags-host cc-tsm cc-snp-vmpl cc-snp-vmpl-tdx cc-snp-vmpl-bad cc-vmpl-nonode cc-vmpl-denied-nonode caps-none caps-bpf-perfmon caps-sysadmin caps-malformed caps-short caps-userns memcg-small memcg-ancestor memcg-malformed memcg-huge memcg-empty memcg-v1 memcg-root unpriv-bpf swiotlb-noforce swiotlb-inactive swiotlb-noslabs swiotlb-debugonly swiotlb-active"
+VARIANTS="base ftrace-off ftrace-denied ftrace-malformed aff-dup aff-module aff-clone aff-prefix debugfs-root debug-denied lockdown-conf lockdown-integrity lockdown-nosecfs lockdown-dashdash lockdown-config lockdown-nolsm lockdown-forcenone lockdown-twobrackets lockdown-bogus lockdown-denied notracing-config notracing-bpfevents tracefs-noevents tracefs-noevents-nolock tracefs-unmounted tracefs-hidden tracefs-gone events-denied btf-absent-config btf-absent-unknown btf-not-visible btf-denied btf-split btf-truncated sig-rename sig-swap sig-width hook-absent hook-not-in-btf hook-clone hook-module hook-nokallsyms denied-all container-view format-denied id-absent cc-flags-nonode cc-sev-nonode cc-amd-noflags cc-snp-denied-node cc-tdx-nonode cc-tdx-denied-node cc-flags-host cc-tsm cc-snp-vmpl cc-snp-vmpl-tdx cc-snp-vmpl-bad cc-vmpl-nonode cc-vmpl-denied-nonode caps-none caps-bpf-perfmon caps-sysadmin caps-malformed caps-short caps-userns memcg-small memcg-ancestor memcg-malformed memcg-huge memcg-empty memcg-v1 memcg-root unpriv-bpf swiotlb-noforce swiotlb-inactive swiotlb-noslabs swiotlb-debugonly swiotlb-active"
 for v in $VARIANTS; do
   rm -rf "$GATE/$v"
 done
@@ -307,6 +307,26 @@ sed -i 's/GenuineIntel/AuthenticAMD/' "$GATE/cc-amd-noflags/proc/cpuinfo"
 mk cc-tdx-nonode
 write_gate_cpuinfo "$GATE/cc-tdx-nonode/proc/cpuinfo" \
   " tdx_guest hypervisor"
+
+mk cc-snp-denied-node
+write_gate_cpuinfo "$GATE/cc-snp-denied-node/proc/cpuinfo" \
+  " hypervisor"
+sed -i 's/GenuineIntel/AuthenticAMD/' "$GATE/cc-snp-denied-node/proc/cpuinfo"
+mkdir -p "$GATE/cc-snp-denied-node/dev" \
+  "$GATE/cc-snp-denied-node/sys/devices/platform/sev-guest"
+: > "$GATE/cc-snp-denied-node/dev/sev-guest"
+printf 'DRIVER=sev-guest\n' \
+  > "$GATE/cc-snp-denied-node/sys/devices/platform/sev-guest/uevent"
+sed -i 's/^euid=0/euid=1001/' "$GATE/cc-snp-denied-node/meta.txt"
+printf 'denied=/dev/sev-guest\n' >> "$GATE/cc-snp-denied-node/meta.txt"
+
+mk cc-tdx-denied-node
+write_gate_cpuinfo "$GATE/cc-tdx-denied-node/proc/cpuinfo" \
+  " tdx_guest hypervisor"
+mkdir -p "$GATE/cc-tdx-denied-node/dev"
+: > "$GATE/cc-tdx-denied-node/dev/tdx_guest"
+sed -i 's/^euid=0/euid=1001/' "$GATE/cc-tdx-denied-node/meta.txt"
+printf 'denied=/dev/tdx_guest\n' >> "$GATE/cc-tdx-denied-node/meta.txt"
 
 mk cc-flags-host
 write_gate_cpuinfo "$GATE/cc-flags-host/proc/cpuinfo" \

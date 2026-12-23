@@ -460,17 +460,21 @@ fn next_step_of_every_other_refusal() {
     // Marked pages were read as root already.
     let marked = platform("unknown", "unverified");
     assert!(marked.contains("only on"), "{marked}");
-    let hidden = {
-        let (rep, mut session) = edited(|e| {
-            for sample in &mut e.samples {
-                set(sample, "direct-enc-marked-slots", 0);
-            }
-        });
+    let unknown = |(rep, mut session): Pair| {
         session.env_mode = "unknown".into();
         session.env_detection = "unverified".into();
         next(&(rep, session))
     };
+    let hidden = unknown(edited(|e| e.samples.clear()));
     assert!(hidden.contains("sudo"), "{hidden}");
+    // Only root reads the page tables, and they were read.
+    let unmarked = unknown(edited(|e| {
+        for sample in &mut e.samples {
+            set(sample, "direct-enc-marked-slots", 0);
+        }
+    }));
+    assert!(unmarked.contains("only on"), "{unmarked}");
+    assert!(!unmarked.contains("sudo"), "{unmarked}");
     // Root cannot make the kernel show what a paravisor hides.
     let stated = |text: &str| {
         let (rep, mut session) = guest();

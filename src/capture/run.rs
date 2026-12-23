@@ -2845,7 +2845,7 @@ fn push_host_evidence(
 }
 
 /// What the hypervisor states about isolation, for the capture.
-fn stated_isolation_item(guest: &GuestInfo) -> Option<EvidenceItem> {
+pub(crate) fn stated_isolation_item(guest: &GuestInfo) -> Option<EvidenceItem> {
     let stated = stated_isolation(guest)?;
     let unread = if guest_source_unread(guest) {
         GUEST_SOURCE_UNREAD

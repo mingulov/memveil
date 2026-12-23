@@ -150,6 +150,15 @@ these reasons and no number:
 | `sweep-incomplete` | The closing sweep is missing, has gaps, or its counts do not add up. An earlier sweep is never used instead. |
 | `no-encrypted-pages-seen` | No page carries the encryption mark, so shared and private cannot be told apart. |
 
+When [`memveil shared`](shared.md#without-root) runs without root and root would
+help, its JSON has the fact `root` with status `not_measured` and one of these
+reasons:
+
+| Reason | Meaning |
+|---|---|
+| `the-shared-total-needs-root` | This is an SEV-SNP guest: `/dev/sev-guest` exists and only root can read it, or the guest is already identified. Root gives the total. |
+| `root-can-show-more` | Root can identify the guest, or read whether pages carry the encryption mark. A total is not promised. |
+
 The sweep covers everything from the first to the last page of RAM, with 4- or
 5-level page tables. It repeats itself up to two times when the page tables or
 the memory of the guest changed under it, and gives no number when that does
