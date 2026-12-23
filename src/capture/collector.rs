@@ -5979,6 +5979,8 @@ struct SweepStop<'a, G: SignalSource> {
     grace: std::time::Duration,
     /// End of the grace; set by the first question.
     from: Option<std::time::Instant>,
+    /// True once what waited at the end of the grace is dropped.
+    settled: bool,
     /// The signal that ended the sweep.
     seen: Option<SignalOut>,
 }
@@ -5989,27 +5991,36 @@ impl<'a, G: SignalSource> SweepStop<'a, G> {
             signal,
             grace,
             from: None,
+            settled: grace.is_zero(),
             seen: None,
         }
     }
 
     /// True from the first counted signal on. A broken signal source counts.
-    /// The first question comes once the inputs are read: a signal shows when
-    /// it is read, not when it came, so with a grace what waits is dropped.
+    /// A signal shows when it is read, not when it came. Reading the inputs
+    /// and loading the probe ask no question and can outlast the grace, so
+    /// with a grace the first question and the first one after it drop what
+    /// waits.
     fn asked(&mut self) -> bool {
-        if self.from.is_none() && !self.grace.is_zero() {
-            while self.signal.check().state == "pending" {}
-            self.from = Some(std::time::Instant::now() + self.grace);
-            return false;
+        if self.seen.is_some() {
+            return true;
         }
-        if self.seen.is_none() {
-            let out = self.signal.check();
-            let counts = self
-                .from
-                .is_none_or(|from| std::time::Instant::now() >= from);
-            if out.state != "none" && counts {
-                self.seen = Some(out);
+        let over = self
+            .from
+            .is_none_or(|from| std::time::Instant::now() >= from);
+        let mut out = self.signal.check();
+        if !self.settled && over {
+            while out.state == "pending" {
+                out = self.signal.check();
             }
+            if self.from.is_none() {
+                self.from = Some(std::time::Instant::now() + self.grace);
+                return false;
+            }
+            self.settled = true;
+        }
+        if out.state != "none" && over {
+            self.seen = Some(out);
         }
         self.seen.is_some()
     }
@@ -15677,21 +15688,29 @@ mod tests {
         // Reading the inputs outlasts the grace, and the echo is already there.
         let grace = std::time::Duration::from_millis(100);
         let mut signal = ScriptSignal::new();
-        for state in ["pending", "pending", "none", "pending", "none", "pending"] {
+        for state in ["pending", "pending", "none"] {
+            signal.add(state);
+        }
+        // An echo that came while the probe loaded for longer than the grace.
+        for state in ["pending", "none"] {
+            signal.add(state);
+        }
+        for state in ["pending", "none", "pending"] {
             signal.add(state);
         }
         let mut stop = super::SweepStop::new(&mut signal, grace);
         std::thread::sleep(2 * grace);
         assert!(!stop.asked(), "what waited belongs to the first stop");
         std::thread::sleep(2 * grace);
+        assert!(!stop.asked(), "nobody knows when it came: no new stop");
         assert!(stop.asked(), "a later signal ends the sweep");
         assert!(stop.asked(), "one signal is enough");
-        assert_eq!(signal.checks, 4);
+        assert_eq!(signal.checks, 6);
         // An echo that comes while the sweep already runs.
         let mut stop = super::SweepStop::new(&mut signal, std::time::Duration::from_secs(3600));
         assert!(!stop.asked());
         assert!(!stop.asked());
-        assert_eq!(signal.checks, 6);
+        assert_eq!(signal.checks, 8);
         // The opening sweep counts a signal that already waits.
         signal.add("pending");
         assert!(super::SweepStop::new(&mut signal, std::time::Duration::ZERO).asked());
