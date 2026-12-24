@@ -27,6 +27,29 @@
         "reference-unvalidated"
       ]
     },
+    "runtime_binding": {
+      "type": "object",
+      "required": [
+        "technology",
+        "topology"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "technology": {
+          "enum": [
+            "snp",
+            "tdx"
+          ]
+        },
+        "topology": {
+          "enum": [
+            "",
+            "hyperv-paravisor",
+            "hyperv-host"
+          ]
+        }
+      }
+    },
     "identity": {
       "type": "object",
       "required": [

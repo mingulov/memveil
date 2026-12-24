@@ -34,7 +34,7 @@ use crate::capture::lifetimes::{
 };
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
-    CapsOut, HOOKLESS_CAPS, ScanDecision, attempt_program_names, collection_selection,
+    CapsOut, HOOKLESS_CAPS, OWN_CHOICE, ScanDecision, attempt_program_names, collection_selection,
     copy_program_names, decide_record, lifecycle_program_names, lifetimes_pre_decision,
     lifetimes_runtime_decision, parse_requested_caps, resolve_channel_object, resolve_host_object,
     resolve_journal_object, resolve_object,
@@ -2059,6 +2059,8 @@ fn assess_doctor_inner(
             entry.reason = clip_n(&pick.refusal, 512);
             if !pick.fix.is_empty() {
                 entry.remedy = clip_n(&pick.fix, 512);
+            } else if opts.has_profile && entry.status == "unsupported" {
+                entry.remedy = OWN_CHOICE.to_string();
             } else {
                 entry.remedy = clip_n(&remedy_for(&entry.reason_code), 512);
             }
@@ -3848,10 +3850,19 @@ mod tests {
             let rep = assess_doctor(&opts);
             let row = rep.caps.iter().find(|c| c.id == id).expect("row");
             assert_eq!(row.reason_code, code, "{}", row.reason);
+            // A limited profile also says which request it takes.
+            let limited = format!(
+                "with this profile, ask only for {}; without --profile, memveil picks a profile itself",
+                caps.split(',').next().unwrap_or_default()
+            );
             assert!(
-                row.remedy.contains(
-                    "the reason says why. Without --profile, memveil picks a profile itself"
-                ),
+                if caps.contains(',') {
+                    row.remedy == limited
+                } else {
+                    row.remedy.contains(
+                        "the reason says why. Without --profile, memveil picks a profile itself",
+                    )
+                },
                 "{caps} {profile}: {} / {}",
                 row.reason,
                 row.remedy
@@ -3874,6 +3885,8 @@ mod tests {
         let rep = assess_doctor(&opts);
         assert_eq!(rep.verdict, "unavailable");
         assert_eq!(rep.caps[0].status, "unsupported", "{}", rep.caps[0].reason);
+        // The same way out as `record`.
+        assert_eq!(rep.caps[0].remedy, super::OWN_CHOICE);
         let text = render_doctor_text2(&rep);
         assert!(!text.contains("next: "), "{text}");
     }

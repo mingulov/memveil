@@ -1559,9 +1559,10 @@ pub fn decide_record(
             want_attempt_hook = true;
         }
         if cap == CAP_CONVERSION_OBSERVE {
-            return refuse_scan(format!(
-                "capability {CAP_CONVERSION_OBSERVE} has no record channel"
-            ));
+            return refuse_scan_code(
+                format!("capability {CAP_CONVERSION_OBSERVE} has no record channel"),
+                "no-record-channel",
+            );
         }
         if cap == CAP_CONVERSION_JOURNAL {
             return refuse_scan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
@@ -1595,7 +1596,13 @@ pub fn decide_record(
                         || doc.status != "reference-unvalidated"
                         || !live_doc(&doc))
                 {
-                    return refuse_scan_code(reason.to_string(), code);
+                    let mut out = refuse_scan_code(reason.to_string(), code);
+                    out.fix = if ask.caps.as_slice() == [capability] {
+                        OWN_CHOICE.to_string()
+                    } else {
+                        format!("with this profile, ask only for {capability}; {OWN_CHOICE}")
+                    };
+                    return out;
                 }
                 candidates.push(doc);
             }
@@ -2422,7 +2429,7 @@ fn run_sev_guest_exercise(
 }
 
 /// The way out when the named profile lacks a capability or its hooks.
-const OWN_CHOICE: &str = "without --profile, memveil picks a profile itself";
+pub(crate) const OWN_CHOICE: &str = "without --profile, memveil picks a profile itself";
 
 /// The refusal for a clock that may be shifted, or `None`.
 fn timens_refusal(timens: &TimensOut) -> Option<RunResult> {
@@ -4727,6 +4734,35 @@ mod tests {
                 .refusal
                 .contains("conversion-observe has no record channel")
         );
+        assert_eq!(decision.refusal_code, "no-record-channel");
+    }
+
+    #[test]
+    fn a_limited_profile_names_what_it_records_and_the_way_out() {
+        let id = "linux-x86-64-dma-page-coherent";
+        let doc = crate::platform::profiles::parse_profile_bytes(
+            &std::fs::read(fixture(&format!("profiles/explicit/{id}.json"))).expect("reads"),
+        )
+        .expect("packaged doc parses");
+        for want in ["attempt-trace", "dma-paths,census"] {
+            let decision = decide_record(
+                &fixture("tests/fixtures/scan/ok"),
+                &scan_kernel(),
+                std::slice::from_ref(&doc),
+                id,
+                true,
+                &fixture("tests/fixtures/elf/ok.o"),
+                "",
+                "",
+                want,
+            );
+            assert_eq!(decision.refusal_code, "dma_profile_not_admitted", "{want}");
+            assert_eq!(
+                decision.fix,
+                "with this profile, ask only for dma-paths; without --profile, memveil picks a profile itself",
+                "{want}"
+            );
+        }
     }
 
     #[test]

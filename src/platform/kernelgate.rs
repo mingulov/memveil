@@ -420,7 +420,7 @@ pub fn remedy_for(code: &str) -> String {
     if code == "btf-not-visible" {
         return "run with the host /sys: this view hides /sys/kernel/btf/vmlinux".to_string();
     }
-    if code == "btf-hook-absent" || code == "hook-ambiguous" || code == "hook-not-traceable" {
+    if code == "btf-hook-absent" || code == "hook-ambiguous" {
         return "this kernel does not expose the hook function for tracing; this capability cannot run here"
             .to_string();
     }
@@ -1059,7 +1059,6 @@ mod tests {
             ),
             ("btf-hook-absent", nohook),
             ("hook-ambiguous", nohook),
-            ("hook-not-traceable", nohook),
             (
                 "ftrace-disabled",
                 "enable function tracing: sysctl kernel.ftrace_enabled=1",

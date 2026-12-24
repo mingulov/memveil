@@ -1149,19 +1149,18 @@ fn report_failed(prefix: &str, detail: &str) -> i64 {
 /// current one.
 fn report_policy_failed(detail: &str) -> i64 {
     let failed = report_failed("memveil report: ", detail);
-    let old_form = [
-        "invalid policy: bad-version: schema_version ",
-        "invalid policy: single-profile: ",
-    ]
-    .iter()
-    .any(|start| detail.starts_with(start));
-    if failed != EXIT_INVALID || !old_form {
+    // Fixed texts: the page keeps its directory.
+    let fix = if detail.starts_with("invalid policy: bad-version: schema_version ") {
+        "memveil report: fix: write that version, and give each source its profile in applies_to.source_profiles; see docs/exposure-policy.md\n"
+    } else if detail.starts_with("invalid policy: single-profile: ") {
+        "memveil report: fix: give each source its profile in applies_to.source_profiles; see docs/exposure-policy.md\n"
+    } else {
+        return failed;
+    };
+    if failed != EXIT_INVALID {
         return failed;
     }
-    // Fixed text: the page keeps its directory.
-    match write_stderr_trusted(
-        "memveil report: fix: give each source its profile in applies_to.source_profiles; see docs/exposure-policy.md\n",
-    ) {
+    match write_stderr_trusted(fix) {
         Ok(()) => EXIT_INVALID,
         Err(_) => EXIT_INTERNAL,
     }

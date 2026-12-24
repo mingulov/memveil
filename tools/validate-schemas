@@ -1368,13 +1368,22 @@ FUNC_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 def check_profile(obj):
     check_keys(obj, ("schema_version", "profile_id", "status", "identity",
-                     "hooks", "capabilities"), ("notes", "layouts"),
-               "profile")
+                     "hooks", "capabilities"),
+               ("notes", "layouts", "runtime_binding"), "profile")
     if obj["schema_version"] != PROFILE_VERSION:
         fail("bad-version", "profile.schema_version")
     check_id(obj["profile_id"], "profile.profile_id")
     check_enum(obj["status"], ("validated", "reference-unvalidated"),
                "profile.status")
+    if "runtime_binding" in obj:
+        binding = obj["runtime_binding"]
+        check_keys(binding, ("technology", "topology"), (),
+                   "profile.runtime_binding")
+        check_enum(binding["technology"], ("snp", "tdx"),
+                   "profile.runtime_binding.technology")
+        check_enum(binding["topology"],
+                   ("", "hyperv-paravisor", "hyperv-host"),
+                   "profile.runtime_binding.topology")
     ident = obj["identity"]
     check_keys(ident, ("arch", "min_kernel", "source"), ("note",),
                "profile.identity")

@@ -328,10 +328,9 @@ CODE_PATTERNS = (
     r'\b(?:refuse_scan_code|live_refuse_code)\('
     r'(?:"(?:[^"\\]|\\.)*"|[^";])*?,\s*"([a-z_-]+)",?\s*\)',
 )
-# Matches that are never printed as a refusal: only a remedy table
-# names the first, the others are an option, a status and a test value.
-UNUSED_CODES = {"hook-not-traceable", "load-check", "available",
-                "no-hook"}
+# Matches that are never printed as a refusal: an option, a status and a
+# test value.
+UNUSED_CODES = {"load-check", "available", "no-hook"}
 # The catalog of measurement sources has reason words of its own.
 NOT_REFUSALS = os.path.join("src", "model", "exposure.rs")
 

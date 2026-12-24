@@ -232,9 +232,9 @@ fn save(
     completed_bytes: Option<u64>,
     input_class: Option<&str>,
     context: &Labels,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     if !label_ok(workload) {
-        return Err("workload must be a bounded printable label");
+        return Err("workload must be a bounded printable label".into());
     }
     let source = Path::new(capture);
     let destination = Path::new(output);
@@ -252,7 +252,12 @@ fn save(
         epoch,
         true,
     )
-    .map_err(|_| "input capture is not verifiable")?;
+    .map_err(|err| {
+        if err.starts_with("session.json: ") {
+            return err;
+        }
+        "input capture is not verifiable".to_string()
+    })?;
     session.rewind().map_err(|_| "cannot rewind session")?;
     events.rewind().map_err(|_| "cannot rewind events")?;
     let mut builder = std::fs::DirBuilder::new();
@@ -284,7 +289,7 @@ fn save(
         context,
     )?;
     if text.len() > MAX_REFERENCE_BYTES {
-        return Err("reference index exceeds size limit");
+        return Err("reference index exceeds size limit".into());
     }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -535,7 +540,7 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                         1
                     }
                 }
-                Err(reason) => fail(reason),
+                Err(reason) => fail(&reason),
             }
         }
         "compare" if pos.len() == 2 && output.is_none() => {
@@ -566,7 +571,7 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
                 &mut comparison_context,
             ) {
                 Ok(pair) => pair,
-                Err(reason) => return fail(reason),
+                Err(reason) => return fail(&reason),
             };
             let mut compare = vec![
                 pos[0].clone(),

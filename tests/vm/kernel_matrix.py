@@ -764,6 +764,7 @@ _DETAIL_SUFFIX_RE = (
     r"(?P<lower>; attempt loss counts are a lower bound "
     r"before 6\.7)?"
     r"(?P<conceal>; lifecycle loss counts are a lower bound)?"
+    r"(?:; copies missing, loss unknown \(map->copy\))?"
 )
 
 
@@ -797,8 +798,9 @@ def parse_detail_loss(reason):
     name plus at most one hook-liveness form (hooks silent,
     an equation unverified, or copy without lifecycle) plus
     the optional pre-6.7 lower-bound label plus the
-    optional lifecycle concealment label. Anything else is
-    a grammar mismatch. The result carries channels
+    optional lifecycle concealment label plus the note that
+    copies are missing when another equation is named.
+    Anything else is a grammar mismatch. The result carries channels
     (per-channel triples, None values for unavailable, None
     when the breakdown is absent), first_unknown_copy and
     liveness_suffix (each None when absent) and lower_bound

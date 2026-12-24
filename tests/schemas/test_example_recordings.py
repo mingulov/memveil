@@ -35,6 +35,21 @@ def check(family, document, where):
     assert issue is None, "%s: %s" % (where, issue and issue.message)
 
 
+def test_every_shipped_profile_is_valid():
+    shipped = (ROOT / "profiles/manifest.txt").read_text().split()
+    names = [name for name in shipped if name.endswith(".json")]
+    names += ["explicit/" + path.name
+              for path in (ROOT / "profiles/explicit").glob("*.json")]
+    assert len(names) > 8, names
+    for name in names:
+        path = ROOT / "profiles" / name
+        check("profile", json.loads(path.read_text()), name)
+        done = subprocess.run(
+            [sys.executable, str(TOOL), "--check-profile", str(path)],
+            capture_output=True, text=True, timeout=60, check=False)
+        assert done.returncode == 0, name + done.stdout + done.stderr
+
+
 def test_the_recorded_examples_are_found():
     assert {"examples/lifecycle-copy",
             "examples/real-capture"} <= set(RECORDINGS)

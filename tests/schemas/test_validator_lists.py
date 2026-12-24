@@ -107,6 +107,8 @@ OBJECTS = {
     ("compare_report_obj", None, "finding"): ("report", (FINDING,)),
     ("check_profile", None, "obj"): ("profile", ("",)),
     ("check_profile", None, "ident"): ("profile", (IDENTITY,)),
+    ("check_profile", None, "binding"): (
+        "profile", ("/properties/runtime_binding",)),
     ("check_profile", None, "source"): (
         "profile", (IDENTITY + "/properties/source",)),
     ("check_profile", "tracepoint", "hook"): ("profile", (HOOK + "0",)),

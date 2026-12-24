@@ -2836,6 +2836,16 @@ fn a_single_profile_policy_is_refused_with_the_new_form() {
     let extra_applies =
         violates_policy().replace("\"applies_to\": {", "\"applies_to\": {\"mystery\": 1, ");
     assert!(bad_clock != violates_policy() && extra_applies != violates_policy());
+    // A current form with only another version: the version comes first.
+    let newer = violates_policy().replace("\"0.2.0\"", "\"0.2.7\"");
+    let policy = write_policy("single-profile-newer", &newer);
+    let out = run_report(&report_policy_args(&dir, &policy, &[]));
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("must be \"0.2.0\"") && stderr.contains("fix: write that version, and "),
+        "{stderr}"
+    );
     for (name, text, advised) in [
         ("old", &old, true),
         ("version-only", &version_only, true),
