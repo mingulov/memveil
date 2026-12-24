@@ -5,6 +5,17 @@
 
 The development version is 0.7.0-dev.
 
+Recording:
+
+- The check for tracefs uses the rights that the program has, not those of the
+  real user: capabilities without root are enough.
+
+Removed:
+
+- The example scripts in `examples/ordinary-storage-io/`.
+- The targets for replay rate and recording overhead in `docs/performance.md`:
+  nothing measured them.
+
 Inside:
 
 - CI does not turn red without a fault: its test kernels stay in the archive, a
@@ -83,8 +94,6 @@ Recording:
 - Copy records of 48 bytes are not read; a record of a wrong size counts as
   `malformed`. Files for `--lc-object` and `--cp-object` must declare the maps of
   this version.
-- The check for tracefs uses the rights that the program has, not those of the
-  real user: capabilities without root are enough.
 - Killed recordings of `mapping-inventory` and `exposure-context` can be
   recovered with `report --allow-partial`.
 
@@ -108,7 +117,6 @@ Formats:
 
 Removed:
 
-- The example scripts in `examples/ordinary-storage-io/`.
 - `qualify`, `bind-profile` and receipts; a recording with the grade
   `local-auto` is refused.
 - `profile residence`, `profile cleanup`, the state residence lines and the
@@ -147,8 +155,6 @@ Tests, pages and packages:
   data in unused slots of the bounce pool.
 - The pages for downloading start with a way that needs no account.
 - Every link in the quickstart page of the archive works.
-- `docs/performance.md` has no targets for replay rate and recording overhead any
-  more: nothing measured them.
 
 ## 0.6.0
 
