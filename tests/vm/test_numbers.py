@@ -179,17 +179,79 @@ def _shared():
         _fact("command", exit_status=0)]
 
 
-SCREEN = """\
+SHARED_SCREEN = """\
 SHARED AT THE END     6.1 MiB of 2.00 GiB mapped RAM (3.2%)
   I/O bounce pool     4.0 MiB (0 KiB in use at the last reading)
   DMA pools           20 KiB, kernel reserve for device buffers
   kernel image        20 KiB
   other               2.0 MiB, owner not identified
 """
+EDGES = """\
+mv-oracle: op=0 attempt requested=512 forced=0
+mv-oracle: op=0 outcome=success mapping=0 mapped=512
+mv-oracle: op=1 attempt requested=1024 forced=0
+%s
+%smv-oracle: script complete ops=2
+"""
+EDGES = "mv-oracle: script complete ops=9\n" + EDGES % (
+    "mv-oracle: op=1 outcome=success mapping=1 mapped=1024",
+    "mv-oracle: op=1 mapping=1 held-open\n") + EDGES % (
+        "mv-oracle: op=1 outcome=failure rc=-EIO", "")
+
+
+def _edge_events():
+    """The end of an old mapping, a mapping, and one that fails."""
+    slot, call = "fexit:swiotlb_tbl_map_single", "fexit:dma_map_page_attrs"
+    ends = ("fentry:__swiotlb_tbl_unmap_single",
+            "fentry:dma_unmap_page_attrs")
+    out = [_event("unmap", hook) for hook in ends]
+    for size, result in (("512", 0), ("1024", -1)):
+        out += [
+            _event("bounce_attempt", "swiotlb:swiotlb_bounced",
+                   requested_bytes=size),
+            _event("map_result", slot, mapped_bytes=size, success=True),
+            _event("map_result", call, success=not result,
+                   mapped_bytes=None if result else size),
+            _event("exposure_fact", "dma:paths", kind="dma-operation",
+                   direction="map-to-device-bounced", native_result=result,
+                   length_bytes=size),
+            _event("unmap", ends[0])]
+    return out + [_event("unmap", ends[1])]
+
+
+def _ended(name):
+    """The files of a recording that ended in the middle of traffic."""
+    killed = name == "killed"
+    facts = {"before": 70, "after": 90, "traffic": True, "pins": [],
+             "exit": "-9" if killed else "0", "stored": 12,
+             "waits": True, "whole": True}
+    return {
+        name + ".json": json.dumps(facts),
+        name + "-whole.txt.exit": "2\n" if killed else "0\n",
+        name + "-report.json.exit": "4\n" if killed else "0\n",
+        name + "-report.json": json.dumps({
+            "quality": {"detail": {"loss_count": None if killed else "65"}},
+            "metrics": [_row("bounce_attempts", "10")]})}
+
+
+def _refused():
+    files = {}
+    for name, code in nc.REASONS.items():
+        files["refused-%s.txt.err" % name] = (
+            "memveil record: why\nmemveil record: code: %s\n" % code)
+        files["refused-%s.txt.exit" % name] = "3\n"
+        files["refused-%s.left" % name] = "False\n"
+    return files
+
+
+SCREEN = "summary: attempts 7\n  bounce_attempts = 7 count [observed]\n"
 
 
 def _lines(events):
     return "".join(json.dumps(event) + "\n" for event in events)
+
+
+RIGHT = _lines(_slots() + _calls())
 
 
 @pytest.fixture
@@ -235,7 +297,7 @@ def run(tmp_path):
             "detail": known, "aggregate": known, "terminal": unstated,
             "correlation": dict(unstated, relations={
                 "mapping_release": unstated, "copy_attribution": known})}}),
-        "capture/events.ndjson": _lines(_slots() + _calls()),
+        "capture/events.ndjson": RIGHT,
         "overload.log.exit": "0\n",
         "overload.json.exit": "0\n",
         "overload.txt.exit": "0\n",
@@ -250,8 +312,21 @@ def run(tmp_path):
         "witnessed.json": json.dumps({"facts": _shared()}),
         "ledger.txt": LEDGER,
         "nslabs.txt": "2048\n",
-        "before.txt": SCREEN,
+        "before.txt": SHARED_SCREEN,
         "before.txt.exit": "0\n",
+        "edges.log.exit": "0\n",
+        "edges.in-time": "True\n",
+        "edges.dmesg": EDGES,
+        "edges.ndjson": _lines(_edge_events()),
+        "edges.json": json.dumps({"metrics": [
+            _row("completed_lifetime_count", "2"),
+            *(_row(name, None) for name in nc.WITHHELD)]}),
+        "top.txt": "--- refresh 1 ---\nshort\n--- refresh 2 ---\n" + SCREEN,
+        "top.txt.exit": "0\n",
+        "top.count": "7\n",
+        "top-report.txt": SCREEN,
+        "top-report.txt.exit": "0\n",
+        **_ended("stopped"), **_ended("killed"), **_refused(),
     }
     (tmp_path / "capture").mkdir()
     for name, text in files.items():
@@ -603,6 +678,89 @@ def test_a_wrong_number_in_the_overload_report_fails(run, name):
     assert _one(run).channel == "overload, " + name
 
 
+def _change(run, name, **values):
+    path = run / name
+    path.write_text(json.dumps({**json.loads(path.read_text()), **values}))
+
+
+@pytest.mark.parametrize("name,change,channel", [
+    ("stopped", {"exit": "1"}, "stopped, exit code"),
+    ("stopped", {"pins": ["memveil"]}, "stopped, left in bpffs"),
+    ("stopped", {"waits": False}, "stopped, waits for its reader"),
+    ("stopped", {"whole": False}, "stopped, whole before its last line"),
+    ("stopped", {"before": 76}, "stopped, stored and lost"),
+    ("stopped", {"after": 74}, "stopped, stored and lost"),
+    ("killed", {"stored": 9}, "killed, bounce_attempts"),
+    ("killed", {"traffic": False}, "killed")])
+def test_a_wrong_end_in_the_middle_of_traffic_fails(
+        run, name, change, channel):
+    _change(run, name + ".json", **change)
+    assert _one(run).channel == channel
+
+
+@pytest.mark.parametrize("name,lost,channel", [
+    ("stopped", "0", "stopped, stored and lost"),
+    ("stopped", None, "stopped, stored and lost"),
+    ("killed", "0", "killed, lost records")])
+def test_an_end_with_a_wrong_loss_fails(run, name, lost, channel):
+    _change(run, name + "-report.json",
+            quality={"detail": {"loss_count": lost}})
+    assert _one(run).channel == channel
+
+
+@pytest.mark.parametrize("name,code", [
+    ("stopped-whole.txt", 4), ("killed-whole.txt", 0),
+    ("killed-whole.txt", 4), ("killed-report.json", 0)])
+def test_a_wrong_exit_of_report_after_an_early_end_fails(run, name, code):
+    (run / (name + ".exit")).write_text("%d\n" % code)
+    assert "exit of report" in _one(run).channel
+
+
+@pytest.mark.parametrize("gone", range(len(_edge_events())))
+def test_each_record_of_the_edges_is_needed(run, gone):
+    events = _edge_events()
+    del events[gone]
+    (run / "edges.ndjson").write_text(_lines(events))
+    assert all(f.channel.startswith("edges, ") for f in nc.check(run))
+    assert nc.check(run)
+
+
+def test_a_failed_mapping_shown_as_success_fails(run):
+    events = _edge_events()
+    for event in events:
+        if event["data"].get("native_result"):
+            event["data"]["native_result"] = 0
+    (run / "edges.ndjson").write_text(_lines(events))
+    assert _one(run).channel == "edges, success of each call, dma-paths"
+
+
+@pytest.mark.parametrize("name", ["completed_lifetime_count", *nc.WITHHELD])
+def test_a_number_for_an_older_mapping_fails(run, name):
+    doc = json.loads((run / "edges.json").read_text())
+    for row in doc["metrics"]:
+        if row["name"] == name:
+            row["value"] = "3"
+    (run / "edges.json").write_text(json.dumps(doc))
+    assert _one(run).channel == "edges, " + name
+
+
+@pytest.mark.parametrize("name,text", [
+    ("top.txt", "--- refresh 2 ---\n" + SCREEN + "more\n"),
+    ("top.count", "8\n"), ("top.txt.exit", "1\n")])
+def test_a_wrong_last_screen_of_top_fails(run, name, text):
+    (run / name).write_text(text)
+    assert _one(run).channel.startswith("top")
+
+
+@pytest.mark.parametrize("reason", nc.REASONS)
+@pytest.mark.parametrize("file,text", [
+    ("refused-%s.txt.exit", "0\n"), ("refused-%s.left", "True\n"),
+    ("refused-%s.txt.err", "memveil record: code: other\n")])
+def test_a_wrong_refusal_fails(run, reason, file, text):
+    (run / (file % reason)).write_text(text)
+    assert _one(run).channel == "refused, " + reason
+
+
 def _facts(run, facts):
     (run / "witnessed.json").write_text(json.dumps({"facts": facts}))
 
@@ -648,11 +806,11 @@ def test_a_wrong_difference_fails(run, which, key, value):
     assert _one(run).channel == "shared, since"
 
 
-@pytest.mark.parametrize("line", SCREEN.splitlines())
+@pytest.mark.parametrize("line", SHARED_SCREEN.splitlines())
 def test_each_size_of_the_text_screen_is_compared(run, line):
     label, size = re.match(r" *(\S.*?) {2,}(\S+)", line).groups()
     for new in (line.replace(size, "71", 1), ""):
-        (run / "before.txt").write_text(SCREEN.replace(line, new))
+        (run / "before.txt").write_text(SHARED_SCREEN.replace(line, new))
         assert _one(run).channel == "shared, text, " + label
 
 
@@ -746,8 +904,7 @@ def test_a_skipped_probe_runs_the_kernel_once_more(
         if len(outs) == 1 or second == 2:
             _skip(run)
         else:
-            (run / "capture/events.ndjson").write_text(
-                _lines(_slots() + _calls()))
+            (run / "capture/events.ndjson").write_text(RIGHT)
             (run / "capture/session.json").write_text(good_session)
             (run / "report.json").write_text(good_report)
         if len(outs) == 2 and second == "wrong":
