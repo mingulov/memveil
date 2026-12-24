@@ -746,8 +746,7 @@ Example:
   memveil doctor
   memveil doctor --load-check
 "#;
-    const VERSION_OUT: &str = r#"memveil-0.7.0-dev
-"#;
+    const VERSION_OUT: &str = concat!("memveil-", env!("CARGO_PKG_VERSION"), "\n");
     let cases: &[(&[&str], &str, i32)] = &[
         (&["--help"], TOP_HELP, 0),
         (&["help"], HELP_VERB, 0),

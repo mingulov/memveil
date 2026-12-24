@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Add a mainline kernel to the test kernels, or replace the row of a series.
+
+Usage: tools/kernel-row v7.5 [--numbers] [--because REASON]
+       tools/kernel-row --newest
+
+Downloads the kernel, compares its packages with the CHECKSUMS file of the
+archive, writes the row into tests/vm/kernels.lock.json, then loads every
+probe there to fill the row. --numbers also pins the header packages that
+tools/vm-numbers needs, and runs it. The archive keeps x.y.0 and multiples
+of 5; another version needs --because, which says why it will stay.
+
+--newest prints the newest release and, if there is a newer one, the newest
+release candidate of the archive, one to a line.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests" / "vm"))
+
+import vm_kernels as vk
+
+ARCHIVE = "https://kernel.ubuntu.com/mainline"
+PROGRAM = ROOT / "target/x86_64-unknown-linux-musl/release/memveil"
+BUILD = "cargo build --release --locked --target x86_64-unknown-linux-musl"
+FORM = r"v(\d+)\.(\d+)(?:\.(\d+))?(?:-rc(\d+))?"
+
+
+def read(url):
+    with urllib.request.urlopen(url, timeout=60) as answer:
+        return answer.read().decode()
+
+
+def order(version):
+    """A sort key: a release candidate comes before its release."""
+    major, minor, patch, rc = re.fullmatch(FORM, version).groups()
+    return (int(major), int(minor), int(patch or 0), int(rc or 10 ** 6))
+
+
+def newest(listing):
+    """[newest release, a newer release candidate if any]."""
+    names = set(re.findall(r'href="(%s)/"' % FORM.replace("(\\d+)", "\\d+"),
+                           listing))
+    ranked = sorted(names, key=order)
+    release = [name for name in ranked if "-rc" not in name][-1]
+    return [release] + ([ranked[-1]] if "-rc" in ranked[-1]
+                        and order(ranked[-1]) > order(release) else [])
+
+
+def refusal(version, because):
+    """Why this version cannot be a row, or None."""
+    match = re.fullmatch(FORM, version)
+    if not match:
+        return "%r is not like v7.5 or v7.5.10" % version
+    if match[4]:
+        return "a release candidate does not stay in the archive"
+    if int(match[3] or 0) % 5 and not because:
+        return ("the archive will delete %s: take a multiple of 5, or say "
+                "with --because why it stays" % version)
+    return None
+
+
+def checksums(text):
+    """{package: sha256} of a CHECKSUMS file."""
+    return {name: digest for digest, name in
+            re.findall(r"^([0-9a-f]{64})  (\S+\.deb)$", text, re.M)}
+
+
+def new_row(version, sums, because, numbers):
+    """The row without the hashes that only the download gives."""
+    images = [re.fullmatch(r"linux-image-unsigned-(.+-generic)_.*", name)
+              for name in sums]
+    release = [match[1] for match in images if match]
+    if len(release) != 1:
+        raise SystemExit("kernel-row: no single image in CHECKSUMS")
+    source = {"kind": "archive", "vng_version": version}
+    if because:
+        source["kept_because"] = because
+    source.update(vmlinuz_sha256="", modules_manifest_sha256="")
+    if numbers:
+        source["headers"] = [
+            {"url": "%s/%s/amd64/%s" % (ARCHIVE, version, name),
+             "sha256": sums[name]}
+            for name in sorted(sums, key=lambda name: "generic" in name)
+            if name.startswith("linux-headers-")]
+    major, minor = re.fullmatch(FORM, version).groups()[:2]
+    return {"id": "%s.%s" % (major, minor), "release": release[0],
+            "source": source}
+
+
+def place(rows, row):
+    """The rows with this one in, in the order of the versions."""
+    kept = [old for old in rows if old["id"] != row["id"]]
+    return sorted(kept + [row], key=lambda r: [
+        int(part) for part in r["id"].split(".")])
+
+
+def fetch(vng, row, sums):
+    """Download, compare the packages, and fill the two hashes."""
+    base = vk.cache_base(row)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([vng, "--run", row["source"]["vng_version"], "--dry-run"],
+                   check=True, stdin=subprocess.DEVNULL, capture_output=True)
+    packages = list(base.glob("*.deb"))
+    wrong = [path.name for path in packages
+             if vk.sha_file(path) != sums.get(path.name)]
+    if len(packages) < 2 or wrong:
+        raise SystemExit("kernel-row: %s differ from CHECKSUMS: delete %s and "
+                         "try again" % (", ".join(wrong) or "packages", base))
+    modules = [path for lib in ("lib", "usr/lib")
+               for path in [base / lib / "modules" / row["release"]]
+               if path.is_dir()]
+    row["source"]["vmlinuz_sha256"] = vk.sha_file(vk.image(row))
+    row["source"]["modules_manifest_sha256"] = vk.modules_sha(modules[0])
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description="Add a kernel to the tests.")
+    ap.add_argument("version", nargs="?")
+    ap.add_argument("--newest", action="store_true")
+    ap.add_argument("--numbers", action="store_true")
+    ap.add_argument("--because", default="")
+    ap.add_argument("--vng", default="vng")
+    ap.add_argument("--no-kvm", action="store_true")
+    args = ap.parse_args(argv)
+    if args.newest:
+        print("\n".join(newest(read(ARCHIVE + "/"))))
+        return 0
+    why = refusal(args.version or "", args.because)
+    if not why and args.numbers and not PROGRAM.is_file():
+        why = "--numbers needs the static program: " + BUILD
+    if why:
+        raise SystemExit("kernel-row: " + why)
+    sums = checksums(read("%s/%s/amd64/CHECKSUMS" % (ARCHIVE, args.version)))
+    row = new_row(args.version, sums, args.because, args.numbers)
+    fetch(args.vng, row, sums)
+    lock = json.loads(vk.LOCK.read_text())
+    lock["kernels"] = place(lock["kernels"], row)
+    vk.LOCK.write_text(json.dumps(lock, indent=2) + "\n")
+    print("row %s written; now its programs" % row["id"], flush=True)
+    how = ["--vng", args.vng] + (["--no-kvm"] if args.no_kvm else [])
+    for tool, more in (("vm-probe-load", ["--update-lock"]),
+                       ("vm-numbers", [])):
+        if tool == "vm-probe-load" or args.numbers:
+            done = subprocess.run([ROOT / "tools" / tool, *how, *more,
+                                   row["id"]])
+            if done.returncode:
+                return done.returncode
+    print("For you: git diff; the rows of CI in .github/workflows/ci.yml and "
+          "DEFAULT_ROWS in tools/vm-numbers, if it is the newest one")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

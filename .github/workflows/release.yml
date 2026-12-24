@@ -27,6 +27,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
+      actions: read
       contents: read
       attestations: write
       id-token: write
@@ -81,6 +82,18 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "source_commit=$HEAD" >> "$GITHUB_OUTPUT"
           echo "source_commit=$HEAD tree_clean=true ref=$GITHUB_REF"
+      # A candidate never loads its probes; only `ci` does that.
+      - name: Refuse a tag on a commit without a green CI
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api --jq .total_count \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&status=success&head_sha=$HEAD")
+          if [ "$passed" -eq 0 ]; then
+            echo "no green run of the workflow ci on main for $HEAD"
+            exit 1
+          fi
       - name: Install system dependencies
         run: |
           scripts/install-ci-packages.sh \

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# One pull request a month for each folder. The aya crates, bpf-linker and
+# the compilers belong together and wait for a person: docs/maintenance.md.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/*"]
+    schedule: {interval: monthly}
+    cooldown: {default-days: 7}
+    groups: {actions: {patterns: ["*"]}}
+  - package-ecosystem: cargo
+    directory: /
+    schedule: {interval: monthly}
+    cooldown: {default-days: 7}
+    versioning-strategy: lockfile-only
+    allow: [{dependency-type: all}]
+    ignore: [{dependency-name: "aya*"}]
+    groups: {crates: {patterns: ["*"]}}
+  - package-ecosystem: cargo
+    directory: /crates/ebpf
+    schedule: {interval: monthly}
+    cooldown: {default-days: 7}
+    versioning-strategy: lockfile-only
+    allow: [{dependency-type: all}]
+    ignore: [{dependency-name: "aya*"}]
+    groups: {ebpf-crates: {patterns: ["*"]}}

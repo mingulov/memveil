@@ -58,7 +58,7 @@ the pinned Rust and eBPF toolchains (see [build](docs/build.md)), binutils,
 and Python 3.11+:
 
 ```sh
-rustup target add --toolchain 1.100.0 x86_64-unknown-linux-musl
+rustup target add x86_64-unknown-linux-musl
 cargo fetch --locked
 cargo fetch --locked --manifest-path crates/ebpf/Cargo.toml
 python3 scripts/package-portable.py
@@ -95,18 +95,34 @@ draft contains incomplete or different files, inspect it before retrying.
 To retry a failed publication step, rerun the failed jobs so it uses the
 same build artifact.
 
+## What to test
+
+Every release, with the program of the candidate run:
+
+- `ci` is green on this commit. It loads every probe and compares numbers.
+- `tools/vm-numbers --program FILE`, all kernels.
+- `sudo FILE shared` once in a virtual machine.
+
+Also after a change of the program, of a kernel program, of `aya` or of a
+compiler of the kernel programs:
+
+- `tools/vm-sweep IMAGE --witness MODULE`, see [CONTRIBUTING](CONTRIBUTING.md).
+- `sudo FILE shared` in a real SEV-SNP guest, with a name in the table of
+  [docs/support.md](docs/support.md). Without such a guest: release, and
+  leave the table as it is.
+
 ## Operator order
 
-1. Land the release commit: version bump in `Cargo.toml`
-   (plus `Cargo.lock`) and the `Version:` tag in
-   `packaging/rpm/memveil.spec` (the packager refuses a
-   mismatch), release notes in `docs/release-notes.md`,
-   everything green on CI. The release page shows only the section
-   `## X.Y.Z` of that file; the workflow stops without one.
-2. Apply the light rule above on the release commit.
-3. Run the candidate workflow on that commit and test its program. Then make
-   an annotated tag whose message holds the program line, and push it with an
-   account authorized to trigger the workflow:
+1. Land the release commit: `tools/set-version X.Y.Z` writes the version and
+   names the headings that you write. The release page shows only the section
+   `## X.Y.Z` of `docs/release-notes.md`; the workflow stops without one.
+2. Apply the light rule above on the release commit. `ci` must be green on
+   `main` for it: the workflow refuses the tag otherwise.
+3. Run the candidate workflow on that commit and [test its
+   program](#what-to-test). Then make an annotated tag whose message holds the
+   program line, and push it with an account authorized to trigger the
+   workflow. Do that within a few days: the runner's own tools change about
+   once a week, and another linker can mean another hash.
 
    ```sh
    git tag -a vX.Y.Z VERIFIED_MAIN_COMMIT -m "MemVeil X.Y.Z" -m "program-sha256: HEX"
@@ -141,9 +157,8 @@ same build artifact.
 
 ## Local build of all six files
 
-Prerequisites: Rust 1.100.0 (`rust-toolchain.toml`) with the
-`x86_64-unknown-linux-musl` target, nightly-2026-05-20 plus
-bpf-linker 0.10.4 for the eBPF child build (`build.rs`), and
+Prerequisites: the pinned compilers and bpf-linker
+([build](docs/build.md)), the target `x86_64-unknown-linux-musl`, and
 packaging tools (`binutils`, `cpio`, `dpkg-dev`, `rpm`). Keep
 scratch output under the ignored `dist/` tree.
 

@@ -14,7 +14,7 @@
 //! by `package_payload.rs`.
 //!
 //! Every cargo invocation strips `RUSTUP_TOOLCHAIN` so the
-//! repository pin (1.100.0) wins over ambient overrides.
+//! repository pin wins over ambient overrides.
 
 pub mod journey;
 pub mod payload;
@@ -366,7 +366,7 @@ pub fn package_version_of(engine: &str) -> String {
     engine.replacen('-', "~", 1)
 }
 
-/// Cargo version under the repo pin (proof string, e.g. `1.100.0`).
+/// Cargo version under the repo pin (proof string).
 pub fn pinned_cargo_version() -> String {
     let out = run_unpinned("cargo", &["--version"], Some(&rust_dir()));
     assert!(out.status.success());

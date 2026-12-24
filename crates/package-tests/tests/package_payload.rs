@@ -404,13 +404,12 @@ fn cargo_crates_match_locks() {
             krate.name
         );
     }
-    assert_eq!(h::pinned_cargo_version(), "1.100.0");
     assert_eq!(
         h::json_probe(
             &out,
             "[p['versionInfo'] for p in d['packages'] if p['name'] == 'cargo']"
         ),
-        "[\"1.100.0\"]"
+        format!("[\"{}\"]", h::pinned_cargo_version())
     );
     assert_eq!(
         h::json_probe(

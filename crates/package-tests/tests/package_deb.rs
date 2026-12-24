@@ -312,8 +312,8 @@ fn staged_payload_matches_bundle() {
          'LICENSES/GPL-2.0-only.txt': \
          'usr/share/doc/memveil/LICENSES/GPL-2.0-only.txt', \
          'licenses/GPL-3.0.txt': 'usr/share/doc/memveil/licenses/GPL-3.0.txt', \
-         'licenses/crates/bytes-1.12.2/LICENSE': \
-         'usr/share/doc/memveil/licenses/crates/bytes-1.12.2/LICENSE'}}; \
+         'licenses/crates/name-1.2.3/LICENSE': \
+         'usr/share/doc/memveil/licenses/crates/name-1.2.3/LICENSE'}}; \
          bad = [k for k, v in cases.items() if m.installed_file_path(k) != v]; \
          assert not bad, bad; \
          print('mapping-ok'); \
