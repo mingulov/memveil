@@ -646,6 +646,19 @@ pub struct ProgInfo {
     pub misses: u64,
 }
 
+/// Misses per program since the gate opened. Without a count from the start,
+/// or when a counter went backwards, they are unknown and never zero.
+fn misses_since(now: &[u64], start: Option<&[u64]>) -> Result<Vec<u64>, String> {
+    let Some(start) = start.filter(|start| start.len() == now.len()) else {
+        return Err("no miss counts from the start".to_string());
+    };
+    now.iter()
+        .zip(start)
+        .map(|(now, start)| now.checked_sub(*start))
+        .collect::<Option<Vec<u64>>>()
+        .ok_or_else(|| "miss count fell below its start".to_string())
+}
+
 /// Kernel name and misses for one program fd, via info call.
 pub fn prog_info(fd: i64) -> ProgInfo {
     let fail = |message: String| ProgInfo {
@@ -885,6 +898,8 @@ struct ChannelSlot {
     present: bool,
     progs: Vec<i64>,
     progs_known: bool,
+    /// Misses per program before the gate opened; None when never read.
+    base_misses: Option<Vec<u64>>,
     pins: Option<std::path::PathBuf>,
     attribution: bool,
     memory_encrypted: bool,
@@ -940,6 +955,7 @@ impl ChannelSlot {
             present: false,
             progs: Vec::new(),
             progs_known: false,
+            base_misses: None,
             pins: None,
             attribution: false,
             memory_encrypted: false,
@@ -1080,7 +1096,7 @@ impl ChannelSlot {
                 ..Default::default()
             };
         }
-        let mut total = 0u64;
+        let mut now = Vec::new();
         for fd in self.progs.clone() {
             let text = match fdinfo_text(fd) {
                 Ok(text) => text,
@@ -1099,24 +1115,36 @@ impl ChannelSlot {
                     ..Default::default()
                 };
             };
-            if total > u64::MAX - m {
-                return MissOut {
-                    ok: false,
-                    message: "recursion misses wrap".to_string(),
-                    ..Default::default()
-                };
-            }
-            total += m;
+            now.push(m);
         }
-        MissOut {
-            ok: true,
-            count: total,
-            ..Default::default()
+        let total = misses_since(&now, self.base_misses.as_deref()).and_then(|misses| {
+            misses
+                .iter()
+                .try_fold(0u64, |sum, m| sum.checked_add(*m))
+                .ok_or_else(|| "recursion misses wrap".to_string())
+        });
+        match total {
+            Ok(count) => MissOut {
+                ok: true,
+                count,
+                ..Default::default()
+            },
+            Err(message) => MissOut {
+                ok: false,
+                message,
+                ..Default::default()
+            },
         }
     }
 
-    /// Kernel names and misses for every program fd, in order.
+    /// Kernel names and misses since the gate opened, per program fd.
     fn prog_names_misses(&mut self) -> Result<(Vec<String>, Vec<u64>), String> {
+        let (names, now) = self.raw_names_misses()?;
+        Ok((names, misses_since(&now, self.base_misses.as_deref())?))
+    }
+
+    /// Kernel names and total misses for every program fd, in order.
+    fn raw_names_misses(&mut self) -> Result<(Vec<String>, Vec<u64>), String> {
         if !self.is_open() {
             return Err("session not open".to_string());
         }
@@ -1183,6 +1211,29 @@ impl ChannelSlot {
                 ok: false,
                 vals: Vec::new(),
                 message: session_message(OP_MAP_READ, &e),
+            },
+        }
+    }
+
+    /// Open this object's start gate. The misses are read right before it:
+    /// one in between counts as loss, so loss is never understated. Without
+    /// them the misses of this recording stay unknown.
+    fn open_gate(&mut self) -> OpOut {
+        if !self.is_open() {
+            return OpOut {
+                ok: false,
+                message: "session not open".to_string(),
+            };
+        }
+        self.base_misses = self.raw_names_misses().ok().map(|(_, misses)| misses);
+        match self.sess.as_mut().expect("open session").open_gate() {
+            Ok(()) => OpOut {
+                ok: true,
+                message: String::new(),
+            },
+            Err(e) => OpOut {
+                ok: false,
+                message: session_message(OP_MAP_WRITE, &e),
             },
         }
     }
@@ -1442,6 +1493,7 @@ impl ChannelSlot {
                 self.sess = None;
                 self.progs = Vec::new();
                 self.progs_known = false;
+                self.base_misses = None;
                 OpOut {
                     ok: true,
                     message: String::new(),
@@ -1765,6 +1817,32 @@ impl KernelSource for AyaKernel {
         }
     }
 
+    fn open_gate(&mut self) -> OpOut {
+        if !self.any_open() {
+            return OpOut {
+                ok: false,
+                message: "session not open".to_string(),
+            };
+        }
+        // Inner first, as the links: a recorded outer call then has its copy.
+        for ch in channel_attach_order() {
+            if !self.present(ch) {
+                continue;
+            }
+            let opened = self.slot(ch).open_gate();
+            if !opened.ok {
+                return OpOut {
+                    ok: false,
+                    message: format!("{}{}", channel_tag(ch), opened.message),
+                };
+            }
+        }
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+
     fn set_copy_armed(&mut self, armed: bool) -> OpOut {
         if !self.any_open() {
             return OpOut {
@@ -2068,9 +2146,9 @@ mod tests {
         AyaKernel, ChannelPoller, ChannelSlot, PollRotation, added_fds, channel_attach_order,
         channel_detach_order, encode_frame, fb_flag_reason, fb_invalid_detail, fb_read_detail,
         fb_valid, fdinfo_u64, identify_copy_progs, identify_lifecycle_progs, join_op_message,
-        lifecycle_only_loss_count, load_errno, os_errno, parse_prog_misses, parse_prog_name,
-        poll_advance, prog_fds, prog_info, rollback_order, rollback_piece, rotate_poll,
-        session_message,
+        lifecycle_only_loss_count, load_errno, misses_since, os_errno, parse_prog_misses,
+        parse_prog_name, poll_advance, prog_fds, prog_info, rollback_order, rollback_piece,
+        rotate_poll, session_message,
     };
     use super::{KernelSource, LifecycleProgs, PollOut};
     use crate::bpf::{Channel, Frame, SessionError};
@@ -2765,9 +2843,8 @@ mod tests {
             eprintln!("SKIP load_errno_replay_still_recovers_errno: running as root");
             return;
         }
-        let path = crate::platform::test_support::repo_root().join("tests/fixtures/elf/ok.o");
-        let elf = std::fs::read(&path).expect("read ok.o fixture");
-        assert_eq!(load_errno(&elf, Some(Channel::Attempt)), Some(1));
+        let elf = crate::platform::runtime::embedded_object("attempt").expect("embedded attempt");
+        assert_eq!(load_errno(elf, Some(Channel::Attempt)), Some(1));
     }
 
     #[test]
@@ -2926,13 +3003,14 @@ mod tests {
 
     #[test]
     fn load_eperm_unprivileged() {
-        // Loading the fixture without privilege fails with the EPERM code.
+        // Loading the shipped object without privilege fails with the EPERM code.
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("SKIP load_eperm_unprivileged: running as root");
             return;
         }
-        let path = crate::platform::test_support::repo_root().join("tests/fixtures/elf/ok.o");
-        let elf = std::fs::read(&path).expect("read ok.o");
+        let elf = crate::platform::runtime::embedded_object("attempt")
+            .expect("embedded attempt")
+            .to_vec();
         let mut kernel = AyaKernel::new(
             elf,
             "mv_attempts",
@@ -3036,6 +3114,15 @@ mod tests {
     }
 
     #[test]
+    fn misses_count_from_the_gate() {
+        assert_eq!(misses_since(&[7, 3], Some(&[5, 3])), Ok(vec![2, 0]));
+        // No start count, one for other programs, or one above the end.
+        for start in [None, Some(&[5u64][..]), Some(&[8, 3][..])] {
+            assert!(misses_since(&[7, 3], start).is_err(), "{start:?}");
+        }
+    }
+
+    #[test]
     fn misses_unknown_before_attach() {
         // End to end over a real (unprivileged-open) session: with
         // no attach-time fd appearance, misses fail closed, root or
@@ -3087,6 +3174,7 @@ mod tests {
         assert!(kernel.open_session().ok);
         // Attempt counted zero programs; lifecycle never attached.
         kernel.ch0.progs_known = true;
+        kernel.ch0.base_misses = Some(Vec::new());
         let m = kernel.recursion_misses();
         assert!(m.ok, "detail failure must keep ok:true: {m:?}");
         assert!(m.message.is_empty());
@@ -3117,7 +3205,9 @@ mod tests {
         );
         assert!(kernel.open_session().ok);
         kernel.ch0.progs_known = true;
+        kernel.ch0.base_misses = Some(Vec::new());
         kernel.ch1.progs_known = true;
+        kernel.ch1.base_misses = Some(Vec::new());
         let m = kernel.recursion_misses();
         assert!(m.ok, "detail failure must keep ok:true: {m:?}");
         assert!(m.message.is_empty());
@@ -3141,7 +3231,9 @@ mod tests {
         );
         assert!(kernel.open_session().ok);
         kernel.ch0.progs_known = true;
+        kernel.ch0.base_misses = Some(Vec::new());
         kernel.ch2.progs_known = true;
+        kernel.ch2.base_misses = Some(Vec::new());
         let m = kernel.recursion_misses();
         assert!(m.ok, "detail failure must keep ok:true: {m:?}");
         assert!(m.message.is_empty());
@@ -3224,6 +3316,7 @@ mod tests {
             let _ = kernel.close();
             return;
         }
+        assert!(kernel.open_gate().ok);
         assert!(kernel.detach().ok);
         // Poison the fallback flags slot; the counters stay valid.
         kernel

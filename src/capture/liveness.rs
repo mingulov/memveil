@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Hook liveness over windowed record counts.
 //!
-//! A capture is complete only if its hooks were live. The copy
-//! hooks attach before the lifecycle hooks, so cumulative
-//! equalities false-fire at the edges: every map in the attach
-//! gap leaves a TO copy with no map record. Only one-sided
-//! inequalities over windows away from the edges are sound:
+//! A capture is complete only if its hooks were live. Calls in
+//! flight when the channels start or stop leave one record of
+//! a pair, so cumulative equalities false-fire at the edges.
+//! Only one-sided inequalities over windows away from the
+//! edges are sound:
 //!
 //! - F = [T_a, T_d - GUARD] (forward: causes in F, effects over
 //!   the whole run); R = [T_r, T_d - GUARD] (reverse: effects in
-//!   R, causes over the whole run).
+//!   R, causes over the whole run). Maps in E2f count from R:
+//!   their copy comes first, maybe before the start.
 //! - E1 attempt->map, E2f map->copy, E2r copy->map, E3f
 //!   unmap->copy, E3r copy->unmap.
 //!
@@ -547,7 +548,10 @@ pub fn evaluate_liveness(
     // double-count it) and never voids (map misses are
     // routine nesting noise, so voiding would collapse or
     // false-fire).
-    let lhs = sat_sum2(win_f.maps_ok, win_f.syncd_to);
+    // A map record is written after its copy: one in flight at
+    // the start has its copy before the gate, so maps count
+    // only from R, past the start guard.
+    let lhs = sat_sum2(win_r.maps_ok, win_f.syncd_to);
     let rhs = sat_sum2(tally.all.copies_to, loss.cp_bounce);
     names.push("map->copy");
     let lc_known = !has_lifecycle || loss.known_lc;
@@ -557,7 +561,7 @@ pub fn evaluate_liveness(
         lhs,
         rhs,
         loss.known_cp && lc_known,
-        sat_f,
+        sat_f || sat_r,
     ));
     lhs_s.push(lhs);
     rhs_s.push(rhs);
@@ -740,6 +744,18 @@ mod tests {
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "map->copy");
         assert_eq!(v.detail, "100 > 0");
+    }
+
+    #[test]
+    fn map_in_flight_at_the_start_is_no_dead_hook() {
+        // Its copy ran before the start, its record is the first one.
+        let mut t = tally();
+        t.note_map(1_100_000_000, true);
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
+        assert_eq!(v.state, "not_exercised");
+        t.note_map(4_000_000_000, true);
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
+        assert_eq!(v.detail, "1 > 0");
     }
 
     #[test]

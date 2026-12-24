@@ -42,6 +42,8 @@ const MAP_COUNTS: &str = "mv_counts";
 const MAP_OFFSETS: &str = "mv_offsets";
 /// Copy field-table map name.
 const MAP_COPY_OFFS: &str = "mv_copy_offs";
+/// Start-gate map name.
+const MAP_GATE: &str = "mv_gate";
 /// Copy fallback map name.
 const MAP_COPY_FB: &str = "mv_copy_fb";
 
@@ -1167,6 +1169,11 @@ impl Session {
             ));
         }
         Ok(())
+    }
+
+    /// Open the start gate: from here on this object records and counts.
+    pub fn open_gate(&mut self) -> Result<(), SessionError> {
+        self.map_write(MAP_GATE, 0, &1u64.to_le_bytes())
     }
 
     /// Write the copy fallback armed slot; exactly 1 arms the exit.

@@ -507,6 +507,10 @@ fn live_attempt_smoke() {
         .attach(&attempt_specs("swiotlb", "swiotlb_bounced"))
         .expect("attach");
     assert!(session.attached());
+    let (frames, counters) = poll_window(&mut session, 1_000);
+    assert!(frames.is_empty(), "nothing recorded before the gate opens");
+    assert_eq!(counters, [0; 6], "nothing counted before the gate opens");
+    session.open_gate().expect("open gate");
     let (frames, counters) = poll_window(&mut session, 6_000);
     // counters: observed, observed_bytes, emitted, emitted_bytes,
     // submit_fail, flags.
@@ -594,6 +598,46 @@ fn live_copy_install_and_armed() {
     assert!(session.attached());
     session.detach().expect("detach");
     session.close().expect("close");
+}
+
+#[test]
+fn live_lifecycle_and_copy_wait_for_the_gate() {
+    if !live_enabled() {
+        eprintln!(
+            "SKIP live_lifecycle_and_copy_wait_for_the_gate: set MEMVEIL_TEST_BPF_LIVE=1 and run privileged"
+        );
+        return;
+    }
+    let Some(table) = live_copy_table_or_skip("live_lifecycle_and_copy_wait_for_the_gate") else {
+        return;
+    };
+    for (channel, ring, specs) in [
+        (Channel::Copy, "mv_copies", copy_specs()),
+        (Channel::Lifecycle, "mv_lifecycle", lifecycle_specs()),
+    ] {
+        let mut session = Session::open(&channel_bytes(channel), ring).expect("open");
+        session.load().expect("load");
+        if channel == Channel::Copy {
+            session.install_copy_offsets(&table).expect("install");
+        }
+        session.attach(&specs).expect("attach");
+        let (frames, counters) = poll_window(&mut session, 1_000);
+        assert!(frames.is_empty(), "{channel}: no record before the gate");
+        assert_eq!(counters, [0; 6], "{channel}: no count before the gate");
+        session.open_gate().expect("open gate");
+        let (frames, _) = poll_window(&mut session, 3_000);
+        // Detach first: the slots are read one by one.
+        session.detach().expect("detach");
+        let counters = session.read_counters().expect("counters");
+        eprintln!(
+            "gate {channel}: observed={} frames={}",
+            counters[0],
+            frames.len()
+        );
+        assert_eq!(counters[0], counters[2] + counters[4], "{channel}");
+        assert_eq!(counters[0] > 0, !frames.is_empty(), "{channel}");
+        session.close().expect("close");
+    }
 }
 
 #[test]
@@ -694,6 +738,7 @@ fn live_negative_corrupt_attempt_table() {
     session
         .attach(&attempt_specs("swiotlb", "swiotlb_bounced"))
         .expect("attach");
+    session.open_gate().expect("open gate");
     let (frames, counters) = poll_window(&mut session, 6_000);
     eprintln!(
         "corrupt-table counters: observed={} emitted={} submit_fail={} flags={:#x} frames={}",

@@ -130,6 +130,7 @@ static MV_UNMAPPING: LruHashMap<GenKey, u64> = LruHashMap::with_max_entries(MV_U
 const MV_CAS_RETRIES: u32 = 8;
 
 use crate::common::{GenKey, PremapVal, MV_GEN_TABLE_ENTRIES, MV_PREMAP_ENTRIES, MV_UNMAPPING_ENTRIES};
+use crate::gate::gate_open;
 
 /// True when the loader shared the mapping maps and switched attribution on.
 #[inline(always)]
@@ -702,6 +703,9 @@ fn release(frame: u64, id: u64) -> bool {
 
 #[fentry(function = "__swiotlb_sync_single_for_device")]
 pub fn mv_sync_device(ctx: FEntryContext) -> u32 {
+    if !gate_open() {
+        return 0;
+    }
     if unsafe { crate::common::func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_SYNC {
         raise(MV_FLAG_ARGCNT);
         return 0;
@@ -728,6 +732,9 @@ pub fn mv_sync_device(ctx: FEntryContext) -> u32 {
 
 #[fentry(function = "__swiotlb_sync_single_for_cpu")]
 pub fn mv_sync_cpu(ctx: FEntryContext) -> u32 {
+    if !gate_open() {
+        return 0;
+    }
     if unsafe { crate::common::func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_SYNC {
         raise(MV_FLAG_ARGCNT);
         return 0;
@@ -752,15 +759,20 @@ pub fn mv_sync_cpu(ctx: FEntryContext) -> u32 {
 
 #[fentry(function = "swiotlb_bounce")]
 pub fn mv_bounce(ctx: FEntryContext) -> u32 {
+    let open = gate_open();
     if unsafe { crate::common::func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_BOUNCE {
-        raise(MV_FLAG_ARGCNT);
+        if open {
+            raise(MV_FLAG_ARGCNT);
+        }
         return 0;
     }
     let frame = trampoline_frame(ctx.as_ptr());
     // No frame: count the loss; a live exit may still record it unmatched.
     if frame == 0 {
-        fb_raise(MV_CP_FB_FLAG_FRAME_LOST);
-        lost();
+        if open {
+            fb_raise(MV_CP_FB_FLAG_FRAME_LOST);
+            lost();
+        }
         return 0;
     }
     let dev: u64 = ctx.arg(0);
@@ -768,8 +780,13 @@ pub fn mv_bounce(ctx: FEntryContext) -> u32 {
     let size: u64 = ctx.arg(2);
     let kdir: i32 = ctx.arg(3);
     let pool: u64 = ctx.arg(4);
+    let claimed = claim(frame, call_id(tlb_addr, size, kdir));
+    // Claimed all the same: the exit must not record a call from before the gate.
+    if !open {
+        return 0;
+    }
     // Table full: count the deferral for mv_bounce_exit.
-    if !claim(frame, call_id(tlb_addr, size, kdir)) {
+    if !claimed {
         fb_deferred();
         return 0;
     }
@@ -779,12 +796,13 @@ pub fn mv_bounce(ctx: FEntryContext) -> u32 {
 /// Records the copy when mv_bounce skipped this call or found no free slot.
 #[fexit(function = "swiotlb_bounce")]
 pub fn mv_bounce_exit(ctx: FExitContext) -> u32 {
-    if unsafe { crate::common::func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_BOUNCE {
-        raise(MV_FLAG_ARGCNT);
+    // Disarmed exit stays out: its recoveries would match no entry miss.
+    // Armed only after the gate is open.
+    if !armed() {
         return 0;
     }
-    // Disarmed exit stays out: its recoveries would match no entry miss.
-    if !armed() {
+    if unsafe { crate::common::func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_BOUNCE {
+        raise(MV_FLAG_ARGCNT);
         return 0;
     }
     let frame = trampoline_frame(ctx.as_ptr());

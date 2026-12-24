@@ -55,9 +55,13 @@ fn attempt_map_geometries_match_c() {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["mv_attempts", "mv_counts", "mv_offsets"],
-        "attempt object must carry exactly the 3 C maps"
+        ["mv_attempts", "mv_counts", "mv_gate", "mv_offsets"],
+        "attempt object must carry exactly the 3 C maps and the start gate"
     );
+    let gate = object.maps.get("mv_gate").expect("mv_gate map");
+    assert_eq!(gate.map_type(), BPF_MAP_TYPE_ARRAY, "mv_gate type");
+    assert_eq!((gate.key_size(), gate.value_size()), (4, 8), "mv_gate");
+    assert_eq!(gate.max_entries(), 1, "mv_gate entries");
     let counts = object
         .maps
         .get("mv_counts")

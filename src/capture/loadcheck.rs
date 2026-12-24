@@ -1171,8 +1171,9 @@ mod tests {
     }
 
     fn attempt_target() -> LoadTarget {
-        let path = repo_root().join("tests/fixtures/elf/ok.o");
-        let elf = std::fs::read(&path).expect("read ok.o fixture");
+        let elf = crate::platform::runtime::embedded_object("attempt")
+            .expect("embedded attempt")
+            .to_vec();
         LoadTarget {
             kind: "attempt".to_string(),
             elf,
@@ -1507,17 +1508,18 @@ mod tests {
 
     #[test]
     fn check_smaller_ring_reaches_past_precheck() {
-        // badring.o declares a 4 MiB ring: smaller than the frozen
-        // 8 MiB, so the pre-check admits it. Unprivileged runs then
-        // fail at the map syscall (EPERM via the replay); root
+        // The shipped object with a 4 MiB ring: smaller than the
+        // frozen 8 MiB, so the pre-check admits it. Unprivileged runs
+        // then fail at the map syscall (EPERM via the replay); root
         // loads it outright.
-        let path = repo_root().join("tests/fixtures/elf/badring.o");
-        let elf = std::fs::read(&path).expect("read badring.o fixture");
-        let target = LoadTarget {
-            kind: "attempt".to_string(),
-            elf,
-            programs: vec!["mv_swiotlb_attempt".to_string()],
-        };
+        let mut target = attempt_target();
+        let (off, len) = section_range(&target.elf, "maps");
+        let ring = 8_388_608u32.to_le_bytes();
+        let at = target.elf[off..off + len]
+            .windows(4)
+            .position(|word| word == ring)
+            .expect("ring size");
+        target.elf[off + at..off + at + 4].copy_from_slice(&4_194_304u32.to_le_bytes());
         let results = load_check(&[target]);
         assert_eq!(results.len(), 1);
         if unsafe { libc::geteuid() } == 0 {

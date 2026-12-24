@@ -4451,7 +4451,8 @@ mod tests {
     #[test]
     fn map_bytes_aya_channels() {
         // The Aya lane counts the same lower bound as the
-        // libbpf fixtures: attempt 8388608 ring + 6*8
+        // libbpf fixtures, plus the 8-byte start gate each
+        // object has: attempt 8388608 ring + 6*8
         // counts + 1*24 offsets; lifecycle 33554432 ring +
         // 6*8 counts + 32768*24 gen_table + 8 gen_next +
         // 1024*64 pending + 1024*24 retired, plus the
@@ -4463,15 +4464,15 @@ mod tests {
         // shared identity maps.
         let attempt = read_object_map_bytes(&aya_bytes("attempt"));
         assert!(attempt.ok, "attempt: {}", attempt.message);
-        assert_eq!(attempt.bytes, 8_388_680);
+        assert_eq!(attempt.bytes, 8_388_680 + 8);
         let lc = read_object_map_bytes(&aya_bytes("lifecycle"));
         assert!(lc.ok, "lifecycle: {}", lc.message);
-        assert_eq!(lc.bytes, 34_431_032 + 4096 * 32 + 4096 * 24);
+        assert_eq!(lc.bytes, 34_431_032 + 4096 * 32 + 4096 * 24 + 8);
         let cp = read_object_map_bytes(&aya_bytes("copy"));
         assert!(cp.ok, "copy: {}", cp.message);
         assert_eq!(
             cp.bytes,
-            33_620_160 + 32768 * 24 + 8 + 4096 * 32 + 4096 * 24
+            33_620_160 + 32768 * 24 + 8 + 4096 * 32 + 4096 * 24 + 8
         );
     }
 
@@ -4541,7 +4542,7 @@ mod tests {
         let raw = aya_bytes("copy");
         let tb = parse_btf(&raw);
         let rec = datasec_rec(&raw, &tb, "maps");
-        assert_eq!(tb.recs[rec].vlen, 9);
+        assert_eq!(tb.recs[rec].vlen, 10);
         assert_eq!(datasec_index(&raw, &tb, "maps", "mv_claims"), 0);
         assert_eq!(datasec_index(&raw, &tb, "maps", "mv_copies"), 1);
         let (_, name_at, _, _) = section_range(&raw, b"maps");

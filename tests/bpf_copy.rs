@@ -38,7 +38,7 @@ const EXPECTED_PROGRAMS: [(&str, &str); 4] = [
 /// Expected maps: `(name, type, key_size, value_size, max_entries)`.
 /// The ring buffer carries no key/value sizes, so its row checks type and
 /// entry count only.
-const EXPECTED_MAPS: [(&str, u32, u32, u32, u32); 9] = [
+const EXPECTED_MAPS: [(&str, u32, u32, u32, u32); 10] = [
     ("mv_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 6),
     ("mv_claims", BPF_MAP_TYPE_ARRAY, 4, 16, 4096),
     ("mv_copy_fb", BPF_MAP_TYPE_ARRAY, 4, 8, 4),
@@ -52,6 +52,8 @@ const EXPECTED_MAPS: [(&str, u32, u32, u32, u32); 9] = [
     ("mv_gen_next", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
     ("mv_premap", BPF_MAP_TYPE_LRU_HASH, 16, 16, 4096),
     ("mv_unmapping", BPF_MAP_TYPE_LRU_HASH, 16, 8, 4096),
+    // Start gate: one slot, 1 lets the programs record and count.
+    ("mv_gate", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
 ];
 
 fn copy_elf_bytes() -> Vec<u8> {

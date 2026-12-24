@@ -294,6 +294,10 @@ impl KernelSource for ScriptKernel {
         ok_out()
     }
 
+    fn open_gate(&mut self) -> OpOut {
+        ok_out()
+    }
+
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
         ok_out()
     }

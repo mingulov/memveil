@@ -77,11 +77,13 @@ impl MapSpec {
 /// host-resolved `mv_copy_offs` table map.
 pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
     let counts = || MapSpec::named("mv_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 6);
+    let gate = || MapSpec::named("mv_gate", BPF_MAP_TYPE_ARRAY, 4, 8, 1);
     match channel {
         Channel::Attempt => vec![
             counts(),
             MapSpec::named("mv_attempts", BPF_MAP_TYPE_RINGBUF, 0, 0, 8_388_608),
             MapSpec::named("mv_offsets", BPF_MAP_TYPE_ARRAY, 4, 24, 1),
+            gate(),
         ],
         Channel::Lifecycle => {
             let mut maps = vec![
@@ -93,6 +95,7 @@ pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
                 MapSpec::named("mv_lc_retired", BPF_MAP_TYPE_LRU_HASH, 16, 8, 1024),
             ];
             maps.extend(shared_identity_maps().into_iter().skip(2));
+            maps.push(gate());
             maps
         }
         Channel::Copy => {
@@ -104,6 +107,7 @@ pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
                 MapSpec::named("mv_copy_offs", BPF_MAP_TYPE_ARRAY, 4, 112, 1),
             ];
             maps.extend(shared_identity_maps());
+            maps.push(gate());
             maps
         }
     }

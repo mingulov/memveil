@@ -86,6 +86,9 @@ impl KernelSource for IdleKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
+    fn open_gate(&mut self) -> OpOut {
+        ok()
+    }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
         ok()
     }
@@ -198,6 +201,9 @@ impl KernelSource for EmittingKernel {
         ok()
     }
     fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn open_gate(&mut self) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -2257,6 +2263,9 @@ impl KernelSource for LcCpKernel {
         ok()
     }
     fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn open_gate(&mut self) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {

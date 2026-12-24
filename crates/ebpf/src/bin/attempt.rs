@@ -13,6 +13,8 @@ mod attempt;
 // Helpers used only by other channels are dead in this bin by design.
 #[allow(dead_code)]
 mod common;
+#[path = "../gate.rs"]
+mod gate;
 
 // The shared wire const must resolve with the expected type; dependency or
 // type drift fails the build here. Name/type agreement only — const-eval
