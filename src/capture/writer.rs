@@ -603,9 +603,15 @@ impl EventWriter {
                 && allocated != libc::ENOSYS
                 && allocated != libc::EINVAL
             {
+                let full = if [libc::ENOSPC, libc::EDQUOT].contains(&allocated) {
+                    let needs = FINALIZE_RESERVE_BYTES >> 20;
+                    format!(", no space left there; it needs more than {needs} MiB")
+                } else {
+                    String::new()
+                };
                 return Err(WriteError::new(
                     "io",
-                    format!("reserve allocation failed: errno {allocated}"),
+                    format!("reserve allocation failed: errno {allocated}{full}"),
                 ));
             }
             let block = [0u8; 65536];
@@ -3113,6 +3119,24 @@ mod tests {
         assert_eq!(writes, 272);
         let meta = std::fs::metadata(target.join(".finalization-reserve")).expect("stat");
         assert_eq!(meta.len(), 17 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_full_disk_is_named() {
+        for (errno, full) in [(libc::ENOSPC, true), (libc::EIO, false)] {
+            let tmp = scratch();
+            let path = tmp.path().join("cap");
+            let mut w = EventWriter::new(path.to_str().unwrap(), MIN_EVENTS_BUDGET).unwrap();
+            let _armed = arm(FaultPlan {
+                fallocate_errno: Some(errno),
+                ..Default::default()
+            });
+            let err = w.prepare().unwrap_err();
+            let named = err
+                .message
+                .contains("no space left there; it needs more than 17 MiB");
+            assert_eq!(named, full, "{}", err.message);
+        }
     }
 
     #[test]

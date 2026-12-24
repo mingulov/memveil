@@ -155,12 +155,13 @@ Verifier tails keep this promise by construction: kernel
 address patterns (`0x` + 8-16 hex digits, bare `ffff` +
 12 hex) are redacted to `0xADDR` before the tail is capped
 or persisted, while offsets, counts, and hashes survive.
-Diagnostics on stderr are sanitized the same way, and every
-slash-bearing token keeps only its final path component, so
-loader messages, refused paths, and echoed arguments cannot
-smuggle home directories or machine layout into logs.
-Basenames survive as operational identifiers; diagnostics must
-not rely on slashes in prose. (`doctor` stdout keeps the full
+Diagnostics on stderr are sanitized the same way. A path in a
+reason keeps only its final component, so loader messages,
+refused paths, and echoed arguments cannot smuggle home
+directories into logs. Paths of the system stay whole: those
+below `/sys`, `/proc`, `/dev` and `/usr`, except where a user
+can have files, such as `/dev/shm` or `/proc/PID/cwd`. The fixed
+advice on a `fix:` line stays whole too. (`doctor` stdout keeps the full
 probe paths from the operator's own profile: naming the denied
 path is that report's operational purpose.)
 

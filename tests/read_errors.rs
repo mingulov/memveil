@@ -111,8 +111,8 @@ fn cases() -> Vec<Case> {
             foreign_owner: true,
             unreadable_member: None,
             recovery: false,
-            cause: "capture directory not owned by reader",
-            fix: "take ownership as the reading user (for example: sudo chown -R $(id -u):$(id -g) DIR)",
+            cause: "not a memveil capture: expected session.json/events.ndjson",
+            fix: "pass a capture directory (session.json and events.ndjson)",
         },
         Case {
             name: "unreadable-events",
@@ -236,5 +236,36 @@ fn unremedied_failures_stay_single_line() {
             "{verb}: one line"
         );
         assert!(!err.contains("fix: "), "{verb}: no remedy");
+    }
+}
+
+/// Only a cut recording of somebody else is refused for its owner.
+#[test]
+fn the_owner_is_named_only_for_a_recording() {
+    let not_one = "not a memveil capture: expected session.json/events.ndjson";
+    let owner = "capture directory not owned by reader";
+    for (member, cause) in [
+        (None, not_one),
+        (Some("session.json"), not_one),
+        (Some("checkpoint.json"), owner),
+    ] {
+        let dir = scratch("owner-order");
+        if let Some(member) = member {
+            let session = repo_root().join("tests/fixtures/attempts/session.json");
+            std::fs::copy(session, dir.join(member)).expect("copy member");
+        }
+        for verb in ["report", "top"] {
+            let out = Command::new(bin())
+                .arg(verb)
+                .arg(&dir)
+                .env("LD_PRELOAD", owner_shim())
+                .output()
+                .expect("run memveil");
+            assert_eq!(out.status.code(), Some(2), "{verb} {member:?}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            let first = format!("memveil {verb}: cannot read capture: {cause}\n");
+            assert!(err.starts_with(&first), "{member:?}: {err}");
+            assert!(err.contains("fix: ") && !err.contains("chown"), "{err}");
+        }
     }
 }

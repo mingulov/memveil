@@ -15,7 +15,7 @@ use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INCOMPLETE, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL,
-    refusal_stderr_lines, sanitize_diagnostic, write_capture_location, write_stderr,
+    refusal_stderr_lines, sanitize_diagnostic, scrub_paths, write_capture_location, write_stderr,
     write_stderr_trusted,
 };
 use crate::cli::since::{self, Loaded};
@@ -260,8 +260,19 @@ fn check_output(output: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// One line for stderr. Advice is fixed text and stays whole; a reason can
+/// hold a path of the user.
+fn stderr_line(text: &str) -> String {
+    let line = format!("memveil shared: {text}\n");
+    if text.starts_with("fix: ") {
+        line
+    } else {
+        scrub_paths(&line)
+    }
+}
+
 fn say(text: &str) {
-    let _ = write_stderr(&format!("memveil shared: {text}\n"));
+    let _ = write_stderr_trusted(&stderr_line(text));
 }
 
 fn is_root() -> bool {
@@ -451,12 +462,7 @@ impl Run<'_> {
             if self.stopped.is_some() || end == End::Exited(EXIT_OK as i32) {
                 return Outcome::Stopped;
             }
-            let words = if words.trim().is_empty() {
-                "the recorder ended without a word".to_string()
-            } else {
-                words
-            };
-            return Outcome::Refused(words);
+            return Outcome::Refused(why_refused(words, end));
         }
         for line in words.lines() {
             say(line);
@@ -590,6 +596,22 @@ fn read_back(output: &str, session_id: &str) -> Result<(Report, Loaded), String>
         reader.commitment_verified,
     );
     Ok((rep, (reader.session.clone(), pool.bytes())))
+}
+
+/// The recorder's own words, or what its end says without them.
+fn why_refused(words: String, end: End) -> String {
+    if !words.trim().is_empty() {
+        return words;
+    }
+    if end != End::Signaled(libc::SIGKILL) {
+        return "the recorder ended without a word".to_string();
+    }
+    let Refusal { why, code, fix } = Refusal {
+        why: "the recorder was killed, as the kernel does when memory runs out",
+        code: "recorder-killed",
+        fix: "raise the memory limit (memory.max of the cgroup) or free memory",
+    };
+    format!("{why}\ncode: {code}\nfix: {fix}\n")
 }
 
 fn refused(message: &str, code: i64) -> i64 {
@@ -921,6 +943,34 @@ mod tests {
     }
 
     #[test]
+    fn no_advice_loses_a_path() {
+        use crate::platform::kernelgate::remedy_for;
+        // Every code that the table of remedies names.
+        let table = include_str!("../platform/kernelgate.rs");
+        let codes = table.split("code == \"").skip(1);
+        let remedies: Vec<String> = codes
+            .map(|rest| remedy_for(rest.split('"').next().unwrap()))
+            .filter(|remedy| !remedy.is_empty())
+            .collect();
+        assert!(remedies.iter().filter(|r| r.contains("/sys/")).count() >= 4);
+        for remedy in remedies {
+            let refusal = format!("tracefs not mounted at /sys/kernel/tracing\nfix: {remedy}\n");
+            for lines in [
+                narrowed(std::slice::from_ref(&refusal)),
+                all_refused(std::slice::from_ref(&refusal)),
+            ] {
+                let said: String = lines.iter().map(|line| stderr_line(line)).collect();
+                assert!(said.contains("at /sys/kernel/tracing\n"), "{said}");
+                assert!(said.ends_with(&format!(": fix: {remedy}\n")), "{said}");
+            }
+        }
+        assert_eq!(
+            stderr_line("cannot open /home/alice/x"),
+            "memveil shared: cannot open x\n"
+        );
+    }
+
+    #[test]
     fn a_refusal_keeps_its_advice() {
         let first = "no hook\ncode: no-hook\nfix: turn it on\n";
         let both = [first.to_string(), "other\ncode: x\nfix: y\n".to_string()];
@@ -936,6 +986,19 @@ mod tests {
         let one = ["no hook", "code: no-hook", "fix: turn it on"];
         assert_eq!(all_refused(&same), one);
         assert_eq!(all_refused(&same[..1]), one);
+    }
+
+    #[test]
+    fn a_killed_recorder_names_the_memory() {
+        let killed = why_refused(String::new(), End::Signaled(libc::SIGKILL));
+        assert!(killed.contains("memory runs out\ncode: recorder-killed\nfix: raise "));
+        let said = why_refused("no room\n".into(), End::Signaled(libc::SIGKILL));
+        assert_eq!(said, "no room\n");
+        let other = why_refused(String::new(), End::Exited(1));
+        assert_eq!(other, "the recorder ended without a word");
+        // It comes before what a wider selection was refused for.
+        let refusals = ["needs a guest\ncode: g\n".to_string(), killed];
+        assert!(all_refused(&refusals)[0].starts_with("the recorder was killed"));
     }
 
     #[test]

@@ -40,7 +40,7 @@ warning means the restore failed); only a root run outside
 `sudo` stays root-owned and needs a manual handoff before
 unprivileged replay:
 
-    sudo cp -r /tmp/cap1 ~/cap1 && sudo chown -R $USER ~/cap1
+    sudo tar -C /tmp -c cap1 | tar -C ~ -x
     ./bin/memveil report --format text ~/cap1
 
 `record` never follows an existing output path: the output
