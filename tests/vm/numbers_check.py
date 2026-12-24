@@ -399,6 +399,9 @@ def compare(out, skipped=0):
     return fails
 
 
+RECORDER_KIB = 256 * 1024
+
+
 def overload(out):
     """Failures of the recording that got more than it can store.
 
@@ -413,6 +416,12 @@ def overload(out):
     hits = sum(n for n, _ in histogram(out, "overload").values())
     stored = int(read(out, "overload.stored"))
     fails = []
+    memory = int(read(out, "overload.memory"))
+    if not memory:
+        raise Missing("overload", "the memory of the program", "0 KiB")
+    if memory > RECORDER_KIB:
+        fails.append(Failure("overload, memory of the program, KiB",
+                             "at most %d" % RECORDER_KIB, memory))
     lost = hits - stored
     if lost <= 0:
         fails.append(Failure("overload", "fewer records than the %d of the "
@@ -458,9 +467,14 @@ def edges(out):
               read(out, "edges.ndjson").splitlines()]
     slots = len(tried), sum(int(size) for _, size in tried)
     found = event_totals(events)
+    synced = [int(size) for _, way, size in DMA_SYNC.findall(second)
+              if way == TO_DEVICE]
     fails = []
     for name, want in (
             ("bounce_attempt events", slots), (BOUNCE_MAPS, slots),
+            # The failed call had filled its slot already.
+            ("copy events, original_to_bounce",
+             (slots[0] + len(synced), slots[1] + sum(synced))),
             ("unmap events, bounce slots", (slots[0] + 1, 0)),
             ("unmap events, DMA calls", (len(mapped) + 1, 0))):
         if found.get(name) != want:
@@ -484,8 +498,94 @@ def edges(out):
     return fails
 
 
+DMA_SHORT = re.compile(r"mv-oracle: op=0 mapping=0 witness copy=(clamped|early) "
+                       r"copied=(\d+) verified=(\d+)")
+SLOT_MAP = "fexit:swiotlb_tbl_map_single"
+
+
+def kept(out):
+    """Failures of short copies, and of a mapping that nothing unmapped.
+
+    The module asked for more than its mapping holds, then for a copy after
+    the unmap; it read its bounce slot to see what the kernel really copied.
+    Its last mapping was there until after the end of the recording.
+    """
+    for step in ("kept.log", "kept.json"):
+        code = read(out, step + ".exit").strip()
+        if code != "0":
+            raise Missing("kept", "exit 0 of " + step, code)
+    if read(out, "kept.in-time").strip() != "True":
+        raise Missing("kept", "traffic inside the recording", "it ended first")
+    *short, script = read(out, "kept.dmesg").split(SCRIPT_END)[-4:-1]
+    seen = [DMA_SHORT.findall(text) for text in short]
+    held_open = HELD.findall(script)
+    sizes = [int(n) for text in (*short, script)
+             for _, n in DMA_OK.findall(text)]
+    if ([[way for way, _, _ in found] for found in seen]
+            != [["clamped"], ["early"]] or len(held_open) != 1):
+        raise Missing("DMA module log", "two short copies, one mapping kept",
+                      "%s, %d kept" % (seen, len(held_open)))
+    synced = [(way, int(n)) for text in (*short, script)
+              for _, way, n in DMA_SYNC.findall(text)]
+    last = int(DMA_OK.findall(script)[-1][1])
+    # What was asked of the two short ones is not what was copied.
+    done = [int(found[0][2]) for found in seen]
+    want = {
+        "copies to the device": sizes + done + [
+            n for way, n in synced[len(short):] if way == TO_DEVICE],
+        "mappings": sizes,
+        "sync requests": [n for _, n in synced],
+        "open mappings": [last]}
+    events = [json.loads(line) for line in
+              read(out, "kept-events.ndjson").splitlines()]
+    slots = {e["data"]["mapping_id"]: int(e["data"]["mapped_bytes"])
+             for e in events if e["kind"] == "map_result"
+             and e["source"]["hook"] == SLOT_MAP}
+    mapped = list(slots.values())
+    for event in events:
+        if event["kind"] == "unmap":
+            slots.pop(event["data"]["mapping_id"], None)
+    got = {
+        "copies to the device": [
+            int(e["data"]["bytes"]) for e in events if e["kind"] == "copy"
+            and e["data"]["direction"] == "original_to_bounce"],
+        "mappings": mapped,
+        "sync requests": [
+            int(e["data"]["length"]) for e in events
+            if event_name(e) == "sync_request events, for device"],
+        "open mappings": list(slots.values())}
+    fails = [Failure("kept, bytes of " + name, sorted(want[name]),
+                     sorted(got[name]))
+             for name in want if sorted(want[name]) != sorted(got[name])]
+    said = read_json(out, "kept-session.json")["stop"]["open_mappings"]
+    if said != "1":
+        fails.append(Failure("kept, open mappings of the session", "1", said))
+    rows = read_json(out, "kept.json")["metrics"]
+    value, text = cell(rows, "copy_original_to_bounce_bytes")
+    if value != sum(want["copies to the device"]):
+        fails.append(Failure("kept, copy_original_to_bounce_bytes",
+                             sum(want["copies to the device"]), text))
+    # A probe can miss an unmap without a count, so the report gives no
+    # number of what is open.
+    for name in WITHHELD:
+        value, text = cell(rows, name)
+        if value is not None or not text.startswith("no value"):
+            fails.append(Failure("kept, " + name, "no value", text))
+    return fails
+
+
+# Bytes of one slot of the bounce buffer.
+SLOT = 2048
+POOL_ROW = re.compile(r"^  pool_(used|capacity)_bytes\{pool=swiotlb-default\} = "
+                  r"(\d+) bytes ", re.M)
+
+
 def watched(out):
-    """Failures of `memveil top` while traffic goes on."""
+    """Failures of `memveil top` while traffic goes on.
+
+    The kernel's own count of used slots was read all the time from the end
+    of the traffic to the end of the program.
+    """
     for step in ("top.txt", "top-report.txt"):
         code = read(out, step + ".exit").strip()
         if code != "0":
@@ -499,6 +599,46 @@ def watched(out):
     hits = read(out, "top.count").strip()
     if hits == "0" or "bounce_attempts = %s count" % hits not in report:
         fails.append(Failure("top, bounce_attempts", hits, "another number"))
+    slots, least, most = map(int, read(out, "top.pool").split())
+    if not least:
+        raise Missing("top", "a bounce buffer in use", "0 slots")
+    pool = {name: int(size) for name, size in POOL_ROW.findall(report)}
+    if pool.get("capacity") != slots * SLOT:
+        fails.append(Failure("top, pool capacity", slots * SLOT,
+                             pool.get("capacity", "no number")))
+    if not least * SLOT <= pool.get("used", -1) <= most * SLOT:
+        fails.append(Failure("top, pool use", "%d to %d" % (
+            least * SLOT, most * SLOT), pool.get("used", "no number")))
+    return fails
+
+
+# How each recording of measure_cycles must end.
+CYCLE_ENDS = {"stop": "0", "kill": "-9", "early": "0", "full": "1"}
+
+
+def cycles(out):
+    """Failures of what many started and ended recordings leave."""
+    facts = read_json(out, "cycles.json")
+    fails = []
+    before, after = facts["before"], facts["after"]
+    ready = [kind for kind, _, _ in facts["ends"] if kind != "early"]
+    if ({kind for kind, _, _ in facts["ends"]} != set(CYCLE_ENDS)
+            or len(facts["during"]) != len(ready)
+            or min(facts["during"]) <= len(before["programs"])):
+        raise Missing("cycles", "programs in the kernel during each",
+                      facts["during"])
+    for kind, code, said in facts["ends"]:
+        if code != CYCLE_ENDS[kind]:
+            fails.append(Failure("cycles, exit code after " + kind,
+                                 CYCLE_ENDS[kind], "%s: %s" % (code, said)))
+    for name in before:
+        if after[name] != before[name]:
+            fails.append(Failure("cycles, BPF %s left behind" % name,
+                                 before[name], after[name]))
+    code = read(out, "full-disk.json.exit").strip()
+    if code != "0":
+        fails.append(Failure("cycles, exit of report after a full disk", "0",
+                             code))
     return fails
 
 
@@ -544,14 +684,49 @@ def ends(out):
     return fails
 
 
-REASONS = {"no-privilege": "load-eperm", "no-ftrace": "ftrace-disabled",
-           "no-types": "btf-truncated", "lockdown": "lockdown-confidentiality"}
+# What `record` says, and the codes of `doctor` for its three sources: the
+# tracepoint alone, and the two that need function tracing and types.
+REASONS = {
+    "not-root": ("tracefs-denied", "tracefs-denied", "tracefs-denied"),
+    "no-privilege": ("load-eperm", "load-eperm", "load-eperm"),
+    "no-tracefs": ("tracefs-not-mounted",) * 3,
+    "no-ftrace": ("ftrace-disabled", "available", "ftrace-disabled"),
+    "no-types": ("btf-truncated", "available", "btf-truncated"),
+    "lockdown": ("lockdown-confidentiality",) * 3}
+# Without a load `doctor` sees the missing right itself.
+PASSIVE_CODES = {"load-eperm": "no-bpf-privilege"}
+READY = ("ready", "ready-other-user", "ready-rights-only")
+SOURCES = ("attempt-trace", "mapping-lifecycle", "copy-actual")
+
+
+def asked(out, name, verdict, code, codes):
+    """Failures of `doctor`, with and without --load-check."""
+    fails = []
+    for way in ("passive", "load"):
+        doc = read_json(out, "doctor-%s-%s.json" % (name, way))
+        found = {c["id"]: c["reason_code"] for c in doc["capabilities"]}
+        want = dict(zip(SOURCES, codes))
+        said = verdict
+        if way == "passive":
+            want = {k: PASSIVE_CODES.get(v, v) for k, v in want.items()}
+            said = {"ready": "ready-load-unchecked"}.get(verdict, verdict)
+        got = (read(out, "doctor-%s-%s.json.exit" % (name, way)).strip(),
+               doc["verdict"], found)
+        if got != (code, said, want):
+            fails.append(Failure("doctor, %s, %s" % (name, way),
+                                 (code, said, want), got))
+    return fails
 
 
 def refused(out):
-    """Failures of the recordings that this kernel must refuse."""
+    """Failures of what this kernel must refuse, and of `doctor` there.
+
+    /dev/stderr is another file meanwhile, so each reason came through fd 2.
+    """
     fails = []
-    for name, code in REASONS.items():
+    for name in READY:
+        fails += asked(out, name, "ready", "0", ("available",) * 3)
+    for name, (code, first, rest) in REASONS.items():
         said = re.findall(r"^memveil record: code: (.*)$",
                           read(out, "refused-%s.txt.err" % name), re.M)
         got = (read(out, "refused-%s.txt.exit" % name).strip(), said,
@@ -559,13 +734,13 @@ def refused(out):
         if got != ("3", [code], "False"):
             fails.append(Failure("refused, " + name,
                                  "exit 3, %s, no directory" % code, got))
+        fails += asked(out, name, "unavailable", "3", (first, rest, rest))
     return fails
 
 
 # Loading or unloading the probes changes a few mapped pages.
 MAPPED_NEAR = 8
 PAGE = 4096
-SLOT = 2048
 WITNESS = "memveil_shared_witness"
 # Pages that numbers_guest.py lets the kernel's DMA pools have.
 DMA_POOL_PAGES = 5
@@ -765,7 +940,7 @@ def held(calls, ranges, value):
 
 
 # All but the first recording, which alone may be worth another run.
-PARTS = (overload, edges, watched, ends, sharing, refused)
+PARTS = (overload, edges, kept, watched, ends, cycles, sharing, refused)
 
 
 def kernel_skips(out):

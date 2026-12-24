@@ -66,9 +66,13 @@ modules and the kernel's own trace histograms. Then it
 gets more traffic than it can store: the stored records
 and those that the report calls lost must be all that
 the kernel counted. Further recordings hold a mapping
-older than they are and one that fails, run under
-`memveil top`, or end in the middle of traffic: stopped
-while nobody reads the output, and killed. After that
+older than they are and one that fails, copies that the
+kernel cuts short, and a mapping still open at the end;
+or they run under `memveil top`, whose numbers of the
+bounce buffer must be the kernel's; or they end in the
+middle of traffic: stopped while nobody reads the output,
+and killed. Twenty more end by a stop, a kill or a full
+disk, and no BPF program or map may stay. After that
 the guest looks like one
 with SEV-SNP, a third module shares and returns pages,
 and the total, the caller, what was given back and what
@@ -94,13 +98,14 @@ Of `shared` it does not cover:
 - `--since` for anything but a total that grew
 
 At the end
-the guest takes away privileges, ftrace, the kernel's
-types, and last goes into lockdown: each time `record`
-must refuse with that reason and leave nothing. It needs
+the guest takes away root, privileges, tracefs, ftrace,
+the kernel's types, and last goes into lockdown: each time
+`record` must refuse with that reason and leave nothing,
+and `doctor` must name it too. It needs
 the tools of `tools/vm-probe-load` and a C compiler. CI
 runs it with the packaged program.
-Of a report it does not cover the pool rows and
-samples, the times
+Of a report it does not cover the pressure and the peak
+of the bounce buffer, private pools, the times
 and percentiles of lifetimes, `unpaired_lifecycle_events`,
 the notes of a row, how a DMA call ended (except that it
 is not `direct`), or the virtio queue records. `NOT CHECKED`

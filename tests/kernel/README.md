@@ -23,74 +23,10 @@ The scripted traffic covers four operations (512, 1024, 2048,
 mapping held open until unload to model an open mapping at the
 horizon.
 
-# Test-only region oracle module
-
-`memveil_region_oracle.c` is an independent native request/result oracle.
-It allocates exactly 1 to 256 contiguous owned pages with `__GFP_ZERO`.
-It never reads or writes payloads after exposure, and neither the module
-nor its harness logs addresses, PFNs, stacks, task names or kernel logs.
-The product never consumes its ledger.
-
-Build only, without installing or loading:
-
-```sh
-make -C /path/to/guest/kernel/build M="$PWD/tests/kernel" memveil_region_oracle.ko
-python3 tests/kernel/test_region_oracle.py
-```
-
-The offline test compiles the actual module against a native-operation
-stub. It injects allocation, decryption, restoration and module-reference
-failures, checks every free against an independent uncertainty flag,
-checks zeroing and full-range operations, and tests concurrent commands.
-ASan/UBSan cover the operation matrix. Mutations prove that removing the
-free guard, releasing the pin on failure or omitting zeroing is detected.
-This does not exercise a real kernel's memory encryption implementation.
-
-## Ownership and operation
-
-Only inside an explicitly authorized disposable guest, load with
-`mv_region_oracle_arm=1 mv_region_oracle_pages=N mv_region_oracle_epoch=TOKEN`.
-The token is a nonzero unsigned 64-bit decimal unique to this load. Loading
-only allocates memory; it does not invoke a conversion API. Invalid parameters
-and allocation failure occur before exposure. Initialization publishes the
-allocation under the same mutex used by commands and unload.
-
-The root-only parameters are under
-`/sys/module/memveil_region_oracle/parameters/`:
-
-- Write `share` to `command` once. A module reference is acquired before
-  calling `set_memory_decrypted` on all N pages. Successful return retains
-  the owned allocation for the declared observation interval.
-- Write `restore` once. `set_memory_encrypted` receives the entire range.
-  Its successful return releases the module reference. Normal `rmmod`
-  subsequently frees the allocation. Unload never performs a conversion.
-- Read `ledger` before removal. It contains at most two rows:
-  `epoch=7 ordinal=1 direction=shared pages=3 result=0` followed by
-  `epoch=7 ordinal=2 direction=private pages=3 result=0`.
-  These are native call results, not a persistent state ledger.
-
-The command mutex serializes concurrent writers. There is one allocation,
-one epoch, one decryption attempt and at most one full-range restoration
-attempt per load. Early, repeated or unknown commands are refused.
-
-If decryption fails, the module immediately attempts a full-range restore:
-a failure may have changed some pages. If restoration fails, it retains
-the allocation and module reference permanently. No further conversion is
-attempted, normal unload is blocked, and the guest must be rebooted.
-Never force unload or deliberately inject a fatal failure on real SNP
-hardware. The uncertainty guard also prevents freeing if unload is entered
-unexpectedly, but forced removal destroys the ownership guarantee and is
-prohibited. A native failure, missing ledger or uncertain cleanup fails the gate.
-
-The lifetime mechanism follows Linux's documented
-[sysfs active-reference and module-reference contract](https://github.com/torvalds/linux/blob/v6.11/include/linux/module.h).
-The full-range failure policy follows the kernel's
-[partial-update warning](https://www.kernel.org/doc/html/next/mm/kernel-page-tables.html#failures-and-partial-updates).
-Each real guest still needs source review of its selected conversion and
-restore semantics. Successful calls on ordinary Linux may be no-ops.
-
-No check in this tree loads it. It is for a real confidential guest, where
-`record` with `conversion-journal` must see each call that the ledger has.
+Of the scenarios, the number check loads two: 3 asks for 4096
+bytes of a mapping of 1024, and 4 for a copy after the unmap.
+With `mv_oracle_witness=1` the log says how many bytes the
+kernel really copied.
 
 # Test-only shared-memory witness module
 
