@@ -191,15 +191,19 @@ fn bad_since_or_output_refuses_before_recording() {
     symlink(at.join("nowhere"), at.join("dangling")).unwrap();
     let start = Instant::now();
     for (name, why) in [
-        ("exists", "already exists"),
-        ("file", "already exists"),
-        ("dangling", "already exists"),
-        ("none/cap", "the directory above it does not exist"),
-        ("file/cap", "the directory above it does not exist"),
+        ("exists", "output-exists"),
+        ("file", "output-exists"),
+        ("dangling", "output-exists"),
+        ("none/cap", "output-parent-missing"),
+        ("file/cap", "output-parent-missing"),
     ] {
         let got = run(&at.join(name), &["--", "touch", marker.to_str().unwrap()]);
         assert_eq!(got.status.code(), Some(3), "{name}: {}", err(&got));
-        assert!(err(&got).contains(why), "{name}: {}", err(&got));
+        let text = err(&got);
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{name}: {text}");
+        assert_eq!(lines[1], format!("memveil shared: code: {why}"), "{name}");
+        assert!(lines[2].starts_with("memveil shared: fix: "), "{text}");
     }
     // Root can write anywhere.
     if !is_root() {
@@ -211,8 +215,7 @@ fn bad_since_or_output_refuses_before_recording() {
             &["--", "touch", marker.to_str().unwrap()],
         );
         assert_eq!(got.status.code(), Some(3), "{}", err(&got));
-        let why =
-            "memveil shared: cannot create the output: cannot write to the directory above it\n";
+        let why = "memveil shared: cannot create the output: cannot write to the directory above it\nmemveil shared: code: output-denied\nmemveil shared: fix: name a directory that you can write to with --output\n";
         assert_eq!(err(&got), why);
     }
     // An earlier capture that cannot be compared with, whatever the reason.
@@ -273,7 +276,8 @@ fn older(to: &Path) {
     }
 }
 
-const OLDER: &str = "session.json: recorded by an earlier MemVeil, record it again\n";
+const OLDER: &str =
+    "session.json: recorded by an earlier MemVeil, record it again or read it with MemVeil 0.6.0\n";
 
 #[test]
 fn since_refuses_an_older_format_before_recording() {

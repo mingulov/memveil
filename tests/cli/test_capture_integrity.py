@@ -339,6 +339,8 @@ class IntegrityTests(unittest.TestCase):
             earlier = 'recorded by an earlier MemVeil, record it again'
             for version in ('0.99.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.3.0', '0.3.1'):
                 why = 'unsupported version' if version == '0.99.0' else earlier
+                if version == '0.1.6':
+                    why += ' or read it with MemVeil 0.6.0'
                 doc['schema_version'] = version
                 (path / 'session.json').write_text(json.dumps(doc))
                 for flags in ((), ('--strict',), ('--allow-partial',)):

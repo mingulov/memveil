@@ -114,7 +114,11 @@ fn a_device_without_linked_copies_has_no_number() {
             ("mapped_bytes_total", "mappings"),
         ] {
             let why = format!("Some {what} are not linked to a device in this recording.");
-            assert_eq!(row(&rep, name, Some("d000001")), (None, why), "{name}");
+            // Every device with attempts has the row.
+            for device in ["d000001", "d000002"] {
+                let got = row(&rep, name, Some(device));
+                assert_eq!(got, (None, why.clone()), "{name} {device}");
+            }
         }
         assert_eq!(
             rep.q_corr_copy.reason,
@@ -227,4 +231,24 @@ fn every_view_prints_the_same_level() {
         let json = run(&["activity", capture, "--format", "json"]);
         assert!(json.contains(&format!(r#""map_level":{level},"#)), "{json}");
     }
+}
+
+/// The report has no number for bounce maps here either.
+#[test]
+fn activity_shows_no_zero_where_only_other_maps_were_recorded() {
+    use memveil::analysis::activity::Activity;
+    use memveil::analysis::mappings::MappingLevel;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(DMA_ONLY);
+    let mut c = read_capture_os(path.as_os_str(), false, default_limits()).unwrap();
+    let mut other = Activity::new(c.session.window_start_ns, c.session.window_end_ns, 1).unwrap();
+    other.level = Some(MappingLevel::Bounce);
+    let mut same = Activity::new(c.session.window_start_ns, c.session.window_end_ns, 1).unwrap();
+    while c.has_more().unwrap() {
+        let event = c.next_event().unwrap();
+        other.observe(&event);
+        same.observe(&event);
+    }
+    assert!(other.only_other_maps() && !same.only_other_maps());
+    assert_eq!(other.map_level(), None);
+    assert_eq!(same.map_level(), Some(MappingLevel::DmaApi));
 }

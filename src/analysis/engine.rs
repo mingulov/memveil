@@ -18,6 +18,7 @@ use super::attempts::{AttemptAnalyzer, window_label};
 use super::mappings::{MappingLevel, MappingTracker};
 use super::pools::PoolTracker;
 use super::regions::RegionTracker;
+use super::shared_total::private_pools;
 use crate::capture::correlation::{detail_may_be_lost, rollup_correlation};
 use crate::model::event::Event;
 use crate::model::metric::Metric;
@@ -212,6 +213,7 @@ impl Analyzer {
         let threshold = threshold_ns.and_then(std::num::NonZeroU64::new);
         let mut mappings: MappingTracker = MappingTracker::with_lifetime_threshold(threshold);
         mappings.set_level(MappingLevel::recorded(&session));
+        mappings.set_private_pools(private_pools(&session));
         let status = session.cap_region_state.status.as_str();
         let admitted = status == "verified" || status == "partial";
         let mut regions: RegionTracker = RegionTracker::new(admitted, session.baseline_complete);

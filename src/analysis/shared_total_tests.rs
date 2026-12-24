@@ -914,3 +914,50 @@ fn a_refused_total_has_no_parts() {
     assert!(part_lines(&pair).is_empty());
     assert_eq!(project(&pair.0, &pair.1)[0].no_split, None);
 }
+
+#[test]
+fn a_private_pool_needs_memory_encryption() {
+    use crate::model::fingerprint::GuestFacts;
+    let of = |mode: &str, detection: &str, cpu: Option<&str>, cell: &str| {
+        let (_, mut session) = edited(|e| {
+            e.samples.clear();
+            for row in &mut e.sources {
+                row.platform_cell = cell.into();
+            }
+        });
+        session.env_mode = mode.into();
+        session.env_detection = detection.into();
+        session.exposure.guest_facts = cpu.map(|cpu| GuestFacts {
+            cpu_family: cpu.into(),
+            ..GuestFacts::default()
+        });
+        private_pools(&session)
+    };
+    let (reported, plain) = ("kernel_reported", "ordinary-linux");
+    for (got, want) in [
+        (
+            of("sev_snp", reported, None, "sev-snp"),
+            PrivatePools::Possible,
+        ),
+        (of("tdx", reported, None, "tdx"), PrivatePools::Possible),
+        (
+            of("none", reported, Some("GenuineIntel-6"), "hyper-v"),
+            PrivatePools::Possible,
+        ),
+        (
+            of("none", reported, Some("GenuineIntel-6"), plain),
+            PrivatePools::Impossible,
+        ),
+        (
+            of("none", reported, Some("AuthenticAMD-25"), plain),
+            PrivatePools::NotKnown,
+        ),
+        (of("none", reported, None, plain), PrivatePools::NotKnown),
+        (
+            of("unknown", "unverified", None, "unverified"),
+            PrivatePools::NotKnown,
+        ),
+    ] {
+        assert_eq!(got, want);
+    }
+}

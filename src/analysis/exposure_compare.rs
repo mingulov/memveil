@@ -18,9 +18,10 @@
 //! the whole comparison with [`InputRefusal`] before any
 //! row runs, so there is never a repaired or guessed row.
 
+use super::first_run::cipher_was_read;
 use super::shared_total::is_finished;
 use crate::capture::direct_map::TRAVERSAL_SOURCE_ID;
-use crate::model::exposure::{UNITS, UNVERIFIED_CELL};
+use crate::model::exposure::{BaselineSample, UNITS, UNVERIFIED_CELL};
 use std::collections::BTreeMap;
 
 /// One observed metric inside a persisted capture.
@@ -696,6 +697,19 @@ pub(crate) fn extract_side_with_readouts(
     extract_side_from_open_files(session, events, workload, epoch, show_samples)
 }
 
+/// MemVeil 0.6.0 counted every dm-crypt disk, whatever its cipher.
+fn with_cipher_not_read(sample: &BaselineSample) -> BaselineSample {
+    let mut sample = sample.clone();
+    if !cipher_was_read(&sample) {
+        for (name, _) in &mut sample.counts {
+            if name == "block-crypt" {
+                *name = "block-cipher-unread".to_string();
+            }
+        }
+    }
+    sample
+}
+
 /// Verify and extract using the exact caller-opened file descriptions.
 /// This avoids reopening the files after the caller validates their identity.
 pub(crate) fn extract_side_from_open_files(
@@ -747,6 +761,7 @@ pub(crate) fn extract_side_from_open_files(
     let mut samples = Vec::new();
     let mut readouts = RetainedSamples::new();
     for sample in &session.exposure.samples {
+        let sample = &with_cipher_not_read(sample);
         // The virtio split is a retained-stream diagnostic, not a
         // comparable baseline (even when both sides contain one).
         if sample.source_id == crate::capture::dma::DMA_SOURCE_ID
@@ -1152,6 +1167,24 @@ mod line_budget_tests {
     use super::LiteralEventLines;
     use crate::capture::exposure_records::SealedLines;
     use std::io::Cursor;
+
+    #[test]
+    fn an_older_dm_crypt_count_is_compared_as_not_read() {
+        use super::BaselineSample;
+        use super::with_cipher_not_read;
+        let names = |counts: &[&str]| -> Vec<String> {
+            let sample = BaselineSample {
+                counts: counts.iter().map(|k| (k.to_string(), 2)).collect(),
+                ..BaselineSample::example()
+            };
+            let sample = with_cipher_not_read(&sample);
+            sample.counts.into_iter().map(|(k, _)| k).collect()
+        };
+        let old = ["block-plain", "block-crypt"];
+        assert_eq!(names(&old), ["block-plain", "block-cipher-unread"]);
+        let new = ["block-crypt", "block-null-cipher", "block-cipher-unread"];
+        assert_eq!(names(&new), new);
+    }
 
     #[test]
     fn opened_capture_members_remain_pinned_after_path_replacement() {

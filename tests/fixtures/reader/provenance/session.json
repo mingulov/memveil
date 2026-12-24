@@ -20,7 +20,7 @@
       },
       {
         "type": "provenance",
-        "source": "bridge.sha256",
+        "source": "object.sha256",
         "interpretation": "abababababababababababababababababababababababababababababababab"
       },
       {

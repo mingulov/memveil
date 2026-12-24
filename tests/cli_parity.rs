@@ -109,12 +109,18 @@ fn no_verb_prints_usage_to_stderr() {
 }
 
 #[test]
-fn unknown_verb_prints_usage_to_stderr() {
+fn an_unknown_command_is_named_before_the_usage() {
     let out = run(&bin(), &["frobnicate"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.starts_with("usage: memveil "));
+    assert!(err.starts_with("memveil: unknown command: frobnicate\nusage: memveil "));
+    // A name cannot write to the terminal or add a line.
+    let out = run(&bin(), &["a\u{1b}[2J\nusage\u{9b}x"]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    let first = "memveil: unknown command: a\u{fffd}[2J\u{fffd}usage\u{fffd}x\nusage: memveil ";
+    assert!(err.starts_with(first), "{err}");
 }
 
 #[test]
@@ -196,7 +202,8 @@ fn the_removed_commands_are_usage_errors() {
             let out = run(&bin(), &args);
             assert_eq!(out.status.code(), Some(2), "{args:?}");
             assert!(out.stdout.is_empty(), "{args:?}");
-            assert_eq!(out.stderr, usage, "{args:?}");
+            let named = format!("memveil: unknown command: {verb}\n");
+            assert_eq!(out.stderr, [named.as_bytes(), &usage].concat(), "{args:?}");
         }
         assert_eq!(run(&bin(), &["help", verb]).stdout, usage, "help {verb}");
         assert!(!String::from_utf8_lossy(&usage).contains(verb), "{verb}");
@@ -445,7 +452,7 @@ fn help_flag_wins_anywhere() {
 fn help_bytes_pinned_rust() {
     // Pinned Rust reality (no Mojo oracle): every --help plus
     // --version byte-pinned. Help prose describes the shipped
-    // product (embedded objects, linked loader, explicit-only
+    // product (embedded objects, explicit-only
     // minting); any wording change re-pins here deliberately.
     const TOP_HELP: &str = r#"usage: memveil <shared|record|report|compare|profile|activity|top|doctor|help|version> [args]
 

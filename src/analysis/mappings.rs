@@ -34,7 +34,7 @@
 //! Metrics are a pure function of consumed state, so snapshot and
 //! finish share this one implementation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use super::metrics::{QuantileBuckets, floor_mean};
@@ -101,6 +101,21 @@ impl MappingLevel {
 
 /// Prefix of a row note when only DMA API calls were recorded.
 const DMA_API_NOTE: &str = "DMA API mappings, not bounce allocations. ";
+/// What the session says about the private-pool marker of its copies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PrivatePools {
+    #[default]
+    Possible,
+    /// No memory encryption, so the marker is wrong: 0.6.0 set it on Linux
+    /// 7.3 and newer.
+    Impossible,
+    /// The session does not say whether memory is encrypted.
+    NotKnown,
+}
+
+const NO_PRIVATE_POOL: &str = "Withheld: this guest has no memory encryption, so it has no private pool. The recorded marker is wrong.";
+const PRIVATE_POOL_NOT_KNOWN: &str = " The recording does not say whether memory is encrypted; without encryption there is no private pool and this row is wrong.";
+
 /// A device row is the whole of its device or it has no value.
 const COPIES_NOT_LINKED: &str = "Some copies are not linked to a device in this recording.";
 const COPIES_MAY_BE_MISSING: &str = "Some copies of this device may be missing in this recording.";
@@ -272,6 +287,9 @@ pub struct MappingTracker<
     unlinked_copies: usize,
     unlinked_maps: usize,
     level: Option<MappingLevel>,
+    private_pools: PrivatePools,
+    /// Devices of the attempts, for the rows that have no value.
+    attempt_devices: BTreeSet<String>,
     aside: usize,
     aside_unpaired: usize,
     refused_ops: usize,
@@ -350,6 +368,8 @@ impl<
             unlinked_copies: 0,
             unlinked_maps: 0,
             level: None,
+            private_pools: PrivatePools::Possible,
+            attempt_devices: BTreeSet::new(),
             aside: 0,
             aside_unpaired: 0,
             refused_ops: 0,
@@ -421,6 +441,10 @@ impl<
     /// Without it the first mapping record decides.
     pub fn set_level(&mut self, level: Option<MappingLevel>) {
         self.level = level;
+    }
+
+    pub fn set_private_pools(&mut self, private_pools: PrivatePools) {
+        self.private_pools = private_pools;
     }
 
     /// Observed unpaired copy events.
@@ -629,6 +653,10 @@ impl<
         }
         let paired = ev.source_correlation != "unpaired";
         if kind == "bounce_attempt" {
+            let device = &ev.bounce.device_id;
+            if !device.is_empty() && self.attempt_devices.len() < DEVICE_N {
+                self.attempt_devices.insert(device.clone());
+            }
             if paired {
                 self.remember_op(&ev.bounce.operation_id, &ev.bounce.device_id);
             }
@@ -1155,7 +1183,7 @@ impl<
                 format_u64(self.unattributed_copy_bytes)
             ));
         }
-        let devices = self.devices.len();
+        let devices = self.row_devices().len();
         if devices > MAX_MAPPING_DEVICES {
             out.push(format!(
                 "{} devices withheld from per-device rows ({}-device detail budget).",
@@ -1675,7 +1703,10 @@ impl<
                 ));
             }
             // Subset rows appear only when nonzero, inside the direction totals.
-            if self.priv_overflow {
+            let marked = self.priv_overflow || self.priv_bytes != 0;
+            if marked && self.private_pools == PrivatePools::Impossible {
+                out.push(self.missing("copy_private_pool_bytes", "bytes", &scope, NO_PRIVATE_POOL));
+            } else if self.priv_overflow {
                 out.push(self.missing(
                     "copy_private_pool_bytes",
                     "bytes",
@@ -1683,6 +1714,12 @@ impl<
                     "Total exceeds u64 range; withheld.",
                 ));
             } else if self.priv_bytes != 0 {
+                let mut notes =
+                    "Private-pool copies only, a subset of the direction totals; never exposure."
+                        .to_string();
+                if self.private_pools == PrivatePools::NotKnown {
+                    notes.push_str(PRIVATE_POOL_NOT_KNOWN);
+                }
                 out.push(self.valued_copy(
                     "copy_private_pool_bytes",
                     "bytes",
@@ -1691,7 +1728,7 @@ impl<
                     false,
                     0,
                     &scope,
-                    "Private-pool copies only, a subset of the direction totals; never exposure.",
+                    &notes,
                     overlay_detail_loss,
                 ));
             }
@@ -2160,13 +2197,24 @@ impl<
         ))
     }
 
+    /// Where a row has no value it has none for every device of the recording.
+    fn row_devices(&self) -> BTreeMap<&String, DeviceCopy> {
+        let mut devices = BTreeMap::new();
+        if self.unlinked_maps > 0 || (self.saw_copy && self.copies_not_all_linked()) {
+            let unseen = |dev| (dev, DeviceCopy::default());
+            devices.extend(self.attempt_devices.iter().map(unseen));
+        }
+        devices.extend(self.devices.iter().map(|(dev, acc)| (dev, acc.clone())));
+        devices
+    }
+
     fn device_rows(&self, out: &mut Vec<Metric>, window: &str, overlay_detail_loss: bool) {
         // Per-device detail rows in sorted device order.
         //
         // Families follow the same source gates as the global
         // rows: null without their own source kinds.
-        let kept = self.devices.len().min(MAX_MAPPING_DEVICES);
-        for (dev, acc) in self.devices.iter().take(kept) {
+        let devices = self.row_devices();
+        for (dev, acc) in devices.into_iter().take(MAX_MAPPING_DEVICES) {
             let scope = format!("{window}; device {dev}");
             let dev_cov = self.coverage_device(overlay_detail_loss);
             let (m_measurement, m_coverage, m_agg, m_notes) = if self.unlinked_maps > 0 {
@@ -3794,6 +3842,18 @@ mod tests {
         for m in &rows {
             assert!(!m.name.contains("exposure"));
         }
+        // 0.6.0 marked copies on machines that have no private pool.
+        t.set_private_pools(PrivatePools::NotKnown);
+        let rows = t.metrics("window [0,1000)", false).unwrap();
+        let row = global(&rows, "copy_private_pool_bytes");
+        assert_eq!(row.value, 4096);
+        assert!(row.notes.ends_with(PRIVATE_POOL_NOT_KNOWN));
+        t.set_private_pools(PrivatePools::Impossible);
+        let rows = t.metrics("window [0,1000)", false).unwrap();
+        let row = global(&rows, "copy_private_pool_bytes");
+        assert!(!row.has_value);
+        assert_eq!(row.notes, NO_PRIVATE_POOL);
+        assert_eq!(global(&rows, "copy_original_to_bounce_bytes").value, 5120);
     }
 
     #[test]

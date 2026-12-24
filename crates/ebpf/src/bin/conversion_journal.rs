@@ -2,13 +2,9 @@
 //! MemVeil conversion-journal BPF object: the set_memory fentry/fexit
 //! producer plus its maps, built for bpfel-unknown-none.
 //!
-//! Hook-for-hook port of the retired C program of the same name (the C
-//! sources are the semantic reference only; this Aya program is the
-//! shippable object): four fentry/fexit hooks on `set_memory_decrypted`
-//! and `set_memory_encrypted` pair bounded task/birth/epoch/depth
-//! operations and emit byte-identical MVJR v1 records on `mv_journal`.
-//! Control-plane constants below mirror `bpf/include/memveil_journal.h`
-//! and `bpf/include/memveil_journal_control.h` from the old tree.
+//! Four fentry/fexit hooks on `set_memory_decrypted` and
+//! `set_memory_encrypted` pair bounded task/birth/epoch/depth operations
+//! and emit MVJR v1 records on `mv_journal`.
 //!
 //! Pairing keys (`current_task_pointer`, `start_boottime`, epoch, depth)
 //! stay in kernel maps. The birth timestamp reads through the

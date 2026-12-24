@@ -1973,6 +1973,13 @@ impl AttemptAnalyzer {
                 self.facts_withheld, MAX_EXPOSURE_FACTS
             ));
         }
+        let mut samples = self.session.exposure.samples.iter();
+        if !samples.all(super::first_run::cipher_was_read) {
+            self.note_fixed(
+                "The recorder did not read the cipher of dm-crypt: block-crypt counts every dm-crypt disk, also one with a null cipher."
+                    .to_string(),
+            );
+        }
         self.merge_limitations(&mut out);
         // Exposure renders verbatim from the session block;
         // analysis adds no derived exposure rows. The block

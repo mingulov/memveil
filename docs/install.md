@@ -140,7 +140,7 @@ install` in a container to get them.
 for development; see [where profiles come
 from](profiles.md#where-profiles-come-from). `--object`
 likewise selects non-shipped artifacts explicitly;
-without them the embedded objects and the linked loader
+without them the embedded objects
 run with no environment (under `sudo` the environment is
 ignored by design). See [support](support.md) for the
 capability envelope and [build](build.md) for the

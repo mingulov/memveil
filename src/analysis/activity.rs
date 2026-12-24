@@ -150,6 +150,7 @@ pub struct Activity {
     /// Level of the counted mapping results; the first one decides if unset.
     pub level: Option<MappingLevel>,
     saw_map: bool,
+    other_maps: bool,
 }
 
 impl Activity {
@@ -170,6 +171,7 @@ impl Activity {
             unlocated_detail_gaps: 0,
             level: None,
             saw_map: false,
+            other_maps: false,
         })
     }
     /// Absolute start of the recorded window, used to display relative points.
@@ -179,6 +181,10 @@ impl Activity {
     /// Level of the counts, when the window has a mapping result.
     pub fn map_level(&self) -> Option<MappingLevel> {
         self.level.filter(|_| self.saw_map)
+    }
+    /// Whether the only mapping results are of the level that is not counted.
+    pub fn only_other_maps(&self) -> bool {
+        self.other_maps && !self.saw_map
     }
     /// Relative nanosecond boundary, consistent with the half-open bin
     /// assignment even when the duration does not divide evenly.
@@ -197,8 +203,12 @@ impl Activity {
         };
         let t = event.ts_ns - self.start;
         if event.kind == "map_result" {
-            self.saw_map = true;
-            self.level.get_or_insert(MappingLevel::of(event));
+            let level = MappingLevel::of(event);
+            if *self.level.get_or_insert(level) == level {
+                self.saw_map = true;
+            } else {
+                self.other_maps = true;
+            }
         }
         self.bins[i].add(event, self.level);
         self.total.add(event, self.level);

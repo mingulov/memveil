@@ -9,7 +9,9 @@
   dm-crypt. `shared`, `report --assessment` and `doctor` now ask the kernel for
   the cipher and list a volume as `dm-crypt` only when it has a real one.
 - **Without root the cipher is unknown.** Encrypted volumes are then `cipher not
-  read`, and `--strict` exits 4. `doctor` says `cipher_not_read` for swap.
+  read`, and `--strict` exits 4. `doctor` says `cipher_not_read` for swap. A
+  recording of 0.6.0 did not read the cipher, so its volumes are `cipher not
+  read` too.
 - **Storage that is not a disk is listed.** `NOT DISKS` names filesystems that
   the host or the network serves, such as virtiofs, 9p and NFS.
 - **A second device is not passed over.** An XFS or ext4 volume whose mount
@@ -17,31 +19,34 @@
   known`, not `dm-crypt`.
 - **Long lists are counted in full.** 0.6.0 stopped at 64 mounts. A recording now
   keeps up to 64 names of each kind, and the numbers have all.
-- **A machine without memory encryption gets one clear answer.** `shared` printed
-  six lines of `not supported here yet` there. An ordinary VM now reads `all of
-  it: without memory encryption the host can read all memory of this VM`, and a
-  machine that is no VM is told that it has no host. On a CPU that is not from
-  Intel this needs root: a guest with plain SEV can look like an ordinary VM, and
-  only the page tables tell. Facts in JSON keep their ids; `--strict` still exits 4.
+- **A machine without memory encryption gets one clear answer.** `shared`
+  printed six lines of `not supported here yet` there. An ordinary VM now reads
+  `all of it: without memory encryption the host can read all memory of this
+  VM`. Where no hypervisor is reported the answer is `unknown`, because a VM can
+  hide it. `report --assessment` gives the same sentence with the new reason
+  `no-memory-encryption`. On a CPU that is not from Intel this needs root: a
+  guest with plain SEV can look like an ordinary VM, and only the page tables
+  tell. Facts in JSON keep their ids; `--strict` still exits 4.
 - **A `sev` flag alone is no longer an ordinary guest.** `doctor` says `unknown`.
   `shared` lists the disks and says `memory encryption is active` when the page
   tables show it.
-- **A peak that the kernel does not track is not measured.** Linux 7.3 and
-  7.4 track the peak use of the bounce pool only with `track_hiwater` in the
+- **A peak that the kernel does not track is not measured.** Linux 7.3 and 7.4
+  track the peak use of the bounce pool only with `track_hiwater` in the
   `swiotlb=` boot option and show 0 without it. Recordings had that 0 as the
   peak. Now a peak of 0, or below the use, is left out with the reason
-  `untracked`. On such a kernel the `sharing-census` source of a full recording
-  is then `partial`.
+  `untracked`, also in the report of a 0.6.0 recording. On such a kernel the
+  `sharing-census` source of a full recording is then `partial`.
 - **One open swap path decides in `doctor` too.** Encrypted swap beside swap
   without encryption was `unknown (mixed)`. It is now
   `no_guest_encryption_observed`, as in `shared`. The reason `mixed` is gone.
 - The docs name two more limits: memory shared through `memremap()`, and old data
   in unused slots of the bounce pool.
-- **No private pool on a machine without private memory.** On Linux 7.3
-  and 7.4, an ordinary machine reported every copy through the bounce pool as
-  `copy_private_pool_bytes`. That row is gone there. In a guest with encrypted
-  memory Linux 7.3 and 7.4 mark every bounce pool as shared, so no row is
-  expected there either. The copy totals are unchanged.
+- **No private pool on a machine without private memory.** On Linux 7.3 and 7.4,
+  an ordinary machine reported every copy through the bounce pool as
+  `copy_private_pool_bytes`. That row is gone there, and has no value in the
+  report of a 0.6.0 recording. In a guest with encrypted memory Linux 7.3 and
+  7.4 mark every bounce pool as shared, so no row is expected there either. The
+  copy totals are unchanged.
 - `memveil profile residence` and `memveil profile cleanup` are removed, with
   `examples/cleanup-050`. They gave results only for synthetic recordings.
   `profile compare` no longer prints state residence lines or the
@@ -56,6 +61,9 @@
   totals are the same, and the text says that they are DMA API mappings. The
   JSON of `activity` has the new field `map_level`: `bounce`, `dma-api`, or
   `null` when no mapping result is recorded.
+- **Clearer refusals.** An unknown command is named before the usage text.
+  `memveil shared --output` refuses with a `code:` and a `fix:` line, as `record`
+  does. The refusal of an ordinary 0.6.0 recording says that 0.6.0 reads it.
 - **CI checks the numbers.** On two kernels the packaged program records traffic
   of known size, and its totals and list sizes must equal the kernel's own.
 - **An unknown share of a device is not 0.** The rows of one device said

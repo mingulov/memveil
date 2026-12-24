@@ -77,8 +77,7 @@ including zero-event and signal stops; inspect the recorded verdict. With
 (profile, privilege); exit 2 is a usage error; exit 1 is an error.
 `--object`, `--lc-object`, and `--cp-object` are optional
 overrides for non-embedded artifacts, taken verbatim.
-Without them the embedded objects and the linked loader
-run.
+Without them the embedded objects run.
 
 The running kernel is checked at every start. When no profile
 passes, attempt-only recording reports partial diagnostics, and

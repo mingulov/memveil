@@ -107,6 +107,9 @@ What was asked for:
 | `buffers_profile_not_admitted` | shared buffers are not recorded here | read the reason; try without `--profile` |
 | `journal_exercise_failed` | `--exercise-sev-guest` cannot run or saw nothing | leave the option out |
 | `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe; it does not work with the journal or host interfaces alone |
+| `output-exists` | the directory for `shared --output` already exists | name a new one |
+| `output-parent-missing` | the directory above it does not exist | create it, or name another one |
+| `output-denied` | the directory cannot be created there | name a directory that you can write to |
 
 The conversion journal, object lifetimes and host interfaces print these names
 as the reason, usually with a `fix:` line:

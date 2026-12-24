@@ -1288,7 +1288,7 @@ pub fn capture_traversal(
         // with plain SEV can have the same cell, and does share.
         outcome.places = SharedPlaces::default();
         lines.push(format!(
-            "{handle}: no shared memory by place: this is not a virtual machine"
+            "{handle}: no shared memory by place: no hypervisor is reported"
         ));
     } else if marked {
         lines.extend(match outcome.places.pool {
