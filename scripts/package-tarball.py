@@ -26,11 +26,11 @@ Layout of ``dist/memveil-<version>/``::
                            quickstart/support reference ships)
     examples/real-capture/ sanitized real capture (worked example)
     examples/lifecycle-copy/ recorded three-channel capture
-                           (worked example with oracle logs)
+                           (worked example)
     examples/policies/     authored policy files (worked examples
                            for the offline policy evaluator)
-    examples/exposure/     operator walkthroughs (index plus
-                           per-case policy and answer files)
+    examples/exposure/     example exposure policies (index plus
+                           one policy and page per case)
     LICENSE, LICENSES/   MemVeil's own license texts
     licenses/              GCC texts for the Rust target's startup
                            objects
@@ -2135,12 +2135,12 @@ def main(argv):
         if not [name for name in sorted(os.listdir(policies))
                 if name.endswith(".json")]:
             fail("no policy files under %s" % policies)
-        # Exposure walkthroughs: the index plus one directory per
+        # Exposure examples: the index plus one directory per
         # case, each carrying its worked policy. Cases ship no
         # captures by design, so the gate mirrors the policies
         # branch (index README plus README + policy.json per
         # case), never the capture branch; the whole tree ships
-        # with its .md artifacts.
+        # pages included.
         exposure = os.path.join(staged, "examples", "exposure")
         if not os.path.isfile(os.path.join(exposure, "README.md")):
             fail("missing %s" % os.path.join(exposure, "README.md"))

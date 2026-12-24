@@ -17,6 +17,6 @@
     }
   ],
   "exceptions": [],
-  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "carrier window with a required source missing (see README)"},
-  "expected_findings": ["A missing required source makes the evaluation inconclusive, never conforming; loss is never converted to zero.", "On the exercise build both required sources are unavailable, so the case is inconclusive twice over.", "Shape pinned by golden case-config-deviation and case-unavailable."]
+  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "a recording that lacks a required source"},
+  "expected_findings": ["Any state record of egress-controls is a violation.", "Without a violation, a missing required source keeps the result from conforming."]
 }

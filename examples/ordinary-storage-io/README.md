@@ -51,8 +51,7 @@ report if present. A partial observation source can still have a valid
 timing receipt. Neither this receipt nor an inventory sample establishes
 continuous observation of the workload.
 
-
-On recorders that support it, add `--observe-after-ms 250` to request a
+Add `--observe-after-ms 250` to request a
 quarter-second of post-read guest time. The 4-second duration and byte budget
 still cap collection. The helper sends a single receipt through the private
 recorder stdin pipe after the successful read and closes the pipe. Completion
@@ -178,8 +177,8 @@ or expected-traffic threshold is derived from these controls.
 ## Optional SWIOTLB copy controls
 
 Use this selection only in a disposable, approved guest with existing
-collection privileges, Linux 6.11 or later, matching BTF and an admitted
-profile. Set `PROFILE` to that profile ID or path. Prepare the owned file
+collection privileges, on a kernel with BTF that passes the live checks of
+the copy hooks. Set `PROFILE` to that profile ID or path. Prepare the owned file
 and separate private capture parent as above. Pick a fresh output directory.
 
 ```sh

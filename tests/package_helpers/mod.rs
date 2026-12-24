@@ -53,7 +53,7 @@ pub const BPF_OBJECTS: [&str; 12] = [
 /// directories, and format-only files. The single source both the .deb
 /// and the .rpm fixed-set gates consume, so the two formats cannot
 /// drift (the .rpm maps each entry to its /-rooted form).
-pub const FHS_FIXED_FILES: [&str; 64] = [
+pub const FHS_FIXED_FILES: [&str; 59] = [
     "usr/bin/memveil",
     "usr/lib/memveil/swiotlb_attempt.bpf.o",
     "usr/lib/memveil/swiotlb_lifecycle.bpf.o",
@@ -93,19 +93,14 @@ pub const FHS_FIXED_FILES: [&str; 64] = [
     "usr/share/memveil/docs/examples/policies/lifecycle-boundary.json",
     "usr/share/memveil/docs/examples/exposure/README.md",
     "usr/share/memveil/docs/examples/exposure/cleanup-quarantine/README.md",
-    "usr/share/memveil/docs/examples/exposure/cleanup-quarantine/answer-template.md",
     "usr/share/memveil/docs/examples/exposure/cleanup-quarantine/policy.json",
     "usr/share/memveil/docs/examples/exposure/healthy-sharing/README.md",
-    "usr/share/memveil/docs/examples/exposure/healthy-sharing/answer-template.md",
     "usr/share/memveil/docs/examples/exposure/healthy-sharing/policy.json",
     "usr/share/memveil/docs/examples/exposure/incomplete-observation/README.md",
-    "usr/share/memveil/docs/examples/exposure/incomplete-observation/answer-template.md",
     "usr/share/memveil/docs/examples/exposure/incomplete-observation/policy.json",
     "usr/share/memveil/docs/examples/exposure/pre-attach-baseline/README.md",
-    "usr/share/memveil/docs/examples/exposure/pre-attach-baseline/answer-template.md",
     "usr/share/memveil/docs/examples/exposure/pre-attach-baseline/policy.json",
     "usr/share/memveil/docs/examples/exposure/seeded-sharing/README.md",
-    "usr/share/memveil/docs/examples/exposure/seeded-sharing/answer-template.md",
     "usr/share/memveil/docs/examples/exposure/seeded-sharing/policy.json",
     "usr/share/man/man1/memveil.1",
     "usr/share/man/man1/memveil-shared.1",

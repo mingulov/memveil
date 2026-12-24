@@ -17,6 +17,6 @@
     }
   ],
   "exceptions": [],
-  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "late attach with no prior baseline (see README)"},
-  "expected_findings": ["On the exercise build the required source is unavailable, so evaluation is inconclusive, never conforming.", "Once the adapter ships: sharing outside the declared baseline scope is a violation; a missing baseline stays inconclusive and is never a zero-sharing claim.", "Shape pinned by golden case-conforms and case-unavailable."]
+  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "recording started after the sharing"},
+  "expected_findings": ["A sharing record of sharing-census is a violation.", "Without complete census detail the result is inconclusive, never conforming."]
 }

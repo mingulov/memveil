@@ -17,6 +17,6 @@
     }
   ],
   "exceptions": [],
-  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "one retained object plus one released control (see README)"},
-  "expected_findings": ["On the exercise build the required source is unavailable, so evaluation is inconclusive, never conforming.", "Once the adapter ships: an object still live at a finalized capture is a violation; released objects conform; an unfinalized capture is inconclusive, never teardown.", "Safe quarantine holds retained objects out of findings pending review; it never silently drops them.", "Shape pinned by golden case-boundary-ok and case-unavailable."]
+  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "one kept and one released object"},
+  "expected_findings": ["A selected object that is not released at the end of a finished capture is a violation.", "Released objects conform.", "An unfinished capture is inconclusive."]
 }

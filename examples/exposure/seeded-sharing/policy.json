@@ -17,6 +17,6 @@
     }
   ],
   "exceptions": [],
-  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "steady traffic plus one seeded burst from an undeclared source (see README)"},
-  "expected_findings": ["On the exercise build the required source is unavailable, so evaluation is inconclusive, never conforming.", "Once the adapter ships: the seeded request outside the allowlist is a violation; nothing else in the window is.", "Shape pinned by golden case-violates-loss and case-unavailable."]
+  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "steady traffic with one unexpected burst"},
+  "expected_findings": ["Every queue request is a violation: this rule has no exception.", "With a missing source the result is unavailable, never conforming."]
 }
