@@ -24,7 +24,10 @@ for any machine or kernel.
 | 0.6.0 | local VM | CentOS Stream 9 and Rocky Linux 9 | 5.14 | 2026-12-21 | attempts, lifecycle and copies are recorded |
 | 0.6.0 | Hyper-V, ordinary VM | Ubuntu 26.04 | 7.0.0-48-generic | 2026-12-21 | all probe programs load there; how the guest is identified |
 | 0.6.0 and 0.6.1 | local VM, on every change | mainline kernels | 6.0, 6.12, 7.2 | since 2026-12-21 | the kernel accepts every probe program; nothing is recorded |
+| 0.7.0, development build | local VM, on every change | mainline kernels | 6.0, 6.1, 6.12, 7.2, 7.4 | since 2026-12-24 | the kernel accepts the expected number of probe programs; nothing is recorded |
+| 0.7.0, development build | local VM, on every change | AlmaLinux 9 and 10 | 5.14.0-611.55.1.el9_7, 6.12.0-124.56.5.el10_1 | since 2026-12-24 | the kernel accepts the expected number of probe programs; nothing is recorded |
 | 0.6.1, development build | local VM, on every change | mainline kernels | 6.12, 7.4 | since 2026-12-24 | the numbers of a report equal the kernel's own counters |
+| 0.7.0, development build | local VM made to look like a confidential guest, on every change | mainline kernels | 6.12, 7.4 | since 2026-12-24 | the numbers of `memveil shared` equal the count of a test kernel module |
 | 0.6.1, development build | local VM | mainline kernels | 7.2.6, 7.3.0, 7.3.11, 7.4.0 | 2026-12-24 | attempts, mappings, copies and syncs are recorded: [equal, or declared as lost](#linux-73-and-74) |
 | 0.6.1, development build | local VM | CentOS Stream 9 | 5.14.0-775.el9 | 2026-12-23 | which disks are reported as encrypted |
 | 0.6.1, development build | local VM | Rocky Linux 9 | 5.14.0-741.37.1.el9_9 | 2026-12-23 | which disks are reported as encrypted |

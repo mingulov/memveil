@@ -217,10 +217,14 @@ UPSTREAM_RE = re.compile(r"^(?:\d+\.\d+\.\d+|\d+\.\d+-rc\d+)$")
 
 _TOP_KEYS = frozenset({"schema", "recorded_on", "archive",
                       "archive_queried", "tools", "note",
-                      "kernels"})
+                      "kernels", "load_only"})
 _ENTRY_KEYS = frozenset({"id", "release", "upstream",
                         "expected", "oracle", "boot_append",
-                        "source"})
+                        "source", "probe_load"})
+_LOAD_ONLY_KEYS = frozenset({"id", "release", "source",
+                            "probe_load"})
+_PROBE_LOAD_KEYS = frozenset({"loaded", "absent", "differs",
+                             "refused"})
 _ARCHIVE_KEYS = frozenset({"kind", "vng_version",
                           "archive_date", "vmlinuz_sha256",
                           "modules_manifest_sha256", "headers",
@@ -330,6 +334,44 @@ def _need_built_source(source, ident):
               "modules_manifest_sha256 for " + ident)
 
 
+def _need_probe_load(entry, ident):
+    """Expected outcomes of tests/probe_load.rs, by number."""
+    if "probe_load" not in entry:
+        return
+    counts = entry["probe_load"]
+    _need(isinstance(counts, dict)
+          and set(counts) == _PROBE_LOAD_KEYS
+          and all(type(n) is int and n >= 0
+                  for n in counts.values())
+          and counts["loaded"] > 0 and counts["refused"] == 0,
+          "bad probe_load for " + ident)
+
+
+def _need_load_only(rows, seen):
+    """Kernels that only tools/vm-probe-load boots."""
+    _need(isinstance(rows, list), "bad load_only")
+    for entry in rows:
+        _need(isinstance(entry, dict), "bad load_only entry")
+        _no_extra(entry, _LOAD_ONLY_KEYS, "load_only")
+        ident = entry.get("id")
+        _need(isinstance(ident, str) and ident, "bad id")
+        _need(ident not in seen, "duplicate id " + ident)
+        seen.add(ident)
+        _need(isinstance(entry.get("release"), str)
+              and entry["release"], "bad release for " + ident)
+        source = entry.get("source")
+        _need(isinstance(source, dict)
+              and set(source) == {"kind", "url", "sha256"}
+              and source["kind"] == "rpm",
+              "bad source for " + ident)
+        _need(isinstance(source["url"], str)
+              and source["url"].startswith("https://")
+              and entry["release"] in source["url"],
+              "bad url for " + ident)
+        _need_sha(source["sha256"], "sha256 for " + ident)
+        _need_probe_load(entry, ident)
+
+
 def _need_distro_source(source, ident):
     _no_extra(source, _DISTRO_KEYS, "source")
     _need_packages(source.get("packages"), "packages", ident)
@@ -420,6 +462,7 @@ def parse_lock_bytes(data):
                           and arg in BOOT_APPEND_ALLOW
                           for arg in extra),
                   "bad boot_append for " + ident)
+        _need_probe_load(entry, ident)
         source = entry.get("source")
         _need(isinstance(source, dict), "bad source for " + ident)
         kind = source.get("kind")
@@ -462,6 +505,7 @@ def parse_lock_bytes(data):
                   and tools[oracle["bpftrace"]].startswith(
                       "bpftrace v"),
                   "bad oracle bpftrace for " + ident)
+    _need_load_only(doc.get("load_only", []), seen)
     return doc
 
 

@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Run the Rust tests that need root, as root in a throwaway guest.
+
+Without root, or without the variable that asks for them, these tests say
+SKIP and pass, so a plain `cargo test` never fails for them. Here a SKIP
+is a failure. Their names come from the tests' own SKIP lines, so a new
+one is found by itself. The guest has a disk behind swiotlb=force that is
+read all the time: some tests need traffic through the bounce buffer.
+
+Needs vng and qemu. Exit 0 when all pass, 1 when not, 2 on bad usage.
+"""
+
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_ROWS = ("7.4",)
+# A test says that it is one of them in the first words of its SKIP line.
+NEEDS_ROOT = re.compile(
+    r'"SKIP (\w+): (?:(?:needs|requires) root|set MEMVEIL_\w+=1 )')
+BOOT_TIMEOUT = 480
+GUEST = """
+export MEMVEIL_TEST_BPF_LIVE=1 MEMVEIL_CHAIN_LIVE=1 TMPDIR=/tmp HOME=/root
+while sleep 0.05; do
+    dd if=/dev/%(disk)s of=/dev/null bs=64k count=4 iflag=direct 2>/dev/null
+done &
+%(runs)s
+kill %%1
+"""
+
+
+def load_tool(name):
+    """Load another script of this directory as a module."""
+    loader = SourceFileLoader(name.replace("-", "_"),
+                              str(ROOT / "tools" / name))
+    module = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def root_tests(root=ROOT):
+    """{cargo target: names of its tests that need root}."""
+    found = {}
+    for path in [*root.glob("src/**/*.rs"), *root.glob("tests/*.rs")]:
+        names = NEEDS_ROOT.findall(path.read_text())
+        if names:
+            lib = path.is_relative_to(root / "src")
+            found.setdefault("lib" if lib else path.stem, set()).update(names)
+    return {target: sorted(names) for target, names in sorted(found.items())}
+
+
+def build(targets):
+    """Build the test programs; {target: path}."""
+    args = []
+    for target in targets:
+        args += ["--lib"] if target == "lib" else ["--test", target]
+    proc = subprocess.run(
+        ["cargo", "test", "--locked", "--no-run", "--message-format=json",
+         *args], cwd=ROOT, stdout=subprocess.PIPE, text=True)
+    if proc.returncode != 0:
+        raise SystemExit("vm-root-tests: build failed")
+    found = {}
+    for line in proc.stdout.splitlines():
+        msg = json.loads(line) if line.startswith("{") else {}
+        if msg.get("executable") and msg["profile"]["test"]:
+            lib = "lib" in msg["target"]["kind"]
+            found["lib" if lib else msg["target"]["name"]] = msg["executable"]
+    return {target: found[target] for target in targets}
+
+
+def judge(tests, out):
+    """What is wrong with the output of the guest, line by line."""
+    wrong = [line for line in out.splitlines()
+             if "SKIP" in line or "panicked at" in line]
+    for target, names in tests.items():
+        part = out.partition("== %s\n" % target)[2].partition("\n== ")[0]
+        want = "test result: ok. %d passed; 0 failed; 0 ignored" % len(names)
+        if want not in part:
+            got = re.findall(r"^test result: .*", part, re.M)
+            wrong.append("%s: %d tests must pass: %s" % (
+                target, len(names), got[-1] if got else "no result"))
+    return wrong
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(
+        description="Run the Rust tests that need root in a guest.")
+    ap.add_argument("row", nargs="?", default=DEFAULT_ROWS[0],
+                    help="lock row id (default: %(default)s)")
+    ap.add_argument("--vng", default="vng", help="virtme-ng launcher")
+    ap.add_argument("--no-kvm", action="store_true",
+                    help="emulate the guest (no /dev/kvm; much slower)")
+    ap.add_argument("--log-dir", help="keep the guest's output here")
+    args = ap.parse_args(argv)
+    probe_load = load_tool("vm-probe-load")
+    row = probe_load.lock_rows([args.row])[0]
+    tests = root_tests()
+    binaries = build(tests)
+    kernel = probe_load.ensure_row(args.vng, row)
+    start = time.monotonic()
+    runs = "\n".join("echo '== %s'\n%s --nocapture --test-threads=1 %s 2>&1"
+                     % (target, shlex.quote(binaries[target]),
+                        " ".join(names)) for target, names in tests.items())
+    with tempfile.TemporaryDirectory(prefix="memveil-root-") as work:
+        disk = Path(work, "disk")
+        with open(disk, "wb") as handle:
+            handle.truncate(16 << 20)
+        script = Path(work, "guest.sh")
+        script.write_text(GUEST % {"disk": "sda", "runs": runs})
+        cmd = [args.vng, "-r", kernel, "--disable-microvm", "--memory", "2G",
+               "--cpus", "2", "--user", "root", "--append", "swiotlb=force",
+               "--qemu-opts=-drive if=none,id=mv,format=raw,file=%s "
+               "-device ide-hd,drive=mv" % disk]
+        cmd += ["--disable-kvm"] if args.no_kvm else []
+        try:
+            # An inherited socket that closes would hang the guest.
+            proc = subprocess.run(
+                cmd + ["--", "bash %s" % script], cwd=ROOT,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, errors="replace",
+                timeout=BOOT_TIMEOUT * (4 if args.no_kvm else 1))
+            out = proc.stdout
+        except subprocess.TimeoutExpired as exc:
+            out = (exc.stdout or b"").decode(errors="replace")
+            out += "\nboot timed out\n"
+    if args.log_dir:
+        os.makedirs(args.log_dir, exist_ok=True)
+        Path(args.log_dir, "root-tests-%s.log" % args.row).write_text(out)
+    wrong = judge(tests, out)
+    for line in wrong:
+        print("FAIL %s: %s" % (args.row, line))
+    count = sum(map(len, tests.values()))
+    print("vm-root-tests: %s: %s: %d tests on %s (%d s)" % (
+        "FAIL" if wrong else "PASS", ", ".join(tests), count, args.row,
+        time.monotonic() - start))
+    return 1 if wrong else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -2408,7 +2408,7 @@ mod tests {
         let fd = open_dir_fd(&target);
         let err = super::require_private_empty_dir(fd).unwrap_err();
         close_fd(fd);
-        assert_eq!(err.kind, "exists");
+        assert_eq!(err.kind, "not usable");
     }
 
     #[test]
