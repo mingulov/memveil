@@ -13,7 +13,7 @@
 //! from the model contract and the streaming hasher from the
 //! platform hash owner. It takes no live input and performs no
 //! I/O. Lexical scalar checks that need reader context stay with
-//! the owning reader; the normalizer canonicalizes structure,
+//! the owning reader; the check covers structure,
 //! field order and string quoting. Every leaf takes exactly its
 //! canonical JSON type, arrays hold strings only, and anything
 //! without a canonical order is refused.
@@ -461,57 +461,30 @@ fn hex_lo(value: u8) -> u8 {
 
 /// Append one canonically quoted string: short escapes for the seven
 /// named controls, `\u00XX` for the rest, raw UTF-8 otherwise.
-/// A byte sink for canonical rendering: a buffer or a discard.
-///
-/// Validation and rendering share one implementation: the check
-/// path renders into [`Discard`], so the seal validates a line
-/// without allocating bytes it drops.
-trait RenderSink {
-    fn push_byte(&mut self, byte: u8);
-    fn extend_bytes(&mut self, bytes: &[u8]);
-}
-
-impl RenderSink for Vec<u8> {
-    fn push_byte(&mut self, byte: u8) {
-        self.push(byte);
-    }
-    fn extend_bytes(&mut self, bytes: &[u8]) {
-        self.extend_from_slice(bytes);
-    }
-}
-
-/// A sink that validates without keeping bytes.
-struct Discard;
-
-impl RenderSink for Discard {
-    fn push_byte(&mut self, _byte: u8) {}
-    fn extend_bytes(&mut self, _bytes: &[u8]) {}
-}
-
-fn quote_into(out: &mut impl RenderSink, text: &str) {
-    out.push_byte(b'"');
+fn quote_into(out: &mut Vec<u8>, text: &str) {
+    out.push(b'"');
     for byte in text.bytes() {
         if byte >= 0x20 && byte != b'"' && byte != b'\\' {
-            out.push_byte(byte);
+            out.push(byte);
             continue;
         }
-        out.push_byte(b'\\');
+        out.push(b'\\');
         match byte {
-            b'"' => out.push_byte(b'"'),
-            b'\\' => out.push_byte(b'\\'),
-            0x08 => out.push_byte(b'b'),
-            0x09 => out.push_byte(b't'),
-            0x0A => out.push_byte(b'n'),
-            0x0C => out.push_byte(b'f'),
-            0x0D => out.push_byte(b'r'),
+            b'"' => out.push(b'"'),
+            b'\\' => out.push(b'\\'),
+            0x08 => out.push(b'b'),
+            0x09 => out.push(b't'),
+            0x0A => out.push(b'n'),
+            0x0C => out.push(b'f'),
+            0x0D => out.push(b'r'),
             _ => {
-                out.extend_bytes(b"u00");
-                out.push_byte(hex_lo(byte >> 4));
-                out.push_byte(hex_lo(byte & 15));
+                out.extend_from_slice(b"u00");
+                out.push(hex_lo(byte >> 4));
+                out.push(hex_lo(byte & 15));
             }
         }
     }
-    out.push_byte(b'"');
+    out.push(b'"');
 }
 
 #[cfg(test)]
@@ -565,7 +538,7 @@ fn render_value(value: &FieldValue, out: &mut Vec<u8>) -> Result<(), RecordError
 /// Render one canonical record object from caller-ordered fields.
 ///
 /// Duplicate keys are refused. Callers pass the module's field-order
-/// tables; the normalizer proves the output parses back byte-equal.
+/// tables.
 #[cfg(test)]
 pub fn render_canonical(fields: &[(&str, FieldValue)]) -> Result<String, RecordError> {
     let mut out = Vec::new();
@@ -853,86 +826,31 @@ fn check_keys(
     Ok(())
 }
 
-fn render_scalar(
-    key: &str,
-    value: &JsonValue,
-    out: &mut impl RenderSink,
-) -> Result<(), RecordError> {
-    match value {
-        JsonValue::Str(text) => {
-            if U64_LEAVES.contains(&key) {
-                if !is_canonical_u64(text) {
-                    return Err(RecordError::new(key, "non-canonical u64"));
-                }
-            } else if I64_LEAVES.contains(&key) || BOOL_LEAVES.contains(&key) {
-                return Err(RecordError::new(key, "unexpected string"));
-            }
-            quote_into(&mut *out, text);
-            Ok(())
+fn check_scalar(key: &str, value: &JsonValue) -> Result<(), RecordError> {
+    let refused = match value {
+        JsonValue::Str(text) if U64_LEAVES.contains(&key) => {
+            (!is_canonical_u64(text)).then_some("non-canonical u64")
         }
-        JsonValue::Num(number) => {
-            if U64_LEAVES.contains(&key) {
-                return Err(RecordError::new(key, "non-canonical u64"));
-            }
-            if !I64_LEAVES.contains(&key) {
-                return Err(RecordError::new(key, "unexpected number"));
-            }
-            out.extend_bytes(number.as_bytes());
-            Ok(())
+        JsonValue::Str(_) => {
+            (I64_LEAVES.contains(&key) || BOOL_LEAVES.contains(&key)).then_some("unexpected string")
         }
-        JsonValue::Bool(true) => {
-            if !BOOL_LEAVES.contains(&key) {
-                return Err(RecordError::new(key, "unexpected boolean"));
-            }
-            out.extend_bytes(b"true");
-            Ok(())
-        }
-        JsonValue::Bool(false) => {
-            if !BOOL_LEAVES.contains(&key) {
-                return Err(RecordError::new(key, "unexpected boolean"));
-            }
-            out.extend_bytes(b"false");
-            Ok(())
-        }
-        JsonValue::Null => {
-            if NULLABLE_KEYS.contains(&key) {
-                out.extend_bytes(b"null");
-                Ok(())
-            } else {
-                Err(RecordError::new(key, "unexpected null"))
-            }
-        }
-        JsonValue::Array(_) | JsonValue::Object(_) => {
-            Err(RecordError::new(key, "unexpected composite"))
-        }
-    }
+        JsonValue::Num(_) if U64_LEAVES.contains(&key) => Some("non-canonical u64"),
+        JsonValue::Num(_) => (!I64_LEAVES.contains(&key)).then_some("unexpected number"),
+        JsonValue::Bool(_) => (!BOOL_LEAVES.contains(&key)).then_some("unexpected boolean"),
+        JsonValue::Null => (!NULLABLE_KEYS.contains(&key)).then_some("unexpected null"),
+        JsonValue::Array(_) | JsonValue::Object(_) => Some("unexpected composite"),
+    };
+    refused.map_or(Ok(()), |message| Err(RecordError::new(key, message)))
 }
 
-fn render_array(
-    key: &str,
-    items: &[JsonValue],
-    out: &mut impl RenderSink,
-) -> Result<(), RecordError> {
-    out.push_byte(b'[');
-    for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-            out.push_byte(b',');
-        }
-        match item {
-            JsonValue::Str(text) => quote_into(&mut *out, text),
-            _ => return Err(RecordError::new(key, "unexpected array item")),
-        }
+fn check_array(key: &str, items: &[JsonValue]) -> Result<(), RecordError> {
+    if items.iter().any(|item| !matches!(item, JsonValue::Str(_))) {
+        return Err(RecordError::new(key, "unexpected array item"));
     }
-    out.push_byte(b']');
     Ok(())
 }
 
-fn render_shaped_object(
-    key: &str,
-    value: &JsonValue,
-    order: &[&str],
-    out: &mut impl RenderSink,
-) -> Result<(), RecordError> {
+fn check_shaped_object(key: &str, value: &JsonValue, order: &[&str]) -> Result<(), RecordError> {
     let JsonValue::Object(fields) = value else {
         return Err(RecordError::new(key, "expected object"));
     };
@@ -940,132 +858,76 @@ fn render_shaped_object(
     // Nested shaped objects hold scalar leaves only; routing them
     // through the top-level field dispatch would confuse same-named
     // keys such as the interval uncertainty with the object one.
-    out.push_byte(b'{');
-    let mut first = true;
     for leaf in order {
-        let Some(value) = find_field(fields, leaf) else {
-            continue;
-        };
-        if !first {
-            out.push_byte(b',');
+        if let Some(value) = find_field(fields, leaf) {
+            check_scalar(leaf, value)?;
         }
-        first = false;
-        quote_into(&mut *out, leaf);
-        out.push_byte(b':');
-        render_scalar(leaf, value, &mut *out)?;
     }
-    out.push_byte(b'}');
     Ok(())
 }
 
-/// Counter maps canonicalize by sorted counter name.
-fn render_counts(
-    key: &str,
-    value: &JsonValue,
-    out: &mut impl RenderSink,
-) -> Result<(), RecordError> {
+fn check_counts(key: &str, value: &JsonValue) -> Result<(), RecordError> {
     let JsonValue::Object(fields) = value else {
         return Err(RecordError::new(key, "expected object"));
     };
-    let mut names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
-    names.sort_unstable();
-    out.push_byte(b'{');
-    for (index, name) in names.iter().enumerate() {
-        let Some(JsonValue::Str(text)) = find_field(fields, name) else {
+    let mut sorted: Vec<&(String, JsonValue)> = fields.iter().collect();
+    sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (_, value) in sorted {
+        let JsonValue::Str(text) = value else {
             return Err(RecordError::new(key, "counter must be a decimal string"));
         };
         if !is_canonical_u64(text) {
             return Err(RecordError::new(key, "non-canonical u64"));
         }
-        if index > 0 {
-            out.push_byte(b',');
-        }
-        quote_into(&mut *out, name);
-        out.push_byte(b':');
-        quote_into(&mut *out, text);
     }
-    out.push_byte(b'}');
     Ok(())
 }
 
-fn render_quality(
-    key: &str,
-    value: &JsonValue,
-    out: &mut impl RenderSink,
-) -> Result<(), RecordError> {
+fn check_quality(key: &str, value: &JsonValue) -> Result<(), RecordError> {
     let JsonValue::Object(channels) = value else {
         return Err(RecordError::new(key, "expected object"));
     };
     check_keys(channels, &QUALITY_FIELDS, &QUALITY_FIELDS, key)?;
-    out.push_byte(b'{');
-    for (index, channel) in QUALITY_FIELDS.iter().enumerate() {
-        if index > 0 {
-            out.push_byte(b',');
-        }
-        quote_into(&mut *out, channel);
-        out.push_byte(b':');
+    for channel in &QUALITY_FIELDS {
         let Some(node) = find_field(channels, channel) else {
             return Err(RecordError::new(*channel, "missing channel"));
         };
-        render_shaped_object(channel, node, &CHANNEL_FIELDS, &mut *out)?;
+        check_shaped_object(channel, node, &CHANNEL_FIELDS)?;
     }
-    out.push_byte(b'}');
     Ok(())
 }
 
-fn render_field(
-    key: &str,
-    value: &JsonValue,
-    out: &mut impl RenderSink,
-) -> Result<(), RecordError> {
+fn check_field(key: &str, value: &JsonValue) -> Result<(), RecordError> {
     match key {
-        "window" => render_shaped_object(key, value, &WINDOW_FIELDS, &mut *out),
-        "observed_interval" => {
-            render_shaped_object(key, value, &OBSERVED_INTERVAL_FIELDS, &mut *out)
-        }
-        "quality" => render_quality(key, value, &mut *out),
-        "uncertainty" => render_shaped_object(key, value, &UNCERTAINTY_FIELDS, &mut *out),
-        "expected_boundary" => render_shaped_object(key, value, &BOUNDARY_FIELDS, &mut *out),
-        "source" => render_shaped_object(key, value, &SOURCE_FIELDS, &mut *out),
-        "counts" => render_counts(key, value, &mut *out),
+        "window" => check_shaped_object(key, value, &WINDOW_FIELDS),
+        "observed_interval" => check_shaped_object(key, value, &OBSERVED_INTERVAL_FIELDS),
+        "quality" => check_quality(key, value),
+        "uncertainty" => check_shaped_object(key, value, &UNCERTAINTY_FIELDS),
+        "expected_boundary" => check_shaped_object(key, value, &BOUNDARY_FIELDS),
+        "source" => check_shaped_object(key, value, &SOURCE_FIELDS),
+        "counts" => check_counts(key, value),
         _ => match value {
-            JsonValue::Array(items) if STRING_ARRAY_KEYS.contains(&key) => {
-                render_array(key, items, &mut *out)
-            }
+            JsonValue::Array(items) if STRING_ARRAY_KEYS.contains(&key) => check_array(key, items),
             JsonValue::Array(_) => Err(RecordError::new(key, "unexpected composite")),
             JsonValue::Object(_) => Err(RecordError::new(key, "no canonical order")),
-            // Array fields never render as scalars: a bare string
+            // Array fields never pass as scalars: a bare string
             // is a mistyped record, not a one-element array.
             _ if STRING_ARRAY_KEYS.contains(&key) => Err(RecordError::new(key, "expected array")),
-            _ => render_scalar(key, value, out),
+            _ => check_scalar(key, value),
         },
     }
 }
 
-fn render_ordered(
-    fields: &[(String, JsonValue)],
-    order: &[&str],
-    out: &mut impl RenderSink,
-) -> Result<(), RecordError> {
-    out.push_byte(b'{');
-    let mut first = true;
+fn check_fields(fields: &[(String, JsonValue)], order: &[&str]) -> Result<(), RecordError> {
     for key in order {
-        let Some(value) = find_field(fields, key) else {
-            continue;
-        };
-        if !first {
-            out.push_byte(b',');
+        if let Some(value) = find_field(fields, key) {
+            check_field(key, value)?;
         }
-        first = false;
-        quote_into(&mut *out, key);
-        out.push_byte(b':');
-        render_field(key, value, &mut *out)?;
     }
-    out.push_byte(b'}');
     Ok(())
 }
 
-fn render_fact_data(data: &JsonValue, out: &mut impl RenderSink) -> Result<(), RecordError> {
+fn check_fact_data(data: &JsonValue) -> Result<(), RecordError> {
     let JsonValue::Object(fields) = data else {
         return Err(RecordError::new("data", "expected object"));
     };
@@ -1075,46 +937,15 @@ fn render_fact_data(data: &JsonValue, out: &mut impl RenderSink) -> Result<(), R
         &EXPOSURE_FACT_REQUIRED,
         "data",
     )?;
-    render_ordered(fields, &EXPOSURE_FACT_FIELDS, out)
+    check_fields(fields, &EXPOSURE_FACT_FIELDS)
 }
 
-/// Normalize one record to canonical bytes.
+/// Check one parsed record.
 ///
-/// The record shape is detected from its key set: the event envelope
-/// or one of the six exposure shapes. Unknown shapes, unknown fields
-/// and shapes without a canonical order are refused, never passed
-/// through. Normalization is idempotent: normalizing canonical bytes
-/// returns them unchanged.
-#[allow(dead_code)] // for tests of the exposure records
-pub fn normalize_record(text: &str) -> Result<String, RecordError> {
-    let value = parse_value(text)?;
-    let JsonValue::Object(fields) = &value else {
-        return Err(RecordError::new("record", "expected object"));
-    };
-    let mut out = Vec::new();
-    normalize_fields(fields, &mut out)?;
-    String::from_utf8(out).map_err(|_| RecordError::new("record", "invalid text"))
-}
-
-/// Check one parsed record's canonical shape without rendering.
-///
-/// The seal validates each fact line on its loop parse through
-/// this check: same dispatch and errors as
-/// [`normalize_record`], no re-parse, no discarded buffer.
-fn check_normalized(fields: &[(String, JsonValue)]) -> Result<(), RecordError> {
-    normalize_fields(fields, &mut Discard)
-}
-
-/// Shared normalize dispatch over parsed fields.
-///
-/// Detecting the shape from the key set and rendering into the
-/// sink keeps the check and render paths one implementation:
-/// callers that need bytes pass a buffer, the seal passes a
-/// discard.
-fn normalize_fields(
-    fields: &[(String, JsonValue)],
-    out: &mut impl RenderSink,
-) -> Result<(), RecordError> {
+/// The shape is detected from the key set: the event envelope or one
+/// of the six exposure shapes. Unknown shapes and unknown fields are
+/// refused.
+fn check_record(fields: &[(String, JsonValue)]) -> Result<(), RecordError> {
     let keys: Vec<&str> = fields.iter().map(|(key, _)| key.as_str()).collect();
     let matches = |required: &[&str], full: &[&str]| {
         required.iter().all(|key| keys.contains(key)) && keys.iter().all(|key| full.contains(key))
@@ -1132,23 +963,16 @@ fn normalize_fields(
         if kind != EXPOSURE_FACT_KIND {
             return Err(RecordError::new("kind", "no canonical order"));
         }
-        out.push_byte(b'{');
-        for (index, key) in ENVELOPE_FIELDS.iter().enumerate() {
-            if index > 0 {
-                out.push_byte(b',');
-            }
-            quote_into(&mut *out, key);
-            out.push_byte(b':');
+        for key in ENVELOPE_FIELDS {
             let Some(value) = find_field(fields, key) else {
-                return Err(RecordError::new(*key, "missing field"));
+                return Err(RecordError::new(key, "missing field"));
             };
-            if *key == "data" {
-                render_fact_data(value, &mut *out)?;
+            if key == "data" {
+                check_fact_data(value)?;
             } else {
-                render_field(key, value, &mut *out)?;
+                check_field(key, value)?;
             }
         }
-        out.push_byte(b'}');
     } else if matches(&EXPOSURE_FACT_REQUIRED, &EXPOSURE_FACT_FIELDS) {
         check_keys(
             fields,
@@ -1156,9 +980,9 @@ fn normalize_fields(
             &EXPOSURE_FACT_REQUIRED,
             "record",
         )?;
-        render_ordered(fields, &EXPOSURE_FACT_FIELDS, &mut *out)?;
+        check_fields(fields, &EXPOSURE_FACT_FIELDS)?;
     } else if matches(&COVERAGE_SOURCE_FIELDS, &COVERAGE_SOURCE_FIELDS) {
-        render_ordered(fields, &COVERAGE_SOURCE_FIELDS, &mut *out)?;
+        check_fields(fields, &COVERAGE_SOURCE_FIELDS)?;
     } else if matches(&EXPOSURE_OBJECT_REQUIRED, &EXPOSURE_OBJECT_FIELDS) {
         check_keys(
             fields,
@@ -1166,11 +990,11 @@ fn normalize_fields(
             &EXPOSURE_OBJECT_REQUIRED,
             "record",
         )?;
-        render_ordered(fields, &EXPOSURE_OBJECT_FIELDS, &mut *out)?;
+        check_fields(fields, &EXPOSURE_OBJECT_FIELDS)?;
     } else if matches(&BASELINE_SAMPLE_FIELDS, &BASELINE_SAMPLE_FIELDS) {
-        render_ordered(fields, &BASELINE_SAMPLE_FIELDS, &mut *out)?;
+        check_fields(fields, &BASELINE_SAMPLE_FIELDS)?;
     } else if matches(&POLICY_RESULT_FIELDS, &POLICY_RESULT_FIELDS) {
-        render_ordered(fields, &POLICY_RESULT_FIELDS, &mut *out)?;
+        check_fields(fields, &POLICY_RESULT_FIELDS)?;
     } else if matches(&COMPARISON_RESULT_REQUIRED, &COMPARISON_RESULT_FIELDS) {
         check_keys(
             fields,
@@ -1178,7 +1002,7 @@ fn normalize_fields(
             &COMPARISON_RESULT_REQUIRED,
             "record",
         )?;
-        render_ordered(fields, &COMPARISON_RESULT_FIELDS, &mut *out)?;
+        check_fields(fields, &COMPARISON_RESULT_FIELDS)?;
     } else {
         return Err(RecordError::new("record", "unknown record shape"));
     }
@@ -1351,7 +1175,7 @@ struct FactLine {
 }
 
 fn parse_fact_line(fields: &[(String, JsonValue)]) -> Option<FactLine> {
-    if check_normalized(fields).is_err() {
+    if check_record(fields).is_err() {
         return None;
     }
     let JsonValue::Str(kind) = find_field(fields, "kind")? else {
@@ -1587,7 +1411,7 @@ fn sealed_quality(data: &[(String, JsonValue)]) -> Option<Quality> {
 
 /// Build one [`ExposureFact`] from sealed line data.
 ///
-/// Returns `None` for any shape the normalizer passed but the model
+/// Returns `None` for any shape the check passed but the model
 /// cannot take; callers fail closed rather than guessing a value.
 fn fact_from_data(data: &[(String, JsonValue)]) -> Option<ExposureFact> {
     let (observed_start, observed_end, observed_uncertainty) = sealed_interval(data)?;
@@ -2191,10 +2015,6 @@ pub struct SealReport {
     /// the metadata commitment recomputes over the parsed session,
     /// and the sealed evidence holds containment.
     verified: bool,
-    /// Committed stream bytes; zero when unsealed.
-    bytes: u64,
-    /// Committed line count; zero when unsealed.
-    lines: u64,
 }
 
 impl SealReport {
@@ -2202,18 +2022,6 @@ impl SealReport {
     /// and the metadata commitment recomputes.
     pub fn verified(&self) -> bool {
         self.verified
-    }
-
-    /// Committed stream bytes; zero when unsealed.
-    #[allow(dead_code)] // for tests of the exposure records
-    pub fn bytes(&self) -> u64 {
-        self.bytes
-    }
-
-    /// Committed line count; zero when unsealed.
-    #[allow(dead_code)] // for tests of the exposure records
-    pub fn lines(&self) -> u64 {
-        self.lines
     }
 }
 
@@ -2596,11 +2404,7 @@ fn verify_session_lines(
     expected_session: &str,
     mut lines: impl SealedLines,
 ) -> Result<SealReport, SealError> {
-    let unsealed = SealReport {
-        verified: false,
-        bytes: 0,
-        lines: 0,
-    };
+    let unsealed = SealReport { verified: false };
     let contract = session_contract(session);
     // The seal digests the literal stream without a second copy:
     // the shared streaming hasher folds each line once, and a byte
@@ -2796,11 +2600,7 @@ fn verify_session_lines(
         }
     }
     if !lines_ok {
-        return Ok(SealReport {
-            verified: false,
-            bytes: seal.bytes,
-            lines: seal.lines,
-        });
+        return Ok(SealReport { verified: false });
     }
     let borrowed: Vec<EvidenceKey<'_>> = fact_keys
         .iter()
@@ -2811,11 +2611,7 @@ fn verify_session_lines(
         })
         .collect();
     if !contained_ok || check_evidence_keys(&borrowed).is_err() {
-        return Ok(SealReport {
-            verified: false,
-            bytes: seal.bytes,
-            lines: seal.lines,
-        });
+        return Ok(SealReport { verified: false });
     }
     let mut census_ok = counted_kinds == seal.lines;
     for (name, count) in &seal.kinds {
@@ -2828,11 +2624,7 @@ fn verify_session_lines(
         && seal.bytes == literal_len
         && seal.lines == line_count
         && seal_hash.copy_finish() == seal.digest;
-    Ok(SealReport {
-        verified,
-        bytes: seal.bytes,
-        lines: seal.lines,
-    })
+    Ok(SealReport { verified })
 }
 
 /// One evidence identity replayed from sealed snapshot lines.
@@ -2844,88 +2636,6 @@ pub struct SealedEvidenceKey {
     pub source_id: String,
     /// Measurement epoch.
     pub epoch: u64,
-}
-
-/// Replay exposure-fact identities from the sealed lines only.
-///
-/// Lines of other kinds carry no evidence identities and are
-/// skipped. Callers check [`verify_sealed_snapshot`] first; replay
-/// itself refuses unparseable lines and fact lines without a
-/// well-formed identity rather than dropping evidence silently.
-#[allow(dead_code)] // for tests of the exposure records
-pub fn sealed_evidence_keys(text: &str) -> Result<Vec<SealedEvidenceKey>, SealError> {
-    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
-    let JsonValue::Object(top) = &value else {
-        return Err(SealError::new("snapshot", "expected object"));
-    };
-    let Some(JsonValue::Array(lines)) = find_field(top, "event_lines") else {
-        return Err(SealError::new("event_lines", "expected array"));
-    };
-    let mut keys = Vec::new();
-    for line in lines {
-        let JsonValue::Str(text) = line else {
-            return Err(SealError::new("event_lines", "expected string lines"));
-        };
-        let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
-        let JsonValue::Object(fields) = &value else {
-            return Err(SealError::new("event_lines", "expected object lines"));
-        };
-        let Some(JsonValue::Str(kind)) = find_field(fields, "kind") else {
-            return Err(SealError::new("kind", "expected string"));
-        };
-        if kind != EXPOSURE_FACT_KIND {
-            continue;
-        }
-        let Some(JsonValue::Object(data)) = find_field(fields, "data") else {
-            return Err(SealError::new("data", "expected object"));
-        };
-        let Some(JsonValue::Str(evidence_id)) = find_field(data, "evidence_id") else {
-            return Err(SealError::new("evidence_id", "expected string"));
-        };
-        let Some(JsonValue::Str(source_id)) = find_field(data, "source_id") else {
-            return Err(SealError::new("source_id", "expected string"));
-        };
-        let Some(JsonValue::Str(epoch)) = find_field(data, "epoch") else {
-            return Err(SealError::new("epoch", "expected string"));
-        };
-        if !is_canonical_u64(epoch) {
-            return Err(SealError::new("epoch", "non-canonical u64"));
-        }
-        let epoch = epoch
-            .parse::<u64>()
-            .map_err(|_| SealError::new("epoch", "non-canonical u64"))?;
-        keys.push(SealedEvidenceKey {
-            evidence_id: evidence_id.clone(),
-            source_id: source_id.clone(),
-            epoch,
-        });
-    }
-    Ok(keys)
-}
-
-/// Read the session terminal-channel status from a snapshot.
-///
-/// The status names the snapshot's own settlement; callers compare
-/// it against the settled label rather than assuming it. Status
-/// alone never settles (settlement also needs known-zero loss
-/// plus finalization): callers deciding settlement use
-/// [`snapshot_scope_inputs`], which reads the bundle once.
-#[allow(dead_code)] // for tests of the exposure records
-pub fn snapshot_terminal_status(text: &str) -> Result<String, SealError> {
-    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
-    let JsonValue::Object(top) = &value else {
-        return Err(SealError::new("snapshot", "expected object"));
-    };
-    let Some(JsonValue::Object(session)) = find_field(top, "session") else {
-        return Err(SealError::new("session", "expected object"));
-    };
-    let Some(JsonValue::Object(quality)) = find_field(session, "quality") else {
-        return Err(SealError::new("quality", "expected object"));
-    };
-    let Some(JsonValue::Object(terminal)) = find_field(quality, "terminal") else {
-        return Err(SealError::new("terminal", "expected object"));
-    };
-    terminal_read_in(terminal).map(|(status, _)| status)
 }
 
 /// Read and validate a session quality channel block: a string
@@ -3085,6 +2795,7 @@ fn each_event_line(
 ///
 /// Scope-only readers share the traversal but build no
 /// facts and stop at the first blocking gap.
+#[cfg(feature = "test-door")]
 fn detail_gaps_clear(lines: &[JsonValue], start: u64, end: u64) -> bool {
     let mut clear = true;
     let _ = each_event_line(
@@ -3104,6 +2815,7 @@ fn detail_gaps_clear(lines: &[JsonValue], start: u64, end: u64) -> bool {
 /// Sealed gap verdict shared by the scope readers: the gap
 /// scan over the capture window, without the session
 /// channel (callers combine their own channel read).
+#[cfg(feature = "test-door")]
 fn session_gaps_clear(top: &[(String, JsonValue)], window: Option<(u64, u64)>) -> bool {
     let lines = match find_field(top, "event_lines") {
         Some(JsonValue::Array(lines)) => lines.as_slice(),
@@ -3130,7 +2842,7 @@ pub struct RequiredSourceEvidence {
 
 impl RequiredSourceEvidence {
     /// Evidence for a source id the session never names.
-    #[allow(dead_code)] // for tests of the exposure records
+    #[cfg(feature = "test-door")]
     pub fn absent() -> Self {
         Self {
             present: false,
@@ -3159,7 +2871,7 @@ impl RequiredSourceEvidence {
 /// row reads exactly its own status and usability. Duplicate
 /// coverage never reaches this reader under a verified seal: the
 /// seal gate refuses repeated identities first.
-#[allow(dead_code)] // for tests of the exposure records
+#[cfg(feature = "test-door")]
 pub fn snapshot_source_evidence(
     text: &str,
     source_id: &str,
@@ -3274,6 +2986,7 @@ fn finish_fold(fold: &SourceFold, window: Option<(u64, u64)>) -> Option<(String,
 /// Shared step and settling with the batch reader, so both
 /// combine rows identically. Returns `None` when no row names
 /// the source; rows without a string id never match.
+#[cfg(feature = "test-door")]
 fn fold_source_evidence(
     sources: &[JsonValue],
     source_id: &str,
@@ -3343,7 +3056,7 @@ pub struct ScopeInputs {
 /// a runtime refusal): the fold costs O(n log n) worst case
 /// (per-group span sorts over one pass with hashed
 /// membership), like the seal over lines.
-#[allow(dead_code)] // for tests of the exposure records
+#[cfg(feature = "test-door")]
 pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {
@@ -3380,6 +3093,7 @@ impl UngatedScope {
 /// for the gap verdict; the combined bundle read shapes
 /// through the same core and replays lines once for facts
 /// and gaps together.
+#[cfg(feature = "test-door")]
 fn scope_inputs_in(top: &[(String, JsonValue)]) -> Result<ScopeInputs, SealError> {
     let shaped = scope_inputs_shaped(top)?;
     let window = shaped.window;
@@ -3561,59 +3275,11 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
     })
 }
 
-/// Replay sealed exposure facts from snapshot bytes.
-///
-/// Every `exposure_fact` line must build a model-valid fact;
-/// other lines are skipped. Call only on verified snapshots:
-/// the seal enforces shape and containment, this replays the
-/// verified records into evaluation input.
-#[allow(dead_code)] // for tests of the exposure records
-pub fn snapshot_facts(text: &str) -> Result<Vec<ExposureFact>, SealError> {
-    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
-    let JsonValue::Object(top) = &value else {
-        return Err(SealError::new("snapshot", "expected object"));
-    };
-    facts_in(top)
-}
-
-/// Exposure facts from one parsed snapshot top object.
-///
-/// The single-shot reader replays through the shared
-/// traversal and takes only the facts; the combined bundle
-/// read replays once for facts and the gap verdict together.
-fn facts_in(top: &[(String, JsonValue)]) -> Result<Vec<ExposureFact>, SealError> {
-    let Some(JsonValue::Array(lines)) = find_field(top, "event_lines") else {
-        return Err(SealError::new("event_lines", "expected array"));
-    };
-    // No gap visitor: the verdict is discarded here, so no
-    // window is derived for it.
-    let mut facts = Vec::new();
-    each_event_line(
-        lines,
-        |data| collect_fact(&mut facts, data),
-        |_| ControlFlow::Continue(()),
-    )?;
-    Ok(facts)
-}
-
-/// Read and validate session exposure objects.
+/// Session exposure objects from one parsed snapshot top object.
 ///
 /// Objects live in the session, which the seal does not digest:
 /// they bind by shape validation plus the capture id, weaker
-/// than sealed lines. Call only on verified snapshots.
-#[allow(dead_code)] // for tests of the exposure records
-pub fn snapshot_objects(text: &str) -> Result<Vec<ExposureObject>, SealError> {
-    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
-    let JsonValue::Object(top) = &value else {
-        return Err(SealError::new("snapshot", "expected object"));
-    };
-    objects_in(top)
-}
-
-/// Session exposure objects from one parsed snapshot top object.
-///
-/// Shared by the single-shot reader and the combined bundle
-/// read, so both parse once and validate identically.
+/// than sealed lines.
 fn objects_in(top: &[(String, JsonValue)]) -> Result<Vec<ExposureObject>, SealError> {
     let Some(JsonValue::Object(session)) = find_field(top, "session") else {
         return Err(SealError::new("session", "expected object"));
@@ -3657,10 +3323,6 @@ pub struct BundleData {
 
 /// Read scope inputs, facts, and objects in one snapshot parse.
 ///
-/// Order matches the single-shot reads (scope, facts,
-/// objects), so shape refusals agree either way; the version
-/// gate between shapes and content exists only here
-/// (single-shot readers are version-agnostic by design).
 pub fn snapshot_bundle_data(text: &str) -> Result<BundleData, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {
@@ -4073,20 +3735,46 @@ mod tests {
         assert_eq!(err.what, "a");
     }
 
-    #[test]
-    fn normalize_refuses_malformed_input() {
-        assert!(normalize_record("{\"a\":1}").is_err());
-        assert!(normalize_record("not json").is_err());
-        assert!(normalize_record("{\"a\":01}").is_err());
-        assert!(normalize_record("{\"a\":1.5}").is_err());
-        assert!(normalize_record("[1,2]").is_err());
-        assert!(normalize_record("{\"metric_id\":\"m\"}").is_err());
-        let deep = format!("{}\"x{}", "{\"a\":".repeat(70), "}".repeat(70));
-        assert!(normalize_record(&deep).is_err());
+    /// Check one record as the seal checks a fact line.
+    fn check(text: &str) -> Result<(), RecordError> {
+        let value = parse_value(text)?;
+        let JsonValue::Object(fields) = &value else {
+            return Err(RecordError::new("record", "expected object"));
+        };
+        check_record(fields)
     }
 
     #[test]
-    fn normalize_enforces_fact_order_and_scalars() {
+    fn check_pins_the_depth_boundary() {
+        // 64 nesting levels parse (failing later on shape), 65
+        // refuse on depth. Empty and scalar forms both pin, so the
+        // exact counting is observable.
+        for (levels, inner, message) in [
+            (64, "", "unknown record shape"),
+            (63, "0", "unknown record shape"),
+            (65, "", "too deep"),
+            (64, "0", "too deep"),
+        ] {
+            let nest = format!("{}{inner}{}", "[".repeat(levels), "]".repeat(levels));
+            let err = check(&format!("{{\"a\":{nest}}}")).expect_err("refuses");
+            assert_eq!(err.message, message, "{levels} levels, {inner:?} inside");
+        }
+    }
+
+    #[test]
+    fn check_refuses_malformed_input() {
+        assert!(check("{\"a\":1}").is_err());
+        assert!(check("not json").is_err());
+        assert!(check("{\"a\":01}").is_err());
+        assert!(check("{\"a\":1.5}").is_err());
+        assert!(check("[1,2]").is_err());
+        assert!(check("{\"metric_id\":\"m\"}").is_err());
+        let deep = format!("{}\"x{}", "{\"a\":".repeat(70), "}".repeat(70));
+        assert!(check(&deep).is_err());
+    }
+
+    #[test]
+    fn check_takes_any_field_order_and_refuses_bad_scalars() {
         let canonical = render_canonical(&[
             ("evidence_id", FieldValue::Text("ev-1")),
             ("source_id", FieldValue::Text("sharing-census")),
@@ -4152,7 +3840,7 @@ mod tests {
             ),
         ])
         .unwrap();
-        assert_eq!(normalize_record(&canonical).unwrap(), canonical);
+        check(&canonical).unwrap();
         let shuffled = canonical
             .replacen(
                 "\"evidence_id\":\"ev-1\",\"source_id\":\"sharing-census\"",
@@ -4164,35 +3852,35 @@ mod tests {
                 "\"end\":\"2\",\"start\":\"1\"",
                 1,
             );
-        assert_eq!(normalize_record(&shuffled).unwrap(), canonical);
+        check(&shuffled).unwrap();
         let bad_u64 = canonical.replacen("\"epoch\":\"7\"", "\"epoch\":\"07\"", 1);
-        assert!(normalize_record(&bad_u64).is_err());
+        assert!(check(&bad_u64).is_err());
         let missing = canonical.replacen("\"semantics\":\"inventory\",", "", 1);
-        assert!(normalize_record(&missing).is_err());
+        assert!(check(&missing).is_err());
     }
 
     #[test]
-    fn normalize_refuses_bare_integer_u64() {
+    fn check_refuses_bare_integer_u64() {
         let canonical =
             include_str!("../../tests/exposure/fixtures/contracts/replay_canonical.json");
-        assert!(normalize_record(canonical.trim_end()).is_ok());
+        assert!(check(canonical.trim_end()).is_ok());
         let bare = canonical.replacen("\"epoch\":\"7\"", "\"epoch\":7", 1);
         assert_ne!(bare, canonical);
-        let err = normalize_record(bare.trim_end()).unwrap_err();
+        let err = check(bare.trim_end()).unwrap_err();
         assert_eq!(err.what, "epoch");
         assert_eq!(err.message, "non-canonical u64");
         let nested = canonical.replacen("\"uncertainty\":\"50\"", "\"uncertainty\":50", 1);
         assert_ne!(nested, canonical);
-        let err = normalize_record(nested.trim_end()).unwrap_err();
+        let err = check(nested.trim_end()).unwrap_err();
         assert_eq!(err.what, "uncertainty");
         assert_eq!(err.message, "non-canonical u64");
     }
 
     #[test]
-    fn normalize_refuses_non_canonical_scalar_types() {
+    fn check_refuses_non_canonical_scalar_types() {
         let canonical =
             include_str!("../../tests/exposure/fixtures/contracts/replay_canonical.json");
-        assert!(normalize_record(canonical.trim_end()).is_ok());
+        assert!(check(canonical.trim_end()).is_ok());
         let cases = [
             ("\"epoch\":\"7\"", "\"epoch\":true", "epoch"),
             ("\"epoch\":\"7\"", "\"epoch\":[7]", "epoch"),
@@ -4226,7 +3914,7 @@ mod tests {
         for (from, to, what) in cases {
             let bad = canonical.replacen(from, to, 1);
             assert_ne!(bad, canonical, "mutation {to}");
-            let err = normalize_record(bad.trim_end()).unwrap_err();
+            let err = check(bad.trim_end()).unwrap_err();
             assert_eq!(err.what, what, "mutation {to}");
         }
         let policy = render_canonical(&[
@@ -4244,7 +3932,7 @@ mod tests {
             ("reason", FieldValue::Text("quiet ledger.")),
         ])
         .unwrap();
-        assert_eq!(normalize_record(&policy).unwrap(), policy);
+        check(&policy).unwrap();
         for to in [
             "\"evidence_ids\":[7]",
             "\"evidence_ids\":[null]",
@@ -4252,13 +3940,13 @@ mod tests {
         ] {
             let bad = policy.replacen("\"evidence_ids\":[\"ev-1\"]", to, 1);
             assert_ne!(bad, policy, "mutation {to}");
-            let err = normalize_record(&bad).unwrap_err();
+            let err = check(&bad).unwrap_err();
             assert_eq!(err.what, "evidence_ids", "mutation {to}");
         }
     }
 
     #[test]
-    fn normalize_refuses_scalar_strings_in_array_fields() {
+    fn check_refuses_scalar_strings_in_array_fields() {
         let policy = render_canonical(&[
             ("rule_id", FieldValue::Text("r")),
             ("scope_id", FieldValue::Text("s")),
@@ -4274,7 +3962,7 @@ mod tests {
             ("reason", FieldValue::Text("quiet")),
         ])
         .unwrap();
-        assert_eq!(normalize_record(&policy).unwrap(), policy);
+        check(&policy).unwrap();
         for (from, to, what) in [
             (
                 "\"evidence_ids\":[\"ev-1\"]",
@@ -4294,7 +3982,7 @@ mod tests {
         ] {
             let bad = policy.replacen(from, to, 1);
             assert_ne!(bad, policy, "mutation {to}");
-            let err = normalize_record(&bad).unwrap_err();
+            let err = check(&bad).unwrap_err();
             assert_eq!(err.what, what, "mutation {to}");
             assert_eq!(err.message, "expected array", "mutation {to}");
         }
@@ -4304,20 +3992,20 @@ mod tests {
             \"state\":\"shared\",\"state_evidence\":[\"ev-1\"],\
             \"uncertainty\":{\"alias_unknown\":false,\
             \"reuse_unknown\":false,\"loss_unknown\":false,\"events_missed\":false}}";
-        assert_eq!(normalize_record(object).unwrap(), object);
+        check(object).unwrap();
         let bad = object.replacen(
             "\"state_evidence\":[\"ev-1\"]",
             "\"state_evidence\":\"ev-1\"",
             1,
         );
         assert_ne!(bad, object);
-        let err = normalize_record(&bad).unwrap_err();
+        let err = check(&bad).unwrap_err();
         assert_eq!(err.what, "state_evidence");
         assert_eq!(err.message, "expected array");
     }
 
     #[test]
-    fn normalize_keeps_boolean_and_object_shapes() {
+    fn check_knows_boolean_and_object_shapes() {
         let channel = "{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"}";
         let quality = format!(
             "{{\"detail\":{channel},\"aggregate\":{channel},\"identity\":{channel},\
@@ -4330,10 +4018,10 @@ mod tests {
             \"returned\":\"2\",\"bounded\":false,\"atomicity\":\"interval\",\
             \"quality\":{quality}}}"
         );
-        assert_eq!(normalize_record(&sample).unwrap(), sample);
+        check(&sample).unwrap();
         let bad_sample = sample.replacen("\"bounded\":false", "\"bounded\":\"false\"", 1);
         assert_ne!(bad_sample, sample);
-        let err = normalize_record(&bad_sample).unwrap_err();
+        let err = check(&bad_sample).unwrap_err();
         assert_eq!(err.what, "bounded");
         let object = "{\"object_token\":\"tok-1\",\"generation\":\"1\",\
             \"object_class\":\"buffer\",\"namespace\":\"session_token\",\
@@ -4342,100 +4030,11 @@ mod tests {
             \"expected_boundary\":{\"boundary_type\":\"revert_boundary\",\
             \"reference\":\"release\"},\"uncertainty\":{\"alias_unknown\":false,\
             \"reuse_unknown\":false,\"loss_unknown\":false,\"events_missed\":false}}";
-        assert_eq!(normalize_record(object).unwrap(), object);
+        check(object).unwrap();
         let bad_object = object.replacen("\"alias_unknown\":false", "\"alias_unknown\":\"no\"", 1);
         assert_ne!(bad_object, object);
-        let err = normalize_record(&bad_object).unwrap_err();
+        let err = check(&bad_object).unwrap_err();
         assert_eq!(err.what, "alias_unknown");
-    }
-
-    #[test]
-    fn counts_sort_by_counter_name() {
-        let sample = render_canonical(&[
-            ("sample_id", FieldValue::Text("sample-1")),
-            ("source_id", FieldValue::Text("sharing-census")),
-            ("start_time", FieldValue::UInt(1)),
-            ("end_time", FieldValue::UInt(2)),
-            ("scope", FieldValue::Text("direct-map")),
-            (
-                "counts",
-                FieldValue::Object(vec![
-                    ("zebra", FieldValue::Text("2")),
-                    ("apple", FieldValue::Text("1")),
-                ]),
-            ),
-            ("units", FieldValue::Text("bytes")),
-            ("visited", FieldValue::UInt(4)),
-            ("returned", FieldValue::UInt(2)),
-            ("bounded", FieldValue::Bool(false)),
-            ("atomicity", FieldValue::Text("interval")),
-            (
-                "quality",
-                FieldValue::Object(vec![
-                    (
-                        "detail",
-                        FieldValue::Object(vec![
-                            ("status", FieldValue::Text("complete_for_scope")),
-                            ("loss_count", FieldValue::UInt(0)),
-                        ]),
-                    ),
-                    (
-                        "aggregate",
-                        FieldValue::Object(vec![
-                            ("status", FieldValue::Text("complete_for_scope")),
-                            ("loss_count", FieldValue::UInt(0)),
-                        ]),
-                    ),
-                    (
-                        "identity",
-                        FieldValue::Object(vec![
-                            ("status", FieldValue::Text("complete_for_scope")),
-                            ("loss_count", FieldValue::UInt(0)),
-                        ]),
-                    ),
-                    (
-                        "baseline",
-                        FieldValue::Object(vec![
-                            ("status", FieldValue::Text("complete_for_scope")),
-                            ("loss_count", FieldValue::UInt(0)),
-                        ]),
-                    ),
-                    (
-                        "terminal",
-                        FieldValue::Object(vec![
-                            ("status", FieldValue::Text("complete_for_scope")),
-                            ("loss_count", FieldValue::UInt(0)),
-                        ]),
-                    ),
-                ]),
-            ),
-        ])
-        .unwrap();
-        let out = normalize_record(&sample).unwrap();
-        assert!(out.contains("\"counts\":{\"apple\":\"1\",\"zebra\":\"2\"}"));
-    }
-
-    #[test]
-    fn encoder_arrays_normalize_byte_equal() {
-        let rendered = render_canonical(&[
-            ("rule_id", FieldValue::Text("no-unexpected-queue")),
-            ("scope_id", FieldValue::Text("virtio-queues")),
-            ("result", FieldValue::Text("conforms")),
-            (
-                "evidence_ids",
-                FieldValue::Array(vec![FieldValue::Text("ev-1")]),
-            ),
-            ("missing_sources", FieldValue::Array(vec![])),
-            ("detail_gaps", FieldValue::Array(vec![])),
-            ("exceptions_applied", FieldValue::Array(vec![])),
-            ("clock_domain", FieldValue::Text("guest_monotonic_active")),
-            (
-                "reason",
-                FieldValue::Text("quiet ledger; next check again."),
-            ),
-        ])
-        .unwrap();
-        assert_eq!(normalize_record(&rendered).unwrap(), rendered);
     }
 
     #[test]
@@ -4444,7 +4043,7 @@ mod tests {
             \"ts_ns\":\"1\",\"kind\":\"gap\",\"source\":{\"hook\":\"h\",\"backend\":\"b\",\
             \"profile_id\":\"p\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\
             \"data\":{}}";
-        let err = normalize_record(line).unwrap_err();
+        let err = check(line).unwrap_err();
         assert_eq!(err.what, "kind");
     }
 
@@ -5234,7 +4833,6 @@ mod tests {
         let sealed = encode_session(&session).unwrap();
         let verified = verify(&sealed).unwrap();
         assert!(verified.verified());
-        assert_eq!(verified.lines(), events.lines().count() as u64);
 
         // Same records and a syntactically valid but changed gap are
         // invalid, not a downgrade to event-only verification.
