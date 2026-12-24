@@ -424,8 +424,8 @@ development build of 0.6.1, the older rows with 0.2.0 or
 ### Linux 7.3 and 7.4
 
 Booted 2026-12-24 with a development build of 0.6.1 (source
-`8b77a379` plus the new rows, binary sha256
-`02c7b9b24bc4f6f27b95857f7562c1af05f3f3a72860578ede7f70a198caafd3`),
+`b2be4df5` plus the new rows, binary sha256
+`60d2016b1b989d8b71906b21bbe08608313e2d665bd178344034645b2ce717cc`),
 bpftrace 0.26.0 and bpftool 7.7.0. 7.2 ran as the control for
 these tool versions. The kernels are the archive builds named in
 `tests/vm/kernels.lock.json`. An independent bpftrace program
@@ -434,23 +434,28 @@ counted the same calls: `EXACT` means equal counts, and
 
 | Lock id | Booted release | attempt-trace | mapping-lifecycle | copy-actual | Row |
 | --- | --- | --- | --- | --- | --- |
-| 7.2 | 7.2.6-070206-generic | available | available | available | PASS (partial, loss 58: map and copy SHORT-COVERED) |
-| 7.3.0 | 7.3.0-070300-generic | available | available | available | PASS (partial, loss 79: map SHORT-COVERED) |
-| 7.3 | 7.3.11-070311-generic | available | available | available | PASS (partial, loss 26: map SHORT-COVERED) |
-| 7.4 | 7.4.0-070400-generic | available | available | available | PASS (partial, loss 31: map SHORT-COVERED), see below |
+| 7.2 | 7.2.6-070206-generic | available | available | available | PASS (partial: 116 of 66944 map records missing) |
+| 7.3.0 | 7.3.0-070300-generic | available | available | available | PASS (partial: 48 of 60608 map records missing) |
+| 7.3 | 7.3.11-070311-generic | available | available | available | PASS (partial: 13 of 41280 map records missing) |
+| 7.4 | 7.4.0-070400-generic | available | available | available | PASS, three runs of three (partial: 34 of 89408, 150 of 93120 and 22 of 28096 map records missing) |
 
-The other channels were EXACT, every missing event was declared
-as loss, and the bytes agreed with the block device.
+Attempts, unmaps, copies and syncs were EXACT in every run, and
+the bytes agreed with the block device. The map records were
+SHORT-COVERED: in each run the missing number was the declared
+loss and the kernel's own count of skipped calls of that probe.
 
-The 7.4 row ran four times: two runs passed and two failed. One
-failed on the short recording under overload, which declares
-unknown loss: it held no sync record. The likely cause is the
-start of the recording: the copy hook is attached up to half a
-second before the sync hook, and at about 200,000 copies a second
-the buffer can fill in that time. The events of that run were not
-kept, so this is not proven. The other failed run passed every
-other check, but the VM did not power off at the end; the cause is
-not known.
+Each run also has a short recording under overload. It loses
+records and says so: the loss is unknown, and every kind of
+record is present.
+
+Why the kernel skips the map probe: a BPF program of this kind
+runs only once at a time on a CPU. When the scheduler interrupts
+a task in the middle of the program, other tasks on that CPU can
+make the same call before the first one goes on; the kernel then
+skips the program for them and counts it. This was traced under
+heavy load on 7.2.6 and 7.4: for every skipped call another task
+stood in this program, or in the kernel's code around it, on the
+same CPU. It is not new in 7.4.
 
 The hooks and the tracepoint fields that MemVeil reads are the
 same in 7.3.0, 7.3.11 and 7.4, in the source and in the types of
