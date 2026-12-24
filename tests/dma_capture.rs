@@ -1077,12 +1077,12 @@ fn dma_unrelated_queue_use_never_attributes_ops() {
     }
 }
 
-/// One MVCP v1 known copy frame (48 bytes): kind copy,
-/// to-device + known flags, reason none.
+/// One MVCP v2 known copy frame (56 bytes): kind copy,
+/// to-device + known flags, reason none, no mapping identity.
 fn copy_frame(seq: u64, ktime: u64, requested: u64, effective: u64) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&0x5043_564Du32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
     out.extend_from_slice(&2u16.to_le_bytes());
     out.extend_from_slice(&0x3u16.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
@@ -1092,6 +1092,7 @@ fn copy_frame(seq: u64, ktime: u64, requested: u64, effective: u64) -> Vec<u8> {
     out.extend_from_slice(&effective.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
     out
 }
 
@@ -2423,7 +2424,7 @@ fn dma_dropped_attempt_voids_coverage() {
 fn unknown_copy_frame(seq: u64, ktime: u64, requested: u64) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&0x5043_564Du32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
     out.extend_from_slice(&2u16.to_le_bytes());
     out.extend_from_slice(&0x1u16.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
@@ -2433,6 +2434,7 @@ fn unknown_copy_frame(seq: u64, ktime: u64, requested: u64) -> Vec<u8> {
     out.extend_from_slice(&0u64.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
     out
 }
 

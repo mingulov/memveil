@@ -2366,7 +2366,7 @@ fn lc_batch(seq: u64, ktime: u64) -> Vec<u8> {
 }
 
 /// One scripted copy batch: a known 4096-byte executed
-/// copy toward the device (48-byte MVCP v1).
+/// copy toward the device (56-byte MVCP v2).
 fn cp_batch(seq: u64, ktime: u64) -> Vec<u8> {
     let mut out = vec![0u8; MV_CP_LEN];
     out[0..4].copy_from_slice(&MV_CP_MAGIC.to_le_bytes());

@@ -106,6 +106,12 @@
   of an ordinary recording is refused.
 - A recording of `mapping-inventory` or `exposure-context` that was killed can be
   recovered with `report --allow-partial`. It was refused.
+- **One copy record and one set of maps per probe object.** Copy records of 48
+  bytes, which only the C probes of older versions sent, are not read any more:
+  a record of a wrong size counts as `malformed` in the detail loss. A file for
+  `--lc-object` or `--cp-object` must declare the maps of this version. Older
+  objects are refused before recording starts, with the reason, for
+  example the missing map.
 
 ## 0.6.0 - What the host can read, on one screen
 

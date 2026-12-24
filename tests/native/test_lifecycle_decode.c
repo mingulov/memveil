@@ -655,10 +655,9 @@ static int check_slot_index(void)
  * failure sentinel. */
 static int check_wire_vocab(void)
 {
-    if (MV_LC_LEN != 44 || MV_CP_LEN != 56 || MV_CP_LEN_V1 != 48)
+    if (MV_LC_LEN != 44 || MV_CP_LEN != 56)
         return fail("record length drift");
-    if (MV_LC_VERSION != 2 || MV_CP_VERSION != 2 ||
-        MV_CP_VERSION_V1 != 1)
+    if (MV_LC_VERSION != 2 || MV_CP_VERSION != 2)
         return fail("version drift");
     if (MV_CP_IDENT_KNOWN != 1u || MV_CP_IDENT_IN_MAP != 2u ||
         MV_CP_IDENT_IN_UNMAP != 3u || MV_CP_IDENT_MISS != 4u)

@@ -110,7 +110,7 @@ fn lifecycle_map_geometries_match_c() {
             "mv_premap",
             "mv_unmapping"
         ],
-        "lifecycle object must carry the 6 C maps plus the 2 shared identity maps"
+        "lifecycle object must carry exactly the frozen maps"
     );
     for (name, value_size) in [("mv_premap", 16), ("mv_unmapping", 8)] {
         let map = object.maps.get(name).expect("shared identity map");
