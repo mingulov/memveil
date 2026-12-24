@@ -841,7 +841,7 @@ def check_data(kind, data, where, devices):
                       "%s.hiwater_bytes" % where)
         if "reason" in data:
             check_enum(data["reason"],
-                       ("denied", "absent", "unparseable"),
+                       ("denied", "absent", "unparseable", "untracked"),
                        "%s.reason" % where)
     elif kind == "gap":
         check_keys(data, ("channel", "lost_count", "reason",
@@ -1124,8 +1124,8 @@ def compare_report_obj(obj, session, summary):
                ("schema_version", "session_id", "synthetic",
                 "engine_version", "environment", "device_catalog",
                 "quality", "verdict", "metrics", "findings",
-                "limitations"),
-               ("capabilities", "integrity"), "report")
+                "limitations", "integrity"),
+               ("capabilities",), "report")
     if obj["schema_version"] != REPORT_VERSION:
         fail("bad-version", "report schema_version")
     integrity = obj.get("integrity")
@@ -1340,6 +1340,8 @@ def compare_report_obj(obj, session, summary):
 
 PROFILE_CAPABILITIES = ("attempt-trace", "mapping-lifecycle", "copy-actual",
                         "conversion-observe", "census",
+                        "object-lifetimes", "dma-paths",
+                        "shared-buffers", "host-interfaces",
                         "mapping-inventory", "exposure-context")
 DOCTOR_STATUSES = ("available", "available-load-unchecked",
                         "unavailable", "unknown", "unsupported")
