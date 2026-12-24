@@ -131,7 +131,7 @@ same build artifact.
 5. On a clean machine with current, authenticated GitHub CLI, verify a fresh download:
 
    ```sh
-   tag=v0.6.0 # use only after the reviewed candidate has been tagged and published
+   tag=v0.6.1 # use only after the reviewed candidate has been tagged and published
    file="memveil-${tag#v}-linux-x86_64-musl.tar.gz"
    source_commit=... # full reviewed commit from the release run
    gh release download "$tag" --repo mingulov/memveil --pattern "$file"

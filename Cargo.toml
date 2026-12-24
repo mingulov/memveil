@@ -1,6 +1,6 @@
 [package]
 name = "memveil"
-version = "0.6.1-dev"
+version = "0.6.1"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
@@ -20,11 +20,11 @@ miniz_oxide = "=0.8.9"
 memveil-ebpf-common = { version = "0.0.0", path = "crates/ebpf-common", features = ["user"] }
 
 [dev-dependencies]
-memveil-release-entry = { version = "0.6.1-dev", path = "crates/release-entry" }
-memveil-remap-flags = { version = "0.6.1-dev", path = "crates/remap-flags" }
+memveil-release-entry = { version = "0.6.1", path = "crates/release-entry" }
+memveil-remap-flags = { version = "0.6.1", path = "crates/remap-flags" }
 
 [build-dependencies]
-memveil-remap-flags = { version = "0.6.1-dev", path = "crates/remap-flags" }
+memveil-remap-flags = { version = "0.6.1", path = "crates/remap-flags" }
 
 [workspace]
 members = ["crates/ebpf-common", "crates/release-entry", "crates/remap-flags"]

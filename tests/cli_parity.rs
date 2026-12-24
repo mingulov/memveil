@@ -886,7 +886,7 @@ Example:
   memveil doctor
   memveil doctor --load-check
 "#;
-    const VERSION_OUT: &str = r#"memveil-0.6.1-dev
+    const VERSION_OUT: &str = r#"memveil-0.6.1
 "#;
     let cases: &[(&[&str], &str, i32)] = &[
         (&["--help"], TOP_HELP, 0),

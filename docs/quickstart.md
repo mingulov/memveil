@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil quickstart (0.6.0)
+# MemVeil quickstart (0.6.1)
 
 To see what memory the host can read, run `sudo memveil shared` and read
 [what the host can read](shared.md). That needs none of the steps below.
@@ -27,9 +27,9 @@ them offline (step 4).
 
 ## 1. Extract and check the version
 
-    tar -xzf memveil-0.6.0-linux-x86_64-musl.tar.gz
-    cd memveil-0.6.0-linux-x86_64-musl
-    ./bin/memveil version        # memveil-0.6.0, exit 0
+    tar -xzf memveil-0.6.1-linux-x86_64-musl.tar.gz
+    cd memveil-0.6.1-linux-x86_64-musl
+    ./bin/memveil version        # memveil-0.6.1, exit 0
     ./bin/memveil help           # verb list, exit 0
 
 `BUILD.json` records the source commit and the SHA-256 digest of the
