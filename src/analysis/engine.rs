@@ -344,8 +344,12 @@ impl Analyzer {
                 // DMA API records that no row counts, keeps
                 // in-window live state; only the peak (whose
                 // pre-window occupancy is unknown) is
-                // withheld by the tracker.
-                if !self.mappings.releases_explain_mapping_claim() {
+                // withheld by the tracker. A failed allocation
+                // explains it too. A class without evidence is
+                // never explained.
+                if rep.q_corr_mapping.status != "partial"
+                    || !self.mappings.releases_explain_mapping_claim()
+                {
                     self.mappings.note_correlation_loss();
                 }
             }
@@ -920,6 +924,117 @@ mod tests {
         assert_eq!(rep.q_corr_mapping.loss_count, 1);
         assert_eq!(rep.q_corr_copy.status, "complete_for_scope");
         assert_eq!(rep.q_corr_sync.status, "complete_for_scope");
+    }
+
+    fn failed_map(op: &str, ts: u64, seq: u64) -> Event {
+        let mut ev = map(op, "", ts, seq);
+        ev.source_correlation = "unpaired".to_string();
+        ev.map_result.success = false;
+        ev.map_result.has_mapping_id = false;
+        ev.map_result.has_mapped_bytes = false;
+        ev.map_result.mapped_bytes = 0;
+        ev
+    }
+
+    #[test]
+    fn failed_map_keeps_open_mappings() {
+        // A failed allocation holds no memory. The recorder counts
+        // it as unpaired, so its own claim is partial too.
+        for claim in ["complete_for_scope", "partial"] {
+            let mut s = split_complete_session();
+            s.q_corr_mapping.status = claim.to_string();
+            s.q_corr_mapping.loss_count = u64::from(claim == "partial");
+            let mut a = Analyzer::new(s);
+            a.consume(&attempt("op1", 1)).unwrap();
+            a.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
+            a.consume(&failed_map("op2", 1400000000, 3)).unwrap();
+            let rep = a.finish(2300000000, false).unwrap();
+            for (name, want) in [
+                ("live_observed_allocation_bytes", 4096),
+                ("open_mappings", 1),
+                ("peak_live_observed_allocation_bytes", 4096),
+                ("oldest_open_mapping_age_ns", 1000000000),
+                ("failed_allocations", 1),
+            ] {
+                let row = find(&rep.metrics, name);
+                assert!(row.has_value, "{claim} {name}");
+                assert_eq!(row.value, want, "{claim} {name}");
+                assert_eq!(row.coverage, "partial", "{claim} {name}");
+            }
+            assert_eq!(rep.q_corr_mapping.status, "partial");
+            assert_eq!(rep.q_corr_mapping.loss_count, 1);
+        }
+        // A success without its mapping may still be open.
+        let mut s = split_complete_session();
+        s.q_corr_mapping.status = "partial".to_string();
+        let mut a = Analyzer::new(s);
+        a.consume(&failed_map("op1", 1300000000, 1)).unwrap();
+        let mut lost = map("op2", "m2", 1400000000, 2);
+        lost.source_correlation = "unpaired".to_string();
+        a.consume(&lost).unwrap();
+        let rep = a.finish(2300000000, false).unwrap();
+        assert!(!find(&rep.metrics, "open_mappings").has_value);
+    }
+
+    #[test]
+    fn a_relation_without_evidence_is_not_explained() {
+        // One release of an unknown mapping explains a partial
+        // claim, not one that has no evidence at all.
+        for (claim, valued) in [("partial", true), ("unavailable", false)] {
+            let mut s = split_complete_session();
+            s.q_corr_mapping.status = claim.to_string();
+            let mut a = Analyzer::new(s);
+            a.consume(&unmap("m0", 1300000000, 1)).unwrap();
+            let rep = a.finish(2300000000, false).unwrap();
+            for name in ["live_observed_allocation_bytes", "open_mappings"] {
+                assert_eq!(find(&rep.metrics, name).has_value, valued, "{claim} {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn unpaired_sync_ends_a_complete_claim() {
+        let mut a = Analyzer::new(split_complete_session());
+        a.consume(&attempt("op1", 1)).unwrap();
+        a.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
+        let mut loose = sync("op1", "m1", 3);
+        loose.source_correlation = "unpaired".to_string();
+        a.consume(&loose).unwrap();
+        let rep = a.finish(2300000000, false).unwrap();
+        assert_eq!(rep.q_corr_sync.status, "partial");
+        assert!(rep.q_corr_sync.has_loss_count);
+        assert_eq!(rep.q_corr_sync.loss_count, 1);
+        assert!(rep.q_corr_sync.reason.starts_with("1 unpaired sync events"));
+        assert_eq!(rep.q_corr_mapping.status, "complete_for_scope");
+        assert_eq!(rep.q_corr_copy.status, "complete_for_scope");
+        assert_eq!(rep.q_correlation.status, "partial");
+        assert_eq!(rep.q_correlation.loss_count, 1);
+        let policy = crate::analysis::diagnostics::DiagnosticPolicy::default();
+        let found = crate::analysis::diagnostics::DiagnosisEngine::new().evaluate(&rep, &policy);
+        assert!(found.iter().any(|f| f.code == "UNPAIRED_LIFECYCLE"));
+    }
+
+    #[test]
+    fn a_device_note_names_the_missing_copies() {
+        // The only copy is linked; the relation says one may be lost.
+        let mut a = Analyzer::new(split_copy_session());
+        a.consume(&attempt("op1", 1)).unwrap();
+        a.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
+        let mut linked = copy("op1", 512, 3);
+        linked.copy.has_mapping_id = true;
+        linked.copy.mapping_id = "m1".to_string();
+        a.consume(&linked).unwrap();
+        let rep = a.finish(2300000000, false).unwrap();
+        let row = rep
+            .metrics
+            .iter()
+            .find(|m| m.name == "copy_original_to_bounce_bytes" && m.has_device_id)
+            .unwrap();
+        assert!(!row.has_value);
+        assert_eq!(
+            row.notes,
+            "Some copies of this device may be missing in this recording."
+        );
     }
 
     #[test]

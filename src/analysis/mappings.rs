@@ -103,6 +103,7 @@ impl MappingLevel {
 const DMA_API_NOTE: &str = "DMA API mappings, not bounce allocations. ";
 /// A device row is the whole of its device or it has no value.
 const COPIES_NOT_LINKED: &str = "Some copies are not linked to a device in this recording.";
+const COPIES_MAY_BE_MISSING: &str = "Some copies of this device may be missing in this recording.";
 const MAPS_NOT_LINKED: &str = "Some mappings are not linked to a device in this recording.";
 
 #[derive(Debug, Clone, Default)]
@@ -264,6 +265,7 @@ pub struct MappingTracker<
     orphan_releases: usize,
     unpaired: usize,
     unpaired_map: usize,
+    unpaired_failed: usize,
     unpaired_copy: usize,
     unpaired_sync: usize,
     unattributed_copy_bytes: u64,
@@ -341,6 +343,7 @@ impl<
             orphan_releases: 0,
             unpaired: 0,
             unpaired_map: 0,
+            unpaired_failed: 0,
             unpaired_copy: 0,
             unpaired_sync: 0,
             unattributed_copy_bytes: 0,
@@ -405,6 +408,15 @@ impl<
         self.unlinked_copies > 0 || self.quality.degraded_copy
     }
 
+    /// Why a device row of the copies has no value.
+    fn copies_not_linked_note(&self) -> &'static str {
+        if self.unlinked_copies > 0 {
+            COPIES_NOT_LINKED
+        } else {
+            COPIES_MAY_BE_MISSING
+        }
+    }
+
     /// Name the level of the mapping rows before the first event.
     /// Without it the first mapping record decides.
     pub fn set_level(&mut self, level: Option<MappingLevel>) {
@@ -448,16 +460,17 @@ impl<
     /// explained by the expected pre-window class: those
     /// releases prove closure without touching observed
     /// live accounting. Unpaired records of the other level
-    /// explain it too: they are in no mapping row. Anything
-    /// else stays fail-closed.
+    /// explain it too: they are in no mapping row. So does a
+    /// failed allocation: it holds no memory. Anything else
+    /// stays fail-closed.
     pub fn releases_explain_mapping_claim(&self) -> bool {
         if self.saw_correlation_gap {
             return false;
         }
-        if self.unpaired_map != 0 {
+        if self.unpaired_map != self.unpaired_failed {
             return false;
         }
-        self.orphan_releases > 0 || self.aside_unpaired > 0
+        self.orphan_releases > 0 || self.aside_unpaired > 0 || self.unpaired_failed > 0
     }
 
     /// Lost copy attribution degrades copy rows only.
@@ -502,13 +515,17 @@ impl<
         }
     }
 
-    fn note_unpaired_mapping(&mut self) {
+    fn note_unpaired_mapping(&mut self, success: bool) {
         self.unpaired += 1;
         self.unpaired_map += 1;
-        // Observed mapping loss makes the mapping/release class
-        // partial, and valued occupancy needs that class
-        // complete: withhold it.
-        self.invalidate_live("Unpaired mapping observed");
+        if success {
+            // The mapping may still be open: withhold occupancy.
+            self.invalidate_live("Unpaired mapping observed");
+        } else {
+            // A failed allocation holds no memory.
+            self.unpaired_failed += 1;
+            self.degrade("unpaired lifecycle evidence");
+        }
     }
 
     fn note_unpaired_copy(&mut self) {
@@ -742,7 +759,7 @@ impl<
     fn apply_map(&mut self, ev: &Event, paired: bool) -> Result<(), MappingError> {
         let op = ev.map_result.operation_id.clone();
         if !paired {
-            self.note_unpaired_mapping();
+            self.note_unpaired_mapping(ev.map_result.success);
             // An explicit failure is an independent fact: it
             // counts even though it opens no lifetime.
             if ev.map_result.success {
@@ -2254,7 +2271,7 @@ impl<
                     "unavailable".to_string(),
                     "unavailable".to_string(),
                     String::new(),
-                    COPIES_NOT_LINKED.to_string(),
+                    self.copies_not_linked_note().to_string(),
                 )
             } else if acc.o2b_overflow {
                 (
@@ -2299,7 +2316,7 @@ impl<
                     "unavailable".to_string(),
                     "unavailable".to_string(),
                     String::new(),
-                    COPIES_NOT_LINKED.to_string(),
+                    self.copies_not_linked_note().to_string(),
                 )
             } else if acc.b2o_overflow {
                 (
@@ -3313,8 +3330,8 @@ mod tests {
     #[test]
     fn unpaired_failure_counted() {
         // An explicit failed inner allocation with no mapping
-        // identity is one observed failure, not a silent drop.
-        // Occupancy needs every mapping record paired.
+        // identity is one observed failure, not a silent drop;
+        // it opens no lifetime.
         let mut t: MappingTracker = MappingTracker::new();
         let mut ev = map("lc-103", false, "", 0, 100, 1);
         ev.source_correlation = "unpaired".to_string();
@@ -3327,8 +3344,8 @@ mod tests {
         assert!(allocs.has_value);
         assert_eq!(allocs.value, 0);
         let opened = global(&rows, "open_mappings");
-        assert!(!opened.has_value);
-        assert_eq!(opened.coverage, "unavailable");
+        assert!(opened.has_value);
+        assert_eq!(opened.value, 0);
         assert!(!global(&rows, "completed_lifetime_count").has_value);
     }
 
