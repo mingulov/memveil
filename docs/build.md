@@ -128,7 +128,14 @@ release build, `vng`, `/dev/kvm`, `cryptsetup` and `dmsetup`.
   reach. The tests see the library through the feature
   `test-door`, which cargo turns on for them alone. Code
   that only tests need carries
-  `#[cfg(feature = "test-door")]`.
+  `#[cfg(feature = "test-door")]`. CI checks the eBPF
+  programs too, with a type check that refuses dead code.
+  Three things neither check sees: public items of
+  `crates/ebpf-common`, `crates/remap-flags` and
+  `crates/release-entry` that nobody uses any more; items
+  of `crates/ebpf/src/common.rs`, because each eBPF
+  program needs only some of them; and modules marked
+  `#[allow(dead_code)]`. Search for their names by hand.
 
 ## Dependencies
 

@@ -117,6 +117,11 @@ jobs:
           # Without the tests the library is private: this one finds code
           # that nothing in the program reaches.
           cargo clippy --locked -- -D warnings
+          # The same for the eBPF programs: a type check, no link.
+          env -u RUSTC RUSTFLAGS="-D dead_code" \
+            rustup run nightly-2026-05-20 cargo check --locked \
+            --manifest-path crates/ebpf/Cargo.toml --target-dir target/ebpf-check \
+            --target bpfel-unknown-none -Z build-std=core
       - name: Warm the cargo cache for offline queries
         run: |
           cargo fetch --locked
