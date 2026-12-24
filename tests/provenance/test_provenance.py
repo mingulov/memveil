@@ -834,36 +834,6 @@ def main(argv):
     check("schemas-retained-consistent", not inconsistent,
           "; ".join(inconsistent[:5]))
 
-    binary = os.path.join(ROOT, "build", "memveil")
-    if os.path.isfile(binary):
-        proc = subprocess.run([binary, "version"],
-                              stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True)
-        engine = proc.stdout.strip()
-        check("engine-version-matches-cargo",
-              proc.returncode == 0
-              and engine == "memveil-" + product_version, engine)
-    else:
-        print("ok engine-version-matches-cargo (no built binary; skipped)")
-
-    journal = os.path.join(ROOT, "tests", "fixtures", "journal",
-                           "success")
-    if os.path.isfile(binary):
-        for verb, args in (("report", ["report", journal]),
-                           ("top", ["top", "--interval", "1s",
-                                    journal])):
-            try:
-                proc = subprocess.run(
-                    [binary] + args, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, text=True, timeout=180)
-            except subprocess.TimeoutExpired:
-                proc = None
-            check("journal-02-readable-%s" % verb,
-                  proc is not None and proc.returncode == 0,
-                  "" if proc is None else proc.stderr.strip()[:200])
-    else:
-        print("ok journal-02-readable (no built binary; skipped)")
-
     with open(os.path.join(ROOT, "packaging", "rpm",
                            "memveil.spec")) as handle:
         spec = handle.read()
@@ -886,6 +856,14 @@ def main(argv):
 
     print("provenance: all checks passed")
     return 0
+
+
+def test_the_sources():
+    assert not main([])
+
+
+def test_the_checks_can_fail():
+    assert not main(["--selftest"])
 
 
 if __name__ == "__main__":

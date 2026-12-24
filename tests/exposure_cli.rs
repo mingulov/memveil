@@ -2,10 +2,7 @@
 //! CLI capability selection and compare-verb exits: contract tests.
 //!
 //! The module resolves through the wired library as
-//! `cli::compare`. Each test mirrors one golden
-//! fixture under tests/exposure/fixtures/cli/ and names its
-//! case id; the Python golden suite checks that coupling so
-//! the two sides cannot drift apart.
+//! `cli::compare`.
 
 use memveil::cli::compare::{
     CompareRequest, MetricVerdict, RunOutcome, SelectionOutcome, SelectionRequest,

@@ -163,8 +163,9 @@ def main():
     ap.add_argument("--timeout", type=int, default=10)
     ap.add_argument("--receipt", type=Path)
     args = ap.parse_args()
-    from support.dev_input import binary
-    args.binary = binary(os.path.join(REPO, "build", "memveil"), args.binary)
+    if args.binary is None:
+        from support.program import PROGRAM
+        args.binary = PROGRAM
     if args.seeds is None or args.seeds <= 0:
         print("FAIL fuzz: --seeds must be positive, got %r"
               % (args.seeds,))

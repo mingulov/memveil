@@ -6,8 +6,8 @@ Builds the root-only tests/probe_load.rs tests, then boots each kernel
 with virtme-ng and runs them as root in the guest. They also run the
 attempt-loss check; on lock rows its verdict must match mainline, which
 counts skipped tracepoint programs from 6.7. Rows come from
-tests/vm/kernels.lock.json (archive rows only: vng downloads them and
-the lock hashes are checked before boot), or from its load_only list:
+tests/vm/kernels.lock.json (vng downloads them and the lock hashes are
+checked before boot), or from its load_only list:
 enterprise kernels, which have no filesystem that vng can use as root
 without modules. They boot with a small root of their own, made of
 busybox, the test and its libraries. --kernel adds any other kernel
@@ -25,7 +25,6 @@ Exit 0 when every kernel is as expected, 1 when one is not, 2 on bad usage,
 """
 
 import argparse
-import fcntl
 import gzip
 import json
 import os
@@ -35,23 +34,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
-from importlib.machinery import SourceFileLoader
-from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests" / "vm"))
 
-import kernel_matrix as km
+import vm_kernels as vk
 
-# Archive rows from the oldest to the newest release.
+# From the oldest to the newest release.
 DEFAULT_ROWS = ("el9", "6.0", "6.1", "6.6", "6.11", "6.12", "el10", "6.18",
                 "7.0", "7.2", "7.3", "7.4")
-LOCK = ROOT / "tests/vm/kernels.lock.json"
 BOOT_TIMEOUT = 900
-DOWNLOAD_TRIES = 3
-DOWNLOAD_PAUSE = 10
 TOTAL = re.compile(r"^probe-load: total loaded (\d+) absent (\d+) "
                    r"differs (\d+) refused (\d+)$", re.M)
 COUNTS = ("loaded", "absent", "differs", "refused")
@@ -75,15 +68,6 @@ INIT = """#!/bin/busybox sh
 echo "guest-exit: $?"
 /bin/busybox poweroff -f
 """
-
-
-def tool(name):
-    """Load another script of this directory as a module."""
-    loader = SourceFileLoader(name.replace("-", "_"),
-                              str(ROOT / "tools" / name))
-    module = module_from_spec(spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
 
 
 def expected_loss(release):
@@ -114,79 +98,11 @@ def build_test():
     raise SystemExit("vm-probe-load: test binary not found")
 
 
-def lock_rows(ids, load=False):
-    """Lock rows by id: archive kind, and load_only ones for a load."""
-    lock = json.loads(LOCK.read_text())
-    rows = {row["id"]: row for row in lock["kernels"]}
-    only = {row["id"]: row for row in lock["load_only"]}
-    if load:
-        rows.update(only)
-    out = []
-    for ident in ids:
-        row = rows.get(ident)
-        if row is None:
-            raise SystemExit("vm-probe-load: no lock row %r" % ident)
-        if ident not in only and (
-                row.get("source") or {}).get("kind") != "archive":
-            raise SystemExit("vm-probe-load: row %r is not an archive "
-                             "row; pass its image with --kernel" % ident)
-        if row.get("boot_append"):
-            raise SystemExit("vm-probe-load: row %r needs boot "
-                             "arguments" % ident)
-        out.append(row)
-    return out
-
-
-def drop_partial_download(base):
-    """Drop the whole download of this version before the next try: vng
-    takes a file that exists for a complete one."""
-    for path in (*Path(base).glob("*.deb"), *Path(base).glob("boot/vmlinuz*")):
-        path.unlink()
-
-
-def ensure_row(vng, row):
-    """Download one archive row if needed, check its hashes, and
-    return the verified kernel image path (booted by path, so vng
-    never resolves the version tag again)."""
-    base = km.cache_base(os.path.expanduser("~"), row["source"]["vng_version"])
-    os.makedirs(os.path.dirname(base), exist_ok=True)
-    # Two runs must not delete each other's files.
-    with open(base + ".lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        return fetch_row(vng, row)
-
-
-def fetch_row(vng, row):
-    """ensure_row under the lock of the version."""
-    home = os.path.expanduser("~")
-    ok, why, _ = km.verify_entry_cache(home, row)
-    base = km.cache_base(home, row["source"]["vng_version"])
-    deadline = time.monotonic() + BOOT_TIMEOUT
-    for attempt in range(1, DOWNLOAD_TRIES + 1):
-        if ok:
-            break
-        if attempt > 1:
-            print("%s: download try %d failed: %s"
-                  % (row["id"], attempt - 1, why), flush=True)
-            time.sleep(DOWNLOAD_PAUSE * (attempt - 1))
-            drop_partial_download(base)
-        subprocess.run(km.vng_download_cmd(vng, row["source"]["vng_version"]),
-                       cwd=ROOT, capture_output=True, text=True,
-                       timeout=max(1, deadline - time.monotonic()))
-        ok, why, _ = km.verify_entry_cache(home, row)
-    if not ok:
-        raise RuntimeError(why)
-    return km.vmlinuz_for_release(base, row["release"])
-
-
 def rpm_kernel(row, work):
     """The kernel image of a load_only row, from its pinned package."""
-    fetch = tool("kernel-fetch")
-    cache = Path(km.kcache_base(os.path.expanduser("~")), "_debs")
-    cache.mkdir(parents=True, exist_ok=True)
-    package = cache / (row["source"]["sha256"] + ".rpm")
-    fetch.fetch_package(row["source"]["url"], row["source"]["sha256"],
-                        str(package))
+    package = vk.packages() / (row["source"]["sha256"] + ".rpm")
+    vk.fetch_package(row["source"]["url"], row["source"]["sha256"],
+                     str(package))
     member = "./lib/modules/%s/vmlinuz" % row["release"]
     subprocess.run("rpm2cpio %s | cpio -id --quiet %s" % (
         shlex.quote(str(package)), shlex.quote(member)),
@@ -322,8 +238,7 @@ def boot(vng, kernel, binary, kvm=True, verbose=False):
 
 def main(argv):
     ap = argparse.ArgumentParser(
-        description="Load every probe program on several kernels.",
-        epilog="Row 5.15 is expected to be refused.")
+        description="Load every probe program on several kernels.")
     ap.add_argument("rows", nargs="*",
                     help="lock row ids (default: %s)"
                     % " ".join(DEFAULT_ROWS))
@@ -337,7 +252,7 @@ def main(argv):
                     help="write what each row did into the lock file")
     args = ap.parse_args(argv)
     ids = args.rows or ([] if args.kernel else list(DEFAULT_ROWS))
-    rows = lock_rows(ids, load=True)
+    rows = vk.lock_rows(ids, load=True)
     binary = build_test()
     targets = [(row["id"], row) for row in rows]
     targets += [(path, None) for path in args.kernel]
@@ -349,8 +264,8 @@ def main(argv):
                 if small:
                     ok, out = boot_small(row, binary, kvm=not args.no_kvm)
                 else:
-                    kernel = ensure_row(args.vng, row)
-            except (RuntimeError, km.HostError, OSError,
+                    kernel = vk.ensure_row(args.vng, row)
+            except (RuntimeError, vk.HostError, OSError,
                     subprocess.SubprocessError) as exc:
                 results.append((label, None, str(exc)))
                 print("NOT CHECKED %s: %s" % (label, exc), flush=True)
@@ -395,7 +310,7 @@ def main(argv):
             ok = False
             summary += " (mainline %s expects %s)" % (row["release"], want)
         if update and ok:
-            update_lock(LOCK, label, got)
+            update_lock(vk.LOCK, label, got)
         if not ok:
             refused = [line for line in out.splitlines()
                        if ": refused:" in line or "panicked" in line]

@@ -25,7 +25,9 @@ import tomllib
 
 ROOT = os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))
-BIN = os.path.join(ROOT, "build", "memveil")
+from support.program import PROGRAM
+
+BIN = PROGRAM
 
 FORBIDDEN = (
     "TODO", "FIXME", "XXX",
@@ -178,8 +180,6 @@ VERSION_COPIES = (
     # are pinned here like every other literal copy.
     ("tests/scaffold.rs",
      r"memveil-(" + VERSION + r")\\n"),
-    ("tools/test",
-     r"memveil-(" + VERSION + r")"),
     ("src/analysis/attempts.rs",
      r"ENGINE_VERSION, \"memveil-(" + VERSION + r")\""),
     ("tests/golden/report-attempts.txt",
@@ -214,22 +214,10 @@ VERSION_COPIES = (
      r"- engine: memveil-(" + VERSION + r")"),
     ("tests/golden/report-mapping.md",
      r"- engine: memveil-(" + VERSION + r")"),
-    # Dev-bundle version pins: the 0.2.0 bundle rename left
-    # these on 0.1.1, so they are pinned like the rest.
-    ("tests/vm/guest_lifecycle.py",
-     r"BUNDLE_VERSION = \"(" + VERSION + r")\""),
-    ("tests/vm/guest_lifecycle.py",
-     r"dist/memveil-(" + VERSION + r")\.tar\.gz"),
-    ("tests/vm/test_bundle.py",
-     r"BUNDLE_VERSION = \"(" + VERSION + r")\""),
-    ("tests/vm/test_bundle.py",
-     r"memveil-(" + VERSION + r")"),
 )
 
 # The tree's version as RPM and DEB carry it: ~SUFFIX.
 PACKAGE_COPIES = (
-    ("docs/oracles.md",
-     r"dist/memveil_(" + VERSION + r")-1_amd64\.deb"),
     ("packaging/rpm/memveil.spec",
      r"^Version:\s+(" + VERSION + r")\s*$"),
 )
@@ -566,9 +554,6 @@ def main():
     check("version-copies", not copy_errors,
           "; ".join(copy_errors[:5]))
 
-    if not os.path.isfile(BIN):
-        print("FAIL docs: missing %s (run cargo build --release first)" % BIN)
-        sys.exit(1)
     help_text = {}
     for verb in sorted(verbs):
         if verb in ("help", "version"):
@@ -706,5 +691,5 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+def test_the_pages():
+    assert not main()

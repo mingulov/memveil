@@ -9,9 +9,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tests" / "cli"))
-from memveil_bin import resolve_memveil_bin
-BIN = Path(resolve_memveil_bin())
+from support.program import PROGRAM
+BIN = Path(PROGRAM)
 OK = "tests/fixtures/reader/f2-dangling-split-mapping-ok"
 DENY = "tests/fixtures/reader/f2-dangling-split-mapping-deny"
 

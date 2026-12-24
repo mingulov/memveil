@@ -21,11 +21,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from importlib.machinery import SourceFileLoader
-from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests" / "vm"))
+
+import vm_kernels as vk
+
 DEFAULT_ROWS = ("7.4",)
 # A test says that it is one of them in the first words of its SKIP line.
 NEEDS_ROOT = re.compile(
@@ -39,15 +41,6 @@ done &
 %(runs)s
 kill %%1
 """
-
-
-def load_tool(name):
-    """Load another script of this directory as a module."""
-    loader = SourceFileLoader(name.replace("-", "_"),
-                              str(ROOT / "tools" / name))
-    module = module_from_spec(spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
 
 
 def root_tests(root=ROOT):
@@ -104,12 +97,11 @@ def main(argv):
                     help="emulate the guest (no /dev/kvm; much slower)")
     ap.add_argument("--log-dir", help="keep the guest's output here")
     args = ap.parse_args(argv)
-    probe_load = load_tool("vm-probe-load")
-    row = probe_load.lock_rows([args.row])[0]
+    row = vk.lock_rows([args.row])[0]
     tests = root_tests()
     binaries = build(tests)
     try:
-        kernel = probe_load.ensure_row(args.vng, row)
+        kernel = vk.ensure_row(args.vng, row)
     except (RuntimeError, ValueError, OSError,
             subprocess.SubprocessError) as exc:
         print("NOT CHECKED %s: %s" % (args.row, exc))

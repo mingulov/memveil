@@ -250,7 +250,7 @@ The program is written in Rust and carries its eBPF programs inside. The
 ```sh
 cargo build --release --locked
 cargo test --workspace --locked
-./tools/test --help
+python3 -m pytest tests
 ```
 
 [Release notes](docs/release-notes.md) · [Changelog](CHANGELOG.md) ·

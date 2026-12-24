@@ -5,8 +5,7 @@
 Drives the built memveil binary: usage errors, refresh blocks,
 device display filtering, the long-lived policy, replay-prefix
 equivalence with report, hostile-name escaping, SIGINT
-handling, and live-mode failure behavior. Exits nonzero on
-the first failure.
+handling, and live-mode failure behavior.
 """
 
 import json
@@ -15,15 +14,13 @@ import platform
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(ROOT)
-sys.path.insert(0, os.path.join(REPO, "tests", "cli"))
-from memveil_bin import resolve_memveil_bin
-BIN = resolve_memveil_bin()
+from support.program import PROGRAM
+BIN = PROGRAM
 NESTED = os.path.join(REPO, "tests", "fixtures", "lifecycle",
                       "lifecycle-nested")
 LONG = os.path.join(REPO, "tests", "fixtures", "lifecycle",
@@ -39,10 +36,21 @@ def run(args, **kw):
 
 
 def check(name, cond, detail=""):
-    if not cond:
-        print("FAIL %s %s" % (name, detail))
-        sys.exit(1)
-    print("ok %s" % name)
+    assert cond, "%s %s" % (name, detail)
+
+
+def stop_asleep(proc, sign):
+    """Send a signal while the program waits for its next refresh."""
+    deadline = time.monotonic() + 120
+    while "nanosleep" not in open("/proc/%d/wchan" % proc.pid).read():
+        assert proc.poll() is None, "top ended before the signal"
+        assert time.monotonic() < deadline, "top does not wait"
+        time.sleep(0.01)
+    proc.send_signal(sign)
+    try:
+        return proc.communicate(timeout=120)
+    finally:
+        proc.kill()
 
 
 def replay_navigation_checks():
@@ -166,11 +174,7 @@ def lifetime_bounds_checks():
           and t.stdout.split("--- refresh ")[-1].split("\n", 1)[1] == a.stdout)
 
 
-def main():
-    if not os.path.isfile(BIN):
-        print("FAIL top: missing %s (run cargo build --release first)" % BIN)
-        sys.exit(1)
-
+def test_top():
     replay_navigation_checks()
     lifetime_bounds_checks()
 
@@ -380,25 +384,11 @@ def main():
           % (p.returncode, p.stderr))
     check("escape-clean", "\x1b" not in p.stdout)
 
-    # One boundary refresh sleeps a full interval before the final,
-    # so the process is guaranteed to be sleeping at 0.5s.
+    # One boundary refresh sleeps a full interval before the final.
     proc = subprocess.Popen(
         [BIN, "top", "--interval", "1s", NESTED],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    time.sleep(0.5)
-    if proc.poll() is not None:
-        out, err = proc.communicate(timeout=8)
-        print("FAIL sigint: top exited before the signal (exit %d)"
-              % proc.returncode)
-        sys.exit(1)
-    proc.send_signal(signal.SIGINT)
-    try:
-        out, err = proc.communicate(timeout=15)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out, err = proc.communicate(timeout=8)
-        print("FAIL sigint: top ignored SIGINT")
-        sys.exit(1)
+    out, err = stop_asleep(proc, signal.SIGINT)
     check("sigint-exit", proc.returncode == 0,
           "exit %s: %s" % (proc.returncode, err))
     check("sigint-final", "successful_allocations = 1" in out)
@@ -409,20 +399,7 @@ def main():
     proc = subprocess.Popen(
         [BIN, "top", "--interval", "1h", LONG],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    time.sleep(0.5)
-    if proc.poll() is not None:
-        out, err = proc.communicate(timeout=8)
-        print("FAIL sigterm-long: top exited before the signal (exit %d)"
-              % proc.returncode)
-        sys.exit(1)
-    proc.send_signal(signal.SIGTERM)
-    try:
-        out, err = proc.communicate(timeout=15)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out, err = proc.communicate(timeout=8)
-        print("FAIL sigterm-long: top ignored SIGTERM during long sleep")
-        sys.exit(1)
+    out, err = stop_asleep(proc, signal.SIGTERM)
     check("sigterm-long-exit", proc.returncode == 0,
           "exit %s: %s" % (proc.returncode, err))
     check("sigterm-long-final", "successful_allocations = 1" in out)
@@ -599,7 +576,3 @@ def main():
           sorted(os.listdir(busy)) == before, busy)
 
     print("top: CLI harness passed")
-
-
-if __name__ == "__main__":
-    main()

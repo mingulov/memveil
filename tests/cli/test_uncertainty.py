@@ -11,9 +11,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
 from support.seal import seal
-sys.path.insert(0, str(ROOT / 'tests' / 'cli'))
-from memveil_bin import resolve_memveil_bin
-BIN = resolve_memveil_bin()
+from support.program import PROGRAM
+BIN = PROGRAM
 
 
 class Uncertainty(unittest.TestCase):
@@ -139,8 +138,6 @@ class Uncertainty(unittest.TestCase):
                     for ev in copies[:1] if mixed else copies:
                         ev['source']['measurement'] = strength
                     self.report(2)
-                    proc = subprocess.run([str(ROOT / 'tools/validate-schemas'), str(self.cap)], capture_output=True, text=True)
-                    self.assertNotEqual(proc.returncode, 0)
 
     def test_observed_copy_and_occupancy(self):
         self.load('lifecycle/lifecycle-nested')

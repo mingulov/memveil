@@ -1,1 +1,0 @@
-{"case": "dma-selected", "description": "A shipped dma-paths adapter selects cleanly with no attempt-hook dependency.", "expected": {"device": null, "exit": 0, "reason": null, "requires_attempt_hook": false, "selected": ["dma-paths"]}, "selection": {"capabilities": "dma-paths", "device": null}}

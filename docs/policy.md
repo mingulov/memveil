@@ -94,7 +94,7 @@ without a home is removed, not shipped.
 | --- | --- | --- |
 | `shared` | `shared --help` | [what the host can read](shared.md) |
 | `record` | `record --help` | [recording selection](recording-selection.md), [profiles](profiles.md) |
-| `report` | `report --help` | [format compatibility](format-compatibility.md), [oracles](oracles.md) |
+| `report` | `report --help` | [format compatibility](format-compatibility.md), [checks](oracles.md) |
 | `top` | `top --help` | [quickstart](quickstart.md), [recording selection](recording-selection.md) |
 | `doctor` | `doctor --help` | [support](support.md), [troubleshooting](troubleshooting.md) |
 
@@ -102,7 +102,7 @@ without a home is removed, not shipped.
 | --- | --- | --- |
 | session | `schemas/session-v*.schema.json` | [format compatibility](format-compatibility.md) |
 | event | `schemas/event-v*.schema.json` | [format compatibility](format-compatibility.md) |
-| report | `schemas/report-v*.schema.json` | [format compatibility](format-compatibility.md), [oracles](oracles.md) |
+| report | `schemas/report-v*.schema.json` | [format compatibility](format-compatibility.md), [checks](oracles.md) |
 | profile | `schemas/profile-v*.schema.json` | [profiles](profiles.md) |
 | doctor | `schemas/doctor-v*.schema.json` | [support](support.md) |
 

@@ -2,10 +2,7 @@
 //! Guest-view census snapshots: snapshot-contract tests.
 //!
 //! The census module resolves through the wired library as
-//! `capture::exposure_census`. Each test mirrors one golden fixture under
-//! tests/exposure/fixtures/census/ and names its case id;
-//! the Python golden suite checks that coupling so the two
-//! sides cannot drift apart.
+//! `capture::exposure_census`.
 
 use memveil::capture::exposure_census::{
     Atomicity, CensusCount, CensusDelta, CensusSnapshot, CollectionRequirements, JournalScope,

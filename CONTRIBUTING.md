@@ -13,32 +13,23 @@ vendored native dependencies.
 ## Build and test
 
 ```sh
-./tools/test fast                # build + Rust tests + offline suites
-./tools/test fast-full           # the same plus the examples suite (slower)
-./tools/test --help              # list harness suites
-./tools/test reports             # one harness suite
+export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
+cargo build --release --locked
+cargo test --workspace --locked
+python3 -m pytest tests
+cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
 ```
 
-Run `./tools/test fast` before you say that a
-change passes: it pins the compiler, builds
-in-tree, runs the full Rust workspace tests,
-then the offline suites (schemas, reports,
-privacy, reader-adversarial, docs).
-Measured wall time on an 8-core Linux host:
-about 7 min cold (fresh target directory), about
-5 min warm. The `fast-full` variant adds about
-2 min for the examples replay and needs
-`python3-pytest` and `python3-jsonschema`.
-Shared-host load
-moves these by a minute or two either way.
-Run the suites that cover a change, and
-`fast` at the end. Do not
-invent test commands: `cargo test` plus
-`tools/test` are the runners. Privileged
-fixtures belong in the designated isolated
-environment. See [build](docs/build.md) for the
-raw `cargo` commands and why the suite pins
-`RUSTC`.
+These are the commands of CI. The Python tests start
+`target/release/memveil`, or the program that
+`MEMVEIL_BIN` names, as a normal user, and need
+`python3-pytest`, `python3-jsonschema`, `python3-yaml`,
+`strace` and a C compiler. The ones under
+`tests/package` need the bundle that
+`cargo test --locked --test package_tarball` leaves in
+`dist/`. A test that cannot run fails: no test is
+skipped. See [build](docs/build.md) for the tools and
+why `RUSTC` is pinned.
 
 A probe change also needs the verifier:
 `tools/vm-probe-load` boots pinned kernels with

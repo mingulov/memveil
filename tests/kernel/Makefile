@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Test-only oracle module build. KDIR defaults to the running
-# kernel's build tree; the VM harness overrides it for the guest
-# kernel. This makefile never installs or loads the module.
+# kernel's build tree; tools/vm-numbers and tools/vm-sweep set it to
+# that of the guest. This makefile never installs or loads the module.
 
 obj-m += memveil_dma_oracle.o
 obj-m += memveil_region_oracle.o
-obj-m += memveil_exposure_oracle.o
-obj-m += memveil_dmabuf_oracle.o
 obj-m += memveil_shared_witness.o
 obj-m += memveil_sg_oracle.o
 

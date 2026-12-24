@@ -216,24 +216,17 @@ work, and each is tested separately:
 
 1. These schema files state the contract in standard Draft 2020-12 for any
    compliant validator and for human review.
-2. The ordinary mode of `tools/validate-schemas` (Python standard library only) enforces the
-   critical subset - canonical integers with range checks, required fields,
-   size/depth bounds, session/sequence/window/identity cross-record rules -
-   and independently recomputes the fixture's expected report. It validates
-   local files only.
+2. `tests/support/recording.py` checks a recording and its report with these
+   files, then counts events, attempts and bytes again.
 3. The product reader (Rust) strictly parses and cross-validates untrusted
    captures at runtime; its bounds and rejection behavior have their own
    tests.
 
-The package validator exercises schemas and selected synthetic invariants
-only. It is not a replacement implementation of the reducers, and passing
-it does not establish kernel-hook correctness.
-
-Canonical-form strictness beyond JSON Schema: the validator additionally
-requires canonical JSON number forms for integer fields (a value such as
+Canonical-form strictness beyond JSON Schema: the checks above additionally
+require canonical JSON number forms for integer fields (a value such as
 `1.0` is rejected even though Draft 2020-12 classifies it as an integer),
-rejects duplicate object keys, requires the report's environment and
-device catalog to equal the session's, and requires synthetic flags to
+reject duplicate object keys, require the report's environment and
+device catalog to equal the session's, and require synthetic flags to
 agree with the capture mode. These rules keep every reader's
 interpretation identical.
 
@@ -241,19 +234,10 @@ interpretation identical.
 
 Validate [session 0.3.4](session-v0.3.4.schema.json) using a Draft 2020-12
 validator with the sibling schema files registered locally; its references
-do not need a network. In a source checkout, the optional development
-dependency `jsonschema` enables the combined contract check:
-
-```sh
-python3 tools/validate-schemas --check-workload CAPTURE_DIR --memveil /path/to/memveil
-```
-
-This checks the JSON Schema and runs native finalized replay over those
-same session bytes. A successful check confirms the event stream and
-metadata commitment verified, not that every source provided evidence or
-that the selected workload succeeded. The ordinary arithmetic
-mode intentionally refuses workload sessions. Native `memveil report`
-remains usable without Python or any schema validator installed.
+do not need a network. `memveil report` checks that the events and the
+metadata are the sealed ones; it needs neither Python nor a schema validator.
+Neither check says that every source gave evidence or that the workload
+succeeded.
 
 ## Choices these schemas make
 

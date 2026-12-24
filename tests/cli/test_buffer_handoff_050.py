@@ -10,12 +10,11 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tests" / "cli"))
 sys.path.insert(0, str(ROOT / "tests" / "fuzz"))
-from memveil_bin import resolve_memveil_bin
+from support.program import PROGRAM
 from report_oracle import canonical_commitment_v4
 
-BIN = resolve_memveil_bin()
+BIN = PROGRAM
 EXAMPLE = ROOT / "examples" / "ordinary-buffers-synthetic"
 
 

@@ -2,9 +2,7 @@
 # Rust gates: supply-chain policy (cargo-deny over every
 # lock file), formatting (cargo fmt --check), lints
 # (clippy with warnings denied), the full workspace test
-# suite, the audited offline pytest selection
-# (tests/pytest-ci-selection.json), the privacy suite
-# (tools/test privacy), and the probe-load lane:
+# suite, all Python tests, and the probe-load lane:
 # every probe program through the kernel verifier, as root
 # on the throwaway runner and in VMs of pinned kernels,
 # and the numbers lane: the packaged program records known
@@ -187,57 +185,19 @@ jobs:
     permissions:
       contents: read
     steps:
-      # Full history: the audited selection includes the
-      # stress-consumer self-test, whose baseline pins are
-      # extracted from history objects a depth-1 checkout
-      # lacks (it fails, not skips, without them).
+      # With the tags: tests/docs compares them with the policy.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      # Fail fast on an armed environment before any build:
-      # this job runs the offline selection unarmed, so any
-      # MEMVEIL_* arming variable (anything outside the
-      # parameter allowlist in the selection file) refuses.
-      - name: 'Guard: refuse armed environment'
-        run: |
-          python3 - <<'EOF'
-          import json
-          import os
-          import sys
-          sel = json.load(
-              open("tests/pytest-ci-selection.json"))
-          allow = set(sel["unarmed_allow_env"]["exact"])
-          prefixes = tuple(
-              sel["unarmed_allow_env"]["prefixes"])
-          armed = sorted(
-              key for key in os.environ
-              if key.startswith("MEMVEIL_")
-              and key not in allow
-              and not key.startswith(prefixes))
-          if armed:
-              print("unarmed guard: refusing armed "
-                    "environment: " + ", ".join(armed))
-              sys.exit(1)
-          print("unarmed: no MEMVEIL_* arming variables set")
-          EOF
       - name: Install system dependencies
         run: |
           scripts/install-ci-packages.sh \
-            binutils bpftrace bpftool cpio locales \
+            binutils cpio \
             python3-jsonschema python3-pytest \
             python3-yaml rpm rpm2cpio strace
-          # readelf (binutils), rpmbuild (rpm), rpm2cpio,
-          # cpio, and strace serve the packaging and
-          # cleanroom suites; bpftrace and bpftool are only
-          # resolved (never executed) by two matrix unit
-          # tests over mocked row runs. The runner already
-          # ships git, a C toolchain, ssh-keygen, and
-          # dpkg-deb.
-          # One ISO-8859-1 locale for the journal gate's
-          # forced-locale legs, which refuse to skip when
-          # none is installed.
-          sudo locale-gen de_DE
+          # The packaging tests need all but the Python packages.
+          # The runner has git, a C compiler, ssh-keygen and dpkg-deb.
       - name: Install Rust toolchains
         run: |
           curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/rustup-init \
@@ -269,23 +229,12 @@ jobs:
         run: |
           env -u RUSTUP_TOOLCHAIN cargo build --locked --release
           test -x target/release/memveil
-          mkdir -p build
-          ln -sfn "$GITHUB_WORKSPACE/target/release/memveil" build/memveil
-      # The privacy suite runs as scripts, so the pytest selection
-      # collects none of it: run it here against the same binary.
-      - name: Run the privacy suite
-        run: tools/test privacy
       - name: Build the dev bundle tarball the runtime suites need
         run: |
           env -u RUSTUP_TOOLCHAIN cargo test --locked --test package_tarball
-      - name: Run the audited offline pytest selection
-        run: |
-          set -eu
-          mapfile -t FILES < <(python3 -c 'import json; print("\n".join(json.load(open("tests/pytest-ci-selection.json"))["run"]))')
-          test "${#FILES[@]}" -gt 0
-          python3 -m pytest "${FILES[@]}" -q -rs 2>&1 | tee pytest-ci.log
-          test "${PIPESTATUS[0]}" -eq 0
-          python3 tools/pytest_skip_gate.py tests/pytest-ci-expected-skips.json pytest-ci.log
+      # A skipped test fails the run: tests/conftest.py.
+      - name: Run the Python tests
+        run: python3 -m pytest tests -q
 
   probe-load:
     if: github.event.action != 'closed'

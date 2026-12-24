@@ -269,8 +269,6 @@ fn loss_ratio_bps(known_lost: u128, delivered: u64) -> i64 {
 /// Lifecycle captures always ship one: conditional fail-path
 /// synths escape exact counting. One const feeds the labeler,
 /// the record verdict, and replay, so the three can never drift.
-/// The text is pinned by the matrix grammar
-/// (kernel_matrix.CONCEAL_LABEL); change both together.
 pub const LIFECYCLE_LOWER_BOUND_LABEL: &str = "lifecycle loss counts are a lower bound";
 
 /// True when the session's detail loss is a lower bound.
