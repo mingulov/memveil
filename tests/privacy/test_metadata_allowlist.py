@@ -7,8 +7,7 @@ payload/key/address/cmdline/environment property; the eBPF
 probes read only their frozen per-file kernel sites (checked
 probe reads plus one map-slot volatile load) with no
 user-memory, skb, debug, or perf-output helper; Rust reads
-only allowlisted environment names (MEMVEIL_SIGBLK for the
-signal guard, SUDO_UID and SUDO_GID ownership-only for sudo
+only allowlisted environment names (SUDO_UID and SUDO_GID ownership-only for sudo
 capture hand-back, never persisted or attested, plus the
 MEMVEIL_* test-child coordination namespace) and no /proc
 cmdline or environ file; and the CLI flag set exactly
@@ -98,10 +97,8 @@ ALLOWED_FLAGS = {
 # and to open the capture of --since with that user's rights only.
 # PATH: `shared` looks its command up there and names no result;
 # `doctor` looks whether it finds this program there.
-# MEMVEIL_SIGBLK
-# arms the signal guard; MEMVEIL_* is otherwise the
-# test-child coordination namespace.
-ALLOWED_ENV = {"MEMVEIL_SIGBLK", "PATH", "SUDO_UID", "SUDO_GID"}
+# MEMVEIL_* is the test-child coordination namespace.
+ALLOWED_ENV = {"PATH", "SUDO_UID", "SUDO_GID"}
 
 FORBIDDEN_BPF = (
     "bpf_probe_read_user", "bpf_probe_read_compat",
@@ -146,12 +143,12 @@ def self_check_extractor():
           env_names_in(direct) == {"MEMVEIL_DIRECT", "FORBIDDEN_DIRECT",
                                    "FORBIDDEN_OS"},
           sorted(env_names_in(direct)))
-    indirect = ('const SENTINEL: &str = "MEMVEIL_SIGBLK";\n'
+    indirect = ('const SENTINEL: &str = "MEMVEIL_INDIRECT";\n'
                 'if std::env::var(SENTINEL).is_ok() {}\n'
                 'const OTHER: &str = "FORBIDDEN_INDIRECT";\n'
                 'let _ = env::var(OTHER);')
     check("env-pattern-indirect",
-          env_names_in(indirect) == {"MEMVEIL_SIGBLK",
+          env_names_in(indirect) == {"MEMVEIL_INDIRECT",
                                      "FORBIDDEN_INDIRECT"},
           sorted(env_names_in(indirect)))
 
