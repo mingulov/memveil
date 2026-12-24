@@ -21,7 +21,8 @@ chmod +x "$file" &&
 sudo "./$file" shared
 ```
 
-This needs no account. `sha256sum` finds a broken download. It does not find a
+This needs no account. It must print `OK`. If it prints `FAILED`, delete the file
+and download it again. `sha256sum` finds a broken download. It does not find a
 changed release, because the list comes from the same place: see
 [who built it](#who-built-it).
 

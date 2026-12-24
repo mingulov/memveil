@@ -32,12 +32,12 @@ old_rpms=("$previous"/*.rpm)
 inside=$(cat <<'INSIDE'
 set -eu
 cd /tmp
-# The library only the older package has shows that the upgrade is real.
-library=/usr/lib/memveil/libgcc_s.so.1
 case $1 in
-  upgrade-deb) apt-get install -y "/previous/$4"; test -e "$library" ;;
-  upgrade-rpm) dnf install -y --disablerepo='*' "/previous/$4"; test -e "$library" ;;
+  upgrade-deb) apt-get install -y "/previous/$4" ;;
+  upgrade-rpm) dnf install -y --disablerepo='*' "/previous/$4" ;;
 esac
+# Another version before than after shows that the upgrade is real.
+case $1 in upgrade-*) before=$(memveil version) ;; esac
 case $1 in
   deb|upgrade-deb)
     apt-get install -y "/dist/$2"
@@ -93,7 +93,8 @@ case $1 in
 esac
 case $1 in
   upgrade-*)
-    test ! -e "$library" || { echo "the old library is still there" >&2; exit 1; } ;;
+    after=$(memveil version)
+    test "$before" != "$after" || { echo "no upgrade: $after before and after" >&2; exit 1; } ;;
 esac
 case $1 in
   upgrade-deb) apt-get remove -y memveil ;;

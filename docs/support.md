@@ -431,7 +431,11 @@ details live in `permissions.md`; surprises go to
   128 KiB..4 GiB, minus a 64 KiB closing reserve); at most
   4,194,304 attempt records; ring buffers of 8 MiB for
   attempt and 32 MiB each for lifecycle and copy (72 MiB
-  with all three). Lifecycle and copy are recorded only when
+  with all three). Together with the rest of the program a
+  recording with all three needs more than 112 MiB free under
+  a memory limit: at 112 MiB the kernel ended it in a test on
+  Linux 7.4. With too little room the kernel can also end
+  another program under the same limit. Lifecycle and copy are recorded only when
   asked for with `--capability`; see
   [lifecycle hooks](lifecycle-hooks.md#choosing-the-sources).
 - Report caps: 64 KiB per record, 16 MiB session file,

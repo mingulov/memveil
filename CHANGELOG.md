@@ -23,7 +23,8 @@ Disks and storage:
 Machines without memory encryption:
 
 - `shared` and `report --assessment` give one answer there, with the reason
-  `no-memory-encryption`. Without a reported hypervisor it is `unknown`.
+  `no-memory-encryption`. Without a reported hypervisor it is `unknown`, with the
+  reason `encryption-not-known` where only the page tables could tell.
 - A `sev` flag alone is `unknown` in `doctor`, not an ordinary guest.
 - No `copy_private_pool_bytes` on a machine without private memory.
 
@@ -39,6 +40,18 @@ Numbers:
   `null` with `length_bytes_reason` or `mapped_bytes_reason`.
 - The live and peak mapping rows no longer lose their value because of a DMA
   release or a failed allocation.
+- The verdict line has the known part of the loss, `loss at least 84.33%`, or
+  `loss not known`; it was `loss >=0.00%`. `loss_ratio_bps` in a report is then
+  `null`.
+- Mapping, copy and sync rows say `at least` and how many calls are missing when
+  the kernel skipped probes. Failed allocations then have no value.
+- The first line of a report says when a recording stopped early. The JSON of the
+  report, the assessment and `activity` has `end_reason`; `activity` has
+  `at_least`.
+- More than 65,536 DMA records are called a sample, with the kernel's own count of
+  all calls when the recording has it.
+- An untracked pool peak is left out of the census sample too: the report prints
+  `untracked` and `compare` does not use it.
 - The text of the mapping source counts the records of the bounce-buffer hooks
   only. The detail reason says `copies missing` where that is why no loss count
   is given.
@@ -93,6 +106,8 @@ Messages:
 - An unknown command is named before the usage text.
 - `shared --output` refuses with `code:` and `fix:` lines, and says first what
   stops every recording, such as a directory on a network share.
+- A full disk is refused with the code `no-space` and a fix.
+- Root of a container is told that it needs root outside of it, not `sudo`.
 - `report` and `top` never advise to take over a directory; paths are printed
   whole.
 - Refusals say what is missing instead of naming kernel releases or libbpf. Where

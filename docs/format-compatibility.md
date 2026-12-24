@@ -17,10 +17,9 @@ MemVeil the message is `recorded by an earlier MemVeil, record it again`.
 MemVeil 0.6.0 is the last release that reads session 0.1.6 and event 0.1.1;
 for these the message ends with `or read it with MemVeil 0.6.0`.
 
-The other way round, 0.6.0 cannot read ordinary recordings (session 0.1.7) of
-0.6.1, although it accepts that number. It refuses them with
-`commitment mismatch` or names a value that it does not know. Read them with
-0.6.1.
+The other way round, 0.6.0 may refuse any recording of 0.6.1, also where it
+accepts the version number. It then says `commitment mismatch`, or does not know
+a value or a field. Read recordings of 0.6.1 with 0.6.1.
 
 The runtime constants and the schema pins in `tests/provenance/test_provenance.py` define the implemented set.
 Every line must have the version that its session writes. In a session with both
@@ -50,7 +49,9 @@ whole GiB, four kernel settings, module names and kinds of devices; a value that
 was not read is null. The metadata commitment covers both.
 
 A field that belongs to another version is refused. Reports are output only;
-MemVeil does not read them.
+MemVeil does not read them. Since 0.6.1 a report has `end_reason` when the
+recording states one, and its `loss_ratio_bps` is `null` when the loss is not
+known. The report versions did not change.
 
 ## Exposure reports
 
