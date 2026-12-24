@@ -4,6 +4,8 @@
 [graph]
 targets = [
   { triple = "bpfel-unknown-none" },
+  # The build scripts and macros run on the build machine.
+  { triple = "x86_64-unknown-linux-gnu" },
 ]
 all-features = true
 
@@ -11,9 +13,9 @@ all-features = true
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
-# Validated with cargo-deny 0.21.0: `unmaintained` takes a scope there, and
-# "all" keeps the old deny-on-any-unmaintained-crate behavior.
-unmaintained = "all"
+# Only crates that MemVeil names itself: for a crate below aya such a
+# notice has no repair here. Real holes stay an error for all crates.
+unmaintained = "workspace"
 ignore = []
 
 [licenses]
@@ -45,6 +47,27 @@ allow = []
 deny = []
 skip = []
 skip-tree = []
+
+# A build script runs on the machine that builds the release. Read the
+# script of a crate before its name goes on this list.
+[bans.build]
+allow-build-scripts = [
+  "anyhow",
+  "aya-ebpf",
+  "aya-ebpf-bindings",
+  "aya-ebpf-cty",
+  "camino",
+  "libc",
+  "proc-macro2",
+  "proc-macro2-diagnostics",
+  "quote",
+  "rustversion",
+  "serde",
+  "serde_core",
+  "serde_json",
+  "thiserror",
+  "zmij",
+]
 
 [sources]
 unknown-registry = "deny"
