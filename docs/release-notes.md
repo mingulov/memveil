@@ -37,8 +37,8 @@
   `no_guest_encryption_observed`, as in `shared`. The reason `mixed` is gone.
 - The docs name two more limits: memory shared through `memremap()`, and old data
   in unused slots of the bounce pool.
-- **No private pool on a machine without private memory.** On Linux 7.3, an
-  ordinary machine reported every copy through the bounce pool as
+- **No private pool on a machine without private memory.** On Linux 7.3
+  and 7.4, an ordinary machine reported every copy through the bounce pool as
   `copy_private_pool_bytes`. That row is gone there. In a guest with encrypted
   memory Linux 7.3 and 7.4 mark every bounce pool as shared, so no row is
   expected there either. The copy totals are unchanged.
