@@ -692,13 +692,13 @@ def test_parse_committed_lock():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "kernels.lock.json")
     doc = km.parse_lock(path)
-    assert len(doc["kernels"]) == 22
+    assert len(doc["kernels"]) == 23
     assert doc["tools"]["bpftrace"].startswith("bpftrace v")
     assert doc["tools"]["bpftool"].startswith("bpftool v")
     by_id = {e["id"]: e for e in doc["kernels"]}
-    # 5.15/6.0 lack swiotlb_release_slots entirely (verified
+    # 5.15/6.0/6.1 lack swiotlb_release_slots entirely (verified
     # against the vng System.map files); 6.6/6.10 carry it.
-    for ident in ("5.15", "6.0"):
+    for ident in ("5.15", "6.0", "6.1"):
         assert by_id[ident]["oracle"]["omitted"] == [
             "unmap", "rel", "syncc", "syncd"]
     for ident in ("6.6", "6.10"):
@@ -722,7 +722,7 @@ def test_lock_has_every_matrix_row():
     doc = km.parse_lock(path)
     ids = {e["id"] for e in doc["kernels"]}
     assert ids == {
-        "5.15", "6.0", "6.6", "6.10", "6.11", "6.12",
+        "5.15", "6.0", "6.1", "6.6", "6.10", "6.11", "6.12",
         "6.12.114-btf", "6.12.114-nobtf", "6.12.114-rt",
         "6.12.114-debug", "6.12.0", "6.18", "6.18.0", "7.0",
         "7.0.14-lockdown", "7.1", "7.2", "7.3.0",
@@ -828,13 +828,14 @@ def test_ci_uses_only_kernels_that_stay():
     """A living series drops its kernels: CI must not need one."""
     root = Path(__file__).resolve().parent.parent.parent
     defaults = {name: _load_tool(name).DEFAULT_ROWS
-                for name in ("vm-probe-load", "vm-numbers")}
+                for name in ("vm-probe-load", "vm-numbers",
+                             "vm-root-tests")}
     ids = set()
     for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
         ids |= _ci_rows(path.read_text(), defaults)
     assert ids
     lock = km.parse_lock(str(root / "tests" / "vm" / "kernels.lock.json"))
-    rows = {row["id"]: row for row in lock["kernels"]}
+    rows = {row["id"]: row for row in lock["kernels"] + lock["load_only"]}
     for ident in sorted(ids):
         assert ident in rows, "CI names an unknown row %s" % ident
         reason = rows[ident]["source"].get("kept_because")
@@ -901,7 +902,8 @@ def test_released_7_3_and_7_4_are_archive_rows():
 
 def test_probe_load_defaults_reach_the_newest_archive_row():
     tool = _load_tool("vm-probe-load")
-    rows = tool.lock_rows(tool.DEFAULT_ROWS)
+    rows = tool.lock_rows(tool.DEFAULT_ROWS, load=True)
+    assert all("probe_load" in row for row in rows)
     assert [row["id"] for row in rows[-2:]] == ["7.3", "7.4"]
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "kernels.lock.json")
@@ -914,6 +916,99 @@ def test_probe_load_defaults_reach_the_newest_archive_row():
                  km.parse_lock(path)["kernels"]
                  if row["source"]["kind"] == "archive")
     assert version(rows[-1]) == newest
+
+
+COUNTS = {"loaded": 79, "absent": 4, "differs": 0, "refused": 0}
+
+
+def test_any_other_count_of_programs_is_a_failure_that_says_what_to_do():
+    tool = _load_tool("vm-probe-load")
+    row = {"id": "x", "probe_load": COUNTS}
+    assert tool.judge(row, ("79", "4", "0", "0")) is None
+    for totals in (("78", "5", "0", "0"), ("80", "4", "0", "0"),
+                   ("79", "3", "1", "0"), ("78", "4", "0", "1")):
+        text = tool.judge(row, totals)
+        assert "loaded 79 absent 4 differs 0 refused 0" in text
+        assert "do not change the lock" in text
+        assert "probe_load of this row" in text
+    assert "no probe_load" in tool.judge({"id": "x"}, ("79", "4", "0", "0"))
+
+
+@pytest.mark.parametrize("totals,code", [
+    ("loaded 79 absent 4 differs 0 refused 0", 0),
+    ("loaded 34 absent 49 differs 0 refused 0", 1)])
+@pytest.mark.parametrize("kind", ["archive", "rpm"])
+def test_the_probe_load_fails_on_another_count(
+        monkeypatch, capsys, kind, totals, code):
+    tool = _load_tool("vm-probe-load")
+    out = ("probe-load: total %s\nloss-check: exact: this kernel "
+           "counted it\n" % totals)
+    row = {"id": "x", "release": "6.12.0-generic", "probe_load": COUNTS,
+           "source": {"kind": kind}}
+    monkeypatch.setattr(tool, "build_test", lambda: "/no/test")
+    monkeypatch.setattr(tool, "lock_rows", lambda ids, load: [row])
+    monkeypatch.setattr(tool, "ensure_row", lambda vng, row: "/no/kernel")
+    monkeypatch.setattr(tool, "boot", lambda *a, **k: (True, out))
+    monkeypatch.setattr(tool, "boot_small", lambda *a, **k: (True, out))
+    assert tool.main(["x"]) == code
+    assert ("do not change the lock" in capsys.readouterr().out) == (code == 1)
+
+
+def test_a_load_only_row_is_no_matrix_row(tmp_path):
+    tool = _load_tool("vm-probe-load")
+    assert [row["id"] for row in tool.lock_rows(["el9", "el10"], load=True)
+            ] == ["el9", "el10"]
+    with pytest.raises(SystemExit):
+        tool.lock_rows(["el9"])
+    good = {"id": "el", "release": "5.14.0-1.el9.x86_64",
+            "probe_load": COUNTS, "source": {
+                "kind": "rpm", "sha256": "0" * 64,
+                "url": "https://x/kernel-core-5.14.0-1.el9.x86_64.rpm"}}
+    path = tmp_path / "kernels.lock.json"
+
+    def parse(row, kernels=()):
+        doc = dict(_lock_doc([_lock_entry(), *kernels]), load_only=[row])
+        path.write_text(json.dumps(doc))
+        return km.parse_lock(str(path))
+
+    assert parse(good)["load_only"] == [good]
+    source = good["source"]
+    for bad in (dict(good, extra=1), dict(good, id=_lock_entry()["id"]),
+                dict(good, release="5.14.0-2.el9.x86_64"),
+                dict(good, probe_load=dict(COUNTS, refused=1)),
+                dict(good, probe_load={"loaded": 79}),
+                dict(good, source=dict(source, sha256="0")),
+                dict(good, source=dict(source, kind="archive")),
+                dict(good, source=dict(source, url="http" + source["url"][5:]))):
+        with pytest.raises(km.LockError):
+            parse(bad)
+
+
+def test_the_root_tests_are_found_in_the_sources(tmp_path):
+    tool = _load_tool("vm-root-tests")
+    tests = tool.root_tests()
+    assert set(tests) == {"lib", "bpf_session", "chain"}
+    assert sum(map(len, tests.values())) >= 17
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "src/a.rs").write_text(
+        'eprintln!("SKIP one: requires root (x)");\n'
+        'eprintln!("SKIP two: running as root");\n')
+    (tmp_path / "tests/b.rs").write_text(
+        'eprintln!(\n    "SKIP three: set MEMVEIL_X=1 and run privileged"\n);\n')
+    assert tool.root_tests(tmp_path) == {"lib": ["one"], "b": ["three"]}
+
+
+def test_a_root_test_that_is_skipped_or_missing_fails():
+    tool = _load_tool("vm-root-tests")
+    tests = {"chain": ["a"], "lib": ["b", "c"]}
+    done = "test result: ok. %d passed; 0 failed; 0 ignored; 0 measured\n"
+    good = "== chain\n" + done % 1 + "== lib\n" + done % 2
+    assert tool.judge(tests, good) == []
+    for bad in (good + "SKIP b: no traffic\n", "", good.replace("2 passed",
+                "1 passed"), good.replace("ok. 1", "FAILED. 1"),
+                "== chain\n" + done % 1, "== lib\n" + done % 2):
+        assert tool.judge(tests, bad), bad
 
 
 def test_parse_rejects_vng_tag_with_suffix(tmp_path):

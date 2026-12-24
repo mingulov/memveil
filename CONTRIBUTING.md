@@ -44,16 +44,37 @@ A probe change also needs the verifier:
 `tools/vm-probe-load` boots pinned kernels with
 virtme-ng and loads every probe program in each,
 as root inside the guest. It needs vng, QEMU and
-`/dev/kvm`, so a container that has them works too.
-CI runs it on 6.0, 6.12 and 7.2 and on the
+`/dev/kvm`, so a container that has them works too,
+and for the AlmaLinux kernels `el9` and `el10` also
+a static busybox, `rpm2cpio` and `cpio`.
+CI runs it on 5.14 (EL9), 6.0, 6.1, 6.12, 6.12 (EL10),
+7.2 and 7.4, and on the
 runner's own kernel. A parse-only test cannot see
-what the verifier refuses.
+what the verifier refuses. Each row of
+`tests/vm/kernels.lock.json` says how many programs
+load there and how many have no function to attach
+to; any other count fails. Change these counts only
+with a change of the programs that explains them,
+never to let an update of a dependency pass.
+
+`tools/vm-root-tests` runs the Rust tests that need
+root or live probes in such a guest. A plain
+`cargo test` skips them; there a skip fails. CI runs
+it on 7.4.
 
 A change to a probe, to the collector or to a report
 total also needs `tools/vm-numbers`: in two pinned
 kernels the static program records mappings of known
 size, and its numbers must equal the logs of two test
-modules and the kernel's own trace histograms. It needs
+modules and the kernel's own trace histograms. Then it
+gets more traffic than it can store: the stored records
+and those that the report calls lost must be all that
+the kernel counted. At last the guest looks like one
+with SEV-SNP, a third module shares and returns pages,
+and the total, the caller, what was given back and what
+is still shared in `memveil shared` must equal the
+module's own count (`pretend=1` in
+[its description](tests/kernel/README.md)). It needs
 the tools of `tools/vm-probe-load` and a C compiler. CI
 runs it with the packaged program.
 It does not cover the pool rows and samples, the times

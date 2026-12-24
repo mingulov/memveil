@@ -7,9 +7,16 @@ with virtme-ng and runs them as root in the guest. They also run the
 attempt-loss check; on lock rows its verdict must match mainline, which
 counts skipped tracepoint programs from 6.7. Rows come from
 tests/vm/kernels.lock.json (archive rows only: vng downloads them and
-the lock hashes are checked before boot); --kernel adds any other
-kernel image, labelled unverified. Needs vng, qemu and /dev/kvm, so it
-also runs from a container that has them and the device.
+the lock hashes are checked before boot), or from its load_only list:
+enterprise kernels, which have no filesystem that vng can use as root
+without modules. They boot with a small root of their own, made of
+busybox, the test and its libraries. --kernel adds any other kernel
+image, labelled unverified. Needs vng, qemu and /dev/kvm, so it also runs
+from a container that has them and the device; for load_only rows also
+busybox (static), rpm2cpio, cpio and strip.
+
+Every row says how many programs must load, how many have no function to
+attach to, and so on; any other count fails.
 
 Without /dev/kvm, --no-kvm emulates the guests (much slower).
 
@@ -18,12 +25,18 @@ Exit 0 when every kernel passes, 1 on any failure, 2 on bad usage.
 
 import argparse
 import fcntl
+import gzip
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,15 +45,34 @@ sys.path.insert(0, str(ROOT / "tests" / "vm"))
 import kernel_matrix as km
 
 # Archive rows from the oldest to the newest release.
-DEFAULT_ROWS = ("6.0", "6.6", "6.11", "6.12", "6.18", "7.0", "7.2", "7.3",
-                "7.4")
+DEFAULT_ROWS = ("el9", "6.0", "6.1", "6.6", "6.11", "6.12", "el10", "6.18",
+                "7.0", "7.2", "7.3", "7.4")
 BOOT_TIMEOUT = 900
 DOWNLOAD_TRIES = 3
 DOWNLOAD_PAUSE = 10
 TOTAL = re.compile(r"^probe-load: total loaded (\d+) absent (\d+) "
                    r"differs (\d+) refused (\d+)$", re.M)
+COUNTS = ("loaded", "absent", "differs", "refused")
 LOSS = re.compile(r"\bloss-check: (exact|lower bound)\b")
 TESTS = 2
+INIT = """#!/bin/busybox sh
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox mount -t tracefs tracefs /sys/kernel/tracing
+%s --ignored --nocapture --test-threads=1
+echo "guest-exit: $?"
+/bin/busybox poweroff -f
+"""
+
+
+def tool(name):
+    """Load another script of this directory as a module."""
+    loader = SourceFileLoader(name.replace("-", "_"),
+                              str(ROOT / "tools" / name))
+    module = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
 
 
 def expected_loss(release):
@@ -71,16 +103,20 @@ def build_test():
     raise SystemExit("vm-probe-load: test binary not found")
 
 
-def lock_rows(ids):
-    """Lock rows by id, archive kind only."""
+def lock_rows(ids, load=False):
+    """Lock rows by id: archive kind, and load_only ones for a load."""
     lock = json.loads((ROOT / "tests/vm/kernels.lock.json").read_text())
     rows = {row["id"]: row for row in lock["kernels"]}
+    only = {row["id"]: row for row in lock["load_only"]}
+    if load:
+        rows.update(only)
     out = []
     for ident in ids:
         row = rows.get(ident)
         if row is None:
             raise SystemExit("vm-probe-load: no lock row %r" % ident)
-        if (row.get("source") or {}).get("kind") != "archive":
+        if ident not in only and (
+                row.get("source") or {}).get("kind") != "archive":
             raise SystemExit("vm-probe-load: row %r is not an archive "
                              "row; pass its image with --kernel" % ident)
         if row.get("boot_append"):
@@ -132,6 +168,87 @@ def fetch_row(vng, row):
     return km.vmlinuz_for_release(base, row["release"])
 
 
+def rpm_kernel(row, work):
+    """The kernel image of a load_only row, from its pinned package."""
+    fetch = tool("kernel-fetch")
+    cache = Path(km.kcache_base(os.path.expanduser("~")), "_debs")
+    cache.mkdir(parents=True, exist_ok=True)
+    package = cache / (row["source"]["sha256"] + ".rpm")
+    fetch.fetch_package(row["source"]["url"], row["source"]["sha256"],
+                        str(package))
+    member = "./lib/modules/%s/vmlinuz" % row["release"]
+    subprocess.run("rpm2cpio %s | cpio -id --quiet %s" % (
+        shlex.quote(str(package)), shlex.quote(member)),
+        shell=True, cwd=work, check=True)
+    return os.path.join(work, member)
+
+
+def small_root(binary, work):
+    """An initramfs with busybox, the test, its libraries and the profiles."""
+    root = Path(work, "root")
+    for name in ("bin", "proc", "sys", "dev", "tmp"):
+        (root / name).mkdir(parents=True)
+    shutil.copy(shutil.which("busybox"), root / "bin/busybox")
+    subprocess.run(["strip", "--strip-debug", "-o", str(root / "bin/test"),
+                    binary], check=True)
+    libraries = subprocess.run(["ldd", binary], check=True, text=True,
+                               stdout=subprocess.PIPE).stdout
+    for path in re.findall(r"(/\S+) \(0x", libraries):
+        target = Path(str(root) + path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, target)
+    shutil.copytree(ROOT / "profiles", str(root) + str(ROOT / "profiles"))
+    init = root / "init"
+    init.write_text(INIT % "/bin/test")
+    init.chmod(0o755)
+    archive = subprocess.run(
+        "find . -print0 | cpio -0 -o -H newc -R 0:0 --quiet", shell=True,
+        cwd=root, check=True, stdout=subprocess.PIPE).stdout
+    image = Path(work, "root.gz")
+    image.write_bytes(gzip.compress(archive, 1))
+    return str(image)
+
+
+def boot_small(row, binary, kvm=True):
+    """Run the test as root on a load_only row; return (ok, output)."""
+    timeout = BOOT_TIMEOUT if kvm else 4 * BOOT_TIMEOUT
+    with tempfile.TemporaryDirectory(prefix="memveil-load-") as work:
+        cmd = ["qemu-system-x86_64", "-machine",
+               "q35,accel=%s" % ("kvm" if kvm else "tcg"),
+               "-cpu", "host" if kvm else "max", "-m", "2G", "-smp", "2",
+               "-nographic", "-no-reboot", "-nic", "none",
+               "-kernel", rpm_kernel(row, work),
+               "-initrd", small_root(binary, work),
+               "-append", "console=ttyS0 quiet panic=-1"]
+        try:
+            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True,
+                                  errors="replace", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return False, "boot timed out after %ds" % timeout
+    out = (proc.stdout + proc.stderr).replace("\r", "")
+    return ("test result: ok. %d passed" % TESTS in out
+            and "guest-exit: 0" in out), out
+
+
+def judge(row, totals):
+    """What is wrong with the counts of one row, or None."""
+    want = row.get("probe_load")
+    got = {name: int(n) for name, n in zip(COUNTS, totals)}
+    if got == want:
+        return None
+    if want is None:
+        return ("the row has no probe_load: add the counts to "
+                "tests/vm/kernels.lock.json when they are right")
+    return ("the lock expects %s. After an update of a crate, a compiler or "
+            "the linker this is a fault of the update: do not change the "
+            "lock. Only when you added, removed or changed a probe program "
+            "on purpose: check the lines of the log that differ, then write "
+            "the new counts to probe_load of this row in "
+            "tests/vm/kernels.lock.json"
+            % " ".join("%s %d" % (name, want[name]) for name in COUNTS))
+
+
 def boot(vng, kernel, binary, kvm=True, verbose=False):
     """Run the test as root in one guest; return (ok, output)."""
     accel = [] if kvm else ["--disable-kvm"]
@@ -169,17 +286,21 @@ def main(argv):
     ap.add_argument("--log-dir", help="keep each guest's output here")
     args = ap.parse_args(argv)
     ids = args.rows or ([] if args.kernel else list(DEFAULT_ROWS))
-    rows = lock_rows(ids)
+    rows = lock_rows(ids, load=True)
     binary = build_test()
     targets = [(row["id"], row) for row in rows]
     targets += [(path, None) for path in args.kernel]
     results = []
     for label, row in targets:
+        small = row is not None and row["source"]["kind"] == "rpm"
         if row is not None:
             try:
-                kernel = ensure_row(args.vng, row)
-            except (RuntimeError, km.HostError,
-                    subprocess.TimeoutExpired) as exc:
+                if small:
+                    ok, out = boot_small(row, binary, kvm=not args.no_kvm)
+                else:
+                    kernel = ensure_row(args.vng, row)
+            except (RuntimeError, km.HostError, OSError,
+                    subprocess.SubprocessError) as exc:
                 results.append((label, False, "cache: %s" % exc))
                 continue
         else:
@@ -187,8 +308,9 @@ def main(argv):
                 results.append((label, False, "no such kernel image"))
                 continue
             kernel = label
-        ok, out = boot(args.vng, kernel, binary, kvm=not args.no_kvm)
-        if not ok and not TOTAL.search(out):
+        if not small:
+            ok, out = boot(args.vng, kernel, binary, kvm=not args.no_kvm)
+        if not ok and not small and not TOTAL.search(out):
             # No result at all: keep a verbose boot for the log.
             _, again = boot(args.vng, kernel, binary,
                             kvm=not args.no_kvm, verbose=True)
@@ -203,7 +325,12 @@ def main(argv):
                    else "no totals; " + " / ".join(out.strip().splitlines()[-3:]))
         loss = LOSS.search(out)
         summary += "; loss check %s" % (loss[1] if loss else "missing")
-        want = expected_loss(row["release"]) if row is not None else None
+        wrong = judge(row, totals.groups()) if row and totals else None
+        if wrong:
+            ok = False
+            summary += "; " + wrong
+        # An enterprise kernel can have the change of 6.7 in an older one.
+        want = expected_loss(row["release"]) if row and not small else None
         if want and (not loss or loss[1] != want):
             ok = False
             summary += " (mainline %s expects %s)" % (row["release"], want)

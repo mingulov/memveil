@@ -300,8 +300,8 @@ jobs:
       - name: Install system dependencies
         run: |
           scripts/install-ci-packages.sh \
-            jq qemu-system-x86 virtme-ng python3-argcomplete \
-            python3-requests python3-venv
+            busybox-static cpio jq qemu-system-x86 rpm2cpio virtme-ng \
+            python3-argcomplete python3-requests python3-venv
           # The packaged vng 1.40 cannot find modules under usr/lib,
           # where 7.x mainline packages put them; run pinned 1.42.
           python3 -m venv --system-site-packages /tmp/vng
@@ -347,7 +347,16 @@ jobs:
           if [ ! -w /dev/kvm ]; then ACCEL=--no-kvm; fi
           # vng starts virtme-run from PATH: keep the pinned one first.
           export PATH=/tmp/vng/bin:$PATH
-          tools/vm-probe-load $ACCEL --log-dir probe-load-logs 6.0 6.12 7.2
+          tools/vm-probe-load $ACCEL --log-dir probe-load-logs \
+            el9 6.0 6.1 6.12 el10 7.2 7.4
+      - name: Run the tests that need root in a VM
+        if: ${{ !cancelled() }}
+        run: |
+          export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
+          ACCEL=
+          if [ ! -w /dev/kvm ]; then ACCEL=--no-kvm; fi
+          export PATH=/tmp/vng/bin:$PATH
+          tools/vm-root-tests $ACCEL --log-dir probe-load-logs
       - name: Upload guest logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -357,8 +366,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The packaged program records known traffic; its numbers must equal
-  # those of two test modules and of the kernel's own histograms.
+  # The packaged program records known traffic, too much traffic and known
+  # sharing; its numbers must equal those of three test modules and of the
+  # kernel's own histograms.
   numbers:
     if: github.event.action != 'closed'
     needs: rust-test
