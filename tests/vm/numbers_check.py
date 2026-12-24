@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare one recording with counters that are not MemVeil's.
+"""Compare three recordings with counters that are not MemVeil's.
 
 Reads the files that numbers_guest.py left. Expected values come from
-the logs of the two DMA test modules and from the kernel's own trace
+the logs of the three test modules and from the kernel's own trace
 histograms, which must agree first. What is missing, unknown or lost is
 a failure, never a skip. kernel_skips() tells the one loss that is worth
 another run.
@@ -399,6 +399,166 @@ def compare(out, skipped=0):
     return fails
 
 
+def overload(out):
+    """Failures of the recording that got more than it can store.
+
+    What is stored and what is declared as lost must be all that the kernel
+    counted. The kernels of this check count every skipped run of a probe;
+    before Linux 6.7 this would be a lower bound.
+    """
+    for step in ("overload.log", "overload.json", "overload.txt"):
+        code = read(out, step + ".exit").strip()
+        if code != "0":
+            raise Missing("overload", "exit 0 of " + step, code)
+    hits = sum(n for n, _ in histogram(out, "overload").values())
+    stored = int(read(out, "overload.stored"))
+    fails = []
+    lost = hits - stored
+    if lost <= 0:
+        fails.append(Failure("overload", "fewer records than the %d of the "
+                             "kernel" % hits, stored))
+    report = read_json(out, "overload.json")
+    said = report["quality"]["detail"]["loss_count"]
+    if said != str(lost):
+        fails.append(Failure("overload, lost records", lost, said))
+    if report["quality"]["detail"]["status"] != "partial":
+        fails.append(Failure("overload, status", "partial",
+                             report["quality"]["detail"]["status"]))
+    if "detail: partial loss=%d\n" % lost not in read(out, "overload.txt"):
+        fails.append(Failure("overload, text report", "loss=%d" % lost,
+                             "not there"))
+    for name, want in (("bounce_attempts", stored),
+                       ("counter_bounce_attempts", hits)):
+        value, text = cell(report["metrics"], name)
+        if value != want:
+            fails.append(Failure("overload, " + name, want, text))
+    return fails
+
+
+# Loading or unloading the probes changes a few mapped pages.
+MAPPED_NEAR = 8
+PAGE = 4096
+WITNESS = "memveil_shared_witness"
+LEDGER = re.compile(r"^(share|return) id=(\d+) (?:offset=\d+ )?pages=(\d+) "
+                    r"rc=(-?\d+) start_ns=(\d+) end_ns=(\d+)$", re.M)
+WALK = re.compile(r"^walk .* mapped=(\d+) shared=(\d+) ", re.M)
+IMAGE = re.compile(r"^image pages=(\d+) shared=0$", re.M)
+
+
+def shared_facts(out):
+    """The facts of the screen by id, those of callers as a list."""
+    code = read(out, "witnessed.json.exit").strip()
+    if code != "0":
+        raise Missing("shared", "exit 0", code)
+    facts, callers = {}, []
+    for fact in read_json(out, "witnessed.json")["facts"]:
+        if fact["id"] == "called-from":
+            callers.append(fact)
+        else:
+            facts[fact["id"]] = fact
+    return facts, callers
+
+
+def sharing(out):
+    """Failures of `memveil shared` against the module that shared.
+
+    The module's ledger has each call; it walked the page tables before all
+    of them and after the end of the recording.
+    """
+    facts, callers = shared_facts(out)
+    ledger = read(out, "ledger.txt")
+    calls = [(kind, *map(int, rest)) for kind, *rest in LEDGER.findall(ledger)]
+    walks = WALK.findall(ledger)
+    if len(walks) != 2 or not calls or any(rc for _, _, _, rc, _, _ in calls):
+        raise Missing("sharing module", "every call done, and a walk",
+                      "not all")
+    image = IMAGE.search(ledger)
+    image = int(image[1]) if image else 0
+    (_, code), (mapped, shared) = [tuple(map(int, w)) for w in walks]
+    # The first share came before the recording, which sees its returns only.
+    before = {calls[0][1]}
+    ranges = {ident: pages for kind, ident, pages, *_ in calls
+              if kind == "share" and ident not in before}
+    back = Counter()
+    for kind, ident, pages, *_ in calls:
+        if kind == "return":
+            back[ident] += pages
+    kept = {ident: pages - back[ident] for ident, pages in ranges.items()
+            if pages > back[ident]}
+    # Two witnesses of the module: its calls, and its walks at both ends.
+    # The first one finds the pages with code, which have no such mark.
+    every = code + sum(p if kind == "share" else -p for kind, _, p, *_ in calls)
+    fails = []
+    if shared != every:
+        fails.append(Failure("sharing module, pages without the mark", every,
+                             shared))
+
+    def value(fact, key):
+        found = facts.get(fact)
+        if found is None:
+            return "no line"
+        if found["status"] != "known":
+            return "%s: %s" % (found["status"], found["reason"])
+        return found["values"].get(key, "no value")
+
+    returned = sum(back[ident] for ident in ranges)
+    for fact, key, want in (
+            ("guest", "platform", "AMD SEV-SNP"),
+            ("shared-at-end", "shared-pages", shared + image),
+            ("shared-at-end", "shared-bytes", (shared + image) * PAGE),
+            ("bounce-pool", "pages", 0),
+            ("dma-pools", "pages", 0),
+            ("other", "pages", shared),
+            ("not-given-back", "ranges", len(kept)),
+            ("not-given-back", "pages", sum(kept.values())),
+            ("given-back", "pages", returned),
+            ("given-back", "pages-returned-without-a-share-seen",
+             sum(back[ident] for ident in before)),
+            ("failed-returns", "pages", 0),
+            ("page-table-check", "pages-more-shared-than-the-calls-say", 0),
+            ("given-back-late", "ranges", 1),
+            ("given-back-late", "pages-at-most", calls[-1][2]),
+            ("command", "exit-status", 0)):
+        got = value(fact, key)
+        if got != str(want):
+            fails.append(Failure("shared, %s %s" % (fact, key), want, got))
+    if image:
+        got = value("kernel-image", "pages")
+        if got != str(image):
+            fails.append(Failure("shared, kernel-image pages", image, got))
+    got = value("shared-at-end", "mapped-pages")
+    if not got.isdigit() or abs(int(got) - mapped) > MAPPED_NEAR:
+        fails.append(Failure("shared, mapped pages", "%d, give or take %d"
+                             % (mapped, MAPPED_NEAR), got))
+    # All calls of the module come through one function.
+    want = {"module": WITNESS, "module-loaded-at-end": "true",
+            "ranges": str(len(kept)), "pages": str(sum(kept.values()))}
+    got = [{key: fact["values"].get(key, "none") for key in want}
+           for fact in callers]
+    if got != [want]:
+        fails.append(Failure("shared, called from", want, got))
+    fails += [Failure("shared, called from", "a function of the module",
+                      fact["values"].get("function"))
+              for fact in callers
+              if not fact["values"].get("function", "").startswith("witness_")]
+    return fails + held(calls, ranges, value)
+
+
+def held(calls, ranges, value):
+    """The longest time shared: never too short, and not much too long."""
+    opened = {ident: (start, end) for kind, ident, _, _, start, end in calls
+              if kind == "share"}
+    closed = {ident: (start, end) for kind, ident, _, _, start, end in calls
+              if kind == "return" and ident in ranges}
+    least = max(closed[i][0] - opened[i][1] for i in closed)
+    most = max(closed[i][1] - opened[i][0] for i in closed)
+    got = value("given-back", "held-at-most-ns")
+    if got.isdigit() and least <= int(got) <= most:
+        return []
+    return [Failure("shared, held at most ns", "%d to %d" % (least, most),
+                    got)]
+
+
 def kernel_skips(out):
     """How many map records are missing because the kernel skipped our probe.
 
@@ -412,7 +572,8 @@ def kernel_skips(out):
         skipped = int(only[1]) if only else 0
         counts = [int(line.split()[1])
                   for line in read(out, "misses.txt").splitlines()]
-        if skipped and skipped in counts and not compare(out, skipped):
+        if (skipped and skipped in counts and not compare(out, skipped)
+                and not overload(out) and not sharing(out)):
             return skipped
     except (Missing, KeyError, TypeError, ValueError, IndexError):
         pass
@@ -420,10 +581,14 @@ def kernel_skips(out):
 
 
 def check(out):
-    """Like compare(); a missing input is one failure."""
-    try:
-        return compare(out)
-    except Missing as exc:
-        return [exc.failure]
-    except (KeyError, TypeError, ValueError, AttributeError) as exc:
-        return [Failure("guest", "files of the known form", repr(exc))]
+    """All failures of the three recordings; a missing input is one."""
+    fails = []
+    for part in (compare, overload, sharing):
+        try:
+            fails += part(out)
+        except Missing as exc:
+            fails.append(exc.failure)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            fails.append(Failure("guest", "files of the known form for %s"
+                                 % part.__name__, repr(exc)))
+    return fails

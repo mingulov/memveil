@@ -7,10 +7,16 @@ modules while the finished program records, and lets the kernel's own
 trace histograms count the same calls. It judges nothing: every file
 goes to the export directory and the host compares them. A step that
 fails is named in failed.txt.
+
+Two more recordings follow. One gets more traffic than it can store. For
+the other the guest looks like one with memory encryption, and a module
+shares and returns pages: see pretend_encryption().
 """
 
+import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -27,6 +33,16 @@ HISTS = {
 }
 CHANNELS = "attempt-trace,mapping-lifecycle,copy-actual,dma-paths"
 OPS = 64
+# Rounds of the burst; each maps 2177 bounce slots.
+BURST = 100
+WITNESS = "memveil_shared_witness"
+WITNESS_FILES = Path("/sys/module", WITNESS, "parameters")
+# Shared before the recording; the recording sees only returns of it.
+BEFORE = ("share 0 8",)
+DURING = ("share 1 4", "return 1 0 2", "share 2 1", "share 3 16",
+          "return 3 0 16", "return 0 0 3", "share 4 5")
+# After the end of the command that ran the lines above.
+LATE = ("return 4 0 5",)
 
 
 def ended(proc, end):
@@ -77,6 +93,119 @@ def load(module, *params):
             raise RuntimeError("%s of %s: %s" % (
                 args[0], name, proc.stderr.strip()
                 or "exit %d" % proc.returncode))
+
+
+def replace_file(path, text):
+    """Show the text in the place of a file of the kernel."""
+    copy = Path("/tmp", Path(path).name + ".shown")
+    copy.write_text(text)
+    subprocess.run(["mount", "--bind", str(copy), path], check=True)
+
+
+def pretend_encryption():
+    """Make this guest look like one with memory encryption.
+
+    The program then answers as on such a guest, and nothing in it knows
+    better: a CPU flag and a device say what the guest is, and the variable
+    with the mark is one of the module, which holds the no-execute bit. The
+    module takes that bit from pages that it shares and sets it again.
+    """
+    cpu = Path("/proc/cpuinfo").read_text().split("\n")
+    replace_file("/proc/cpuinfo", "\n".join(
+        line + " sev sev_es sev_snp" if line.startswith("flags") else line
+        for line in cpu))
+    symbols = Path("/proc/kallsyms").read_text().split("\n")
+    mask = [line.split()[0] for line in symbols
+            if line.endswith("[%s]" % WITNESS)
+            and line.split()[2] == "witness_mask"]
+    if len(mask) != 1:
+        raise RuntimeError("the kernel does not list witness_mask")
+    replace_file("/proc/kallsyms", "\n".join(
+        "%s d sme_me_mask" % mask[0] if line.endswith(" sme_me_mask")
+        else line for line in symbols))
+    Path("/dev/sev-guest").touch()
+    # Such a guest shares these pools; here none of their pages is.
+    for pool in Path("/sys/kernel/debug/dma_pools").glob("pool_size_*"):
+        replace_file(str(pool), "0\n")
+
+
+def image_section():
+    """Bounds of the part of the kernel image that such a guest shares."""
+    found = {}
+    for line in Path("/proc/kallsyms").read_text().split("\n"):
+        fields = line.split()
+        if len(fields) == 3 and "_bss_decrypted" in fields[2]:
+            found[fields[2]] = fields[0]
+    start = found.get("__start_bss_decrypted")
+    end = found.get("__start_bss_decrypted_unused",
+                    found.get("__end_bss_decrypted"))
+    return (start, end) if start and start != end else None
+
+
+def witness(command):
+    (WITNESS_FILES / "command").write_text(command)
+
+
+def measure_shared(program, module, out, end):
+    """Record `memveil shared` while the module shares known pages."""
+    subprocess.run(["insmod", module, "arm=1", "pretend=1"],
+                   stdin=subprocess.DEVNULL, check=True)
+    section = image_section()
+    pretend_encryption()
+    for command in ("walk", *BEFORE):
+        witness(command)
+    lines = ["echo '%s' > %s/command" % (command, WITNESS_FILES)
+             for command in DURING]
+    late = ["echo '%s' > %s/command" % (command, WITNESS_FILES)
+            for command in LATE]
+    # The last share must be well before the end of the command.
+    script = " && ".join(["sleep 0.5", *lines, "sleep 0.5"])
+    script += " && { (sleep 1; %s) > /dev/null 2>&1 & }" % " && ".join(late)
+    run([program, "shared", "--format", "json", "--after", "5", "--output",
+         "/tmp/numbers/witnessed", "--", "sh", "-c", script],
+        os.path.join(out, "witnessed.json"), end)
+    witness("walk")
+    if section:
+        witness("image %s %s" % section)
+    shutil.copy(WITNESS_FILES / "ledger", os.path.join(out, "ledger.txt"))
+
+
+def measure_overload(program, module, out, end):
+    """Make more traffic than the recorder can store.
+
+    It gets no CPU meanwhile, so its buffer runs full on every machine.
+    """
+    log = os.path.join(out, "overload.log")
+    capture = "/tmp/numbers/overload"
+    event, trigger = HISTS["attempts"]
+    with open(log, "w") as sink:
+        proc = subprocess.Popen(
+            [program, "record", "--output", capture, "--duration", "8",
+             "--capability", "attempt-trace"],
+            stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
+        if not wait_ready(proc, log, end):
+            Path(log + ".exit").write_text("not ready, exit code " +
+                                           ended(proc, end))
+            return
+        with open(event / "trigger", "a") as handle:
+            handle.write(trigger + ":clear\n")
+        proc.send_signal(signal.SIGSTOP)
+        try:
+            load(module, "mv_sg_oracle_arm=1",
+                 "mv_sg_oracle_rounds=%d" % BURST)
+        finally:
+            proc.send_signal(signal.SIGCONT)
+        code = ended(proc, end)
+        Path(out, "overload.hist").write_text((event / "hist").read_text())
+    Path(log + ".exit").write_text(code)
+    for name, args in (("overload.json", ["--format", "json"]),
+                       ("overload.txt", [])):
+        run([program, "report", *args, capture], os.path.join(out, name), end)
+    stored = 0
+    with open(os.path.join(capture, "events.ndjson")) as events:
+        for line in events:
+            stored += json.loads(line)["kind"] == "bounce_attempt"
+    Path(out, "overload.stored").write_text("%d\n" % stored)
 
 
 def main(argv):
@@ -166,6 +295,11 @@ def measure(argv):
     run([program, "shared", "--duration", "1", "--output",
          str(work / "shared")], os.path.join(out, "shared.txt"), end)
     step("shared done")
+    measure_overload(program, os.path.join(modules, "memveil_sg_oracle.ko"),
+                     out, end)
+    step("overload done")
+    measure_shared(program, os.path.join(modules, WITNESS + ".ko"), out, end)
+    step("sharing done")
     # A killed recording may have left none.
     if (work / "capture").exists():
         shutil.copytree(work / "capture", os.path.join(out, "capture"))

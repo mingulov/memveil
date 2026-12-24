@@ -125,6 +125,48 @@ def _slots():
     return out
 
 
+LEDGER = """\
+walk start_ns=1 end_ns=2 mapped=1000 shared=2 ram_mapped=990 ram_shared=2
+share id=0 pages=8 rc=0 start_ns=10 end_ns=20
+share id=1 pages=4 rc=0 start_ns=100 end_ns=110
+return id=1 offset=0 pages=2 rc=0 start_ns=200 end_ns=210
+share id=2 pages=1 rc=0 start_ns=300 end_ns=310
+return id=0 offset=0 pages=3 rc=0 start_ns=400 end_ns=410
+share id=4 pages=5 rc=0 start_ns=500 end_ns=510
+return id=4 offset=0 pages=5 rc=0 start_ns=900 end_ns=920
+walk start_ns=990 end_ns=999 mapped=1004 shared=10 ram_mapped=990 ram_shared=10
+image pages=5 shared=0
+"""
+
+
+def _fact(name, /, **values):
+    return {"id": name, "status": "known", "reason": "", "values": {
+        key.replace("_", "-"): str(value) for key, value in values.items()}}
+
+
+def _caller(**changes):
+    return _fact("called-from", **{
+        "function": "witness_command_set", "module": nc.WITNESS,
+        "module_loaded_at_end": "true", "ranges": 2, "pages": 3, **changes})
+
+
+def _shared():
+    """The screen that fits LEDGER."""
+    return [
+        _fact("guest", platform="AMD SEV-SNP"),
+        _fact("shared-at-end", shared_pages=15, shared_bytes=61440,
+              mapped_pages=1000),
+        _fact("bounce-pool", pages=0), _fact("dma-pools", pages=0),
+        _fact("kernel-image", pages=5), _fact("other", pages=10),
+        _fact("not-given-back", ranges=2, pages=3), _caller(),
+        _fact("given-back", pages=7, pages_returned_without_a_share_seen=3,
+              held_at_most_ns=415),
+        _fact("failed-returns", pages=0),
+        _fact("given-back-late", ranges=1, pages_at_most=5),
+        _fact("page-table-check", pages_more_shared_than_the_calls_say=0),
+        _fact("command", exit_status=0)]
+
+
 def _lines(events):
     return "".join(json.dumps(event) + "\n" for event in events)
 
@@ -173,6 +215,19 @@ def run(tmp_path):
             "correlation": dict(unstated, relations={
                 "mapping_release": unstated, "copy_attribution": known})}}),
         "capture/events.ndjson": _lines(_slots() + _calls()),
+        "overload.log.exit": "0\n",
+        "overload.json.exit": "0\n",
+        "overload.txt.exit": "0\n",
+        "overload.hist": _attempts(),
+        "overload.stored": "2000\n",
+        "overload.txt": "  detail: partial loss=53\n",
+        "overload.json": json.dumps({
+            "quality": {"detail": {"status": "partial", "loss_count": "53"}},
+            "metrics": [_row("bounce_attempts", "2000"),
+                        _row("counter_bounce_attempts", str(HITS))]}),
+        "witnessed.json.exit": "0\n",
+        "witnessed.json": json.dumps({"facts": _shared()}),
+        "ledger.txt": LEDGER,
     }
     (tmp_path / "capture").mkdir()
     for name, text in files.items():
@@ -454,7 +509,9 @@ def test_witnesses_that_disagree_fail(run):
 @pytest.mark.parametrize("name", [
     "done.txt", "traffic.txt", "record.log.exit", "report.json",
     "shared.txt", "dmesg.txt", "attempts.hist", "kprobe_profile.txt",
-    "capture/session.json", "capture/events.ndjson"])
+    "capture/session.json", "capture/events.ndjson", "overload.hist",
+    "overload.stored", "overload.json", "overload.txt", "witnessed.json",
+    "ledger.txt"])
 def test_a_missing_file_fails(run, name):
     (run / name).unlink()
     assert _one(run) == ("guest", "file " + name, "missing")
@@ -490,6 +547,79 @@ def test_a_declared_correlation_loss_fails(run, name):
      else part["relations"][name])["loss_count"] = "12"
     path.write_text(json.dumps(doc))
     assert _one(run) == ("declared loss, " + name, 0, "12")
+
+
+@pytest.mark.parametrize("said", ["0", "52", "54", None])
+def test_a_wrong_number_of_lost_records_fails(run, said):
+    doc = json.loads((run / "overload.json").read_text())
+    doc["quality"]["detail"]["loss_count"] = said
+    (run / "overload.json").write_text(json.dumps(doc))
+    assert _one(run) == ("overload, lost records", 53, said)
+
+
+def test_an_overload_that_hides_its_loss_fails(run):
+    (run / "overload.txt").write_text("  detail: complete loss=0\n")
+    assert _one(run) == ("overload, text report", "loss=53", "not there")
+
+
+def test_an_overload_that_lost_nothing_is_no_overload(run):
+    (run / "overload.stored").write_text("%d\n" % HITS)
+    assert ("overload", "fewer records than the %d of the kernel" % HITS,
+            HITS) in nc.check(run)
+
+
+@pytest.mark.parametrize("name", ["bounce_attempts",
+                                  "counter_bounce_attempts"])
+def test_a_wrong_number_in_the_overload_report_fails(run, name):
+    doc = json.loads((run / "overload.json").read_text())
+    for row in doc["metrics"]:
+        if row["name"] == name:
+            row["value"] = "71"
+    (run / "overload.json").write_text(json.dumps(doc))
+    assert _one(run).channel == "overload, " + name
+
+
+def _facts(run, facts):
+    (run / "witnessed.json").write_text(json.dumps({"facts": facts}))
+
+
+@pytest.mark.parametrize("name,key", [
+    (fact["id"], key) for fact in _shared() if fact["id"] != "called-from"
+    for key in fact["values"]])
+def test_each_number_of_shared_is_compared(run, name, key):
+    facts = _shared()
+    fact = next(f for f in facts if f["id"] == name)
+    fact["values"][key] = "71"
+    _facts(run, facts)
+    assert _one(run).channel.startswith("shared, ")
+    fact.update(status="unknown", reason="why")
+    _facts(run, facts)
+    assert nc.check(run)
+    _facts(run, [f for f in facts if f["id"] != name])
+    assert nc.check(run)
+
+
+@pytest.mark.parametrize("change", [
+    {"pages": 4}, {"ranges": 1}, {"module": "other"}, {"function": "0x1"},
+    {"module_loaded_at_end": "false"}])
+def test_a_wrong_caller_fails(run, change):
+    facts = [f for f in _shared() if f["id"] != "called-from"]
+    _facts(run, facts + [_caller(**change)])
+    assert _one(run).channel == "shared, called from"
+    _facts(run, facts)
+    assert _one(run).channel == "shared, called from"
+    _facts(run, facts + [_caller(), _caller(**change)])
+    assert nc.check(run)
+
+
+@pytest.mark.parametrize("old,new", [
+    ("share id=2 pages=1 rc=0", "share id=2 pages=1 rc=-5"),
+    ("walk start_ns=990", "gone start_ns=990"),
+    ("return id=4 offset=0 pages=5", "return id=4 offset=0 pages=4")])
+def test_a_module_that_did_not_do_its_part_fails(run, old, new):
+    assert old in LEDGER
+    (run / "ledger.txt").write_text(LEDGER.replace(old, new))
+    assert "sharing module" in nc.check(run)[0].channel
 
 
 def test_another_shared_screen_fails(run):
