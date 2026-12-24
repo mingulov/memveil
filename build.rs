@@ -39,6 +39,9 @@ use std::{
 /// `crates/ebpf/rust-toolchain.toml`. Equality is asserted in `main` by
 /// parsing that file, so drift fails the build instead of silently mixing
 /// a direct cargo invocation with the pinned nightly.
+///
+/// From nightly-2026-11-14 on, the same source gives the same file only when
+/// the compiler works with one thread: `-Zthreads=1` below.
 const BPF_TOOLCHAIN: &str = "nightly-2026-05-20";
 
 /// (channel, `DEP_MEMVEIL_EBPF_<CH>_PATH` suffix): one BPF object per
@@ -227,6 +230,7 @@ fn main() {
             "link-arg=--btf",
             "-C",
             "target-cpu=v3",
+            "-Zthreads=1",
         ]
         .into_iter()
         .map(str::to_owned),

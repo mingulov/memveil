@@ -10,6 +10,9 @@ the eBPF child build), `Cargo.lock` plus
 `build.rs` (`BPF_TOOLCHAIN`, `BPF_LINKER_VERSION`).
 `cargo build --locked` refuses any drift from the locks.
 
+Move the nightly only when a crate or a kernel forces you,
+and then to the oldest one that is new enough.
+
 If your environment forces `RUSTUP_TOOLCHAIN`, unset it
 first so the repository pins win (`env -u
 RUSTUP_TOOLCHAIN cargo ...`).
