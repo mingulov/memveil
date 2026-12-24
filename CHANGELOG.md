@@ -13,11 +13,23 @@ Recording:
   else DMA calls.
 - The memory check of `doctor` counts the maps of the built-in programs.
 
+Files of a release:
+
+- `memveil.attestation.json` shows who built a file, without a login.
+- The archive, the DEB and the RPM hold the same pages, examples, schemas, man pages
+  and completions. Examples and schemas are beside `docs` in all three.
+- The SBOM has a `pkg:cargo` address for each crate and names the eBPF compiler and
+  linker.
+- For contributors: `scripts/package.py` makes all files. It replaces four scripts and
+  three crates.
+
 Removed:
 
 - The options `--object`, `--lc-object` and `--cp-object`, the reason code
   `object-missing`, and the comparison of a program file's hash and ring size
   with a profile.
+- The kernel programs as files for inspection, `MANIFEST.json` and `licenses/` in
+  the packages.
 - The source `shared-buffers` (DMA-BUF lifetimes): its probes, profiles, example
   and the question `dma-buf-handoff`.
 - The source `host-interfaces` (TDX, Hyper-V VMBus, GHCB): its probes, options,

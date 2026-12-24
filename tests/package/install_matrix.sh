@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Install or unpack every release file in a clean container of each
-# supported distribution, then run it there. Loads no eBPF.
+# supported distribution, run it there, and remove the package again.
+# Loads no eBPF.
 #
 # Usage: tests/package/install_matrix.sh DIST_DIR [PREVIOUS_DIR]
 # With PREVIOUS_DIR, the DEB and RPM of an older release, also install
-# the old package, upgrade to the new one and remove it.
+# the old package and upgrade to the new one.
 # Prints "PASS IMAGE FILE" or "FAIL IMAGE FILE REASON" for each file;
 # exits 1 on any FAIL. An image that cannot be pulled is a FAIL.
 set -euo pipefail
@@ -42,11 +43,11 @@ case $1 in
   deb|upgrade-deb)
     apt-get install -y "/dist/$2"
     program=$(command -v memveil)
-    example=/usr/share/memveil/docs/examples/real-capture ;;
+    example=/usr/share/memveil/examples/real-capture ;;
   rpm|upgrade-rpm)
     dnf install -y --disablerepo='*' "/dist/$2"
     program=$(command -v memveil)
-    example=/usr/share/memveil/docs/examples/real-capture ;;
+    example=/usr/share/memveil/examples/real-capture ;;
   archive)
     mkdir unpacked
     tar -xzf "/dist/$2" -C unpacked --strip-components=1
@@ -68,40 +69,23 @@ test "$got" = "$want" || { echo "not the released program" >&2; exit 1; }
 grep '^memveil-' version.txt
 "$program" report --format text "$example" > report.txt
 grep 'bounce_attempts = 30' report.txt
-# doctor FILE SOURCE: a verdict from the profiles in SOURCE.
-doctor() {
-  rc=0
-  "$1" doctor > doctor.txt 2>&1 || rc=$?
-  grep '^verdict: ' doctor.txt || { cat doctor.txt >&2; echo "no verdict, exit $rc" >&2; exit 1; }
-  case $rc in 0|3) ;; *) echo "doctor exit $rc" >&2; exit 1 ;; esac
-  grep -x "profile-source: $2" doctor.txt
-  grep '^profile-sha256: ' doctor.txt > "$2.sha"
-}
-case $1 in
-  program)
-    # The bare file, alone in its directory; then the same file unpacked.
-    test "$(ls /tmp/empty)" = memveil
-    cd /tmp/empty
-    "$program" doctor > /tmp/lone.txt 2>&1 || true
-    test "$(ls)" = memveil || { echo "doctor wrote a file" >&2; exit 1; }
-    cd /tmp
-    doctor "$program" built-in
-    doctor /tmp/unpacked/bin/memveil directory
-    test "$(cat built-in.sha)" = "$(cat directory.sha)" \
-      || { echo "built-in and packaged profile differ" >&2; exit 1; } ;;
-  *) doctor "$program" directory ;;
-esac
+# A verdict, whatever the kernel of this host can do.
+rc=0
+(cd "${program%/*}" && ls > /tmp/before.txt && "$program" doctor > /tmp/doctor.txt 2>&1) || rc=$?
+grep '^verdict: ' doctor.txt || { cat doctor.txt >&2; echo "no verdict, exit $rc" >&2; exit 1; }
+case $rc in 0|3) ;; *) echo "doctor exit $rc" >&2; exit 1 ;; esac
+test "$(ls "${program%/*}")" = "$(cat before.txt)" || { echo "doctor wrote a file" >&2; exit 1; }
 case $1 in
   upgrade-*)
     after=$(memveil version)
     test "$before" != "$after" || { echo "no upgrade: $after before and after" >&2; exit 1; } ;;
 esac
 case $1 in
-  upgrade-deb) apt-get remove -y memveil ;;
-  upgrade-rpm) dnf remove -y --disablerepo='*' memveil ;;
+  deb|upgrade-deb) apt-get remove -y memveil ;;
+  rpm|upgrade-rpm) dnf remove -y --disablerepo='*' memveil ;;
   *) exit 0 ;;
 esac
-for left in /usr/bin/memveil /usr/lib/memveil /usr/share/memveil /var/lib/memveil; do
+for left in /usr/bin/memveil /usr/lib/memveil /usr/share/memveil /usr/share/doc/memveil /var/lib/memveil; do
   test ! -e "$left" || { echo "$left is left after removal" >&2; exit 1; }
 done
 INSIDE
@@ -139,7 +123,10 @@ archive=${archives[0]:-}
 archive=${archive##*/}
 for image in debian:13 ubuntu:22.04 ubuntu:26.04 fedora:45 almalinux:9 almalinux:10; do
   pulled=0
-  if "$engine" pull --quiet "docker.io/library/$image" >/dev/null; then pulled=1; fi
+  for pause in 0 10 30; do
+    sleep "$pause"
+    if "$engine" pull --quiet "docker.io/library/$image" >/dev/null; then pulled=1; break; fi
+  done
   case $image in
     debian:*|ubuntu:*) check "$image" deb "${#debs[@]}" "${debs[@]}" ;;
     *) check "$image" rpm "${#rpms[@]}" "${rpms[@]}" ;;

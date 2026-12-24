@@ -32,8 +32,8 @@ them offline (step 4).
     ./bin/memveil version        # memveil-0.6.1, exit 0
     ./bin/memveil help           # verb list, exit 0
 
-`BUILD.json` records the source commit and the SHA-256 digest of the
-program and its BPF objects. The [support page](support.md#what-06x-was-tested-on)
+`BUILD.json` records the source commit, the compilers and the SHA-256
+digest of the program. The [support page](support.md#what-06x-was-tested-on)
 lists what was tested.
 
 ## 2. Inspect the host (unprivileged, passive)

@@ -114,16 +114,16 @@ def main():
             elif claim == "attestation":
                 # "attestation" may only appear beside an
                 # explicit negation (it is never performed).
-                # The `gh attestation` release-provenance
-                # command is the documented release trust
-                # root (mirrors package_preview.rs).
+                # The `gh attestation` command and its file say
+                # who built a download.
                 bad = [ln for ln in text.split("\n")
                        if "attestation" in ln.lower()
                        and not any(neg in ln.lower() for neg in
                                    ("not_performed", "not performed",
                                     "any attestation", " no ",
                                     " not ", "unsupported",
-                                    "gh attestation"))]
+                                    "gh attestation",
+                                    "attestation.json"))]
                 check("claim-%s-attestation" % rel, not bad,
                       "; ".join(bad[:2])[:120])
             else:

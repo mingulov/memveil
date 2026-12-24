@@ -21,8 +21,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGER = "scripts/package-tarball.py"
-NOTICES = "packaging/portable/README.md"
+PACKAGER = "scripts/package.py"
+NOTICES = "packaging/runtime/SOURCES.md"
 
 
 def packager():
@@ -83,7 +83,7 @@ def set_rust(version):
     put(NOTICES, r"GCC (\d+\.\d+\.\d+) (?:startup|source)", gcc, 2)
     print("Rust %s (musl %s, GCC %s, libunwind %s)"
           % (version, musl, gcc, unwind[:12]))
-    print("Look at once: did the licence texts in packaging/portable change "
+    print("Look at once: did the licence texts in packaging/runtime change "
           "in these sources?")
 
 

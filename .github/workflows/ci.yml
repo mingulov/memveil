@@ -68,7 +68,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust
       - name: Build the static program as a release does
-        run: python3 tests/package/build_program.py target
+        run: python3 scripts/package.py --build
       # In a tar file, because an artifact loses the mode of a program.
       - name: Pack the program, its probes and the helper that seals recordings
         run: |
@@ -145,8 +145,8 @@ jobs:
       - name: Run the Rust tests
         if: needs.tested.outputs.same != 'true'
         run: |
-          cargo test --workspace --exclude memveil-package-tests --locked \
-            --no-fail-fast --target x86_64-unknown-linux-musl
+          cargo test --workspace --locked --no-fail-fast \
+            --target x86_64-unknown-linux-musl
 
   # All that starts the built program.
   packages:
@@ -180,15 +180,10 @@ jobs:
           tar -xf program.tar -C target/x86_64-unknown-linux-musl/release
           rm program.tar
           target/x86_64-unknown-linux-musl/release/memveil version
-      - name: Test the archive, the deb and the rpm
-        run: cargo test --locked --no-fail-fast -p memveil-package-tests
-      # The runner is thrown away, so this one may install the deb on it.
-      # A test that is gone fails here.
-      - name: Install, run and remove the deb
+      - name: Pack it as a release does
         run: |
-          cargo test --locked -p memveil-package-tests --test package_deb \
-            -- --ignored | tee journey.log
-          grep -q "1 passed; 0 failed; 0 ignored" journey.log
+          python3 scripts/package.py --out dist \
+            --program target/x86_64-unknown-linux-musl/release/memveil
       # A skipped test fails the run: tests/conftest.py.
       - name: Run the Python tests
         if: ${{ !cancelled() }}
@@ -196,48 +191,22 @@ jobs:
           program=$PWD/target/x86_64-unknown-linux-musl/release
           MEMVEIL_BIN=$program/memveil MEMVEIL_SEAL_BIN=$program/memveil-seal \
             python3 -m pytest tests -q --durations=10
-      - name: Start the archive and the lone program elsewhere
+      - name: Install and run every file on every distribution
+        run: tests/package/install_matrix.sh dist
+      # A processor without AVX and SSE4. The kernel stays the host's.
+      - name: Run the program on the oldest processor
         run: |
           set -euo pipefail
-          scratch=$(mktemp -d)
-          chmod 755 "$scratch"
-          mkdir "$scratch/relocated" "$scratch/empty"
-          archive=$(echo target/package-test/portable/memveil-*.tar.gz)
-          (cd target/package-test/portable && sha256sum --strict -c SHA256SUMS)
-          tar -xzf "$archive" -C "$scratch/relocated" --strip-components=1
-          cmp "${archive%.tar.gz}" "$scratch/relocated/bin/memveil"
-          install -m 755 "${archive%.tar.gz}" "$scratch/empty/memveil"
-          version=$("$scratch/empty/memveil" version)
-          # Alone in its directory: a verdict from the built-in profiles.
-          (cd "$scratch/empty" && ./memveil doctor > ../doctor.txt) || test $? -eq 3
-          grep '^verdict: ' "$scratch/doctor.txt"
-          grep -x 'profile-source: built-in' "$scratch/doctor.txt"
-          test "$(ls "$scratch/empty")" = memveil
-          test "$(sudo chroot --userspec=65534:65534 "$scratch/empty" /memveil version)" = "$version"
-          # A processor without AVX and SSE4. The kernel stays the host's.
-          test "$(qemu-x86_64 -cpu qemu64 "$scratch/empty/memveil" version)" = "$version"
-          qemu-x86_64 -cpu qemu64 "$scratch/empty/memveil" report --format json "$scratch/relocated/examples/real-capture" |
+          program=$(echo dist/memveil-*-musl)
+          qemu-x86_64 -cpu qemu64 "$program" version
+          qemu-x86_64 -cpu qemu64 "$program" report --format json examples/real-capture |
             python3 -c 'import json,sys; assert json.load(sys.stdin)["verdict"]["delivered"] == "30"'
-          python3 tests/package/verify_portable.py "$scratch/relocated"
-          python3 tests/package/verify_portable.py "$scratch/relocated" --hookless-only
-          for image in almalinux:9 debian:trixie-slim; do
-            # Without the image the next line fails.
-            for try in 1 2 3; do
-              docker pull "$image" && break
-              sleep $((try * 10))
-            done
-            docker image inspect "$image" --format '{{index .RepoDigests 0}}'
-            python3 tests/package/verify_portable.py "$scratch/relocated" --image "$image"
-          done
       - name: Upload the packages
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: memveil-packages
-          path: |
-            target/package-test/rpm/*.rpm
-            target/package-test/deb/*.deb
-            target/package-test/portable/*
+          path: dist
           if-no-files-found: warn
           retention-days: 7
 

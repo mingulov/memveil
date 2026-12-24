@@ -14,10 +14,8 @@ environment variables afterwards.
 | Path | Contents |
 |---|---|
 | `/usr/bin/memveil` | The CLI, one static program |
-| `/usr/lib/memveil/` | BPF objects for inspection; the program carries its own copy |
-| `/usr/share/memveil/profiles/` | Profile manifest plus shipped profiles |
-| `/usr/share/memveil/docs/` | This manuals tree plus the worked example |
-| `/usr/share/doc/memveil/` | Copyright, licenses, and notices |
+| `/usr/share/memveil/` | `docs`, `examples` and `schemas` |
+| `/usr/share/doc/memveil/` | Licences, and `BUILD.json` with the commit and the compilers |
 | `/usr/share/man/man1/` | `memveil.1` plus one page per verb |
 | completions dirs | Static bash and zsh completions |
 
@@ -44,7 +42,10 @@ It must print `OK`. If it prints `FAILED`, delete the file and download it again
 `sha256sum` finds a broken download. It does not find a changed release, because
 the list comes from the same place.
 
-The packages are not signed; use `dnf install ./FILE` or `apt install ./FILE`.
+The packages have no signature. `apt install ./FILE` and `dnf install ./FILE`
+take them as they are. `rpm -i` of Fedora 45 refuses them, and so does `dnf` on
+a system with `localpkg_gpgcheck=1`: use the [one-file
+download](portable-quickstart.md#one-file) there.
 
 ### Who built it
 
@@ -57,7 +58,9 @@ gh attestation verify "$file" --repo mingulov/memveil \
 
 It needs `gh` 2.49 or newer, a network and a GitHub login. The `gh` packages of
 Ubuntu 24.04 and Debian 13 are older. Any machine will do: check the file there
-and copy it into the VM. Keep `--source-ref`: builds made to test a commit are
+and copy it into the VM. From 0.7.0 on it works without a login: download
+`memveil.attestation.json` of the release too, and add
+`--bundle memveil.attestation.json`. Keep `--source-ref`: builds made to test a commit are
 attested too, and only the tag marks a release. The check says nothing about the
 machine that you run the file on.
 
@@ -97,25 +100,10 @@ Uninstall and confirm nothing remains:
 
     sudo dpkg -r memveil
     dpkg -s memveil            # not installed, exit 1
-    ls /usr/lib/memveil /usr/share/memveil
-                               # all absent
+    ls /usr/share/memveil      # absent
 
 
-## .rpm: build, install, use, uninstall
-
-Build with real `rpmbuild` from a source tree with the
-contributor toolchain from [build](build.md) plus
-`rpmbuild`:
-
-
-    python3 scripts/package-tarball.py --build --out dist
-    python3 scripts/package-rpm.py --work build/rpm --out dist \
-        --bundle "$PWD/dist/memveil-0.7.0-dev"
-
-
-The last line names the `.rpm` in `dist/` (the release may
-carry a distro suffix on Fedora builders). The packager takes the source files
-of this checkout and refuses other or changed ones.
+## .rpm: install, use, uninstall
 
 On Fedora, AlmaLinux and other Enterprise Linux systems,
 install the file with `sudo dnf install ./FILE.rpm`:
@@ -140,21 +128,10 @@ verbs): `memveil doctor`, `memveil record --output`, and offline
 
     sudo dnf remove memveil
     rpm -q memveil            # package memveil is not installed
-    ls /usr/lib/memveil /usr/share/memveil
-                               # all absent
+    ls /usr/share/memveil      # absent
 
 
 Fedora and AlmaLinux container images set `tsflags=nodocs`, which skips
 the man pages and license texts at install; real Fedora
 installs ship them. Pass `--setopt=tsflags=` to `dnf
 install` in a container to get them.
-
-## Overrides
-
-`--profiles-dir DIR` still selects another profiles tree
-for development; see [where profiles come
-from](profiles.md#where-profiles-come-from). The BPF
-programs are inside `memveil`: it needs no environment
-(under `sudo` the environment is ignored by design). See
-[support](support.md) for the capability envelope and
-[build](build.md) for the toolchain.

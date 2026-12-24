@@ -266,7 +266,5 @@ modules (`tests/kernel/memveil_dma_oracle.c`,
 `tests/kernel/memveil_shared_witness.c`, and
 `tests/kernel/Makefile`, GPL-2.0-only). License texts are in
 `LICENSES/`. Every first-party source file carries an
-SPDX header. Redistributed third-party components, with
-their staged license texts, are listed in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Crate licenses ship in
-the bundle under `licenses/crates/`.
+SPDX header. What the program holds from others is in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

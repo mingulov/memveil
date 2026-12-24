@@ -107,16 +107,8 @@ without a home is removed, not shipped.
 
 ## Shipped licences
 
-The product is GPL-3.0-or-later (`LICENSE`;
-texts in `LICENSES/`). The BPF objects are
-MemVeil's own GPL-2.0-only builds. The
-runtime closure's third-party components are
-listed per file with texts in
-`THIRD-PARTY-NOTICES.md`: the static program holds
-musl, LLVM libunwind, the Rust standard library and
-GCC startup objects, with texts in `licenses/`, and each
-crates.io dependency carries its staged text. The
-product links no libbpf. This section,
-`LICENSE`, `LICENSES/`, and the notices
-file together are the licence answer; if
-they disagree, the staged texts win.
+The product is GPL-3.0-or-later (`LICENSE`), its eBPF
+programs are GPL-2.0-only (`LICENSES/`). The archive and
+the packages also hold `THIRD-PARTY-LICENSES.txt`: every
+crate and every part of the static runtime inside the
+program, with its version and its licence text.

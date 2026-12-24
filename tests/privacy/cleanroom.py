@@ -5,8 +5,7 @@
 audit_trace() reassembles split strace records by PID, resolves
 relative opens against the known working directory, and reports
 successful collection-input access as violation strings (empty
-means clean). check_manifest() compares a bundle tree against
-its MANIFEST.json keys exactly.
+means clean).
 """
 
 import os
@@ -21,9 +20,6 @@ TRACED_FILE_CALLS = ("openat", "open", "openat2")
 # input and cannot influence the byte-asserted report.
 DIR_BANS = ("/sys/kernel", "/sys/fs/bpf")
 SUFFIX_BANS = (".bpf.o",)
-
-# Substrings that must never appear in a successfully opened path.
-SUBSTRING_BANS = (".pixi", "libbpf")
 
 # /proc carve-outs for the runtime's read-only topology reads.
 PROC_BENIGN = ("/proc/self/", "/proc/cpuinfo")
@@ -229,42 +225,9 @@ def audit_trace(text, cwd, repo_prefix):
         for ban in SUFFIX_BANS:
             if path.endswith(ban):
                 violations.append("banned %s: %s" % (ban, line))
-        for ban in SUBSTRING_BANS:
-            if ban in path:
-                violations.append("banned %s: %s" % (ban, line))
         if repo_prefix and _within(path, repo_prefix):
             violations.append("checkout: %s" % line)
         if path.startswith("/proc/") \
                 and not path.startswith(PROC_BENIGN):
             violations.append("proc: %s" % line)
     return violations
-
-
-def check_manifest(root, manifest):
-    """Exact manifest/tree comparison; return problem strings."""
-    problems = []
-    want = manifest.get("files", {})
-    critical = (
-        "bin/memveil",
-        "lib/memveil/libbpf_mojo.so.1",
-        "bpf/swiotlb_attempt.bpf.o",
-        "bpf/swiotlb_lifecycle.bpf.o",
-        "bpf/swiotlb_copy.bpf.o",
-        "profiles/manifest.txt",
-        "LICENSE",
-        "THIRD-PARTY-NOTICES.md",
-    )
-    for rel in critical:
-        if rel not in want:
-            problems.append("manifest omits critical %s" % rel)
-    disk = set()
-    for base, _, files in os.walk(root):
-        for name in files:
-            rel = os.path.relpath(os.path.join(base, name), root)
-            if rel != "MANIFEST.json":
-                disk.add(rel)
-    for rel in sorted(set(want) - disk):
-        problems.append("manifest lists missing %s" % rel)
-    for rel in sorted(disk - set(want)):
-        problems.append("unlisted payload file %s" % rel)
-    return problems

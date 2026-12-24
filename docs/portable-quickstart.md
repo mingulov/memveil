@@ -4,8 +4,8 @@
 MemVeil runs on any 64-bit x86 Linux without installing anything: no glibc, no
 Rust, no network and no source checkout. There are two downloads with the same
 program: the single file `memveil-VERSION-linux-x86_64-musl`, and the archive
-with the same name and `.tar.gz`, which adds the license notices, schemas,
-examples and BPF files for inspection.
+with the same name and `.tar.gz`, which adds these pages, examples, schemas, man
+pages, shell completions and licences.
 
 ## One file
 
@@ -50,12 +50,14 @@ gh attestation verify "$file" --repo mingulov/memveil \
 
 It needs `gh` 2.49 or newer, a network and a GitHub login. The `gh` packages of
 Ubuntu 24.04 and Debian 13 are older. Any machine will do: check the file there
-and copy it into the VM.
+and copy it into the VM. From 0.7.0 on it works without a login: download
+`memveil.attestation.json` of the release too, and add
+`--bundle memveil.attestation.json`.
 
 There is no release attestation for a build that you made yourself or took from
 a pull request. For that one, save its files and its `SHA256SUMS` in one
 directory and use `sha256sum -c SHA256SUMS`. The archive's `BUILD.json` names the
-source commit, the program and the BPF objects in it.
+source commit and the compilers.
 
 ### Unpack and run
 
@@ -110,10 +112,7 @@ The first report replays a real attempt-only capture and shows
 30 attempts with zero recorded detail loss and verified integrity. A replay says
 nothing about whether this machine can record.
 
-The bundled `bpf/` files are for inspection. MemVeil loads its own embedded
-objects without them. The reference profile directory is located relative to
-`bin/memveil` even if you start it from another working directory; without
-one, the profiles inside the executable are used. Tracing needs root and a
+Tracing needs root and a
 kernel that passes the live checks, and some experimental capabilities need a
 profile made for the machine. See `docs/support.md` and `docs/quickstart.md`. Use
 `--profiles-dir DIR` to select another profile tree.

@@ -33,10 +33,9 @@ RUSTUP_TOOLCHAIN cargo ...`).
   harness runner; `python3-pytest` for the pytest-driven
   suites. The examples suite needs `python3-pytest` and
   `python3-jsonschema` 4.18 or later.
-- `readelf` (ELF inspection in tests), `sha256sum`,
-  `dpkg-deb`, `rpmbuild`, `rpm2cpio`, and `cpio` for the
-  packaging suites; on Fedora the same set comes from
-  `dnf`.
+- `readelf`, `dpkg-deb` and `rpmbuild` to make packages,
+  and `rpm2cpio`, `cpio` and `lintian` to test them; `dnf` has
+  them too.
 - `strace` for the offline-environment audit.
 - `bpftool`, QEMU/KVM, and passwordless `sudo` only for
   the tests that boot a VM.
@@ -49,15 +48,15 @@ RUSTUP_TOOLCHAIN cargo ...`).
 | `src/` | CLI, platform, capture, model, analysis, and render modules |
 | `crates/ebpf/` | The eBPF programs (attempts, lifecycle, copies, DMA, sharing calls and others) |
 | `crates/ebpf-common/` | Shared eBPF-side decode tables |
-| `scripts/` | `package-tarball.py`, `package-deb.py`, `package-rpm.py`, `gen-man.py`, `gen-completions.py`, `gen-docs.py` |
-| `packaging/` | deb templates, rpm spec, and the static runtime's licence texts |
+| `scripts/` | `package.py` makes the files of a release, with the pages and completions of `gen-man.py` and `gen-completions.py` |
+| `packaging/` | What the DEB and the RPM say about themselves, and the licences of the static runtime |
 | `tools/vm-*` | Checks in virtual machines; see `CONTRIBUTING.md` |
 | `schemas/`, `profiles/` | Capture and report formats, and kernel profiles |
 | `tests/` | Rust and Python tests, fixtures, and test kernel modules |
 
 What each check compares is in [how the numbers are checked](oracles.md).
 
-Build, test, package, and document generation:
+Build and test:
 
 ```sh
 export RUSTC="$(rustup which rustc)"  # one rustc for nested builds (see below)
@@ -65,9 +64,6 @@ env -u RUSTUP_TOOLCHAIN cargo build --release --locked
 env -u RUSTUP_TOOLCHAIN cargo test --workspace --locked --no-fail-fast
 cargo fmt --all --check && cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo clippy --locked -- -D warnings   # finds code that only tests reach
-python3 -m pytest tests
-python3 scripts/package-tarball.py --out dist
-python3 scripts/gen-docs.py --out /tmp/docs --build
 ```
 
 The `RUSTC` pin matters on hosts with more than one Rust
@@ -82,30 +78,13 @@ Public build/test suites work from a standalone clone
 using only this repository. No Python test is skipped:
 what cannot run fails.
 
-The tests of the archive, the DEB and the RPM are a crate of
-their own, `memveil-package-tests`. They take the static program
-from `target/`; without one they build it as a release does. They
-pack the last commit, so commit first and then build again:
+`tests/package` packs the program that `MEMVEIL_BIN` names, so
+it needs the static one:
 
-    python3 tests/package/build_program.py target
-    cargo test --locked -p memveil-package-tests
-
-One test installs the DEB on the machine, runs the program as
-root and removes it again, so it is ignored. Run it on a machine
-that can be thrown away, as CI does:
-
-    cargo test --locked -p memveil-package-tests -- --ignored
-
-It fails without `dpkg` or passwordless `sudo`. The RPM goes
-through the same in a Fedora container. That test always runs
-and needs docker; `-- --skip rpm_fedora_journey` leaves it out.
-
-The full `cargo test --workspace` suite needs a git
-checkout: the tests of the packages clone and stage
-through git, so they fail on a git-free source export
-while `cargo build --release --locked --offline` and
-every suite without a VM pass there. Run the full suite from
-a checkout.
+    python3 scripts/package.py --build
+    release=$PWD/target/x86_64-unknown-linux-musl/release
+    MEMVEIL_BIN=$release/memveil MEMVEIL_SEAL_BIN=$release/memveil-seal \
+        python3 -m pytest tests
 
 `python3 tests/vm/disk_ciphers.py` is run by hand. It boots
 a throwaway VM with virtme-ng, makes disks with and without
@@ -138,8 +117,7 @@ release build, `vng`, `/dev/kvm`, `cryptsetup` and `dmsetup`.
   `#[cfg(feature = "test-door")]`. CI checks the eBPF
   programs too, with a type check that refuses dead code.
   Three things neither check sees: public items of
-  `crates/ebpf-common`, `crates/remap-flags` and
-  `crates/release-entry` that nobody uses any more; items
+  `crates/ebpf-common` that nobody uses any more; items
   of `crates/ebpf/src/common.rs`, because each eBPF
   program needs only some of them; and modules marked
   `#[allow(dead_code)]`. Search for their names by hand.
@@ -167,144 +145,50 @@ runtime.
 
 No shared library ships: musl, libunwind and the Rust
 standard library are linked into the program from the
-pinned toolchain. See the root `THIRD-PARTY-NOTICES.md`
-for the full third-party inventory.
+pinned toolchain. See
+[third-party notices](../THIRD-PARTY-NOTICES.md).
 
-## Staged verification
-
-The packagers verify what they consume: every staged file
-is read through a verified digest, the staged tree is
-compared byte-for-byte against those digests (missing
-and extra files fail as well as differing bytes), and a
-failed run leaves no staging directory and no final
-bundle. The release binary embeds its eBPF
-objects at build time; the packager binds the staged
-objects to the exact bytes the binary embeds
-(`--embedded-manifest`) and refuses a mix of builds.
-`MANIFEST.json` records the source digest, receipt
-hash, and dependency identities next to the descriptive
-git revision.
-
-## Runtime provenance
-
-The program is static. The manifest lists the runtime
-parts linked into it (`static_runtime`), and the packager
-refuses a toolchain other than the one their versions and
-texts belong to. Crate provenance comes from the locked
-registries (`Cargo.lock` shas), not from archives. Staged
-symlinks fail; staged license texts must equal their
-locked sources.
-
-## Pinned executable inputs
-
-Pinned inputs are verified before use. Some system tools
-are checked against exact versions or minimum versions.
-The native C compiler and the packaging helpers only have
-to be present; their versions and hashes are recorded, so
-a change shows, but it is not refused.
-
-| Input | Immutable identity | Verified by |
-|---|---|---|
-| Automation actions | Full commit SHA plus the tag comment in `.github/workflows` and `.github/actions` | Provenance gate |
-| Rust toolchains | `rust-toolchain.toml` plus `crates/ebpf/rust-toolchain.toml`, cross-checked against `mise.toml` and `build.rs` | Provenance gate, build refusal |
-| Crate closures | `Cargo.lock` plus `crates/ebpf/Cargo.lock` with `--locked` builds | `cargo build`, provenance gate |
-| `bpf-linker` | Version pin in `build.rs` | Build refusal |
-| `cargo-deny` | 0.21.0 with its hash in `ci.yml` | CI `tests` job |
-| rpm Source0 | Owned selection: an owning checkout contributes tracked plus unignored-untracked files, never a parent's set | Packager refusal |
-| Native `cc` and linker | Ambient, availability checked | Tests compile shims and oracles on demand |
-| Packaging helpers (`dpkg-deb`, `rpmbuild`, `readelf`, `sha256sum`) | Ambient, availability checked | Packager refusal, manifest records versions |
-
-To update one input at a time, and run its tests again:
-
-- Actions: resolve the tag to its commit with `git
-  ls-remote` against the action repository (corroborate
-  with the published tag listing), then update the SHA
-  and the tag comment together.
-- Toolchains, crates, linker: update the pins, locks,
-  and recorded hashes together; the build and the
-  provenance gate re-verify each side.
-- System tools: run the tests with the new versions.
-
-The bundle `MANIFEST.json` carries the source digest,
-receipt hash, and dependency identities, and the `.deb`
-control fields (`X-` entries) carry the revision, cargo
-lock digest, and observed tool versions into the
-artifacts.
-
-## Canonical runtime packages
-
-Build the canonical bundle once from clean source, then
-pass its directory to both package adapters:
+## Packages
 
 ```sh
-python3 scripts/package-tarball.py --build --out dist
-python3 scripts/package-deb.py --bundle "$PWD/dist/memveil-0.7.0-dev" --out dist
-python3 scripts/package-rpm.py --work build/rpm --out dist \
-    --bundle "$PWD/dist/memveil-0.7.0-dev"
-python3 scripts/package-portable.py --bundle "$PWD/dist/memveil-0.7.0-dev"
+python3 scripts/package.py --out dist
+tests/package/install_matrix.sh dist   # needs podman or docker
 ```
 
-These commands build local files and publish nothing.
-A release runs the same commands fresh
-from a version tag (see `RELEASING.md`) and publishes the
-result as a GitHub Release with stock SLSA provenance.
+The first command builds the program and writes all six
+files of a [release](../RELEASING.md) into the new directory
+`dist`. It needs the target `x86_64-unknown-linux-musl` of the
+pinned Rust toolchain. One list in the script, `TREES`, says
+what the archive, the DEB and the RPM hold. They hold the same
+program, byte for byte, and `BUILD.json` beside it names the
+commit and the compilers.
 
-`--build` compiles for `x86_64-unknown-linux-musl`, so
-that target of the pinned Rust toolchain must be
-installed. The bundle is an internal step: releases
-publish the archive, the single program, the DEB and
-the RPM made from it, and all four hold the same
-program bytes.
+The script refuses:
 
-The runtime uses `bin/memveil`, `bpf/`, and
-`profiles/`. Debian and RPM map the same bytes to `/usr/bin`, `/usr/lib/memveil` and
-`/usr/share/memveil/profiles`. The manifest's file
-inventory contains all runtime entries with normalized
-path, type, size and SHA-256. Verification rejects
-missing, added, changed and escaping entries. The current report JSON
-schema is under `docs/schemas/` in the bundle and
-`/usr/share/memveil/docs/schemas/` in installed native packages.
-The portable archive carries the source `schemas/` directory instead.
+- a program that needs a loader, a shared library or a CPU
+  above the x86-64 baseline, or that has another version;
+- a crate from anywhere but crates.io, or without a licence
+  text;
+- a Rust toolchain that its list of the static runtime does
+  not describe. `tools/set-toolchain` writes that list.
 
-The program runs on the x86-64 baseline. The packager
-refuses one that has an interpreter, needs a shared
-library, or declares a higher CPU level. CPU level and
-recorded tool identities do not qualify an artifact or
-environment.
+The same commit, compilers and packaging tools give the same
+files. The program does not contain the paths of the machine
+that built it.
 
-`--bundle DIR` is the package-adapter interface for a
-retained canonical tree. Adapters retain its verified
-complete file manifest before copying. They compare
-every copied runtime, license, notice, manual and
-example at its installed destination before executing
-the staged engine and again before assembly. Generated
-package metadata, man pages and completions are
-separate outputs. Keep the matching source export
-alongside distributable archives.
+The second command installs every file on six distributions,
+runs the program there and removes the package.
 
-For package-only verification of a retained bundle,
-build the packages from that bundle directory and run
-the packaging suites against them; an explicit bundle
-input never triggers a product rebuild. Installing and
-recording with the DEB or the RPM has to be tried on a
-machine that can be thrown away; comparing unpacked files
-does not replace that.
+## Pinned inputs
 
-A test archives the tree without git, runs the
-provenance checks from that copy and packages from it, so
-a release needs no repository metadata.
+| Input | Pinned by | Checked by |
+|---|---|---|
+| Actions | Commit SHA, with the tag in a comment | `tests/provenance` |
+| Rust toolchains | `rust-toolchain.toml` and `mise.toml`; `crates/ebpf/rust-toolchain.toml` | `tests/provenance`, the build |
+| Crates | `Cargo.lock`, `crates/ebpf/Cargo.lock` | `cargo build --locked` |
+| `bpf-linker` | Version in `build.rs` | The build |
+| `cargo-deny` | Version and hash in `ci.yml` | The CI job `tests` |
 
-RPM assembly compares the current source inventory
-(content, membership and modes) with the recorded build
-inputs before constructing Source0 or invoking rpmbuild.
-File timestamps may differ across identical exports.
-Other or changed source files are refused.
-The finished .rpm names the fixed placeholder
-`build.invalid` as its build host instead of the
-builder's hostname; `rpm -qp --queryformat
-'%{BUILDHOST}'` on the artifact must print the
-placeholder on any host. No wider reproducibility is
-claimed: the Release tag still carries the distro
-`%{?dist}` expansion, so the same source built on
-different distributions yields different Release tags
-and file names.
+The C compiler, `dpkg-deb`, `rpmbuild` and `readelf` are those
+of the system. [Maintenance](maintenance.md) says how to move
+each pin.

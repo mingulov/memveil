@@ -3,23 +3,25 @@
 
 Releases ship as GitHub Releases from version tags. The `release`
 workflow builds one static Linux x86-64 program and puts it in every
-download. A release has exactly six files:
+download. A release has six files and their attestation:
 
 | File | What it is |
 |---|---|
-| `memveil-VERSION-linux-x86_64-musl.tar.gz` | The program with profiles, schemas, examples and licences |
+| `memveil-VERSION-linux-x86_64-musl.tar.gz` | The program with pages, examples, schemas and licences |
 | `memveil-VERSION-linux-x86_64-musl` | The program alone |
 | `memveil_VERSION-1_amd64.deb` | Debian and Ubuntu package |
 | `memveil-VERSION-1.x86_64.rpm` | Fedora and Enterprise Linux package |
-| `memveil.spdx.json` | SBOM: the four files above, their contents and the crates |
-| `SHA256SUMS` | Hashes of the other five files, names only |
+| `memveil.spdx.json` | SBOM: the four files above, and every part and tool of the program |
+| `SHA256SUMS` | Hashes of the five files above, names only |
+| `memveil.attestation.json` | The attestation of the six files above |
 
 A version with a suffix, such as `0.6.0-pre`, is a pre-release. The packages
 write it as `0.6.0~pre` inside, and as `0.6.0.pre` in their file names,
 because GitHub does not keep `~` in a file name.
 
 All six files are attested, `SHA256SUMS` and the SBOM included, so
-`gh attestation verify FILE` works on each. `SHA256SUMS` is written last,
+`gh attestation verify FILE` works on each, and with
+`--bundle memveil.attestation.json` it needs no login. `SHA256SUMS` is written last,
 after the SBOM and before the attestation: it lists what is attested and
 cannot list itself. An attestation says which workflow and commit built a
 file. It is not live hardware qualification.
@@ -52,24 +54,6 @@ the live tests.
 The job `packages` of a pull request uploads the archive, the DEB and the RPM
 it tested as `memveil-packages`, for seven days. They are not attested, and a
 release never takes them: it builds its own.
-
-To build the same portable file layout locally from a clean checkout, use
-the pinned Rust and eBPF toolchains (see [build](docs/build.md)), binutils,
-and Python 3.11+:
-
-```sh
-rustup target add x86_64-unknown-linux-musl
-cargo fetch --locked
-cargo fetch --locked --manifest-path crates/ebpf/Cargo.toml
-python3 scripts/package-portable.py
-(cd dist/portable && sha256sum -c SHA256SUMS)
-```
-
-Without `--bundle` the packager builds offline from the locked inputs in a fresh target
-directory. The assets include the standalone executable and a tarball with
-the same executable, profiles, schemas, examples, and license notices.
-`BUILD.json` records the source revision. An existing output directory is
-not replaced. See [the portable quickstart](docs/portable-quickstart.md).
 
 ## The light rule
 
@@ -155,47 +139,15 @@ compiler of the kernel programs:
      --source-ref "refs/tags/$tag" --source-digest "$source_commit" --deny-self-hosted-runners
    ```
 
-## Local build of all six files
-
-Prerequisites: the pinned compilers and bpf-linker
-([build](docs/build.md)), the target `x86_64-unknown-linux-musl`, and
-packaging tools (`binutils`, `cpio`, `dpkg-dev`, `rpm`). Keep
-scratch output under the ignored `dist/` tree.
+## All six files, built here
 
 ```sh
-export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
-VERSION=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
-ASSET="memveil-$VERSION-linux-x86_64-musl"
-python3 scripts/package-tarball.py --build --root . --out dist
-python3 scripts/package-deb.py \
-  --bundle "dist/memveil-$VERSION" --out dist/deb
-python3 scripts/package-rpm.py --work dist/work/rpm \
-  --out dist/rpm --bundle "dist/memveil-$VERSION"
-python3 scripts/package-portable.py --bundle "dist/memveil-$VERSION"
-mkdir -p dist/artifacts
-for package in dist/deb/*.deb dist/rpm/*.rpm; do
-  name=${package##*/}
-  cp "$package" "dist/artifacts/${name//\~/.}"
-done
-cp "dist/portable/$ASSET" "dist/portable/$ASSET.tar.gz" dist/artifacts/
-cargo build -p memveil-release-entry --locked --offline
-target/debug/memveil-release-entry sbom-emit \
-  --manifest "dist/memveil-$VERSION/MANIFEST.json" \
-  --out dist/artifacts/memveil.spdx.json \
-  --bundle "dist/memveil-$VERSION.tar.gz" \
-  --archive "dist/artifacts/$ASSET.tar.gz" \
-  --program "dist/artifacts/$ASSET" \
-  --deb "$(echo dist/artifacts/*.deb)" \
-  --rpm "$(echo dist/artifacts/*.rpm)" \
-  --lock Cargo.lock \
-  --ebpf-lock crates/ebpf/Cargo.lock
-(cd dist/artifacts && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .)
-python3 scripts/release-rules.py check-assets "$VERSION" dist/artifacts
-tests/package/install_matrix.sh dist/artifacts
+python3 scripts/package.py --out dist
+tests/package/install_matrix.sh dist
 ```
 
-The install matrix needs `podman` or `docker` and pulls the images it lacks.
-Give it a second directory with the DEB and RPM of the previous release to
-check the upgrade and the removal too: `memveil version` must differ before and
-after the upgrade. The release workflow does not do that:
-a release must not depend on downloading an older one.
+The [build page](docs/build.md) names the tools. The install matrix needs
+`podman` or `docker` and pulls the images it lacks. Give it a second directory
+with the DEB and RPM of the previous release to check the upgrade too. The
+release workflow does not do that: a release must not depend on downloading an
+older one. The workflow `weekly` does.

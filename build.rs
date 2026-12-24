@@ -75,6 +75,23 @@ fn read_toolchain_channel(path: &Path) -> String {
     panic!("no `channel = ...` line in {}", path.display())
 }
 
+/// The debug data names no build machine. The last flag that fits wins, so
+/// the checkout comes last. `scripts/package.py` does the same.
+fn path_remaps(checkout: &Path) -> Vec<String> {
+    let home = env::var("HOME").unwrap_or_default();
+    let place = |name, default: &str| env::var(name).unwrap_or(format!("{home}/{default}"));
+    [
+        (home.clone(), "/build-prefix"),
+        (place("CARGO_HOME", ".cargo"), "/build-cargo"),
+        (place("RUSTUP_HOME", ".rustup"), "/build-rustup"),
+        (checkout.display().to_string(), "/build-root"),
+    ]
+    .iter()
+    .filter(|(path, _)| !path.is_empty())
+    .map(|(path, name)| format!("--remap-path-prefix={path}={name}"))
+    .collect()
+}
+
 fn main() {
     // Runtime CPU floor: the shipped engine must carry a loadable
     // x86-64-v3 requirement (GNU_PROPERTY_X86_ISA_1_NEEDED) so the
@@ -101,19 +118,10 @@ fn main() {
     println!("cargo::rerun-if-changed=crates/ebpf/rust-toolchain.toml");
     println!("cargo::rerun-if-changed=crates/ebpf-common/src");
     println!("cargo::rerun-if-changed=crates/ebpf-common/Cargo.toml");
-    // The child invocation inherits the encoded rustflags below, so a flag
-    // change must rebuild the BPF objects. Watch both spellings: cargo
-    // derives the encoded form from `RUSTFLAGS`, and either may be the one
-    // the caller actually changed. The effective set also reads the dotted
-    // config spelling and the home config location, so those rerun too;
-    // config files print their own watches once probed below.
-    println!("cargo::rerun-if-env-changed=RUSTFLAGS");
-    println!("cargo::rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
-    println!("cargo::rerun-if-env-changed=CARGO_BUILD_RUSTFLAGS");
-    println!("cargo::rerun-if-env-changed=CARGO_HOME");
-    // The home-directory remap below derives from HOME, so a HOME change
-    // must rebuild the BPF objects too.
-    println!("cargo::rerun-if-env-changed=HOME");
+    // The paths of this machine that the flags below take out.
+    for name in ["HOME", "CARGO_HOME", "RUSTUP_HOME"] {
+        println!("cargo::rerun-if-env-changed={name}");
+    }
 
     // Preflight: fail early with an actionable message when the linker is
     // missing or the wrong version. Local probe only, so it cannot break
@@ -190,47 +198,29 @@ fn main() {
     // target-cpu=v3: a *consumed* fetch-add result (old value kept for
     // wrap detection) needs BPF CPU v3, i.e. Linux 5.12 or a kernel with it
     // backported; non-fetch add/or and CAS lower on any CPU.
-    // The child honors the flag set Cargo itself would use: the encoded
-    // spelling when set, else RUSTFLAGS when set (a set-but-empty channel
-    // still shadows the rest), else the config layer carried forward so
-    // this export shadows nothing. The linker flags extend that set, the
-    // remap pair is appended at the end (duplicating any inherited pair,
-    // which rustc normalizes), and everything leaves through the encoded
-    // channel alone.
-    let proc_env =
-        memveil_remap_flags::process_env().unwrap_or_else(|err| panic!("remap flags: {err}"));
-    let effective = memveil_remap_flags::effective_rustflags(&proc_env, &manifest_dir)
-        .unwrap_or_else(|err| panic!("remap flags: {err}"));
-    for probed in &effective.config_files {
-        println!("cargo::rerun-if-changed={}", probed.display());
-    }
-    let mut flags = effective.flags;
-    flags.extend(
-        [
-            "-C",
-            "linker=bpf-linker",
-            "-C",
-            "debuginfo=2",
-            "-C",
-            "link-arg=--btf",
-            "-C",
-            "target-cpu=v3",
-            "-Zthreads=1",
-        ]
-        .into_iter()
-        .map(str::to_owned),
-    );
-    // Debug paths baked into the shipped objects must not name the build
-    // machine: remap the home directory first, then the checkout root
-    // last, so checkout paths land under /build-root. A missing
-    // or empty HOME contributes no remap.
-    let home = proc_env.get("HOME").map(String::as_str).unwrap_or("");
-    memveil_remap_flags::append_remaps(&mut flags, home, &manifest_dir);
+    // No flag of the person who builds gets in: the same source gives the
+    // same programs.
+    let mut flags: Vec<String> = [
+        "-C",
+        "linker=bpf-linker",
+        "-C",
+        "debuginfo=2",
+        "-C",
+        "link-arg=--btf",
+        "-C",
+        "target-cpu=v3",
+        "-Zthreads=1",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    flags.extend(path_remaps(&manifest_dir));
     cmd.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"));
     cmd.env_remove("RUSTFLAGS");
 
     let status = cmd.status().unwrap_or_else(|error| {
-        panic!("spawning `rustup run {toolchain} cargo` for crates/ebpf: {error} (is rustup on PATH?)")
+        panic!(
+            "spawning `rustup run {toolchain} cargo` for crates/ebpf: {error} (is rustup on PATH?)"
+        )
     });
     assert!(
         status.success(),

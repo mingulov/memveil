@@ -14,6 +14,13 @@ Not released yet.
 - The memory check of `doctor` counts the maps of the programs that it would
   load. Before, it counted only files named with an option, so it could not
   report too little memory.
+- [Who built a file](install.md#who-built-it) can be checked without a GitHub
+  login: the release has its attestation as a file, `memveil.attestation.json`.
+- The archive also has the man pages and the shell completions. The packages keep
+  examples and schemas in `/usr/share/memveil/examples` and
+  `/usr/share/memveil/schemas`, beside `docs`, with every schema.
+- `memveil.spdx.json` has an address for each crate (`pkg:cargo/NAME@VERSION`) that
+  scanners understand, and names the compiler and the linker of the kernel programs.
 
 | Gone | Use instead |
 | --- | --- |
@@ -45,6 +52,8 @@ Not released yet.
 | `compare`, with the roles, workload names and epochs that it asked for | `memveil report --since OLD NEW` [says what changed](comparison-context.md), and `shared --since OLD` records and says it. For one number, two JSON reports and `jq` |
 | `profile save` and `profile compare`, stored references, and the declared context (`--context`, `--vary`, `--completed-bytes`, `--input-class`) | Keep the directory of the earlier recording and give it to `--since`. Write your settings down yourself |
 | The page about behavior profiles | [Compare two recordings](comparison-context.md) |
+| The kernel programs as files: `bpf/` in the archive, `/usr/lib/memveil/` in the packages | Nothing: `memveil` always used the copy inside it |
+| `MANIFEST.json` and the licence directories `licenses/` | `BUILD.json`, and one file with every licence text: `THIRD-PARTY-LICENSES.txt` |
 | The made-up examples `ordinary-dma-synthetic`, `observations-compare` and `copy-profile-050` | `examples/real-capture` and `examples/lifecycle-copy`, recorded on a kernel |
 
 ## 0.6.1 - Corrected disks and numbers, and Linux 7.3 and 7.4

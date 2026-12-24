@@ -26,13 +26,9 @@ memveil-ebpf-common = { version = "0.0.0", path = "crates/ebpf-common", features
 
 [dev-dependencies]
 memveil = { version = "0.7.0-dev", path = ".", features = ["test-door"] }
-memveil-remap-flags = { version = "0.7.0-dev", path = "crates/remap-flags" }
-
-[build-dependencies]
-memveil-remap-flags = { version = "0.7.0-dev", path = "crates/remap-flags" }
 
 [workspace]
-members = ["crates/ebpf-common", "crates/package-tests", "crates/release-entry", "crates/remap-flags"]
+members = ["crates/ebpf-common"]
 
 [profile.release]
 lto = true
