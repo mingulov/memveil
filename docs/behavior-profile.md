@@ -42,7 +42,7 @@ declarations. Source compatibility is checked separately.
 
 The device option selects bounce attempts only. All copy records remain
 guest-wide. On new marked native captures, the sealed copy descriptor names
-both entry and recovery exit for `swiotlb_bounce`. The v1 record retains the
+both entry and recovery exit for `swiotlb_bounce`. The record retains the
 entry label for the whole family. Its timestamp is the observation time.
 It cannot distinguish a recovered record from an entry or locate the
 instant a transfer completed. A matching partial source can establish

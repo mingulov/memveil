@@ -2,7 +2,7 @@
 //! MemVeil eBPF/host shared wire record types and decoders.
 //!
 //! Layouts mirror `bpf/include/memveil_events.h`: attempt 98 B,
-//! lifecycle 44 B, copy 48 B, offsets table 24 B.
+//! lifecycle 44 B, copy 56 B, offsets table 24 B.
 
 #![cfg_attr(not(feature = "user"), no_std)]
 
@@ -93,18 +93,13 @@ pub const MV_LC_OFF_KTIME: usize = 20;
 pub const MV_LC_OFF_SIZE: usize = 28;
 pub const MV_LC_OFF_GEN: usize = 36;
 
-/* Copy v2 wire format: 56 bytes, little-endian, packed. v1 (48 bytes, no
-mapping identity) is what C-family copy objects emit. */
+/* Copy v2 wire format: 56 bytes, little-endian, packed. */
 /// Copy record length in bytes.
 pub const MV_CP_LEN: usize = 56;
-/// C-family copy record length in bytes (version 1).
-pub const MV_CP_LEN_V1: usize = 48;
 /// Copy magic (`"MVCP"`).
 pub const MV_CP_MAGIC: u32 = 0x5043_564D;
 /// Copy version.
 pub const MV_CP_VERSION: u16 = 2;
-/// C-family copy version.
-pub const MV_CP_VERSION_V1: u16 = 1;
 /// Mapping identity classes: attribution off, then how the generation was found.
 pub const MV_CP_IDENT_NONE: u16 = 0;
 /// The generation was live in the mapping table.
@@ -703,10 +698,9 @@ pub fn decode_lifecycle(buf: &[u8]) -> Result<Lifecycle, DecodeError> {
     })
 }
 
-/// Decode and strictly validate one copy record: 56-byte v2, or the
-/// 48-byte v1 a C-family object emits (no mapping identity).
+/// Decode and strictly validate one copy record.
 pub fn decode_copy(buf: &[u8]) -> Result<Copy, DecodeError> {
-    if buf.len() < MV_CP_LEN_V1 {
+    if buf.len() < MV_CP_LEN {
         return Err(DecodeError::Short);
     }
     if buf.len() > MV_CP_LEN {
@@ -715,17 +709,8 @@ pub fn decode_copy(buf: &[u8]) -> Result<Copy, DecodeError> {
     if read_le32(buf, MV_CP_OFF_MAGIC) != MV_CP_MAGIC {
         return Err(DecodeError::Magic);
     }
-    let version = read_le16(buf, MV_CP_OFF_VERSION);
-    let (v1, want) = match version {
-        MV_CP_VERSION => (false, MV_CP_LEN),
-        MV_CP_VERSION_V1 => (true, MV_CP_LEN_V1),
-        _ => return Err(DecodeError::Version),
-    };
-    if buf.len() < want {
-        return Err(DecodeError::Short);
-    }
-    if buf.len() > want {
-        return Err(DecodeError::Long);
+    if read_le16(buf, MV_CP_OFF_VERSION) != MV_CP_VERSION {
+        return Err(DecodeError::Version);
     }
     let kind = read_le16(buf, MV_CP_OFF_KIND);
     if kind != MV_CP_KIND_SYNC && kind != MV_CP_KIND_COPY {
@@ -774,14 +759,8 @@ pub fn decode_copy(buf: &[u8]) -> Result<Copy, DecodeError> {
     } else if reason == MV_CP_REASON_NONE || reason == MV_CP_REASON_NOT_COPY {
         return Err(DecodeError::Reason);
     }
-    let (identity, generation) = if v1 {
-        (MV_CP_IDENT_NONE, 0)
-    } else {
-        (
-            read_le16(buf, MV_CP_OFF_IDENT),
-            read_le64(buf, MV_CP_OFF_GEN),
-        )
-    };
+    let identity = read_le16(buf, MV_CP_OFF_IDENT);
+    let generation = read_le64(buf, MV_CP_OFF_GEN);
     check_copy_identity(kind, dir, identity, generation)?;
     Ok(Copy {
         kind,
@@ -3429,21 +3408,12 @@ mod tests {
         assert_eq!(decode_copy(&buf[..48]), Err(DecodeError::Short));
     }
 
-    /// v1 bytes: the 48-byte record a C-family copy object emits.
-    fn copy_bytes_v1() -> [u8; 48] {
-        let mut buf = [0u8; 48];
-        buf.copy_from_slice(&copy_bytes()[..48]);
-        buf[4..6].copy_from_slice(&MV_CP_VERSION_V1.to_le_bytes());
-        buf
-    }
-
     #[test]
-    fn copy_v1_decodes_without_identity() {
-        let copy = decode_copy(&copy_bytes_v1()).expect("v1 decodes");
-        assert_eq!((copy.identity, copy.generation), (MV_CP_IDENT_NONE, 0));
-        let mut long = [0u8; 56];
-        long[..48].copy_from_slice(&copy_bytes_v1());
-        assert_eq!(decode_copy(&long), Err(DecodeError::Long));
+    fn a_48_byte_copy_record_is_refused() {
+        let mut old = copy_bytes();
+        old[4..6].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(decode_copy(&old[..48]), Err(DecodeError::Short));
+        assert_eq!(decode_copy(&old), Err(DecodeError::Version));
     }
 
     #[test]
@@ -3749,10 +3719,9 @@ mod tests {
                 (2, "copy") => match verdict_error(verdict) {
                     None => {
                         assert_eq!(read_le32(bytes, 0), MV_CP_MAGIC, "line {idx}: copy magic");
-                        assert!(
-                            [MV_CP_VERSION, MV_CP_VERSION_V1].contains(&u16::from_le_bytes(
-                                bytes[4..6].try_into().expect("ver")
-                            )),
+                        assert_eq!(
+                            u16::from_le_bytes(bytes[4..6].try_into().expect("ver")),
+                            MV_CP_VERSION,
                             "line {idx}: copy version"
                         );
                         let got = decode_copy(bytes).expect("line decodes");

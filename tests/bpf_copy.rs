@@ -212,7 +212,7 @@ fn copy_maps_match_c_geometry() {
     expected.sort_unstable();
     assert_eq!(
         names, expected,
-        "copy object must carry the 4 C maps, mv_copy_offs and the 4 shared identity maps"
+        "copy object must carry exactly the frozen maps"
     );
     for (name, map_type, key_size, value_size, max_entries) in EXPECTED_MAPS {
         let map = object

@@ -17,7 +17,6 @@
 //! existing notes channel as `preflight ...` lines. Every
 //! interpolated evidence fragment is sanitized for its sink.
 
-use crate::bpf::session::declares_copy_table;
 use crate::bpf::{SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
 use crate::capture::host::{
     HostDispatch, HostRefusal, admit_host, fix_for_host_discovery, gather_host_evidence,
@@ -789,14 +788,9 @@ fn apply_lifecycle_dma_verify(
 
 /// Live copy-offset verdict for one load target: the same resolver
 /// record's install runs, so doctor withholds available where record
-/// refuses on a pointee mismatch. Table-less (C-family) targets pass:
-/// record skips the install for them too, and their offsets come
-/// from CO-RE.
-fn copy_preflight_for(ti: i64, targets: &[LoadTarget]) -> Result<(), SessionError> {
+/// refuses on a pointee mismatch.
+fn copy_preflight_for(ti: i64) -> Result<(), SessionError> {
     if ti < 0 {
-        return Ok(());
-    }
-    if !declares_copy_table(&targets[ti as usize].elf) {
         return Ok(());
     }
     // Every refusal is the same with and without the private marker.
@@ -2333,11 +2327,7 @@ fn assess_doctor_inner(
             // mismatches, so a loaded copy row is not available
             // until the same preflight passes here.
             let res = if cap_id == CAP_COPY_ACTUAL && res.state == "loaded" {
-                apply_copy_preflight(
-                    &cap_id,
-                    res,
-                    &copy_preflight_for(target_for_cap[i], &targets),
-                )
+                apply_copy_preflight(&cap_id, res, &copy_preflight_for(target_for_cap[i]))
             } else {
                 res
             };
@@ -6991,36 +6981,12 @@ mod tests {
     }
 
     #[test]
-    fn copy_preflight_skips_table_less_targets() {
-        use crate::capture::loadcheck::LoadTarget;
-        // A C-family copy target (offsets via CO-RE, no table map)
-        // passes without touching live BTF: record skips the
-        // install for it too.
-        let elf =
-            std::fs::read(repo_root().join("tests/fixtures/elf/cp-ok.o")).expect("read cp-ok.o");
-        let targets = vec![LoadTarget {
-            kind: "copy".to_string(),
-            elf,
-            programs: Vec::new(),
-        }];
-        assert!(copy_preflight_for(0, &targets).is_ok());
-        assert!(copy_preflight_for(-1, &targets).is_ok());
-    }
-
-    #[test]
     fn copy_preflight_agrees_with_record_resolver() {
         use crate::bpf::resolve_copy_offsets;
-        use crate::capture::loadcheck::LoadTarget;
-        // The embedded Aya copy object carries the table map, so the
-        // doctor verdict is record's resolver itself: both read the
+        // The doctor verdict is record's resolver itself: both read the
         // same live BTF and must agree on every kernel.
-        let elf = std::fs::read(env!("DEP_MEMVEIL_EBPF_COPY_PATH")).expect("read copy ELF");
-        let targets = vec![LoadTarget {
-            kind: "copy".to_string(),
-            elf,
-            programs: Vec::new(),
-        }];
-        let doctor = copy_preflight_for(0, &targets);
+        assert!(copy_preflight_for(-1).is_ok());
+        let doctor = copy_preflight_for(0);
         let record = resolve_copy_offsets(true).map(|_| ());
         assert_eq!(doctor, record, "doctor and record must agree on live BTF");
     }

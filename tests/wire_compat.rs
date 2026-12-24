@@ -148,8 +148,8 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 /// and record the new C identity in the commit message.
 const ORACLE_SOURCES: [(&str, u64); 3] = [
     ("tests/native/test_attempt_decode.c", 0xd9167235f239c28b),
-    ("tests/native/test_lifecycle_decode.c", 0x99e50305740cad57),
-    ("bpf/include/memveil_events.h", 0x07b1199b59538630),
+    ("tests/native/test_lifecycle_decode.c", 0x32a7ef04f2df917f),
+    ("bpf/include/memveil_events.h", 0x41c606b9b60b41fc),
 ];
 
 /// Fail unless every pinned oracle source still hashes to its recorded value.
@@ -650,7 +650,7 @@ const ATTEMPTS_CTX: u32 = 17;
 const ATTEMPTS_PAYLOAD: u32 = 13;
 const ATTEMPTS_TCTX: u32 = 15;
 const LC_LIFECYCLE: u32 = 38;
-const LC_COPY: u32 = 52;
+const LC_COPY: u32 = 51;
 const LC_EFFECTIVE: u32 = 14;
 
 #[test]

@@ -73,10 +73,8 @@ impl MapSpec {
     }
 }
 
-/// Frozen map set per channel. The Copy row is the Aya family (the
-/// host-resolved `mv_copy_offs` table map replaces CO-RE there); the
-/// C family lives in [`expected_copy_maps_c`] and the load-time gate
-/// admits both.
+/// Frozen map set per channel. Copy reads its field offsets from the
+/// host-resolved `mv_copy_offs` table map.
 pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
     let counts = || MapSpec::named("mv_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 6);
     match channel {
@@ -86,7 +84,14 @@ pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
             MapSpec::named("mv_offsets", BPF_MAP_TYPE_ARRAY, 4, 24, 1),
         ],
         Channel::Lifecycle => {
-            let mut maps = expected_lifecycle_maps_c();
+            let mut maps = vec![
+                counts(),
+                MapSpec::named("mv_lifecycle", BPF_MAP_TYPE_RINGBUF, 0, 0, 33_554_432),
+                MapSpec::named("mv_gen_table", BPF_MAP_TYPE_HASH, 16, 8, 32768),
+                MapSpec::named("mv_gen_next", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
+                MapSpec::named("mv_lc_pending", BPF_MAP_TYPE_HASH, 32, 32, 1024),
+                MapSpec::named("mv_lc_retired", BPF_MAP_TYPE_LRU_HASH, 16, 8, 1024),
+            ];
             maps.extend(shared_identity_maps().into_iter().skip(2));
             maps
         }
@@ -104,7 +109,7 @@ pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
     }
 }
 
-/// Mapping-identity maps the Aya lifecycle and copy objects share: the
+/// Mapping-identity maps the lifecycle and copy objects share: the
 /// loader pins one instance of each into both, so the copy probe finds the
 /// generation the lifecycle probe assigned.
 pub fn shared_identity_maps() -> Vec<MapSpec> {
@@ -130,35 +135,6 @@ pub fn shared_identity_bytes() -> i64 {
             i64::from(m.max_entries) * entry
         })
         .sum()
-}
-
-/// Frozen C-family Lifecycle map set: no shared identity maps, so its
-/// generations never reach copy records.
-pub fn expected_lifecycle_maps_c() -> Vec<MapSpec> {
-    vec![
-        MapSpec::named("mv_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 6),
-        MapSpec::named("mv_lifecycle", BPF_MAP_TYPE_RINGBUF, 0, 0, 33_554_432),
-        MapSpec::named("mv_gen_table", BPF_MAP_TYPE_HASH, 16, 8, 32768),
-        MapSpec::named("mv_gen_next", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
-        MapSpec::named("mv_lc_pending", BPF_MAP_TYPE_HASH, 32, 32, 1024),
-        MapSpec::named("mv_lc_retired", BPF_MAP_TYPE_LRU_HASH, 16, 8, 1024),
-    ]
-}
-
-/// Frozen C-family Copy map set: the clang-built object resolves field
-/// offsets through loader-applied CO-RE relocations against kernel BTF
-/// (the loader performs them at `Session::load`, the same derivation
-/// the C objects always used), so it carries exactly the four maps the
-/// C source defines and no `mv_copy_offs` table map. Geometry is pinned
-/// with the same rigor as the Aya family: counts 6x8, claims 4096x16,
-/// fallback 4x8, copies ring 32 MiB.
-pub fn expected_copy_maps_c() -> Vec<MapSpec> {
-    vec![
-        MapSpec::named("mv_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 6),
-        MapSpec::named("mv_claims", BPF_MAP_TYPE_ARRAY, 4, 16, 4096),
-        MapSpec::named("mv_copy_fb", BPF_MAP_TYPE_ARRAY, 4, 8, 4),
-        MapSpec::named("mv_copies", BPF_MAP_TYPE_RINGBUF, 0, 0, 33_554_432),
-    ]
 }
 
 /// Exact-set map gate: every expected map present with its exact geometry,
@@ -204,7 +180,7 @@ pub fn check_maps(channel: Channel, actual: &[MapSpec]) -> Result<(), SessionErr
     Ok(())
 }
 
-/// Single-family load-time check against one expected set: every
+/// Load-time check against one expected set: every
 /// expected map present, no unexpected maps, non-ring geometry exact,
 /// ring type exact, ring capacity upper-bounded by the frozen size.
 /// Returns the bare reason on refusal; callers prefix the channel.
@@ -244,39 +220,7 @@ fn check_loaded_against(expected: &[MapSpec], actual: &[MapSpec]) -> Result<(), 
     Ok(())
 }
 
-/// Copy load-time check: the Aya family ([`expected_maps`]) or the C
-/// family ([`expected_copy_maps_c`]), each exact per family. A set
-/// matching neither refuses naming both family reasons, so a
-/// near-miss against either family stays diagnosable.
-fn check_copy_maps_loaded(actual: &[MapSpec]) -> Result<(), SessionError> {
-    let channel = Channel::Copy;
-    check_two_families(
-        channel,
-        &expected_maps(channel),
-        &expected_copy_maps_c(),
-        actual,
-    )
-}
-
-/// Load-time check against two exact families (Aya, C). A set matching
-/// neither refuses naming both reasons, so a near-miss stays diagnosable.
-fn check_two_families(
-    channel: Channel,
-    aya: &[MapSpec],
-    c: &[MapSpec],
-    actual: &[MapSpec],
-) -> Result<(), SessionError> {
-    let aya_err = check_loaded_against(aya, actual).err();
-    let c_err = check_loaded_against(c, actual).err();
-    match (aya_err, c_err) {
-        (None, _) | (_, None) => Ok(()),
-        (Some(aya_why), Some(c_why)) => Err(SessionError::Geometry(format!(
-            "{channel} channel: maps match neither {channel} family (Aya: {aya_why}; C: {c_why})"
-        ))),
-    }
-}
-
-/// True when both loaded objects carry the shared identity maps.
+/// True when an object declares the shared identity maps.
 pub fn has_identity_maps(actual: &[MapSpec]) -> bool {
     shared_identity_maps()
         .iter()
@@ -285,10 +229,7 @@ pub fn has_identity_maps(actual: &[MapSpec]) -> bool {
 
 /// Load-time map gate: every expected map present, no unexpected maps,
 /// non-ring geometry exact, ring type exact, ring capacity upper-bounded
-/// by the frozen size. The Copy channel admits two families: the Aya
-/// shape (5 maps with `mv_copy_offs`) and the C shape (4 maps, no
-/// `mv_copy_offs`, offsets via loader-applied CO-RE); a set matching
-/// neither refuses naming both family reasons.
+/// by the frozen size.
 ///
 /// Ring capacity is the one relaxation from [`check_maps`]: a smaller
 /// ring is legitimate once admitted (the saturation `-test` objects
@@ -302,17 +243,6 @@ pub fn has_identity_maps(actual: &[MapSpec]) -> bool {
 /// Everything else stays
 /// fail-closed with the same refusal texts as [`check_maps`].
 pub fn check_maps_loaded(channel: Channel, actual: &[MapSpec]) -> Result<(), SessionError> {
-    if channel == Channel::Copy {
-        return check_copy_maps_loaded(actual);
-    }
-    if channel == Channel::Lifecycle {
-        return check_two_families(
-            channel,
-            &expected_maps(channel),
-            &expected_lifecycle_maps_c(),
-            actual,
-        );
-    }
     let expected = expected_maps(channel);
     check_loaded_against(&expected, actual)
         .map_err(|reason| SessionError::Geometry(format!("{channel} channel: {reason}")))
@@ -404,128 +334,38 @@ mod tests {
 
     #[test]
     fn loaded_gate_refuses_missing_map() {
-        for channel in [Channel::Attempt, Channel::Lifecycle] {
-            let mut maps = expected_maps(channel);
-            let dropped = maps.pop().expect("frozen set is non-empty");
+        // Every map of every set: a copy object without its offsets table
+        // or a lifecycle object without the shared maps never loads.
+        for channel in [Channel::Attempt, Channel::Lifecycle, Channel::Copy] {
+            for dropped in expected_maps(channel) {
+                let mut maps = expected_maps(channel);
+                maps.retain(|row| row.name != dropped.name);
+                let error = check_maps_loaded(channel, &maps)
+                    .expect_err("missing map must be refused at load");
+                assert!(
+                    error
+                        .to_string()
+                        .contains(&format!("missing map {}", dropped.name)),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn loaded_copy_gate_pins_table_geometry() {
+        for (map, f) in [
+            ("mv_claims", (|row| row.value_size = 8) as fn(&mut MapSpec)),
+            ("mv_copy_fb", |row| row.max_entries = 5),
+            ("mv_counts", |row| row.max_entries = 7),
+            ("mv_copies", |row| row.map_type = BPF_MAP_TYPE_ARRAY),
+            ("mv_copy_offs", |row| row.value_size = 113),
+        ] {
+            let maps = tamper(Channel::Copy, map, f);
             let error =
-                check_maps_loaded(channel, &maps).expect_err("missing map must be refused at load");
-            assert!(error.to_string().contains(&dropped.name));
+                check_maps_loaded(Channel::Copy, &maps).expect_err("drifted row must be refused");
+            assert!(error.to_string().contains(map), "{error}");
         }
-        // Copy without `mv_claims` matches neither family: both pin it.
-        let mut maps = expected_maps(Channel::Copy);
-        maps.retain(|row| row.name != "mv_claims");
-        let error = check_maps_loaded(Channel::Copy, &maps)
-            .expect_err("copy without mv_claims must be refused at load");
-        assert!(error.to_string().contains("mv_claims"));
-    }
-
-    #[test]
-    fn loaded_copy_gate_admits_both_families() {
-        // Aya shape: the frozen 5-map set with the offsets table.
-        let aya = expected_maps(Channel::Copy);
-        check_maps_loaded(Channel::Copy, &aya).expect("aya copy shape must load");
-        // C shape: exactly the 4 C maps, no `mv_copy_offs` (field
-        // offsets arrive via loader-applied CO-RE instead).
-        let c = expected_copy_maps_c();
-        assert_eq!(c.len(), 4);
-        assert!(!c.iter().any(|row| row.name == "mv_copy_offs"));
-        check_maps_loaded(Channel::Copy, &c).expect("C copy shape must load");
-        // The shared rows pin identical geometry in both families.
-        for row in &c {
-            let a_row = aya
-                .iter()
-                .find(|a_row| a_row.name == row.name)
-                .unwrap_or_else(|| panic!("aya shape lacks the C row {}", row.name));
-            assert_eq!(
-                (row.map_type, row.key_size, row.value_size, row.max_entries),
-                (
-                    a_row.map_type,
-                    a_row.key_size,
-                    a_row.value_size,
-                    a_row.max_entries
-                ),
-                "shared row {} must pin the same geometry in both families",
-                row.name
-            );
-        }
-        // The admitted `-test` ring size loads in both families.
-        for mut maps in [aya, c] {
-            let ring = maps
-                .iter_mut()
-                .find(|row| row.name == "mv_copies")
-                .expect("copy shape carries mv_copies");
-            ring.max_entries = 4096;
-            check_maps_loaded(Channel::Copy, &maps).expect("test ring size must load");
-        }
-    }
-
-    fn tamper_c(map: &str, f: impl FnOnce(&mut MapSpec)) -> Vec<MapSpec> {
-        let mut maps = expected_copy_maps_c();
-        let row = maps
-            .iter_mut()
-            .find(|row| row.name == map)
-            .unwrap_or_else(|| panic!("no {map} C row"));
-        f(row);
-        maps
-    }
-
-    #[test]
-    fn loaded_copy_gate_pins_c_family_geometry() {
-        // Every C row is pinned with the same rigor as the Aya family:
-        // a drifted row matches neither shape and the refusal names it.
-        let maps = tamper_c("mv_claims", |row| row.value_size = 8);
-        let error = check_maps_loaded(Channel::Copy, &maps)
-            .expect_err("drifted claims row must be refused");
-        assert!(error.to_string().contains("mv_claims"));
-        let maps = tamper_c("mv_copy_fb", |row| row.max_entries = 5);
-        let error = check_maps_loaded(Channel::Copy, &maps)
-            .expect_err("drifted fallback row must be refused");
-        assert!(error.to_string().contains("mv_copy_fb"));
-        let maps = tamper_c("mv_counts", |row| row.max_entries = 7);
-        let error = check_maps_loaded(Channel::Copy, &maps)
-            .expect_err("drifted counts row must be refused");
-        assert!(error.to_string().contains("mv_counts"));
-        let maps = tamper_c("mv_copies", |row| row.map_type = BPF_MAP_TYPE_ARRAY);
-        let error =
-            check_maps_loaded(Channel::Copy, &maps).expect_err("retyped ring must be refused");
-        assert!(error.to_string().contains("mv_copies"));
-        // A fifth map is neither shape, even when it is the table map
-        // with drifted geometry (no sneaking a bad table in as C).
-        let mut maps = expected_copy_maps_c();
-        maps.push(MapSpec::named("mv_extra", BPF_MAP_TYPE_ARRAY, 4, 8, 1));
-        let error = check_maps_loaded(Channel::Copy, &maps).expect_err("extra map must refuse");
-        assert!(error.to_string().contains("mv_extra"));
-        let mut maps = expected_copy_maps_c();
-        maps.push(MapSpec::named(
-            "mv_copy_offs",
-            BPF_MAP_TYPE_ARRAY,
-            4,
-            113,
-            1,
-        ));
-        let error =
-            check_maps_loaded(Channel::Copy, &maps).expect_err("drifted table map must refuse");
-        assert!(error.to_string().contains("mv_copy_offs"));
-    }
-
-    #[test]
-    fn loaded_copy_gate_neither_shape_names_both_families() {
-        let maps = tamper_c("mv_claims", |row| row.value_size = 8);
-        let error =
-            check_maps_loaded(Channel::Copy, &maps).expect_err("neither shape must be refused");
-        let message = error.to_string();
-        assert!(
-            message.contains("neither copy family"),
-            "want the neither-family diagnostic, got: {message}"
-        );
-        assert!(
-            message.contains("Aya: ") && message.contains("C: "),
-            "want both family reasons, got: {message}"
-        );
-        assert!(
-            message.contains("mv_claims"),
-            "want the drifted map named, got: {message}"
-        );
     }
 
     #[test]

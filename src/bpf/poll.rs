@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn decode_frame_rejects_wrong_channel_bytes() {
-        // Lengths alone discriminate the channels: 98 vs 44 vs 48.
+        // Lengths alone discriminate the channels: 98 vs 44 vs 56.
         let attempt = valid_attempt();
         assert!(decode_frame(Channel::Lifecycle, &attempt).is_err());
         assert!(decode_frame(Channel::Copy, &attempt).is_err());
@@ -207,6 +207,15 @@ mod tests {
         let copy = valid_copy();
         assert!(decode_frame(Channel::Attempt, &copy).is_err());
         assert!(decode_frame(Channel::Lifecycle, &copy).is_err());
+    }
+
+    // `Session::poll` counts every refused frame as malformed.
+    #[test]
+    fn a_48_byte_copy_record_is_refused() {
+        let mut old = valid_copy();
+        put_u16(&mut old, MV_CP_OFF_VERSION, 1);
+        assert!(decode_frame(Channel::Copy, &old[..48]).is_err());
+        assert!(decode_frame(Channel::Copy, &old).is_err());
     }
 
     #[test]

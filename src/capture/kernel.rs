@@ -895,11 +895,6 @@ const BPF_FS_MAGIC: i64 = 0xcafe_4a11;
 /// Where the shared identity maps are pinned while the objects load.
 const BPF_FS_ROOT: &str = "/sys/fs/bpf";
 
-/// True when the ELF declares every shared identity map (Aya family).
-fn declares_identity_maps(elf: &[u8]) -> bool {
-    declared_map_specs(elf).is_some_and(|maps| crate::bpf::maps::has_identity_maps(&maps))
-}
-
 /// A fresh private directory on bpffs for this load, or why not. The
 /// name is per process and per call, created exclusively with mode 0700.
 fn make_pin_dir() -> Result<std::path::PathBuf, &'static str> {
@@ -1010,7 +1005,7 @@ impl ChannelSlot {
             let message = session_message_with(OP_LOAD, &e.to_string(), errno);
             return OpOut { ok: false, message };
         }
-        // Aya-family copy objects run on the host-resolved field
+        // The copy object runs on the host-resolved field
         // table: install it between load and attach so every copy
         // firing reads trusted offsets. A resolution or install
         // failure refuses loudly here, before any firing can
@@ -1018,7 +1013,7 @@ impl ChannelSlot {
         if let Err(message) = self.maybe_install_copy_table() {
             return OpOut { ok: false, message };
         }
-        // The Aya lifecycle probe trusts frozen direction
+        // The lifecycle probe trusts frozen direction
         // encodings (0/1/2): verify live kernel BTF carries them
         // between load and attach, so a renumbered
         // `dma_data_direction` refuses here instead of silently
@@ -1033,19 +1028,9 @@ impl ChannelSlot {
     }
 
     /// Resolve the copy field table from live kernel BTF and
-    /// install it for Aya-family copy sessions. Other channels,
-    /// and C-family (CO-RE) objects carrying no table map, skip
-    /// silently.
+    /// install it for copy sessions. Other channels skip silently.
     fn maybe_install_copy_table(&mut self) -> Result<(), String> {
         if Channel::from_ring(&self.ring) != Some(Channel::Copy) {
-            return Ok(());
-        }
-        if !self
-            .sess
-            .as_ref()
-            .expect("open session")
-            .has_map("mv_copy_offs")
-        {
             return Ok(());
         }
         let mut table = match resolve_copy_offsets(self.memory_encrypted) {
@@ -1053,13 +1038,7 @@ impl ChannelSlot {
             Err(e) => return Err(session_message(OP_MAP_WRITE, &e)),
         };
         // Attribution only over maps this load really shares.
-        if self.attribution
-            && self
-                .sess
-                .as_ref()
-                .expect("open session")
-                .has_identity_maps()
-        {
+        if self.attribution {
             table.flags |= memveil_ebpf_common::MV_COPY_OFFS_ATTRIBUTE;
         }
         match self
@@ -1074,11 +1053,8 @@ impl ChannelSlot {
     }
 
     /// Verify the frozen lifecycle direction encodings against live
-    /// kernel BTF. Other channels skip silently. Both object
-    /// families share one lifecycle map set, so the check cannot
-    /// tell the frozen Aya probe from a relocating C object and
-    /// verifies unconditionally: every real kernel carries 0/1/2,
-    /// and a renumbered kernel refuses loudly either way.
+    /// kernel BTF. Other channels skip silently. Every real kernel
+    /// carries 0/1/2; a renumbered kernel refuses loudly.
     fn maybe_verify_lifecycle_dirs(&self) -> Result<(), String> {
         if Channel::from_ring(&self.ring) != Some(Channel::Lifecycle) {
             return Ok(());
@@ -1684,19 +1660,14 @@ impl KernelSource for AyaKernel {
                 message: format!("{}{}", channel_tag(0), loaded.message),
             };
         }
-        // Copy records name their mapping only when both objects declare the
-        // shared identity maps and one instance is pinned into both loads.
+        // Copy records name their mapping only when one instance of the shared
+        // identity maps is pinned into both loads.
         self.attribution = Attribution::Unavailable("lifecycle or copy channel not requested");
         let mut pins = None;
         if self.ch1.present && self.ch2.present {
-            if declares_identity_maps(&self.ch1.elf) && declares_identity_maps(&self.ch2.elf) {
-                match make_pin_dir() {
-                    Ok(dir) => pins = Some(dir),
-                    Err(why) => self.attribution = Attribution::Unavailable(why),
-                }
-            } else {
-                self.attribution =
-                    Attribution::Unavailable("objects carry no shared identity maps");
+            match make_pin_dir() {
+                Ok(dir) => pins = Some(dir),
+                Err(why) => self.attribution = Attribution::Unavailable(why),
             }
         }
         self.ch1.pins = pins.clone();
@@ -3341,42 +3312,6 @@ mod tests {
             let _ = kernel.close();
             return;
         }
-        let _ = kernel.close();
-    }
-
-    #[test]
-    fn copy_load_skips_table_for_c_shape() {
-        // C-family (CO-RE) copy objects carry no table map: load
-        // succeeds without an install attempt. Guards the C flow
-        // against the Aya-only wiring above.
-        // SAFETY: pure id query.
-        if unsafe { libc::geteuid() } != 0 {
-            eprintln!("SKIP copy_load_skips_table_for_c_shape: requires root");
-            return;
-        }
-        let mut kernel = AyaKernel::with_channels(
-            elf_fixture("ok.o"),
-            "swiotlb",
-            "swiotlb_bounced",
-            Vec::new(),
-            false,
-            elf_fixture("cp-ok.o"),
-            true,
-        );
-        if !kernel.open_session().ok || !kernel.load().ok {
-            eprintln!("SKIP copy_load_skips_table_for_c_shape: load refused here");
-            let _ = kernel.close();
-            return;
-        }
-        assert!(
-            !kernel
-                .ch2
-                .sess
-                .as_ref()
-                .expect("open session")
-                .has_map("mv_copy_offs"),
-            "C-shape copy carries no table map"
-        );
         let _ = kernel.close();
     }
 

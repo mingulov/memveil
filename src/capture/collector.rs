@@ -47,10 +47,10 @@ use super::host::{
 use super::journal_capture::{JournalCapture, JournalKernel, encode_journal_control};
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::lifecycle::{
-    CP_KIND_COPY, CP_LEN, CP_LEN_V1, CP_REASON_BOUNDS, CP_REASON_LAYOUT, CP_REASON_MASK_READ,
-    CP_REASON_SHIFT, CP_REASON_SLOT_READ, DecodedCopy, DecodedLifecycle, HOOK_BOUNCE,
-    HOOK_MAP_OUTER, HOOK_MAP_OUTER_ENTER, HOOK_MAP_RESULT, HOOK_RELEASE, HOOK_SYNC_CPU,
-    HOOK_SYNC_DEVICE, HOOK_UNMAP, LC_LEN, copy_unknown_reason_name, decode_copy, decode_lifecycle,
+    CP_KIND_COPY, CP_LEN, CP_REASON_BOUNDS, CP_REASON_LAYOUT, CP_REASON_MASK_READ, CP_REASON_SHIFT,
+    CP_REASON_SLOT_READ, DecodedCopy, DecodedLifecycle, HOOK_BOUNCE, HOOK_MAP_OUTER,
+    HOOK_MAP_OUTER_ENTER, HOOK_MAP_RESULT, HOOK_RELEASE, HOOK_SYNC_CPU, HOOK_SYNC_DEVICE,
+    HOOK_UNMAP, LC_LEN, copy_unknown_reason_name, decode_copy, decode_lifecycle,
     normalize_copy_event, normalize_lifecycle_event,
 };
 use super::lifetime_resolver::{
@@ -5515,7 +5515,7 @@ impl Collector {
         if payload.len() == LC_LEN {
             return self.admit_lifecycle(payload, clock, signal, writer, deadline);
         }
-        if payload.len() == CP_LEN || payload.len() == CP_LEN_V1 {
+        if payload.len() == CP_LEN {
             return self.admit_copy(payload, clock, signal, writer, deadline);
         }
         self.rejected += 1;
@@ -18592,6 +18592,25 @@ mod tests {
         assert!(lines[1].contains("\"mapping_id\":\"gen-42\""));
         assert!(lines[0].contains("\"correlation\":\"direct\""));
         assert!(lines[1].contains("\"correlation\":\"direct\""));
+    }
+
+    #[test]
+    fn a_48_byte_copy_record_is_refused() {
+        // A payload of a size that no channel sends is one rejected record.
+        let mut old = cp_raw(2, 3, 1, 101, 1001, 4096, 4096, 0);
+        old[4..6].copy_from_slice(&1u16.to_le_bytes());
+        old.truncate(48);
+        let mut collector = Collector::new(CollectorConfig::default());
+        let verdict = collector.admit(
+            &old,
+            &mut ScriptClock::new(),
+            &mut ScriptSignal::new(),
+            &mut ScriptWriter::new(),
+            u64::MAX,
+        );
+        assert_eq!(verdict, "error-path");
+        assert_eq!(collector.rejected, 1);
+        assert_eq!(collector.persisted_copy, 0);
     }
 
     #[test]

@@ -90,8 +90,7 @@ signature text, and every frozen member must be named. A
 wrong function, a wrong attach point, a missing or extra
 hook, or a corrupted signature refuses admission before any
 probe attaches. Live signature identity rides the
-whole-BTF narrow binding plus CO-RE at load for bound
-documents; the live lane compares the same frozen
+whole-BTF narrow binding for bound documents; the live lane compares the same frozen
 signatures against the running kernel's BTF instead
 (accepting the 7.3 map shape via `signature_alt`). The
 profile text is the auditable document side of that chain,
@@ -137,19 +136,21 @@ with `slots` at byte 56; `io_tlb_slot` size 24
 (`orig_addr`@0, `alloc_size`@8, `list`@16,
 `pad_slots`@18); `device_dma_parameters` size 16
 (`max_segment_size`@0, `min_align_mask`@4);
-`device.dma_parms` at byte 632. The probes declare partial
-views of these structs and read every field through CO-RE:
-pool start, end, nslabs, and slots, then orig_addr and
-alloc_size over a relocated stride, plus dev->dma_parms and
-min_align_mask, each relocated width guarded against its
-local spelling. The direction enum resolves through BTF
-relocations (an unmapped value rides the malformed path,
-never a guessed direction); the pool span must be exactly
-nslabs slots wide or the event degrades with reason SHIFT;
+`device.dma_parms` at byte 632. The copy probe holds no
+layout of its own: the loader finds each place and width in
+the type data of the running kernel and writes them into the
+table `mv_copy_offs`. From it the probe reads pool start, end,
+nslabs and slots, then orig_addr and alloc_size over the slot
+stride, plus dev->dma_parms and min_align_mask. A place that
+is not found, or that has another width, refuses the copy
+source. The table also has the direction values (a value that
+matches none counts as malformed, never a guessed direction);
+the pool span must be exactly nslabs slots wide or the event
+degrades with reason SHIFT;
 hook argument counts verify live against the frozen
 signatures. Layout identity still rides the whole-BTF
 narrow binding, which refuses admission on any BTF change
-before load; CO-RE success alone never establishes it.
+before load; a resolved table alone never establishes it.
 
 `mv_bounce` repeats the length rule of `swiotlb_bounce`, and no type
 data states that rule. A kernel whose `io_tlb_slot` has no `pad_slots`
@@ -169,8 +170,7 @@ addresses or device names are emitted: MVLC v2 records carry
 sizes, directions, flags, and an opaque mapping generation;
 MVCP v2 records carry sizes, directions, flags, reasons, and
 the opaque generation of the mapping they belong to when the
-probe finds it. A C-family copy object emits the 48-byte MVCP
-v1 record, which carries no generation.
+probe finds it.
 
 - `swiotlb_tbl_map_single(dev, orig_addr, mapping_size,
   alloc_align_mask, dir, attrs)` returns the bounce address or the
@@ -376,10 +376,9 @@ detail unreadable: ...` without a copy channel).
   the table, so the unmap entry leaves it in `mv_unmapping`
   until release. Release clears both entries for the slot.
   Records whose mapping was made before the capture carry no
-  generation (class `miss`). Without bpffs at `/sys/fs/bpf`,
-  or with a C-family object, nothing is shared: copy and sync
-  records carry no generation, and provenance
-  `copy_attribution` says why.
+  generation (class `miss`). Without bpffs at `/sys/fs/bpf`
+  nothing is shared: copy and sync records carry no
+  generation, and provenance `copy_attribution` says why.
 - Pairing across rings: copy records and map records arrive on
   separate rings, so a copy can reach the collector before its
   map. The collector holds such a record (at most 4,096) until

@@ -346,17 +346,6 @@ pub(crate) fn declared_map_specs(elf: &[u8]) -> Option<Vec<MapSpec>> {
     Some(specs)
 }
 
-/// True when the ELF declares the host-resolved copy table map
-/// (`mv_copy_offs`): the Aya copy family, whose record path
-/// resolves and installs the table between load and attach. The
-/// loader creates exactly the declared maps and the load gate
-/// enforces the exact family set, so declared presence matches
-/// the live `has_map` record checks. Unparseable objects report
-/// false; the loader judges them.
-pub(crate) fn declares_copy_table(elf: &[u8]) -> bool {
-    declared_map_specs(elf).is_some_and(|specs| specs.iter().any(|row| row.name == MAP_COPY_OFFS))
-}
-
 /// Host page size in bytes; 4096 when the query fails.
 pub(crate) fn host_page_size() -> u32 {
     // SAFETY: sysconf with a valid name; -1 means unknown.
@@ -405,15 +394,15 @@ pub(crate) fn max_frozen_ring_bytes() -> u32 {
 
 /// Pre-load map gate: the declared geometry must already satisfy
 /// the load-time rule ([`check_maps_loaded`]: rings upper-bounded
-/// so smaller admitted rings pass, both copy families admitted),
-/// before the loader allocates. No separate effective-size rule:
-/// the load-time rule bounds every declared ring by the frozen
-/// ceiling, every frozen ceiling is pow2 x page, and rounding a
-/// sub-ceiling declaration up to pow2 x page cannot cross the
-/// ceiling — so any declaration passing here also fits after the
-/// loader's rounding, and a second loop could never fire. The
-/// live read-back gate after loading stays. Diagnostic replays
-/// share this exact rule through [`check_replay_maps`].
+/// so smaller admitted rings pass), before the loader allocates.
+/// No separate effective-size rule: the load-time rule bounds
+/// every declared ring by the frozen ceiling, every frozen ceiling
+/// is pow2 x page, and rounding a sub-ceiling declaration up to
+/// pow2 x page cannot cross the ceiling, so any declaration passing
+/// here also fits after the loader's rounding, and a second loop
+/// could never fire. The live read-back gate after loading stays.
+/// Diagnostic replays share this exact rule through
+/// [`check_replay_maps`].
 pub(crate) fn check_declared_maps(
     channel: Channel,
     declared: &[MapSpec],
@@ -707,11 +696,6 @@ impl Session {
         self.pin_dir = dir;
     }
 
-    /// True when the loaded object carries every shared identity map.
-    pub fn has_identity_maps(&self) -> bool {
-        SHARED_IDENTITY_MAPS.iter().all(|name| self.has_map(name))
-    }
-
     /// This session's channel.
     pub fn channel(&self) -> Channel {
         self.channel
@@ -989,14 +973,6 @@ impl Session {
     }
 
     /// Live geometry of one map.
-    /// True when the loaded object carries the named map. Tells
-    /// Aya-family copy objects (host-resolved table map) from
-    /// C-family ones (CO-RE, no table map) after the load gate
-    /// admitted either shape.
-    pub fn has_map(&self, name: &str) -> bool {
-        self.bpf.as_ref().is_some_and(|bpf| bpf.map(name).is_some())
-    }
-
     pub fn map_info(&self, name: &str) -> Result<MapGeometry, SessionError> {
         if self.closed {
             return Err(SessionError::NotOpen("session not open".to_owned()));
@@ -2042,48 +2018,21 @@ mod tests {
     }
 
     #[test]
-    fn declared_gate_admits_both_copy_families() {
-        // Aya shape (5 maps with the offsets table) and C shape
-        // (4 maps, offsets via CO-RE) both pre-pass, including at
-        // the admitted `-test` ring size.
-        let aya = expected_maps(Channel::Copy);
-        check_declared_maps(Channel::Copy, &aya).expect("aya shape must pre-pass");
-        let c = crate::bpf::maps::expected_copy_maps_c();
-        check_declared_maps(Channel::Copy, &c).expect("C shape must pre-pass");
-        for mut maps in [aya, c] {
-            let ring = maps
-                .iter_mut()
-                .find(|row| row.name == "mv_copies")
-                .expect("copy shape carries mv_copies");
-            ring.max_entries = 4096;
-            check_declared_maps(Channel::Copy, &maps).expect("test ring size must pre-pass");
+    fn declared_gate_refuses_half_the_shared_maps() {
+        // One shared map missing, or with another geometry, never pre-passes.
+        for channel in [Channel::Lifecycle, Channel::Copy] {
+            let mut maps = expected_maps(channel);
+            check_declared_maps(channel, &maps).expect("frozen set");
+            maps.retain(|m| m.name != "mv_unmapping");
+            assert!(check_declared_maps(channel, &maps).is_err());
+            let mut maps = expected_maps(channel);
+            maps.iter_mut()
+                .find(|m| m.name == "mv_premap")
+                .expect("premap")
+                .max_entries = 1024;
+            let err = check_declared_maps(channel, &maps).expect_err("geometry");
+            assert!(err.to_string().contains("mv_premap"), "{err}");
         }
-    }
-
-    #[test]
-    fn lifecycle_gate_admits_both_families_and_no_mix() {
-        let aya = expected_maps(Channel::Lifecycle);
-        check_declared_maps(Channel::Lifecycle, &aya).expect("aya shape");
-        let c = crate::bpf::maps::expected_lifecycle_maps_c();
-        check_declared_maps(Channel::Lifecycle, &c).expect("C shape");
-        // Half the shared maps, or a shared map with other geometry, is neither.
-        let half: Vec<_> = aya
-            .iter()
-            .filter(|m| m.name != "mv_unmapping")
-            .cloned()
-            .collect();
-        assert!(check_declared_maps(Channel::Lifecycle, &half).is_err());
-        let mut wrong = aya.clone();
-        wrong
-            .iter_mut()
-            .find(|m| m.name == "mv_premap")
-            .expect("premap")
-            .max_entries = 1024;
-        let err = check_declared_maps(Channel::Lifecycle, &wrong).expect_err("geometry");
-        assert!(
-            err.to_string().contains("neither lifecycle family"),
-            "{err}"
-        );
     }
 
     #[test]
@@ -2109,8 +2058,8 @@ mod tests {
     #[test]
     fn declared_specs_match_frozen_objects() {
         // The linked objects declare exactly the frozen geometry:
-        // every embedded channel pre-passes, and the C-family
-        // fixture pre-passes as the copy channel's second family.
+        // every embedded channel pre-passes. A copy object that
+        // lacks the offsets table does not.
         // Unprivileged: parse only, no syscalls but sysconf.
         for (channel, var) in [
             (Channel::Attempt, env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH")),
@@ -2126,7 +2075,9 @@ mod tests {
         let cp = std::fs::read(dir.join("cp-ok.o")).expect("read cp-ok.o");
         let declared = declared_map_specs(&cp).expect("cp-ok.o must parse");
         assert_eq!(declared.len(), 4);
-        check_declared_maps(Channel::Copy, &declared).expect("C copy shape must pre-pass");
+        let error = check_declared_maps(Channel::Copy, &declared)
+            .expect_err("a copy object without its table must refuse");
+        assert!(error.to_string().contains("mv_copy_offs"), "{error}");
         assert!(declared_map_specs(b"not an elf").is_none());
     }
 
@@ -2150,14 +2101,6 @@ mod tests {
                     spec.map_type
                 );
             }
-        }
-        for spec in crate::bpf::maps::expected_copy_maps_c() {
-            assert!(
-                admitted(spec.map_type),
-                "C copy map {} has type {} outside the info gate",
-                spec.name,
-                spec.map_type
-            );
         }
         for (channel, var) in [
             (Channel::Attempt, env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH")),
@@ -2527,25 +2470,8 @@ mod tests {
         for channel in [Channel::Attempt, Channel::Lifecycle, Channel::Copy] {
             assert!(replay_rings_fit(&expected_maps(channel)));
         }
-        assert!(replay_rings_fit(&crate::bpf::maps::expected_copy_maps_c()));
         let maps = with_ring(Channel::Attempt, "mv_attempts", 2_147_483_648);
         assert!(!replay_rings_fit(&maps));
-    }
-
-    #[test]
-    fn declares_copy_table_matches_family() {
-        // The embedded Aya copy object declares the host-resolved
-        // table; the attempt object, the C-family copy fixture
-        // (offsets via CO-RE), and garbage do not.
-        let copy = std::fs::read(env!("DEP_MEMVEIL_EBPF_COPY_PATH")).expect("read copy ELF");
-        assert!(declares_copy_table(&copy));
-        let attempt =
-            std::fs::read(env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH")).expect("read attempt ELF");
-        assert!(!declares_copy_table(&attempt));
-        let dir = crate::platform::test_support::repo_root().join("tests/fixtures/elf");
-        let cp = std::fs::read(dir.join("cp-ok.o")).expect("read cp-ok.o");
-        assert!(!declares_copy_table(&cp));
-        assert!(!declares_copy_table(b"not an elf"));
     }
 
     #[test]
@@ -3043,7 +2969,6 @@ mod tests {
         // carry passes through byte-identical, so sanitizing
         // those sites changes no honest refusal.
         use crate::bpf::attach::expected_programs;
-        use crate::bpf::maps::expected_copy_maps_c;
         for channel in [Channel::Attempt, Channel::Lifecycle, Channel::Copy] {
             for row in expected_maps(channel) {
                 assert_eq!(refusal_name(&row.name), row.name);
@@ -3051,9 +2976,6 @@ mod tests {
             for spec in expected_programs(channel) {
                 assert_eq!(refusal_name(&spec.name), spec.name);
             }
-        }
-        for row in expected_copy_maps_c() {
-            assert_eq!(refusal_name(&row.name), row.name);
         }
     }
 

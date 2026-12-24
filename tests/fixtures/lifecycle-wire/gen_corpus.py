@@ -11,8 +11,7 @@ lifecycle OK fields: kind=N ok=N skip=N dir=N seq=N ktime=N size=N
     gen=N (MVLC v2, 44 bytes; experimental v1 wire discontinued)
 copy OK fields: kind=N todevice=N known=N clamped=N earlyzero=N
     offsetpast=N privatepool=N dir=N reason=N seq=N ktime=N
-    requested=N effective=N ident=N gen=N (MVCP v2, 56 bytes; the
-    48-byte v1 a C-family object emits decodes with ident=0 gen=0)
+    requested=N effective=N ident=N gen=N (MVCP v2, 56 bytes)
 effective vectors always carry verdict OK with fields:
     effective=N clamped=N earlyzero=N offsetpast=N
 
@@ -67,13 +66,6 @@ def cp_raw(kind=2, flags=3, dir=1, seq=3, ktime=4, requested=4096,
                       dir, seq, ktime, requested, effective,
                       reason, ident, gen)
     assert len(raw) == 56, len(raw)
-    return raw
-
-
-def cp_raw_v1(**kw):
-    """48-byte MVCP v1 record a C-family object emits (no identity)."""
-    raw = cp_raw(version=1, **kw)[:46] + b"\0\0"
-    assert len(raw) == 48, len(raw)
     return raw
 
 
@@ -302,14 +294,9 @@ def build_vectors():
            size=4096, gen=42)
 
     # --- effective-rule vectors: (size, off, alloc, valid) -> out ---
-    # --- copy v1 (C family) and mapping identity ---
-    cp_vec(cp_raw_v1(), "OK",
-           kind=2, todevice=1, known=1, clamped=0, earlyzero=0,
-           offsetpast=0, privatepool=0,
-           dir=1, reason=0, seq=3, ktime=4, requested=4096,
-           effective=1024, ident=0, gen=0)
-    cp_vec(cp_raw_v1()[:47], "PAY_SHORT")
-    cp_vec(cp_raw_v1() + b"\0", "PAY_LONG")
+    # --- retired 48-byte copy v1, then mapping identity ---
+    cp_vec(cp_raw(version=1)[:48], "PAY_SHORT")
+    cp_vec(cp_raw(version=1), "PAY_VERSION")
     cp_vec(cp_raw(ident=1, gen=7), "OK",
            kind=2, todevice=1, known=1, clamped=0, earlyzero=0,
            offsetpast=0, privatepool=0,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Lifecycle/copy wire decode, Event mapping, and the ledger.
 //!
-//! Decodes the 44-byte MVLC v2 and 48-byte MVCP v1 records produced
+//! Decodes the 44-byte MVLC v2 and 56-byte MVCP v2 records produced
 //! by the swiotlb lifecycle and copy probes. Byte layout, check
 //! order, and reason vocabulary mirror
 //! `bpf/include/memveil_events.h`. Wire decoding delegates to the
@@ -12,8 +12,8 @@
 //! MVLC v2 carries an opaque mapping generation (0 = unknown);
 //! the ledger pairs map/unmap only on nonzero generations and
 //! reports lifetimes as eligible-but-incomplete after misses,
-//! loss, or an invalid epoch. MVCP carries no identity: copy
-//! and sync records never pair.
+//! loss, or an invalid epoch. MVCP carries the generation of the
+//! mapping when the probe found it.
 
 use crate::capture::normalize::{DecodeError, NormalizeError};
 use crate::model::event::Event;
@@ -23,8 +23,6 @@ use crate::model::validate::{ValidationError, checked_add, format_u64};
 pub const LC_LEN: usize = 44;
 /// MVCP v2 record length in bytes.
 pub const CP_LEN: usize = 56;
-/// MVCP v1 record length: what a C-family copy object emits.
-pub const CP_LEN_V1: usize = 48;
 
 /// Frozen probe hook identities shared by normalization,
 /// registry admission, and session capabilities: one definition
@@ -46,7 +44,7 @@ pub const HOOK_RELEASE: &str = "fentry:swiotlb_release_slots";
 pub const HOOK_SYNC_DEVICE: &str = "fentry:__swiotlb_sync_single_for_device";
 /// Sync-for-cpu probe hook identity.
 pub const HOOK_SYNC_CPU: &str = "fentry:__swiotlb_sync_single_for_cpu";
-/// Recovery hook for a missed bounce entry. MVCP v1 lacks a per-row
+/// Recovery hook for a missed bounce entry. MVCP lacks a per-row
 /// discriminator, so both emissions retain the original family label.
 pub const HOOK_BOUNCE_EXIT: &str = "fexit:swiotlb_bounce";
 /// Bounce-copy probe family label.
@@ -630,34 +628,9 @@ mod tests {
         effective: u64,
         reason: u16,
     ) -> Vec<u8> {
-        let mut out = cp_raw_v1(kind, flags, dir, seq, ktime, requested, effective, reason);
-        out[4..6].copy_from_slice(&2u16.to_le_bytes());
-        out.extend_from_slice(&[0u8; 8]);
-        out
-    }
-
-    /// The same record with a mapping identity class and generation.
-    fn with_ident(mut raw: Vec<u8>, ident: u16, generation: u64) -> Vec<u8> {
-        raw[46..48].copy_from_slice(&ident.to_le_bytes());
-        raw[48..56].copy_from_slice(&generation.to_le_bytes());
-        raw
-    }
-
-    /// The 48-byte v1 record a C-family copy object emits.
-    #[allow(clippy::too_many_arguments)]
-    fn cp_raw_v1(
-        kind: u16,
-        flags: u16,
-        dir: u16,
-        seq: u64,
-        ktime: u64,
-        requested: u64,
-        effective: u64,
-        reason: u16,
-    ) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&0x5043_564Du32.to_le_bytes());
-        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
         out.extend_from_slice(&kind.to_le_bytes());
         out.extend_from_slice(&flags.to_le_bytes());
         out.extend_from_slice(&dir.to_le_bytes());
@@ -666,8 +639,15 @@ mod tests {
         out.extend_from_slice(&requested.to_le_bytes());
         out.extend_from_slice(&effective.to_le_bytes());
         out.extend_from_slice(&reason.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&[0u8; 10]);
         out
+    }
+
+    /// The same record with a mapping identity class and generation.
+    fn with_ident(mut raw: Vec<u8>, ident: u16, generation: u64) -> Vec<u8> {
+        raw[46..48].copy_from_slice(&ident.to_le_bytes());
+        raw[48..56].copy_from_slice(&generation.to_le_bytes());
+        raw
     }
 
     fn expect_lc(raw: &[u8], want: &str) {
@@ -686,7 +666,6 @@ mod tests {
     fn wire_lengths() {
         assert_eq!(LC_LEN, 44);
         assert_eq!(CP_LEN, 56);
-        assert_eq!(CP_LEN_V1, 48);
     }
 
     #[test]
@@ -779,11 +758,6 @@ mod tests {
         bad[4] = 3;
         expect_cp(&bad, "PAY_VERSION");
         expect_cp(&good[..55], "PAY_SHORT");
-        let v1 = cp_raw_v1(2, 2, 1, 1, 1, 8, 8, 0);
-        expect_cp(&v1[..47], "PAY_SHORT");
-        let mut long = v1.clone();
-        long.push(0);
-        expect_cp(&long, "PAY_LONG");
         expect_cp(&with_ident(good.clone(), 1, 0), "PAY_RANGE");
         // In-map copies go toward the device: a direction-2 one is malformed.
         expect_cp(
@@ -1348,9 +1322,6 @@ mod tests {
         let miss = with_ident(cp_raw(2, 3, 1, 7, 8, 4096, 4096, 0), 4, 0);
         let ev = normalize_copy_event(&decode_copy(&miss).unwrap()).unwrap();
         assert!(!ev.copy.has_mapping_id);
-        let v1 = cp_raw_v1(2, 3, 1, 7, 8, 4096, 4096, 0);
-        let ev = normalize_copy_event(&decode_copy(&v1).unwrap()).unwrap();
-        assert!(ev.copy.wire && !ev.copy.has_mapping_id);
     }
 
     #[test]
