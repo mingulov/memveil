@@ -33,9 +33,13 @@ NEEDS_ROOT = re.compile(
 BOOT_TIMEOUT = 480
 GUEST = """
 export TMPDIR=/tmp HOME=/root
-while sleep 0.05; do
-    dd if=/dev/%(disk)s of=/dev/null bs=64k count=4 iflag=direct 2>/dev/null
-done &
+# Not dd: the one of Ubuntu 26.04 cannot read with iflag=direct.
+python3 -c '
+import mmap, os, time
+disk = os.open("/dev/%(disk)s", os.O_RDONLY | os.O_DIRECT)
+page = mmap.mmap(-1, 1 << 18)
+while os.preadv(disk, [page], 0):
+    time.sleep(0.05)' &
 %(runs)s
 kill %%1
 """

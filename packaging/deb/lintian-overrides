@@ -15,6 +15,7 @@ memveil: binary-from-other-architecture [usr/lib/memveil/loss_check.bpf.o]
 # Both formats ship identical pages from the same generators;
 # compressing only the .deb side would break that identity.
 memveil: uncompressed-manual-page [usr/share/man/man1/memveil.1]
+memveil: uncompressed-manual-page [usr/share/man/man1/memveil-shared.1]
 memveil: uncompressed-manual-page [usr/share/man/man1/memveil-record.1]
 memveil: uncompressed-manual-page [usr/share/man/man1/memveil-report.1]
 memveil: uncompressed-manual-page [usr/share/man/man1/memveil-compare.1]

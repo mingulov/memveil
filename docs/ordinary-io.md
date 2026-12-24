@@ -95,7 +95,8 @@ If it refuses, do not interpret a missing capture as a negative result.
 
 Start the second recording, and read the file in another terminal as soon as
 `record` prints `ready`. `iflag=direct` reads from the disk and not from the
-page cache.
+page cache. If `dd` answers `Invalid input`, as the one of Ubuntu 26.04 can, use
+`gnudd` in its place.
 
 ```sh
 ./bin/memveil record --profiles-dir "$profiles" --profile "$profile" --capability "$caps" \
