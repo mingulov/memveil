@@ -131,4 +131,4 @@ Read the per-source reasons; do not turn an unavailable channel into zero.
 For DMA and virtio, see the [ordinary I/O guide](ordinary-io.md).
 An observed queue generation differs from a use window and a use-hook call. A result from an
 ordinary guest says nothing about a confidential one. Consult the [support table](support.md)
-before attempting a live journal, object-lifetime or guest-interface source.
+before attempting a live object-lifetime or guest-interface source.

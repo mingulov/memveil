@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Offline journal timing through the public report command.
+//! Offline conversion timing through the public report command.
 
 use memveil::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_SHARE};
 use memveil::capture::lifetimes::{
@@ -29,91 +29,16 @@ fn output(out: Output, exit: i32) -> String {
 }
 
 #[test]
-fn verified_matched_wrapper_timing_is_not_a_state_measurement() {
-    let body = output(report("tests/fixtures/journal/success", &[]), 0);
-    assert!(body.contains("\"kind\":\"conversion-timing\""));
-    assert!(body.contains("\"experimental\":true"));
-    assert!(body.contains("\"synthetic\":true"));
-    assert!(body.contains("\"integrity\":\"verified\""));
-    assert!(
-        body.contains("\"direction\":\"decrypt\",\"native_outcome\":\"success\",\"samples\":\"1\"")
-    );
-    assert!(body.contains("\"min_ns\":\"90\",\"max_ns\":\"90\""));
-    assert!(body.contains("\"p95_ns\":{\"lower\":\"90\",\"upper\":\"90\"}"));
-    assert!(body.contains(r#""requested_pages_band":"1","samples":"1""#));
-    assert!(!body.contains("operation_token"));
-    assert!(!body.contains("shared_bytes"));
-
-    // Journal-only legacy verdict/exit and the rendered rows are
-    // unchanged; it does not select a typed exposure timing scope.
-    let strict = output(report("tests/fixtures/journal/success", &["--strict"]), 4);
-    assert_eq!(strict, body);
-}
-
-#[test]
-fn invalid_native_page_count_remains_an_unknown_requested_size() {
-    let body = output(report("tests/fixtures/journal/invalid-pages", &[]), 0);
-    assert!(body.contains(r#""requested_pages_band":"unknown","samples":"1""#));
-    assert!(!body.contains(r#""requested_pages_band":"0""#));
-}
-
-#[test]
-fn checkpoint_keeps_timing_but_never_terminal_censoring() {
-    let body = output(
-        report(
-            "tests/fixtures/journal/open-checkpoint",
-            &["--allow-partial"],
-        ),
-        4,
-    );
-    assert!(body.contains("\"integrity\":\"checkpoint_prefix\""));
-    assert!(body.contains("\"pair_accounting\":\"open-prefix-not-terminal\""));
-    assert!(body.contains("\"verified_events\":\"1\""));
-    assert!(body.contains("\"censored_operations\":null"));
-    assert!(body.contains("\"samples\":\"1\""));
-}
-
-#[test]
-fn mixed_capture_uses_only_journal_pairs_and_whole_capture_integrity() {
-    let body = output(
-        report("tests/fixtures/reader/lifetimes-combined-040-a", &[]),
-        0,
-    );
-    assert!(body.contains("\"verified_events\":\"4\""));
-    let (main_groups, size_groups) = body.split_once(r#","requested_size_bands":"#).unwrap();
-    assert_eq!(main_groups.matches(r#""samples":"1""#).count(), 1);
-    assert_eq!(
-        size_groups.matches(r#""requested_pages_band":"1""#).count(),
-        1
-    );
-    assert!(!body.contains("sharing-census"));
-}
-
-#[test]
-fn non_journal_capture_cannot_be_a_measured_zero() {
+fn a_recording_without_lifetimes_cannot_be_a_measured_zero() {
     let out = report("tests/fixtures/attempts", &[]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("requires a conversion journal"));
-}
-
-#[test]
-fn encrypt_pair_does_not_require_a_known_prior_region() {
-    let body = output(report("tests/fixtures/journal/orphan-encrypt", &[]), 0);
-    assert!(body.contains("\"matched_operations\":\"1\""));
-    assert!(body.contains("\"unmatched_exits\":\"0\""));
-    assert!(
-        body.contains("\"direction\":\"encrypt\",\"native_outcome\":\"success\",\"samples\":\"1\"")
-    );
-    assert_eq!(body.matches("\"p95_ns\":null").count(), 3);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("requires an object-lifetimes source"));
 }
 
 #[test]
 fn scope_rejects_an_ordinary_only_option_without_ignoring_it() {
-    let out = report(
-        "tests/fixtures/journal/success",
-        &["--long-lived-after", "1s"],
-    );
+    let out = report("tests/fixtures/attempts", &["--long-lived-after", "1s"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be combined"));
@@ -196,6 +121,30 @@ fn verified_retained_rows_need_direct_wrapper_evidence_for_lifetime_widths() {
     session.commitment.version = "3".to_string();
     let canonical = canonical_commitment(&session).expect("encode synthetic binding");
     session.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+    let whole = session.clone();
+    session.finalized = false;
+    session.has_end_reason = true;
+    session.end_reason = "checkpoint".to_string();
+    session.has_checkpoint_generation = true;
+    session.checkpoint_generation = 1;
+    let canonical = canonical_commitment(&session).expect("encode checkpoint binding");
+    session.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+    let text = encode_session(&session).expect("encode checkpoint session");
+    let open = dir.with_extension("open");
+    std::fs::create_dir(&open).expect("checkpoint directory");
+    std::fs::copy(dir.join("events.ndjson"), open.join("events.ndjson")).expect("copy events");
+    std::fs::write(open.join("checkpoint.json"), text).expect("write checkpoint");
+    session = whole;
+    let prefix = output(report(open.to_str().unwrap(), &["--allow-partial"]), 4);
+    assert!(
+        prefix.contains(r#""integrity":"checkpoint_prefix""#),
+        "{prefix}"
+    );
+    assert!(
+        prefix.contains(r#""pair_accounting":"open-prefix-not-terminal""#),
+        "{prefix}"
+    );
+    std::fs::remove_dir_all(&open).expect("remove checkpoint");
     let finalized = writer.finalize(
         encode_session(&session)
             .expect("encode control session")

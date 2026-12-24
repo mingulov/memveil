@@ -19,8 +19,6 @@ pub const REPORT_SCHEMA_VERSION: &str = "0.1.4";
 pub const POLICY_REPORT_SCHEMA_VERSION: &str = "0.3.0";
 /// Exposure summaries with measured values and coverage.
 pub const OBSERVATION_REPORT_SCHEMA_VERSION: &str = "0.4.0";
-/// Journal report schema version stamped on journal JSON documents.
-pub const JOURNAL_REPORT_SCHEMA_VERSION: &str = "0.2.0";
 
 /// Echoed session environment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -100,8 +98,6 @@ pub struct Report {
     pub q_aggregate: Channel,
     /// Correlation quality channel.
     pub q_correlation: Channel,
-    /// False only in the journal report of a recording with other sources.
-    pub has_corr_relations: bool,
     /// Mapping-release relation channel.
     pub q_corr_mapping: Channel,
     /// Copy-attribution relation channel.
@@ -178,7 +174,6 @@ impl Default for Report {
             q_detail: Channel::default(),
             q_aggregate: Channel::default(),
             q_correlation: Channel::default(),
-            has_corr_relations: false,
             q_corr_mapping: Channel::default(),
             q_corr_copy: Channel::default(),
             q_corr_sync: Channel::default(),
@@ -499,7 +494,6 @@ mod tests {
         assert_eq!(r.window_end_ns, 0);
         assert!(r.devices.is_empty());
         assert!(r.caps.is_empty());
-        assert!(!r.has_corr_relations);
         assert!(r.metrics.is_empty());
         assert!(r.findings.is_empty());
         assert!(r.limitations.is_empty());

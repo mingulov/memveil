@@ -7,7 +7,7 @@
       "id": "6.0",
       "release": "6.0.19-060019-generic",
       "probe_load": {
-        "loaded": 36,
+        "loaded": 32,
         "absent": [
           "copy mv_sync_cpu",
           "copy mv_sync_device",
@@ -35,7 +35,7 @@
       "id": "6.1",
       "release": "6.1.195-0601195-generic",
       "probe_load": {
-        "loaded": 36,
+        "loaded": 32,
         "absent": [
           "copy mv_sync_cpu",
           "copy mv_sync_device",
@@ -62,7 +62,7 @@
       "id": "6.6",
       "release": "6.6.160-0606160-generic",
       "probe_load": {
-        "loaded": 37,
+        "loaded": 33,
         "absent": [
           "copy mv_sync_cpu",
           "copy mv_sync_device",
@@ -88,7 +88,7 @@
       "id": "6.11",
       "release": "6.11.11-061111-generic",
       "probe_load": {
-        "loaded": 42,
+        "loaded": 38,
         "absent": [
           "dma mv_dm_map_phys_enter",
           "dma mv_dm_map_phys_exit",
@@ -109,7 +109,7 @@
       "id": "6.12",
       "release": "6.12.120-0612120-generic",
       "probe_load": {
-        "loaded": 42,
+        "loaded": 38,
         "absent": [
           "dma mv_dm_map_phys_enter",
           "dma mv_dm_map_phys_exit",
@@ -139,7 +139,7 @@
       "id": "6.18",
       "release": "6.18.70-061870-generic",
       "probe_load": {
-        "loaded": 45,
+        "loaded": 41,
         "absent": [],
         "differs": []
       },
@@ -155,7 +155,7 @@
       "id": "7.0",
       "release": "7.0.14-070014-generic",
       "probe_load": {
-        "loaded": 45,
+        "loaded": 41,
         "absent": [],
         "differs": []
       },
@@ -172,7 +172,7 @@
       "id": "7.2",
       "release": "7.2.10-070210-generic",
       "probe_load": {
-        "loaded": 45,
+        "loaded": 41,
         "absent": [],
         "differs": []
       },
@@ -188,7 +188,7 @@
       "id": "7.3",
       "release": "7.3.10-070310-generic",
       "probe_load": {
-        "loaded": 45,
+        "loaded": 41,
         "absent": [],
         "differs": []
       },
@@ -204,7 +204,7 @@
       "id": "7.4",
       "release": "7.4.0-070400-generic",
       "probe_load": {
-        "loaded": 45,
+        "loaded": 41,
         "absent": [],
         "differs": []
       },
@@ -232,7 +232,7 @@
       "id": "el9",
       "release": "5.14.0-611.55.1.el9_7.x86_64",
       "probe_load": {
-        "loaded": 66,
+        "loaded": 38,
         "absent": [
           "dma mv_dm_map_phys_enter",
           "dma mv_dm_map_phys_exit",
@@ -250,7 +250,7 @@
       "id": "el10",
       "release": "6.12.0-124.56.5.el10_1.x86_64",
       "probe_load": {
-        "loaded": 66,
+        "loaded": 38,
         "absent": [
           "dma mv_dm_map_phys_enter",
           "dma mv_dm_map_phys_exit",

@@ -18,10 +18,9 @@ name it and the last release that reads it, and the reader
 refuses it with exit 2. A version is never reinterpreted, and
 no schema number may be reused.
 
-The current release reads sessions 0.1.7, 0.2.0, 0.3.2,
-0.3.3 and 0.3.4, events 0.1.2, 0.2.0 and 0.3.0, and
-profiles 0.1.3. Session/event/report 0.2.0 are the conversion
-journal line. See the [integrity/recovery contract](capture-integrity.md)
+The current release reads sessions 0.1.7, 0.3.2
+and 0.3.4, events 0.1.2 and 0.3.0, and
+profiles 0.1.3. See the [integrity/recovery contract](capture-integrity.md)
 for the normal/strict exit table.
 
 A test reads one capture for each accepted session version and one with

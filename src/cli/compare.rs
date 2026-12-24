@@ -10,23 +10,14 @@
 //! comparator lane emits. Capability ids, the composition
 //! rules, and the exits follow the frozen exposure catalog
 //! (`profiles/exposure/catalog.json`); unknown names and
-//! empty items refuse; unwired planned and journal channels
-//! parse but refuse as channel-less until their collection
-//! adapter ships.
-//! The frozen journal admission codes (`journal_profile_not_admitted`
-//! and its siblings) answer at the admission points (record, top,
-//! doctor); this pure selection stage keeps its own frozen
-//! channel-less code, pinned by the CLI fixtures.
+//! empty items refuse.
 //!
 //! Selection rules: an absent list selects the default
 //! attempt channel; the sole item `all` expands to the
-//! three ordinary channels and never implies an opt-in
-//! journal channel; splitting is strict, so a spaced item
+//! three ordinary channels; splitting is strict, so a spaced item
 //! is unknown; duplicates collapse with the first
-//! occurrence winning; an ordinary channel without the
-//! attempt channel refuses; and a device filter refuses
-//! journal selections because filtering cannot hide global
-//! conversion evidence. Any ordinary channel keeps the
+//! occurrence winning; and an ordinary channel without the
+//! attempt channel refuses. Any ordinary channel keeps the
 //! attempt dependency.
 //!
 //! Exit precedence: invalid input (2) beats missing
@@ -51,7 +42,7 @@ use crate::analysis::exposure_compare::{
 use crate::cli::report::{sanitize_diagnostic, write_stderr};
 use crate::model::exposure::{
     COMPATIBILITIES, DEFAULT_CAPABILITY, ORDINARY_CAPABILITIES, POLICY_MAX_ID_LEN, is_id,
-    is_journal_capability, is_ordinary_capability, split_capability_items,
+    is_ordinary_capability, split_capability_items,
 };
 use crate::platform::policy_reader::parse_decimal_u64;
 use crate::platform::stdout::write_stdout;
@@ -176,14 +167,8 @@ fn parse_refusal(reason: &str) -> SelectionOutcome {
 /// Resolve a capability-list request to its stage outcome.
 ///
 /// Check order is fixed: list shape and names first, the
-/// attempt-base rule, the device value, then
-/// the device combination. A parsed journal or unwired
-/// planned selection reports its ids and hook dependency
-/// with the frozen channel-less refusal
-/// (`no-record-channel`); a clean ordinary or shipped
-/// exposure selection exits 0. Admission points translate
-/// a conversion-journal selection to
-/// `journal_profile_not_admitted`.
+/// attempt-base rule, then the device value. A clean
+/// selection exits 0.
 pub fn resolve_cli_selection(request: &SelectionRequest) -> SelectionOutcome {
     let ids: Vec<String> = match request.capabilities.as_deref() {
         None => vec![DEFAULT_CAPABILITY.to_string()],
@@ -212,34 +197,19 @@ pub fn resolve_cli_selection(request: &SelectionRequest) -> SelectionOutcome {
         }
     };
     let has_ordinary = ids.iter().any(|id| is_ordinary_capability(id));
-    let has_journal = ids.iter().any(|id| is_journal_capability(id));
     if has_ordinary && !ids.iter().any(|id| id == DEFAULT_CAPABILITY) {
         return parse_refusal("attempt-trace-required");
     }
-    if let Some(device) = request.device.as_deref() {
-        if device.is_empty() || device.chars().count() > MAX_DEVICE_CHARS {
-            return parse_refusal("invalid-device");
-        }
-        if has_journal {
-            return parse_refusal("device-hides-global-evidence");
-        }
-    }
-    let hook = has_ordinary;
-    // Journal ids parse and refuse channel-less.
-    if has_journal {
-        return SelectionOutcome {
-            exit: EXIT_REFUSAL,
-            reason: Some("no-record-channel".to_string()),
-            selected: ids,
-            requires_attempt_hook: hook,
-            device: request.device.clone(),
-        };
+    if let Some(device) = request.device.as_deref()
+        && (device.is_empty() || device.chars().count() > MAX_DEVICE_CHARS)
+    {
+        return parse_refusal("invalid-device");
     }
     SelectionOutcome {
         exit: EXIT_OK,
         reason: None,
         selected: ids,
-        requires_attempt_hook: hook,
+        requires_attempt_hook: has_ordinary,
         device: request.device.clone(),
     }
 }

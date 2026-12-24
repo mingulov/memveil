@@ -36,10 +36,6 @@ name = "memveil-ebpf-copy"
 path = "src/bin/copy.rs"
 
 [[bin]]
-name = "memveil-ebpf-journal"
-path = "src/bin/conversion_journal.rs"
-
-[[bin]]
 name = "memveil-ebpf-direct-map"
 path = "src/bin/direct_map.rs"
 

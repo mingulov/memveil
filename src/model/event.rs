@@ -13,8 +13,6 @@
 //! accepted within the int64 domain.
 
 use super::exposure::{ChannelQuality, EXPOSURE_EVENT_VERSION, ExposureFact};
-use super::journal::JOURNAL_SCHEMA_VERSION;
-use super::journal_event::{JournalEvent, parse_journal_event};
 use super::scan::{
     Scanner, expect_colon, object_is_empty, object_next, parse_id_field, parse_nullable_id,
     parse_nullable_int, parse_nullable_u64, parse_u64_field,
@@ -237,12 +235,6 @@ pub struct Event {
     pub copy: CopyPayload,
     /// Sync-request payload.
     pub sync: SyncRequest,
-    /// True when the line carried the journal schema version.
-    pub journal_version: bool,
-    /// True when a typed journal payload was present.
-    pub has_journal: bool,
-    /// Typed journal payload; default unless `has_journal`.
-    pub journal: JournalEvent,
     /// Pool-sample payload.
     pub pool: PoolSample,
     /// Gap payload.
@@ -277,7 +269,6 @@ fn check_kind(value: &str) -> Result<(), ValidationError> {
         || value == "unmap"
         || value == "copy"
         || value == "sync_request"
-        || value == "transition_result"
         || value == "pool_sample"
         || value == "gap"
         || value == "counter_snapshot"
@@ -1411,16 +1402,6 @@ pub(crate) fn parse_data_span(
         parse_copy(&mut scan, out)?;
     } else if kind == "sync_request" {
         parse_sync(&mut scan, out)?;
-    } else if kind == "transition_result" {
-        if version == JOURNAL_SCHEMA_VERSION {
-            out.journal = parse_journal_event(&mut scan)?;
-            out.has_journal = true;
-        } else {
-            return Err(ValidationError::new(
-                "transition_result",
-                "needs line version 0.2.0",
-            ));
-        }
     } else if kind == "pool_sample" {
         parse_pool(&mut scan, out)?;
     } else if kind == "gap" {
@@ -1479,10 +1460,7 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
                 if v == EARLIER_EVENT_VERSION {
                     return Err(ValidationError::new("schema_version", RECORDED_BY_060));
                 }
-                if v != EVENT_SCHEMA_VERSION
-                    && v != JOURNAL_SCHEMA_VERSION
-                    && v != EXPOSURE_EVENT_VERSION
-                {
+                if v != EVENT_SCHEMA_VERSION && v != EXPOSURE_EVENT_VERSION {
                     return Err(ValidationError::new("schema_version", "bad const"));
                 }
                 line_version = v;
@@ -1569,13 +1547,9 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
             "executed copies require observed measurement",
         ));
     }
-    out.journal_version = line_version == JOURNAL_SCHEMA_VERSION;
     out.exposure_version = line_version == EXPOSURE_EVENT_VERSION;
     let kind = out.kind.clone();
     parse_data_span(&kind, span, &line_version, &mut out)?;
-    if out.has_journal {
-        out.journal.to_result(out.ts_ns, 0)?;
-    }
     Ok(out)
 }
 
@@ -1713,17 +1687,12 @@ mod tests {
             err_of(&earlier),
             ("schema_version".to_string(), RECORDED_BY_060.to_string())
         );
-        // A 0.2.0 line of a legacy kind parses with the journal mode
-        // flag set and no journal payload.
-        let journal_mode = line.replacen("0.1.2", "0.2.0", 1);
-        let flagged = parse(&journal_mode).expect("0.2.0 line parses");
-        assert!(flagged.journal_version && !flagged.has_journal);
         // A 0.3.0 line of a legacy kind parses with the
         // exposure mode flag set and no fact payload.
         let exposure_mode = line.replacen("0.1.2", "0.3.0", 1);
         let flagged = parse(&exposure_mode).expect("0.3.0 line parses");
         assert!(flagged.exposure_version && !flagged.has_fact);
-        for bad in ["0.1.0", "0.1.3", "1.0.0", "9.0.0"] {
+        for bad in ["0.1.0", "0.1.3", "0.2.0", "1.0.0", "9.0.0"] {
             let mutated = line.replacen("0.1.2", bad, 1);
             assert_eq!(
                 err_of(&mutated),
@@ -1853,18 +1822,9 @@ mod tests {
         // Fact records refuse legacy labels: the kind
         // exists only on the exposure line version.
         let line = lines_of(MAPPING_030)[1].to_string();
-        for old in ["0.1.2", "0.2.0"] {
-            let relabeled = line.replacen("\"0.3.0\"", &format!("\"{old}\""), 1);
-            let err = parse(&relabeled).unwrap_err();
-            assert_eq!(err.what, "exposure_fact");
-        }
-    }
-
-    #[test]
-    fn transition_results_need_the_journal_line_version() {
-        let (what, message) = err_of(&doc("transition_result", "{}"));
-        assert_eq!(what, "transition_result");
-        assert_eq!(message, "needs line version 0.2.0");
+        let relabeled = line.replacen("\"0.3.0\"", "\"0.1.2\"", 1);
+        let err = parse(&relabeled).unwrap_err();
+        assert_eq!(err.what, "exposure_fact");
     }
 
     #[test]
@@ -1954,13 +1914,9 @@ mod tests {
     }
 
     #[test]
-    fn copy_markers_survive_a_journal_capture() {
-        // A journal capture writes every line as 0.2.0, copies
-        // included: what the recorder writes, the reader reads.
+    fn copy_markers_are_written_as_they_are_read() {
         let data = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "pool_private": true, "offset_past_allocation": true}"#;
-        let line = doc("copy", data).replace("0.1.2", "0.2.0");
-        let event = parse(&line).expect("0.2.0 markers parse");
-        assert!(event.journal_version);
+        let event = parse(&doc("copy", data)).expect("markers parse");
         assert!(event.copy.pool_private && event.copy.offset_past_allocation);
         let written = crate::model::encode::encode_event(&event).expect("encodes");
         assert_eq!(parse(&written).expect("reads back"), event);

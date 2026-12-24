@@ -45,7 +45,7 @@ python3 tests/kernel/test_shared_witness.py
 
 `tools/vm-sweep --witness` loads it in a throwaway guest. It compares the
 sweep with these counts, and checks that a recording names this module, also
-after it was unloaded, and that the conversion journal sees it as the caller.
+after it was unloaded.
 
 `tools/vm-numbers` loads it with `pretend=1` in a guest without memory
 encryption and compares `memveil shared` with the ledger.

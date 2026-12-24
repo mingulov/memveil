@@ -23,12 +23,6 @@ pub fn is_exposure_version(version: &str) -> bool {
     version == super::session::SESSION_SCHEMA_VERSION_EXPOSURE
 }
 
-/// True on the combined journal-plus-exposure session lines:
-/// these carry a journal block beside exposure rows.
-pub fn is_combined_version(version: &str) -> bool {
-    version == super::session::SESSION_SCHEMA_VERSION_COMBINED
-}
-
 /// Visited entries per scan: the largest admitted scan (the
 /// direct-map traversal visited cap); smaller scans use small
 /// fractions, and corrupt huge values still refuse.
@@ -152,25 +146,12 @@ pub const PEER_CLASSES: [&str; 7] = [
 ];
 /// Frozen units.
 pub const UNITS: [&str; 3] = ["bytes", "count", "unknown"];
-/// Planned exposure capability identifiers: [`PLANNED_CAPABILITIES`]
-/// plus the reserved journal-composition capability. The family
-/// test below pins the exact relation.
-pub const EXPOSURE_CAPABILITIES: [&str; 6] = [
-    CAP_CENSUS,
-    CAP_OBJECT_LIFETIMES,
-    CAP_DMA_PATHS,
-    CAP_MAPPING_INVENTORY,
-    CAP_EXPOSURE_CONTEXT,
-    CAP_CONVERSION_JOURNAL,
-];
 /// Capability id: bounce-attempt observation; the default channel.
 pub const CAP_ATTEMPT_TRACE: &str = "attempt-trace";
 /// Capability id: internal bounce-allocation results and releases.
 pub const CAP_MAPPING_LIFECYCLE: &str = "mapping-lifecycle";
 /// Capability id: observed actual CPU bounce copies.
 pub const CAP_COPY_ACTUAL: &str = "copy-actual";
-/// Capability id: opt-in conversion journal.
-pub const CAP_CONVERSION_JOURNAL: &str = "conversion-journal";
 /// Capability id: planned sharing census.
 pub const CAP_CENSUS: &str = "census";
 /// Capability id: planned object lifetimes.
@@ -184,11 +165,7 @@ pub const CAP_EXPOSURE_CONTEXT: &str = "exposure-context";
 /// Implemented collection channels; the selection stage admits these.
 pub const ORDINARY_CAPABILITIES: [&str; 3] =
     [CAP_ATTEMPT_TRACE, CAP_MAPPING_LIFECYCLE, CAP_COPY_ACTUAL];
-/// Conversion channels.
-pub const JOURNAL_CAPABILITIES: [&str; 1] = [CAP_CONVERSION_JOURNAL];
 /// Exposure channels.
-/// Closed exposure validation adds the reserved
-/// journal-composition feed (see [`EXPOSURE_CAPABILITIES`]).
 pub const PLANNED_CAPABILITIES: [&str; 5] = [
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,
@@ -199,14 +176,13 @@ pub const PLANNED_CAPABILITIES: [&str; 5] = [
 /// Default selection when the capability list is absent.
 #[allow(dead_code)] // of the comparison of two recordings
 pub const DEFAULT_CAPABILITY: &str = CAP_ATTEMPT_TRACE;
-/// Every catalog capability: ordinary, conversion, and exposure.
-/// Selector matching spans all three families; closed exposure
-/// validation uses [`EXPOSURE_CAPABILITIES`] instead.
-pub const ALL_CAPABILITIES: [&str; 9] = [
+/// Every catalog capability: ordinary and exposure.
+/// Selector matching spans both families; closed exposure
+/// validation uses [`PLANNED_CAPABILITIES`] instead.
+pub const ALL_CAPABILITIES: [&str; 8] = [
     CAP_ATTEMPT_TRACE,
     CAP_MAPPING_LIFECYCLE,
     CAP_COPY_ACTUAL,
-    CAP_CONVERSION_JOURNAL,
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,
     CAP_DMA_PATHS,
@@ -214,14 +190,13 @@ pub const ALL_CAPABILITIES: [&str; 9] = [
     CAP_EXPOSURE_CONTEXT,
 ];
 /// Each catalog source with its owning capability.
-pub const SOURCE_CAPABILITIES: [(&str, &str); 7] = [
+pub const SOURCE_CAPABILITIES: [(&str, &str); 6] = [
     ("sharing-census", CAP_CENSUS),
     ("direct-map-census", CAP_CENSUS),
     ("object-lineage", CAP_OBJECT_LIFETIMES),
     ("dma-virtio-paths", CAP_DMA_PATHS),
     ("mapping-inventory-scan", CAP_MAPPING_INVENTORY),
     ("egress-controls", CAP_EXPOSURE_CONTEXT),
-    ("conversion-requests", CAP_CONVERSION_JOURNAL),
 ];
 
 /// Owning capability for a catalog source, or `None` when unknown.
@@ -245,16 +220,14 @@ pub fn capability_sources(capability: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Planned exposure source identifiers, plus the reserved
-/// journal-composition source.
-pub const EXPOSURE_SOURCES: [&str; 7] = [
+/// Planned exposure source identifiers.
+pub const EXPOSURE_SOURCES: [&str; 6] = [
     "sharing-census",
     "direct-map-census",
     "object-lineage",
     "dma-virtio-paths",
     "mapping-inventory-scan",
     "egress-controls",
-    "conversion-requests",
 ];
 /// Exact platform cells.
 pub const PLATFORM_CELLS: [&str; 4] = ["ordinary-linux", "sev-snp", "tdx-standalone", "hyper-v"];
@@ -303,11 +276,6 @@ pub fn is_ordinary_capability(value: &str) -> bool {
     is_one_of(value, &ORDINARY_CAPABILITIES)
 }
 
-/// True for a reserved conversion channel.
-pub fn is_journal_capability(value: &str) -> bool {
-    is_one_of(value, &JOURNAL_CAPABILITIES)
-}
-
 /// True for an exposure channel.
 pub fn is_planned_capability(value: &str) -> bool {
     is_one_of(value, &PLANNED_CAPABILITIES)
@@ -328,10 +296,9 @@ pub struct CapShapeError {
 ///
 /// Strict comma split (no trimming, so a spaced item stays a
 /// distinct unknown name); empty items and ids outside the
-/// ordinary, journal, and planned families fail. The single
+/// ordinary and planned families fail. The single
 /// shape check behind every capability parser: verbs add only
-/// their own composition rules (duplicates, attempt base,
-/// journal options) on top of these items.
+/// their own composition rules (duplicates, attempt base) on top of these items.
 pub fn split_capability_items(want: &str) -> Result<Vec<String>, CapShapeError> {
     let mut items = Vec::new();
     for item in want.split(',') {
@@ -341,10 +308,7 @@ pub fn split_capability_items(want: &str) -> Result<Vec<String>, CapShapeError> 
                 item: String::new(),
             });
         }
-        if !is_ordinary_capability(item)
-            && !is_journal_capability(item)
-            && !is_planned_capability(item)
-        {
+        if !is_ordinary_capability(item) && !is_planned_capability(item) {
             return Err(CapShapeError {
                 code: "unknown-id",
                 item: item.to_string(),
@@ -669,7 +633,7 @@ impl CoverageSource {
     /// Check every field against the frozen catalog lists.
     pub fn validate(&self) -> Result<(), ExposureError> {
         check_closed("source_id", &self.source_id, &EXPOSURE_SOURCES)?;
-        check_closed("capability", &self.capability, &EXPOSURE_CAPABILITIES)?;
+        check_closed("capability", &self.capability, &PLANNED_CAPABILITIES)?;
         if source_capability(&self.source_id) != Some(self.capability.as_str()) {
             return Err(ExposureError::new("capability", "source mismatch"));
         }
@@ -1194,10 +1158,6 @@ mod tests {
             assert!(is_ordinary_capability(value));
         }
         assert!(!is_ordinary_capability("census"));
-        for value in JOURNAL_CAPABILITIES {
-            assert!(is_journal_capability(value));
-        }
-        assert!(!is_journal_capability("census"));
         for value in PLANNED_CAPABILITIES {
             assert!(is_planned_capability(value));
         }
@@ -1206,23 +1166,13 @@ mod tests {
 
     #[test]
     fn capability_families_partition_all() {
-        // The three families partition every catalog id, and
-        // closed exposure validation is exactly the planned
-        // seven plus the journal-composition feed.
+        // The two families partition every catalog id.
         for id in ALL_CAPABILITIES {
-            let kinds = [
-                is_ordinary_capability(id),
-                is_journal_capability(id),
-                is_planned_capability(id),
-            ];
+            let kinds = [is_ordinary_capability(id), is_planned_capability(id)];
             assert_eq!(kinds.iter().filter(|kind| **kind).count(), 1, "id {id}");
         }
         assert!(ORDINARY_CAPABILITIES.contains(&DEFAULT_CAPABILITY));
-        let mut exposure: Vec<&str> = PLANNED_CAPABILITIES.to_vec();
-        exposure.push(CAP_CONVERSION_JOURNAL);
-        assert_eq!(EXPOSURE_CAPABILITIES.to_vec(), exposure);
         let mut all: Vec<&str> = ORDINARY_CAPABILITIES.to_vec();
-        all.extend(JOURNAL_CAPABILITIES.iter());
         all.extend(PLANNED_CAPABILITIES.iter());
         assert_eq!(ALL_CAPABILITIES.to_vec(), all);
     }
@@ -1230,7 +1180,7 @@ mod tests {
     #[test]
     fn capability_list_shape_check() {
         // The shared check behind every parser: strict
-        // split, first failure in order wins, all three
+        // split, first failure in order wins, both
         // families parse.
         assert_eq!(
             split_capability_items("attempt-trace,census"),
@@ -1287,7 +1237,6 @@ mod tests {
             panic!("catalog carries a capabilities array");
         };
         let mut ordinary = Vec::new();
-        let mut journal = Vec::new();
         let mut exposure = Vec::new();
         for entry in entries {
             let Json::Obj(fields) = entry else {
@@ -1315,10 +1264,6 @@ mod tests {
                     assert_eq!(status, "implemented", "id {id}");
                     ordinary.push(id);
                 }
-                "journal" => {
-                    assert_eq!(status, "implemented", "id {id}");
-                    journal.push(id);
-                }
                 "exposure" => {
                     assert_eq!(status, "implemented", "id {id}");
                     exposure.push(id);
@@ -1327,7 +1272,6 @@ mod tests {
             }
         }
         assert_eq!(ordinary, ORDINARY_CAPABILITIES.to_vec());
-        assert_eq!(journal, JOURNAL_CAPABILITIES.to_vec());
         exposure.sort_unstable();
         let mut want = PLANNED_CAPABILITIES.to_vec();
         want.sort_unstable();
@@ -1413,7 +1357,7 @@ mod tests {
         example.validate().unwrap();
         for (source, capability) in SOURCE_CAPABILITIES {
             assert!(is_exposure_source(source));
-            assert!(EXPOSURE_CAPABILITIES.contains(&capability));
+            assert!(PLANNED_CAPABILITIES.contains(&capability));
             assert_eq!(source_capability(source), Some(capability));
             let mut owned = CoverageSource::example();
             owned.source_id = source.to_string();

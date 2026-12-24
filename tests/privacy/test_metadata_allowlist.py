@@ -49,13 +49,6 @@ FORBIDDEN_PROPS = {
 # environment or payload source.
 # --strict: parse_report_args/parse_top_args/parse_record_args select partial-evidence exit policy.
 # These existing selectors add no collection, environment or payload source.
-# --journal-object: cli/record.rs + cli/doctor.rs
-# (+ top live forwarding) select the journal object override
-# for an explicit path. --journal-callers: the same parsers
-# enable bounded caller classification. Both require
-# conversion-journal (parse-time refusal otherwise), add no
-# data source beyond the journal channel, and never export
-# addresses, frames, or task names.
 ALLOWED_FLAGS = {
     "--allow-partial", "--capability", "--cp-object",
     "--device", "--duration", "--format", "--full", "--help",
@@ -63,7 +56,6 @@ ALLOWED_FLAGS = {
     "--long-lived-after", "--max-events-bytes", "--max-line-bytes",
     "--max-session-bytes", "--object", "--output", "--profile",
     "--profiles-dir", "--strict",
-    "--journal-object", "--journal-callers", "--journal-profile",
     # Existing public selectors: profile/object for a packaged hook, exact
     # source/metric/role/context names, report policy and replay presentation.
     "--bins", "--compare-at", "--metric",
@@ -77,9 +69,6 @@ ALLOWED_FLAGS = {
     "--assessment", "--completed-bytes", "--context", "--epoch", "--explain",
     "--input-class", "--observe-after-ms", "--require-channels",
     "--source", "--source-profile", "--vary", "--workload",
-    # Reloads the sev-guest module before the window under trial journal
-    # probes; records only share and restore counts, never their pages.
-    "--exercise-sev-guest",
     # How long `shared` records after its command ended. The command itself
     # comes after `--` and reaches no capture.
     "--after",
@@ -241,32 +230,6 @@ def self_check_flag_audit():
         check('flags-sensitivity', rejected, 'flag inventory mutation was accepted')
 
 
-def journal_inventory(code):
-    helpers = set(re.findall(r"\b(bpf_[a-z0-9_]+)\s*\(", code))
-    expected = {"bpf_get_current_task", "bpf_probe_read_kernel",
-                "bpf_ktime_get_ns", "bpf_get_stack",
-                "bpf_get_smp_processor_id"}
-    return (helpers == expected
-            and code.count("bpf_probe_read_kernel(") == 1
-            and code.count("bpf_get_stack(") == 1
-            and "mv_jr_offs" in code
-            and "reserve_bytes(" in code
-            and ".submit(0)" in code
-            and "NO_ADDRESSES" in code
-            and "NO_FRAMES" in code
-            and "NO_TASK_NAMES" in code)
-
-
-def audit_journal_inventory(code):
-    check("journal-helper-field-inventory", journal_inventory(code))
-    for mutant in (code + "\nbpf_unknown_helper();",
-                   code.replace("bpf_probe_read_kernel(",
-                                "bpf_probe_read_user("),
-                   code.replace("reserve_bytes(", "reserve_bytes_x("),
-                   code + "\nbpf_probe_read_kernel(extra);"):
-        check("journal-inventory-sensitivity", not journal_inventory(mutant))
-
-
 def lifetimes_stack(code):
     # The caller's stack is read once and printed as symbol names without
     # offsets (`%ps`), into a kernel map. The ring record carries a hash of
@@ -343,11 +306,7 @@ def main():
     # lifecycle reads nothing (fentry args only); channel
     # bins wire programs and maps without reads. A new probe
     # file, or a new read in an old file, fails here until
-    # reviewed. The journal bin reads one u64 (task birth at
-    # the host-resolved tabled offset) through one checked
-    # width reader; pairing keys stay in kernel maps and no
-    # address, frame, or task name reaches the ring (pinned
-    # by the journal inventory audit below). The direct-map
+    # reviewed. The direct-map
     # bin reads table-entry words (never frame contents)
     # and the default bounce pool's range and list links
     # through one checked width reader; only class counts,
@@ -382,7 +341,6 @@ def main():
         "bin/attempt.rs": (0, 0, 0),
         "bin/copy.rs": (0, 0, 0),
         "bin/lifecycle.rs": (0, 0, 0),
-        "bin/conversion_journal.rs": (0, 1, 0),
         "bin/direct_map.rs": (0, 1, 0),
         "bin/lifetimes.rs": (0, 2, 0),
         "bin/dma.rs": (0, 5, 0),
@@ -399,8 +357,6 @@ def main():
         base = os.path.relpath(
             path, os.path.join(RUST, "crates", "ebpf", "src"))
         text = open(path).read()
-        if base == "bin/conversion_journal.rs":
-            audit_journal_inventory(text)
         if base == "bin/lifetimes.rs":
             audit_lifetimes_stack(strip_line_comments(text))
         for token in FORBIDDEN_BPF:

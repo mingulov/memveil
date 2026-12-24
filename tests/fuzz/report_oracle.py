@@ -126,13 +126,6 @@ def canon_guest_facts(facts):
                                 'options', 'modules', 'device_types'), write)
 
 
-JOURNAL_COUNTER_ORDER = ('entries', 'exits', 'matched_results',
-                         'unmatched_exits', 'censored',
-                         'operation_exhaustion', 'nesting_exhaustion',
-                         'token_exhaustion', 'ring_drops',
-                         'invalid_records', 'missed_callbacks')
-
-
 def canon_opt_u64(value):
     return 'null' if value is None else canon_u64(value)
 
@@ -183,30 +176,6 @@ def canon_channel(channel):
                refs))
 
 
-def canon_journal(journal):
-    counters = ','.join('"%s":%s' % (name, canon_opt_u64(journal['counters'][name]))
-                        for name in JOURNAL_COUNTER_ORDER)
-    reasons = ','.join('"%s":%s' % (name, canon_opt_str(journal['counter_reasons'][name]))
-                       for name in JOURNAL_COUNTER_ORDER)
-    return ('{"profile_id":%s,"evidence_class":%s,"epoch":%s,'
-            '"admission_start_ns":%s,"admission_end_ns":%s,'
-            '"admission_start_reason":%s,"admission_end_reason":%s,'
-            '"observation_end_ns":%s,"callers":%s,"closure":%s,'
-            '"closure_evidence":%s,"counters":{%s},"counter_reasons":{%s}}'
-            % (canon_str(journal['profile_id']),
-               canon_str(journal['evidence_class']),
-               canon_u64(journal['epoch']),
-               canon_opt_u64(journal.get('admission_start_ns')),
-               canon_opt_u64(journal.get('admission_end_ns')),
-               canon_opt_str(journal.get('admission_start_reason')),
-               canon_opt_str(journal.get('admission_end_reason')),
-               canon_u64(journal['observation_end_ns']),
-               'true' if journal['callers'] else 'false',
-               canon_str(journal['closure']),
-               canon_opt_str(journal.get('closure_evidence')),
-               counters, reasons))
-
-
 def canonical_commitment_v3(session):
     """Recompute the version-3 commitment bytes independently.
 
@@ -215,8 +184,8 @@ def canonical_commitment_v3(session):
     the session terminal channel, the eight capability
     profile bindings, full coverage rows, samples, and
     objects (explicit empty arrays when absent), the sharing
-    and guest facts blocks (left out when absent), the mixed
-    journal block (explicit null when absent), window
+    and guest facts blocks (left out when absent), an
+    explicit null where older versions had a block, window
     bounds, the event digest, the session detail channel,
     the baseline cut (explicit null when absent), the
     session id, and the schema version the encoder wrote.
@@ -237,8 +206,6 @@ def canonical_commitment_v3(session):
                      for name, write in (('sharing', canon_sharing),
                                          ('guest_facts', canon_guest_facts))
                      if name in exposure)
-    journal = session.get('journal')
-    sealed_journal = 'null' if journal is None else canon_journal(journal)
     events = capture['integrity']['events_sha256'] if 'integrity' in capture else ''
     stop = session['stop']
     terminal = canon_channel(session['quality']['terminal'])
@@ -246,7 +213,7 @@ def canonical_commitment_v3(session):
             '"stop":{"outcome":%s,"admission_closed":%s,'
             '"quiescence_observed":%s},"terminal":%s,'
             '"caps":[%s],"sources":[%s],"samples":[%s],'
-            '"objects":[%s]%s,"journal":%s,'
+            '"objects":[%s]%s,"journal":null,'
             '"window":[%s,%s],"events":%s,"detail":%s,"baseline":%s,'
             '"session_id":%s,"schema_version":%s}'
             % ('true' if capture['finalized'] else 'false',
@@ -255,7 +222,7 @@ def canonical_commitment_v3(session):
                'true' if stop['quiescence_observed'] else 'false',
                terminal,
                caps, sources, samples,
-               objects, blocks, sealed_journal,
+               objects, blocks,
                canon_u64(capture['window']['start_ns']),
                canon_u64(capture['window']['end_ns']),
                canon_str(events),
@@ -359,11 +326,7 @@ def commitment_status(session):
             'workload commitment version')
     require(marked or 'copy_capability_binding' not in session.get('capture', {}),
             'copy capability binding requires workload v4')
-    # Only a journal-only session has no commitment.
-    require((sealed is None) == (session.get('schema_version') == '0.2.0'),
-            'commitment presence')
-    if sealed is None:
-        return 'absent'
+    require(sealed is not None, 'commitment presence')
     require(sealed.get('version') in ('3', '4'), 'commitment version')
     require(sealed.get('algorithm') == 'sha256', 'commitment algorithm')
     if marked:

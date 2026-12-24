@@ -1,22 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Object-lifetimes capture tests: the mixed journal-plus-
-//! lifetimes envelope end to end, plus the versioned
-//! commitment writer/verifier pair.
+//! Object-lifetimes capture tests: recordings end to end, plus the
+//! versioned commitment writer/verifier pair.
 //!
-//! A scripted mixed run (fixture kernels, no BPF, no
-//! privileges) emits session 0.3.1 with a verified
-//! commitment and one resolved identity line; tampering any
-//! committed field with fixed event bytes fails
-//! verification for ordinary and mixed captures alike,
-//! and a document without the commitment is refused.
-//! Lifetimes-only scripted runs pin the capture-wide
-//! ordinal identity and chronology order across CPUs.
+//! A scripted run (fixture kernels, no BPF, no privileges) writes a
+//! session with a verified commitment and one resolved identity line;
+//! tampering any committed field with fixed event bytes fails
+//! verification, and a document without the commitment is refused.
+//! Other scripted runs pin the capture-wide ordinal identity and
+//! chronology order across CPUs.
 
 use memveil::capture::collector::{
     ClockSource, Collector, CollectorConfig, GeomOut, KernelSource, MAP_TYPE_ARRAY,
     MAP_TYPE_RINGBUF, MissOut, PollOut, SignalSource, SnapOut, StatsOut,
 };
-use memveil::capture::journal_capture::{JournalKernel, JournalPoll, encode_journal_control};
 use memveil::capture::lifetimes::{
     CONTROL_LEN, FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_ACTIVE, LT_CNT_EMITTED,
     LT_CNT_OVERFLOW, LT_CNT_UNMATCHED, LT_OVERFLOW_OVERLAP_BIT, LifetimesCounters, LifetimesKernel,
@@ -307,98 +303,6 @@ fn skew_all(records: Vec<Lifetime>) -> Vec<Lifetime> {
     records.into_iter().map(skew_one).collect()
 }
 
-/// Scripted journal: one matched share result served
-/// from the close drain, then idle. The row overlaps the
-/// skewed lifetimes record past the confirmed opening, so
-/// it must arrive once the observation cut covers it;
-/// close-time rows tap corroboration exactly like
-/// run-phase rows, and the close-time join links them.
-struct OneJournal {
-    sent: bool,
-    control: Vec<u8>,
-}
-
-impl JournalKernel for OneJournal {
-    fn prepare(&mut self, control: &[u8]) -> OpOut {
-        self.control = control.to_vec();
-        ok()
-    }
-    fn attach(&mut self) -> OpOut {
-        ok()
-    }
-    fn control(&mut self, value: &[u8]) -> OpOut {
-        self.control = value.to_vec();
-        ok()
-    }
-    fn poll(&mut self, _timeout_ms: i64) -> JournalPoll {
-        // Idle while admission is open; serve once the
-        // close control lands (the close drain consumes
-        // with a cut past the row).
-        if self.sent || self.control.len() != 48 || self.control[24] != 0 {
-            return JournalPoll {
-                ok: true,
-                data: Vec::new(),
-            };
-        }
-        let mut epoch_bytes = [0u8; 8];
-        let mut start_bytes = [0u8; 8];
-        epoch_bytes.copy_from_slice(&self.control[0..8]);
-        start_bytes.copy_from_slice(&self.control[8..16]);
-        let epoch = u64::from_le_bytes(epoch_bytes);
-        let start = u64::from_le_bytes(start_bytes);
-        let mut raw = vec![0u8; 72];
-        raw[0..4].copy_from_slice(&0x524A_564Du32.to_le_bytes());
-        raw[4..6].copy_from_slice(&1u16.to_le_bytes());
-        raw[6..8].copy_from_slice(&1u16.to_le_bytes());
-        raw[8..10].copy_from_slice(&1u16.to_le_bytes());
-        raw[10..12].copy_from_slice(&1u16.to_le_bytes());
-        raw[12..16].copy_from_slice(&0u32.to_le_bytes());
-        raw[16..24].copy_from_slice(&0u64.to_le_bytes());
-        raw[24..32].copy_from_slice(&(start + REL_SKEW_NS + 2_000_000).to_le_bytes());
-        raw[32..40].copy_from_slice(&epoch.to_le_bytes());
-        raw[40..48].copy_from_slice(&1u64.to_le_bytes());
-        raw[48..56].copy_from_slice(&(start + REL_SKEW_NS + 10).to_le_bytes());
-        raw[56..60].copy_from_slice(&3i32.to_le_bytes());
-        raw[60..64].copy_from_slice(&0i32.to_le_bytes());
-        self.sent = true;
-        JournalPoll {
-            ok: true,
-            data: raw,
-        }
-    }
-    fn counters(&mut self) -> memveil::capture::journal_capture::JournalCounters {
-        memveil::capture::journal_capture::JournalCounters {
-            ok: true,
-            values: vec![0u64; 15],
-        }
-    }
-    fn detach(&mut self) -> OpOut {
-        ok()
-    }
-    fn close(&mut self) -> OpOut {
-        ok()
-    }
-}
-
-fn mixed_config(output: &str) -> CollectorConfig {
-    CollectorConfig {
-        output: output.to_string(),
-        max_events_bytes: 1 << 27,
-        has_attempt: false,
-        has_journal: true,
-        journal_only: false,
-        journal_callers: false,
-        journal_profile: "matrix-journal".to_string(),
-        journal_evidence_class: "source_reviewed_provisional".to_string(),
-        profile_id: "matrix-lifetimes".to_string(),
-        has_lifetimes: true,
-        lifetimes_cell: "sev-snp".to_string(),
-        lifetimes_profile: "matrix-lifetimes".to_string(),
-        duration_s: 1,
-        ..Default::default()
-    }
-}
-
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -407,133 +311,11 @@ fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_memveil"))
 }
 
-fn run_mixed_capture(tag: &str) -> PathBuf {
-    let mut journal = OneJournal {
-        sent: false,
-        control: Vec::new(),
-    };
-    run_mixed_capture_with(tag, &mut journal)
-}
-
-#[test]
-fn mixed_capture_keeps_independent_native_callback_widths() {
-    let capture = run_mixed_capture("conversion-timing-independence");
-    let result = std::process::Command::new(bin())
-        .args(["report", "--format", "conversion-timing"])
-        .arg(&capture)
-        .output()
-        .expect("run conversion timing report");
-    assert_eq!(result.status.code(), Some(0), "{:?}", result.stderr);
-    let body = String::from_utf8_lossy(&result.stdout);
-    let (journal, lifetimes) = body.split_once(r#","object_lifetimes":"#).unwrap();
-    assert!(journal.contains(r#""journal":{"profile_id":"matrix-journal""#));
-    assert!(journal.contains(r#""matched_operations":"1""#));
-    assert!(journal.contains(r#""min_ns":"1999990","max_ns":"1999990""#));
-    assert!(lifetimes.contains(r#""records":"1""#));
-    assert!(lifetimes.contains(r#""min_ns":"6","max_ns":"6""#));
-    let (journal_pooled, journal_sizes) =
-        journal.split_once(r#","requested_size_bands":"#).unwrap();
-    assert_eq!(journal_pooled.matches(r#""samples":"1""#).count(), 1);
-    assert!(journal_sizes.contains(r#""requested_pages_band":"2-16","samples":"1""#));
-    let (callback_widths, _) = lifetimes.split_once(r#","paired_callback_gap":"#).unwrap();
-    assert_eq!(callback_widths.matches(r#""samples":"1""#).count(), 1);
-    let _ = std::fs::remove_dir_all(capture.parent().unwrap());
-}
-
-/// A journal leg that stays silent: the session still
-/// seals a journal block, but no journal event line
-/// exists for the per-event profile check.
-struct NeverJournal;
-
-impl JournalKernel for NeverJournal {
-    fn prepare(&mut self, _control: &[u8]) -> OpOut {
-        ok()
-    }
-    fn attach(&mut self) -> OpOut {
-        ok()
-    }
-    fn control(&mut self, _value: &[u8]) -> OpOut {
-        ok()
-    }
-    fn poll(&mut self, _timeout_ms: i64) -> JournalPoll {
-        JournalPoll {
-            ok: true,
-            data: Vec::new(),
-        }
-    }
-    fn counters(&mut self) -> memveil::capture::journal_capture::JournalCounters {
-        memveil::capture::journal_capture::JournalCounters {
-            ok: true,
-            values: vec![0u64; 15],
-        }
-    }
-    fn detach(&mut self) -> OpOut {
-        ok()
-    }
-    fn close(&mut self) -> OpOut {
-        ok()
-    }
-}
-
-fn run_mixed_capture_with<J: JournalKernel>(tag: &str, journal: &mut J) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("memveil-ltcap-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    let out = dir.join("cap");
-    let record = Lifetime {
-        transition: MV_LT_LIVE,
-        dir: MV_LT_DIR_SHARE,
-        seq: 0,
-        entry_ns: 12,
-        exit_ns: 18,
-        token: 7,
-        generation: 1,
-        epoch: 0,
-        pages: 3,
-        result: 0,
-        start_page: 0x47000,
-        stack: 0,
-    };
-    // Control-relative offsets: the fixture journal emits
-    // one share of 3 pages overlapping the skewed
-    // lifetimes record on the installed control epoch, so
-    // the rebased record joins it on (epoch, direction,
-    // pages) with agreeing results, and the close-time
-    // join links them under any scripted clock.
-    let mut collector = Collector::new(mixed_config(out.to_str().unwrap()));
-    let mut kernel = IdleKernel;
-    let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
-    counters[LT_CNT_EMITTED] = 1;
-    let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(record)], counters);
-    let mut clock = ScriptClock { now_ns: 1_000_000 };
-    let mut signal = QuietSignal;
-    let mut writer = LiveWriter::new();
-    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
-    );
-    let result = collector.run_with_journal(
-        &mut kernel,
-        journal,
-        &mut lifetimes,
-        &mut dma_idle,
-        &mut clock,
-        &mut signal,
-        &mut writer,
-    );
-    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
-    assert!(out.join("session.json").is_file());
-    assert!(out.join("events.ndjson").is_file());
-    out
-}
-
 fn lifetimes_only_config(output: &str) -> CollectorConfig {
     CollectorConfig {
         output: output.to_string(),
         max_events_bytes: 1 << 27,
         has_attempt: false,
-        has_journal: false,
-        journal_only: false,
         // The ordinary capture profile is independent of the selected
         // object-lifetimes source document.
         profile_id: "matrix-capture".to_string(),
@@ -554,6 +336,25 @@ fn run_lifetimes_capture(tag: &str, records: Vec<Lifetime>) -> PathBuf {
     let (out, exit) = run_lifetimes_capture_with(tag, &mut lifetimes);
     assert_eq!(exit, 0);
     out
+}
+
+/// One share of three pages, still live when recording ends.
+fn run_one_share(tag: &str) -> PathBuf {
+    let record = Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq: 0,
+        entry_ns: 12,
+        exit_ns: 18,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+        start_page: 0x47000,
+        stack: 0,
+    };
+    run_lifetimes_capture(tag, vec![record])
 }
 
 fn run_lifetimes_capture_with(tag: &str, lifetimes: &mut dyn LifetimesKernel) -> (PathBuf, i64) {
@@ -587,18 +388,13 @@ fn run_lifetimes_capture_at(
     config.duration_s = duration_s;
     let mut collector = Collector::new(config);
     let mut kernel = IdleKernel;
-    let mut journal = OneJournal {
-        sent: false,
-        control: Vec::new(),
-    };
     let mut writer = LiveWriter::new();
     let mut dma_idle = memveil::capture::dma::FixtureDma::new(
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let result = collector.run_with_journal(
+    let result = collector.run_with(
         &mut kernel,
-        &mut journal,
         lifetimes,
         &mut dma_idle,
         clock,
@@ -999,10 +795,6 @@ fn window_drops_persist_bounded_count() {
     // attach floor: both observations drop.
     let mut collector = Collector::new(lifetimes_only_config(out.to_str().unwrap()));
     let mut kernel = IdleKernel;
-    let mut journal = OneJournal {
-        sent: false,
-        control: Vec::new(),
-    };
     let mut submitted = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     submitted[LT_CNT_EMITTED] = 2;
     let mut lifetimes = FixtureLifetimes::new(vec![below(0), below(1)], submitted);
@@ -1013,9 +805,8 @@ fn window_drops_persist_bounded_count() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let result = collector.run_with_journal(
+    let result = collector.run_with(
         &mut kernel,
-        &mut journal,
         &mut lifetimes,
         &mut dma_idle,
         &mut clock,
@@ -1693,7 +1484,7 @@ fn assert_commitment_mismatch(out: &std::path::Path, field: &str) {
 fn commitment_binds_object_lifecycle_status() {
     // Mutating a policy-consumed object field
     // with event bytes fixed fails verification.
-    let out = run_mixed_capture("lifecycle-status");
+    let out = run_one_share("lifecycle-status");
     tamper_session_struct(&out, |session| {
         assert_eq!(session.exposure.objects.len(), 1);
         assert_eq!(session.exposure.objects[0].lifecycle_status, "live");
@@ -1707,7 +1498,7 @@ fn commitment_binds_object_lifecycle_status() {
 fn commitment_binds_object_uncertainty() {
     // The uncertainty flags are committed
     // independently of the status above.
-    let out = run_mixed_capture("object-uncertainty");
+    let out = run_one_share("object-uncertainty");
     tamper_session_struct(&out, |session| {
         assert_eq!(session.exposure.objects.len(), 1);
         session.exposure.objects[0].uncertainty.loss_unknown = true;
@@ -1720,7 +1511,7 @@ fn commitment_binds_object_uncertainty() {
 fn commitment_binds_object_state() {
     // The object state label is committed
     // independently of status and uncertainty.
-    let out = run_mixed_capture("object-state");
+    let out = run_one_share("object-state");
     tamper_session_struct(&out, |session| {
         assert_eq!(session.exposure.objects.len(), 1);
         assert_eq!(session.exposure.objects[0].state, "restore-pending");
@@ -1734,7 +1525,7 @@ fn commitment_binds_object_state() {
 fn commitment_binds_terminal_status() {
     // The session terminal channel is
     // committed independently of the objects above.
-    let out = run_mixed_capture("terminal-status");
+    let out = run_one_share("terminal-status");
     tamper_session_struct(&out, |session| {
         session.q_terminal.status = if session.q_terminal.status == "complete_for_scope" {
             "partial".to_string()
@@ -1750,7 +1541,7 @@ fn commitment_binds_terminal_status() {
 fn commitment_binds_terminal_loss() {
     // The terminal loss count is committed
     // independently of the terminal status above.
-    let out = run_mixed_capture("terminal-loss");
+    let out = run_one_share("terminal-loss");
     tamper_session_struct(&out, |session| {
         session.q_terminal.has_loss_count = true;
         session.q_terminal.loss_count = session.q_terminal.loss_count.wrapping_add(1);
@@ -1765,7 +1556,7 @@ fn commitment_v3_binds_session_detail_status() {
     // independently of the terminal channel above: flipping
     // only the detail status with event bytes fixed fails
     // verification.
-    let out = run_mixed_capture("detail-status");
+    let out = run_one_share("detail-status");
     tamper_session_struct(&out, |session| {
         session.q_detail.status = if session.q_detail.status == "complete_for_scope" {
             "partial".to_string()
@@ -1782,7 +1573,7 @@ fn commitment_v3_binds_session_detail_loss() {
     // The detail loss count is committed independently of
     // the detail status above: flipping only the loss with
     // event bytes fixed fails verification.
-    let out = run_mixed_capture("detail-loss");
+    let out = run_one_share("detail-loss");
     tamper_session_struct(&out, |session| {
         session.q_detail.has_loss_count = true;
         session.q_detail.loss_count = session.q_detail.loss_count.wrapping_add(1);
@@ -1797,7 +1588,7 @@ fn commitment_v3_binds_baseline_cut() {
     // cut with event bytes fixed fails verification. The
     // cut goes from absent to zero, so every admitted
     // counter line stays admitted.
-    let out = run_mixed_capture("baseline-cut");
+    let out = run_one_share("baseline-cut");
     tamper_session_struct(&out, |session| {
         // The run vouches no cut; setting the cut from
         // absent is the only cut change. Zero keeps every
@@ -1813,7 +1604,7 @@ fn commitment_v3_binds_baseline_cut() {
 
 #[test]
 fn a_capture_that_lost_its_commitment_shows_nothing() {
-    let out = run_mixed_capture("no-commitment");
+    let out = run_one_share("no-commitment");
     let path = out.join("session.json");
     let text = std::fs::read_to_string(&path).expect("session reads");
     let start = text.find(",\"commitment\":{").expect("commitment");
@@ -1827,53 +1618,8 @@ fn a_capture_that_lost_its_commitment_shows_nothing() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
-#[test]
-fn commitment_binds_journal_block_profile() {
-    // The mixed journal block's own profile
-    // binding is committed, so an empty journal leg keeps
-    // its cross-check where the per-event check is vacuous.
-    // The caps keep the true profile: only the block copy
-    // mutates. (On a non-empty leg the per-event check
-    // already refuses first; the empty leg is the case the
-    // commitment closes.)
-    let mut journal = NeverJournal;
-    let out = run_mixed_capture_with("journal-profile", &mut journal);
-    let raw = std::fs::read(out.join("session.json")).expect("session reads");
-    let session = parse_session(&raw).expect("parses");
-    assert!(session.has_journal);
-    assert_eq!(session.journal.profile_id, "matrix-journal");
-    assert!(
-        !session.exposure.objects[0]
-            .state_evidence
-            .iter()
-            .any(|id| id.starts_with("jr-")),
-        "journal leg stays empty"
-    );
-    tamper_session_struct(&out, |session| {
-        session.journal.profile_id = "matrix-journal-tampered".to_string();
-    });
-    assert_commitment_mismatch(&out, "journal.profile_id");
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
-}
-
-#[test]
-fn commitment_binds_journal_block_counter() {
-    // Journal block counters are committed
-    // independently of the profile binding above.
-    let out = run_mixed_capture("journal-counter");
-    tamper_session_struct(&out, |session| {
-        assert!(session.has_journal);
-        let first = &mut session.journal.counters[0];
-        first.has = true;
-        first.value = first.value.wrapping_add(1);
-    });
-    assert_commitment_mismatch(&out, "journal.counters");
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
-}
-
 fn mixed_attempt_config(output: &str) -> CollectorConfig {
-    let mut cfg = mixed_config(output);
-    cfg.profile_id = "matrix-capture".to_string();
+    let mut cfg = lifetimes_only_config(output);
     cfg.has_attempt = true;
     cfg
 }
@@ -1899,10 +1645,6 @@ fn run_mixed_attempt_capture(tag: &str) -> PathBuf {
     };
     let mut collector = Collector::new(mixed_attempt_config(out.to_str().unwrap()));
     let mut kernel = IdleKernel;
-    let mut journal = OneJournal {
-        sent: false,
-        control: Vec::new(),
-    };
     let mut submitted = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     submitted[LT_CNT_EMITTED] = 1;
     let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(record)], submitted);
@@ -1913,9 +1655,8 @@ fn run_mixed_attempt_capture(tag: &str) -> PathBuf {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let result = collector.run_with_journal(
+    let result = collector.run_with(
         &mut kernel,
-        &mut journal,
         &mut lifetimes,
         &mut dma_idle,
         &mut clock,
@@ -1929,15 +1670,12 @@ fn run_mixed_attempt_capture(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn mixed_attempt_capture_emits_031_with_verified_commitment() {
-    // The with-legacy envelope variant
-    // (journal plus lifetimes plus attempts) captures to
-    // session 0.3.1 with a verified commitment; the
+fn attempts_with_lifetimes_verify_their_commitment() {
+    // Lifetimes plus attempts verify their commitment; the
     // attempt leg stays idle but bound.
     let out = run_mixed_attempt_capture("attempt-capture");
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("mixed session parses");
-    assert!(session.has_journal);
     assert!(session.has_exposure);
     assert_eq!(session.exposure.objects.len(), 1);
     assert_eq!(session.cap_bounce_attempts.status, "partial");
@@ -1979,10 +1717,6 @@ fn run_mixed_attempt_capture_with<K: KernelSource>(tag: &str, kernel: &mut K) ->
         stack: 0,
     };
     let mut collector = Collector::new(mixed_attempt_config(out.to_str().unwrap()));
-    let mut journal = OneJournal {
-        sent: false,
-        control: Vec::new(),
-    };
     let mut submitted = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     submitted[LT_CNT_EMITTED] = 1;
     let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(record)], submitted);
@@ -1993,9 +1727,8 @@ fn run_mixed_attempt_capture_with<K: KernelSource>(tag: &str, kernel: &mut K) ->
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let result = collector.run_with_journal(
+    let result = collector.run_with(
         kernel,
-        &mut journal,
         &mut lifetimes,
         &mut dma_idle,
         &mut clock,
@@ -2031,7 +1764,6 @@ fn packaged_bindings_persist_nonidle_legacy_events_through_mixed_replay() {
     let out = run_mixed_attempt_capture_with("nonidle-legacy", &mut kernel);
     let session_text = std::fs::read_to_string(out.join("session.json")).expect("session reads");
     let session = parse_session(session_text.as_bytes()).expect("mixed session parses");
-    assert!(session.has_journal);
     assert!(session.has_exposure);
     assert_eq!(session.exposure.objects.len(), 1);
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
@@ -2044,11 +1776,6 @@ fn packaged_bindings_persist_nonidle_legacy_events_through_mixed_replay() {
         .find(|event| event.kind == "bounce_attempt")
         .expect("legacy event persists");
     assert_eq!(attempt.source_profile_id, "matrix-capture");
-    let journal = rows
-        .iter()
-        .find(|event| event.has_journal)
-        .expect("journal event persists");
-    assert_eq!(journal.source_profile_id, "matrix-journal");
     let source = session
         .exposure
         .sources
@@ -2336,10 +2063,6 @@ fn run_mixed_lccp_capture(tag: &str) -> PathBuf {
         served_lc: false,
         served_cp: false,
     };
-    let mut journal = OneJournal {
-        sent: false,
-        control: Vec::new(),
-    };
     let mut submitted = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     submitted[LT_CNT_EMITTED] = 1;
     let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(record)], submitted);
@@ -2350,9 +2073,8 @@ fn run_mixed_lccp_capture(tag: &str) -> PathBuf {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let result = collector.run_with_journal(
+    let result = collector.run_with(
         &mut kernel,
-        &mut journal,
         &mut lifetimes,
         &mut dma_idle,
         &mut clock,
@@ -2375,7 +2097,6 @@ fn packaged_lifecycle_copy_events_persist_through_mixed_replay() {
     let out = run_mixed_lccp_capture("lccp-events");
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("mixed session parses");
-    assert!(session.has_journal);
     assert!(session.has_exposure);
     assert_eq!(session.exposure.objects.len(), 1);
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
@@ -2414,44 +2135,12 @@ fn packaged_lifecycle_copy_events_persist_through_mixed_replay() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
-#[test]
-fn mixed_capture_emits_031_with_verified_commitment() {
-    let out = run_mixed_capture("mixed");
-    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("mixed session parses");
-    assert!(session.has_journal && session.has_exposure);
-    assert!(session.has_commitment);
-    assert_eq!(session.exposure.objects.len(), 1);
-    let only = &session.exposure.objects[0];
-    assert_eq!(only.object_token, "lt-7");
-    assert_eq!(only.generation, 1);
-    assert!(
-        only.state_evidence.iter().any(|id| id.starts_with("jr-")),
-        "journal linked: {:?}",
-        only.state_evidence
-    );
-    let report = report_text(&out);
-    assert_eq!(
-        report.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&report.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&report.stdout);
-    assert!(stdout.contains("; commitment=verified"), "{stdout}");
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
-}
-
-fn run_mixed_capture_with_lt<J: JournalKernel, L: LifetimesKernel>(
-    tag: &str,
-    journal: &mut J,
-    lifetimes: &mut L,
-) -> PathBuf {
+fn run_capture_with_lt<L: LifetimesKernel>(tag: &str, lifetimes: &mut L) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("memveil-ltcap-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let out = dir.join("run");
-    let mut collector = Collector::new(mixed_config(out.to_str().unwrap()));
+    let mut collector = Collector::new(lifetimes_only_config(out.to_str().unwrap()));
     let mut kernel = IdleKernel;
     let mut clock = ScriptClock { now_ns: 1_000_000 };
     let mut signal = QuietSignal;
@@ -2460,9 +2149,8 @@ fn run_mixed_capture_with_lt<J: JournalKernel, L: LifetimesKernel>(
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let result = collector.run_with_journal(
+    let result = collector.run_with(
         &mut kernel,
-        journal,
         lifetimes,
         &mut dma_idle,
         &mut clock,
@@ -2474,53 +2162,9 @@ fn run_mixed_capture_with_lt<J: JournalKernel, L: LifetimesKernel>(
 }
 
 #[test]
-fn mixed_capture_does_not_cite_journal_when_unknown_lifetime_may_compete() {
-    let known = Lifetime {
-        transition: MV_LT_LIVE,
-        dir: MV_LT_DIR_SHARE,
-        seq: 0,
-        entry_ns: 12,
-        exit_ns: 18,
-        token: 7,
-        generation: 1,
-        epoch: 0,
-        pages: 3,
-        result: 0,
-        start_page: 0x47000,
-        stack: 0,
-    };
-    let unknown = Lifetime {
-        transition: MV_LT_QUARANTINED,
-        seq: 1,
-        entry_ns: 0,
-        exit_ns: 20,
-        token: 8,
-        ..known
-    };
-    let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
-    counters[LT_CNT_EMITTED] = 2;
-    let mut lifetimes = FixtureLifetimes::new_relative(skew_all(vec![known, unknown]), counters);
-    let mut journal = OneJournal {
-        sent: false,
-        control: vec![],
-    };
-    let out = run_mixed_capture_with_lt("unknown-competitor", &mut journal, &mut lifetimes);
-    let session = parse_session(&std::fs::read(out.join("session.json")).unwrap()).unwrap();
-    assert_eq!(session.exposure.objects.len(), 2);
-    for line in &session.exposure.objects {
-        assert_eq!(line.state_evidence.len(), 1);
-        assert!(line.state_evidence[0].starts_with("lt-"));
-    }
-    let report = report_text(&out);
-    assert_eq!(report.status.code(), Some(0), "{:?}", report.stderr);
-    assert!(String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"));
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
-}
-
-#[test]
-fn lifetime_bounds_exclude_blind_edges_in_mixed_capture() {
+fn lifetime_bounds_exclude_blind_edges() {
     // The lifetimes coverage row spans
-    // lifetime observation, never the session. A mixed
+    // lifetime observation, never the session. A
     // capture resolving absolute observations across both
     // blind edges (attach-to-open, close-to-finalization)
     // drops every observation outside the stamped control
@@ -2547,11 +2191,7 @@ fn lifetime_bounds_exclude_blind_edges_in_mixed_capture() {
     let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     counters[LT_CNT_EMITTED] = records.len() as u64;
     let mut lifetimes = FixtureLifetimes::new(records, counters);
-    let mut journal = OneJournal {
-        sent: false,
-        control: Vec::new(),
-    };
-    let out = run_mixed_capture_with_lt("lifetime-bounds", &mut journal, &mut lifetimes);
+    let out = run_capture_with_lt("lifetime-bounds", &mut lifetimes);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("lifetimes session parses");
     let row = session
@@ -2743,12 +2383,8 @@ fn delayed_control_opens_at_confirmed_boundary() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let out = dir.join("cap");
-    let mut collector = Collector::new(mixed_config(out.to_str().unwrap()));
+    let mut collector = Collector::new(lifetimes_only_config(out.to_str().unwrap()));
     let mut kernel = IdleKernel;
-    let mut journal = OneJournal {
-        sent: false,
-        control: Vec::new(),
-    };
     let mut clock = SharedClock {
         now_ns: now_ns.clone(),
         step_ns: 1_000_000,
@@ -2759,9 +2395,8 @@ fn delayed_control_opens_at_confirmed_boundary() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let result = collector.run_with_journal(
+    let result = collector.run_with(
         &mut kernel,
-        &mut journal,
         &mut lifetimes,
         &mut dma_idle,
         &mut clock,
@@ -2910,20 +2545,6 @@ fn ordinary_commitment_tamper_rejected_events_fixed() {
         String::from_utf8_lossy(&report.stderr)
     );
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn mixed_commitment_tamper_rejected_events_fixed() {
-    let out = run_mixed_capture("tamper");
-    tamper(&out, "matrix-journal", "matrix-journal-tampered");
-    let report = report_text(&out);
-    assert_eq!(report.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&report.stderr).contains("commitment mismatch"),
-        "stderr: {}",
-        String::from_utf8_lossy(&report.stderr)
-    );
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
 #[test]
@@ -3360,80 +2981,6 @@ impl SignalSource for Witness {
         }
         QuietSignal.check()
     }
-}
-
-/// Give the journal's labels `direct` and `outer` to the code of the witness
-/// module and to its caller in the kernel, in the table that the probe reads.
-fn label_witness(direct: u32, outer: u32) {
-    let text = std::fs::read_to_string("/proc/kallsyms").expect("symbols");
-    let symbols: Vec<(u64, &str)> = text
-        .lines()
-        .filter_map(|line| {
-            let (at, rest) = line.split_once(' ')?;
-            let code = rest.starts_with(['t', 'T']);
-            code.then_some((u64::from_str_radix(at, 16).ok()?, &rest[2..]))
-        })
-        .collect();
-    let module = |name: &str| name.ends_with("[memveil_shared_witness]");
-    let own = symbols.iter().filter(|(_, n)| module(n)).map(|(at, _)| *at);
-    let own: Vec<u64> = own.collect();
-    let start = symbols.iter().find(|(_, n)| *n == "param_attr_store");
-    let start = start.expect("symbol").0;
-    let end = symbols.iter().map(|(at, _)| *at).filter(|at| *at > start);
-    let ranges = [
-        (
-            direct,
-            *own.iter().min().unwrap(),
-            own.iter().max().unwrap() + 4096,
-        ),
-        (outer, start, end.min().unwrap()),
-    ];
-    let info = aya::maps::loaded_maps()
-        .map(|map| map.expect("map reads"))
-        .find(|map| map.name() == b"mv_jr_symbols")
-        .expect("journal is loaded");
-    let data = aya::maps::MapData::from_id(info.id()).expect("map opens");
-    let mut map =
-        aya::maps::Array::<_, [u8; 24]>::try_from(aya::maps::Map::Array(data)).expect("array");
-    for label in 0..10 {
-        map.set(label, [0; 24], 0).expect("cleared");
-    }
-    for (label, start, end) in ranges {
-        let mut value = [0; 24];
-        value[..8].copy_from_slice(&start.to_le_bytes());
-        value[8..16].copy_from_slice(&end.to_le_bytes());
-        map.set(label - 1, value, 0).expect("written");
-    }
-}
-
-/// Caller status, class and label of one share, with those labels.
-fn journal_caller(direct: u32, outer: u32) -> [u16; 3] {
-    use memveil::capture::journal_kernel::JournalKernel as Native;
-    let object = memveil::platform::runtime::embedded_object("journal");
-    let mut kernel = Native::new();
-    kernel.setup(object.expect("embedded").to_vec(), false);
-    let control = |on| encode_journal_control(1, 1, 0, on, on, true);
-    assert!(kernel.prepare(&control(false)).ok && kernel.attach().ok);
-    label_witness(direct, outer);
-    assert!(kernel.control(&control(true)).ok);
-    std::fs::write(WITNESS, "share 9 1").expect("shares");
-    let raw = kernel.poll(1000).data;
-    assert!(kernel.close().ok);
-    std::fs::write(WITNESS, "return 9 0 1").expect("returns");
-    let at = |off: usize| u16::from_le_bytes([raw[off], raw[off + 1]]);
-    [at(64), at(66), at(68)]
-}
-
-#[test]
-#[ignore = "needs root and the witness module in a throwaway VM"]
-fn live_journal_sees_the_direct_caller() {
-    // Labels 4 and 9 are of two classes: seeing both is ambiguous.
-    let two = journal_caller(4, 9);
-    // Labels 7 and 9 are of one class: the lower one counts.
-    let one = journal_caller(7, 9);
-    println!("vm-sweep: journal callers {two:?} {one:?}");
-    assert_eq!((two, one), ([3, 0, 0], [1, 3, 7]));
-    println!("vm-sweep: the journal saw the direct caller");
 }
 
 #[test]

@@ -4,8 +4,8 @@
 //! The parser validates the whole document against the session schemas:
 //! required fields, version membership, enum membership, string lengths,
 //! array item caps, and no unknown or duplicated keys. Every session is
-//! sealed: it carries event integrity metadata, and all but journal-only
-//! 0.2.0 carry a metadata commitment. Each one splits its correlation
+//! sealed: it carries event integrity metadata and a metadata
+//! commitment. Each one splits its correlation
 //! quality into relations and counts its checkpoint failures. Structural
 //! parsing verifies neither against the event file. The exposure versions
 //! require the exposure block with coverage, objects, and baseline samples.
@@ -21,8 +21,6 @@ use super::fingerprint::{GuestFacts, parse_guest_facts};
 use super::integrity::{
     Commitment, Integrity, WORKLOAD_COMMITMENT_VERSION, parse_commitment, parse_integrity,
 };
-use super::journal::JOURNAL_SCHEMA_VERSION;
-use super::journal_session::{JournalSession, parse_journal_session};
 use super::scan::parse_nullable_u64;
 use super::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
@@ -47,8 +45,6 @@ pub const MAX_EVIDENCE_REFS: usize = 32;
 pub const SESSION_SCHEMA_VERSION: &str = "0.1.7";
 /// Session schema with the exposure block.
 pub const SESSION_SCHEMA_VERSION_EXPOSURE: &str = "0.3.2";
-/// Combined session schema with journal and exposure blocks.
-pub const SESSION_SCHEMA_VERSION_COMBINED: &str = "0.3.3";
 /// Finalized capture with a committed, opt-in workload boundary.
 pub const SESSION_SCHEMA_VERSION_WORKLOAD: &str = "0.3.4";
 /// Exposure coverage entries per session.
@@ -70,28 +66,15 @@ const EARLIER_SESSION_VERSIONS: [&str; 9] = [
 /// The ordinary version of 0.5.0 and 0.6.0.
 const READ_BY_060: &str = "0.1.6";
 
-/// Every accepted session schema version, journal included: the
+/// Every accepted session schema version: the
 /// single table behind version admission. Adding a version extends
 /// this table; no call site may list versions by hand.
-pub const ACCEPTED_SESSION_VERSIONS: [&str; 5] = [
+pub const ACCEPTED_SESSION_VERSIONS: [&str; 3] = [
     SESSION_SCHEMA_VERSION,
     SESSION_SCHEMA_VERSION_EXPOSURE,
-    SESSION_SCHEMA_VERSION_COMBINED,
     SESSION_SCHEMA_VERSION_WORKLOAD,
-    JOURNAL_SCHEMA_VERSION,
 ];
 
-/// True when the sealed-snapshot verifier admits this version:
-/// every accepted version except the journal family.
-pub fn is_sealed_snapshot_version(version: &str) -> bool {
-    ACCEPTED_SESSION_VERSIONS.contains(&version) && has_commitment(version)
-}
-
-/// True when a session of this version has a metadata commitment. A
-/// journal-only one chains through event integrity alone.
-pub fn has_commitment(version: &str) -> bool {
-    version != JOURNAL_SCHEMA_VERSION
-}
 /// Frozen product name echoed into every session document.
 pub(crate) const PRODUCT_NAME: &str = "memveil";
 const CORR_RELATION_MAPPING: &str = "mapping_release";
@@ -246,10 +229,6 @@ pub struct Session {
     pub workload_boundary: Option<WorkloadBoundary>,
     /// Whether v4 also binds the exact recorded executed-copy capability descriptor.
     pub copy_capability_binding: bool,
-    /// True when a typed journal block was present.
-    pub has_journal: bool,
-    /// Typed journal window and counter evidence.
-    pub journal: JournalSession,
     /// Session identity.
     pub session_id: String,
     /// True when a boot identity was reported.
@@ -372,11 +351,6 @@ pub struct Session {
 }
 
 impl Session {
-    /// A journal capture that recorded nothing else.
-    pub fn journal_only(&self) -> bool {
-        self.has_journal && !self.has_exposure && self.cap_bounce_attempts.status == "unavailable"
-    }
-
     /// True when any source was recorded without an identified platform.
     pub fn has_unverified_source(&self) -> bool {
         self.has_exposure
@@ -2480,12 +2454,6 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 out.has_end_reason = c.has_end_reason;
                 out.end_reason = c.end_reason;
                 has_capture = true;
-            } else if key == "journal" {
-                if out.has_journal {
-                    return Err(ValidationError::new("journal", "duplicate"));
-                }
-                out.journal = parse_journal_session(&mut scan)?;
-                out.has_journal = true;
             } else if key == "device_catalog" {
                 if has_catalog {
                     return Err(ValidationError::new("device_catalog", "duplicate"));
@@ -2566,14 +2534,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
     if !has_integrity {
         return Err(ValidationError::new("capture.integrity", "missing"));
     }
-    let committed = has_commitment(&out_version);
-    if out.has_commitment && !committed {
-        return Err(ValidationError::new(
-            "capture.commitment",
-            "not part of schema 0.2.0",
-        ));
-    }
-    if !out.has_commitment && committed {
+    if !out.has_commitment {
         return Err(ValidationError::new(
             "capture.commitment",
             COMMITMENT_MISSING,
@@ -2623,44 +2584,20 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 "exposure records require a coverage catalog",
             ));
         }
-        if out.filter_matched_key && (out.has_journal || out.has_exposure) {
+        if out.filter_matched_key && out.has_exposure {
             return Err(ValidationError::new(
                 "filters",
-                "journal or exposure admits no nameless filter",
+                "exposure admits no nameless filter",
             ));
         }
-    } else if out_version == SESSION_SCHEMA_VERSION_COMBINED {
-        // The combined envelope carries both blocks; the
-        // single-block exclusivity rules below do not apply
-        // to it.
-        if !(out.has_journal && out.has_exposure) {
-            return Err(ValidationError::new(
-                "session",
-                "combined capture needs journal and exposure blocks",
-            ));
-        }
-    } else {
-        if committed == out.has_journal {
-            return Err(ValidationError::new("journal", "requires schema 0.2.0"));
-        }
-        if (out_version == SESSION_SCHEMA_VERSION_EXPOSURE) != out.has_exposure {
-            return Err(ValidationError::new("exposure", "requires schema 0.3.2"));
-        }
+    } else if (out_version == SESSION_SCHEMA_VERSION_EXPOSURE) != out.has_exposure {
+        return Err(ValidationError::new("exposure", "requires schema 0.3.2"));
     }
     if out.integrity.has_exposure_fact && !out.has_exposure {
         return Err(ValidationError::new(
             "capture.integrity.kinds",
             "exposure facts require an exposure block",
         ));
-    }
-    if out.has_journal {
-        out.journal.window(out.window_start_ns, out.finalized)?;
-        if out.journal.observation_end_ns != out.window_end_ns {
-            return Err(ValidationError::new(
-                "journal",
-                "observation/capture cut mismatch",
-            ));
-        }
     }
     if out.filter_matched_key && out_version != SESSION_SCHEMA_VERSION && !marked {
         return Err(ValidationError::new(
@@ -2781,7 +2718,7 @@ mod tests {
     fn exposure_block_and_version_match() {
         // The exposure version without the block, and the block on
         // another version, both refuse: version and block match
-        // exactly, like the journal gate.
+        // exactly.
         let cut = EXPOSURE_030
             .rfind(",\n  \"exposure\": {")
             .expect("fixture carries the block last");
@@ -3012,11 +2949,8 @@ mod tests {
     }
 
     #[test]
-    fn session_versions_accept_five_and_refuse_the_rest() {
-        assert_eq!(
-            ACCEPTED_SESSION_VERSIONS,
-            ["0.1.7", "0.3.2", "0.3.3", "0.3.4", "0.2.0"]
-        );
+    fn session_versions_accept_three_and_refuse_the_rest() {
+        assert_eq!(ACCEPTED_SESSION_VERSIONS, ["0.1.7", "0.3.2", "0.3.4"]);
         let earlier = EARLIER_SESSION_VERSIONS.map(|version| {
             let read = version == "0.1.6";
             (
@@ -3042,34 +2976,6 @@ mod tests {
                 "version {bad} must refuse"
             );
         }
-        // A 0.2.0 session without a journal block passes the version
-        // gate and refuses at the journal gate instead.
-        let start = EV012.find("\"commitment\": {").expect("commitment");
-        let end = start + EV012[start..].find('}').expect("closed") + 1;
-        let (head, tail) = (EV012[..start].trim_end(), &EV012[end..]);
-        let bare = format!("{}{tail}", head.strip_suffix(',').expect("comma"));
-        let mutated = bare.replacen(
-            "\"schema_version\": \"0.1.7\"",
-            "\"schema_version\": \"0.2.0\"",
-            1,
-        );
-        assert_eq!(
-            err_of(&mutated),
-            ("journal".to_string(), "requires schema 0.2.0".to_string()),
-            "0.2.0 without journal refuses at the journal gate"
-        );
-    }
-
-    #[test]
-    fn sealed_snapshots_cover_every_non_journal_version() {
-        for version in ACCEPTED_SESSION_VERSIONS {
-            assert_eq!(
-                is_sealed_snapshot_version(version),
-                version != JOURNAL_SCHEMA_VERSION,
-                "version {version}"
-            );
-        }
-        assert!(!is_sealed_snapshot_version(""));
     }
 
     #[test]

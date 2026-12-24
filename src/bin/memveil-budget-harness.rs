@@ -112,7 +112,6 @@ fn main() {
     for loader in &loaders {
         match loader {
             BudgetLoader::Ordinary => cfg.has_attempt = true,
-            BudgetLoader::Journal => cfg.has_journal = true,
             BudgetLoader::Lifetimes => {
                 cfg.has_lifetimes = true;
                 cfg.lifetimes_cell = "harness".to_string();

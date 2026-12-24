@@ -32,6 +32,7 @@ All u64 measurements use canonical decimal strings in the range
 For ordinary captures the exact kind keys are `bounce_attempt`, `map_result`,
 `unmap`, `copy`, `sync_request`, `transition_result`, `pool_sample`, `gap`,
 and `counter_snapshot`. Unknown, missing and extra kind keys fail.
+`transition_result` is always zero: no source writes it now.
 An empty stream has zero bytes, lines and kind counts, null first/last
 sequence, and SHA-256
 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
@@ -46,7 +47,7 @@ an actor able to rewrite both stream and digest defeats it.
 It supplies no authenticity, attestation or host-access verdict.
 
 The event digest covers the literal event lines and their kind
-census only. Sessions 0.1.7, 0.3.2, and 0.3.3
+census only. Sessions 0.1.7 and 0.3.2
 also carry `capture.commitment`, the version-3
 metadata seal: SHA-256 over fixed-order canonical bytes
 covering finalization, terminal settlement
@@ -58,8 +59,6 @@ schema version, and the event digest itself (chaining
 event bytes to metadata). Any committed-metadata change with fixed
 event bytes fails verification. A file without one was changed, or
 MemVeil did not write it, and is refused.
-Journal-only 0.2.0 carries no commitment, and its
-reports say `absent`.
 Exposure evaluation binds replayed records to the
 snapshot's own capture id, requires the exposure session
 version, and derives sealed, settled and usability bits

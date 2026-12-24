@@ -14,7 +14,7 @@ use crate::platform::reader::read_host_file;
 /// One traced function with the signature its probe was written for.
 pub type LiveHook = (&'static str, &'static str);
 
-/// The conversion wrappers the journal and lifetimes probes trace.
+/// The conversion wrappers the lifetimes probe traces.
 pub const SET_MEMORY_HOOKS: [LiveHook; 2] = [
     (
         "set_memory_decrypted",
@@ -163,11 +163,10 @@ mod tests {
     }
 
     #[test]
-    fn journal_hooks_are_judged_by_signature() {
-        use crate::platform::journal_profile::JOURNAL_LIVE_HOOKS;
+    fn hooks_are_judged_by_signature() {
         let names = ["set_memory_decrypted", "set_memory_encrypted"];
         let symbols = "0 T set_memory_decrypted\n0 T set_memory_encrypted\n";
-        let check = |btf: &[u8]| check_hooks(btf, symbols, &JOURNAL_LIVE_HOOKS);
+        let check = |btf: &[u8]| check_hooks(btf, symbols, &SET_MEMORY_HOOKS);
         assert_eq!(check(&btf(&names, false)), Ok(()));
         let other = check(&btf(&names, true)).expect_err("other arguments");
         let words = "other arguments or another return type";

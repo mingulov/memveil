@@ -198,32 +198,13 @@ SCHEMA_FAMILIES = (
 # Shipped schema pins (cutover: carried verbatim from the retired
 # toolchain lock's product contracts; product, schema, and
 # toolchain versions stay independent by policy, not by format).
-# Reserved schema versions: files may ship for contract review and
-# offline validation while current readers still refuse them. A reserved
-# pin without its file, or a file matching no current/retained/reserved
-# pin, fails exactly like any other schema drift.
-RESERVED_SCHEMAS = {
-    "confidential-guest-manifest": ["1"],
-    "confidential-range-manifest": ["1"],
-}
-
-# The journal line: readers accept it, and record produces it on guests
-# that pass the checks on the running kernel. The runtime pin below
-# (journal-02-readable-*) proves the acceptance; without it the
-# inventory alone cannot tell readable from reserved.
-READABLE_SCHEMAS = {
-    "session": ["0.2.0"],
-    "event": ["0.2.0"],
-}
-
 # The CLI emits different report contracts depending on capture scope:
-# ordinary, journal-only, or policy without exposure observations.
+# ordinary, or policy without exposure observations.
 # New exposure observations use the current 0.4.0 contract.
-CONDITIONAL_REPORT_SCHEMAS = {"report": ["0.1.4", "0.2.0", "0.3.0"]}
+CONDITIONAL_REPORT_SCHEMAS = {"report": ["0.1.4", "0.3.0"]}
 
 # Current pins the newest emitted version; retained pins every other
 # accepted version, including 0.1.7 and 0.1.2, the ordinary format.
-# The readable 0.2.0 journal line is pinned separately below.
 SCHEMA_CONTRACTS = {
     "schema_version": "0.3.4",
     "event_schema_version": "0.3.0",
@@ -234,7 +215,7 @@ SCHEMA_CONTRACTS = {
     "doctor_retained_versions": [],
     "report_schema_version": "0.4.0",
     "report_retained_versions": [],
-    "schema_retained_versions": ["0.3.3", "0.3.2", "0.1.7"],
+    "schema_retained_versions": ["0.3.2", "0.1.7"],
     "policy_schema_version": "0.3.0",
     "policy_retained_versions": ["0.2.0"],
 }
@@ -243,11 +224,11 @@ SCHEMA_CONTRACTS = {
 def schema_file_status(basenames, contracts):
     """(bad, missing, inconsistent) for schema files against the pins.
 
-    bad: files matching no pinned (current, retained, reserved
-    or readable/conditionally emitted) version for their own family, including unknown
-    families. missing: pinned current, retained, reserved or
-    readable/conditionally emitted versions with no file. inconsistent: retained,
-    reserved, readable or conditionally emitted pins that are malformed or repeat an
+    bad: files matching no pinned (current, retained
+    or conditionally emitted) version for their own family, including unknown
+    families. missing: pinned current, retained or
+    conditionally emitted versions with no file. inconsistent: retained
+    or conditionally emitted pins that are malformed or repeat an
     already pinned version.
     """
     current = contracts["schema_version"]
@@ -272,9 +253,7 @@ def schema_file_status(basenames, contracts):
             else:
                 pinned.add(entry)
         pinned_by_prefix[prefix] = pinned
-    for label, table in (("RESERVED_SCHEMAS", RESERVED_SCHEMAS),
-                         ("READABLE_SCHEMAS", READABLE_SCHEMAS),
-                         ("CONDITIONAL_REPORT_SCHEMAS", CONDITIONAL_REPORT_SCHEMAS)):
+    for label, table in (("CONDITIONAL_REPORT_SCHEMAS", CONDITIONAL_REPORT_SCHEMAS),):
         for family, versions in sorted(table.items()):
             prefix = "%s-v" % family
             pinned = pinned_by_prefix.setdefault(prefix, set())
@@ -661,20 +640,15 @@ def run_selftest():
           "; ".join(inconsistent))
     bad, _, _ = schema_file_status(
         real + ["policy-v9.9.9.schema.json"], contracts)
-    check("reserved-other-version-fails",
+    check("unpinned-version-fails",
           bad == ["policy-v9.9.9.schema.json"], "; ".join(bad))
     for version in [contracts["report_schema_version"], *CONDITIONAL_REPORT_SCHEMAS["report"]]:
         dropped = f"report-v{version}.schema.json"
         _, missing, _ = schema_file_status([name for name in real if name != dropped], contracts)
         check(f"missing-emitted-report-{version}-fails", missing == [dropped], "; ".join(missing))
-    repeat = dict(contracts, report_schema_version="0.2.0")
+    repeat = dict(contracts, report_schema_version="0.3.0")
     _, _, inconsistent = schema_file_status(real, repeat)
     check("conditional-report-repeats-current-fails", len(inconsistent) == 1, "; ".join(inconsistent))
-    dropped = "confidential-guest-manifest-v1.schema.json"
-    _, missing, _ = schema_file_status(
-        [base for base in real if base != dropped], contracts)
-    check("missing-reserved-fails", missing == [dropped],
-          "; ".join(missing))
     return results
 
 

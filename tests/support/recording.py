@@ -28,7 +28,6 @@ SOURCES = {
     "copy_original_to_bounce_bytes": {"copy"},
     "copy_bounce_to_original_bytes": {"copy"},
     "live_observed_allocation_bytes": {"map_result", "unmap"},
-    "conversion_request_bytes": {"transition_result"},
     "pool_used_bytes": {"pool_sample"},
     "pool_capacity_bytes": {"pool_sample"},
 }

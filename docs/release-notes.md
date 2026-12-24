@@ -15,12 +15,19 @@ Not released yet.
 | Gone | Use instead |
 | --- | --- |
 | In reports: `region_state`, `task_context`, `known_shared_region_bytes`, `known_private_region_bytes`, `unknown_region_bytes` | Nothing: no recorder wrote the data for them. [`memveil shared`](shared.md) shows what is shared |
-| In ordinary reports: `conversion_requests`, `conversion_failures`, the finding `CONVERSION_FAILED` | Only a conversion journal has the data |
+| In ordinary reports: `conversion_requests`, `conversion_failures`, the finding `CONVERSION_FAILED` | Nothing: only a conversion journal had the data |
 | `attestation` in `session.json` and the JSON report, `attestation_declared` in the first-run JSON | Nothing: the value was always the same. Text and Markdown reports still say that MemVeil performs no attestation |
 | In `session.json`: `baseline.region_observations`, `capabilities.region_state`, `capabilities.task_context`, and in `stop` `writers_settled`, `in_flight_at_close`, `late_submits_drained`, `submit_after_drain`; the event `marker` | Nothing: each had one possible value |
 | `--capability conversion-observe` | Nothing: it never recorded anything. The name is unknown now (exit 2) |
 | `--capability shared-buffers` (the life of each DMA-BUF), its two profiles `linux-7.0.14-x86-buffers-*`, the source `heap-dmabuf-objects`, the question `dma-buf-handoff` of `report --assessment` and the example `ordinary-buffers-synthetic` | Nothing: no other source names a DMA-BUF. On a confidential guest [`memveil shared`](shared.md) still counts shared memory. To read an old recording of this source, keep the program that made it |
 | `--capability host-interfaces` (GHCB calls, TDX conversions and #VE records, Hyper-V VMBus channels), its options `--host-object` and `--host-profile`, its profiles `linux-7.0.14-x86-host-*`, its four sources and the example `tdx-interfaces` | Nothing: no other source records these calls. `memveil shared` and `doctor` still say on which platform they run. To read an old recording of this source, keep the program that made it |
+| `--capability conversion-journal` (each call that shares memory or makes it private), its source `conversion-requests`, its page and its profiles `linux-7.0.14-x86-journal-*` | `--capability object-lifetimes` records the same calls, and [`memveil shared`](shared.md) gives the sum. To read an old recording of this source, keep the program that made it |
+| `--journal-callers` | `memveil shared` names the function and the module that shared the memory |
+| `--journal-profile`, `--journal-object` | `--profile` for `object-lifetimes` |
+| `--exercise-sev-guest` | Nothing: it checked only the probes of the conversion journal |
+| The key `journal` in the JSON of `report --format conversion-timing` and of `report --assessment` | `object_lifetimes` in `conversion-timing` |
+| Session 0.2.0 and 0.3.3, event 0.2.0, report 0.2.0 | Session 0.3.2 and event 0.3.0 for `object-lifetimes`, with report 0.4.0 |
+| The code `mixed-envelope-unsupported` | Nothing: only the conversion journal could not record with some sources |
 | The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](ordinary-io.md#virtio-and-swiotlb) |
 | The targets for replay rate and recording overhead in [performance](performance.md) | Nothing: no job measured them. A report of 600,000 attempts in at most 60 seconds and 256 MiB is still tested |
 

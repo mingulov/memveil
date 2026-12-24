@@ -1079,8 +1079,6 @@ fn shipped_doctor(guest: &std::path::Path, caps: &str, profile: &str) -> DoctorO
         cp_object: String::new(),
         profile: profile.to_string(),
         has_profile: !profile.is_empty(),
-        journal_object: String::new(),
-        journal_callers: false,
         load_check: false,
     }
 }

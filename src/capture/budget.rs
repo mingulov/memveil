@@ -16,8 +16,6 @@ pub const AGGREGATE_OVER_BUDGET: &str = "aggregate-over-budget";
 pub enum BudgetLoader {
     /// Attempt/lifecycle/copy session maps.
     Ordinary,
-    /// Conversion-journal maps.
-    Journal,
     /// Object-lifetimes maps.
     Lifetimes,
     /// Dma-paths maps.
@@ -31,7 +29,6 @@ impl BudgetLoader {
     pub fn id(self) -> &'static str {
         match self {
             BudgetLoader::Ordinary => "ordinary",
-            BudgetLoader::Journal => "journal",
             BudgetLoader::Lifetimes => "lifetimes",
             BudgetLoader::Dma => "dma",
             BudgetLoader::DirectMap => "direct-map",
@@ -42,7 +39,6 @@ impl BudgetLoader {
     pub fn declared_nonpercpu(self) -> u64 {
         match self {
             BudgetLoader::Ordinary => 76439872,
-            BudgetLoader::Journal => 8815120,
             BudgetLoader::Lifetimes => 11321628,
             BudgetLoader::Dma => 8946032,
             BudgetLoader::DirectMap => 216,
@@ -53,7 +49,6 @@ impl BudgetLoader {
     pub fn declared_percpu(self) -> u64 {
         match self {
             BudgetLoader::Ordinary => 0,
-            BudgetLoader::Journal => 8,
             BudgetLoader::Lifetimes => 2336,
             BudgetLoader::Dma => 8,
             BudgetLoader::DirectMap => 0,
@@ -64,7 +59,6 @@ impl BudgetLoader {
     pub fn parse(id: &str) -> Option<BudgetLoader> {
         match id {
             "ordinary" => Some(BudgetLoader::Ordinary),
-            "journal" => Some(BudgetLoader::Journal),
             "lifetimes" => Some(BudgetLoader::Lifetimes),
             "dma" => Some(BudgetLoader::Dma),
             "direct-map" => Some(BudgetLoader::DirectMap),
@@ -74,9 +68,8 @@ impl BudgetLoader {
 }
 
 /// Canonical loader order.
-pub const LOADER_ORDER: [BudgetLoader; 5] = [
+pub const LOADER_ORDER: [BudgetLoader; 4] = [
     BudgetLoader::Ordinary,
-    BudgetLoader::Journal,
     BudgetLoader::Lifetimes,
     BudgetLoader::Dma,
     BudgetLoader::DirectMap,
@@ -173,11 +166,9 @@ mod tests {
     #[test]
     fn declared_table_matches_frozen_charges() {
         assert_eq!(BudgetLoader::Ordinary.declared_nonpercpu(), 76439872);
-        assert_eq!(BudgetLoader::Journal.declared_nonpercpu(), 8815120);
         assert_eq!(BudgetLoader::Lifetimes.declared_nonpercpu(), 11321628);
         assert_eq!(BudgetLoader::Dma.declared_nonpercpu(), 8946032);
         assert_eq!(BudgetLoader::DirectMap.declared_nonpercpu(), 216);
-        assert_eq!(BudgetLoader::Journal.declared_percpu(), 8);
         assert_eq!(BudgetLoader::Lifetimes.declared_percpu(), 2336);
         assert_eq!(BudgetLoader::Dma.declared_percpu(), 8);
         assert_eq!(BUDGET_CEILING_BYTES, 1073741824);
@@ -189,13 +180,12 @@ mod tests {
         assert!(verdict.fit);
         assert_eq!(
             verdict.total,
-            76439872 + 8815120 + 11321628 + 8946032 + 216 + (8 + 8 + 2336) * 4096
+            76439872 + 11321628 + 8946032 + 216 + (8 + 2336) * 4096
         );
         assert_eq!(
             verdict.loaders,
             vec![
                 BudgetLoader::Ordinary,
-                BudgetLoader::Journal,
                 BudgetLoader::Lifetimes,
                 BudgetLoader::Dma,
                 BudgetLoader::DirectMap,

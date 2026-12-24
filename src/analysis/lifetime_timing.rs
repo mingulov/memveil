@@ -2,7 +2,7 @@
 //! Elapsed callback intervals from retained object-lineage observations,
 //! not object dwell, pool occupancy, or encryption-state timing.
 
-use crate::analysis::journal_timing::Distribution;
+use crate::analysis::distribution::Distribution;
 use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_SHARE};
 use crate::model::event::Event;
 use crate::model::exposure::{

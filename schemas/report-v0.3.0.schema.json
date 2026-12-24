@@ -624,7 +624,7 @@
         "reason"
       ],
       "additionalProperties": false,
-      "description": "Correlation quality: the aggregate rollup and its breakdown into relation classes. When a recording also has other sources, the report on its conversion journal has no relations.",
+      "description": "Correlation quality: the aggregate rollup and its breakdown into relation classes.",
       "properties": {
         "status": {
           "enum": [
@@ -824,8 +824,7 @@
               "object-lineage",
               "dma-virtio-paths",
               "mapping-inventory-scan",
-              "egress-controls",
-              "conversion-requests"
+              "egress-controls"
             ]
           }
         },
@@ -839,8 +838,7 @@
               "object-lineage",
               "dma-virtio-paths",
               "mapping-inventory-scan",
-              "egress-controls",
-              "conversion-requests"
+              "egress-controls"
             ]
           }
         },

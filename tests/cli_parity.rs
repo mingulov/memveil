@@ -555,19 +555,7 @@ Results are descriptive; a single pair is not a regression or safety verdict.
        [--profile ID|PATH]
        [--profiles-dir DIR] [--capability IDS]
        [--lc-object PATH] [--cp-object PATH]
-       [--journal-object PATH] [--journal-callers]
-       [--journal-profile ID|PATH] [--exercise-sev-guest]
        [--device NAME] [--strict]
-
-conversion-journal selects only global wrapper requests/results.
---exercise-sev-guest (SEV-SNP, with conversion-journal) reloads the
-sev-guest module before the window to check the hooks see its
-conversions; a miss refuses. It skips a module that is in use.
-Mixed lists also select attempts. Journal callers are off by default.
-Without a journal profile the running kernel itself is checked.
-Mixed journal-plus-lifetimes requests bind the journal leg with
---journal-profile (defaulting to --profile); each leg binds
-exactly, and either refusal aborts before attach or output.
 
 Capture swiotlb bounce attempts into DIR (needs root): the
 common case is sudo memveil record --output DIR --duration 10.
@@ -593,7 +581,7 @@ path: ./my-host.json.
 --capability selects extra channels as a comma-separated
 list without spaces (default: attempt-trace).
 Only mapping-lifecycle and copy-actual imply attempt-trace.
-Snapshot and journal channels do not add attempt tracing.
+Snapshot channels do not add attempt tracing.
 mapping-lifecycle uses --lc-object
 and copy-actual uses --cp-object when given, else the
 embedded object for that channel; the winning profile
@@ -613,7 +601,6 @@ Lifecycle/copy records and global counters, pool
 samples, and conversions are always retained, and
 the selector is recorded in the session capture
 filters with its dropped-attempt count.
-The conversion journal is global and rejects --device.
 
 --strict exits 4 unless the record verdict is complete.
 
@@ -654,7 +641,7 @@ stderr. Counts always cover the whole capture window.
 
   --format NAME     text (default), json, markdown, conversion-timing, virtio-hook-mix, or source-quality.
                     conversion-timing is experimental JSON for retained
-                    journal or object-lifetimes callback intervals.
+                    object-lifetimes callback intervals.
                     virtio-hook-mix reports retained queue hook types.
                     source-quality is experimental JSON for a verified source.
   --source ID       exact registered source id for source-quality.
@@ -723,16 +710,10 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
        [--profile ID|PATH]
        [--profiles-dir DIR] [--capability IDS]
        [--lc-object PATH] [--cp-object PATH]
-       [--journal-object PATH] [--journal-callers]
-       [--journal-profile ID|PATH]
        [--interval DURATION] [--device NAME]
        [--strict] [--full] [--long-lived-after DURATION]
 
 Only mapping-lifecycle and copy-actual imply attempt-trace.
-Journal-only uses no attempts. The journal rejects --device.
-Live top and replay show the journal only on its own; record it
-with other capabilities and read it with memveil report.
-Journal callers are off by default; provisional profiles refuse.
 --profile takes a shipped id, else a file. Name a file with a
 path: ./my-host.json.
 
@@ -816,7 +797,6 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
        [--capability LIST] [--object PATH]
        [--lc-object PATH] [--cp-object PATH]
        [--profile ID|PATH]
-       [--journal-object PATH] [--journal-callers]
        [--load-check]
 
 Ask whether this machine can be measured: the common case is
@@ -830,14 +810,10 @@ Profiles come from the package this program is in, else from
 inside the program, never from the caller's working directory.
 Passive by default: no BPF load;
 --load-check checks attempt, lifecycle and copy objects without attaching.
-DMA, object-lifetimes and journal objects stay load-unchecked.
+DMA and object-lifetimes objects stay load-unchecked.
 A ready census does not prove its optional direct-map traversal.
-conversion-journal selects only global wrapper requests/results.
---profile selects the journal document and, like record,
-the ordinary explicit profile in the rows and
-the whole-set verdict.
---journal-object and --journal-callers judge the journal
-row only, with record's selection/admission semantics.
+--profile names, like record, the explicit profile of the
+rows and the whole-set verdict.
 
   --json            print the doctor-v0.1.1 JSON report.
   --profiles-dir DIR
@@ -859,11 +835,6 @@ artifact overrides (rarely needed):
                     embedded).
   --profile ID|PATH shipped profile id, else a file (name
                     a file with a path: ./my-host.json).
-  --journal-object PATH
-                    journal channel object (default:
-                    embedded).
-  --journal-callers judge the journal row with bounded
-                    caller processing (default: off).
 
 Example:
   memveil doctor
@@ -1193,53 +1164,6 @@ fn doctor_json_shape_and_schema() {
 }
 
 #[test]
-fn doctor_json_selection_refusals_validate() {
-    // Both early selection refusals emit schema-valid JSON: the
-    // journal row reports the shared unsupported code (the
-    // schema has no channel-less or mixed-envelope code) and
-    // retains the specific refusal in its diagnostic text.
-    for (caps, code) in [
-        (
-            "conversion-journal,exposure-context",
-            "mixed-envelope-unsupported",
-        ),
-        ("conversion-journal,dma-paths", "mixed-envelope-unsupported"),
-    ] {
-        let out = run(
-            &bin(),
-            &[
-                "doctor",
-                "--json",
-                "--profiles-dir",
-                "profiles",
-                "--capability",
-                caps,
-            ],
-        );
-        assert_eq!(out.status.code(), Some(3), "{caps}");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains(code), "{caps}");
-        let tmp =
-            std::env::temp_dir().join(format!("memveil-doctor-sel-{}.json", std::process::id()));
-        std::fs::write(&tmp, &out.stdout).expect("write doctor json");
-        let schema = repo_root().join("schemas/doctor-v0.1.1.schema.json");
-        let check = std::process::Command::new("python3")
-            .arg("-c")
-            .arg("import json,jsonschema,sys; jsonschema.validate(json.load(open(sys.argv[1])), json.load(open(sys.argv[2])))")
-            .arg(&tmp)
-            .arg(schema)
-            .output()
-            .expect("run jsonschema");
-        let _ = std::fs::remove_file(&tmp);
-        assert!(
-            check.status.success(),
-            "{caps}: {}",
-            String::from_utf8_lossy(&check.stderr)
-        );
-    }
-}
-
-#[test]
 fn doctor_usage_errors() {
     for args in [
         vec!["doctor", "--bogus"],
@@ -1273,6 +1197,6 @@ fn doctor_usage_errors() {
     );
     assert_eq!(
         out.stderr,
-        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-journal, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all\n"
+        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all\n"
     );
 }

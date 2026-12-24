@@ -11,7 +11,7 @@ Ranges are monotonic within each session, not a cross-run wall clock.
 Device filtering does not narrow capture-wide measurements. The original
 records remain in the capture. Source and profile labels are visible;
 raw object tokens and offsets are not exported by this summary. Policy results remain separate from observation completeness.
-Ordinary reports without exposure use 0.1.4; journal uses 0.2.0.
+Ordinary reports without exposure use 0.1.4.
 
 These are self-contained JSON Schema Draft 2020-12 **producer contracts**;
 validation never fetches references from the network. The product implements
@@ -21,19 +21,19 @@ reader. Families version independently of the product and BPF wire version.
 
 | Family | Current output | Also accepted |
 | --- | --- | --- |
-| Session | 0.1.7 (0.3.2 exposure; 0.3.3 combined; 0.3.4 workload boundary; 0.2.0 journal) | None |
-| Event | 0.1.2 (0.3.0 exposure; 0.2.0 journal) | None |
-| Report | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (observation summaries) | None (output only) |
+| Session | 0.1.7 (0.3.2 exposure; 0.3.4 workload boundary) | None |
+| Event | 0.1.2 (0.3.0 exposure) | None |
+| Report | 0.1.4 (ordinary), 0.3.0 (policy only), 0.4.0 (observation summaries) | None (output only) |
 | Profile | 0.1.3 | None |
 | Doctor | 0.1.1 | None (output only) |
 | Policy | 0.3.0 (copy cap), 0.2.0 (exposure policy) | None |
 
-Never reuse a schema number. Every session carries the integrity record and,
-except for 0.2.0, the metadata commitment described in
+Never reuse a schema number. Every session carries the integrity record and
+the metadata commitment described in
 [capture integrity](../docs/capture-integrity.md). Session 0.3.4 covers explicitly requested
 workload boundaries and requires a version-4 metadata commitment; it does not
 change event records.
-Session/event/report 0.2.0 are the conversion journal line. Session 0.3.2 and
+Session 0.3.2 and
 event 0.3.0 carry the exposure records in
 [exposure coverage](../docs/exposure-coverage.md): readers accept
 them and exposure captures emit them. Report 0.4.0 carries the observation summary and also the policy results
@@ -111,8 +111,7 @@ zero only when measured as zero. The correlation channel carries an
 aggregate rollup and a `relations` object that splits it into the
 `mapping_release`, `copy_attribution`, and `sync_attribution` classes. Every
 session has both, and counts its checkpoint failures in
-`stop.checkpoint_failures`. When a recording also has other sources, the
-report on its conversion journal has no relations. The device catalog
+`stop.checkpoint_failures`. The device catalog
 preserves resolvable device labels and driver information behind session-local
 IDs. Reports copy that catalog; each metric has `dimensions.device_id` and
 `dimensions.pool_id` for machine-readable grouping. Null dimensions mean the
@@ -134,7 +133,6 @@ zero to encode an unknown value.
 | `unmap` | A covered release boundary; unmatched identity may remain null |
 | `copy` | An observed actual CPU bounce copy; direction is separate from the DMA request direction |
 | `sync_request` | A synchronization request, not a substitute for the copy that might follow |
-| `transition_result` | Conversion journal only: the result of one call that shares pages or makes them private |
 | `pool_sample` | Contemporaneous values for one explicitly identified allocator scope |
 | `gap` | A known detail, aggregate, or correlation-quality failure; count can be unknown |
 | `counter_snapshot` | A cumulative independent counter reading, with stable identity, reset epoch, device and scope |

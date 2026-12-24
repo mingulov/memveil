@@ -214,18 +214,12 @@ fn bad_since_or_output_refuses_before_recording() {
         assert!(err(&got).contains(why), "{name}: {}", err(&got));
         assert!(got.stdout.is_empty() && !cap.exists(), "{name}: recorded");
     }
-    // Without the seal over its metadata: lost, or journal-only.
+    // Without the seal over its metadata: lost.
     let bare = at.join("bare");
     edited(&fixture, &bare, |s| s.has_commitment = false);
-    let journal = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journal/success");
-    for (old, why) in [
-        (bare, COMMITMENT_MISSING),
-        (journal, "no verified metadata seal"),
-    ] {
-        let got = run(&cap, &["--since", old.to_str().unwrap()]);
-        assert_eq!(got.status.code(), Some(2), "{}", err(&got));
-        assert!(err(&got).contains(why), "{}", err(&got));
-    }
+    let got = run(&cap, &["--since", bare.to_str().unwrap()]);
+    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    assert!(err(&got).contains(COMMITMENT_MISSING), "{}", err(&got));
     let got = run(&cap, &["--since"]);
     assert_eq!(got.status.code(), Some(2), "{}", err(&got));
     assert!(!cap.exists());

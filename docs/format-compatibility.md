@@ -6,10 +6,10 @@ own numbers. These versions are read and written:
 
 | Family | Accepted input | Current output |
 | --- | --- | --- |
-| Session | 0.1.7, 0.2.0 (journal), 0.3.2, 0.3.3, 0.3.4 | 0.1.7 (ordinary), 0.2.0 (journal), 0.3.2 (exposure), 0.3.3 (combined), 0.3.4 (opt-in workload boundary) |
-| Event | 0.1.2, 0.2.0 (journal), 0.3.0 | 0.1.2 (lines of an ordinary session), 0.2.0 (lines of a journal session), 0.3.0 (lines of an exposure session, and every exposure fact) |
+| Session | 0.1.7, 0.3.2, 0.3.4 | 0.1.7 (ordinary), 0.3.2 (exposure), 0.3.4 (opt-in workload boundary) |
+| Event | 0.1.2, 0.3.0 | 0.1.2 (lines of an ordinary session), 0.3.0 (lines of an exposure session, and every exposure fact) |
 | Profile | 0.1.3 | Authored profile documents |
-| Report | None (output only) | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (exposure observations, optionally with policy) |
+| Report | None (output only) | 0.1.4 (ordinary), 0.3.0 (policy only), 0.4.0 (exposure observations, optionally with policy) |
 | Doctor | None (output only) | 0.1.1 |
 
 Every other version is refused with exit 2. For a recording of an earlier
@@ -22,23 +22,21 @@ accepts the version number. It then says `commitment mismatch`, or does not know
 a value or a field. Read recordings of 0.6.1 with 0.6.1.
 
 The runtime constants and the schema pins in `tests/provenance/test_provenance.py` define the implemented set.
-Every line must have the version that its session writes. In a session with both
-a journal and exposure, exposure facts have 0.3.0 and all other lines 0.2.0.
+Every line must have the version that its session writes.
 
 A `copy` can carry the true-only markers `pool_private` and
 `offset_past_allocation`. Events 0.3.0 add the `exposure_fact` kind, which
 requires an exposure session.
 Every session carries `stop` evidence, the event-integrity record and the
-metadata commitment. Only 0.2.0 has no commitment and refuses one. An ordinary
+metadata commitment. An ordinary
 session, 0.1.7, has the key `capture.filters.matched` for a filter recorded
 without a literal. Session 0.3.2 requires the exposure block (coverage sources,
-objects, baseline samples). Session 0.3.3 requires both the journal and the
-exposure block.
+objects, baseline samples).
 Session 0.3.4 is written only when a workload boundary is asked for. It needs a
 finalized event record and a version 4 metadata commitment, and carries the
 local controller's declaration and timing.
 
-Sessions 0.3.2 to 0.3.4 can carry the `unverified` platform label on
+Sessions 0.3.2 and 0.3.4 can carry the `unverified` platform label on
 `mapping-inventory`, `exposure-context` and `census` coverage: the guest device
 node was not readable by the recording user, or the kernel shows only the `sev`
 flag. Their exposure block can have a `sharing` section, written by recordings
@@ -59,9 +57,7 @@ Exposure captures replay into report 0.4.0: the JSON observations block has the
 source windows, named samples and counts of the whole capture. A counter that
 was not observed is absent and unknown loss is null. The report summarizes the
 exposure records; the records themselves stay in the exposure block of
-`session.json` and in the `exposure_fact` lines of `events.ndjson`. A combined
-capture keeps two separate JSON objects: `journal` on 0.2.0 and `ordinary` on
-0.4.0.
+`session.json` and in the `exposure_fact` lines of `events.ndjson`.
 
 ## Integrity
 
@@ -75,25 +71,13 @@ locked `checkpoint.json`. Only its verified prefix contributes metrics; the
 report includes `unverified_bytes` for the excluded suffix. Recovery always
 returns 4. A checkpoint carries `capture.checkpoint_generation`.
 
-## Journal
-
-Session, event and report 0.2.0 belong to the conversion journal, which is
-recorded only on request. It keeps the same integrity and recovery guarantees;
-a successful call does not show what state the memory is in or how long a range
-lived.
-
-`report` and `top` read journal 0.2.0 captures, and their reports are 0.2.0.
-`record` produces journal captures on SEV-SNP guests that pass the
-[checks on the running kernel](conversion-journal.md#which-kernels-it-runs-on).
-
 ## Versions by use
 
-- A report is 0.2.0 for a journal capture, 0.4.0 when it carries
+- A report is 0.4.0 when it carries
   exposure observations, 0.3.0 when only a policy evaluated (see
   [exposure policy](exposure-policy.md)), and 0.1.4 otherwise.
-- Exposure captures write session 0.3.2, 0.3.3 or 0.3.4 and event
-  0.3.0. With a journal, lines other than exposure facts are
-  event 0.2.0.
+- Exposure captures write session 0.3.2 or 0.3.4 and event
+  0.3.0.
 - The [policy reader](exposure-policy.md) accepts exposure policy
   0.2.0. Policy 0.3.0 specifies a directional copy cap
   over a whole capture.
@@ -145,8 +129,7 @@ missing kind, in the recording and in reports over older recordings.
 
 Every session needs the relations object and `stop.checkpoint_failures`. A
 session without one of them is refused with exit 2, and the message names the
-missing key. When a recording also has other sources, the report on its
-conversion journal has no relations.
+missing key.
 
 The relations narrow uncertainty to one class: copy-attribution-only loss
 preserves proven occupancy, while unknown or lost releases still

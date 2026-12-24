@@ -33,11 +33,10 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// Shipped BPF object file names (inspection copies).
-pub const BPF_OBJECTS: [&str; 8] = [
+pub const BPF_OBJECTS: [&str; 7] = [
     "swiotlb_attempt.bpf.o",
     "swiotlb_lifecycle.bpf.o",
     "swiotlb_copy.bpf.o",
-    "conversion_journal.bpf.o",
     "direct_map.bpf.o",
     "lifetimes.bpf.o",
     "dma.bpf.o",
@@ -49,12 +48,11 @@ pub const BPF_OBJECTS: [&str; 8] = [
 /// directories, and format-only files. The single source both the .deb
 /// and the .rpm fixed-set gates consume, so the two formats cannot
 /// drift (the .rpm maps each entry to its /-rooted form).
-pub const FHS_FIXED_FILES: [&str; 44] = [
+pub const FHS_FIXED_FILES: [&str; 43] = [
     "usr/bin/memveil",
     "usr/lib/memveil/swiotlb_attempt.bpf.o",
     "usr/lib/memveil/swiotlb_lifecycle.bpf.o",
     "usr/lib/memveil/swiotlb_copy.bpf.o",
-    "usr/lib/memveil/conversion_journal.bpf.o",
     "usr/lib/memveil/direct_map.bpf.o",
     "usr/lib/memveil/lifetimes.bpf.o",
     "usr/lib/memveil/dma.bpf.o",
@@ -433,7 +431,7 @@ pub fn bpf_out_dir() -> PathBuf {
     hits.sort();
     let first = &hits[0];
     for other in &hits[1..] {
-        for channel in ["attempt", "lifecycle", "copy", "journal"] {
+        for channel in ["attempt", "lifecycle", "copy"] {
             let name = format!("memveil-ebpf-{channel}");
             assert_eq!(
                 sha256_file(&first.join(&name)),

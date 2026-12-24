@@ -1,28 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Timing of retained conversion-wrapper entry/return pairs only.
-//! No absolute timestamps, tokens or lengths leave this reducer.
-
-use crate::model::event::Event;
-
-pub(crate) const GROUP_LABELS: [(&str, &str); 4] = [
-    ("decrypt", "success"),
-    ("decrypt", "failure"),
-    ("encrypt", "success"),
-    ("encrypt", "failure"),
-];
-
-const REQUEST_PAGE_BANDS: [&str; 6] = ["0", "1", "2-16", "17-512", "513+", "unknown"];
-
-fn request_page_band(pages: Option<u64>) -> usize {
-    match pages {
-        Some(0) => 0,
-        Some(1) => 1,
-        Some(2..=16) => 2,
-        Some(17..=512) => 3,
-        Some(_) => 4,
-        None => 5,
-    }
-}
+//! Bounded distribution of durations.
 
 // Exact 0..31 ns, then sixteen equal-width buckets per power-of-two range.
 // A percentile is reported as an inclusive interval, not a bucket midpoint.
@@ -115,65 +92,6 @@ impl Distribution {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct JournalTiming {
-    pub(crate) outcomes: [Distribution; 4],
-    // Sparse and bounded: no allocation per event, only the first
-    // retained sample in each direction/outcome/request-size cohort.
-    size_bands: [Option<Box<Distribution>>; 4 * REQUEST_PAGE_BANDS.len()],
-    pub(crate) unmatched_by_direction: [u64; 2],
-    pub(crate) untimed_matched: u64,
-}
-
-fn direction(ev: &Event) -> Option<usize> {
-    match ev.journal.direction.as_str() {
-        "decrypt" => Some(0),
-        "encrypt" => Some(1),
-        _ => None,
-    }
-}
-
-impl JournalTiming {
-    pub(crate) fn requested_size_bands(
-        &self,
-    ) -> impl Iterator<Item = (&'static str, &'static str, &'static str, &Distribution)> {
-        self.size_bands.iter().enumerate().filter_map(|(i, stats)| {
-            let (direction, outcome) = GROUP_LABELS[i / REQUEST_PAGE_BANDS.len()];
-            let band = REQUEST_PAGE_BANDS[i % REQUEST_PAGE_BANDS.len()];
-            Some((direction, outcome, band, stats.as_deref()?))
-        })
-    }
-
-    pub(crate) fn unmatched(&mut self, ev: &Event) {
-        if let Some(dir) = direction(ev) {
-            self.unmatched_by_direction[dir] += 1;
-        }
-    }
-
-    /// Called only after the journal analyzer claims an admitted token.
-    pub(crate) fn matched(&mut self, ev: &Event) {
-        let result = direction(ev).zip(
-            ev.journal
-                .entry_ns
-                .has
-                .then(|| ev.ts_ns.checked_sub(ev.journal.entry_ns.value))
-                .flatten(),
-        );
-        if let Some((dir, ns)) = result {
-            let outcome = usize::from(ev.journal.native_result != 0);
-            let group = dir * 2 + outcome;
-            self.outcomes[group].observe(ns);
-            let request = &ev.journal.requested_pages;
-            let band = request_page_band(request.has.then_some(request.value));
-            self.size_bands[group * REQUEST_PAGE_BANDS.len() + band]
-                .get_or_insert_with(Box::default)
-                .observe(ns);
-        } else {
-            self.untimed_matched += 1;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,65 +178,5 @@ mod tests {
         }
         assert_eq!(dist.percentile(50), Some((5632, 5887)));
         assert_eq!(dist.percentile(95), Some((5888, 6100)));
-    }
-
-    #[test]
-    fn coarse_request_page_bands_do_not_round_unknown_to_zero() {
-        for (size, band) in [
-            (None, "unknown"),
-            (Some(0), "0"),
-            (Some(1), "1"),
-            (Some(2), "2-16"),
-            (Some(16), "2-16"),
-            (Some(17), "17-512"),
-            (Some(512), "17-512"),
-            (Some(513), "513+"),
-            (Some(u64::MAX), "513+"),
-        ] {
-            assert_eq!(REQUEST_PAGE_BANDS[request_page_band(size)], band);
-        }
-    }
-
-    #[test]
-    fn size_bands_keep_close_and_slow_ranks_separate_without_changing_pooled_counts() {
-        let mut timing = JournalTiming::default();
-        let mut event = Event {
-            ts_ns: 130_000,
-            ..Event::default()
-        };
-        event.journal.direction = "decrypt".to_string();
-        event.journal.entry_ns.has = true;
-        event.journal.requested_pages.has = true;
-        for (pages, duration) in [(1, 80), (512, 90_000)] {
-            event.journal.entry_ns.value = event.ts_ns - duration;
-            event.journal.requested_pages.value = pages;
-            timing.matched(&event);
-        }
-        let rows: Vec<_> = timing.requested_size_bands().collect();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].2, "1");
-        assert_eq!(rows[0].3.percentile(95), Some((80, 80)));
-        assert_eq!(rows[1].2, "17-512");
-        assert_eq!(rows[1].3.percentile(95), Some((90_000, 90_000)));
-        assert_eq!(timing.outcomes[0].samples, 2);
-    }
-
-    #[test]
-    fn a_missing_or_inverted_pair_is_never_zero_latency() {
-        let mut timing = JournalTiming::default();
-        let mut ev = Event::default();
-        ev.journal.direction = "decrypt".to_string();
-        timing.unmatched(&ev);
-        timing.matched(&ev);
-        ev.journal.entry_ns.has = true;
-        ev.journal.entry_ns.value = 2;
-        ev.ts_ns = 1;
-        timing.matched(&ev);
-        assert_eq!(timing.untimed_matched, 2);
-        assert_eq!(timing.unmatched_by_direction, [1, 0]);
-        assert_eq!(timing.outcomes[0].samples, 0);
-        ev.ts_ns = 2;
-        timing.matched(&ev);
-        assert_eq!(timing.outcomes[0].extrema(), Some((0, 0)));
     }
 }

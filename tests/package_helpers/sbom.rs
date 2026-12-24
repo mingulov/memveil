@@ -310,7 +310,6 @@ fn payload_covered(name: &str) -> bool {
         || name == "bpf/swiotlb_attempt.bpf.o"
         || name == "bpf/swiotlb_copy.bpf.o"
         || name == "bpf/swiotlb_lifecycle.bpf.o"
-        || name == "bpf/conversion_journal.bpf.o"
         || name == "bpf/direct_map.bpf.o"
         || name == "bpf/lifetimes.bpf.o"
         || name == "bpf/dma.bpf.o"

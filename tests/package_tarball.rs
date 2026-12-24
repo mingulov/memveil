@@ -425,7 +425,6 @@ fn mismatched_bpf_inputs_refuse() {
         "attempt",
         "lifecycle",
         "copy",
-        "journal",
         "direct-map",
         "lifetimes",
         "dma",
@@ -507,7 +506,6 @@ fn appended_bpf_overlay_refuses() {
     for channel in [
         "attempt",
         "lifecycle",
-        "journal",
         "direct-map",
         "lifetimes",
         "dma",
@@ -732,7 +730,6 @@ fn planted_loadable_section_refuses() {
     for channel in [
         "attempt",
         "lifecycle",
-        "journal",
         "direct-map",
         "lifetimes",
         "dma",
@@ -830,12 +827,11 @@ fn planted_loadable_section_refuses() {
     );
     let dumped_text = String::from_utf8_lossy(&dumped.stdout).into_owned();
     let rows: Vec<&str> = dumped_text.lines().collect();
-    assert_eq!(rows.len(), 8, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 7, "manifest rows: {rows:?}");
     for (row, channel) in rows.iter().zip([
         "attempt",
         "lifecycle",
         "copy",
-        "journal",
         "direct-map",
         "lifetimes",
         "dma",
@@ -899,12 +895,11 @@ fn embedded_manifest_matches_bpf_dir() {
     );
     let text = String::from_utf8(proc.stdout).expect("manifest is UTF-8");
     let rows: Vec<&str> = text.lines().collect();
-    assert_eq!(rows.len(), 8, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 7, "manifest rows: {rows:?}");
     for (row, channel) in rows.iter().zip([
         "attempt",
         "lifecycle",
         "copy",
-        "journal",
         "direct-map",
         "lifetimes",
         "dma",
@@ -973,17 +968,16 @@ fn binary_without_manifest_flag_refuses() {
 #[test]
 fn embedded_manifest_parser_rejects_malformed() {
     // Pure-helper probes against the script module: a well
-    // formed dump parses to its eight digests, while row
+    // formed dump parses to its seven digests, while row
     // count, order, channel, and digest deviations refuse
     // instead of binding.
     let script = h::scripts_dir().join("package-tarball.py");
     let digest = |byte: &str| byte.repeat(32);
     let good = format!(
-        "attempt {}\\nlifecycle {}\\ncopy {}\\njournal {}\\ndirect-map {}\\nlifetimes {}\\ndma {}\\nloss-check {}\\n",
+        "attempt {}\\nlifecycle {}\\ncopy {}\\ndirect-map {}\\nlifetimes {}\\ndma {}\\nloss-check {}\\n",
         digest("aa"),
         digest("bb"),
         digest("cc"),
-        digest("dd"),
         digest("ee"),
         digest("ff"),
         digest("11"),
@@ -997,13 +991,12 @@ fn embedded_manifest_parser_rejects_malformed() {
          l = importlib.util.spec_from_file_location('m', {script:?}); \
          m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
          got = m.parse_embedded_manifest('{good}', 'fake-binary'); \
-         assert got == {{'attempt': '{a}', 'lifecycle': '{b}', 'copy': '{c}', 'journal': '{d}', 'direct-map': '{e}', 'lifetimes': '{f}', 'dma': '{g}', 'loss-check': '{l}'}}, got; \
+         assert got == {{'attempt': '{a}', 'lifecycle': '{b}', 'copy': '{c}', 'direct-map': '{e}', 'lifetimes': '{f}', 'dma': '{g}', 'loss-check': '{l}'}}, got; \
          print('manifest-ok')",
         good = py(&good),
         a = digest("aa"),
         b = digest("bb"),
         c = digest("cc"),
-        d = digest("dd"),
         e = digest("ee"),
         f = digest("ff"),
         g = digest("11"),
@@ -1020,16 +1013,15 @@ fn embedded_manifest_parser_rejects_malformed() {
         (
             "extra-row",
             format!("{good}spare {}\n", digest("00")),
-            "dumps 9 manifest rows",
+            "dumps 8 manifest rows",
         ),
         (
             "swapped-order",
             format!(
-                "lifecycle {}\nattempt {}\ncopy {}\njournal {}\ndirect-map {}\nlifetimes {}\ndma {}\nloss-check {}\n",
+                "lifecycle {}\nattempt {}\ncopy {}\ndirect-map {}\nlifetimes {}\ndma {}\nloss-check {}\n",
                 digest("bb"),
                 digest("aa"),
                 digest("cc"),
-                digest("dd"),
                 digest("ee"),
                 digest("ff"),
                 digest("11"),
@@ -1444,7 +1436,6 @@ fn staged_bpf_swap_refuses() {
     for channel in [
         "attempt",
         "lifecycle",
-        "journal",
         "direct-map",
         "lifetimes",
         "dma",
@@ -1628,12 +1619,11 @@ fn staged_binary_exec_split_refuses() {
     );
     let dumped_text = String::from_utf8_lossy(&dumped.stdout).into_owned();
     let rows: Vec<&str> = dumped_text.lines().collect();
-    assert_eq!(rows.len(), 8, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 7, "manifest rows: {rows:?}");
     for (row, channel) in rows.iter().zip([
         "attempt",
         "lifecycle",
         "copy",
-        "journal",
         "direct-map",
         "lifetimes",
         "dma",
@@ -1657,7 +1647,6 @@ fn staged_binary_exec_split_refuses() {
     for channel in [
         "attempt",
         "lifecycle",
-        "journal",
         "direct-map",
         "lifetimes",
         "dma",
@@ -2069,7 +2058,6 @@ fn swapped_bpf_inputs_refuse() {
                 "copy",
                 "lifecycle",
                 "attempt",
-                "journal",
                 "lifetimes",
                 "direct-map",
                 "dma",
@@ -2082,7 +2070,6 @@ fn swapped_bpf_inputs_refuse() {
                 "attempt",
                 "lifecycle",
                 "attempt",
-                "journal",
                 "direct-map",
                 "lifetimes",
                 "dma",
@@ -2097,7 +2084,6 @@ fn swapped_bpf_inputs_refuse() {
             "attempt",
             "lifecycle",
             "copy",
-            "journal",
             "direct-map",
             "lifetimes",
             "dma",

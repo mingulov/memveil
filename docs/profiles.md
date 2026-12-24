@@ -31,9 +31,7 @@ directory, or near a program outside a `bin/` directory.
 has `profile.source` and `profile.profile_sha256`. With
 `--profile` they describe the named document. A capture ends its
 `profile.decision` evidence with both, such as
-`; profile built-in sha256:...` (`journal.profile_id` and
-`host.profile_id` do so when a journal or host profile was
-named). The source is `built-in`, `directory` for a document the
+`; profile built-in sha256:...`. The source is `built-in`, `directory` for a document the
 manifest lists, or `file`. The profile id and digest do not
 depend on the source, and `report` and `compare` treat such
 captures as the same profile.

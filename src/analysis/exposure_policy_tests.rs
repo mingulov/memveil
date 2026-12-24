@@ -289,14 +289,14 @@ fn binding_blocked_missing_and_ambiguous_causes() {
   "schema_version": "0.2.0",
   "policy_id": "binding-causes",
   "subject_scope": "virtio-queue-lifetimes",
-  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1", "conversion-requests": "synthetic-journal-1"}},
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1", "dma-virtio-paths": "synthetic-dma-1"}},
   "required_sources": ["sharing-census"],
   "clock": "guest_monotonic_active",
   "role_bindings": {},
   "rules": [
     {
-      "rule_id": "journal-quiet",
-      "selector": {"source_id": "conversion-requests"},
+      "rule_id": "dma-quiet",
+      "selector": {"source_id": "dma-virtio-paths"},
       "permitted": "allowlisted-only",
       "limit": {"window": "capture", "max": "0"},
       "obligation": null
@@ -313,7 +313,7 @@ fn binding_blocked_missing_and_ambiguous_causes() {
 }"#;
     let policy = parse_policy_text(text).expect("policy parses");
     // Usable evidence without a capture binding (a row that
-    // states no profile): the journal-dependent rule blocks
+    // states no profile): the dma-dependent rule blocks
     // for a missing capture binding.
     let scope = VerifiedScope::attest(
         SCOPE.to_string(),
@@ -329,7 +329,7 @@ fn binding_blocked_missing_and_ambiguous_causes() {
         )],
         vec![
             evidence("sharing-census", true),
-            evidence("conversion-requests", true),
+            evidence("dma-virtio-paths", true),
         ],
     )
     .expect("binding-less evidence attests");
@@ -339,24 +339,23 @@ fn binding_blocked_missing_and_ambiguous_causes() {
         objects: vec![],
     };
     let out = evaluate(&policy, &input).expect("evaluate");
-    let journal = out
+    let dma = out
         .results
         .iter()
-        .find(|result| result.rule_id == "journal-quiet")
-        .expect("journal rule");
-    assert_eq!(journal.result, "inconclusive");
+        .find(|result| result.rule_id == "dma-quiet")
+        .expect("dma rule");
+    assert_eq!(dma.result, "inconclusive");
     assert!(
-        journal
-            .reason
-            .contains("binding blocked for 'conversion-requests' (capture binding missing)"),
+        dma.reason
+            .contains("binding blocked for 'dma-virtio-paths' (capture binding missing)"),
         "missing capture binding named: {}",
-        journal.reason
+        dma.reason
     );
     // Census ambiguous across rows: the census rule blocks for
     // ambiguity instead of conforming.
     let scope = mixed_profile_scope(&[
         ("sharing-census", None),
-        ("conversion-requests", Some("synthetic-journal-1")),
+        ("dma-virtio-paths", Some("synthetic-dma-1")),
     ]);
     let input = EvalInput {
         scope,
@@ -4114,7 +4113,6 @@ fn class_only_obligation_needs_a_global_scope() {
         "dma-virtio-paths",
         "mapping-inventory-scan",
         "egress-controls",
-        "conversion-requests",
     ];
     let usable: Vec<(&str, bool)> = all.iter().map(|name| (*name, true)).collect();
     policy.required_sources = all.iter().map(|name| name.to_string()).collect();
@@ -4148,13 +4146,12 @@ fn resolved_global_violation_keeps_one_lossy_source_visible() {
         "dma-virtio-paths",
         "mapping-inventory-scan",
         "egress-controls",
-        "conversion-requests",
     ];
     policy.required_sources = all.iter().map(|name| name.to_string()).collect();
     bind_all(&mut policy);
     let detail: Vec<(&str, bool, bool)> = all
         .iter()
-        .map(|name| (*name, true, *name != "conversion-requests"))
+        .map(|name| (*name, true, *name != "egress-controls"))
         .collect();
     let input = EvalInput {
         scope: scope_bundle_detail(true, true, &detail),
@@ -4165,11 +4162,11 @@ fn resolved_global_violation_keeps_one_lossy_source_visible() {
     let result = only(&out.results);
     assert_eq!(result.result, "violates");
     assert_eq!(result.missing_sources, Vec::<String>::new());
-    assert_eq!(result.detail_gaps, vec!["conversion-requests".to_string()]);
+    assert_eq!(result.detail_gaps, vec!["egress-controls".to_string()]);
     assert!(
         result
             .reason
-            .contains("complete detail missing for: [conversion-requests]"),
+            .contains("complete detail missing for: [egress-controls]"),
         "{}",
         result.reason
     );

@@ -84,13 +84,13 @@ fn packages_have_no_libc_requirement() {
 }
 
 #[test]
-fn collect_covers_thirty_nine_payload_files() {
+fn collect_covers_every_payload_file() {
     let (deb, rpm, bundle) = packages();
     let entries = h::payload::collect(&deb, &rpm, &bundle).expect("collect");
     let mut keys: Vec<String> = entries.keys().cloned().collect();
     keys.sort();
     assert_eq!(keys, h::payload::expected());
-    assert_eq!(keys.len(), 39);
+    assert_eq!(keys.len(), 24);
     for (logical, digest) in &entries {
         assert!(is_hex64(digest), "{logical}");
         assert_ne!(digest, &"0".repeat(64), "{logical}");

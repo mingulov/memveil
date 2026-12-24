@@ -67,7 +67,7 @@ GUEST_FACTS = {
 
 class OracleTests(unittest.TestCase):
     def test_oracle_and_program_seal_sharing_and_guest_facts_alike(self):
-        source = ROOT / 'tests/fixtures/reader/lifetimes-combined-040-a'
+        source = ROOT / 'tests/fixtures/reader/exposure-030'
         plain = json.loads((source / 'session.json').read_text())
         for blocks in ({'sharing': SHARING}, {'guest_facts': GUEST_FACTS},
                        {'sharing': SHARING, 'guest_facts': GUEST_FACTS}):

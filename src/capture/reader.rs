@@ -31,7 +31,7 @@ use crate::model::integrity::{
     INTEGRITY_KIND_COUNT, Integrity, integrity_kind, integrity_kind_index,
 };
 use crate::model::session::{Session, parse_session};
-use crate::model::validate::{ValidationError, checked_add};
+use crate::model::validate::checked_add;
 use crate::platform::capturefiles::{RecoveryFiles, file_stat};
 use crate::platform::hash::{Sha256, sha256_hex};
 use std::collections::{HashMap, HashSet};
@@ -297,24 +297,6 @@ impl CaptureReader {
         Ok(ev)
     }
 
-    /// True when a journal line binds its window and profile.
-    ///
-    /// Pure: the read path and the single-byte admitter share it.
-    fn journal_line_admits(session: &Session, ev: &Event) -> bool {
-        let checked = (|| -> Result<(), ValidationError> {
-            let window = session
-                .journal
-                .window(session.window_start_ns, session.finalized)?;
-            let result = ev.journal.to_result(ev.ts_ns, 0)?;
-            window.validate_result(&result)?;
-            if ev.source_profile_id != session.journal.profile_id {
-                return Err(ValidationError::new("journal", "profile mismatch"));
-            }
-            Ok(())
-        })();
-        checked.is_ok()
-    }
-
     /// Counted identities drawing from the identity budget.
     fn tracked_identity_count(&self) -> usize {
         self.ops.len()
@@ -531,12 +513,8 @@ impl CaptureReader {
                 message: format!("line {lineno}: ts after"),
             });
         }
-        // A session has one version for its ordinary lines: the
-        // journal version, else the exposure version, else the
-        // ordinary one. Fact lines have the exposure version.
-        let exposed = self.session.has_exposure;
-        let journal = self.session.has_journal && !(exposed && ev.has_fact);
-        if ev.journal_version != journal || (exposed && !journal && !ev.exposure_version) {
+        // Every line of an exposure session has the exposure version.
+        if self.session.has_exposure && !ev.exposure_version {
             return Err(ReadError {
                 code: READ_INVALID,
                 line_no: lineno,
@@ -549,13 +527,6 @@ impl CaptureReader {
                 code: READ_INVALID,
                 line_no: lineno,
                 message: format!("line {lineno}: exposure line without exposure session"),
-            });
-        }
-        if ev.has_journal && !Self::journal_line_admits(&self.session, ev) {
-            return Err(ReadError {
-                code: READ_INVALID,
-                line_no: lineno,
-                message: format!("line {lineno}: journal profile/window mismatch"),
             });
         }
         self.check_identities(ev, lineno)?;
@@ -794,7 +765,7 @@ impl CaptureReader {
             // The writer and the verifier share the canonical
             // bytes: any committed-metadata change with fixed
             // event bytes fails here, for ordinary and mixed
-            // captures alike. Only journal-only sessions have none.
+            // captures alike.
             let canonical = match canonical_commitment(&self.session) {
                 Ok(canonical) => canonical,
                 Err(e) => {
@@ -2183,7 +2154,6 @@ mod tests {
         for (version, dir) in [
             ("0.1.7", "tests/fixtures/reader/sealed-complete"),
             ("0.3.2", "examples/ordinary-dma-synthetic"),
-            ("0.3.3", "tests/fixtures/reader/lifetimes-combined-040-a"),
             ("0.3.4", "examples/copy-profile-050/baseline"),
         ] {
             let source = repo_root().join(dir);
@@ -2225,13 +2195,6 @@ mod tests {
                 }
             }
         }
-        // A journal-only recording never has one and still reads.
-        let journal = repo_root().join("tests/fixtures/journal/success");
-        let journal = journal.to_str().expect("utf8");
-        let mut reader = read_capture(journal, false, default_limits()).expect("opens");
-        drain(&mut reader).expect("journal reads");
-        assert!(reader.integrity_verified && !reader.commitment_verified);
-        assert!(!reader.session.has_commitment);
     }
 
     #[test]

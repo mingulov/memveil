@@ -4,7 +4,6 @@ use crate::analysis::first_run::{
     AssessmentRow, BY_HOST, BY_NETWORK, BlockDevice, CIPHER_NOT_READ, NULL_CIPHER,
     SHARED_WITH_HOST, ServedMount,
 };
-use crate::analysis::journal_conversions::JournalOpen;
 use crate::analysis::shared_total::closing_row;
 use crate::analysis::sharing::SharerGroup;
 use crate::capture::direct_map::TRAVERSAL_SOURCE_ID;
@@ -13,7 +12,6 @@ use crate::model::report::Report;
 use crate::model::session::Session;
 use crate::model::sharing::{NAMED, UNKNOWN};
 use crate::model::workload::{BOUNDARY_CLOCK, WorkloadBoundary};
-use crate::render::text::journal_open_time;
 use crate::render::{escape_json as q, escape_text};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -336,22 +334,6 @@ fn optional_sources_json(out: &mut String, session: &Session) {
     }
 }
 
-fn journal_json(session: &Session) -> String {
-    if !session.has_journal {
-        return "null".into();
-    }
-    let j = &session.journal;
-    let admission = (j.admission_start_ns.has && j.admission_end_ns.has)
-        .then_some((j.admission_start_ns.value, j.admission_end_ns.value));
-    format!(
-        "{{\"profile\":{},\"closure\":{},\"declared_admission_ns\":{},\"observation_end_ns\":\"{}\"}}",
-        q(&j.profile_id),
-        q(&j.closure),
-        bounds(admission),
-        j.observation_end_ns
-    )
-}
-
 pub(crate) fn render(
     rep: &Report,
     session: &Session,
@@ -383,10 +365,10 @@ pub(crate) fn render(
             "\"capture\":{{\"integrity\":{},\"commitment\":{},\"coverage_verdict\":{},",
             "\"synthetic_declared\":{},\"provenance\":{},\"mode_declared\":{},\"detection_declared\":{},",
             "\"end_reason\":{},\"external_appraisal\":\"not-assessed\",\"attestation_used\":false,\"window_ns\":{}}},",
-            "\"limitation\":{},\"trust_model\":{},\"workload_boundary\":{},\"journal\":{},\"source_declarations\":["),
+            "\"limitation\":{},\"trust_model\":{},\"workload_boundary\":{},\"source_declarations\":["),
             empty_null(&rep.integrity_status), empty_null(&rep.commitment_status), q(&rep.verdict.name),
             session.synthetic, q(provenance), q(&session.env_mode), q(&session.env_detection),
-            empty_null(&rep.end_reason), bounds(Some((rep.window_start_ns, rep.window_end_ns))), q(LIMIT), q(TRUST), workload_json(workload), journal_json(session)).unwrap();
+            empty_null(&rep.end_reason), bounds(Some((rep.window_start_ns, rep.window_end_ns))), q(LIMIT), q(TRUST), workload_json(workload)).unwrap();
         optional_sources_json(&mut out, session);
         out.push_str("],\"questions\":[");
         for (i, row) in rows.iter().enumerate() {
@@ -485,21 +467,6 @@ pub(crate) fn render(
             write!(out, " {id}={}", e(status)).unwrap();
         }
         out.push('\n');
-        if session.has_journal {
-            let open = JournalOpen::of(&session.journal);
-            let open = match journal_open_time(rep.window_start_ns, rep.window_end_ns, &open) {
-                Ok(time) => format!("open for {time}"),
-                Err(why) => format!("open time {why}"),
-            };
-            writeln!(
-                out,
-                "Conversion journal declaration: profile {}; closure {}; {}.",
-                e(&session.journal.profile_id),
-                e(&session.journal.closure),
-                e(&open)
-            )
-            .unwrap();
-        }
         for row in rows {
             write!(
                 out,

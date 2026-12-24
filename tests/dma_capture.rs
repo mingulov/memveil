@@ -17,7 +17,6 @@ use memveil::capture::dma::{
     DM_CNT_ACTIVE, DM_CNT_EMITTED, DM_CNT_RING_DROPS, DMA_NATIVE_COUNTERS, DmaCounters, DmaKernel,
     DmaPoll, FixtureDma,
 };
-use memveil::capture::journal_capture::{JournalCounters, JournalKernel, JournalPoll};
 use memveil::capture::lifetimes::FixtureLifetimes;
 use memveil::capture::live::{AppendOut, CreateOut, FinalOut, GroupOut, LiveWriter, WriterSource};
 use memveil::model::event::parse_event;
@@ -273,39 +272,6 @@ impl SignalSource for QuietSignal {
     }
 }
 
-/// Idle journal: dma runs never arm it.
-struct IdleJournal;
-
-impl JournalKernel for IdleJournal {
-    fn prepare(&mut self, _control: &[u8]) -> OpOut {
-        ok()
-    }
-    fn attach(&mut self) -> OpOut {
-        ok()
-    }
-    fn control(&mut self, _value: &[u8]) -> OpOut {
-        ok()
-    }
-    fn poll(&mut self, _timeout_ms: i64) -> JournalPoll {
-        JournalPoll {
-            ok: true,
-            data: Vec::new(),
-        }
-    }
-    fn counters(&mut self) -> JournalCounters {
-        JournalCounters {
-            ok: true,
-            values: vec![0u64; 15],
-        }
-    }
-    fn detach(&mut self) -> OpOut {
-        ok()
-    }
-    fn close(&mut self) -> OpOut {
-        ok()
-    }
-}
-
 /// Scripted relative offsets clear the confirmed opening:
 /// the collector stamps the observation boundary after the
 /// control write (one scripted tick past the anchored
@@ -424,8 +390,6 @@ fn dma_config(output: &str, attempts: bool) -> CollectorConfig {
         output: output.to_string(),
         max_events_bytes: 1 << 27,
         has_attempt: attempts,
-        has_journal: false,
-        journal_only: false,
         profile_id: "matrix-dma".to_string(),
         has_dma: true,
         dma_cell: "ordinary-linux".to_string(),
@@ -471,16 +435,14 @@ fn run_dma_capture_clocked<K: KernelSource, C: ClockSource>(
     clock: &mut C,
 ) -> PathBuf {
     let mut collector = Collector::new(cfg);
-    let mut journal = IdleJournal;
     let mut lifetimes = FixtureLifetimes::new(
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
     let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();
-    let result = collector.run_with_journal(
+    let result = collector.run_with(
         kernel,
-        &mut journal,
         &mut lifetimes,
         dma,
         &mut *clock,
@@ -1630,7 +1592,7 @@ fn dma_close_deadline_exhaustion_refuses_terminal() {
 }
 
 /// The close-drain bound both close loops share
-/// (`JOURNAL_STOP_NS` in `src/capture/collector.rs`):
+/// (`ADMISSION_STOP_NS` in `src/capture/collector.rs`):
 /// the deadline is the close read plus this bound.
 const CLOSE_BOUND_NS: u64 = 5_000_000_000;
 
@@ -3228,15 +3190,13 @@ fn run_dma_capture_with_writer<K: KernelSource, C: ClockSource, W: WriterSource>
     writer: &mut W,
 ) -> PathBuf {
     let mut collector = Collector::new(cfg);
-    let mut journal = IdleJournal;
     let mut lifetimes = FixtureLifetimes::new(
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
     let mut signal = QuietSignal;
-    let result = collector.run_with_journal(
+    let result = collector.run_with(
         kernel,
-        &mut journal,
         &mut lifetimes,
         dma,
         &mut *clock,

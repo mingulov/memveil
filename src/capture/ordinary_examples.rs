@@ -8,7 +8,6 @@ use super::script::{
 };
 use super::{Collector, CollectorConfig};
 use crate::capture::dma::{DM_CNT_EMITTED, DMA_NATIVE_COUNTERS, FixtureDma};
-use crate::capture::journal_kernel::JournalKernel;
 use crate::capture::lifetimes::{FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS};
 use crate::capture::live::LiveWriter;
 use crate::capture::reader::{default_limits, read_capture};
@@ -45,9 +44,8 @@ fn record(cfg: CollectorConfig, base: u64, kernel: &mut ScriptKernel, dma: &mut 
     collector.synthetic_fixture = true;
     let mut clock = ScriptClock::new();
     clock.add(base);
-    let result = collector.run_with_journal(
+    let result = collector.run_with(
         kernel,
-        &mut JournalKernel::new(),
         &mut FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]),
         dma,
         &mut clock,

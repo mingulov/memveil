@@ -49,9 +49,8 @@ and names the first one that failed, in this order:
 
 The terminal quality of such a capture is `partial` with `stop partial: ...`; it
 still exits 0, and `--strict` exits 4. So a recording is always `partial` at its
-end when it has `mapping-lifecycle`, `copy-actual`, `object-lifetimes` or
-`conversion-journal`, and when it records no attempts. The conversion journal
-gives its own reason, `Journal closure unproved`.
+end when it has `mapping-lifecycle`, `copy-actual` or
+`object-lifetimes`, and when it records no attempts.
 
 The 5,000 ms budget is the total from the detach to the end stamp; it bounds the
 claim, not the wait. The end stamp is taken before the capture is written, so

@@ -61,8 +61,7 @@ and `window` to `capture`. Set `direction` to `original_to_bounce` or
 64-bit decimal string without leading zeros. MemVeil sums the selected
 executed bytes as a 128-bit integer. Each repeated copy counts again.
 Exposure policies limit record counts instead. Mixing
-their fields with this rule, using duplicate keys or passing a journal-only
-capture causes exit 2.
+their fields with this rule, or using duplicate keys, causes exit 2.
 
 A checked, finalized capture needs a version 4 commitment covering the
 copy capability and matching observed records. The cap uses the half-open
@@ -126,7 +125,6 @@ Each source belongs to one capability:
 | `dma-paths` | `dma-virtio-paths` |
 | `mapping-inventory` | `mapping-inventory-scan` |
 | `exposure-context` | `egress-controls` |
-| `conversion-journal` | `conversion-requests` |
 
 `source_profiles` names the profile that each source must have
 in the capture. Every source in `required_sources` needs an

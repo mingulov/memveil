@@ -3,7 +3,6 @@
 memveil: binary-from-other-architecture [usr/lib/memveil/swiotlb_attempt.bpf.o]
 memveil: binary-from-other-architecture [usr/lib/memveil/swiotlb_copy.bpf.o]
 memveil: binary-from-other-architecture [usr/lib/memveil/swiotlb_lifecycle.bpf.o]
-memveil: binary-from-other-architecture [usr/lib/memveil/conversion_journal.bpf.o]
 memveil: binary-from-other-architecture [usr/lib/memveil/direct_map.bpf.o]
 memveil: binary-from-other-architecture [usr/lib/memveil/lifetimes.bpf.o]
 memveil: binary-from-other-architecture [usr/lib/memveil/dma.bpf.o]

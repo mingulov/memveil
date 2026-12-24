@@ -109,8 +109,8 @@ const SEALED_EMPTY_STREAM: &str =
     include_str!("exposure/fixtures/contracts/sealed_empty_stream.json");
 const SEALED_MIXED_PROFILES: &str =
     include_str!("exposure/fixtures/contracts/sealed_mixed_profiles.json");
-const SEALED_MIXED_JOURNAL: &str =
-    include_str!("exposure/fixtures/contracts/sealed_mixed_journal.json");
+const SEALED_MIXED_LIFETIMES: &str =
+    include_str!("exposure/fixtures/contracts/sealed_mixed_lifetimes.json");
 const SEALED_DETAIL_DENIED: &str =
     include_str!("exposure/fixtures/contracts/sealed_detail_denied.json");
 const SEALED_EMPTY_DETAIL_DENIED: &str =
@@ -1922,29 +1922,28 @@ fn match_bracket(text: &str, open: usize, open_ch: u8, close_ch: u8) -> usize {
     panic!("unbalanced brackets");
 }
 
-const JOURNAL_PROFILE: &str = "synthetic-journal-1";
-const JOURNAL_PROFILE_FLIP: &str = "synthetic-journal-2";
+const LIFETIMES_PROFILE_FLIP: &str = "synthetic-lifetimes-2";
 const LIFETIMES_PROFILE: &str = "synthetic-lifetimes-1";
 
-/// W11: flipping only the journal-bound profile moves only
-/// journal-dependent rule results.
+/// W11: flipping only the lifetimes-bound profile moves only
+/// lifetimes-dependent rule results.
 #[test]
-fn policy_per_source_journal_profile_changes_only_dependents() {
-    let snapshot = SEALED_MIXED_JOURNAL.to_string();
+fn policy_per_source_lifetimes_profile_changes_only_dependents() {
+    let snapshot = SEALED_MIXED_LIFETIMES.to_string();
     let policy_text = format!(
         r#"{{
   "schema": "policy",
   "schema_version": "0.2.0",
   "policy_id": "w11-mixed",
   "subject_scope": "w11-scope",
-  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"sharing-census": "synthetic-census-1", "conversion-requests": "{JOURNAL_PROFILE}", "object-lineage": "{LIFETIMES_PROFILE}"}}}},
+  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"sharing-census": "synthetic-census-1", "object-lineage": "{LIFETIMES_PROFILE}"}}}},
   "required_sources": ["sharing-census"],
   "clock": "guest_monotonic_active",
   "role_bindings": {{}},
   "rules": [
     {{
-      "rule_id": "journal-quiet",
-      "selector": {{"source_id": "conversion-requests"}},
+      "rule_id": "lifetimes-quiet",
+      "selector": {{"source_id": "object-lineage"}},
       "permitted": "allowlisted-only",
       "limit": {{"window": "capture", "max": "0"}},
       "obligation": null
@@ -1964,21 +1963,21 @@ fn policy_per_source_journal_profile_changes_only_dependents() {
     let input = EvalInput::from_snapshot(&snapshot, "w11-scope".to_string()).expect("mixed binds");
     let before = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(before.results.len(), 2);
-    let journal_before = before
+    let lifetimes_before = before
         .results
         .iter()
-        .find(|result| result.rule_id == "journal-quiet")
-        .expect("journal rule");
-    assert_eq!(journal_before.result, "inconclusive");
+        .find(|result| result.rule_id == "lifetimes-quiet")
+        .expect("lifetimes rule");
+    assert_eq!(lifetimes_before.result, "inconclusive");
     assert!(
-        journal_before.reason.contains("conversion-requests"),
-        "journal gap named: {}",
-        journal_before.reason
+        lifetimes_before.reason.contains("object-lineage"),
+        "lifetimes gap named: {}",
+        lifetimes_before.reason
     );
     assert!(
-        !journal_before.reason.contains("binding blocked"),
+        !lifetimes_before.reason.contains("binding blocked"),
         "bound before the flip: {}",
-        journal_before.reason
+        lifetimes_before.reason
     );
     let census_before = before
         .results
@@ -1986,27 +1985,26 @@ fn policy_per_source_journal_profile_changes_only_dependents() {
         .find(|result| result.rule_id == "census-quiet")
         .expect("census rule");
     assert_eq!(census_before.result, "conforms");
-    // Flip only the journal-bound profile (journal block plus
-    // its agreeing conversion profile) and re-mint: only the
-    // journal-dependent result moves.
-    assert_eq!(snapshot.matches(JOURNAL_PROFILE).count(), 2);
-    let flipped = snapshot.replace(JOURNAL_PROFILE, JOURNAL_PROFILE_FLIP);
+    // Flip only the lifetimes-bound profile and re-mint: only the
+    // lifetimes-dependent result moves.
+    assert_eq!(snapshot.matches(LIFETIMES_PROFILE).count(), 1);
+    let flipped = snapshot.replace(LIFETIMES_PROFILE, LIFETIMES_PROFILE_FLIP);
     let flipped = resealed(&flipped);
     let input = EvalInput::from_snapshot(&flipped, "w11-scope".to_string()).expect("flipped binds");
     let after = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(after.results.len(), 2);
-    let journal_after = after
+    let lifetimes_after = after
         .results
         .iter()
-        .find(|result| result.rule_id == "journal-quiet")
-        .expect("journal rule");
-    assert_eq!(journal_after.result, "inconclusive");
+        .find(|result| result.rule_id == "lifetimes-quiet")
+        .expect("lifetimes rule");
+    assert_eq!(lifetimes_after.result, "inconclusive");
     assert!(
-        journal_after
+        lifetimes_after
             .reason
-            .contains("binding blocked for 'conversion-requests' (profile mismatch)"),
+            .contains("binding blocked for 'object-lineage' (profile mismatch)"),
         "mismatch named: {}",
-        journal_after.reason
+        lifetimes_after.reason
     );
     let census_after = after
         .results
@@ -2020,7 +2018,7 @@ fn policy_per_source_journal_profile_changes_only_dependents() {
     // Without the re-mint the flip breaks commitment
     // verification and refuses instead of changing results.
     EvalInput::from_snapshot(
-        &snapshot.replace(JOURNAL_PROFILE, JOURNAL_PROFILE_FLIP),
+        &snapshot.replace(LIFETIMES_PROFILE, LIFETIMES_PROFILE_FLIP),
         "w11-scope".to_string(),
     )
     .expect_err("unminted flip refuses");
@@ -2031,7 +2029,7 @@ fn policy_per_source_journal_profile_changes_only_dependents() {
 /// conforms on the same input.
 #[test]
 fn policy_per_source_missing_binding_dependent_inconclusive() {
-    let snapshot = SEALED_MIXED_JOURNAL.to_string();
+    let snapshot = SEALED_MIXED_LIFETIMES.to_string();
     let policy_text = r#"{
   "schema": "policy",
   "schema_version": "0.2.0",
@@ -2043,8 +2041,8 @@ fn policy_per_source_missing_binding_dependent_inconclusive() {
   "role_bindings": {},
   "rules": [
     {
-      "rule_id": "journal-quiet",
-      "selector": {"source_id": "conversion-requests"},
+      "rule_id": "lifetimes-quiet",
+      "selector": {"source_id": "object-lineage"},
       "permitted": "allowlisted-only",
       "limit": {"window": "capture", "max": "0"},
       "obligation": null
@@ -2063,18 +2061,18 @@ fn policy_per_source_missing_binding_dependent_inconclusive() {
     let input = EvalInput::from_snapshot(&snapshot, "w12-scope".to_string()).expect("mixed binds");
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(out.results.len(), 2);
-    let journal = out
+    let lifetimes = out
         .results
         .iter()
-        .find(|result| result.rule_id == "journal-quiet")
-        .expect("journal rule");
-    assert_eq!(journal.result, "inconclusive");
+        .find(|result| result.rule_id == "lifetimes-quiet")
+        .expect("lifetimes rule");
+    assert_eq!(lifetimes.result, "inconclusive");
     assert!(
-        journal
+        lifetimes
             .reason
-            .contains("binding blocked for 'conversion-requests' (authored binding missing)"),
+            .contains("binding blocked for 'object-lineage' (authored binding missing)"),
         "missing binding named: {}",
-        journal.reason
+        lifetimes.reason
     );
     let census = out
         .results
@@ -2094,7 +2092,7 @@ fn policy_mixed_capture_blocks_only_the_mismatched_source() {
   "schema_version": "0.2.0",
   "policy_id": "w14-mixed",
   "subject_scope": "w14-scope",
-  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1", "conversion-requests": "synthetic-census-1"}},
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1", "object-lineage": "synthetic-census-1"}},
   "required_sources": ["sharing-census"],
   "clock": "guest_monotonic_active",
   "role_bindings": {},
@@ -2107,8 +2105,8 @@ fn policy_mixed_capture_blocks_only_the_mismatched_source() {
       "obligation": null
     },
     {
-      "rule_id": "journal-quiet",
-      "selector": {"source_id": "conversion-requests"},
+      "rule_id": "lifetimes-quiet",
+      "selector": {"source_id": "object-lineage"},
       "permitted": "allowlisted-only",
       "limit": {"window": "capture", "max": "0"},
       "obligation": null
@@ -2117,18 +2115,18 @@ fn policy_mixed_capture_blocks_only_the_mismatched_source() {
   "exceptions": []
 }"#;
     let policy = parse_policy_text(policy_text).expect("policy parses");
-    let input = EvalInput::from_snapshot(SEALED_MIXED_JOURNAL, "w14-scope".to_string())
+    let input = EvalInput::from_snapshot(SEALED_MIXED_LIFETIMES, "w14-scope".to_string())
         .expect("mixed admits");
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(out.results.len(), 2);
     assert_eq!(out.results[0].rule_id, "census-quiet");
     assert_eq!(out.results[0].result, "conforms");
-    assert_eq!(out.results[1].rule_id, "journal-quiet");
+    assert_eq!(out.results[1].rule_id, "lifetimes-quiet");
     assert_eq!(out.results[1].result, "inconclusive");
     assert!(
         out.results[1]
             .reason
-            .contains("binding blocked for 'conversion-requests' (profile mismatch)"),
+            .contains("binding blocked for 'object-lineage' (profile mismatch)"),
         "{}",
         out.results[1].reason
     );

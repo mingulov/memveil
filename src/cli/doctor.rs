@@ -18,10 +18,6 @@
 //! interpolated evidence fragment is sanitized for its sink.
 
 use crate::bpf::{SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
-use crate::capture::journal_admission::{
-    JournalDispatch, JournalRefusal, admit_journal, fix_for_discovery, gather_journal_evidence,
-    select_journal_binding,
-};
 
 use crate::capture::dma::{DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight};
 use crate::capture::lifetimes::{
@@ -29,10 +25,9 @@ use crate::capture::lifetimes::{
 };
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
-    CapsOut, HOOKLESS_CAPS, OWN_CHOICE, ScanDecision, attempt_program_names, collection_selection,
-    copy_program_names, decide_record, lifecycle_program_names, lifetimes_pre_decision,
-    lifetimes_runtime_decision, parse_requested_caps, resolve_channel_object,
-    resolve_journal_object, resolve_object,
+    HOOKLESS_CAPS, OWN_CHOICE, ScanDecision, attempt_program_names, copy_program_names,
+    decide_record, lifecycle_program_names, lifetimes_pre_decision, lifetimes_runtime_decision,
+    parse_requested_caps, resolve_channel_object, resolve_object,
 };
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
@@ -40,11 +35,10 @@ use crate::cli::report::{
     unreadable_profiles_fix, write_stderr, write_stderr_trusted,
 };
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
-    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
-    UNVERIFIED_CELL, is_planned_capability,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, UNVERIFIED_CELL,
+    is_planned_capability,
 };
-use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
 use crate::platform::btf::read_object_map_bytes;
 use crate::platform::built_in_profiles;
 use crate::platform::evidence::{
@@ -52,7 +46,6 @@ use crate::platform::evidence::{
     guest_source_unread, platform_cell_for_capability, stated_isolation, undefined_isolation,
     unknown_cell_reason, unknown_cell_remedy,
 };
-use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::narrow::{NarrowVerdict, check_identity_bindings};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
@@ -82,7 +75,6 @@ const DOCTOR_VALUE_FLAGS: &[&str] = &[
     "--lc-object",
     "--cp-object",
     "--profile",
-    "--journal-object",
 ];
 /// Byte-wise [`DOCTOR_VALUE_FLAGS`] for the raw parser.
 const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[
@@ -92,7 +84,6 @@ const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[
     b"--lc-object",
     b"--cp-object",
     b"--profile",
-    b"--journal-object",
 ];
 const OBJECT_BYTES_CAP: usize = 67108864;
 const CMDLINE_CAP: usize = 65536;
@@ -105,7 +96,6 @@ pub fn doctor_usage() -> String {
         "       [--capability LIST] [--object PATH]\n",
         "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--profile ID|PATH]\n",
-        "       [--journal-object PATH] [--journal-callers]\n",
         "       [--load-check]\n",
         "\n",
         "Ask whether this machine can be measured: the common case is\n",
@@ -119,14 +109,10 @@ pub fn doctor_usage() -> String {
         "inside the program, never from the caller's working directory.\n",
         "Passive by default: no BPF load;\n",
         "--load-check checks attempt, lifecycle and copy objects without attaching.\n",
-        "DMA, object-lifetimes and journal objects stay load-unchecked.\n",
+        "DMA and object-lifetimes objects stay load-unchecked.\n",
         "A ready census does not prove its optional direct-map traversal.\n",
-        "conversion-journal selects only global wrapper requests/results.\n",
-        "--profile selects the journal document and, like record,\n",
-        "the ordinary explicit profile in the rows and\n",
-        "the whole-set verdict.\n",
-        "--journal-object and --journal-callers judge the journal\n",
-        "row only, with record's selection/admission semantics.\n",
+        "--profile names, like record, the explicit profile of the\n",
+        "rows and the whole-set verdict.\n",
         "\n",
         "  --json            print the doctor-v0.1.1 JSON report.\n",
         "  --profiles-dir DIR\n",
@@ -148,11 +134,6 @@ pub fn doctor_usage() -> String {
         "                    embedded).\n",
         "  --profile ID|PATH shipped profile id, else a file (name\n",
         "                    a file with a path: ./my-host.json).\n",
-        "  --journal-object PATH\n",
-        "                    journal channel object (default:\n",
-        "                    embedded).\n",
-        "  --journal-callers judge the journal row with bounded\n",
-        "                    caller processing (default: off).\n",
         "\n",
         "Example:\n",
         "  memveil doctor\n",
@@ -215,7 +196,6 @@ pub fn resolve_profiles_dir(verb: &str) -> Result<String, EvidenceError> {
 
 /// [`resolve_profiles_dir`], with the note to show.
 fn resolve_profiles() -> Result<(String, String), EvidenceError> {
-    note_profiles_discovery();
     Ok(profiles_dir_for(&readlink_self()?))
 }
 
@@ -298,35 +278,14 @@ struct NamedDocument {
     sha256: String,
 }
 
-/// Read what `--profile` names: an ordinary, journal or host profile.
-/// `None` when it is none of them.
-fn named_document(dir: &str, profiles: &[Profile], value: &str) -> Option<NamedDocument> {
-    let ordinary = named_profile(profiles, value).ok().flatten().or_else(|| {
-        // The manifest is not loaded when only the journal or the host is asked.
-        let skipped = profiles.is_empty() && !value.contains('/');
-        let docs = if skipped {
-            load_profiles(dir).ok()?
-        } else {
-            return None;
-        };
-        docs.into_iter().find(|doc| doc.profile_id == value)
-    });
-    if let Some(doc) = ordinary {
-        return Some(NamedDocument {
-            id: doc.profile_id,
-            status: doc.status,
-            source: doc.origin,
-            sha256: doc.sha256,
-        });
-    }
-    let doc = discover_journal_binding(dir, value).ok()?;
-    let (id, status, from) = (doc.profile_id, doc.status, doc.document_source);
-    let (source, sha256) = from.split_once(" sha256:")?;
+/// Read what `--profile` names; `None` when it is no profile.
+fn named_document(profiles: &[Profile], value: &str) -> Option<NamedDocument> {
+    let doc = named_profile(profiles, value).ok().flatten()?;
     Some(NamedDocument {
-        id,
-        status,
-        source: source.to_string(),
-        sha256: sha256.to_string(),
+        id: doc.profile_id,
+        status: doc.status,
+        source: doc.origin,
+        sha256: doc.sha256,
     })
 }
 
@@ -405,16 +364,11 @@ pub struct DoctorOptions {
     pub lc_object: String,
     /// Copy channel object override.
     pub cp_object: String,
-    /// Explicit profile id or path: the journal document for
-    /// the journal row, and the ordinary explicit profile for
-    /// the ordinary rows and the whole-set verdict, like record.
+    /// Explicit profile id or path for the rows and the whole-set
+    /// verdict, like record.
     pub profile: String,
     /// True when --profile was passed.
     pub has_profile: bool,
-    /// Explicit journal object path (journal row only).
-    pub journal_object: String,
-    /// True when bounded journal caller processing is judged.
-    pub journal_callers: bool,
     /// Load every requested object without attaching.
     pub load_check: bool,
 }
@@ -432,8 +386,6 @@ impl Default for DoctorOptions {
             cp_object: String::new(),
             profile: String::new(),
             has_profile: false,
-            journal_object: String::new(),
-            journal_callers: false,
             load_check: false,
         }
     }
@@ -779,185 +731,6 @@ fn apply_copy_preflight(
     res
 }
 
-// Test-only count of passive journal evaluations on this
-// thread. Thread-local, so parallel unit tests never share
-// it: the skip-probing pin resets it, drives one
-// ordinary-only report, and requires zero evaluations.
-#[cfg(test)]
-thread_local! {
-    static JOURNAL_DISPATCH_EVALS: std::cell::Cell<u64> =
-        const { std::cell::Cell::new(0) };
-}
-
-/// Test-only read of this thread's evaluation count.
-#[cfg(test)]
-fn journal_dispatch_evals() -> u64 {
-    JOURNAL_DISPATCH_EVALS.with(|evals| evals.get())
-}
-
-/// Test-only reset of this thread's evaluation count.
-#[cfg(test)]
-fn reset_journal_dispatch_evals() {
-    JOURNAL_DISPATCH_EVALS.with(|evals| evals.set(0));
-}
-
-/// Note one passive journal evaluation (test builds only).
-#[cfg(test)]
-fn note_journal_dispatch_eval() {
-    JOURNAL_DISPATCH_EVALS.with(|evals| evals.set(evals.get() + 1));
-}
-
-/// Note one passive journal evaluation (no-op off test builds).
-#[cfg(not(test))]
-fn note_journal_dispatch_eval() {}
-
-// Test-only count of ordinary manifest loads on this
-// thread. Thread-local, so parallel unit tests never share
-// it: the journal-refusal and selection-refusal pins reset
-// it, drive one refused report, and require zero loads,
-// proving the ordinary manifest was never accessed.
-#[cfg(test)]
-thread_local! {
-    static ORDINARY_MANIFEST_LOADS: std::cell::Cell<u64> =
-        const { std::cell::Cell::new(0) };
-}
-
-/// Test-only read of this thread's manifest load count.
-#[cfg(test)]
-fn ordinary_manifest_loads() -> u64 {
-    ORDINARY_MANIFEST_LOADS.with(|loads| loads.get())
-}
-
-/// Test-only reset of this thread's manifest load count.
-#[cfg(test)]
-fn reset_ordinary_manifest_loads() {
-    ORDINARY_MANIFEST_LOADS.with(|loads| loads.set(0));
-}
-
-/// Note one ordinary manifest load (test builds only).
-#[cfg(test)]
-fn note_ordinary_manifest_load() {
-    ORDINARY_MANIFEST_LOADS.with(|loads| loads.set(loads.get() + 1));
-}
-
-/// Note one ordinary manifest load (no-op off test builds).
-#[cfg(not(test))]
-fn note_ordinary_manifest_load() {}
-
-// Test-only count of default-profiles discoveries on this
-// thread. Thread-local, so parallel unit tests never share
-// it: the selection-refusal pins reset it, drive one refused
-// CLI parse, and require zero probes, proving default
-// discovery never touched the manifest.
-#[cfg(test)]
-thread_local! {
-    static PROFILES_DISCOVERIES: std::cell::Cell<u64> =
-        const { std::cell::Cell::new(0) };
-}
-
-/// Test-only read of this thread's manifest probe count.
-#[cfg(test)]
-fn profiles_discoveries() -> u64 {
-    PROFILES_DISCOVERIES.with(|reads| reads.get())
-}
-
-/// Test-only reset of this thread's manifest probe count.
-#[cfg(test)]
-fn reset_profiles_discoveries() {
-    PROFILES_DISCOVERIES.with(|reads| reads.set(0))
-}
-
-/// Note one default-profiles discovery (test builds only).
-#[cfg(test)]
-fn note_profiles_discovery() {
-    PROFILES_DISCOVERIES.with(|reads| reads.set(reads.get() + 1))
-}
-
-/// Note one default-profiles discovery (no-op off test builds).
-#[cfg(not(test))]
-fn note_profiles_discovery() {}
-
-/// Load the ordinary profiles, counting the access for tests.
-///
-/// Production behavior is exactly `load_profiles`; test builds
-/// additionally note one manifest load, so refusal pins can
-/// prove the ordinary manifest was never accessed.
-fn load_profiles_counted(
-    dir: &str,
-) -> Result<Vec<Profile>, crate::model::validate::ValidationError> {
-    note_ordinary_manifest_load();
-    load_profiles(dir)
-}
-
-/// Passive journal admission: discovery plus rebound evidence
-/// plus the admission gates, exactly like record's pre-native
-/// path, but with no load, no attach, and no output creation.
-/// Discovery failures answer the binding code with the
-/// discovery fix, mirroring record's discovery arm.
-/// `journal_dispatch_for` calls this once per journal report
-/// and shares the decision between the row and the
-/// whole-set verdict, so the two consumers can never
-/// disagree. Journal-less reports never call it.
-fn assess_journal_dispatch(
-    root: &str,
-    profiles_dir: &str,
-    profile: &str,
-    has_profile: bool,
-    journal_object: &str,
-    journal_callers: bool,
-) -> JournalDispatch {
-    note_journal_dispatch_eval();
-    let binding = match select_journal_binding(profiles_dir, profile, has_profile) {
-        Ok(binding) => binding,
-        Err(failure) => {
-            return JournalDispatch::Refused(JournalRefusal {
-                exit_code: EXIT_REFUSAL,
-                reason: JOURNAL_PROFILE_NOT_ADMITTED.to_string(),
-                fix: fix_for_discovery(failure),
-            });
-        }
-    };
-    let elf = resolve_journal_object(journal_object);
-    let evidence = gather_journal_evidence(root, elf.as_deref(), &binding);
-    let selection = JournalSelection {
-        attempts: false,
-        journal: true,
-        callers: journal_callers,
-    };
-    admit_journal(selection, false, &binding, &evidence)
-}
-
-/// One passive journal decision for journal selections, else none.
-///
-/// Reports without the journal skip journal probing entirely:
-/// no discovery, no object read, and no binding measurement
-/// for a channel the user did not request. Reports selecting
-/// the journal compute exactly one decision, shared by the
-/// row and the whole-set verdict, so the two consumers can
-/// never disagree.
-fn journal_dispatch_for(opts: &DoctorOptions, journal_selected: bool) -> Option<JournalDispatch> {
-    if !journal_selected {
-        return None;
-    }
-    Some(assess_journal_dispatch(
-        &opts.root,
-        &opts.profiles_dir,
-        &opts.profile,
-        opts.has_profile,
-        &opts.journal_object,
-        opts.journal_callers,
-    ))
-}
-
-/// Reason code for one journal dispatch: a refusal reads `profile`
-/// (the schema's selection-refusal code), readiness `available`.
-fn journal_reason_code(dispatch: &JournalDispatch) -> String {
-    match dispatch {
-        JournalDispatch::Ready(_) => "available".to_string(),
-        JournalDispatch::Refused(_) => "profile".to_string(),
-    }
-}
-
 /// Whole-report verdict name from the judged outcomes.
 ///
 /// A refused whole set, or any row below its bar, reads
@@ -991,56 +764,6 @@ fn doctor_verdict_name(
     }
 }
 
-/// Selection refusal for one parsed request, if any.
-///
-/// Mirrors record's pre-journal prechecks exactly: host
-/// mixes refuse `mixed-envelope-unsupported`, then
-/// journal-plus-exposure mixes refuse the same code. All
-/// refuse before journal dispatch, manifest access, or
-/// ordinary admission, so refused sets never probe
-/// journal or host inputs. Returns the whole-set refusal;
-/// `None` means the set passes selection.
-fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
-    if ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL)
-        && ask.caps.iter().any(|cap| {
-            cap == CAP_CENSUS
-                || cap == CAP_MAPPING_INVENTORY
-                || cap == CAP_EXPOSURE_CONTEXT
-                || cap == CAP_DMA_PATHS
-        })
-    {
-        return Some(ScanDecision {
-            ok: false,
-            refusal:
-                "journal and exposure selections cannot record together: mixed envelope unsupported"
-                    .to_string(),
-            refusal_code: "mixed-envelope-unsupported".to_string(),
-            ..Default::default()
-        });
-    }
-    None
-}
-
-/// Whole-set decision with journal admission parity.
-///
-/// Mirrors record's pre-native structure: sets without the
-/// journal judge through `decide_record` with record's explicit
-/// profile selector. Journal-plus-exposure mixes refuse as
-/// mixed-envelope-unsupported before admission; otherwise the
-/// journal judges through the one shared passive decision
-/// (a refused journal fails the whole set with the journal
-/// code), and an admitted journal strips its cap so the
-/// remaining ordinary caps judge through `decide_record`
-/// with the same forwarded selector. Journal-only admitted
-/// sets read ok. Ordinary rows judge with the same forwarded
-/// selector (see `assess_doctor_inner`), so rows and verdict
-/// agree under an explicit profile. `journal` is `None` when
-/// the request selects no journal channel, or when a
-/// selection refusal skipped dispatch (mixed
-/// sets return before touching it); any other journal
-/// selection without a decision refuses closed (unreachable:
-/// the helper always decides non-refused journal
-/// selections).
 /// Judge the lifetimes runtime leg after a successful
 /// whole-set decision, mirroring record: unbound SNP
 /// evidence demotes the verdict with case (ii). The document
@@ -1121,6 +844,7 @@ fn apply_dma_preflight(decision: ScanDecision, root: &str, caps: &[String]) -> S
     }
 }
 
+/// Whole-set decision: record's leg order and explicit profile selector.
 #[allow(clippy::too_many_arguments)]
 fn decide_doctor_whole(
     root: &str,
@@ -1134,7 +858,6 @@ fn decide_doctor_whole(
     want: &str,
     profile: &str,
     has_profile: bool,
-    journal: Option<&JournalDispatch>,
 ) -> ScanDecision {
     let ask = parse_requested_caps(want);
     // Lifetimes static legs first, then the full decision,
@@ -1152,104 +875,20 @@ fn decide_doctor_whole(
             ..Default::default()
         };
     }
-    if !ask.ok || !ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL) {
-        return apply_lifetimes_runtime(
-            apply_dma_preflight(
-                apply_lifetimes_preflight(
-                    decide_record(
-                        root,
-                        kernel,
-                        profiles,
-                        profile,
-                        has_profile,
-                        object_path,
-                        lc_path,
-                        cp_path,
-                        want,
-                    ),
-                    root,
-                    &ask.caps,
-                ),
-                root,
-                &ask.caps,
-            ),
-            &ask.caps,
-            guest,
-            hyperv,
-        );
-    }
-    if ask.caps.iter().any(|cap| {
-        cap == CAP_CENSUS
-            || cap == CAP_MAPPING_INVENTORY
-            || cap == CAP_EXPOSURE_CONTEXT
-            || cap == CAP_DMA_PATHS
-    }) {
-        return ScanDecision {
-            ok: false,
-            refusal:
-                "journal and exposure selections cannot record together: mixed envelope unsupported"
-                    .to_string(),
-            refusal_code: "mixed-envelope-unsupported".to_string(),
-            ..Default::default()
-        };
-    }
-    match journal {
-        Some(JournalDispatch::Refused(refusal)) => ScanDecision {
-            ok: false,
-            refusal: refusal.reason.clone(),
-            refusal_code: "profile".to_string(),
-            fix: refusal.fix.clone(),
-            ..Default::default()
-        },
-        Some(JournalDispatch::Ready(_)) => {
-            let stripped: Vec<String> = ask
-                .caps
-                .iter()
-                .filter(|cap| *cap != CAP_CONVERSION_JOURNAL)
-                .cloned()
-                .collect();
-            if stripped.is_empty() {
-                return ScanDecision {
-                    ok: true,
-                    reason: "journal admits this host".to_string(),
-                    ..Default::default()
-                };
-            }
-            apply_lifetimes_runtime(
-                apply_dma_preflight(
-                    apply_lifetimes_preflight(
-                        decide_record(
-                            root,
-                            kernel,
-                            profiles,
-                            profile,
-                            has_profile,
-                            object_path,
-                            lc_path,
-                            cp_path,
-                            &stripped.join(","),
-                        ),
-                        root,
-                        &stripped,
-                    ),
-                    root,
-                    &stripped,
-                ),
-                &stripped,
-                guest,
-                hyperv,
-            )
-        }
-        // Unreachable: the helper always decides journal
-        // selections, so a journal mix without a decision
-        // refuses closed instead of judging half a set.
-        None => ScanDecision {
-            ok: false,
-            refusal: "journal decision unavailable".to_string(),
-            refusal_code: "profile".to_string(),
-            ..Default::default()
-        },
-    }
+    let decision = decide_record(
+        root,
+        kernel,
+        profiles,
+        profile,
+        has_profile,
+        object_path,
+        lc_path,
+        cp_path,
+        want,
+    );
+    let decision = apply_lifetimes_preflight(decision, root, &ask.caps);
+    let decision = apply_dma_preflight(decision, root, &ask.caps);
+    apply_lifetimes_runtime(decision, &ask.caps, guest, hyperv)
 }
 
 /// Judge every requested capability through record admission.
@@ -1257,9 +896,7 @@ fn decide_doctor_whole(
 /// Passive: no BPF load, no attach. Each of the three
 /// record capabilities runs `decide_record` over its own set for its
 /// display row, and the verdict judges the requested set through one
-/// more call; the conversion-journal row judges its selection through journal
-/// admission (readiness or the frozen refusal codes, never a
-/// blanket unsupported). A failed passive pre-check demotes an
+/// more call. A failed passive pre-check demotes an
 /// admitted capability to unavailable with that
 /// check's code. Bad roots, profiles, or capability lists yield an
 /// unavailable report naming the failure; the exit-code mapping lives in
@@ -1346,22 +983,8 @@ fn default_profile(root: &str, kernel: &KernelInfo, profiles: &[Profile]) -> Pro
     out
 }
 
-/// Judge one report over a precomputed journal decision.
-///
-/// `journal_dispatch` is the report's one passive journal
-/// decision (`None` when the request selects no journal
-/// channel, or when a selection refusal skipped dispatch):
-/// the row and the whole-set verdict share it, so one report
-/// never holds two admission decisions. Record parity:
-/// selection refusals precede journal dispatch and manifest
-/// access; journal admission precedes the ordinary manifest,
-/// so a refused journal skips ordinary manifest access and
-/// ordinary admission entirely, and ordinary rows stay
-/// unjudged then.
-fn assess_doctor_inner(
-    opts: &DoctorOptions,
-    journal_dispatch: Option<JournalDispatch>,
-) -> DoctorReport2 {
+/// Judge every requested capability and return the report.
+pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     let mut out = DoctorReport2::default();
     let reader = match open_evidence_reader(&opts.root) {
         Ok(reader) => reader,
@@ -1383,32 +1006,11 @@ fn assess_doctor_inner(
         out.summary = format!("unavailable: {}", invalid_capability_message(&ask.err));
         return out;
     }
-    // Record parity: selection refusals precede journal
-    // dispatch and manifest access, so every refused set skips both. Journal-only record never loads the ordinary
-    // manifest, so journal-only doctor skips it too (no
-    // matched ordinary profile is reported). A refused
-    // journal skips ordinary manifest access and ordinary
-    // admission entirely, like record's early return —
-    // ordinary rows stay unjudged then, even with a valid
-    // manifest. Any other request still requires the
-    // manifest, like record.
-    let selection_refusal = doctor_selection_refusal(&ask);
-    let skip_for_selection = selection_refusal.is_some();
-    let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
-    let journal_refused = matches!(journal_dispatch, Some(JournalDispatch::Refused(_)));
-    let mut manifest_skipped = false;
-    let profiles: Vec<Profile> = if skip_for_selection || journal_only || journal_refused {
-        if !journal_only {
-            manifest_skipped = true;
-        }
-        Vec::new()
-    } else {
-        match load_profiles_counted(&opts.profiles_dir) {
-            Ok(profiles) => profiles,
-            Err(e) => {
-                out.summary = format!("unavailable: cannot load profiles: {e}");
-                return out;
-            }
+    let profiles = match load_profiles(&opts.profiles_dir) {
+        Ok(profiles) => profiles,
+        Err(e) => {
+            out.summary = format!("unavailable: cannot load profiles: {e}");
+            return out;
         }
     };
     let explicit = if opts.has_profile {
@@ -1420,7 +1022,7 @@ fn assess_doctor_inner(
     out.program = typed_program();
     if opts.has_profile {
         // Every row judges the named document, so the report names it too.
-        if let Some(named) = named_document(&opts.profiles_dir, &profiles, &explicit) {
+        if let Some(named) = named_document(&profiles, &explicit) {
             out.has_profile = true;
             out.profile_reason = format!("profile {} named by --profile", named.id);
             out.profile_id = named.id;
@@ -1530,94 +1132,12 @@ fn assess_doctor_inner(
         &whole_want,
         &explicit,
         opts.has_profile,
-        journal_dispatch.as_ref(),
     );
     for cap in &ask.caps {
         let mut entry = DoctorCap {
             id: cap.clone(),
             ..DoctorCap::default()
         };
-        if cap == CAP_CONVERSION_JOURNAL {
-            // Passive journal admission: the report's one
-            // shared dispatch (discovery plus rebound
-            // evidence plus gates, like record's pre-native
-            // path, with record's selection flags:
-            // --profile, --journal-object, --journal-callers
-            // judge this row only). Readiness reads
-            // available-load-unchecked (the row loads
-            // nothing, like the hookless rows); refusals read
-            // unavailable with the frozen code and the failed
-            // gate as remedy. Selection-refused sets carry
-            // no dispatch: the row reports the selection
-            // refusal without probing journal inputs.
-            let dispatch = match &journal_dispatch {
-                Some(dispatch) => dispatch,
-                None => {
-                    if let Some(refusal) = &selection_refusal {
-                        entry.status = "unavailable".to_string();
-                        // The schema has no channel-less or
-                        // mixed-envelope code: report the shared
-                        // unsupported code (like the channel-less
-                        // rows) and retain the specific refusal in
-                        // the diagnostic text.
-                        entry.reason = clip_n(
-                            &format!("{} [{}]", refusal.refusal, refusal.refusal_code),
-                            512,
-                        );
-                        entry.reason_code = "unsupported".to_string();
-                        entry.remedy = clip_n(&refusal.fix, 512);
-                        out.caps.push(entry);
-                        continue;
-                    }
-                    // Unreachable: journal selections always
-                    // carry a decision unless a selection
-                    // refusal skipped dispatch. Fails closed
-                    // instead of judging half a row.
-                    entry.status = "unavailable".to_string();
-                    entry.reason = "journal decision unavailable".to_string();
-                    entry.reason_code = "profile".to_string();
-                    out.caps.push(entry);
-                    continue;
-                }
-            };
-            entry.reason_code = journal_reason_code(dispatch);
-            match dispatch {
-                JournalDispatch::Refused(refusal) => {
-                    entry.status = "unavailable".to_string();
-                    entry.reason = clip_n(&refusal.reason, 512);
-                    entry.remedy = clip_n(&refusal.fix, 512);
-                }
-                JournalDispatch::Ready(ready) => {
-                    if precheck_demotes(&fail_code, loading) {
-                        entry.status = "unavailable".to_string();
-                        entry.reason = clip_n(&fail_reason, 512);
-                        entry.reason_code = fail_code.clone();
-                        entry.remedy = clip_n(&remedy_for(&fail_code), 512);
-                    } else {
-                        entry.status = "available-load-unchecked".to_string();
-                        entry.reason = clip_n(
-                            &format!("journal profile {} admits this host", ready.profile_id),
-                            512,
-                        );
-                        entry.remedy = String::new();
-                    }
-                    for line in &plines {
-                        if entry.evidence.len() < 64 {
-                            entry.evidence.push(line.clone());
-                        }
-                    }
-                }
-            }
-            out.caps.push(entry);
-            continue;
-        }
-        // A refused journal or a selection refusal skips
-        // ordinary admission: wired ordinary rows stay
-        // unjudged (no manifest was read to judge them with)
-        // while the verdict carries the refusal.
-        if manifest_skipped {
-            continue;
-        }
         // Shipped rows need an exact platform cell, like
         // the record path: unmapped verdicts refuse the row
         // instead of claiming a cell. The two-axis mapping
@@ -1848,8 +1368,7 @@ fn assess_doctor_inner(
     // request (explicit or default), never a separate default
     // match or none. Unavailable reports keep the document
     // named by --profile, else the default
-    // match for diagnosis; journal-only admissions carry no
-    // ordinary profile.
+    // match for diagnosis.
     if whole.ok && !whole.profile.profile_id.is_empty() {
         out.matched = whole.kind == "validated";
         out.has_profile = true;
@@ -1990,17 +1509,11 @@ fn assess_doctor_inner(
     }
     out.profile_lacks = opts.has_profile && out.caps.iter().any(|c| c.status == "unsupported");
     let names = out.requested.join(", ");
-    let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
     out.verdict = doctor_verdict_name(whole.ok, all_ok, loading, &ask.caps).to_string();
     if !whole.ok {
         out.summary = clip_n(&format!("unavailable: {}", whole.refusal), 1024);
     } else if out.verdict == "ready" {
         out.summary = format!("ready: {names} available");
-        if out.has_profile {
-            out.summary += &format!(" under {}", out.profile_id);
-        }
-    } else if all_ok && loading && journal_selected {
-        out.summary = format!("ready (journal load not checked): {names} available");
         if out.has_profile {
             out.summary += &format!(" under {}", out.profile_id);
         }
@@ -2695,48 +2208,13 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     if !ask.ok {
         return doctor_failed(&invalid_capability_message(&ask.err));
     }
-    // Record parity: journal selection flags without the
-    // journal refuse (exit 2), never silently ignored.
-    if collection_selection(
-        &opts.capabilities,
-        opts.journal_callers,
-        false,
-        !opts.journal_object.is_empty(),
-    )
-    .is_err()
-    {
-        return doctor_failed("invalid capability/journal selector");
-    }
     if opts.load_check && !opts.root.is_empty() {
         return doctor_failed("--load-check needs the live host");
     }
     if let Err(e) = open_evidence_reader(&opts.root) {
         return doctor_failed(&format!("cannot open evidence: {e}"));
     }
-    // Record parity: selection refusals precede journal
-    // dispatch and manifest access, like record's
-    // pre-journal prechecks. The report's one passive
-    // journal decision is computed here, before the ordinary
-    // manifest, and shared with the report, so journal
-    // admission precedes the manifest exactly like record.
-    // Journal-only requests bypass the ordinary manifest
-    // (record never loads it there); anything else still
-    // requires it unless the journal already refused or a
-    // selection refusal skipped both.
-    let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
-    let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
-    let skip_for_selection = doctor_selection_refusal(&ask).is_some();
-    let journal_dispatch = if skip_for_selection {
-        None
-    } else {
-        journal_dispatch_for(opts, journal_selected)
-    };
-    let journal_refused = matches!(journal_dispatch, Some(JournalDispatch::Refused(_)));
-    if !journal_only
-        && !journal_refused
-        && !skip_for_selection
-        && let Err(e) = load_profiles_counted(&opts.profiles_dir)
-    {
+    if let Err(e) = load_profiles(&opts.profiles_dir) {
         if profiles_manifest_missing(&opts.profiles_dir) {
             return doctor_unavailable_profiles(&opts.profiles_dir);
         }
@@ -2744,7 +2222,7 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
         let fix = unreadable_profiles_fix("doctor", &opts.profiles_dir);
         return write_stderr_trusted(&fix).map_or(EXIT_INTERNAL, |()| failed);
     }
-    let drep = assess_doctor_inner(opts, journal_dispatch);
+    let drep = assess_doctor(opts);
     let ready = drep.verdict == "ready" || drep.verdict == "ready-load-unchecked";
     let text = if opts.as_json {
         render_doctor_json2(&drep)
@@ -2787,8 +2265,6 @@ pub fn run_doctor(args: &[String]) -> i64 {
     let mut cp_object = String::new();
     let mut profile = String::new();
     let mut has_profile = false;
-    let mut journal_object = String::new();
-    let mut journal_callers = false;
     let mut load_check = false;
     let mut i = 0;
     while i < args.len() {
@@ -2843,29 +2319,17 @@ pub fn run_doctor(args: &[String]) -> i64 {
             profile = args[i + 1].clone();
             has_profile = true;
             i += 2;
-        } else if tok == "--journal-object" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return doctor_failed("--journal-object needs a value");
-            }
-            journal_object = args[i + 1].clone();
-            i += 2;
-        } else if tok == "--journal-callers" {
-            journal_callers = true;
-            i += 1;
         } else {
             return doctor_failed(&format!("unknown option: {tok}"));
         }
     }
     // Argv validates before the world is probed: a malformed list
     // fails here (exit 2) even when profiles are also missing.
-    // Record parity: selection refusals precede default-profile
-    // discovery, so refused selections probe nothing.
     let ask = parse_requested_caps(&capabilities);
     if !ask.ok {
         return doctor_failed(&invalid_capability_message(&ask.err));
     }
-    let selection_refused = doctor_selection_refusal(&ask).is_some();
-    if !has_profiles_dir && !selection_refused {
+    if !has_profiles_dir {
         match resolve_profiles() {
             Ok(found) => (profiles_dir, profiles_note) = found,
             Err(e) => {
@@ -2884,8 +2348,6 @@ pub fn run_doctor(args: &[String]) -> i64 {
         cp_object,
         profile,
         has_profile,
-        journal_object,
-        journal_callers,
         load_check,
     })
 }
@@ -2934,8 +2396,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     let mut cp_object = String::new();
     let mut profile = String::new();
     let mut has_profile = false;
-    let mut journal_object = String::new();
-    let mut journal_callers = false;
     let mut load_check = false;
     let mut i = 0;
     while i < args.len() {
@@ -3000,17 +2460,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
             profile = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
             has_profile = true;
             i += 2;
-        } else if tok == b"--journal-object" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return Err(OsDoctorFail::Message(
-                    "--journal-object needs a value".to_string(),
-                ));
-            }
-            journal_object = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
-            i += 2;
-        } else if tok == b"--journal-callers" {
-            journal_callers = true;
-            i += 1;
         } else {
             match args[i].to_str() {
                 Some(text) => {
@@ -3022,15 +2471,12 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     }
     // Argv validates before the world is probed: a malformed list
     // fails here (exit 2) even when the executable path is also
-    // bad, mirroring the UTF-8 path above. Record parity:
-    // selection refusals precede default-profile discovery, so
-    // refused selections probe nothing.
+    // bad, mirroring the UTF-8 path above.
     let ask = parse_requested_caps(&capabilities);
     if !ask.ok {
         return Err(OsDoctorFail::Message(invalid_capability_message(&ask.err)));
     }
-    let selection_refused = doctor_selection_refusal(&ask).is_some();
-    if !has_profiles_dir && !selection_refused {
+    if !has_profiles_dir {
         match resolve_profiles() {
             Ok(found) => (profiles_dir, profiles_note) = found,
             Err(e) => {
@@ -3052,8 +2498,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
         cp_object,
         profile,
         has_profile,
-        journal_object,
-        journal_callers,
         load_check,
     })
 }
@@ -3090,43 +2534,21 @@ pub fn run_doctor_os(args: &[OsString]) -> i64 {
     }
 }
 
-/// Judge every requested capability and return the report.
-#[cfg(feature = "test-door")]
-pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
-    // Selection refusals precede journal dispatch, like
-    // record: every refused set never probes journal inputs
-    // (zero evaluations).
-    let ask = parse_requested_caps(&opts.capabilities);
-    let journal_selected = ask.ok && ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
-    let skip_for_selection = doctor_selection_refusal(&ask).is_some();
-    let dispatch = if skip_for_selection {
-        None
-    } else {
-        journal_dispatch_for(opts, journal_selected)
-    };
-    assess_doctor_inner(opts, dispatch)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         DoctorCap, DoctorOptions, DoctorReport2, EXIT_UNAVAILABLE, apply_copy_preflight,
         apply_lifecycle_dma_verify, assess_doctor, built_in_profiles, cargo_checkout_places,
-        copy_preflight_for, default_profiles_dir, doctor_usage, journal_dispatch_evals,
-        ordinary_manifest_loads, parse_doctor_args_os, precheck_demotes, profiles_dir_for,
-        profiles_discoveries, render_doctor_json2, render_doctor_text2,
-        reset_journal_dispatch_evals, reset_ordinary_manifest_loads, reset_profiles_discoveries,
-        resolve_profiles_dir, run_doctor, run_doctor_opts,
+        copy_preflight_for, default_profiles_dir, doctor_usage, precheck_demotes, profiles_dir_for,
+        render_doctor_json2, render_doctor_text2, resolve_profiles_dir, run_doctor,
+        run_doctor_opts,
     };
     use crate::capture::run::decide_record;
     use crate::platform::evidence::detect_environment;
-    use crate::platform::hash::sha256_hex;
-    use crate::platform::journal_profile::JOURNAL_SNP_ID;
     use crate::platform::kernelgate::remedy_for;
     use crate::platform::profiles::load_profiles;
     use crate::platform::reader::open_evidence_reader;
     use crate::platform::test_support::{TestDir, capabilities_fixture, gate_fixture, repo_root};
-    use std::ffi::OsString;
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
@@ -3167,8 +2589,6 @@ mod tests {
             cp_object: cp.to_string(),
             profile: String::new(),
             has_profile: false,
-            journal_object: String::new(),
-            journal_callers: false,
             load_check: false,
         }
     }
@@ -3594,7 +3014,7 @@ mod tests {
                     evidence: Vec::new(),
                 },
                 DoctorCap {
-                    id: "conversion-journal".to_string(),
+                    id: "dma-paths".to_string(),
                     status: "unsupported".to_string(),
                     reason: "no channel".to_string(),
                     ..DoctorCap::default()
@@ -3618,7 +3038,7 @@ mod tests {
                 .count()
         }
         assert_eq!(blocks(&rep), 2, "{text}");
-        assert!(!text.contains("conversion-journal):"), "{text}");
+        assert!(!text.contains("dma-paths):"), "{text}");
         // Same code but different remedies must not merge.
         rep.caps[1].remedy = "split why".to_string();
         let text = render_doctor_text2(&rep);
@@ -4139,7 +3559,7 @@ mod tests {
     }
 
     #[test]
-    fn exit_journal_admission_protocol() {
+    fn exit_unknown_capability_is_a_usage_error() {
         // Unknown ids are a usage error (exit 2).
         let bad = doctor2_opts(
             fx("ordinary-7.0"),
@@ -4153,406 +3573,12 @@ mod tests {
     }
 
     #[test]
-    fn doctor2_journal_default_refuses_through_admission() {
-        // Without a named profile the running kernel is checked. The
-        // fixture's BTF is garbage, so the row names the first hook it
-        // cannot read and refuses with exit 3.
-        let tmp = TestDir::create("memveil-doctor-jdef").expect("scratch");
-        let (root, profiles, _) = journal_scratch(&tmp, "7.2.13-test", "", true);
-        let opts = doctor2_opts(
-            root,
-            profiles,
-            "conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps.len(), 1);
-        assert_eq!(rep.caps[0].id, "conversion-journal");
-        assert_eq!(rep.caps[0].status, "unavailable");
-        assert_eq!(rep.caps[0].reason, "journal_hooks_not_usable");
-        assert_eq!(rep.caps[0].reason_code, "profile");
-        assert!(
-            rep.caps[0].remedy.contains("set_memory_decrypted"),
-            "journal remedy names the hook: {}",
-            rep.caps[0].remedy
-        );
-        assert_eq!(rep.verdict, "unavailable");
-        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
-    }
-
-    /// Scratch journal fixture: an evidence root with fixed
-    /// release/config/BTF bytes (plus an optional meta.txt
-    /// guest-tech note, fixture-only) and a profiles dir
-    /// whose manifest lists one carried scan profile and
-    /// whose journal-candidates lane holds one SNP
-    /// production document bound exactly to the fixture
-    /// plus a garbage object. Without labels the caller
-    /// map is empty. Returns (root, profiles_dir,
-    /// journal_object). Nothing here reads the live host
-    /// beyond machine architecture and page size.
-    fn journal_scratch(
-        tmp: &TestDir,
-        release: &str,
-        asserted: &str,
-        with_labels: bool,
-    ) -> (String, String, String) {
-        let root = tmp.path().join("jroot");
-        std::fs::create_dir_all(root.join("proc/sys/kernel")).expect("proc");
-        std::fs::create_dir_all(root.join("sys/kernel/btf")).expect("btf");
-        std::fs::create_dir_all(root.join("boot")).expect("boot");
-        // Corroborating evidence for the asserted verdict:
-        // SNP fixtures stage the attestation node with SNP
-        // cpu flags, while unasserted fixtures stage plain
-        // hypervisor flags. Either way the flags read, so
-        // the absent VMBus proves a Hyper-V-absent peer.
-        if asserted == "snp" {
-            std::fs::create_dir_all(root.join("dev")).expect("dev");
-            write_tmp_bytes(&root.join("dev/sev-guest"), b"");
-            write_tmp_bytes(
-                &root.join("proc/cpuinfo"),
-                b"processor\t: 0\nflags\t\t: fpu sev sev_snp hypervisor\n",
-            );
-        } else {
-            write_tmp_bytes(
-                &root.join("proc/cpuinfo"),
-                b"processor\t: 0\nflags\t\t: fpu hypervisor\n",
-            );
-        }
-        let arch = std::env::consts::ARCH.to_string();
-        let mut meta = format!("arch={arch}\nrelease={release}\neuid=1001\n");
-        if !asserted.is_empty() {
-            meta.push_str(&format!("asserted_guest_tech={asserted}\n"));
-        }
-        write_tmp_bytes(&root.join("meta.txt"), meta.as_bytes());
-        write_tmp_bytes(
-            &root.join("proc/sys/kernel/osrelease"),
-            format!("{release}\n").as_bytes(),
-        );
-        let config_bytes = b"CONFIG_X86_64=y\nCONFIG_BPF=y\n";
-        write_tmp_bytes(&root.join(format!("boot/config-{release}")), config_bytes);
-        let btf_bytes = vec![0x42u8; 256];
-        write_tmp_bytes(&root.join("sys/kernel/btf/vmlinux"), &btf_bytes);
-        write_tmp_bytes(&root.join("proc/kallsyms"), b"");
-        let object_bytes = vec![0xAAu8; 100];
-        let object_path = tmp.path().join("garbage.bpf.o");
-        write_tmp_bytes(&object_path, &object_bytes);
-        // SAFETY: sysconf with a valid name; -1 means unknown.
-        let pages = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        assert!(pages > 0, "page size must be measurable");
-        let carried = std::fs::read(repo(
-            "profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json",
-        ))
-        .expect("carried candidate reads");
-        let mut body = String::from_utf8(carried).expect("candidate is UTF-8");
-        if !with_labels {
-            body = strip_caller_labels(&body);
-        }
-        let body = body
-            .replacen("linux-7.0.14-x86-journal-provisional", JOURNAL_SNP_ID, 1)
-            .replacen("\"status\": \"unadmitted\"", "\"status\": \"admitted\"", 1)
-            .replacen(
-                "\"evidence_class\": \"source_reviewed_provisional\"",
-                "\"evidence_class\": \"admitted\"",
-                1,
-            )
-            .replacen(
-                "\"architecture\": \"x86_64\"",
-                &format!("\"architecture\": \"{arch}\""),
-                1,
-            )
-            .replacen(
-                "\"page_size\": \"4096\"",
-                &format!("\"page_size\": \"{pages}\""),
-                1,
-            )
-            .replacen(
-                "\"config_sha256\": null",
-                &format!("\"config_sha256\": \"{}\"", sha256_hex(config_bytes)),
-                1,
-            )
-            .replacen(
-                "\"btf_sha256\": null",
-                &format!("\"btf_sha256\": \"{}\"", sha256_hex(&btf_bytes)),
-                1,
-            )
-            .replacen(
-                "\"object_sha256\": null",
-                &format!("\"object_sha256\": \"{}\"", sha256_hex(&object_bytes)),
-                1,
-            );
-        let trimmed = body.trim_end();
-        assert!(trimmed.ends_with('}'), "candidate shape keeps one document");
-        let inner = &trimmed[..trimmed.len() - 1];
-        let snp = format!("{inner},\n  \"runtime_technology\": \"snp\"\n}}\n");
-        let lane = tmp.path().join("jprof/journal-candidates");
-        std::fs::create_dir_all(&lane).expect("candidates dir");
-        write_tmp_bytes(&lane.join(format!("{JOURNAL_SNP_ID}.json")), snp.as_bytes());
-        // The carried provisional default beside it, so
-        // default (unselected) judgments exercise the
-        // provisional gate rather than discovery failure.
-        let provisional = std::fs::read(repo(
-            "profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json",
-        ))
-        .expect("carried provisional reads");
-        write_tmp_bytes(
-            &lane.join("linux-7.0.14-x86-journal-provisional.json"),
-            &provisional,
-        );
-        let scan = std::fs::read(repo("tests/fixtures/scan/profiles/valid.json"))
-            .expect("scan profile reads");
-        write_tmp_bytes(&tmp.path().join("jprof/valid.json"), &scan);
-        write_tmp_bytes(&tmp.path().join("jprof/manifest.txt"), b"valid.json\n");
-        (
-            root.to_str().expect("utf-8").to_string(),
-            tmp.path()
-                .join("jprof")
-                .to_str()
-                .expect("utf-8")
-                .to_string(),
-            object_path.to_str().expect("utf-8").to_string(),
-        )
-    }
-
-    /// Empty the caller-labels map of one profile document:
-    /// the key stays, the object becomes `{}`.
-    fn strip_caller_labels(body: &str) -> String {
-        let key = "\"caller_labels\"";
-        let start = body.find(key).expect("labels key present");
-        let open = start + body[start..].find('{').expect("labels object opens");
-        let mut depth = 0i32;
-        let mut close = open;
-        for (i, byte) in body[open..].bytes().enumerate() {
-            if byte == b'{' {
-                depth += 1;
-            }
-            if byte == b'}' {
-                depth -= 1;
-                if depth == 0 {
-                    close = open + i;
-                    break;
-                }
-            }
-        }
-        assert!(depth == 0, "labels object closes");
-        [&body[..open], "{}", &body[close + 1..]].concat()
-    }
-
-    #[test]
-    fn doctor2_journal_snp_refuses_runtime_on_ordinary() {
-        // Explicit production selection over controlled
-        // ordinary fixture evidence refuses at the runtime
-        // leg with its own code: the row carries the code
-        // plus the failed gate as remedy, and the verdict
-        // refuses with it. Exit 3.
-        let tmp = TestDir::create("memveil-doctor-jsnp").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "", true);
-        let mut opts = doctor2_opts(
-            root,
-            profiles,
-            "conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        opts.profile = JOURNAL_SNP_ID.to_string();
-        opts.has_profile = true;
-        opts.journal_object = object;
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps.len(), 1);
-        assert_eq!(rep.caps[0].id, "conversion-journal");
-        assert_eq!(rep.caps[0].status, "unavailable");
-        assert_eq!(rep.caps[0].reason, "journal_runtime_technology_not_bound");
-        assert_eq!(rep.caps[0].reason_code, "profile");
-        assert!(
-            rep.caps[0].remedy.contains("runtime"),
-            "journal remedy names the gate: {}",
-            rep.caps[0].remedy
-        );
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains("journal_runtime_technology_not_bound"),
-            "verdict carries the journal code: {}",
-            rep.summary
-        );
-        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
-    }
-
-    #[test]
-    fn doctor2_journal_snp_ready_on_asserted_verdict() {
-        // Explicit production selection over controlled
-        // fixture evidence with a fixture-asserted SNP
-        // verdict (meta.txt note, never live) reads
-        // available-load-unchecked — the row loads nothing
-        // — and the verdict is ready-load-unchecked. Exit 0.
-        let tmp = TestDir::create("memveil-doctor-jready").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
-        let mut opts = doctor2_opts(
-            root,
-            profiles,
-            "conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        opts.profile = JOURNAL_SNP_ID.to_string();
-        opts.has_profile = true;
-        opts.journal_object = object;
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps.len(), 1);
-        assert_eq!(rep.caps[0].id, "conversion-journal");
-        assert_eq!(rep.caps[0].status, "available-load-unchecked");
-        assert_eq!(rep.caps[0].reason_code, "available");
-        assert!(
-            rep.caps[0].reason.contains("admits this host"),
-            "ready reason names admission: {}",
-            rep.caps[0].reason
-        );
-        assert_eq!(rep.verdict, "ready-load-unchecked");
-        assert_eq!(run_doctor_opts(&opts), 0);
-    }
-
-    #[test]
-    fn doctor2_journal_callers_flag_judged() {
-        // --journal-callers is honored, not ignored: over an
-        // asserted SNP fixture with a labelless production
-        // document, the default judgment admits (no caller
-        // processing requested) while the callers judgment
-        // refuses at the callers gate with its own code.
-        let tmp = TestDir::create("memveil-doctor-jcall").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", false);
-        let mut opts = doctor2_opts(
-            root.clone(),
-            profiles.clone(),
-            "conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        opts.profile = JOURNAL_SNP_ID.to_string();
-        opts.has_profile = true;
-        opts.journal_object = object.clone();
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps[0].status, "available-load-unchecked");
-        opts.journal_callers = true;
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps[0].status, "unavailable");
-        assert_eq!(rep.caps[0].reason, "journal_callers_not_admitted");
-        assert_eq!(rep.verdict, "unavailable");
-    }
-
-    #[test]
-    fn doctor2_journal_mixed_envelope_refuses_whole() {
-        // Journal-plus-exposure refuses as one whole before
-        // admission, like record: the verdict carries the
-        // mixed-envelope refusal. Exit 3.
-        let opts = doctor2_opts(
-            fx("ordinary-7.0"),
-            profiles_dir(),
-            "conversion-journal,exposure-context",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains("mixed envelope"),
-            "verdict names the envelope: {}",
-            rep.summary
-        );
-        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
-    }
-
-    #[test]
-    fn doctor2_journal_mixed_attempts_refuses_journal_first() {
-        // Journal-plus-attempts judges the journal first: a
-        // refused default journal fails the whole set with
-        // the journal code and skips ordinary admission
-        // entirely — ordinary rows stay unjudged. Exit 3.
-        let tmp = TestDir::create("memveil-doctor-jmix").expect("scratch");
-        let (root, profiles, _) = journal_scratch(&tmp, "7.2.13-test", "", true);
-        let opts = doctor2_opts(
-            root,
-            profiles,
-            "attempt-trace,conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps.len(), 1);
-        assert_eq!(rep.caps[0].id, "conversion-journal");
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains("journal_hooks_not_usable"),
-            "verdict carries the journal code: {}",
-            rep.summary
-        );
-        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
-    }
-
-    #[test]
-    fn doctor2_journal_mixed_forwards_profile_to_ordinary() {
-        // Record parity: in an admitted journal/attempt mix,
-        // --profile feeds the ordinary decision exactly like
-        // record (which refuses an unknown explicit id before
-        // hooks or objects); the whole-set verdict must carry
-        // record's refusal, never drop the selector.
-        let tmp = TestDir::create("memveil-doctor-jmixprof").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
-        let mut opts = doctor2_opts(
-            root.clone(),
-            profiles.clone(),
-            "attempt-trace,conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        opts.profile = JOURNAL_SNP_ID.to_string();
-        opts.has_profile = true;
-        opts.journal_object = object;
-        // Record's own ordinary decision over the stripped
-        // caps with the forwarded selector: the parity oracle.
-        let reader = open_evidence_reader(&root).expect("root opens");
-        let env = detect_environment(&reader);
-        let ps = load_profiles(&profiles).expect("profiles load");
-        let record = decide_record(
-            &root,
-            &env.kernel,
-            &ps,
-            &opts.profile,
-            opts.has_profile,
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-            "attempt-trace",
-        );
-        assert!(!record.ok, "record refuses the unknown explicit id");
-        assert!(
-            record.refusal.starts_with("unknown --profile"),
-            "record names the selector: {}",
-            record.refusal
-        );
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains(&record.refusal),
-            "doctor matches record: {} vs {}",
-            rep.summary,
-            record.refusal
-        );
-        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
-    }
-
-    #[test]
     fn doctor2_ordinary_whole_forwards_profile() {
-        // Same parity without the journal: record's ordinary
+        // Record's ordinary
         // decision always honors --profile, so the doctor
         // whole-set verdict must refuse with it too.
-        let tmp = TestDir::create("memveil-doctor-oprof").expect("scratch");
-        let (root, profiles, _) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
+        let root = gate_fixture("base");
+        let profiles = repo("tests/fixtures/scan/profiles-live");
         let mut opts = doctor2_opts(
             root.clone(),
             profiles.clone(),
@@ -4561,7 +3587,7 @@ mod tests {
             &repo("tests/fixtures/elf/lc-ok.o"),
             &repo("tests/fixtures/elf/cp-ok.o"),
         );
-        opts.profile = JOURNAL_SNP_ID.to_string();
+        opts.profile = "no-such-profile".to_string();
         opts.has_profile = true;
         let reader = open_evidence_reader(&root).expect("root opens");
         let env = detect_environment(&reader);
@@ -4587,283 +3613,6 @@ mod tests {
             record.refusal
         );
         assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
-    }
-
-    #[test]
-    fn doctor2_journal_only_bypasses_ordinary_manifest() {
-        // Record parity: journal-only record never loads the
-        // ordinary manifest, so journal-only doctor judges
-        // its row with the manifest missing — never answers
-        // "cannot load profiles".
-        let tmp = TestDir::create("memveil-doctor-jnoman").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
-        std::fs::remove_file(format!("{profiles}/manifest.txt")).expect("drop manifest");
-        std::fs::remove_file(format!("{profiles}/valid.json")).expect("drop ordinary profile");
-        let mut opts = doctor2_opts(
-            root,
-            profiles,
-            "conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        opts.profile = JOURNAL_SNP_ID.to_string();
-        opts.has_profile = true;
-        opts.journal_object = object;
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps.len(), 1);
-        assert_eq!(rep.caps[0].id, "conversion-journal");
-        assert_eq!(rep.caps[0].status, "available-load-unchecked");
-        assert_eq!(rep.verdict, "ready-load-unchecked");
-        assert_eq!(run_doctor_opts(&opts), 0);
-    }
-
-    #[test]
-    fn doctor2_mixed_still_requires_ordinary_manifest() {
-        // The bypass is journal-only: a mixed request still
-        // needs the ordinary manifest, like record.
-        let tmp = TestDir::create("memveil-doctor-jmixman").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
-        std::fs::remove_file(format!("{profiles}/manifest.txt")).expect("drop manifest");
-        std::fs::remove_file(format!("{profiles}/valid.json")).expect("drop ordinary profile");
-        let mut opts = doctor2_opts(
-            root,
-            profiles,
-            "attempt-trace,conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        opts.profile = JOURNAL_SNP_ID.to_string();
-        opts.has_profile = true;
-        opts.journal_object = object;
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains("cannot load profiles"),
-            "mixed still needs the manifest: {}",
-            rep.summary
-        );
-        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
-    }
-
-    #[test]
-    fn doctor2_mixed_refused_journal_wins_over_missing_manifest() {
-        // Record parity: journal admission precedes the ordinary
-        // manifest, so a mixed request whose journal refuses
-        // reports the journal refusal even when the ordinary
-        // manifest is missing, never "cannot load profiles".
-        let tmp = TestDir::create("memveil-doctor-jmixboth").expect("scratch");
-        let (root, profiles, _) = journal_scratch(&tmp, "7.2.13-test", "", true);
-        std::fs::remove_file(format!("{profiles}/manifest.txt")).expect("drop manifest");
-        std::fs::remove_file(format!("{profiles}/valid.json")).expect("drop ordinary profile");
-        let opts = doctor2_opts(
-            root,
-            profiles,
-            "attempt-trace,conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        // Default (unselected) journal over ordinary evidence:
-        // the hook check refuses.
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains("journal_hooks_not_usable"),
-            "journal refusal wins: {}",
-            rep.summary
-        );
-        assert!(
-            !rep.summary.contains("cannot load profiles"),
-            "manifest must not mask the journal refusal: {}",
-            rep.summary
-        );
-        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
-    }
-
-    #[test]
-    fn doctor2_mixed_refused_journal_skips_ordinary_manifest_and_admission() {
-        // Record parity: `record` returns on the journal refusal
-        // without touching the ordinary manifest or judging
-        // ordinary rows. A mixed request whose journal refuses
-        // must skip ordinary manifest access and ordinary
-        // admission even when the manifest is valid — the
-        // visible refusal alone does not prove the skip.
-        let tmp = TestDir::create("memveil-doctor-jmixskip").expect("scratch");
-        let (root, profiles, _) = journal_scratch(&tmp, "7.2.13-test", "", true);
-        // Valid manifest kept: the skip must hold regardless.
-        let opts = doctor2_opts(
-            root,
-            profiles,
-            "attempt-trace,conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        // Default (unselected) journal over ordinary evidence:
-        // the hook check refuses.
-        reset_ordinary_manifest_loads();
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains("journal_hooks_not_usable"),
-            "journal refusal wins: {}",
-            rep.summary
-        );
-        assert_eq!(
-            rep.caps.len(),
-            1,
-            "ordinary rows stay unjudged after journal refusal: {:?}",
-            rep.caps.iter().map(|cap| &cap.id).collect::<Vec<_>>()
-        );
-        assert_eq!(rep.caps[0].id, "conversion-journal");
-        assert_eq!(
-            ordinary_manifest_loads(),
-            0,
-            "refused journal must skip ordinary manifest access"
-        );
-        reset_ordinary_manifest_loads();
-        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
-        assert_eq!(
-            ordinary_manifest_loads(),
-            0,
-            "refused journal run must skip ordinary manifest access"
-        );
-    }
-
-    #[test]
-    fn doctor2_selection_refusals_skip_journal_and_manifest() {
-        // Record parity: `record` rejects
-        // journal-plus-exposure mixes before reading journal
-        // inputs or the ordinary manifest. Doctor must apply
-        // those selection refusals first as well: the verdict
-        // carries the selection code with zero journal
-        // evaluations and zero manifest loads, and the mixed
-        // refusal wins over a missing manifest.
-        let tmp = TestDir::create("memveil-doctor-jselref").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
-        // Admitting journal: without the early refusal the
-        // dispatch would evaluate and admit.
-        let admitting = |caps: &str| {
-            let mut opts = doctor2_opts(
-                root.clone(),
-                profiles.clone(),
-                caps,
-                &repo("tests/fixtures/elf/ok.o"),
-                &repo("tests/fixtures/elf/lc-ok.o"),
-                &repo("tests/fixtures/elf/cp-ok.o"),
-            );
-            opts.profile = JOURNAL_SNP_ID.to_string();
-            opts.has_profile = true;
-            opts.journal_object = object.clone();
-            opts
-        };
-        // Mixed journal-plus-exposure refuses before dispatch.
-        reset_journal_dispatch_evals();
-        reset_ordinary_manifest_loads();
-        let mixed = admitting("conversion-journal,exposure-context");
-        let rep = assess_doctor(&mixed);
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains("mixed envelope"),
-            "verdict names the envelope: {}",
-            rep.summary
-        );
-        assert_eq!(
-            journal_dispatch_evals(),
-            0,
-            "mixed refusal must not probe journal inputs"
-        );
-        assert_eq!(
-            ordinary_manifest_loads(),
-            0,
-            "mixed refusal must skip ordinary manifest access"
-        );
-        reset_journal_dispatch_evals();
-        reset_ordinary_manifest_loads();
-        assert_eq!(run_doctor_opts(&mixed), EXIT_UNAVAILABLE);
-        assert_eq!(journal_dispatch_evals(), 0);
-        assert_eq!(ordinary_manifest_loads(), 0);
-        // Mixed refusal wins over a missing manifest.
-        let tmp = TestDir::create("memveil-doctor-jselmiss").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
-        std::fs::remove_file(format!("{profiles}/manifest.txt")).expect("drop manifest");
-        std::fs::remove_file(format!("{profiles}/valid.json")).expect("drop ordinary profile");
-        let mut missing = doctor2_opts(
-            root,
-            profiles,
-            "conversion-journal,exposure-context",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        missing.profile = JOURNAL_SNP_ID.to_string();
-        missing.has_profile = true;
-        missing.journal_object = object;
-        reset_journal_dispatch_evals();
-        reset_ordinary_manifest_loads();
-        let rep = assess_doctor(&missing);
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains("mixed envelope"),
-            "mixed refusal wins over missing manifest: {}",
-            rep.summary
-        );
-        assert!(
-            !rep.summary.contains("cannot load profiles"),
-            "manifest must not mask the mixed refusal: {}",
-            rep.summary
-        );
-        assert_eq!(journal_dispatch_evals(), 0);
-        assert_eq!(ordinary_manifest_loads(), 0);
-    }
-
-    #[test]
-    fn doctor2_ordinary_only_skips_journal_probing() {
-        // Reports without the journal skip journal probing
-        // entirely: no discovery, no object read, no binding
-        // measurement for a channel the user did not request.
-        // A journal selection still evaluates exactly once.
-        reset_journal_dispatch_evals();
-        let opts = doctor2_opts(
-            gate_fixture("base"),
-            repo("tests/fixtures/scan/profiles-live"),
-            "attempt-trace",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps.len(), 1);
-        assert_eq!(
-            journal_dispatch_evals(),
-            0,
-            "ordinary-only report probed the journal"
-        );
-        assert_eq!(run_doctor_opts(&opts), 0);
-        assert_eq!(
-            journal_dispatch_evals(),
-            0,
-            "ordinary-only run probed the journal"
-        );
-        let tmp = TestDir::create("memveil-doctor-jprobe").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
-        let mut jopts = doctor2_opts(
-            root,
-            profiles,
-            "conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        jopts.profile = JOURNAL_SNP_ID.to_string();
-        jopts.has_profile = true;
-        jopts.journal_object = object;
-        reset_journal_dispatch_evals();
-        let jrep = assess_doctor(&jopts);
-        assert_eq!(jrep.verdict, "ready-load-unchecked");
-        assert_eq!(journal_dispatch_evals(), 1);
     }
 
     #[test]
@@ -4971,80 +3720,12 @@ mod tests {
     }
 
     #[test]
-    fn doctor2_journal_row_and_whole_agree_matrix() {
-        // The journal row and the whole-set verdict share one
-        // passive dispatch: across admitted, refused, and
-        // old-release fixtures they never disagree (the row is
-        // available exactly when the verdict admits; refusals
-        // carry the same frozen code).
-        let tmp = TestDir::create("memveil-doctor-jagree").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
-        let mut opts = doctor2_opts(
-            root,
-            profiles,
-            "conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        opts.profile = JOURNAL_SNP_ID.to_string();
-        opts.has_profile = true;
-        opts.journal_object = object;
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps[0].status, "available-load-unchecked");
-        assert_eq!(rep.verdict, "ready-load-unchecked");
-        let tmp = TestDir::create("memveil-doctor-jagree2").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "", true);
-        let mut opts = doctor2_opts(
-            root,
-            profiles,
-            "conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        opts.profile = JOURNAL_SNP_ID.to_string();
-        opts.has_profile = true;
-        opts.journal_object = object;
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps[0].status, "unavailable");
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains(&rep.caps[0].reason),
-            "verdict carries the row code: {} vs {}",
-            rep.summary,
-            rep.caps[0].reason
-        );
-        let tmp = TestDir::create("memveil-doctor-jagree3").expect("scratch");
-        let (root, profiles, _) = journal_scratch(&tmp, "6.8-test", "", true);
-        let opts = doctor2_opts(
-            root,
-            profiles,
-            "conversion-journal",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps[0].status, "unavailable");
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains(&rep.caps[0].reason),
-            "verdict carries the row code: {} vs {}",
-            rep.summary,
-            rep.caps[0].reason
-        );
-    }
-
-    #[test]
-    fn doctor_help_marks_journal_load_unchecked() {
-        // --load-check promises per-object loads but never
-        // loads the journal object: help must say journal
-        // selections stay load-unchecked.
+    fn doctor_help_marks_what_stays_load_unchecked() {
+        // --load-check never loads these objects: help must say so.
         let help = doctor_usage();
         assert!(!help.contains("load every requested object"));
         assert!(
-            help.contains("journal objects stay load-unchecked."),
+            help.contains("DMA and object-lifetimes objects stay load-unchecked."),
             "{help}"
         );
     }
@@ -5056,7 +3737,7 @@ mod tests {
         // the live host, unreachable from fixtures). Any
         // refusal reads unavailable; an admitted set reads
         // ready only after every requested load proved;
-        // journal selections stay explicitly load-unchecked
+        // lifetimes and DMA stay explicitly load-unchecked
         // under --load-check, as do passive runs.
         use super::doctor_verdict_name;
         for (whole, all, loading, names, expected) in [
@@ -5081,13 +3762,6 @@ mod tests {
                 true,
                 true,
                 true,
-                "conversion-journal",
-                "ready-load-unchecked",
-            ),
-            (
-                true,
-                true,
-                true,
                 "attempt-trace,dma-paths",
                 "ready-load-unchecked",
             ),
@@ -5100,13 +3774,7 @@ mod tests {
                 "ready-load-unchecked",
             ),
             (true, true, false, "attempt-trace", "ready-load-unchecked"),
-            (
-                true,
-                true,
-                false,
-                "conversion-journal",
-                "ready-load-unchecked",
-            ),
+            (true, true, false, "dma-paths", "ready-load-unchecked"),
             (false, false, false, "dma-paths", "unavailable"),
         ] {
             let ids = names.split(',').map(str::to_owned).collect::<Vec<_>>();
@@ -5116,52 +3784,6 @@ mod tests {
                 "whole={whole} all={all} loading={loading} names={names}"
             );
         }
-    }
-
-    #[test]
-    fn exit_journal_selection_flags_parse() {
-        // The journal selection flags parse (missing values
-        // refuse with exit 2); --journal-callers is a switch.
-        // The live-host journal row refuses admission (exit
-        // 3), proving the flags routed past parsing.
-        assert_eq!(run_doctor(&args(&["--profile"])), 2);
-        assert_eq!(run_doctor(&args(&["--journal-object"])), 2);
-        assert_eq!(
-            run_doctor(&args(&[
-                "--capability",
-                "conversion-journal",
-                "--journal-callers"
-            ])),
-            EXIT_UNAVAILABLE
-        );
-        assert_eq!(
-            run_doctor(&args(&[
-                "--capability",
-                "conversion-journal",
-                "--profile",
-                "no-such-id"
-            ])),
-            EXIT_UNAVAILABLE
-        );
-        // Record parity: journal flags without the journal
-        // refuse (exit 2), never silently ignored.
-        assert_eq!(
-            run_doctor(&args(&[
-                "--capability",
-                "attempt-trace",
-                "--journal-callers"
-            ])),
-            2
-        );
-        assert_eq!(
-            run_doctor(&args(&[
-                "--capability",
-                "attempt-trace",
-                "--journal-object",
-                "some.o"
-            ])),
-            2
-        );
     }
 
     #[test]
@@ -6569,17 +5191,10 @@ mod tests {
         assert_eq!(opts.object, "o.o");
         assert_eq!(opts.lc_object, "lc.o");
         assert_eq!(opts.cp_object, "cp.o");
-        let opts = super::parse_doctor_args_os(&os(&[
-            b"--capability=conversion-journal".as_slice(),
-            b"--profile=PROF".as_slice(),
-            b"--journal-object=j.o".as_slice(),
-            b"--journal-callers".as_slice(),
-        ]))
-        .expect("journal eq forms parse");
+        let opts = super::parse_doctor_args_os(&os(&[b"--profile=PROF".as_slice()]))
+            .expect("profile eq form parses");
         assert_eq!(opts.profile, "PROF");
         assert!(opts.has_profile);
-        assert_eq!(opts.journal_object, "j.o");
-        assert!(opts.journal_callers);
         let opts = super::parse_doctor_args_os(&os(&[b"--object=\xff".as_slice()]))
             .expect("raw path parses");
         assert_eq!(opts.object, super::UNREADABLE_PATH);
@@ -7334,110 +5949,5 @@ mod tests {
         assert_eq!(cut[..12], notes[..12]);
         assert_eq!(cut[12], "preflight branches truncated");
         assert_eq!(super::fit_preflight_notes(notes.clone(), 14), notes);
-    }
-
-    #[test]
-    fn doctor2_cli_selection_refusals_skip_discovery_and_manifest() {
-        // Both CLI argument paths apply the selection refusal
-        // before default-profile discovery or manifest loading:
-        // a refused selection performs zero manifest probes,
-        // zero manifest loads, and zero journal evaluations.
-        // The verdict is environment-independent (exit 3 with
-        // the selection diagnostic) on any host.
-        {
-            let caps = "conversion-journal,exposure-context";
-            reset_journal_dispatch_evals();
-            reset_ordinary_manifest_loads();
-            reset_profiles_discoveries();
-            assert_eq!(
-                run_doctor(&args(&["--capability", caps])),
-                EXIT_UNAVAILABLE,
-                "{caps}"
-            );
-            assert_eq!(
-                journal_dispatch_evals(),
-                0,
-                "CLI refusal must not probe journal inputs: {caps}"
-            );
-            assert_eq!(
-                ordinary_manifest_loads(),
-                0,
-                "CLI refusal must skip manifest access: {caps}"
-            );
-            assert_eq!(
-                profiles_discoveries(),
-                0,
-                "CLI refusal must skip default discovery: {caps}"
-            );
-        }
-        // Raw-argv path: refused selections skip discovery, so
-        // no profiles dir is resolved either.
-        {
-            let caps = "conversion-journal,exposure-context";
-            let argv = vec![OsString::from("--capability"), OsString::from(caps)];
-            reset_profiles_discoveries();
-            let opts = parse_doctor_args_os(&argv).expect("refused selection parses");
-            assert_eq!(profiles_discoveries(), 0, "{caps}");
-            assert!(
-                opts.profiles_dir.is_empty(),
-                "refused selection resolves no profiles dir: {caps}"
-            );
-        }
-        // Positive control: an admittable selection still runs
-        // default discovery.
-        reset_profiles_discoveries();
-        let argv = vec![
-            OsString::from("--capability"),
-            OsString::from("attempt-trace"),
-        ];
-        let opts = parse_doctor_args_os(&argv).expect("ordinary selection parses");
-        assert!(!opts.profiles_dir.is_empty());
-        assert!(
-            profiles_discoveries() >= 1,
-            "ordinary selection must probe default discovery"
-        );
-    }
-
-    #[test]
-    fn doctor2_selection_refusal_rows_use_schema_codes() {
-        // The doctor schema has no channel-less or mixed-envelope
-        // code: selection-refused journal rows report the shared
-        // `unsupported` code and retain the specific refusal in
-        // the diagnostic text, so the JSON validates.
-        let tmp = TestDir::create("memveil-doctor-jschemaref").expect("scratch");
-        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
-        for (caps, code) in [
-            (
-                "conversion-journal,exposure-context",
-                "mixed-envelope-unsupported",
-            ),
-            ("conversion-journal,dma-paths", "mixed-envelope-unsupported"),
-        ] {
-            let mut opts = doctor2_opts(
-                root.clone(),
-                profiles.clone(),
-                caps,
-                &repo("tests/fixtures/elf/ok.o"),
-                &repo("tests/fixtures/elf/lc-ok.o"),
-                &repo("tests/fixtures/elf/cp-ok.o"),
-            );
-            opts.profile = JOURNAL_SNP_ID.to_string();
-            opts.has_profile = true;
-            opts.journal_object = object.clone();
-            let rep = assess_doctor(&opts);
-            assert_eq!(rep.verdict, "unavailable", "{caps}");
-            let row = rep
-                .caps
-                .iter()
-                .find(|cap| cap.id == "conversion-journal")
-                .expect("journal row reports the selection refusal");
-            assert_eq!(row.status, "unavailable", "{caps}");
-            assert_eq!(row.reason_code, "unsupported", "{caps}");
-            assert!(
-                row.reason.contains(code),
-                "row retains the specific refusal: {}",
-                row.reason
-            );
-        }
     }
 }

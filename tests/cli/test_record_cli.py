@@ -11,8 +11,6 @@ from support.program import PROGRAM, ROOT
 
 ELF = ROOT / "tests/fixtures/elf"
 OBJECT = ("--object", ELF / "ok.o")
-JOURNAL = ("journal_runtime_technology_not_bound", "journal_hooks_not_usable",
-           "journal_peer_topology_not_bound")
 
 
 @pytest.fixture(autouse=True)
@@ -64,26 +62,14 @@ def test_record_needs_an_output_and_has_a_help():
 
 @pytest.mark.parametrize("verb", ["record", "top"])
 @pytest.mark.parametrize("args,code,reasons", [
-    (("--capability", "conversion-journal"), 3, JOURNAL),
-    (("--capability", "conversion-journal", "--journal-callers"), 3, JOURNAL),
-    (("--capability", "conversion-journal", "--journal-object", "absent.o"),
-     3, ("journal_profile_not_admitted", "journal_hooks_not_usable")),
-    (("--journal-callers",), 2, ("requires conversion-journal",)),
-    (("--journal-object", "absent.o"), 2, ("requires conversion-journal",)),
     (("--capability", "attempt-trace,attempt-trace"), 2,
      ("duplicate capability: attempt-trace",)),
     (("--capability", "conversion-observe", *OBJECT), 2,
      ("unknown capability: conversion-observe",)),
-    (("--capability", "conversion-journal", "--device", "device"), 2,
-     ("global",))], ids=str)
-def test_journal_selections_are_refused(tmp_path, verb, args, code, reasons):
+    (("--capability", "census", "--device", "device"), 2,
+     ("device selects alongside ordinary channels only",))], ids=str)
+def test_bad_selections_are_refused(tmp_path, verb, args, code, reasons):
     refused(verb, tmp_path / "out", args, code, reasons)
-
-
-def test_a_mixed_journal_has_no_live_view(tmp_path):
-    mixed = ("--capability", "attempt-trace,conversion-journal")
-    refused("record", tmp_path / "out", mixed, 3, JOURNAL)
-    refused("top", tmp_path / "out", mixed, 2, ["only on its own"])
 
 
 def test_lifecycle_alone_brings_the_attempts(tmp_path):

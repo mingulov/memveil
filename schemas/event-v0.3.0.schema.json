@@ -922,8 +922,7 @@
                   "object-lineage",
                   "dma-virtio-paths",
                   "mapping-inventory-scan",
-                  "egress-controls",
-                  "conversion-requests"
+                  "egress-controls"
                 ]
               },
               "epoch": {

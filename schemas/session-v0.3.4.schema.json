@@ -24,19 +24,19 @@
       "const": "0.3.4"
     },
     "session_id": {
-      "$ref": "session-v0.3.3.schema.json#/properties/session_id"
+      "$ref": "session-v0.3.2.schema.json#/properties/session_id"
     },
     "boot_id": {
-      "$ref": "session-v0.3.3.schema.json#/properties/boot_id"
+      "$ref": "session-v0.3.2.schema.json#/properties/boot_id"
     },
     "synthetic": {
-      "$ref": "session-v0.3.3.schema.json#/properties/synthetic"
+      "$ref": "session-v0.3.2.schema.json#/properties/synthetic"
     },
     "product": {
-      "$ref": "session-v0.3.3.schema.json#/properties/product"
+      "$ref": "session-v0.3.2.schema.json#/properties/product"
     },
     "environment": {
-      "$ref": "session-v0.3.3.schema.json#/properties/environment"
+      "$ref": "session-v0.3.2.schema.json#/properties/environment"
     },
     "capture": {
       "type": "object",
@@ -51,10 +51,10 @@
       "additionalProperties": false,
       "properties": {
         "mode": {
-          "$ref": "session-v0.3.3.schema.json#/properties/capture/properties/mode"
+          "$ref": "session-v0.3.2.schema.json#/properties/capture/properties/mode"
         },
         "window": {
-          "$ref": "session-v0.3.3.schema.json#/properties/capture/properties/window"
+          "$ref": "session-v0.3.2.schema.json#/properties/capture/properties/window"
         },
         "filters": {
           "type": "object",
@@ -82,10 +82,10 @@
           "description": "When present, the v4 commitment includes the exact copy_bytes capability descriptor. This does not qualify coverage or prove any copy occurred."
         },
         "end_reason": {
-          "$ref": "session-v0.3.3.schema.json#/properties/capture/properties/end_reason"
+          "$ref": "session-v0.3.2.schema.json#/properties/capture/properties/end_reason"
         },
         "integrity": {
-          "$ref": "session-v0.3.3.schema.json#/properties/capture/properties/integrity"
+          "$ref": "session-v0.3.2.schema.json#/properties/capture/properties/integrity"
         },
         "commitment": {
           "type": "object",
@@ -109,7 +109,7 @@
           }
         },
         "checkpoint_generation": {
-          "$ref": "session-v0.3.3.schema.json#/properties/capture/properties/checkpoint_generation"
+          "$ref": "session-v0.3.2.schema.json#/properties/capture/properties/checkpoint_generation"
         }
       },
       "allOf": [
@@ -165,28 +165,25 @@
       ]
     },
     "device_catalog": {
-      "$ref": "session-v0.3.3.schema.json#/properties/device_catalog"
+      "$ref": "session-v0.3.2.schema.json#/properties/device_catalog"
     },
     "baseline": {
-      "$ref": "session-v0.3.3.schema.json#/properties/baseline"
+      "$ref": "session-v0.3.2.schema.json#/properties/baseline"
     },
     "capabilities": {
-      "$ref": "session-v0.3.3.schema.json#/properties/capabilities"
+      "$ref": "session-v0.3.2.schema.json#/properties/capabilities"
     },
     "quality": {
-      "$ref": "session-v0.3.3.schema.json#/properties/quality"
+      "$ref": "session-v0.3.2.schema.json#/properties/quality"
     },
     "stop": {
-      "$ref": "session-v0.3.3.schema.json#/properties/stop"
+      "$ref": "session-v0.3.2.schema.json#/properties/stop"
     },
     "verdict": {
-      "$ref": "session-v0.3.3.schema.json#/properties/verdict"
+      "$ref": "session-v0.3.2.schema.json#/properties/verdict"
     },
     "exposure": {
-      "$ref": "session-v0.3.3.schema.json#/properties/exposure"
-    },
-    "journal": {
-      "$ref": "session-v0.3.3.schema.json#/properties/journal"
+      "$ref": "session-v0.3.2.schema.json#/properties/exposure"
     },
     "workload_boundary": {
       "type": "object",
@@ -212,13 +209,13 @@
           "const": "local-controller"
         },
         "readiness_ns": {
-          "$ref": "session-v0.3.3.schema.json#/$defs/u64"
+          "$ref": "session-v0.3.2.schema.json#/$defs/u64"
         },
         "active_end_ns": {
-          "$ref": "session-v0.3.3.schema.json#/$defs/u64"
+          "$ref": "session-v0.3.2.schema.json#/$defs/u64"
         },
         "requested_follow_up_ns": {
-          "$ref": "session-v0.3.3.schema.json#/$defs/u64"
+          "$ref": "session-v0.3.2.schema.json#/$defs/u64"
         },
         "rejected": {
           "type": "boolean"
@@ -238,13 +235,13 @@
               ],
               "properties": {
                 "completion_earliest_ns": {
-                  "$ref": "session-v0.3.3.schema.json#/$defs/u64"
+                  "$ref": "session-v0.3.2.schema.json#/$defs/u64"
                 },
                 "completion_latest_ns": {
-                  "$ref": "session-v0.3.3.schema.json#/$defs/u64"
+                  "$ref": "session-v0.3.2.schema.json#/$defs/u64"
                 },
                 "received_ns": {
-                  "$ref": "session-v0.3.3.schema.json#/$defs/u64"
+                  "$ref": "session-v0.3.2.schema.json#/$defs/u64"
                 }
               }
             }
@@ -274,17 +271,8 @@
   "allOf": [
     {
       "if": {
-        "anyOf": [
-          {
-            "required": [
-              "journal"
-            ]
-          },
-          {
-            "required": [
-              "exposure"
-            ]
-          }
+        "required": [
+          "exposure"
         ]
       },
       "then": {

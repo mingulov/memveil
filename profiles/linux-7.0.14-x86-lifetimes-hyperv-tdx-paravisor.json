@@ -12,7 +12,7 @@
     "source": {
       "origin": "upstream",
       "revision": "458c6079fc1d41d564c37679c8ace02cd83ee817",
-      "note": "Hook signatures mirror the admitted conversion-journal TDX profile's required_btf (both wrappers: int (unsigned long addr, int numpages)); no independent source inspection is claimed by this document."
+      "note": "Hook signatures of both wrappers: int (unsigned long addr, int numpages); no independent source inspection is claimed by this document."
     },
     "note": "Reference identity only. A running kernel also needs its own source/config/BTF identity plus attachment, TDX runtime evidence, and test evidence before any validated claim."
   },
@@ -171,7 +171,7 @@
   "notes": [
     "This file must not acquire validated status without the evidence gates in the execution plan.",
     "SNP-ness is enforced by the runtime-technology admission leg, never by this document's identity match: the identity covers broadly so explicit-SNP-without-evidence selections reach that leg.",
-    "Inventory status: hook signatures transcribed from the admitted conversion-journal SNP profile; distro patch set not recorded; kernel config identity not recorded; BTF build identity not recorded. None of these become evidence until a validated profile records them with test receipts.",
+    "Inventory status: hook signatures transcribed; distro patch set not recorded; kernel config identity not recorded; BTF build identity not recorded. None of these become evidence until a validated profile records them with test receipts.",
     "mapping-lifecycle and copy-actual (capabilities, hooks, layouts) transcribed verbatim from linux-x86_64-7.0-reference.json so one packaged document binds every frozen mixed-envelope selection"
   ],
   "layouts": [

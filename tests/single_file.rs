@@ -159,18 +159,11 @@ fn doctor_names_the_document_given_by_profile() {
     let program = tree.program("empty/memveil");
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
     let snp = "linux-7.0.14-x86-lifetimes-snp";
-    let journal = "journal-candidates/linux-7.0.14-x86-journal-hyperv-snp-host";
     let snp_text = std::fs::read_to_string(shipped.join(format!("{snp}.json"))).expect("snp");
-    let journal_text =
-        std::fs::read_to_string(shipped.join(format!("{journal}.json"))).expect("journal");
     let mine = snp_text.replace(&format!("\"{snp}\""), "\"my-host\"");
     assert_ne!(mine, snp_text);
     // A file named like a shipped id does not stand in for it.
-    for (name, text) in [
-        ("my-host.json", &mine),
-        (snp, &mine),
-        ("journal.json", &journal_text),
-    ] {
+    for (name, text) in [("my-host.json", &mine), (snp, &mine)] {
         std::fs::write(program.with_file_name(name), text).expect("write");
     }
     std::fs::write(program.with_file_name("bad.json"), "{").expect("write");
@@ -192,20 +185,6 @@ fn doctor_names_the_document_given_by_profile() {
             digest(&mine),
         ),
         (snp, "object-lifetimes", snp, "built-in", digest(&snp_text)),
-        (
-            "journal.json",
-            "conversion-journal",
-            &journal[19..],
-            "file",
-            digest(&journal_text),
-        ),
-        (
-            &journal[19..],
-            "conversion-journal",
-            &journal[19..],
-            "built-in",
-            digest(&journal_text),
-        ),
     ] {
         let out = run(
             &program,
@@ -254,7 +233,7 @@ fn a_directory_others_can_write_is_not_the_packaged_one() {
         let args = [
             "record",
             "--capability",
-            "conversion-journal",
+            "object-lifetimes",
             "--profile",
             "none",
             "--output",
@@ -305,42 +284,6 @@ fn an_unreadable_profiles_directory_says_what_to_do() {
             assert!(text.lines().any(|line| line == fix), "{text}");
         }
         std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
-}
-
-#[test]
-fn a_shipped_id_of_another_kind_is_not_a_file() {
-    let tree = Tree::new("kinds");
-    let program = tree.program("empty/memveil");
-    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
-    let journal = "linux-7.0.14-x86-journal-snp";
-    let lifetimes = "linux-7.0.14-x86-lifetimes-snp";
-    for (capability, value, planted, refusal) in [
-        (
-            "conversion-journal",
-            lifetimes,
-            format!("journal-candidates/{journal}.json"),
-            "candidate profile unavailable for this host",
-        ),
-        (
-            "object-lifetimes",
-            journal,
-            format!("{lifetimes}.json"),
-            "unknown --profile",
-        ),
-    ] {
-        std::fs::copy(shipped.join(planted), program.with_file_name(value)).expect("plant");
-        let doctor = |value: &str| {
-            stdout(&run(
-                &program,
-                &["doctor", "--capability", capability, "--profile", value],
-            ))
-        };
-        let text = doctor(value);
-        assert!(text.contains(refusal), "{text}");
-        // With a path the same file is read.
-        let text = doctor(&format!("./{value}"));
-        assert!(!text.contains(refusal), "{text}");
     }
 }
 
@@ -417,11 +360,7 @@ fn lone_program_accepts_every_packaged_profile() {
     tree.profiles("package/profiles");
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
     let mut checked = 0;
-    for (sub, capability) in [
-        ("", "attempt-trace"),
-        ("explicit", ""),
-        ("journal-candidates", "conversion-journal"),
-    ] {
+    for (sub, capability) in [("", "attempt-trace"), ("explicit", "")] {
         for entry in std::fs::read_dir(shipped.join(sub)).expect("shipped") {
             let name = entry
                 .expect("entry")
@@ -452,7 +391,7 @@ fn lone_program_accepts_every_packaged_profile() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 17, "one check per selectable profile");
+    assert_eq!(checked, 10, "one check per selectable profile");
 }
 
 #[test]
