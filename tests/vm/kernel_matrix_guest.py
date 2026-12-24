@@ -263,6 +263,7 @@ def record_artifacts(km, out, mv, mode, tools):
                                  "sha256": km.sha_file(mv)},
          "dpkg_version": dpkg_version, "bpf": bpf,
          "bpf_paths": paths,
+         "profiles": km.shipped_profiles(mv),
          "bpftrace": first_line(bpftrace),
          "bpftool": first_line(bpftool),
          "bpftrace_path": tools["bpftrace"],

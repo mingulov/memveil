@@ -79,10 +79,10 @@ EXPORT_NAMES = {case: battery_guest.export_names_for_case(case)
 # COMMAND_LINE_SIZE of 2048. Past that the kernel
 # truncates the exec and the guest hangs silently, so the
 # runner refuses pre-boot instead. Dry-run measurements
-# (vng 1.41, pinned guest row, --rwdir export shape) put
-# the fixed overhead at 654 chars on microvm and 694 on
+# (vng 1.42, pinned guest row, --rwdir export shape) put
+# the fixed overhead at 692 chars on microvm and 732 on
 # the full-machine faults shape without verbose console
-# capture, 626 and 666 with it; the constant below covers
+# capture, 669 and 709 with it; the constant below covers
 # the worst measured shape plus host-path variance (the
 # fixed part embeds host paths, so it shifts with the
 # user and install locations). The exec budget is the

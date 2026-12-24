@@ -34,7 +34,8 @@ def check_nobtf_oracle(expected):
 
     Only rows whose lock entry selects the bpftrace_nobtf pin
     need this binary (today just 6.12.114-nobtf: stock 0.24.2
-    cannot compile any program without BTF). The variable must
+    could not compile any program without BTF; not checked with
+    0.26.0). The variable must
     name an absolute executable file whose --version first line
     equals the expected lock pin exactly. Returns the absolute
     path. Raises ValueError otherwise; never falls back to

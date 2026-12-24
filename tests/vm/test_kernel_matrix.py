@@ -10,8 +10,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -6489,31 +6491,113 @@ def test_scan_export_redaction_skips_digest_files(tmp_path):
     assert km.scan_export_redaction(str(tmp_path)) is None
 
 
-def test_scan_export_redaction_allows_only_the_profile_hash(
-        tmp_path):
-    # doctor and report name the chosen profile by its file hash.
-    doctor = '    "profile_sha256": "%s",\n'
-    report = "  live check: x-1: hooks match; profile built-in sha256:%s\n"
-    good, address = "a1" * 32, "ffff888123456789"
-    for name, line in (("doctor.json", doctor),
-                       ("doctor-passive.json", doctor),
-                       ("report.out", report)):
-        path = tmp_path / name
-        path.write_text(line % good)
-        assert km.scan_export_redaction(str(tmp_path)) is None
-        for leak in (line % address,
-                     line % (good + "a1"),
-                     line % good + good,
-                     line % good + address):
-            path.write_text(leak)
-            assert km.scan_export_redaction(
-                str(tmp_path)).startswith(name + ":")
-        path.unlink()
-        # Each form counts only in its own file.
-        other = tmp_path / "record.out"
-        other.write_text(line % good)
-        assert km.scan_export_redaction(str(tmp_path)) is not None
-        other.unlink()
+REFERENCE = "linux-x86_64-7.0-reference"
+
+
+def _profile_row(tmp_path):
+    """A bundle with the shipped profiles, and a row that ran it."""
+    repo = Path(__file__).resolve().parents[2]
+    bundle, row = tmp_path / "bundle", tmp_path / "row"
+    shutil.copytree(repo / "profiles", bundle / "profiles")
+    (bundle / "bin").mkdir()
+    binary = bundle / "bin" / "memveil"
+    binary.write_text("program")
+    (row / "busy").mkdir(parents=True)
+    (row / "artifacts.json").write_text(json.dumps({
+        "mode": "bundle",
+        "binary": {"path": str(binary),
+                   "sha256": km.sha_file(str(binary))},
+        "profiles": km.shipped_profiles(str(binary))}))
+    for base in (row, row / "busy"):
+        (base / "cap").mkdir()
+        (base / "cap" / "session.json").write_text(json.dumps({
+            "capabilities": {
+                "bounce_attempts": {"profile_id": REFERENCE},
+                "census": {"profile_id": None}}}))
+    good = km.sha_file(str(bundle / "profiles" / (REFERENCE + ".json")))
+    return bundle, row, good
+
+
+def _doctor_text(digest):
+    return json.dumps({"profile": {"profile_id": REFERENCE,
+                                   "profile_sha256": digest}},
+                      indent=2) + "\n"
+
+
+def _report_text(digest, origin="directory"):
+    return ("recorded profile.decision: candidate x: hooks match;"
+            " profile %s sha256:%s\n" % (origin, digest))
+
+
+PROFILE_HASH_FILES = [
+    ("doctor.json", _doctor_text), ("doctor-passive.json", _doctor_text),
+    ("report.out", _report_text), ("busy/report.out", _report_text)]
+
+
+@pytest.mark.parametrize("name, text", PROFILE_HASH_FILES)
+def test_scan_export_redaction_allows_only_the_used_profile(
+        tmp_path, name, text):
+    _, row, good = _profile_row(tmp_path)
+    path = row / name
+    path.write_text(text(good))
+    assert km.scan_export_redaction(str(row)) is None
+    one_digit = good[:-1] + ("0" if good[-1] != "0" else "1")
+    others = [sha for sha in km.shipped_profiles(json.loads(
+        (row / "artifacts.json").read_text())["binary"]["path"]
+        ).values() if sha != good]
+    assert others
+    for leak in (text(one_digit), text("0123456789abcdef" * 4),
+                 text(others[0]), text("ffff888123456789"),
+                 text(good + "a1"), text(good) + good,
+                 text(good) + "ffff888123456789"):
+        path.write_text(leak)
+        assert km.scan_export_redaction(
+            str(row)).startswith(name + ":")
+    # The hash counts only in the files that name the profile.
+    path.unlink()
+    (row / "record.out").write_text(text(good))
+    assert km.scan_export_redaction(str(row)) is not None
+
+
+def test_scan_export_redaction_knows_the_origin_words(tmp_path):
+    _, row, good = _profile_row(tmp_path)
+    path = row / "report.out"
+    for origin in ("built-in", "directory", "file"):
+        path.write_text(_report_text(good, origin))
+        assert km.scan_export_redaction(str(row)) is None
+    path.write_text(_report_text(good, "kernel"))
+    assert km.scan_export_redaction(str(row)) is not None
+
+
+@pytest.mark.parametrize("name, text", PROFILE_HASH_FILES)
+def test_scan_export_redaction_needs_the_profile_of_the_run(
+        tmp_path, name, text):
+    bundle, row, good = _profile_row(tmp_path)
+    (row / name).write_text(text(good))
+    artifacts = row / "artifacts.json"
+    doc = json.loads(artifacts.read_text())
+    # A row from before the guest recorded them: the bundle tells.
+    del doc["profiles"]
+    artifacts.write_text(json.dumps(doc))
+    assert km.scan_export_redaction(str(row)) is None
+    # Another build in the same place says nothing about the run.
+    (bundle / "bin" / "memveil").write_text("another program")
+    assert km.scan_export_redaction(str(row)) is not None
+    (bundle / "bin" / "memveil").write_text("program")
+    # A package row never looks at the files of this machine.
+    artifacts.write_text(json.dumps(dict(doc, mode="deb")))
+    assert km.scan_export_redaction(str(row)) is not None
+    artifacts.write_text(json.dumps(doc))
+    (bundle / "profiles" / (REFERENCE + ".json")).unlink()
+    assert km.scan_export_redaction(str(row)) is not None
+    artifacts.unlink()
+    assert km.scan_export_redaction(str(row)) is not None
+
+
+def test_shipped_profiles_finds_the_package_directory():
+    assert km.profiles_dir("/usr/bin/memveil") \
+        == "/usr/share/memveil/profiles"
+    assert km.profiles_dir("/x/bin/memveil") == "/x/bin/../profiles"
 
 
 def test_scan_export_redaction_skips_capture_dir(tmp_path):
@@ -8255,7 +8339,8 @@ def test_scenario_guest_marks_unresolvable_tools(
     arts = _scenario_guest_artifacts(tmp_path, monkeypatch,
                                      empty)
     assert set(arts) == {"mode", "binary", "dpkg_version",
-                         "bpf", "bpftrace", "bpftool"}
+                         "bpf", "profiles", "bpftrace",
+                         "bpftool"}
     assert arts["bpftrace"] == km.ARTIFACTS_TOOL_UNRESOLVED
     assert arts["bpftool"] == km.ARTIFACTS_TOOL_UNRESOLVED
 

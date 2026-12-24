@@ -1245,7 +1245,7 @@
       "6.11": "Lifecycle and copy tracing floor boundary (matrix row 6.11).",
       "7.0": "Pinned battery guest 7.0.14 (battery route only).",
       "7.2": "Host-kernel class, measured 7.2.13-200.fc44 (host-kernel route).",
-      "7.3": "Linux 7.3 (matrix row 7.3), recorded as the ceiling row of its time; never a code refusal.",
+      "7.3": "Self-built Linux 7.3.0 without SWIOTLB_DYNAMIC (matrix row 7.3.0-nodyn), the ceiling row of its time; never a code refusal.",
       "nobtf": "BTF-absent control (matrix row 6.12.114-nobtf).",
       "lockdown": "Confidentiality-lockdown control (matrix row 7.0.14-lockdown)."
     },
@@ -2023,7 +2023,7 @@
           "verdict": "positive"
         },
         "runner": [
-          "kernel-matrix:7.3"
+          "kernel-matrix:7.3.0-nodyn"
         ],
         "note": "Ceiling-row positive.",
         "evidence": {
@@ -2045,7 +2045,7 @@
           "verdict": "positive"
         },
         "runner": [
-          "kernel-matrix:7.3"
+          "kernel-matrix:7.3.0-nodyn"
         ],
         "note": "Ceiling-row positive.",
         "evidence": {
@@ -2067,7 +2067,7 @@
           "verdict": "positive"
         },
         "runner": [
-          "kernel-matrix:7.3"
+          "kernel-matrix:7.3.0-nodyn"
         ],
         "note": "Ceiling-row positive with executed-length semantics.",
         "evidence": {
@@ -2089,7 +2089,7 @@
           "verdict": "positive"
         },
         "runner": [
-          "kernel-matrix:7.3"
+          "kernel-matrix:7.3.0-nodyn"
         ],
         "note": "Ceiling-row positive.",
         "evidence": {
@@ -2111,7 +2111,7 @@
           "verdict": "positive"
         },
         "runner": [
-          "kernel-matrix:7.3"
+          "kernel-matrix:7.3.0-nodyn"
         ],
         "note": "Ceiling-row positive.",
         "evidence": {
@@ -2333,7 +2333,7 @@
           "verdict": "positive"
         },
         "runner": [
-          "kernel-matrix:7.3"
+          "kernel-matrix:7.3.0-nodyn"
         ],
         "note": "Ceiling-row positive.",
         "evidence": {
