@@ -69,7 +69,7 @@ def _collect(proc,timeout):
     an unavailable-with-reason note, and done is
     False, so a collection missing a stream never
     reports clean success. No stdin pipe: the caller
-    leaves stdin inherited.
+    gives the child no stdin.
     """
     want={}
     for key,name in (("out","stdout"),("err","stderr")):
@@ -151,7 +151,10 @@ def _collect(proc,timeout):
 
 
 def run_owned_guest(cmd,timeout):
-    proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+    # A closed socket as stdin makes qemu drop the guest output, and
+    # the guest then never powers off.
+    proc=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                           start_new_session=True)
     first_out,first_err,done=_collect(proc,timeout)
     if done:

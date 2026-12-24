@@ -81,7 +81,9 @@ def main(argv):
     for item in args.append:
         cmd += ["--append", item]
     try:
+        # An inherited socket that closes would hang the guest.
         proc = subprocess.run(cmd + ["--", guest], cwd=ROOT,
+                              stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True,
                               timeout=BOOT_TIMEOUT)

@@ -68,7 +68,8 @@ def boot(vng, config_path, kernel, scenario, nonce, export, logs):
     stdout = (logs / 'guest.stdout').open('wb')
     stderr = (logs / 'guest.stderr').open('wb')
     try:
-        return subprocess.Popen(command, stdout=stdout, stderr=stderr,
+        return subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                stdout=stdout, stderr=stderr,
                                 start_new_session=True)
     finally:
         stdout.close()

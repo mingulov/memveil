@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Every locked runner and oracle version must pass before boot."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
+import subprocess
+import sys
 
 import pytest
 import harness_env
@@ -168,3 +173,61 @@ def test_unretired_leg_still_fails_armed_missing(monkeypatch):
     with pytest.raises(pytest.fail.Exception,
                        match='armed but missing probes'):
         lifecycle_env.require_lifecycle_env('/nonexistent-probe')
+
+
+def _load(path):
+    loader = importlib.machinery.SourceFileLoader(
+        "guest_starter_" + path.name.replace("-", "_").replace(
+            ".", "_"), str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_run_owned_guest_does_not_pass_its_stdin_on():
+    # A closed socket as stdin makes qemu drop the guest output,
+    # and the guest then waits for ever and never powers off.
+    child = "import os; print(os.readlink('/proc/self/fd/0'))"
+    parent = ("import sys; sys.path.insert(0, %r)\n"
+              "from vm_process import run_owned_guest\n"
+              "print(run_owned_guest([sys.executable, '-c', %r],"
+              " timeout=20).stdout)" % (str(HERE), child))
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        done = subprocess.run([sys.executable, "-c", parent],
+                              stdin=theirs, capture_output=True,
+                              text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == os.devnull
+
+
+@pytest.mark.parametrize("name", [
+    "tools/vm-probe-load", "tools/vm-sweep",
+    "tests/vm/capture_durability.py",
+    "tests/vm/test_collector_sigkill.py"])
+def test_every_guest_starter_closes_stdin(name, tmp_path,
+                                          monkeypatch):
+    mod = _load(HERE.parent.parent / name)
+    calls = []
+
+    def start(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 1, "", "")
+
+    monkeypatch.setattr(mod.subprocess, "run", start)
+    monkeypatch.setattr(mod.subprocess, "Popen", start)
+    if name.endswith("vm-probe-load"):
+        mod.boot("vng", "/kernel", "/test")
+    elif name.endswith("vm-sweep"):
+        monkeypatch.setattr(mod, "build_test", lambda _: "/test")
+        mod.main([__file__])
+    elif name.endswith("capture_durability.py"):
+        mod.boot("vng", "/config", "v7.0", "case", "nonce",
+                 "/disk", "/export", "/qmp", "first", tmp_path)
+    else:
+        mod.boot("vng", "/config", "v7.0", "case", "nonce",
+                 "/export", tmp_path)
+    assert len(calls) == 1
+    assert calls[0][0][0] == "vng"
+    assert calls[0][1].get("stdin") == subprocess.DEVNULL
