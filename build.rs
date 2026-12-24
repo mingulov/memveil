@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Build script: compiles the three `crates/ebpf` channel bins for the BPF
+//! Build script: compiles the `crates/ebpf` programs for the BPF
 //! target with the pinned nightly toolchain and publishes each ELF path as
-//! `DEP_MEMVEIL_EBPF_{ATTEMPT,LIFECYCLE,COPY}_PATH`.
+//! `DEP_MEMVEIL_EBPF_<CHANNEL>_PATH`.
 //!
 //! `aya_build::build_ebpf` is deliberately not used: it resolves the eBPF
 //! crate by package name inside *this* workspace, but `crates/ebpf` is not a
@@ -200,9 +200,8 @@ fn main() {
     // linker or nightly pin ever moves.
     //
     // target-cpu=v3: a *consumed* fetch-add result (old value kept for
-    // wrap detection) needs BPF CPU v3, i.e. kernels >= 5.12. MemVeil's
-    // floors (attempts 6.0, lifecycle/copy 6.11) are all above that, so
-    // v3 is matrix-compatible; non-fetch add/or and CAS lower on any CPU.
+    // wrap detection) needs BPF CPU v3, i.e. Linux 5.12 or a kernel with it
+    // backported; non-fetch add/or and CAS lower on any CPU.
     // The child honors the flag set Cargo itself would use: the encoded
     // spelling when set, else RUSTFLAGS when set (a set-but-empty channel
     // still shadows the rest), else the config layer carried forward so

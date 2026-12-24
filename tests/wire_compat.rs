@@ -714,7 +714,7 @@ fn attempts_payload_matches_c_dump() {
             }
             3 => {
                 // The leading 24 bytes are the load-time offsets table; the
-                // trailing context extracts in a later task. The C dump
+                // trailing context is not decoded here. The C dump
                 // provably carries no table field values — `dump_ok` emits
                 // only the decoded-attempt fields and reject lines carry only
                 // the verdict word — so the table signal is exactly the

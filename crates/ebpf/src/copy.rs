@@ -11,13 +11,10 @@
 //! assigns one, so it reserves the generation in `mv_premap` for that exit
 //! to adopt. Without sharing, records carry no identity.
 //!
-//! Line-for-line logic port of `bpf/programs/swiotlb_copy.bpf.c`, except the
-//! CO-RE mechanism: aya emits no field relocations, so the probe reads every
-//! kernel offset from the host-resolved `mv_copy_offs` table map instead of
-//! `bpf_core_read` (see [`CopyOffsets`] for the exact layout). Guard behavior
-//! is otherwise identical: unknown-with-reason on any effective-byte failure
-//! with the request fact still emitted, and the claim/release protocol,
-//! deferred/recovered/fallback flags, and loss accounting unchanged.
+//! Aya emits no field relocations, so the probe reads every kernel offset from
+//! the host-resolved `mv_copy_offs` table map (see [`CopyOffsets`] for the
+//! layout). When the effective bytes cannot be found, they are recorded as
+//! unknown with a reason, and the request is still recorded.
 
 use aya_ebpf::{
     bindings::BPF_ANY,

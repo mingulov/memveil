@@ -6,11 +6,8 @@
 //! the sleep never EINTRs. The timens check refuses a shifted
 //! clock, and a clock that cannot be judged.
 //!
-//! Trait seam: this module ships inherent methods only, with
-//! signatures the collector's `ClockSource` trait adopts
-//! (`now(&mut self) -> u64`, `sleep_ms(&mut self, ms: i64)`).
-//! The trait definition and its `impl` for [`MonoClock`]
-//! land with the collector task; nothing here changes then.
+//! The methods here are inherent; the collector implements its
+//! `ClockSource` trait for [`MonoClock`] with them.
 
 use super::reader::{E_ABSENT, EvidenceError, open_evidence_reader, read_evidence};
 
