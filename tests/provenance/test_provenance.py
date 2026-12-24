@@ -325,6 +325,29 @@ def runner_is_known(workflow, runner):
     return runner in ("ubuntu-26.04", "[self-hosted, Linux, X64]")
 
 
+def workflow_faults(text):
+    """What lets a job hang, or fail for a server's short fault."""
+    faults = []
+    jobs = re.split(r"(?m)^  (?=[\w-]+:[ \t]*$)",
+                    text.partition("\njobs:\n")[2])[1:]
+    if not jobs:
+        faults.append("no jobs found")
+    for job in jobs:
+        if not re.search(r"(?m)^    timeout-minutes: \d+[ \t]*$", job):
+            faults.append("job %s has no timeout-minutes"
+                          % job.split(":")[0])
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        if re.search(r"\bapt(-get)?\s+(-\S+\s+)*(update|install)\b", line):
+            faults.append("line %d: use scripts/install-ci-packages.sh"
+                          % lineno)
+        if re.search(r"\bcurl\s", line) \
+                and not re.search(r"--retry \d", line):
+            faults.append("line %d: curl without --retry" % lineno)
+    return faults
+
+
 def run_selftest():
     """Exercise the schema-file rule against the pins and tree."""
     contracts = SCHEMA_CONTRACTS
@@ -346,6 +369,22 @@ def run_selftest():
           runner_is_known("portable.yml", "ubuntu-24.04")
           and not runner_is_known("portable.yml", "[self-hosted, Linux, X64]")
           and not runner_is_known("release.yml", "ubuntu-24.04"))
+    good = ("on: push\njobs:\n  one:\n    runs-on: x\n"
+            "    timeout-minutes: 5\n    steps:\n"
+            "      - run: curl -fsS --retry 5 --retry-all-errors https://example.org\n"
+            "  two:\n    timeout-minutes: 5\n    steps:\n"
+            "      - run: scripts/install-ci-packages.sh jq\n")
+    check("guarded-workflow-passes", not workflow_faults(good),
+          "; ".join(workflow_faults(good)))
+    for label, old, new in (
+            ("job-without-timeout-fails",
+             "  two:\n    timeout-minutes: 5\n", "  two:\n"),
+            ("direct-apt-get-fails",
+             "scripts/install-ci-packages.sh jq",
+             "sudo apt-get -y install jq"),
+            ("curl-without-retry-fails", " --retry 5", "")):
+        faults = workflow_faults(good.replace(old, new))
+        check(label, len(faults) == 1, repr(faults))
     bad, missing, inconsistent = schema_file_status(real, contracts)
     check("known-set-passes",
           not bad and not missing and not inconsistent,
@@ -537,6 +576,9 @@ def main(argv):
               len(runners) >= 1
               and all(runner_is_known(base, run) for run in runners),
               "; ".join(runners)[:120])
+        faults = workflow_faults(text)
+        check("ci-jobs-guarded-%s" % base, not faults,
+              "; ".join(faults[:5]))
 
     notices_path = os.path.join(ROOT, "THIRD-PARTY-NOTICES.md")
     check("notices-present", os.path.isfile(notices_path))

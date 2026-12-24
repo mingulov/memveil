@@ -44,13 +44,14 @@ jobs:
   deny:
     if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install Rust 1.100.0 (cargo metadata only, no build)
         run: |
-          curl -fsSL -o /tmp/rustup-init \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
-          curl -fsSL -o /tmp/rustup-init.sha256 \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init.sha256 \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
           (cd /tmp && sha256sum --check rustup-init.sha256)
           chmod +x /tmp/rustup-init
@@ -61,7 +62,7 @@ jobs:
         run: |
           VER=0.21.0
           TARBALL="cargo-deny-$VER-x86_64-unknown-linux-musl.tar.gz"
-          curl -fsSL -o /tmp/deny.tar.gz \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/deny.tar.gz \
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VER/$TARBALL"
           echo "a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a903  /tmp/deny.tar.gz" | sha256sum --check -
           mkdir -p /tmp/deny-dist
@@ -79,12 +80,12 @@ jobs:
   rust-test:
     if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          scripts/install-ci-packages.sh \
             binutils cpio file python3-jsonschema rpm \
             zsh
           # Slim images exclude docs/man at install time; real
@@ -93,9 +94,9 @@ jobs:
           sudo rm -f /etc/dpkg/dpkg.cfg.d/excludes
       - name: Install Rust toolchains
         run: |
-          curl -fsSL -o /tmp/rustup-init \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
-          curl -fsSL -o /tmp/rustup-init.sha256 \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init.sha256 \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
           (cd /tmp && sha256sum --check rustup-init.sha256)
           chmod +x /tmp/rustup-init
@@ -168,7 +169,7 @@ jobs:
           done
       - name: Upload built packages
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: memveil-packages
           path: |
@@ -182,6 +183,7 @@ jobs:
   pytest:
     if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -189,7 +191,7 @@ jobs:
       # stress-consumer self-test, whose baseline pins are
       # extracted from history objects a depth-1 checkout
       # lacks (it fails, not skips, without them).
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -221,8 +223,7 @@ jobs:
           EOF
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          scripts/install-ci-packages.sh \
             binutils bpftrace bpftool cpio locales \
             python3-jsonschema python3-pytest \
             python3-yaml rpm rpm2cpio strace
@@ -239,9 +240,9 @@ jobs:
           sudo locale-gen de_DE
       - name: Install Rust toolchains
         run: |
-          curl -fsSL -o /tmp/rustup-init \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
-          curl -fsSL -o /tmp/rustup-init.sha256 \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init.sha256 \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
           (cd /tmp && sha256sum --check rustup-init.sha256)
           chmod +x /tmp/rustup-init
@@ -289,16 +290,16 @@ jobs:
   probe-load:
     if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          scripts/install-ci-packages.sh \
             jq qemu-system-x86 virtme-ng python3-argcomplete \
             python3-requests python3-venv
           # The packaged vng 1.40 cannot find modules under usr/lib,
@@ -318,9 +319,9 @@ jobs:
           ls -l /dev/kvm || echo "no /dev/kvm: guests run emulated"
       - name: Install Rust toolchains
         run: |
-          curl -fsSL -o /tmp/rustup-init \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
-          curl -fsSL -o /tmp/rustup-init.sha256 \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init.sha256 \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
           (cd /tmp && sha256sum --check rustup-init.sha256)
           chmod +x /tmp/rustup-init
@@ -349,7 +350,7 @@ jobs:
           tools/vm-probe-load $ACCEL --log-dir probe-load-logs 6.0 6.12 7.2
       - name: Upload guest logs
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: probe-load-logs
           path: probe-load-logs/
@@ -367,14 +368,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
       - name: Install system dependencies
         run: |
-          sudo apt-get update
           # Newer kernels ask for gcc-16; the image has gcc-15.
-          sudo apt-get install -y --no-install-recommends \
+          scripts/install-ci-packages.sh \
             gcc-16 libelf1t64 make qemu-system-x86 virtme-ng \
             python3-argcomplete python3-requests python3-venv
           # The same pinned vng as in probe-load.
@@ -391,7 +391,7 @@ jobs:
           sudo udevadm settle
           ls -l /dev/kvm || echo "no /dev/kvm: guests run emulated"
       - name: Download the packaged program
-        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: memveil-packages
           path: packages
@@ -410,7 +410,7 @@ jobs:
           tools/vm-numbers $ACCEL --program program/bin/memveil --log-dir numbers-logs
       - name: Upload guest files
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: numbers-logs
           path: numbers-logs/

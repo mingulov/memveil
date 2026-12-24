@@ -24,7 +24,7 @@ jobs:
     outputs:
       version: ${{ steps.source.outputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Identify the clean candidate source
@@ -42,7 +42,7 @@ jobs:
           python3 tests/package/test_portable.py
           python3 scripts/package-portable.py
       - name: Upload the portable files to this CI run
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: portable-${{ steps.source.outputs.version }}
           path: dist/portable/*
@@ -54,11 +54,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Download the exact candidate
-        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: portable-${{ needs.build.outputs.version }}
           path: dist/downloaded
@@ -86,8 +86,7 @@ jobs:
           test "$(sudo chroot --userspec=65534:65534 "$scratch/empty" /memveil version)" = "memveil-$VERSION"
           # An emulator without AVX/SSE4 is a negative CPU-level control. It
           # shares the host Linux syscall surface and is not a kernel test.
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-user
+          scripts/install-ci-packages.sh qemu-user
           test "$(qemu-x86_64 -cpu qemu64 "$scratch/empty/memveil" version)" = "memveil-$VERSION"
           qemu-x86_64 -cpu qemu64 "$scratch/empty/memveil" report --format json "$scratch/relocated/examples/real-capture" |
             python3 -c 'import json,sys; assert json.load(sys.stdin)["verdict"]["delivered"] == "30"'
