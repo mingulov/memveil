@@ -5,7 +5,8 @@
 Runs as root in a throwaway virtme-ng guest. Loads the two DMA test
 modules while the finished program records, and lets the kernel's own
 trace histograms count the same calls. It judges nothing: every file
-goes to the export directory and the host compares them.
+goes to the export directory and the host compares them. A step that
+fails is named in failed.txt.
 """
 
 import os
@@ -51,11 +52,25 @@ def wait_ready(proc, log):
 
 
 def load(module, *params):
-    subprocess.run(["insmod", module, *params], check=True)
-    subprocess.run(["rmmod", Path(module).stem], check=True)
+    name = Path(module).stem
+    for args in (["insmod", module, *params], ["rmmod", name]):
+        proc = subprocess.run(args, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError("%s of %s: %s" % (
+                args[0], name, proc.stderr.strip()
+                or "exit %d" % proc.returncode))
 
 
 def main(argv):
+    try:
+        return measure(argv)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        Path(argv[2], "failed.txt").write_text("%s\n" % exc)
+        raise
+
+
+def measure(argv):
     program, modules, out, duration = argv
     work = Path("/tmp/numbers")
     work.mkdir(mode=0o700)
@@ -91,9 +106,11 @@ def main(argv):
              "--duration", duration, "--capability", CHANNELS],
             stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
         if not wait_ready(proc, log):
-            proc.kill()
-            print("numbers-guest: the recording did not get ready")
-            return 1
+            # The program's own failure: the host must judge it.
+            Path(log + ".exit").write_text(
+                "not ready, exit code %s\n" % proc.poll())
+            Path(out, "done.txt").write_text("done\n")
+            return 0
         step("recording ready")
         for event, trigger in HISTS.values():
             # Opening it to truncate would remove the trigger.
