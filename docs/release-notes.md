@@ -132,9 +132,6 @@
   missing key. Every release that wrote a format read here wrote both. In the
   refreshes of live `top`, a copy or sync without its mapping now makes only the
   copy or sync rows partial, as in the report on the finished recording.
-- **A failed bounce allocation hides no other number.** It holds no memory, so
-  the live, open and peak rows keep their value and are `partial`. Before, one
-  failure left them without a value in the report on a finished recording.
 - In a recording with a journal or with exposure sources, a line in the version
   of an ordinary recording is refused.
 - A recording of `mapping-inventory` or `exposure-context` that was killed can be

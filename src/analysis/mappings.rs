@@ -461,16 +461,19 @@ impl<
     /// releases prove closure without touching observed
     /// live accounting. Unpaired records of the other level
     /// explain it too: they are in no mapping row. So does a
-    /// failed allocation: it holds no memory. Anything else
-    /// stays fail-closed.
-    pub fn releases_explain_mapping_claim(&self) -> bool {
+    /// failed allocation: it holds no memory. But it does not
+    /// when no release was seen and detail loss may hide one.
+    /// Anything else stays fail-closed.
+    pub fn releases_explain_mapping_claim(&self, detail_may_be_lost: bool) -> bool {
         if self.saw_correlation_gap {
             return false;
         }
         if self.unpaired_map != self.unpaired_failed {
             return false;
         }
-        self.orphan_releases > 0 || self.aside_unpaired > 0 || self.unpaired_failed > 0
+        self.orphan_releases > 0
+            || self.aside_unpaired > 0
+            || (self.unpaired_failed > 0 && (self.saw_unmap || !detail_may_be_lost))
     }
 
     /// Lost copy attribution degrades copy rows only.
@@ -2787,13 +2790,13 @@ mod tests {
         t.set_level(Some(MappingLevel::Bounce));
         t.consume(&map("op1", true, "m1", 4096, 100, 1)).unwrap();
         t.consume(&unpaired("fentry:dma_unmap_phys", 2)).unwrap();
-        assert!(t.releases_explain_mapping_claim());
+        assert!(t.releases_explain_mapping_claim(false));
         let rows = t.metrics("w", false).unwrap();
         assert_eq!(global(&rows, "live_observed_allocation_bytes").value, 4096);
         t.consume(&unpaired("fentry:__swiotlb_tbl_unmap_single", 3))
             .unwrap();
         t.consume(&unpaired("fentry:dma_unmap_phys", 4)).unwrap();
-        assert!(!t.releases_explain_mapping_claim());
+        assert!(!t.releases_explain_mapping_claim(false));
         let rows = t.metrics("w", false).unwrap();
         for name in [
             "live_observed_allocation_bytes",
@@ -2833,7 +2836,7 @@ mod tests {
         let mut g = gap(4);
         g.gap.channel = "correlation".to_string();
         t.consume(&g).unwrap();
-        assert!(!t.releases_explain_mapping_claim());
+        assert!(!t.releases_explain_mapping_claim(false));
         let rows = t.metrics("window [0,1000)", false).unwrap();
         assert!(!global(&rows, "live_observed_allocation_bytes").has_value);
     }

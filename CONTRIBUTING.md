@@ -27,7 +27,9 @@ privacy, reader-adversarial, docs).
 Measured wall time on an 8-core Linux host:
 about 7 min cold (fresh target directory), about
 5 min warm. The `fast-full` variant adds about
-2 min for the examples replay. Shared-host load
+2 min for the examples replay and needs
+`python3-pytest` and `python3-jsonschema`.
+Shared-host load
 moves these by a minute or two either way.
 Run the suites that cover a change; run the
 full gate before declaring green. Do not
