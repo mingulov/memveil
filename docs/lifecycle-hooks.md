@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Lifecycle hooks (0.6.0)
+# Lifecycle hooks
 
 These are the kernel functions that MemVeil hooks to record bounce buffer
 mappings (`mapping-lifecycle`) and copies (`copy-actual`), and what each record
@@ -31,8 +31,9 @@ The attempt tracepoint `swiotlb:swiotlb_bounced` is the only source of attempts.
 
 ## Choosing the sources
 
-`record` records attempts unless the journal is the only selection. Mappings and
-copies are recorded only when asked for:
+Attempts are recorded by default and when the list names `attempt-trace`,
+`mapping-lifecycle`, `copy-actual` or `all`. A list of only other sources
+records none. Mappings and copies are recorded only when asked for:
 
 ```sh
 sudo memveil record --output DIR \
@@ -207,12 +208,13 @@ MemVeil would have made itself. All raw counts, `copy.deferred` and
 `copy.recovered` are kept in the capture; a negative result means that the
 counters disagree, and the loss is then unknown.
 
-When lifecycle records are lost, the number is a lower bound: the detail reads
-`partial` with `lifecycle loss counts are a lower bound`. A few rare cases lose
-a record without any count, so the number never overstates the loss: a cleanup in
+A measured lifecycle loss is always a lower bound, also when it is 0: with
+mappings recorded, the detail reads `partial` with `lifecycle loss counts are a
+lower bound`. A few rare cases lose a record without any count: a cleanup in
 interrupt context on an idle CPU, a release that the kernel inlined, a missed
-release, or a full internal table. The loss reads unknown when the counters
-cannot be read or changed after the last reading.
+release, or a full internal table. So the number never overstates the loss. The
+loss reads unknown when the counters cannot be read or changed after the last
+reading.
 
 The persisted counter names are `copy.mv_bounce_misses`,
 `copy.mv_bounce_exit_misses`, `copy.mv_sync_device_misses`,

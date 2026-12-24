@@ -254,8 +254,6 @@ PUBLISHED_COPIES = (
      r"memveil-(" + VERSION + r")-1\*\.x86_64\.rpm"),
     ("docs/install.md",
      r"# memveil-(" + VERSION + r")-1"),
-    ("docs/lifecycle-hooks.md",
-     r"^# .* \((" + VERSION + r")\)$"),
     ("docs/quickstart.md",
      r"^# .* \((" + VERSION + r")\)$"),
     ("docs/quickstart.md",
@@ -312,6 +310,47 @@ VERSION_TOML = (
 VERSION_LOCK_CRATES = (
     "memveil", "memveil-release-entry", "memveil-remap-flags",
 )
+
+
+# Where the source makes a refusal code: a family prefix, a code
+# field, or a named reason constant.
+CODE_PATTERNS = (
+    r'"((?:btf|hook|layout|signature|ftrace|tracefs|load|lockdown)'
+    r'-[a-z]+(?:-[a-z]+)*|no-bpf-[a-z]+|memcg-headroom'
+    r'|verifier-rejected|object-missing)"',
+    r'(?:refusal_code|reason_code|code)\s*[:=]\s*"([a-z_-]+)"',
+    r'const [A-Z_]+(?:NOT_ADMITTED|NOT_BOUND|NOT_USABLE|FAILED): '
+    r'&str =\s*"([a-z]+(?:_[a-z]+)+)"',
+)
+# Matches that are never printed as a refusal: only a remedy table
+# names the first, the others are an option, a status and a test value.
+UNUSED_CODES = {"hook-not-traceable", "load-check", "available",
+                "no-hook"}
+# The catalog of measurement sources has reason words of its own.
+NOT_REFUSALS = os.path.join("src", "model", "exposure.rs")
+
+
+def source_codes():
+    """Every refusal code that the program's source can print."""
+    found = set()
+    for path in glob.glob(os.path.join(ROOT, "src", "**", "*.rs"),
+                          recursive=True):
+        if path.endswith("_tests.rs") or path.endswith(NOT_REFUSALS):
+            continue
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read().split("\n#[cfg(test)]\nmod ")[0]
+        for pattern in CODE_PATTERNS:
+            found.update(re.findall(pattern, text))
+    return found - UNUSED_CODES
+
+
+def documented_codes():
+    """The first column of the tables under "## Codes"."""
+    with open(os.path.join(ROOT, "docs", "troubleshooting.md"),
+              encoding="utf-8") as handle:
+        section = handle.read().split("\n## Codes\n")[1]
+    section = section.split("\n## ")[0]
+    return set(re.findall(r"^\| `([a-z_-]+)` \|", section, re.MULTILINE))
 
 
 def check(name, cond, detail=""):
@@ -643,6 +682,11 @@ def main():
         check("help-%s-record-row" % tag,
               verb_line(out, "record") == EXPECTED_RECORD_ROW,
               repr(out[:160]))
+
+    printed, listed = source_codes(), documented_codes()
+    check("refusal-codes-documented", printed == listed,
+          "not in troubleshooting.md: %s; not in the source: %s"
+          % (sorted(printed - listed), sorted(listed - printed)))
 
     print("docs: %d files checked" % len(docs))
     return 0

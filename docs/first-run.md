@@ -326,8 +326,8 @@ does not request those sources. The row counts retained guest-wide buffer
 pairs. It cannot attribute a buffer to your workload or identify a holder.
 
 For example, suppose an export ended before the controller's completion
-interval of 100–110 ms and final release occurred at 130–135 ms. The
-release delay was 20–35 ms. The row reports bounds on the longest delay
+interval of 100 to 110 ms and final release occurred at 130 to 135 ms. The
+release delay was 20 to 35 ms. The row reports bounds on the longest delay
 among qualifying pairs, in nanoseconds. Both endpoints must belong to the
 same generation and fall within the verified source and active windows.
 Even a short follow-up can retain a complete pair. A tie with a completion

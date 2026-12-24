@@ -1,10 +1,15 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Capture integrity and recovery
 
-Every capture carries a literal event-byte SHA-256, contiguous sequences, and
-exact kind counts. Offline readers verify these bindings while streaming, and
-refuse a session without them. Verification detects accidental changes; it
-does not authenticate a capture against an actor who can rewrite its digest.
+A recording is a directory. `events.ndjson` holds one record per line and
+`session.json` describes the run. `session.json` also stores a SHA-256 checksum
+of the event file, the number of lines and the number of records of each kind.
+`report`, `top` and `compare` check these while they read, and refuse a
+directory that does not match or that lacks them.
+
+This finds damage and simple edits. It is not a signature: whoever can change
+the events can also write a new checksum. This page says what is checked, which
+exit code you get and how to read a recording that never finished.
 
 Format versions are independent of the program version; see
 [format compatibility](format-compatibility.md).
@@ -20,7 +25,7 @@ Every session requires `capture.integrity` with:
 | `line_count` | Number of committed event records |
 | `first_seq`, `last_seq` | Nullable canonical u64 strings; null for the empty stream |
 | `events_sha256` | SHA-256 of those literal bytes, never reserialized JSON |
-| `kinds` | Exactly every kind admitted by the capture's event schema, each with a count including zero |
+| `kinds` | Every kind that the capture's event schema allows, and no other, each with a count that may be zero |
 
 All u64 measurements use canonical decimal strings in the range
 0..18446744073709551615; reject signs, leading zeros, fractions and overflow.

@@ -56,8 +56,13 @@ any environment setup. `--object` loads another BPF file:
 
 ## Refusals
 
-A refusal before recording exits 3, prints one line on stderr and leaves no
-capture directory. `record` checks in this order and names the first failure:
+A refusal before recording exits 3 and leaves no capture directory. It prints
+the reason on stderr, each line starting with `memveil record:`. Where MemVeil
+has a short name for the reason, a `code:` line follows, and where it knows a
+remedy, a `fix:` line. [Troubleshooting](troubleshooting.md#codes) explains each
+code.
+
+`record` checks in this order and names the first failure:
 
 1. Usage (exit 2), and a `--max-events-bytes` outside its range (exit 3).
 2. Loading the profiles: `cannot load profiles: ...`.
@@ -66,13 +71,17 @@ capture directory. `record` checks in this order and names the first failure:
 4. Without `--profile`: `no profile covers this kernel`.
 5. The program file named with `--object`: `object unreadable`,
    `object refused: ...` (not a BPF object) or `object ring too large`.
-6. The hook: `format unreadable` (tracefs cannot be read, the usual refusal
-   without root), `layout: ...` (a tracepoint field is missing or has another
-   type or size) or `bad hook site`. A field that only moved is read at its
-   new place.
-7. A profile with recorded hashes: `binding failed: ...`.
-8. Loading and attaching the programs: a failure or missing privilege is
-   reported with its reason.
+6. The profile does not list a requested source:
+   `capability ... unsupported ...` or
+   `no profile satisfies requested capabilities`.
+7. The running kernel: tracefs, lockdown, BPF tracing and BTF, with a `code:`
+   line. Without root a run usually stops here, with `tracefs-denied`.
+8. The hooks: `format unreadable: ...`, `layout: ...` (a tracepoint field is
+   missing or has another type or size; a field that only moved is read at its
+   new place), `bad hook site` or `live check failed: ...`.
+9. A profile with recorded hashes: `binding failed: ...`.
+10. Loading and attaching the programs: the message gives the kernel's error,
+    with a `code:` line where the error is a known one.
 
 `doctor` reports the same availability passively (exit 3 with
 per-hook reasons) without attaching anything. See

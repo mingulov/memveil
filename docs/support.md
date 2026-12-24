@@ -20,7 +20,7 @@ for any machine or kernel.
 | 0.6.0 | AWS SEV-SNP | Amazon Linux 2023 | 6.12.120 | 2026-12-23 | shared totals: all equal |
 | 0.6.0 | AWS SEV-SNP | Amazon Linux 2023 | 6.1.193 | 2026-12-23 | shared totals: all equal |
 | 0.6.0 | local VM | CentOS Stream 9 and Rocky Linux 9 | 5.14 | 2026-12-21 | attempts, lifecycle and copies are recorded |
-| 0.6.0 | Hyper-V, ordinary VM | not recorded | not recorded | 2026-12-22 | how the guest is identified; nothing else |
+| 0.6.0 | Hyper-V, ordinary VM | Ubuntu 26.04 | 7.0.0-48-generic | 2026-12-21 | all probe programs load there; nothing else |
 | 0.6.0 and 0.6.1 | local VM, on every change | mainline kernels | 6.0, 6.12, 7.2 | since 2026-12-21 | the kernel accepts every probe program; nothing is recorded |
 | 0.6.1 in development | local VM | mainline kernels | 7.2.6, 7.3.0, 7.3.11, 7.4.0 | 2026-12-24 | attempts, mappings, copies and syncs are recorded: [equal, or declared as lost](#linux-73-and-74) |
 | 0.6.1 in development | local VM | CentOS Stream 9 | 5.14.0-775.el9 | 2026-12-23 | which disks are reported as encrypted |
@@ -219,12 +219,13 @@ reason. See [how live checks decide](profiles.md#how-live-checks-decide).
 
 A source with hooks needs all of the list below on the machine that records.
 `census`, `mapping-inventory` and `exposure-context` attach no hook; they need
-only their input files and a usable clock. Reading a recording needs neither
+their input files and a usable clock. The page-table walk of `census` also needs
+BPF (run it as root) and a readable kallsyms. Reading a recording needs neither
 tracefs nor a profile. `memveil doctor --load-check` also loads the programs;
 plain `doctor` does not.
 
-- Kernel BTF: built with `CONFIG_DEBUG_INFO_BTF=y` and
-  readable at `/sys/kernel/btf/vmlinux`. Check with
+- Kernel BTF, for every source with hooks but `attempt-trace`: built with
+  `CONFIG_DEBUG_INFO_BTF=y` and readable at `/sys/kernel/btf/vmlinux`. Check with
   `test -r /sys/kernel/btf/vmlinux` and the running config
   (`/proc/config.gz` or the matching `/boot/config-*`).
 - Tracing support: `CONFIG_FTRACE=y` and
@@ -245,9 +246,11 @@ plain `doctor` does not.
   sizes under Resource defaults); the memcg precheck
   reports `unknown` when outer limits are not visible.
 
-Not possible: Kata, Confidential Containers, Contrast and AKS guest kernels
-without BTF (some also lack `FTRACE` or `KPROBES`). Reading a recording works
-there. MemVeil does not read BTF from a file and has no kprobe fallback.
+Kata, Confidential Containers, Contrast and AKS guest kernels often have no BTF
+(some also lack `FTRACE` or `KPROBES`). There at most `attempt-trace` can record,
+where the tracing support above is present; 0.6.x has not been tested on such a
+kernel. Reading a recording works there. MemVeil does not read BTF from a file
+and has no kprobe fallback.
 
 ## Confidential preflight facts
 
@@ -309,13 +312,14 @@ preflight notes.
 - `doctor` can read `ready (load not checked)` while `memcg-headroom` is
   unknown; only `doctor --load-check` or a recording shows that the programs
   fit in the memory limit.
-- Under heavy load MemVeil can lose records. It then says so: the loss is
-  unknown or a lower bound and the verdict is partial, never complete.
+- Under heavy load MemVeil can lose records. It then says so: the number of
+  lost records is exact, a lower bound or unknown, and the verdict is partial,
+  never complete.
 - `forced` is the kernel's swiotlb force bit. It is not a sign of a
   confidential guest (see [privacy](privacy.md)).
-- When lifecycle records are lost, the number is a lower bound: the detail
-  reads `partial` with `lifecycle loss counts are a lower bound` (see
-  [lifecycle hooks](lifecycle-hooks.md)).
+- A measured lifecycle loss is always a lower bound, also when it is 0: with
+  mappings recorded, the detail reads `partial` with `lifecycle loss counts are
+  a lower bound` (see [lifecycle hooks](lifecycle-hooks.md)).
 - An event file that ends in blank space or in an unfinished line is refused.
 
 ## Profiles and downloads
@@ -366,9 +370,8 @@ the skip was counted (`attempt.loss_check`). Counts are exact only when it was;
 otherwise they are a lower bound and the quality rows say so. Mainline counts
 these skips from 6.7.
 
-The ceiling is the newest kernel that was tested, not a limit in the program. A
-newer kernel is checked the same way, and passing the checks is not a claim that
-MemVeil was tested on it. A positive `stop.open_mappings` count can mean that the
+A newer kernel is checked the same way, and passing the checks is not a claim
+that MemVeil was tested on it. A positive `stop.open_mappings` count can mean that the
 kernel never released those mappings; see [kernel issues](kernel-issues.md).
 
 ### Linux 7.3 and 7.4
