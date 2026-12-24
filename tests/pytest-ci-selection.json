@@ -118,6 +118,7 @@
     "tests/vm/test_lateattach.py",
     "tests/vm/test_live_campaign.py",
     "tests/vm/test_mint_record3.py",
+    "tests/vm/test_numbers.py",
     "tests/vm/test_oracle_ledger.py",
     "tests/vm/test_output_stall.py",
     "tests/vm/test_peer_oracle.py",

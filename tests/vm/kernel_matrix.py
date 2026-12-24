@@ -223,7 +223,7 @@ _ENTRY_KEYS = frozenset({"id", "release", "upstream",
                         "source"})
 _ARCHIVE_KEYS = frozenset({"kind", "vng_version",
                           "archive_date", "vmlinuz_sha256",
-                          "modules_manifest_sha256"})
+                          "modules_manifest_sha256", "headers"})
 _BUILT_KEYS = frozenset({"kind", "tarball_url",
                         "tarball_sha256", "fragments",
                         "fragments_sha256", "toolchain",
@@ -269,6 +269,22 @@ def _need_archive_source(source, upstream, ident):
               "vmlinuz_sha256 for " + ident)
     _need_sha(source.get("modules_manifest_sha256"),
               "modules_manifest_sha256 for " + ident)
+    if "headers" in source:
+        _need_packages(source["headers"], "headers", ident)
+
+
+def _need_packages(packs, what, ident):
+    _need(isinstance(packs, list) and packs,
+          "bad %s for %s" % (what, ident))
+    for pack in packs:
+        _need(isinstance(pack, dict), "bad package for " + ident)
+        _no_extra(pack, _PACKAGE_KEYS, "package")
+        url = pack.get("url")
+        _need(isinstance(url, str) and
+              url.startswith("https://") and url,
+              "bad package url for " + ident)
+        _need_sha(pack.get("sha256"),
+                  "package sha256 for " + ident)
 
 
 def _need_built_source(source, ident):
@@ -311,18 +327,7 @@ def _need_built_source(source, ident):
 
 def _need_distro_source(source, ident):
     _no_extra(source, _DISTRO_KEYS, "source")
-    packs = source.get("packages")
-    _need(isinstance(packs, list) and packs,
-          "bad packages for " + ident)
-    for pack in packs:
-        _need(isinstance(pack, dict), "bad package for " + ident)
-        _no_extra(pack, _PACKAGE_KEYS, "package")
-        url = pack.get("url")
-        _need(isinstance(url, str) and
-              url.startswith("https://") and url,
-              "bad package url for " + ident)
-        _need_sha(pack.get("sha256"),
-                  "package sha256 for " + ident)
+    _need_packages(source.get("packages"), "packages", ident)
     _need(isinstance(source.get("vmlinuz_member"), str)
           and source["vmlinuz_member"],
           "bad vmlinuz_member for " + ident)

@@ -132,6 +132,25 @@ def test_parse_valid_lock(tmp_path):
     assert got["kernels"][0]["id"] == "6.6"
 
 
+@pytest.mark.parametrize("headers,why", [
+    ([], "bad headers"),
+    ([{"url": "http://example.org/a.deb", "sha256": "a" * 64}],
+     "bad package url"),
+    ([{"url": "https://example.org/a.deb"}], "bad package sha256"),
+])
+def test_archive_headers_are_pinned(tmp_path, headers, why):
+    path = tmp_path / "kernels.lock.json"
+    entry = _lock_entry()
+    entry["source"]["headers"] = [
+        {"url": "https://example.org/a.deb", "sha256": "a" * 64}]
+    path.write_text(json.dumps(_lock_doc([entry])))
+    km.parse_lock(str(path))
+    entry["source"]["headers"] = headers
+    path.write_text(json.dumps(_lock_doc([entry])))
+    with pytest.raises(km.LockError, match=why):
+        km.parse_lock(str(path))
+
+
 def test_parse_rejects_bad_schema(tmp_path):
     doc = _lock_doc()
     doc["schema"] = "memveil-kernel-matrix/1"

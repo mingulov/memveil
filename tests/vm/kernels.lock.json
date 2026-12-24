@@ -111,7 +111,13 @@
         "vng_version": "v6.12.114",
         "archive_date": "2026-10-21 17:02",
         "vmlinuz_sha256": "83d12f32f650386ca05ee93bc4881d3e5f6ac928d1e7d12fb9a3231edfce00ff",
-        "modules_manifest_sha256": "0873d0443ba4b1d2132d83897cda5dc7368cfffea6b4ba5aa74a773ea392b202"
+        "modules_manifest_sha256": "0873d0443ba4b1d2132d83897cda5dc7368cfffea6b4ba5aa74a773ea392b202",
+        "headers": [
+          {"url": "https://kernel.ubuntu.com/mainline/v6.12.114/amd64/linux-headers-6.12.114-0612114_6.12.114-0612114.202610211044_all.deb",
+           "sha256": "c66c6b80594a415457aab6360cef9c51ccfcfaeb2c6a68e7e259425c05d92513"},
+          {"url": "https://kernel.ubuntu.com/mainline/v6.12.114/amd64/linux-headers-6.12.114-0612114-generic_6.12.114-0612114.202610211044_amd64.deb",
+           "sha256": "96b3a9ecde6d4e2c291d482cb50f61aa5e9beb39d590052b3bd4df856047afe5"}
+        ]
       }
     },
     {
@@ -355,7 +361,13 @@
         "vng_version": "v7.3-rc3",
         "archive_date": "2026-09-14 01:53",
         "vmlinuz_sha256": "ee26ba7676c399f9c29628b98bb1ad1a3e0d29b149670171dda2b1c8ac2f1e70",
-        "modules_manifest_sha256": "3aa9803c1c2711dd0f62032f732444c143a6e21ddd21157f5eede877c544eda2"
+        "modules_manifest_sha256": "3aa9803c1c2711dd0f62032f732444c143a6e21ddd21157f5eede877c544eda2",
+        "headers": [
+          {"url": "https://kernel.ubuntu.com/mainline/v7.3-rc3/amd64/linux-headers-7.3.0-070300rc3_7.3.0-070300rc3.202609132247_all.deb",
+           "sha256": "4a3b110059d7e6ef88614205810d66826eb12e390f20c77dd0cda3895d53b9a1"},
+          {"url": "https://kernel.ubuntu.com/mainline/v7.3-rc3/amd64/linux-headers-7.3.0-070300rc3-generic_7.3.0-070300rc3.202609132247_amd64.deb",
+           "sha256": "8729c4497868a83b9f89ed0c5daa3459faec7a6005817b7199cca315a33e1313"}
+        ]
       }
     },
     {
