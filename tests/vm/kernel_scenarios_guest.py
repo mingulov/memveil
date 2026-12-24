@@ -215,6 +215,7 @@ def record_artifacts(km, out, mv, mode):
         {"mode": mode, "binary": {"path": mv,
                                  "sha256": km.sha_file(mv)},
          "dpkg_version": dpkg_version, "bpf": bpf,
+         "profiles": km.shipped_profiles(mv),
          "bpftrace": tool_version(
              "bpftrace", km.ARTIFACTS_TOOL_UNRESOLVED),
          "bpftool": tool_version(

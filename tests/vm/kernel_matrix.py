@@ -2647,13 +2647,66 @@ REDACT_SKIP_FILES = ("artifacts.json", "progs0.json",
                      "progs3.json", "report.json",
                      "configid.txt", "btf-sha.txt",
                      "events_summary.json")
-# doctor and report name the chosen profile by its file hash.
-_DOCTOR_SHA_RE = re.compile(r'"profile_sha256": "[0-9a-f]{64}"')
-PROFILE_SHA_RES = {
-    "doctor.json": _DOCTOR_SHA_RE,
-    "doctor-passive.json": _DOCTOR_SHA_RE,
-    "report.out": re.compile(
-        r"; profile [a-z-]+ sha256:[0-9a-f]{64}$", re.M)}
+# doctor and report name the chosen profile by its file hash,
+# in exactly these places.
+_DOCTOR_SHA = r'"profile_sha256": "%s"'
+PROFILE_SHA_PLACES = {
+    "doctor.json": _DOCTOR_SHA,
+    "doctor-passive.json": _DOCTOR_SHA,
+    "report.out":
+        r"(?m); profile (?:built-in|directory|file) sha256:%s$"}
+
+
+def profiles_dir(binary):
+    """Where the program looks for its shipped profiles."""
+    base = os.path.dirname(binary)
+    if base == "/usr/bin":
+        return "/usr/share/memveil/profiles"
+    return base + "/../profiles"
+
+
+def shipped_profiles(binary):
+    """Profile id to file sha256, for the profiles of one program."""
+    out = {}
+    for path in sorted(Path(profiles_dir(binary)).glob("*.json")):
+        ident = json.loads(path.read_text())["profile_id"]
+        if ident in out:
+            raise ValueError("two profiles named %s" % ident)
+        out[ident] = sha_file(str(path))
+    return out
+
+
+def used_profile_sha(root, path):
+    """Sha256 of the profile that one output of a row names, or None.
+
+    The output gives only the id. The hash comes from the files
+    that the row ran: the guest records them, and for an older
+    row the bundle is read, if it still holds the same binary.
+    """
+    base = os.path.dirname(path)
+    try:
+        if os.path.basename(path) == "report.out":
+            session = json.loads(Path(
+                base, "cap", "session.json").read_text())
+            idents = {cap["profile_id"] for cap in
+                      session["capabilities"].values()
+                      if cap.get("profile_id")}
+        else:
+            idents = {json.loads(Path(path).read_text())[
+                "profile"]["profile_id"]}
+        artifacts = json.loads(
+            Path(root, "artifacts.json").read_text())
+        shipped = artifacts.get("profiles")
+        if shipped is None and artifacts["mode"] == "bundle":
+            binary = artifacts["binary"]
+            if sha_file(binary["path"]) == binary["sha256"]:
+                shipped = shipped_profiles(binary["path"])
+        ident, = idents
+        sha = shipped[ident]
+    except (OSError, ValueError, KeyError, TypeError,
+            AttributeError):
+        return None
+    return sha if re.fullmatch(r"[0-9a-f]{64}", str(sha)) else None
 
 
 def scan_export_redaction(export, skip=()):
@@ -2661,9 +2714,10 @@ def scan_export_redaction(export, skip=()):
 
     Skips exactly the capture dirs (product output,
     covered by the product privacy suites) and the files
-    that carry hashes and bpftool tags by design; the
-    profile hash is dropped where doctor and report print
-    it, and the rest of those files is scanned. The
+    that carry hashes and bpftool tags by design. The
+    hash of the profile that the row used is dropped where
+    doctor and report print it; any other digest there
+    fails, also when that profile cannot be found. The
     skip set holds extra row-relative paths to ignore, so
     a later re-execution can exclude host files written
     after the collect-time scan. Returns None when clean,
@@ -2689,8 +2743,11 @@ def scan_export_redaction(export, skip=()):
             except (OSError, UnicodeDecodeError):
                 return "%s: unreadable as text" % os.path.relpath(
                     path, root)
-            if name in PROFILE_SHA_RES:
-                text = PROFILE_SHA_RES[name].sub("", text)
+            if name in PROFILE_SHA_PLACES:
+                sha = used_profile_sha(root, path)
+                if sha is not None:
+                    text = re.sub(PROFILE_SHA_PLACES[name] % sha,
+                                  "", text)
             try:
                 assert_redacted(text)
             except ValueError as exc:

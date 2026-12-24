@@ -87,12 +87,12 @@ GUEST_RING_BYTES = 2 << 20
 # COMMAND_LINE_SIZE of 2048. Past that the kernel
 # truncates the exec and the guest hangs silently, so the
 # runner refuses pre-boot instead. Dry-run measurements
-# of this runner's boot shape (vng 1.41, microvm,
+# of this runner's boot shape (vng 1.42, microvm,
 # --run v7.0.14, -m 6G, --append swiotlb=force, --rwdir
-# export) put the fixed overhead at 638 chars quiet and
-# 610 with verbose console capture, constant across
+# export) put the fixed overhead at 692 chars quiet and
+# 669 with verbose console capture, constant across
 # payload lengths 1..1939; the tagless --run shape
-# measures 532, smaller and covered. The fixed part
+# measures 614, smaller and covered. The fixed part
 # embeds host paths (cwd, home), so it shifts with the
 # user and install locations; the 768 below covers the
 # verbose shape plus that variance with the bare base
