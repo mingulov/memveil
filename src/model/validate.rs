@@ -66,10 +66,10 @@ impl ValidationError {
 /// Why a recording in an older format is refused.
 pub const RECORDED_EARLIER: &str = "recorded by an earlier MemVeil, record it again";
 
-/// Why a recording without its metadata commitment is refused: the
-/// writer always seals one.
+/// Why a file without its metadata commitment is refused: the writer
+/// always seals one.
 pub const COMMITMENT_MISSING: &str =
-    "the metadata commitment is missing, the file was changed after it was recorded";
+    "the metadata commitment is missing: the file was changed, or MemVeil did not write it";
 
 impl ValidationError {
     /// The plain sentence where a user needs no field name, else the full form.

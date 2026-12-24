@@ -1177,10 +1177,15 @@ fn read_capture_os_inner(
     let session = match parse_session(&session_bytes) {
         Ok(session) => session,
         Err(e) => {
+            let name = if recover {
+                "checkpoint.json"
+            } else {
+                "session.json"
+            };
             return Err(ReadError {
                 code: READ_PARSE,
                 line_no: 0,
-                message: format!("session.json: {}", e.told()),
+                message: format!("{name}: {}", e.told()),
             });
         }
     };
@@ -2177,8 +2182,10 @@ mod tests {
 
     #[test]
     fn a_capture_without_a_commitment_is_refused() {
-        let refusal = "session.json: the metadata commitment is missing, \
-                       the file was changed after it was recorded";
+        let refusal = "the metadata commitment is missing: \
+                       the file was changed, or MemVeil did not write it";
+        let in_session = format!("session.json: {refusal}");
+        let in_checkpoint = format!("checkpoint.json: {refusal}");
         for (version, dir) in [
             ("0.1.7", "tests/fixtures/reader/sealed-complete"),
             ("0.3.2", "examples/ordinary-dma-synthetic"),
@@ -2210,7 +2217,7 @@ mod tests {
             for allow in [false, true] {
                 let tmp = sealed_case(bare.as_bytes(), &raw);
                 let limits = default_limits();
-                expect_message(tmp.as_str(), allow, limits, READ_PARSE, 0, refusal);
+                expect_message(tmp.as_str(), allow, limits, READ_PARSE, 0, &in_session);
             }
             // A checkpoint of the same kind is refused with the same words.
             if version != "0.3.4" {
@@ -2218,8 +2225,10 @@ mod tests {
                 let open = bare.as_bytes();
                 std::fs::write(tmp.path().join("checkpoint.json"), open).expect("checkpoint");
                 std::fs::write(tmp.path().join("events.ndjson"), &raw).expect("events");
-                let limits = default_limits();
-                expect_message(tmp.as_str(), true, limits, READ_PARSE, 0, refusal);
+                for allow in [false, true] {
+                    let limits = default_limits();
+                    expect_message(tmp.as_str(), allow, limits, READ_PARSE, 0, &in_checkpoint);
+                }
             }
         }
         // A journal-only recording never has one and still reads.
