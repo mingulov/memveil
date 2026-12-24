@@ -1124,25 +1124,32 @@ pub(crate) fn rollup_correlation_reason(
     render_rollup(&statuses, &kept_map, &kept_copy, &kept_sync)
 }
 
-/// A relation without a record is complete only if nothing was lost.
+/// A relation that lacks a kind of record is complete only if nothing
+/// was lost.
 ///
-/// Zero unpaired records among zero kept ones proves nothing once
-/// detail loss is unknown or above zero: the lost records may be
-/// all of this relation. The producer and the analyzer apply it.
+/// No unpaired record proves nothing once detail loss is unknown or
+/// above zero: the lost records may be all of the missing kind. The producer and the analyzer apply it.
 pub(crate) fn empty_relation_under_loss(
     class: &mut Channel,
-    has_records: bool,
-    kinds: &str,
+    kinds: &[(&str, bool)],
     detail: &Channel,
 ) {
     let lost = !detail.has_loss_count || detail.loss_count > 0;
-    if has_records || !lost || class.status != "complete_for_scope" {
+    let missing: Vec<&str> = kinds
+        .iter()
+        .filter(|(_, seen)| !seen)
+        .map(|(kind, _)| *kind)
+        .collect();
+    if missing.is_empty() || !lost || class.status != "complete_for_scope" {
         return;
     }
     class.status = "partial".to_string();
     class.has_loss_count = false;
     class.loss_count = 0;
-    class.reason = format!("no {kinds} records, and detail loss may hide them");
+    class.reason = format!(
+        "no {} records, and detail loss may hide them",
+        missing.join(" or ")
+    );
 }
 
 /// Aggregate channel over three relation classes, same rule.

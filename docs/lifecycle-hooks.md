@@ -326,10 +326,16 @@ The eleven persisted names are `copy.mv_bounce_misses`,
 `lifecycle.mv_map_outer_misses`,
 `lifecycle.mv_unmap_misses`, `lifecycle.mv_release_misses`,
 `copy.deferred` and `copy.recovered`.
-Misses count from the start gate: the collector reads each
-program's counter right before it opens the gate and subtracts
-it. A miss between the two is counted as loss, never hidden, and
+Misses count from the start: the collector reads the counters of
+all programs right before it opens the first gate and subtracts
+them. A miss between the two is counted as loss, never hidden, and
 an unreadable first read leaves the misses unknown.
+One limit: a copy that is running at the start, whose entry was
+skipped before that read or found no free claim slot, and whose
+exit runs after arming, counts as `recovered` without a miss.
+Alone it makes the loss unknown. With one later miss that nothing
+recovered the two cancel out, and that one lost copy is not
+counted.
 Arming is a capture gate, not evidence: the armed slot is set
 after the start gate and cleared before detach, a failed arm
 write refuses the capture, a failed disarm write leaves copy
@@ -456,8 +462,12 @@ before detach begins, reverse R from one second after
 readiness to one second before detach begins. Forward
 equations count causes in F and effects over the whole run;
 reverse equations count effects in R and causes over the
-whole run. Maps in map->copy count from R too: a map record
-follows its copy, which may have run just before the start.
+whole run. A map record follows its copy, which may have run
+just before the start, and a stalled call can last any time. So
+a map without its copy leaves the loss unknown, and it reads as
+silent hooks only when more than one such map came after the
+start of R. A run without any copy toward the device counts all
+its maps, however short it is.
 The five are attempt->map, map->copy, copy->map,
 unmap->copy, and copy->unmap. Each channel carries its own
 loss term of observed-minus-read records plus the recursion
@@ -502,8 +512,8 @@ hook. Overall precedence is silent over unverified over
 verified over not exercised, and a copy channel without
 lifecycle stays unverified regardless. Silent and
 unverified verdicts append a cause to detail quality
-(partial); silent hooks and copies without lifecycle also
-clear the numeric loss count. Each capability reason
+(partial); silent hooks, maps without their copy and copies
+without lifecycle also clear the numeric loss count. Each capability reason
 carries only its own channel rollup: `; liveness verified`
 when its equations held, `; liveness hooks silent` when
 they fired. An unexercised verdict changes nothing, so
@@ -515,11 +525,11 @@ detach in the reverse order. Attaching can take most of a
 second on a busy machine, so no attached program records or
 counts anything until its object's `mv_gate` slot is 1. After
 the last link exists the collector reads the window start and
-then opens the gates in the attach order, microseconds apart;
-a failed write ends the start with an error. A call that began
-before the gate may leave only its second record: an unmap
-whose map is older than the recording, or a map without its
-copy.
+then opens the gates in the attach order, back to back;
+a failed write ends the start with an error. A call that runs
+at the start may leave a part of its records: an unmap whose
+map is older than the recording, a map without its copy, or,
+between two of the writes, a copy without its attempt.
 
 ## Explicitly unsupported
 

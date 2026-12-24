@@ -144,9 +144,9 @@
   after the other. On a busy machine that took up to seconds, and a recording
   that lost records could have copies but no sync or unmap at all, while the
   report called sync attribution complete. Now nothing is recorded or counted
-  until the last hook is attached, and the window starts there. Attribution
-  without a single record is `partial` when records were lost, also in reports
-  on older recordings.
+  until the last hook is attached, and the window starts there. When records
+  were lost and a kind of record is missing altogether, its relation is
+  `partial` and names that kind, also in reports on older recordings.
 
 ## 0.6.0 - What the host can read, on one screen
 

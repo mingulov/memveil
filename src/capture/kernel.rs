@@ -646,6 +646,34 @@ pub struct ProgInfo {
     pub misses: u64,
 }
 
+/// One step of the common start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateStep {
+    ReadMisses,
+    Open,
+}
+
+/// Read the miss counts of every channel, then open the gates back to back:
+/// a miss in between counts as loss, so loss is never understated, and the
+/// channels start as close together as their writes. The first failure ends it.
+fn open_gates(channels: &[i64], mut step: impl FnMut(i64, GateStep) -> OpOut) -> OpOut {
+    for kind in [GateStep::ReadMisses, GateStep::Open] {
+        for ch in channels {
+            let done = step(*ch, kind);
+            if !done.ok {
+                return OpOut {
+                    ok: false,
+                    message: format!("{}{}", channel_tag(*ch), done.message),
+                };
+            }
+        }
+    }
+    OpOut {
+        ok: true,
+        message: String::new(),
+    }
+}
+
 /// Misses per program since the gate opened. Without a count from the start,
 /// or when a counter went backwards, they are unknown and never zero.
 fn misses_since(now: &[u64], start: Option<&[u64]>) -> Result<Vec<u64>, String> {
@@ -1215,9 +1243,13 @@ impl ChannelSlot {
         }
     }
 
-    /// Open this object's start gate. The misses are read right before it:
-    /// one in between counts as loss, so loss is never understated. Without
-    /// them the misses of this recording stay unknown.
+    /// Read the misses to count from. None leaves the misses of this
+    /// recording unknown.
+    fn read_base_misses(&mut self) {
+        self.base_misses = self.raw_names_misses().ok().map(|(_, misses)| misses);
+    }
+
+    /// Open this object's start gate.
     fn open_gate(&mut self) -> OpOut {
         if !self.is_open() {
             return OpOut {
@@ -1225,7 +1257,6 @@ impl ChannelSlot {
                 message: "session not open".to_string(),
             };
         }
-        self.base_misses = self.raw_names_misses().ok().map(|(_, misses)| misses);
         match self.sess.as_mut().expect("open session").open_gate() {
             Ok(()) => OpOut {
                 ok: true,
@@ -1825,22 +1856,20 @@ impl KernelSource for AyaKernel {
             };
         }
         // Inner first, as the links: a recorded outer call then has its copy.
-        for ch in channel_attach_order() {
-            if !self.present(ch) {
-                continue;
+        let channels: Vec<i64> = channel_attach_order()
+            .into_iter()
+            .filter(|ch| self.present(*ch))
+            .collect();
+        open_gates(&channels, |ch, step| match step {
+            GateStep::ReadMisses => {
+                self.slot(ch).read_base_misses();
+                OpOut {
+                    ok: true,
+                    message: String::new(),
+                }
             }
-            let opened = self.slot(ch).open_gate();
-            if !opened.ok {
-                return OpOut {
-                    ok: false,
-                    message: format!("{}{}", channel_tag(ch), opened.message),
-                };
-            }
-        }
-        OpOut {
-            ok: true,
-            message: String::new(),
-        }
+            GateStep::Open => self.slot(ch).open_gate(),
+        })
     }
 
     fn set_copy_armed(&mut self, armed: bool) -> OpOut {
@@ -3123,6 +3152,45 @@ mod tests {
     }
 
     #[test]
+    fn all_miss_counts_are_read_before_the_first_gate() {
+        use super::{GateStep, OpOut, open_gates};
+        let run = |fail: Option<i64>| {
+            let mut log = Vec::new();
+            let out = open_gates(&[2, 1, 0], |ch, step| {
+                log.push((ch, step));
+                OpOut {
+                    ok: step != GateStep::Open || Some(ch) != fail,
+                    message: "no write".to_string(),
+                }
+            });
+            (out, log)
+        };
+        let read = |ch| (ch, GateStep::ReadMisses);
+        let open = |ch| (ch, GateStep::Open);
+        let (out, log) = run(None);
+        assert!(out.ok);
+        assert_eq!(log, [read(2), read(1), read(0), open(2), open(1), open(0)]);
+        // No gate opens after one that failed.
+        let (out, log) = run(Some(1));
+        assert_eq!((out.ok, out.message.as_str()), (false, "ch1 no write"));
+        assert_eq!(log, [read(2), read(1), read(0), open(2), open(1)]);
+    }
+
+    #[test]
+    fn unreadable_start_count_leaves_no_base() {
+        let mut slot = ChannelSlot::new();
+        slot.progs = vec![1 << 30];
+        slot.progs_known = true;
+        slot.base_misses = Some(vec![0]);
+        slot.read_base_misses();
+        assert_eq!(slot.base_misses, None);
+        assert_eq!(
+            misses_since(&[3], slot.base_misses.as_deref()),
+            Err("no miss counts from the start".to_string())
+        );
+    }
+
+    #[test]
     fn misses_unknown_before_attach() {
         // End to end over a real (unprivileged-open) session: with
         // no attach-time fd appearance, misses fail closed, root or
@@ -3316,7 +3384,12 @@ mod tests {
             let _ = kernel.close();
             return;
         }
+        // Attached, but no count to start from yet: unknown, not zero.
+        let m = kernel.recursion_misses();
+        assert!(!m.ok, "{m:?}");
+        assert!(m.message.contains("no miss counts from the start"), "{m:?}");
         assert!(kernel.open_gate().ok);
+        assert!(kernel.recursion_misses().ok);
         assert!(kernel.detach().ok);
         // Poison the fallback flags slot; the counters stay valid.
         kernel

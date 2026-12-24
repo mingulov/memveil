@@ -1151,14 +1151,14 @@ impl AttemptAnalyzer {
             rel_sync = self.session.q_corr_sync.clone();
             let selected = |cap: &Capability| cap.status != "unavailable";
             if selected(&self.session.cap_mapping_lifecycle) {
-                let seen = self.saw_map || self.saw_unmap;
-                empty_relation_under_loss(&mut rel_mapping, seen, "map or unmap", detail);
+                let kinds = [("map", self.saw_map), ("unmap", self.saw_unmap)];
+                empty_relation_under_loss(&mut rel_mapping, &kinds, detail);
             }
             if selected(&self.session.cap_copy_bytes) {
-                empty_relation_under_loss(&mut rel_copy, self.saw_copy, "copy", detail);
+                empty_relation_under_loss(&mut rel_copy, &[("copy", self.saw_copy)], detail);
             }
             if selected(&self.session.cap_sync_requests) {
-                empty_relation_under_loss(&mut rel_sync, self.saw_sync, "sync", detail);
+                empty_relation_under_loss(&mut rel_sync, &[("sync", self.saw_sync)], detail);
             }
         }
         if self.corr_gaps == 0 {

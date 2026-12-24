@@ -6870,14 +6870,17 @@ impl Collector {
         let mut health = self.registry.health_full();
         let detail = &out.q_detail;
         if self.cfg.has_lifecycle {
-            let seen = self.persisted_map > 0 || self.persisted_unmap > 0;
-            empty_relation_under_loss(&mut health.mapping_release, seen, "map or unmap", detail);
+            let kinds = [
+                ("map", self.persisted_map > 0),
+                ("unmap", self.persisted_unmap > 0),
+            ];
+            empty_relation_under_loss(&mut health.mapping_release, &kinds, detail);
         }
         if self.cfg.has_copy {
-            let seen = self.persisted_copy > 0;
-            empty_relation_under_loss(&mut health.copy_attribution, seen, "copy", detail);
-            let seen = self.persisted_sync > 0;
-            empty_relation_under_loss(&mut health.sync_attribution, seen, "sync", detail);
+            let kinds = [("copy", self.persisted_copy > 0)];
+            empty_relation_under_loss(&mut health.copy_attribution, &kinds, detail);
+            let kinds = [("sync", self.persisted_sync > 0)];
+            empty_relation_under_loss(&mut health.sync_attribution, &kinds, detail);
         }
         out.q_correlation = self.registry.aggregate_of(&health);
         out.has_corr_relations = true;
@@ -8652,6 +8655,7 @@ impl Collector {
             detail: String::new(),
             lc: "not_exercised".to_string(),
             cp: "not_exercised".to_string(),
+            copies_missing: false,
         };
         if self.result_state != "error" {
             verdict = self.liveness_verdict();
@@ -8966,6 +8970,10 @@ impl Collector {
                     verdict.equation, verdict.detail
                 );
             }
+        }
+        if verdict.copies_missing {
+            // No counter explains them, so no loss count holds.
+            out.q_detail.has_loss_count = false;
         }
         if self.cfg.attempt_loss_lower_bound {
             // The kernel skips tracepoint programs uncounted (or the
@@ -18452,14 +18460,14 @@ mod tests {
 
     fn run_copy_liveness(
         tmp: &TestDir,
+        after_ms: u64,
         n_cp: i64,
         cut_cp: u64,
         misses: MissOut,
     ) -> super::script::CaseOut {
         use super::script::{LiveOpts, live_attach, live_clock_values, run_live_case};
         let vals = live_clock_values(1000000000, true, true);
-        // Maps count for map->copy only past the start guard.
-        let start = live_attach(&vals, true, true) + 1_250_000_000;
+        let start = live_attach(&vals, true, true) + after_ms * 1_000_000;
         let mut payloads = Vec::new();
         for i in 0..100 {
             payloads.push(lc_raw(
@@ -19598,6 +19606,45 @@ mod tests {
                 },
             );
             assert!(c.session.contains(want), "{}", c.session);
+        }
+    }
+
+    #[test]
+    fn lost_unmaps_leave_the_mapping_relation_open() {
+        // One map with its copy, no unmap: open, or its release was lost.
+        for (lost, want) in [
+            (
+                0,
+                "\"mapping_release\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"",
+            ),
+            (
+                1,
+                "\"mapping_release\":{\"status\":\"partial\",\"loss_count\":null",
+            ),
+        ] {
+            let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+            let c = run_case(
+                tmp.as_str(),
+                vec![
+                    cp_raw(2, 3, 1, 101, 1001, 4096, 4096, 0),
+                    lc_raw(1, 1, 1, 102, 1002, 4096, 102),
+                ],
+                zero_cut(),
+                cut(1, 4096, 1, 4096),
+                1,
+                cut(1, 4096, 1, 4096),
+                1,
+                &RunOpts {
+                    ch1mal: lost,
+                    ..RunOpts::default()
+                },
+            );
+            assert!(c.session.contains(want), "{}", c.session);
+            assert_eq!(
+                c.session
+                    .contains("no unmap records, and detail loss may hide them"),
+                lost > 0
+            );
         }
     }
 
@@ -21059,8 +21106,8 @@ mod tests {
         use super::script::{LiveOpts, live_attach, live_clock_values, run_live_case};
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let vals = live_clock_values(1000000000, true, true);
-        // Maps count for map->copy only past the start guard.
-        let start = live_attach(&vals, true, true) + 1_250_000_000;
+        // Late enough that the gap stands past the start guard.
+        let start = live_attach(&vals, true, true) + 1_050_000_000;
         let mut payloads = Vec::new();
         for i in 0..100 {
             payloads.push(lc_raw(
@@ -21155,7 +21202,7 @@ mod tests {
         // E=10 D=0 R=10 with every copy emitted: the exit recovered
         // the entry-probe misses, so the copy loss is provably zero.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = run_copy_liveness(&tmp, 100, 100, detail_misses3(10, 0, 10));
+        let c = run_copy_liveness(&tmp, 0, 100, 100, detail_misses3(10, 0, 10));
         assert_eq!(c.exit_code, 0);
         assert!(
             c.session
@@ -21173,11 +21220,69 @@ mod tests {
     #[test]
     fn collector_liveness_exit_recovered_misses_expose_gap() {
         // E=10 D=0 R=10 with 20 copies missing: the counters explain
-        // nothing, so map->copy reads hooks silent with unknown loss.
+        // nothing, so the loss is unknown. Silent hooks need the gap
+        // to stand past the start guard.
+        for (after_ms, want) in [
+            (0, "map->copy liveness unverified (100 vs 80)"),
+            (750, "hooks silent: map->copy (100 > 80)"),
+        ] {
+            let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+            let c = run_copy_liveness(&tmp, after_ms, 80, 80, detail_misses3(10, 0, 10));
+            assert_eq!(c.exit_code, 0);
+            assert!(c.session.contains(want), "{}", c.session);
+            assert!(
+                c.session
+                    .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
+            );
+        }
+    }
+
+    #[test]
+    fn collector_dead_copy_hook_in_a_short_run_is_not_complete() {
+        // 10 maps in the first 100 ms of a 2 s run, no copy, no loss.
+        use super::script::{LiveOpts, live_attach, live_clock_values, run_live_case};
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = run_copy_liveness(&tmp, 80, 80, detail_misses3(10, 0, 10));
+        let vals = live_clock_values(1000000000, true, true);
+        let attach = live_attach(&vals, true, true);
+        let payloads = (0..10)
+            .map(|i| lc_raw(1, 1, 1, 9500 + i, attach + i * 10000000, 4096, 9500 + i))
+            .collect();
+        let opts = LiveOpts {
+            duration_s: 2,
+            ..LiveOpts::default()
+        };
+        let c = run_live_case(
+            tmp.as_str(),
+            payloads,
+            vals,
+            zero_cut(),
+            cut(10, 40960, 10, 40960),
+            10,
+            zero_cut(),
+            0,
+            &opts,
+        );
         assert_eq!(c.exit_code, 0);
-        assert!(c.session.contains("hooks silent: map->copy (100 > 80)"));
+        for want in [
+            "map->copy liveness unverified (10 vs 0)",
+            "\"detail\":{\"status\":\"partial\",\"loss_count\":null,",
+            "\"copy_attribution\":{\"status\":\"partial\",\"loss_count\":null",
+            "no copy records, and detail loss may hide them",
+            "no unmap records, and detail loss may hide them",
+        ] {
+            assert!(c.session.contains(want), "{want}: {}", c.session);
+        }
+        assert!(!c.session.contains("hooks silent"));
+    }
+
+    #[test]
+    fn collector_missing_start_count_leaves_loss_unknown() {
+        // Every map has its copy; only the misses cannot be counted.
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let misses = misses_err("no miss counts from the start");
+        let c = run_copy_liveness(&tmp, 0, 100, 100, misses);
+        assert_eq!(c.exit_code, 0);
+        assert!(c.session.contains("no miss counts from the start"));
         assert!(
             c.session
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
@@ -21188,7 +21293,7 @@ mod tests {
     fn collector_liveness_partial_exit_recovery_charges_loss() {
         // E=10 D=0 R=6: four copies truly lost, charged as known loss.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = run_copy_liveness(&tmp, 96, 96, detail_misses3(10, 0, 6));
+        let c = run_copy_liveness(&tmp, 0, 96, 96, detail_misses3(10, 0, 6));
         assert_eq!(c.exit_code, 0);
         assert!(
             c.session
