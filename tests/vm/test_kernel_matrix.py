@@ -7,6 +7,7 @@ controlled fixture bytes.
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -729,20 +730,27 @@ def test_lock_has_every_matrix_row():
     }
 
 
-def _archive_drops(kernels):
-    """Archive rows that the archive will delete, without a reason.
+def _archive_faults(kernels):
+    """Archive rows that the archive will delete, and needless reasons.
 
-    It keeps x.y.0, the multiples of 5 and the last ten of a
+    It has kept x.y.0, the multiples of 5 and the last ten of a
     series; x.y.0 is tagged vX.Y.
     """
     out = []
     for row in kernels:
         source = row["source"]
-        if source["kind"] != "archive" or "kept_because" in source:
+        if source["kind"] != "archive":
             continue
         parts = source["vng_version"].split(".")
-        if "-rc" in parts[-1] or (len(parts) == 3 and int(parts[2]) % 5):
-            out.append(row["id"])
+        drops = "-rc" in parts[-1] or (
+            len(parts) == 3 and int(parts[2]) % 5 != 0)
+        if drops and "kept_because" not in source:
+            out.append("%s: the archive will delete it: take x.y.0 or a "
+                       "multiple of 5, or say why in kept_because"
+                       % row["id"])
+        if not drops and "kept_because" in source:
+            out.append("%s: stays without a reason: remove kept_because"
+                       % row["id"])
     return out
 
 
@@ -750,9 +758,7 @@ def test_archive_rows_stay_in_the_archive():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "kernels.lock.json")
     doc = km.parse_lock(path)
-    assert _archive_drops(doc["kernels"]) == [], (
-        "the archive will delete these: take x.y.0 or a multiple of 5, "
-        "or say why in kept_because (see the note of the lock)")
+    assert _archive_faults(doc["kernels"]) == []
     assert "multiples of 5" in doc["note"]
 
 
@@ -760,31 +766,119 @@ def test_archive_rows_stay_in_the_archive():
     ("v6.12", False), ("v6.12.120", False), ("v7.5.5", False),
     ("v6.12.114", True), ("v6.18.58", True), ("v7.5-rc3", True),
 ])
-def test_a_version_that_will_be_deleted_is_found(tag, drops):
+def test_a_reason_is_there_exactly_when_needed(tag, drops):
     row = {"id": "x", "source": {"kind": "archive", "vng_version": tag}}
-    assert _archive_drops([row]) == (["x"] if drops else [])
+    assert bool(_archive_faults([row])) == drops
     row["source"]["kept_because"] = "last release of a finished series"
-    assert _archive_drops([row]) == []
+    assert bool(_archive_faults([row])) != drops
+
+
+def _load_workflow_reader():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "provenance", "test_provenance.py")
+    spec = importlib.util.spec_from_file_location("workflow_reader", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _ci_rows(text, defaults):
+    """Lock row ids that the VM tools boot in one workflow."""
+    reader = _load_workflow_reader()
+    ids = set()
+    for _, script in reader.workflow_scripts(text):
+        for words in reader.shell_commands(script):
+            for tool, rows in defaults.items():
+                if "tools/" + tool not in words:
+                    continue
+                named, images = set(), False
+                args = iter(words[words.index("tools/" + tool) + 1:])
+                for arg in args:
+                    if arg in ("$ACCEL", "--no-kvm"):
+                        continue
+                    if arg.startswith("-"):
+                        images |= arg.startswith("--kernel")
+                        if "=" not in arg:
+                            next(args, None)
+                    else:
+                        named.add(arg)
+                ids |= named or (set() if images else set(rows))
+    return ids
+
+
+def test_ci_rows_are_read_from_a_workflow():
+    defaults = {"vm-probe-load": ("6.0", "7.4"), "vm-numbers": ("6.12",)}
+
+    def rows(script):
+        return _ci_rows("jobs:\n  x:\n    steps:\n      - run: |\n"
+                        "          %s\n" % script, defaults)
+
+    assert rows("tools/vm-probe-load $ACCEL --log-dir 7.1 6.6 7.2") == {
+        "6.6", "7.2"}
+    assert rows("tools/vm-probe-load --no-kvm --log-dir logs") == {
+        "6.0", "7.4"}
+    assert rows("sudo tools/vm-numbers --program p # 7.3") == {"6.12"}
+    assert rows("tools/vm-probe-load --kernel image") == set()
+    assert rows("tools/vm-probe-load \\\n            7.3") == {"7.3"}
+    assert rows("tools/vm-probe-load $ROWS") == {"$ROWS"}
+    assert rows("# tools/vm-probe-load 7.3") == set()
 
 
 def test_ci_uses_only_kernels_that_stay():
     """A living series drops its kernels: CI must not need one."""
-    root = os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))))
-    with open(os.path.join(root, ".github", "workflows",
-                           "rust.yml")) as handle:
-        runs = re.findall(r"tools/vm-probe-load (.*)", handle.read())
-    assert runs
-    ids = {word for run in runs for word in run.split()
-           if re.fullmatch(r"\d+\.\d+(\.\d+)?", word)}
+    root = Path(__file__).resolve().parent.parent.parent
+    defaults = {name: _load_tool(name).DEFAULT_ROWS
+                for name in ("vm-probe-load", "vm-numbers")}
+    ids = set()
+    for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
+        ids |= _ci_rows(path.read_text(), defaults)
     assert ids
-    ids |= set(_load_tool("vm-numbers").DEFAULT_ROWS)
-    with open(os.path.join(root, "tests", "vm",
-                           "kernels.lock.json")) as handle:
-        rows = {row["id"]: row for row in json.load(handle)["kernels"]}
+    lock = km.parse_lock(str(root / "tests" / "vm" / "kernels.lock.json"))
+    rows = {row["id"]: row for row in lock["kernels"]}
     for ident in sorted(ids):
+        assert ident in rows, "CI names an unknown row %s" % ident
         reason = rows[ident]["source"].get("kept_because")
         assert reason is None or "finished series" in reason, ident
+
+
+@pytest.mark.parametrize("good_try", [1, 2, 3, None])
+def test_a_broken_kernel_download_is_tried_again(
+        tmp_path, monkeypatch, good_try):
+    """vng skips a file that exists, so a broken one must go first."""
+    tool = _load_tool("vm-probe-load")
+    row = {"id": "x", "release": "6.12.5-generic",
+           "source": {"vng_version": "v6.12.5"}}
+    base = Path(km.cache_base(str(tmp_path), "v6.12.5"))
+    image = base / "boot" / "vmlinuz-6.12.5-generic"
+    calls = []
+
+    def download(*_args, **_kwargs):
+        calls.append(1)
+        if not image.exists():
+            image.parent.mkdir(parents=True, exist_ok=True)
+            package = base / "image.deb"
+            assert not package.exists()
+            good = len(calls) == good_try
+            package.write_text("")
+            image.write_text("good" if good else "broken")
+
+    def verify(_home, _row):
+        good = image.exists() and image.read_text() == "good"
+        return good, "vmlinuz sha drift", None
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(tool.subprocess, "run", download)
+    monkeypatch.setattr(tool.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(tool.km, "verify_entry_cache", verify)
+    if good_try is None:
+        with pytest.raises(RuntimeError, match="sha drift"):
+            tool.ensure_row("vng", row)
+        assert len(calls) == tool.DOWNLOAD_TRIES
+        return
+    assert tool.ensure_row("vng", row) == str(image)
+    assert len(calls) == good_try
+    tool.ensure_row("vng", row)
+    assert len(calls) == good_try
 
 
 def test_released_7_3_and_7_4_are_archive_rows():
@@ -793,7 +887,7 @@ def test_released_7_3_and_7_4_are_archive_rows():
     by_id = {e["id"]: e for e in km.parse_lock(path)["kernels"]}
     for ident, tag, release in (
             ("7.3.0", "v7.3", "7.3.0-070300-generic"),
-            ("7.3", "v7.3.11", "7.3.11-070311-generic"),
+            ("7.3", "v7.3.10", "7.3.10-070310-generic"),
             ("7.4", "v7.4", "7.4.0-070400-generic")):
         row = by_id[ident]
         assert row["source"]["kind"] == "archive"

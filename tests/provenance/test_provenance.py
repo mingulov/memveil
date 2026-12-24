@@ -325,26 +325,209 @@ def runner_is_known(workflow, runner):
     return runner in ("ubuntu-26.04", "[self-hosted, Linux, X64]")
 
 
+def yaml_entries(text):
+    """(line number, indent, key, value) of each mapping entry.
+
+    Enough YAML for workflow files, without a YAML module: comments
+    and quotes are removed, and a block scalar or a value that goes on
+    in the next lines is one value.
+    """
+    key_re = re.compile(
+        r"""^(\s*(?:-\s+)*)("[^"]*"|'[^']*'|[\w.-]+)\s*:(?:\s+(.*))?$""")
+    lines = text.splitlines()
+    out = []
+    at = 0
+    while at < len(lines):
+        match = key_re.match(lines[at])
+        at += 1
+        if not match:
+            continue
+        lineno, indent = at, len(match.group(1))
+        value = (match.group(3) or "").strip()
+        block = re.match(r"([|>])[-+\d]*\s*(#.*)?$", value)
+        value = re.sub(r"(^|\s)#.*$", "", value).strip() \
+            if value[:1] not in ("'", '"') else value
+        if block or value:
+            # More text of this value is deeper than its key.
+            more = []
+            while at < len(lines) and (
+                    not lines[at].strip()
+                    or len(lines[at]) - len(lines[at].lstrip()) > indent):
+                more.append(lines[at])
+                at += 1
+            if block:
+                value = ("\n" if block.group(1) == "|" else " ").join(more)
+            else:
+                value = " ".join([value] + [part.strip() for part in more])
+                quoted = re.match(r"""(["'])(.*)\1\s*(#.*)?$""", value)
+                value = quoted.group(2) if quoted else value
+        out.append((lineno, indent, match.group(2).strip("\"'"), value))
+    return out
+
+
+def workflow_jobs(text):
+    """{job: {key: value}} of a workflow; {} when none can be read."""
+    jobs, inside, job_indent, key_indent = {}, False, None, None
+    for _, indent, key, value in yaml_entries(text):
+        if indent == 0:
+            inside = key == "jobs"
+        elif inside:
+            if job_indent is None:
+                job_indent = indent
+            if indent == job_indent:
+                keys = jobs[key] = {}
+                key_indent = None
+            else:
+                key_indent = key_indent or indent
+                if indent == key_indent:
+                    keys[key] = value
+    return jobs
+
+
+def workflow_scripts(text):
+    """(line number, script) of each `run:` that holds a script."""
+    return [(lineno, value) for lineno, _, key, value in yaml_entries(text)
+            if key == "run" and value]
+
+
+def shell_commands(script):
+    """Words of each command, also inside $( ) and backticks.
+
+    Knows quotes, comments, line continuations and here-documents, so
+    that only real commands and real options count.
+    """
+    script = re.sub(r"\$\{\{.*?\}\}", "EXPRESSION", script)
+    out, words, word, inner, heredocs = [], [], None, [], []
+    at, quoted = 0, False
+
+    def end_word():
+        nonlocal word
+        if word is not None:
+            words.append(word)
+        word = None
+
+    def end_command():
+        nonlocal words
+        end_word()
+        if words:
+            out.append(words)
+        words = []
+
+    while at < len(script):
+        char = script[at]
+        at += 1
+        if char == "\\":
+            if script[at:at + 1] != "\n":
+                word = (word or "") + script[at:at + 1]
+            at += 1
+        elif char == '"':
+            quoted = not quoted
+            word = word or ""
+        elif char == "'" and not quoted:
+            end = script.find("'", at)
+            end = len(script) if end < 0 else end
+            word = (word or "") + script[at:end]
+            at = end + 1
+        elif char == "`" or script.startswith("$(", at - 1):
+            if char == "`":
+                end = script.find("`", at)
+                end = len(script) if end < 0 else end
+                start = at
+            else:
+                start = end = at + 1
+                depth = 1
+                while end < len(script):
+                    depth += {"(": 1, ")": -1}.get(script[end], 0)
+                    if not depth:
+                        break
+                    end += 1
+            inner.append(script[start:end])
+            word = (word or "") + "$()"
+            at = end + 1
+        elif quoted:
+            word = (word or "") + char
+        elif char == "#" and word is None:
+            end = script.find("\n", at)
+            at = len(script) if end < 0 else end
+        elif char == "\n":
+            end_command()
+            for tag in heredocs:
+                while at < len(script):
+                    end = script.find("\n", at)
+                    end = len(script) if end < 0 else end
+                    line = script[at:end].strip()
+                    at = end + 1
+                    if line == tag:
+                        break
+            heredocs = []
+        elif script.startswith("<<<", at - 1):
+            end_word()
+            at += 2
+        elif script.startswith("<<", at - 1):
+            end_word()
+            match = re.compile(r"<-?\s*[\"']?(\w+)[\"']?").match(script, at)
+            if match:
+                heredocs.append(match.group(1))
+            at = match.end() if match else at + 1
+        elif char == "&" and (script[at - 2:at - 1] in ("<", ">")
+                              or script[at:at + 1] == ">"):
+            word = (word or "") + char
+        elif char in ";&|()":
+            end_command()
+        elif char.isspace():
+            end_word()
+        else:
+            word = (word or "") + char
+    end_command()
+    for part in inner:
+        out += shell_commands(part)
+    for command in list(out):
+        for shell, flag, part in zip(command, command[1:], command[2:]):
+            if os.path.basename(shell) in ("sh", "bash") \
+                    and re.fullmatch(r"-\w*c", flag):
+                out += shell_commands(part)
+    return out
+
+
+def command_fault(words):
+    """Why one command can fail for a server's short fault, or ""."""
+    if words[0] in ("echo", "printf", "command", "type", "which"):
+        return ""
+    names = [os.path.basename(word) for word in words]
+    for name in ("apt", "apt-get", "aptitude"):
+        if name in names and {"update", "install", "upgrade", "full-upgrade",
+                              "dist-upgrade"} & set(
+                                  names[names.index(name) + 1:]):
+            return "use scripts/install-ci-packages.sh"
+    if "wget" in names:
+        return "use curl with --retry, not wget"
+    if "curl" in names:
+        options = words[names.index("curl") + 1:]
+        for option in ("--retry", "--connect-timeout", "--max-time"):
+            if not any(name == option and re.fullmatch(r"[1-9]\d*", value)
+                       for name, value in zip(options, options[1:])):
+                return "curl without %s N" % option
+    return ""
+
+
 def workflow_faults(text):
     """What lets a job hang, or fail for a server's short fault."""
     faults = []
-    jobs = re.split(r"(?m)^  (?=[\w-]+:[ \t]*$)",
-                    text.partition("\njobs:\n")[2])[1:]
+    jobs = workflow_jobs(text)
     if not jobs:
         faults.append("no jobs found")
-    for job in jobs:
-        if not re.search(r"(?m)^    timeout-minutes: \d+[ \t]*$", job):
-            faults.append("job %s has no timeout-minutes"
-                          % job.split(":")[0])
-    for lineno, line in enumerate(text.splitlines(), 1):
-        if line.lstrip().startswith("#"):
+    for name, keys in jobs.items():
+        # GitHub allows no time limit on a call of another workflow.
+        if keys.get("uses"):
             continue
-        if re.search(r"\bapt(-get)?\s+(-\S+\s+)*(update|install)\b", line):
-            faults.append("line %d: use scripts/install-ci-packages.sh"
-                          % lineno)
-        if re.search(r"\bcurl\s", line) \
-                and not re.search(r"--retry \d", line):
-            faults.append("line %d: curl without --retry" % lineno)
+        if not re.fullmatch(r"[1-9]\d*|\$\{\{.*\}\}",
+                            keys.get("timeout-minutes", "")):
+            faults.append("job %s has no timeout-minutes" % name)
+    for lineno, script in workflow_scripts(text):
+        for words in shell_commands(script):
+            fault = command_fault(words)
+            if fault:
+                faults.append("run at line %d: %s" % (lineno, fault))
     return faults
 
 
@@ -369,22 +552,74 @@ def run_selftest():
           runner_is_known("portable.yml", "ubuntu-24.04")
           and not runner_is_known("portable.yml", "[self-hosted, Linux, X64]")
           and not runner_is_known("release.yml", "ubuntu-24.04"))
-    good = ("on: push\njobs:\n  one:\n    runs-on: x\n"
-            "    timeout-minutes: 5\n    steps:\n"
-            "      - run: curl -fsS --retry 5 --retry-all-errors https://example.org\n"
+    curl = "curl -fsS --retry 5 --connect-timeout 30 --max-time 300"
+    good = ("on: push\ndefaults:\n  run:\n    shell: bash\n"
+            "jobs:\n  one:\n    runs-on: x\n    timeout-minutes: 5\n"
+            "    steps:\n      - run: %s https://example.org\n"
             "  two:\n    timeout-minutes: 5\n    steps:\n"
-            "      - run: scripts/install-ci-packages.sh jq\n")
-    check("guarded-workflow-passes", not workflow_faults(good),
-          "; ".join(workflow_faults(good)))
+            "      - run: scripts/install-ci-packages.sh jq\n" % curl)
+    script = "scripts/install-ci-packages.sh jq"
+    url = curl + " https://example.org"
+    limit = "  two:\n    timeout-minutes: 5\n"
     for label, old, new in (
-            ("job-without-timeout-fails",
-             "  two:\n    timeout-minutes: 5\n", "  two:\n"),
-            ("direct-apt-get-fails",
-             "scripts/install-ci-packages.sh jq",
-             "sudo apt-get -y install jq"),
-            ("curl-without-retry-fails", " --retry 5", "")):
-        faults = workflow_faults(good.replace(old, new))
-        check(label, len(faults) == 1, repr(faults))
+            ("guarded", "", ""),
+            ("timeout-with-comment", limit,
+             "  two: # b\n    timeout-minutes: 5 # why\n"),
+            ("jobs-with-comment", "\njobs:\n", "\njobs: # c\n"),
+            ("quoted-job", limit, '  "two":\n    "timeout-minutes": 5\n'),
+            ("defaults-after-jobs", good[-1],
+             "\ndefaults:\n  run:\n    shell: bash\n"),
+            ("curl-over-lines", "- run: " + url,
+             "- run: |\n          curl -fsS \\\n            --retry 5 \\\n"
+             "            --connect-timeout 30 --max-time 300 \\\n"
+             "            'https://example.org/?a=1&b=2;c'"),
+            ("folded-curl", "- run: " + url,
+             "- run: >-\n          curl --retry 5 --connect-timeout 30\n"
+             "          --max-time 300 https://example.org"),
+            ("step-name-with-apt", "- run: " + script,
+             "- name: apt install and curl x\n        run: " + script),
+            ("comment-and-text-with-apt", "- run: " + script,
+             "- run: |\n          # apt-get install x\n"
+             "          echo \"apt install x\"\n          cat <<'EOF'\n"
+             "          curl it's\n          EOF\n          " + script),
+            ("called-workflow", limit + "    steps:\n      - run: " + script,
+             "  two:\n    uses: ./.github/workflows/x.yml")):
+        text = good[:-1] + new if label == "defaults-after-jobs" \
+            else good.replace(old, new) if old else good
+        check("workflow-%s-passes" % label,
+              (not old or text != good) and not workflow_faults(text),
+              "; ".join(workflow_faults(text)))
+    for label, old, new in (
+            ("job-without-timeout", limit, "  two:\n"),
+            ("commented-job-without-timeout", limit, "  two: # note\n"),
+            ("quoted-job-without-timeout", limit, '  "two":\n'),
+            ("timeout-only-in-comment", limit,
+             "  two:\n    # timeout-minutes: 5\n"),
+            ("timeout-only-in-step", limit + "    steps:\n",
+             "  two:\n    steps:\n      - timeout-minutes: 5\n"),
+            ("zero-timeout", limit, "  two:\n    timeout-minutes: 0\n"),
+            ("apt-get", script, "sudo apt-get -y install jq"),
+            ("apt-get-with-option", script, "apt-get -o X=1 install jq"),
+            ("apt-in-list", script, "true && sudo env A=b apt install jq"),
+            ("apt-in-shell", script, "bash -ec 'apt-get update'"),
+            ("apt-in-block", script, "|\n          true\n          apt update"),
+            ("curl-without-retry", " --retry 5", ""),
+            ("curl-retry-in-comment", url,
+             url.replace(" --retry 5", "") + " # --retry 5"),
+            ("curl-retry-in-next-command", url,
+             url.replace(" --retry 5", "") + "; echo --retry 5"),
+            ("curl-retry-all-errors-only", "--retry 5",
+             "--retry-all-errors"),
+            ("curl-without-connect-timeout", " --connect-timeout 30", ""),
+            ("curl-without-max-time", " --max-time 300", ""),
+            ("curl-in-substitution", script,
+             'x="$(curl https://example.org)"'),
+            ("wget", script, "wget https://example.org")):
+        text = good.replace(old, new)
+        check("workflow-%s-fails" % label,
+              text != good and len(workflow_faults(text)) == 1,
+              repr(workflow_faults(text)))
+    check("workflow-without-jobs-fails", bool(workflow_faults("on: push\n")))
     bad, missing, inconsistent = schema_file_status(real, contracts)
     check("known-set-passes",
           not bad and not missing and not inconsistent,
@@ -541,7 +776,7 @@ def main(argv):
               os.path.isfile(path) and os.path.getsize(path) > 0, rel)
 
     workflows = sorted(glob.glob(os.path.join(
-        ROOT, ".github", "workflows", "*.yml")))
+        ROOT, ".github", "workflows", "*.y*ml")))
     check("ci-workflows-present", len(workflows) >= 1,
           "found %d" % len(workflows))
     uses_pattern = re.compile(

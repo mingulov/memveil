@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,6 +34,8 @@ import kernel_matrix as km
 DEFAULT_ROWS = ("6.0", "6.6", "6.11", "6.12", "6.18", "7.0", "7.2", "7.3",
                 "7.4")
 BOOT_TIMEOUT = 900
+DOWNLOAD_TRIES = 3
+DOWNLOAD_PAUSE = 10
 TOTAL = re.compile(r"^probe-load: total loaded (\d+) absent (\d+) "
                    r"differs (\d+) refused (\d+)$", re.M)
 LOSS = re.compile(r"\bloss-check: (exact|lower bound)\b")
@@ -86,20 +89,35 @@ def lock_rows(ids):
     return out
 
 
+def drop_partial_download(base):
+    """vng takes a file that exists for a complete one: remove what
+    makes it skip a package or the whole download."""
+    for path in (*Path(base).glob("*.deb"), *Path(base).glob("boot/vmlinuz*")):
+        path.unlink()
+
+
 def ensure_row(vng, row):
     """Download one archive row if needed, check its hashes, and
     return the verified kernel image path (booted by path, so vng
     never resolves the version tag again)."""
     home = os.path.expanduser("~")
     ok, why, _ = km.verify_entry_cache(home, row)
-    if not ok:
+    base = km.cache_base(home, row["source"]["vng_version"])
+    deadline = time.monotonic() + BOOT_TIMEOUT
+    for attempt in range(1, DOWNLOAD_TRIES + 1):
+        if ok:
+            break
+        if attempt > 1:
+            print("%s: download try %d failed: %s"
+                  % (row["id"], attempt - 1, why), flush=True)
+            time.sleep(DOWNLOAD_PAUSE * (attempt - 1))
+            drop_partial_download(base)
         subprocess.run(km.vng_download_cmd(vng, row["source"]["vng_version"]),
                        cwd=ROOT, capture_output=True, text=True,
-                       timeout=BOOT_TIMEOUT)
+                       timeout=max(1, deadline - time.monotonic()))
         ok, why, _ = km.verify_entry_cache(home, row)
     if not ok:
         raise RuntimeError(why)
-    base = km.cache_base(home, row["source"]["vng_version"])
     return km.vmlinuz_for_release(base, row["release"])
 
 

@@ -19,8 +19,7 @@ fi
 root=()
 if ((EUID != 0)); then root=(sudo); fi
 apt=("${root[@]}" env DEBIAN_FRONTEND=noninteractive apt-get
-  -o "Dir::Etc::sourcelist=$lists" -o Dir::Etc::sourceparts=-
-  -o Acquire::Retries=5)
+  -o "Dir::Etc::sourcelist=$lists" -o Dir::Etc::sourceparts=-)
 
 # A mirror in the middle of an update needs a fresh list, not only a retry.
 tries=4
