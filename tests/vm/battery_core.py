@@ -130,8 +130,7 @@ CASE_TIMEOUTS = {
     "skipsync": 900,
 }
 # Faults floods the pcnet path during attach, so it needs
-# the full-machine network boot; every other case boots the
-# default microvm path.
+# the boot with a network; every other case has none.
 CASE_NETWORK = {
     "matrix": False,
     "copy": False,

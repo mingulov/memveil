@@ -70,7 +70,7 @@ CP_SITES = heldopen_guest.CP_SITES
 
 CASE = heldopen_guest.CASE
 CASE_TIMEOUT = 900
-# The held-open window needs no pcnet NIC: microvm boot.
+# The held-open window needs no pcnet NIC.
 CASE_NETWORK = False
 
 

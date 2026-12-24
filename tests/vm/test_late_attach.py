@@ -606,7 +606,7 @@ def boot_lateattach(timeout=900):
     # spelling is gated before the boot is assembled.
     check_shell_inert_path(export, "export path")
     cmd = prefix + [
-        "--run", "-m", "6G",
+        "--run", "-m", "6G", "--disable-microvm",
         "--append", "swiotlb=force",
         "--rwdir=/tmp/export=%s" % export,
         "--exec",

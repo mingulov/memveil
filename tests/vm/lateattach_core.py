@@ -76,8 +76,7 @@ CASES = ("lateattach",)
 CASE_TIMEOUTS = {
     "lateattach": 900,
 }
-# Late attach needs no guest network: the default microvm
-# path carries both phases.
+# Late attach needs no guest network.
 CASE_NETWORK = {
     "lateattach": False,
 }

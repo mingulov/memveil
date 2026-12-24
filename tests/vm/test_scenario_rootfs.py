@@ -566,7 +566,7 @@ def _legacy_guest_cmd(script):
 
 
 def _expect_base(export, disk, scratch, guest_cmd):
-    return ["--run", "v7.0.14",
+    return ["--run", "v7.0.14", "--disable-microvm",
             "--cpus", "4",
             "-m", "4G",
             "--append", "swiotlb=131072,force tsc=nowatchdog",

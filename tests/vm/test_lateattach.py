@@ -1327,8 +1327,8 @@ def self_test_vng_argv(tmp):
                      "no --run in %r" % (cmd,))
     ok = check("vng-argv-token", cmd[at + 1] == core.VNG_TAG,
                "%r" % (cmd,)) and ok
-    ok = check("vng-argv-microvm",
-               "--disable-microvm" not in cmd
+    ok = check("vng-argv-full-machine",
+               "--disable-microvm" in cmd
                and "--network" not in cmd) and ok
     ok = check("vng-argv-verbose", "--verbose" in cmd) and ok
     hostile = os.path.join(tmp, 't"mp')
@@ -1518,7 +1518,8 @@ def build_vng_argv(flight, export, exec_str):
     """
     check_shell_inert_path(export, "export path")
     cmd = flight["prefix"] + ["--run", core.VNG_TAG, "-m",
-                              "6G", "--append",
+                              "6G", "--disable-microvm",
+                              "--append",
                               "swiotlb=force", "--verbose"]
     cmd += ["--rwdir=/tmp/export=%s" % (export,),
             "--exec", exec_str]

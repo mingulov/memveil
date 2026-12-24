@@ -80,8 +80,8 @@ EXPORT_NAMES = {case: battery_guest.export_names_for_case(case)
 # truncates the exec and the guest hangs silently, so the
 # runner refuses pre-boot instead. Dry-run measurements
 # (vng 1.42, pinned guest row, --rwdir export shape) put
-# the fixed overhead at 692 chars on microvm and 732 on
-# the full-machine faults shape without verbose console
+# the fixed overhead at 692 chars without a network and 732
+# on the faults shape with one, without verbose console
 # capture, 669 and 709 with it; the constant below covers
 # the worst measured shape plus host-path variance (the
 # fixed part embeds host paths, so it shifts with the
@@ -4279,16 +4279,18 @@ def self_test_console_capture(tmp):
     """Boots stay verbose and transcripts land in receipts."""
     ok = True
     flight = {"prefix": ["vng"], "harness": {}}
-    micro = build_vng_argv("matrix", flight, "/tmp/x",
+    plain = build_vng_argv("matrix", flight, "/tmp/x",
                            "exec payload")
-    full = build_vng_argv("faults", flight, "/tmp/x",
+    wired = build_vng_argv("faults", flight, "/tmp/x",
                           "exec payload")
     ok = check("console-verbose",
-               "--verbose" in micro and "--verbose" in full
-               and micro[-2:] == ["--exec", "exec payload"]
-               and "--disable-microvm" not in micro
-               and "--disable-microvm" in full,
-               " ".join(micro[-6:])) and ok
+               "--verbose" in plain and "--verbose" in wired
+               and plain[-2:] == ["--exec", "exec payload"]
+               and "--disable-microvm" in plain
+               and "--network" not in plain
+               and "--disable-microvm" in wired
+               and "--network" in wired,
+               " ".join(plain[-6:])) and ok
     boot = os.path.join(tmp, "mock-boot")
     export = os.path.join(boot, "export")
     os.makedirs(export, exist_ok=True)
@@ -4502,10 +4504,11 @@ def build_vng_argv(case, flight, export, exec_str):
     """
     check_shell_inert_path(export, "export path")
     cmd = flight["prefix"] + ["--run", core.VNG_TAG, "-m",
-                              "6G", "--append",
+                              "6G", "--disable-microvm",
+                              "--append",
                               "swiotlb=force", "--verbose"]
     if core.CASE_NETWORK[case]:
-        cmd += ["--disable-microvm", "--network", "user",
+        cmd += ["--network", "user",
                 "--qemu-opts=-cpu host",
                 "--qemu-opts=-device pcnet,netdev=pcnet0"
                 " -netdev user,id=pcnet0,net=10.0.3.0/24"]

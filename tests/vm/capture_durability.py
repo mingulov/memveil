@@ -236,7 +236,7 @@ def stop_owned(child):
 
 
 def boot(vng, config_path, kernel, scenario, nonce, disk, export, qmp, phase, logs):
-    command = [vng, '--run', str(kernel), '-m', '2G', '--append',
+    command = [vng, '--run', str(kernel), '--disable-microvm', '-m', '2G', '--append',
         'swiotlb=force memveil_fs_gate=' + nonce,
         '--rwdir=/tmp/export=' + str(export), '--exec',
         shlex.join([sys.executable, str(ROOT / 'tests/vm/capture_durability_guest.py'),

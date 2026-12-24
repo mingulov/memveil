@@ -607,7 +607,7 @@ def run_one(entry, args, kind, source, disk_img, tools, run_id,
     except (ValueError, TypeError) as exc:
         return stage_fail("boot_args", "boot-argument-rejected",
                           str(exc), t0)
-    vng_args = ["--run", target,
+    vng_args = ["--run", target, "--disable-microvm",
                 "--cpus", str(args.cpus),
                 "-m", "4G", "--append", append,
                 "--overlay-rwdir=/usr", "--overlay-rwdir=/etc",
