@@ -263,6 +263,10 @@ an interrupt (for example NVMe completion unmapping in hardirq)
 that lands while `mv_bounce` runs on the interrupted task is
 skipped and counted in that program's `recursion_misses`; one
 interrupt completing a batch loses the whole batch.
+The counter also stays taken while a task is preempted inside the
+program: calls of other tasks on that CPU are skipped until it runs
+again. For `mv_map_result`, which has no fallback, this was the
+cause of the skipped calls that were traced on 7.2 and 7.4.
 
 `mv_bounce_exit` recovers those copies. `mv_bounce` claims a
 slot in the kernel-private `mv_claims` table keyed by the
