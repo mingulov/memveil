@@ -223,7 +223,8 @@ _ENTRY_KEYS = frozenset({"id", "release", "upstream",
                         "source"})
 _ARCHIVE_KEYS = frozenset({"kind", "vng_version",
                           "archive_date", "vmlinuz_sha256",
-                          "modules_manifest_sha256", "headers"})
+                          "modules_manifest_sha256", "headers",
+                          "kept_because"})
 _BUILT_KEYS = frozenset({"kind", "tarball_url",
                         "tarball_sha256", "fragments",
                         "fragments_sha256", "toolchain",
@@ -269,6 +270,10 @@ def _need_archive_source(source, upstream, ident):
               "vmlinuz_sha256 for " + ident)
     _need_sha(source.get("modules_manifest_sha256"),
               "modules_manifest_sha256 for " + ident)
+    if "kept_because" in source:
+        _need(isinstance(source["kept_because"], str)
+              and source["kept_because"],
+              "bad kept_because for " + ident)
     if "headers" in source:
         _need_packages(source["headers"], "headers", ident)
 
