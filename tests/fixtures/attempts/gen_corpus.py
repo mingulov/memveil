@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Attempt-vector corpus generator (single source for C and Mojo tests).
+"""Attempt-vector corpus generator.
 
 Emits tests/fixtures/attempts/corpus.bin (length-prefixed inputs)
 and corpus.txt (one expectation line per record):
@@ -13,7 +13,7 @@ the test passes seq=<idx> and a fixed ktime, so dumps stay
 deterministic). `tctx` records prepend the 24-byte load-time
 offset table to the context bytes, exercising the tabled read
 path (moved pins, zero/bad tables). Verdicts are the shared
-reason vocabulary from bpf/include/memveil_events.h.
+reason vocabulary of crates/ebpf-common.
 Regeneration is byte-identical; `--check` fails on any drift.
 """
 

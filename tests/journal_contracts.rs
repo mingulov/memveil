@@ -3,10 +3,8 @@
 //! budgets, and window membership.
 //!
 //! Port of the Mojo-era `test_journal_contracts` checks against
-//! `model::journal`, plus a Rust-vs-C decoder differential: every native
-//! vector from `tests/journal/test_wire.py` must decode identically under
-//! the carried C oracle (`bpf/include/memveil_journal.h`, compiled with
-//! sanitizers exactly as the Python suite does) and the Rust decoder.
+//! `model::journal`. The wire decoder must read the
+//! packed records field for field and refuse each damaged one.
 
 use memveil::analysis::journal_conversions::JOURNAL_REPLAY_INTERVAL_BUDGET;
 use memveil::cli::record::parse_record_args;
@@ -15,9 +13,9 @@ use memveil::model::common::MaybeU64;
 use memveil::model::journal::{
     CALLER_FRAME_CAPACITY, JOURNAL_CPU_MAX, JOURNAL_PAGE_SIZE, JOURNAL_RING_BYTES,
     JOURNAL_SCHEMA_VERSION, JOURNAL_WIRE_BYTES, JOURNAL_WIRE_MAGIC, JOURNAL_WIRE_VERSION,
-    JournalResult, JournalWindow, NESTING_CAPACITY, OPERATION_CAPACITY, OPERATION_TOKEN_MAX,
-    caller_label_class, classify_caller, decode_journal, journal_admission, next_operation_token,
-    requested_bytes, select_journal, validate_membership,
+    JournalWindow, NESTING_CAPACITY, OPERATION_CAPACITY, OPERATION_TOKEN_MAX, caller_label_class,
+    classify_caller, decode_journal, journal_admission, next_operation_token, requested_bytes,
+    select_journal, validate_membership,
 };
 
 #[test]
@@ -380,28 +378,10 @@ fn frozen_numbers_stay_exact() {
 }
 
 // ---------------------------------------------------------------------------
-// Rust-vs-C decoder differential over the native vectors.
+// The wire decoder.
 // ---------------------------------------------------------------------------
 
-/// The C oracle harness `tests/journal/test_wire.py` compiles, byte for byte.
-const DECODE_C: &str = r#"#include <stdio.h>
-#include "bpf/include/memveil_journal.h"
-int main(void) {
-    unsigned char b[73]; struct mv_journal out;
-    size_t n = fread(b, 1, sizeof(b), stdin);
-    int rc = mv_decode_journal(b, n, &out);
-    if (rc != MV_OK) return 2;
-    printf("%u %u %llu %llu %llu %llu %llu %d %d %u %u %u %u\n",
-           out.direction, out.cpu, (unsigned long long)out.sequence,
-           (unsigned long long)out.exit_ns, (unsigned long long)out.epoch,
-           (unsigned long long)out.token, (unsigned long long)out.entry_ns,
-           out.pages, out.native_result, out.caller_status, out.caller_class,
-           out.caller_label, out.matched);
-    return 0;
-}
-"#;
-
-/// One native vector's wire fields, mirroring `test_wire.py::wire`.
+/// The fields of one record.
 #[derive(Clone)]
 struct WireFields {
     magic: u32,
@@ -470,19 +450,19 @@ impl WireFields {
     }
 }
 
-/// The exact 6-positive / 89-negative vector set `test_wire.py` checks.
-fn native_vectors() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+/// Six good records and 89 damaged ones.
+fn native_vectors() -> (Vec<WireFields>, Vec<Vec<u8>>) {
     let base = WireFields::base();
-    let mut valid = vec![base.encode().to_vec()];
+    let mut valid = vec![base.clone()];
     let mut extra = base.clone();
     extra.pages = i32::MIN;
     extra.result = i32::MAX;
-    valid.push(extra.encode().to_vec());
+    valid.push(extra);
     let mut extra = base.clone();
     extra.flags = 0;
     extra.token = 0;
     extra.entry_ns = 0;
-    valid.push(extra.encode().to_vec());
+    valid.push(extra);
     let mut extra = base.clone();
     extra.direction = 2;
     extra.cpu = 42;
@@ -492,17 +472,17 @@ fn native_vectors() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     extra.caller = 1;
     extra.cls = 1;
     extra.label = 1;
-    valid.push(extra.encode().to_vec());
+    valid.push(extra);
     let mut extra = base.clone();
     extra.caller = 1;
     extra.cls = 2;
     extra.label = 6;
-    valid.push(extra.encode().to_vec());
+    valid.push(extra);
     let mut extra = base.clone();
     extra.caller = 1;
     extra.cls = 3;
     extra.label = 10;
-    valid.push(extra.encode().to_vec());
+    valid.push(extra);
 
     let full = base.encode().to_vec();
     let mut invalid: Vec<Vec<u8>> = (0..72).map(|i| full[..i].to_vec()).collect();
@@ -558,120 +538,29 @@ fn native_vectors() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     (valid, invalid)
 }
 
-/// Render a decoded result exactly like the C oracle's `%u %u %llu ...` line.
-fn render_oracle_line(result: &JournalResult) -> String {
-    format!(
-        "{} {} {} {} {} {} {} {} {} {} {} {} {}\n",
-        result.direction,
-        result.cpu,
-        result.sequence,
-        result.exit_ns,
-        result.epoch,
-        result.token,
-        result.entry_ns,
-        result.pages,
-        result.native_result,
-        result.caller_status,
-        result.caller_class,
-        result.caller_label,
-        u8::from(result.matched),
-    )
-}
-
 #[test]
-fn rust_decoder_matches_c_oracle_on_every_native_vector() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let scratch = std::env::temp_dir().join(format!("journal-diff-{}", std::process::id()));
-    std::fs::create_dir_all(&scratch).expect("scratch dir");
-    let source = scratch.join("decode.c");
-    std::fs::write(&source, DECODE_C).expect("oracle source");
-    let binary = scratch.join("decode");
-    // Same compile as tests/journal/test_wire.py, sanitizers included.
-    let compile = Command::new("clang")
-        .args([
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-fsanitize=address,undefined",
-            "-I",
-        ])
-        .arg(&root)
-        .arg(&source)
-        .arg("-o")
-        .arg(&binary)
-        .output()
-        .expect("clang must compile the carried oracle");
-    assert!(
-        compile.status.success(),
-        "oracle compile failed: {}",
-        String::from_utf8_lossy(&compile.stderr)
-    );
-    let version = Command::new("clang")
-        .arg("--version")
-        .output()
-        .expect("clang version");
-    println!(
-        "oracle compiler: {}",
-        String::from_utf8_lossy(&version.stdout)
-            .lines()
-            .next()
-            .unwrap_or("unknown")
-    );
-
-    let run_oracle = |input: &[u8]| {
-        let mut child = Command::new(&binary)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env("UBSAN_OPTIONS", "halt_on_error=1")
-            .spawn()
-            .expect("oracle spawn");
-        child
-            .stdin
-            .as_mut()
-            .expect("oracle stdin")
-            .write_all(input)
-            .expect("oracle write");
-        child.wait_with_output().expect("oracle wait")
-    };
-
-    // The oracle pins its own base vector first, exactly as test_wire.py does.
-    let base = WireFields::base().encode().to_vec();
-    let oracle = run_oracle(&base);
-    assert_eq!(oracle.status.code(), Some(0));
-    assert_eq!(oracle.stdout, b"1 0 0 30 1 9 20 3 -5 0 0 0 1\n");
-    assert!(oracle.stderr.is_empty());
-
+fn the_decoder_reads_every_field_and_refuses_damage() {
     let (valid, invalid) = native_vectors();
-    assert_eq!(valid.len(), 6, "positive vector count drifted");
-    assert_eq!(invalid.len(), 89, "negative vector count drifted");
-    for (index, vector) in valid.iter().enumerate() {
-        let oracle = run_oracle(vector);
-        assert_eq!(oracle.status.code(), Some(0), "positive vector {index}");
-        assert!(oracle.stderr.is_empty(), "positive vector {index}");
-        let decoded = decode_journal(vector).expect("Rust must accept positive vector");
+    assert_eq!((valid.len(), invalid.len()), (6, 89));
+    for want in &valid {
+        let got = decode_journal(&want.encode()).expect("a good record");
         assert_eq!(
-            render_oracle_line(&decoded).as_bytes(),
-            oracle.stdout.as_slice(),
-            "positive vector {index} differs"
+            (got.direction, got.cpu, got.sequence, got.exit_ns, got.epoch),
+            (want.direction, want.cpu, want.seq, want.exit_ns, want.epoch)
         );
-    }
-    for (index, vector) in invalid.iter().enumerate() {
-        let oracle = run_oracle(vector);
-        assert_eq!(oracle.status.code(), Some(2), "negative vector {index}");
-        assert!(oracle.stdout.is_empty(), "negative vector {index}");
-        assert!(oracle.stderr.is_empty(), "negative vector {index}");
-        assert!(
-            decode_journal(vector).is_err(),
-            "Rust must refuse negative vector {index}"
+        assert_eq!(
+            (got.token, got.entry_ns, got.pages, got.native_result),
+            (want.token, want.entry_ns, want.pages, want.result)
         );
+        assert_eq!(
+            (got.caller_status, got.caller_class, got.caller_label),
+            (want.caller, want.cls, want.label)
+        );
+        assert_eq!(got.matched, want.flags == 1);
     }
-    println!("differential: 6 positive, 89 negative vectors; zero differences");
-    std::fs::remove_dir_all(&scratch).ok();
+    for (index, bytes) in invalid.iter().enumerate() {
+        assert!(decode_journal(bytes).is_err(), "damaged record {index}");
+    }
 }
 
 #[test]

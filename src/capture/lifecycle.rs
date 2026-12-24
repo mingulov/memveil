@@ -2,9 +2,7 @@
 //! Lifecycle/copy wire decode, Event mapping, and the ledger.
 //!
 //! Decodes the 44-byte MVLC v2 and 56-byte MVCP v2 records produced
-//! by the swiotlb lifecycle and copy probes. Byte layout, check
-//! order, and reason vocabulary mirror
-//! `bpf/include/memveil_events.h`. Wire decoding delegates to the
+//! by the swiotlb lifecycle and copy probes. Wire decoding delegates to the
 //! shared wire crate; this module maps verdicts onto the shared
 //! reason vocabulary, normalizes records onto Events, and keeps
 //! the per-event ledger.

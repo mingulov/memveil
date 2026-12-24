@@ -1825,7 +1825,7 @@ fn journal_only_dropped_records_are_shown() {
             assert!(flat.contains("\"loss_ratio_bps\":\"7777\""), "{body}");
             let generated = dir.join("generated.json");
             std::fs::write(&generated, &body).expect("write report");
-            } else {
+        } else {
             assert!(
                 body.contains("(loss at least 77.77%, 2 delivered)"),
                 "{verb}: {body}"
