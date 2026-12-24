@@ -186,11 +186,6 @@ write_cpuinfo "$ROOT/denied-guest-node/proc/cpuinfo" " sme sev"
 write_meta "$ROOT/denied-guest-node/meta.txt" "x86_64" "7.0.0-34-generic" \
   "1001" "denied=/dev/sev-guest"
 
-# 15-16. oversized format (judged on content, never unknown).
-base_fixture oversized-format
-head -c 131073 /dev/zero \
-  > "$ROOT/oversized-format/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/format"
-
 base_fixture conflicting-flags-sev-tdx
 mkdir -p "$ROOT/conflicting-flags-sev-tdx/dev"
 : > "$ROOT/conflicting-flags-sev-tdx/dev/sev-guest"

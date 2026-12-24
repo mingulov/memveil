@@ -2,8 +2,7 @@
 //! Frozen conversion journal contracts: selection, admission, wire decode,
 //! budgets, and window membership.
 //!
-//! Port of the Mojo-era `test_journal_contracts` checks against
-//! `model::journal`. The wire decoder must read the
+//! Checks of `model::journal`. The wire decoder must read the
 //! packed records field for field and refuse each damaged one.
 
 use memveil::analysis::journal_conversions::JOURNAL_REPLAY_INTERVAL_BUDGET;

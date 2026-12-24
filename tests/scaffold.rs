@@ -24,7 +24,7 @@ fn binary_version_prints_engine_version() {
 
 #[test]
 fn version_ignores_trailing_args() {
-    // Parity with the Mojo dispatcher: words after `version` are
+    // Words after `version` are
     // accepted, not an invalid-usage error.
     let bin = env!("CARGO_BIN_EXE_memveil");
     for flag in ["--version", "version"] {

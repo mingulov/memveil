@@ -19,7 +19,7 @@
 //! The scripted test harness is in this module too.
 
 use super::block_facts::BlockReading;
-use super::budget::{BudgetLoader, BudgetVerdict, enter_loader};
+use super::budget::{BudgetLoader, BudgetVerdict};
 use super::buffer_ledger::{
     BuffersInput as BuffersLedgerInput, resolve_buffers as resolve_buffers_ledger,
 };
@@ -1185,30 +1185,16 @@ pub fn startup_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
         .collect()
 }
 
-/// One startup path: the aggregate-budget guard decision,
-/// then loader dispatch in `loaders` order through
-/// [`enter_loader`].
-///
-/// The gate evaluates first; over budget refuses with zero
-/// body runs, so no caller can move the guard below a
-/// loader entry. Production passes declared charges (empty
-/// overrides) with its real loader bodies; the test-only
-/// harness passes its parsed substitutions with recording
-/// stubs. Charge substitutions arrive evaluated — override
-/// parsing stays harness-confined. The diagnostic guard
-/// line precedes every marker exactly as before.
+/// One startup path: the aggregate-budget guard first, then the loader
+/// bodies in `loaders` order. Over budget runs no body. The program passes
+/// no overrides; only the test harness substitutes charges.
 pub fn startup_guarded(
     cfg: &CollectorConfig,
     overrides: &[(BudgetLoader, u64)],
-    diagnostic: bool,
-    sink: &mut dyn std::io::Write,
     loaders: &[BudgetLoader],
     mut body: impl FnMut(BudgetLoader) -> Result<(), String>,
 ) -> Result<(), String> {
     let verdict = budget_gate(cfg, overrides);
-    if diagnostic {
-        super::budget::emit_guard(sink, &verdict);
-    }
     if !verdict.fit {
         return Err(format!(
             "{}: total {} exceeds ceiling {}",
@@ -1218,7 +1204,7 @@ pub fn startup_guarded(
         ));
     }
     for loader in loaders {
-        enter_loader(*loader, sink, diagnostic, || body(*loader))?;
+        body(*loader)?;
     }
     Ok(())
 }
@@ -2759,21 +2745,19 @@ impl Collector {
         self.start_ns = clock.now();
         self.max_persisted_ts = self.start_ns;
         self.session_id = format!("cap-{}-{}", format_u64(self.start_ns), self.cfg.pid);
-        let diagnostic = super::budget::diagnostic_mode();
         let gate_cfg = self.cfg.clone();
-        let started = startup_guarded(
-            &gate_cfg,
-            &[],
-            diagnostic,
-            &mut std::io::stderr(),
-            &startup_loaders(&gate_cfg),
-            |loader| match loader {
-                BudgetLoader::HostGhcb | BudgetLoader::HostTdx | BudgetLoader::HostVmbus => {
-                    self.startup_host_prepare(host)
-                }
-                _ => Ok(()),
-            },
-        );
+        let started =
+            startup_guarded(
+                &gate_cfg,
+                &[],
+                &startup_loaders(&gate_cfg),
+                |loader| match loader {
+                    BudgetLoader::HostGhcb | BudgetLoader::HostTdx | BudgetLoader::HostVmbus => {
+                        self.startup_host_prepare(host)
+                    }
+                    _ => Ok(()),
+                },
+            );
         if let Err(reason) = started {
             return reason;
         }
@@ -4883,31 +4867,31 @@ impl Collector {
         // collector mutably through dispatch. Exposure-only
         // runs dispatch nothing: no hooks were requested, so
         // nothing opens, loads, or attaches.
-        let diagnostic = super::budget::diagnostic_mode();
         let gate_cfg = self.cfg.clone();
-        let started = startup_guarded(
-            &gate_cfg,
-            &[],
-            diagnostic,
-            &mut std::io::stderr(),
-            &startup_loaders(&gate_cfg),
-            |loader| match loader {
-                BudgetLoader::Ordinary => self.startup_ordinary_phase(kernel, clock),
-                BudgetLoader::Journal => self.startup_journal_prepare(journal),
-                BudgetLoader::Lifetimes => self.startup_lifetimes_prepare(lifetimes),
-                BudgetLoader::Dma => self.startup_dma_prepare(dma),
-                BudgetLoader::Buffers => self.startup_buffers_prepare(buffers),
-                // Never dispatched: the lazy DirectMap entry
-                // runs at the first sweep, not at startup.
-                BudgetLoader::DirectMap => Ok(()),
-                // Host loaders never reach this ordinary/mixed
-                // startup dispatch: host-only runs prepare
-                // through startup_host_only instead, and
-                // host mixes refuse before dispatch. The arm
-                // stays a no-op.
-                BudgetLoader::HostGhcb | BudgetLoader::HostTdx | BudgetLoader::HostVmbus => Ok(()),
-            },
-        );
+        let started =
+            startup_guarded(
+                &gate_cfg,
+                &[],
+                &startup_loaders(&gate_cfg),
+                |loader| match loader {
+                    BudgetLoader::Ordinary => self.startup_ordinary_phase(kernel, clock),
+                    BudgetLoader::Journal => self.startup_journal_prepare(journal),
+                    BudgetLoader::Lifetimes => self.startup_lifetimes_prepare(lifetimes),
+                    BudgetLoader::Dma => self.startup_dma_prepare(dma),
+                    BudgetLoader::Buffers => self.startup_buffers_prepare(buffers),
+                    // Never dispatched: the lazy DirectMap entry
+                    // runs at the first sweep, not at startup.
+                    BudgetLoader::DirectMap => Ok(()),
+                    // Host loaders never reach this ordinary/mixed
+                    // startup dispatch: host-only runs prepare
+                    // through startup_host_only instead, and
+                    // host mixes refuse before dispatch. The arm
+                    // stays a no-op.
+                    BudgetLoader::HostGhcb | BudgetLoader::HostTdx | BudgetLoader::HostVmbus => {
+                        Ok(())
+                    }
+                },
+            );
         if let Err(reason) = started {
             return reason;
         }
@@ -12086,8 +12070,7 @@ mod tests {
         assert_eq!(loaders, vec![BudgetLoader::Ordinary, BudgetLoader::Journal]);
         let overrides = vec![(BudgetLoader::Ordinary, u64::MAX)];
         let mut ran: Vec<BudgetLoader> = Vec::new();
-        let mut sink: Vec<u8> = Vec::new();
-        let outcome = startup_guarded(&cfg, &overrides, true, &mut sink, &loaders, |loader| {
+        let outcome = startup_guarded(&cfg, &overrides, &loaders, |loader| {
             ran.push(loader);
             Ok(())
         });
@@ -12097,16 +12080,12 @@ mod tests {
             "{reason}"
         );
         assert!(ran.is_empty(), "zero body runs: {ran:?}");
-        let text = String::from_utf8(sink).expect("utf-8 sink");
-        assert!(text.contains("budget verdict=over-budget"), "{text}");
-        assert!(!text.contains("loader-enter"), "{text}");
     }
 
     #[test]
     fn startup_guarded_dispatches_fit_loaders_in_order() {
         // Fit dispatches every listed loader in
-        // order through the marker wrapper, guard line
-        // first; a body failure stops dispatch with its own
+        // order; a body failure stops dispatch with its own
         // message and later bodies never run.
         use crate::capture::budget::BudgetLoader;
         use crate::capture::collector::{startup_guarded, startup_loaders};
@@ -12117,27 +12096,15 @@ mod tests {
         };
         let loaders = startup_loaders(&cfg);
         let mut ran: Vec<BudgetLoader> = Vec::new();
-        let mut sink: Vec<u8> = Vec::new();
-        let outcome = startup_guarded(&cfg, &[], true, &mut sink, &loaders, |loader| {
+        let outcome = startup_guarded(&cfg, &[], &loaders, |loader| {
             ran.push(loader);
             Ok(())
         });
         assert!(outcome.is_ok(), "{outcome:?}");
         assert_eq!(ran, loaders);
-        let text = String::from_utf8(sink).expect("utf-8 sink");
-        let guard = text.find("budget verdict=fit").expect("guard line");
-        assert!(!text[..guard].contains("loader-enter"), "{text}");
-        let first = text
-            .find("loader-enter id=ordinary")
-            .expect("ordinary marker");
-        let second = text
-            .find("loader-enter id=journal")
-            .expect("journal marker");
-        assert!(guard < first && first < second, "{text}");
         // Body failure stops dispatch.
         let mut ran: Vec<BudgetLoader> = Vec::new();
-        let mut sink: Vec<u8> = Vec::new();
-        let outcome = startup_guarded(&cfg, &[], true, &mut sink, &loaders, |loader| {
+        let outcome = startup_guarded(&cfg, &[], &loaders, |loader| {
             ran.push(loader);
             if loader == BudgetLoader::Ordinary {
                 return Err("load: boom".to_string());
@@ -16118,7 +16085,7 @@ mod tests {
     #[test]
     fn submit_fail_total_checked() {
         // The cross-channel submit_fail sum refuses to wrap:
-        // None on overflow (Mojo traps here), Some otherwise.
+        // None on overflow, Some otherwise.
         let mut collector = Collector::new(CollectorConfig::default());
         collector.cfg.has_lifecycle = true;
         collector.has_end_cut = true;
@@ -21447,7 +21414,7 @@ mod tests {
     fn scripted_old_ktimes_byte_identical() {
         // Pre-attach ktimes never enter a window: this nested-copy scenario
         // replays byte-identical with liveness on. The golden bytes below are
-        // the Mojo-recorded sealed outputs for this exact script.
+        // the recorded sealed outputs for this exact script.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let payloads = vec![
             cp_raw(2, 3, 1, 101, 1001, 4096, 4096, 0),

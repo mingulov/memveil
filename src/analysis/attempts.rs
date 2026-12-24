@@ -2528,10 +2528,8 @@ mod tests {
 
     #[test]
     fn counter_sort_tie_keeps_insertion_order() {
-        // Deliberate divergence from the Mojo behavior source: Mojo
-        // orders counter groups with an unstable quicksort while Rust
-        // uses a stable sort, so groups that tie on all four sort keys
-        // (counter, device, profile, unit) keep insertion order here.
+        // The sort is stable: groups that tie on all four sort keys
+        // (counter, device, profile, unit) keep insertion order.
         // The tie is reachable because hook, backend, measurement, and
         // correlation join the grouping key but not the comparator.
         // The first-inserted group wins the single metric row; the

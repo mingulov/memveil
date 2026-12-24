@@ -3682,8 +3682,7 @@ mod tests {
     #[test]
     fn corpus_walk_matches_pinned_verdicts() {
         // Every reader fixture parses, except the pinned per-line and
-        // per-session refusals below. Each pin is verified against the
-        // Mojo parser: same verdict, same reason class.
+        // per-session refusals below. Each pin names the reason class.
         use crate::model::event::parse_event;
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reader");
         let rejects: &[(&str, usize, &str, &str)] = &[
@@ -3706,14 +3705,13 @@ mod tests {
             ("size-ok", 0, "event", "expected byte 123"),
             ("size-over", 0, "event", "expected byte 123"),
             ("unsanitized-error", 0, "event", "unknown event field"),
-            // Bare integer failures (Mojo ScanError): one fixture
+            // Bare integer failures: one fixture
             // per message class through map_result.return_code.
             ("adv-int-bad", 0, "integer", "bad integer"),
             ("adv-int-leading-zero", 0, "integer", "leading zero"),
             ("adv-int-overflow", 0, "integer", "integer overflow"),
         ];
-        // Cursor offsets for the bare integer fixtures above,
-        // verified against the Mojo parser's ScanError offsets.
+        // Cursor offsets for the bare integer fixtures above.
         let int_offsets: &[(&str, usize, usize)] = &[
             ("adv-int-bad", 0, 17),
             ("adv-int-leading-zero", 0, 17),

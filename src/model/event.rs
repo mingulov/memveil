@@ -2085,8 +2085,7 @@ mod tests {
 
     #[test]
     fn integer_and_u64_token_failure_shapes() {
-        // Integers fail bare with the cursor offset (Mojo
-        // ScanError); u64 tokens wrap under the field.
+        // Integers fail bare with the cursor offset; u64 tokens wrap under the field.
         let base = doc("unmap", UNMAP);
         let map = |data: &str| doc("map_result", data);
         let err = parse(&map(

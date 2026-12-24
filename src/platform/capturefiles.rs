@@ -4,7 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
-/// One capture-file failure, carrying the Mojo-side message.
+/// One capture-file failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureError {
     /// Machine-stable reason.

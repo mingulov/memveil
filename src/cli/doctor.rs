@@ -3231,8 +3231,7 @@ pub fn run_doctor(args: &[String]) -> i64 {
 
 /// Stand-in for a non-UTF-8 path option.
 ///
-/// Mojo opens the raw bytes and fails when they are unopenable;
-/// a NUL-containing path can never open, so routing one through
+/// A path with a NUL can never open, so routing one through
 /// the normal String flow renders the exact unreadable
 /// diagnostics without lossy-decoding a misleading path. A
 /// non-UTF-8 path that does exist is refused the same closed
@@ -3241,8 +3240,8 @@ const UNREADABLE_PATH: &str = "\0";
 
 /// Raw doctor parse failure: a printable usage error, or silence.
 ///
-/// `Silent` mirrors Mojo's escape-time raise on the echoed
-/// token: exit 1 with no output.
+/// `Silent`: the message would echo undecodable bytes, so the run
+/// exits 1 with no output.
 #[derive(Debug)]
 enum OsDoctorFail {
     /// Emit through `doctor_failed` (exit 2).
@@ -3256,8 +3255,7 @@ enum OsDoctorFail {
 /// Flags compare as bytes; path values that cannot decode route
 /// as [`UNREADABLE_PATH`], and a capabilities value that cannot
 /// decode routes as `,`, whose empty segments refuse with the
-/// ID-list diagnostic — mirroring Mojo's split, which maps
-/// undecodable segments to empty. The list validates before the
+/// ID-list diagnostic. The list validates before the
 /// profiles location resolves, exactly like the UTF-8 path. An
 /// undecodable word in flag position silences the run: the
 /// unknown-option refusal would echo it.
@@ -3425,8 +3423,8 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
 /// Run the doctor verb over raw argv words; return the exit code.
 ///
 /// Byte-identical to [`run_doctor`] on UTF-8 input (which it
-/// delegates to); non-UTF-8 words follow Mojo's byte-wise
-/// argv handling instead of failing as usage.
+/// delegates to); non-UTF-8 words compare as bytes
+/// instead of failing as usage.
 pub fn run_doctor_os(args: &[OsString]) -> i64 {
     if args
         .iter()
@@ -6083,7 +6081,7 @@ mod tests {
     #[test]
     fn doctor2_missing_objects_refuse() {
         // Explicit-but-absent objects refuse each row with the
-        // object-missing code, like the Mojo undiscoverable case.
+        // object-missing code.
         let missing = repo("tests/fixtures/elf/no-such-object-xyz.o");
         let opts = doctor2_opts(
             gate_fixture("base"),
@@ -7071,7 +7069,7 @@ mod tests {
 
     #[test]
     fn doctor_os_unknown_option_silences_non_utf8() {
-        // Mojo raises echoing the token and exits 1 with no output;
+        // The refusal would echo the token, so the run stays silent;
         // the ASCII twin keeps its exact message.
         assert!(matches!(
             super::parse_doctor_args_os(&os(&[b"\xff".as_slice()])),

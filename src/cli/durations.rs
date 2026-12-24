@@ -21,8 +21,7 @@ pub struct DurationError {
 
 impl std::fmt::Display for DurationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Mirror the Mojo `String(e)` rendering: the default
-        // struct spelling, which callers embed verbatim in
+        // Callers embed this spelling verbatim in
         // diagnostics (`--long-lived-after DurationError(...)`).
         write!(f, "DurationError(message={})", self.message)
     }
@@ -204,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn display_matches_mojo_error_rendering() {
+    fn display_names_the_type_and_the_message() {
         let err = parse_duration_ns("bogus").expect_err("bogus rejects");
         assert_eq!(
             err.to_string(),

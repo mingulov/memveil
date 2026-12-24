@@ -1754,7 +1754,7 @@ mod tests {
         read_live_config_text, validate_table_extents, verify_object, verify_object_program,
     };
     use crate::platform::reader::open_evidence_reader;
-    use crate::platform::test_support::{gate_fixture, repo_root};
+    use crate::platform::test_support::{elf_fixture, gate_fixture, repo_root};
 
     const REL: &str = "7.0.0-test";
     const CONFIG: &str = "a5af36b05630b51bb596bc68f955ab97bb8802e857cd2fc1de05c0628e398fbb";
@@ -1801,11 +1801,6 @@ mod tests {
             .to_str()
             .expect("fixture path must be UTF-8")
             .to_string()
-    }
-
-    fn elf_fixture(name: &str) -> Vec<u8> {
-        let path = repo_root().join("tests/fixtures/elf").join(name);
-        std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
     }
 
     fn layout_fixture(name: &str) -> Vec<u8> {

@@ -60,8 +60,7 @@ pub(crate) fn decode_frame(channel: Channel, bytes: &[u8]) -> Result<Frame, Sess
 /// Open one owned ring consumer over a duplicated map fd. The session
 /// pins the consumer at load and polls through it for life: building a
 /// consumer per poll remaps the ring every record (mmap pair per item),
-/// which stalls the collector under flood while the Mojo bridge's pinned
-/// consumer keeps up. The source map stays in the loader (geometry gates
+/// which stalls the collector under flood. The source map stays in the loader (geometry gates
 /// keep reading it there); only this consumer reads the ring.
 pub(crate) fn open_consumer(map: &Map, ring: &str) -> Result<RingBuf<MapData>, SessionError> {
     let data = match map {

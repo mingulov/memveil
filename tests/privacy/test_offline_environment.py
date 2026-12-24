@@ -39,15 +39,6 @@ def main():
         sys.exit(1)
 
     scrub = {"PATH": "/usr/bin:/bin"}
-    if os.environ.get("LMB_SANITIZE") == "1":
-        # LeakSanitizer cannot suspend threads under ptrace; strace
-        # would abort the audited binary with an LSan fatal error.
-        # Leak detection stays off on this traced spawn only; the
-        # address and UB sanitizers remain active.
-        scrub["LSAN_OPTIONS"] = "detect_leaks=0"
-        # The scrubbed spawn does not inherit the runner's lane
-        # export; keep undefined-behavior reports fatal here too.
-        scrub["UBSAN_OPTIONS"] = "halt_on_error=1"
     for fmt in ("text", "json"):
         normal = subprocess.run([BIN, "report", "--format", fmt, CAP],
                                 capture_output=True)
@@ -74,13 +65,7 @@ def main():
           "exit %d: %s" % (proc.returncode, proc.stderr[:120]))
     with open(trace, encoding="utf-8", errors="replace") as fh:
         violations = audit_trace(fh.read(), "/", os.path.realpath(REPO))
-    # The dev binary links its Mojo runtime from the checkout's
-    # .pixi tree; that toolchain linkage is out of scope here
-    # (the packaged binary is audited separately). Everything
-    # else - network, BPF, BTF, tracefs, source opens - must
-    # stay clean.
-    scoped = [v for v in violations if "/.pixi/" not in v]
-    check("trace-clean", scoped == [], "; ".join(scoped[:5]))
+    check("trace-clean", violations == [], "; ".join(violations[:5]))
 
 
 def test_a_report_needs_nothing_live():

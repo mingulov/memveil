@@ -1053,14 +1053,11 @@ mod tests {
     }
 
     #[test]
-    fn btf_unreadable_reason_pins_mojo_rendering() {
+    fn btf_unreadable_reason_is_pinned() {
         // A vmlinux path that exists (access: OK) but refuses
         // the contained open (O_NOFOLLOW symlink: ELOOP maps
         // to E_DENIED) drives the btf-unreadable lane. The
-        // reason must render byte-identically to Mojo's
-        // `"BTF unreadable: " + String(e)`: pinned Mojo 1.2.0
-        // prints `EvidenceError(code=N, message=M)`, the same
-        // shape as the Rust Display.
+        // reason names the error with its code.
         let tmp = TestDir::create("kgate-unreadable").expect("mkdtemp");
         copy_tree(std::path::Path::new(&gate_fixture("base")), tmp.path());
         let vmlinux = tmp.path().join("sys/kernel/btf/vmlinux");

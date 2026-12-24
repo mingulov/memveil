@@ -44,6 +44,47 @@ pub(crate) mod test_support {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
     }
 
+    /// Name, good object, offset, bytes that must be there, bytes that
+    /// replace them.
+    type ElfPatch = (&'static str, &'static str, usize, &'static [u8], &'static [u8]);
+
+    /// Broken objects as one patch of a good one.
+    #[rustfmt::skip]
+    const ELF_PATCHES: &[ElfPatch] = &[
+        ("badarch.o", "ok.o", 18, b"\xf7", b"\x3e"),
+        ("badmap.o", "ok.o", 10892, b"\x06", b"\x07"),
+        ("badoff.o", "ok.o", 11084, b"\x01", b"\x02"),
+        ("badring.o", "ok.o", 11370, b"\x80", b"\x40"),
+        ("badsec.o", "ok.o", 29342, b"tracepoint", b"kprobe____"),
+        ("emptysec.o", "ok.o", 29664, b"\xb0\x12", b"\x00\x00"),
+        ("extern.o", "ok.o", 11048, b"\x01", b"\x02"),
+        ("mapsrange.o", "ok.o", 29784, b"\xf0\x12", b"\x40\x7a"),
+        ("nobtf.o", "ok.o", 29420, b"B", b"X"),
+        ("nodatasec.o", "ok.o", 15056, b"a", b"X"),
+        ("nooff.o", "ok.o", 11705, b"o", b"X"),
+        ("nosym.o", "ok.o", 29111, b"\x6d", b"\x7f"),
+        ("typemaps.o", "ok.o", 29764, b"\x01", b"\x08"),
+        ("unlisted.o", "ok.o", 11536, b"\x0e", b"\x00"),
+        ("zerosym.o", "ok.o", 21576, b"\xb0\x12", b"\x00\x00"),
+        ("cp-nonpow2.o", "cp-ok.o", 61956, b"\x00\x00\x00\x02", b"\xe8\x03\x00\x00"),
+        ("cp-wrongsec.o", "cp-ok.o", 118954, b"fentry", b"kprobe"),
+        ("lc-wrongsec.o", "lc-ok.o", 305973, b"fentry", b"kprobe"),
+    ];
+
+    /// One object of `tests/fixtures/elf/`, or a patched copy of one.
+    pub(crate) fn elf_fixture(name: &str) -> Vec<u8> {
+        let patch = ELF_PATCHES.iter().find(|patch| patch.0 == name);
+        let file = patch.map_or(name, |patch| patch.1);
+        let path = repo_root().join("tests/fixtures/elf").join(file);
+        let mut raw =
+            std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        if let Some((_, _, at, old, new)) = patch {
+            assert_eq!(&raw[*at..at + old.len()], *old, "{name}: {file} changed");
+            raw[*at..at + new.len()].copy_from_slice(new);
+        }
+        raw
+    }
+
     /// Gate fixture directory for one gate fixture name.
     pub(crate) fn gate_fixture(name: &str) -> String {
         repo_root()

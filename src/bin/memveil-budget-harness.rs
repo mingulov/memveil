@@ -8,22 +8,16 @@
 //! from `--override-charge ID=N` (repeatable). Per-CPU
 //! charges always scale by the live possible-CPU count.
 //! Over budget refuses exit 3 with the guard-refusal record
-//! and zero loader markers; fit dispatches each selected
-//! loader through the shared path with stub bodies that
-//! record the call and succeed without touching BPF, then
-//! exits 0.
+//! and zero loader markers. On fit each stub body prints one
+//! marker line to stderr, without touching BPF, and the harness
+//! exits 0. The first stderr line is always the guard verdict.
 //!
 //! Charge override and admission bypass compile only into
-//! this binary: the override argument parsing lives here,
-//! the shipped binary has no flag or variable reaching the
-//! override parameter, and this target is package-excluded
-//! (pinned by the packaging suite). The diagnostic mode
-//! (`MEMVEIL_BUDGET_DIAG=1`) gates the same added lines as
-//! in the shipped binary, so diag-on/off runs behave
-//! identically apart from them.
+//! this binary, and packages do not ship it (pinned by the
+//! packaging suite).
 
-use memveil::capture::budget::{AGGREGATE_OVER_BUDGET, BudgetLoader, diagnostic_mode};
-use memveil::capture::collector::{CollectorConfig, select_loaders, startup_guarded};
+use memveil::capture::budget::{AGGREGATE_OVER_BUDGET, BudgetLoader};
+use memveil::capture::collector::{CollectorConfig, budget_gate, select_loaders, startup_guarded};
 use memveil::capture::host::HostLoader;
 use std::io::Write;
 
@@ -145,20 +139,24 @@ fn main() {
             }
         }
     }
-    // The selection echoes back canonically: an override for
-    // an unselected loader substitutes nothing.
-    let diagnostic = diagnostic_mode();
+    // The verdict line lists what was selected: an override for an
+    // unselected loader substitutes nothing.
     let mut err = std::io::stderr();
-    // Stub bodies: the marker records the entry; the body
-    // succeeds without touching BPF.
-    let started = startup_guarded(
-        &cfg,
-        &overrides,
-        diagnostic,
-        &mut err,
-        &select_loaders(&cfg),
-        |_| Ok(()),
+    let verdict = budget_gate(&cfg, &overrides);
+    let ids: Vec<&str> = verdict.loaders.iter().map(|loader| loader.id()).collect();
+    let _ = writeln!(
+        err,
+        "budget verdict={} total={} ceiling={} loaders={} cpus={}",
+        if verdict.fit { "fit" } else { "over-budget" },
+        verdict.total,
+        verdict.ceiling,
+        ids.join(","),
+        verdict.cpus,
     );
+    let started = startup_guarded(&cfg, &overrides, &select_loaders(&cfg), |loader| {
+        let _ = writeln!(std::io::stderr(), "loader-enter id={}", loader.id());
+        Ok(())
+    });
     if started.is_err() {
         let _ = writeln!(
             err,

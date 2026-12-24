@@ -2,8 +2,7 @@
 //! Typed conversion-journal model integration: frozen 0.2.0 scenarios
 //! through typed parse/validate/encode.
 //!
-//! Port of the Mojo-era `test_journal_producer` checks against the Rust
-//! journal model (`model::journal_event`, `model::journal_session`) and
+//! Checks the journal model (`model::journal_event`, `model::journal_session`) and
 //! capture boundary (`capture::journal_capture`), extended with the
 //! reader-ingest hook legs and equality against the carried
 //! `expected.json` / `report.json` scalars. Reducer aggregates (request

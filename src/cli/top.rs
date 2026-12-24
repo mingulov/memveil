@@ -718,7 +718,7 @@ enum TopOsArgs {
 
 /// Raw top parse failure: a printable usage error, or silence.
 ///
-/// `Silent` mirrors Mojo's escape-time raise: the diagnostic
+/// `Silent`: the diagnostic
 /// would embed non-UTF-8 bytes, so the run exits 1 printing
 /// nothing instead of lossy-decoding a misleading value.
 #[derive(Debug)]
@@ -756,7 +756,7 @@ fn is_live_flag_os(tok: &[u8]) -> bool {
 /// (`--interval`, `--long-lived-after`, unknown options)
 /// silence the run when they cannot decode. The `--device`
 /// value keeps its raw bytes: a non-UTF-8 filter parses and
-/// fails at the first block, exactly like Mojo. Error checks
+/// fails at the first block. Error checks
 /// run in [`parse_top_args`] order, so precedence matches;
 /// only a live run (which would collect through text words)
 /// returns [`TopOsArgs::Live`] instead of replaying.
@@ -910,8 +910,8 @@ fn parse_top_args_os(args: &[OsString]) -> Result<TopOsArgs, TopOsFail> {
             }
         } else {
             // An empty positional leaves the directory empty, so
-            // a later word still claims it — exactly like Mojo's
-            // `opts.dir != ""` rule and the &str parser above.
+            // a later word still claims it, exactly like the &str
+            // parser above.
             if !dir_os.is_empty() {
                 return Err(TopOsFail::Message(CliError {
                     message: "too many arguments".to_string(),
@@ -1078,8 +1078,8 @@ impl FilterWatch {
     /// Mark a device filter that cannot decode as UTF-8.
     ///
     /// A non-UTF-8 filter never resolves, so the warn echo would
-    /// be unescapable; Mojo blanks the echo instead of failing
-    /// the warn, then the block render raises and fails the run.
+    /// be unescapable: the warning blanks it and the block fails
+    /// the run.
     pub fn mark_device_unrenderable(&mut self) {
         self.unrenderable = true;
     }
@@ -1094,7 +1094,7 @@ impl FilterWatch {
     /// Empty without a filter, once the filter resolves, or once the
     /// run already warned. The warning is a stderr diagnostic, so it
     /// never fails the run. An unrenderable filter warns once with
-    /// a blanked echo, exactly like the Mojo latch.
+    /// a blanked echo.
     pub fn warn_for(&mut self, rep: &Report) -> String {
         if self.unrenderable {
             if self.warned {
@@ -1238,8 +1238,7 @@ fn snapshot_block<A: TopReducer>(
         let _ = write_stderr(&line);
     }
     if watch.device_unrenderable() {
-        // The Mojo block render raises on the undecodable
-        // filter after the warn: fail with no stdout.
+        // An undecodable filter matches nothing: fail with no stdout.
         return EXIT_INTERNAL;
     }
     match emit_report(
@@ -1908,8 +1907,7 @@ fn run_journal_replay(
 /// Stream one opened capture to periodic summaries; return the exit code.
 ///
 /// `device_unrenderable` carries a non-UTF-8 `--device` value past
-/// the open: the first block warns with a blanked echo and fails,
-/// exactly like the Mojo block render raise.
+/// the open: the first block warns with a blanked echo and fails.
 fn run_replay(reader: &mut CaptureReader, opts: &TopOptions, device_unrenderable: bool) -> i64 {
     if !opts.compare_at_ns.is_empty() {
         return compare_at::run(reader, &opts.compare_at_ns);
@@ -1966,9 +1964,8 @@ fn run_replay(reader: &mut CaptureReader, opts: &TopOptions, device_unrenderable
 ///
 /// The dispatcher routes here only when a word cannot decode
 /// (all-UTF-8 words run through [`run_top`], which owns the
-/// live signal guard): replay opens the raw directory like
-/// Mojo, while a live run keeps text words and stays a usage
-/// error, exactly as before.
+/// live signal guard): replay opens the raw directory,
+/// while a live run keeps text words and stays a usage error.
 pub fn run_top_os(args: &[OsString]) -> i64 {
     if args
         .iter()
@@ -2192,8 +2189,7 @@ fn drain<A: TopReducer>(
         let _ = write_stderr(&line);
     }
     if watch.device_unrenderable() {
-        // The Mojo block render raises on the undecodable
-        // filter after the warn: fail with no stdout.
+        // An undecodable filter matches nothing: fail with no stdout.
         return EXIT_INTERNAL;
     }
     diagnose_block(
@@ -2311,8 +2307,7 @@ fn finish_after_signal<A: TopReducer>(
         let _ = write_stderr(&line);
     }
     if watch.device_unrenderable() {
-        // The Mojo block render raises on the undecodable
-        // filter after the warn: fail with no stdout.
+        // An undecodable filter matches nothing: fail with no stdout.
         return EXIT_INTERNAL;
     }
     diagnose_block(
@@ -2766,7 +2761,7 @@ mod tests {
             _ => panic!("non-UTF-8 limit must fail as bad decimal"),
         }
         // A non-UTF-8 device parses: it fails at the first block,
-        // exactly like Mojo, not at parse time.
+        // not at parse time.
         match parse_top_args_os(&os(&[b"--device", b"\xff", b"d\xff"])) {
             Ok(TopOsArgs::Replay(got)) => {
                 assert!(got.opts.has_device);
@@ -2824,7 +2819,7 @@ mod tests {
 
     #[test]
     fn top_os_empty_positional_matches_str_parse() {
-        // Mojo keys its positional rule on `dir != ""`, so an
+        // An
         // empty word never claims the directory: option-only
         // lines read as missing, and a later word still takes it.
         for words in [
@@ -2875,9 +2870,8 @@ mod tests {
     #[test]
     fn top_unrenderable_device_warns_blank_then_fails() {
         // A non-UTF-8 filter warns once with a blanked echo and
-        // fails the first block with no stdout, exactly like the
-        // Mojo block render raise; event errors before the first
-        // block still win (pinned live against Mojo).
+        // fails the first block with no stdout; event errors before
+        // the first block still win.
         let opts = parse_top_args(&args(&["--device", "d", "capdir"])).expect("parses");
         let mut watch = FilterWatch::new(&opts);
         assert!(!watch.device_unrenderable());
@@ -2914,8 +2908,7 @@ mod tests {
     #[test]
     fn top_unrenderable_snapshot_block_fails_internal() {
         // The refresh path fails 1 after the warn without
-        // rendering or printing; the stderr line itself is
-        // pinned live against Mojo.
+        // rendering or printing.
         let opts = parse_top_args(&args(&["--device", "d", "capdir"])).expect("parses");
         let mut watch = FilterWatch::new(&opts);
         watch.mark_device_unrenderable();
@@ -4161,9 +4154,7 @@ mod tests {
     #[test]
     fn live_snapshot_failure_renders_wrapped() {
         // The tee bridge wraps typed snapshot failures as
-        // AnalysisError(message=...), matching Mojo's String(e)
-        // over the raised AnalysisError; consume stays bare
-        // because it raises only the generic error.
+        // AnalysisError(message=...); consume stays bare.
         let mut session = live_template("");
         session.window_end_ns = 100;
         let analyzer = TopLiveAnalyzer::new(session);
@@ -4174,9 +4165,7 @@ mod tests {
     #[test]
     fn consume_failure_renders_bare_message() {
         // The mappings reducer rejects executed copies without an
-        // observed measurement with a bare generic error (Mojo
-        // analysis/mappings.mojo consume raises Error, whose string
-        // form is the message alone), so top's consume arms print
+        // observed measurement with a bare message, so top's consume arms print
         // the message without the AnalysisError(...) wrapper the
         // finish arms use. No capture file can carry that violation
         // past the event parser, so the stub drives both real arms
@@ -4261,8 +4250,7 @@ mod tests {
         // The shared event parser rejects the violating line at read
         // time (the ported copy gate), so a capture file carrying
         // an unobserved copy fails the read with the exact bytes
-        // below (verified pre-cutover against the Mojo comparison
-        // binary). The consume arms themselves are pinned by
+        // below. The consume arms themselves are pinned by
         // consume_failure_renders_bare_message.
         let scratch = TestDir::create("memveil-top-consume").expect("scratch");
         if std::env::var("MEMVEIL_TOP_CHILD").is_ok() {
@@ -4283,15 +4271,11 @@ mod tests {
             // The shared event parser rejects the violating line at
             // read time (the ported copy gate), so the consume arm
             // is unreachable from any capture file: the read fails
-            // with these exact bytes (verified pre-cutover against
-            // the Mojo comparison binary).
+            // with these exact bytes.
             assert_eq!(rc, crate::cli::report::EXIT_INVALID);
             let want = "memveil top: cannot read capture: line 1: ValidationError(what=copy.source.measurement, message=executed copies require observed measurement)\n";
             assert_eq!(read_scratch(&err_path), want);
             assert_eq!(read_scratch(&out), "");
-            // Cutover: the Mojo-control arm retired with the Mojo
-            // binary (no comparison target exists); the Rust
-            // assertions above carry this case.
             return;
         }
         run_child("unobserved_copy_rejected_at_read", &scratch);

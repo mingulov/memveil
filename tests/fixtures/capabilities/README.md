@@ -8,9 +8,7 @@ becomes `<fixture>` + `P`, plus a `meta.txt` header with
 An optional `cpuid.txt` holds the CPUID leaves the fixture CPU answers, one
 `leaf=eax,ebx,ecx,edx` per line in 8-digit lowercase hex; a fixture never reads
 the real CPU, so without the file every leaf is absent.
-Live-shaped fixtures can be seeded with
-`tools/probe-inventory --emit-fixture`; the committed trees below
-are built by `gen-fixtures.sh` for determinism. Rerunning it
+The trees below are built by `gen-fixtures.sh`. Rerunning it
 reproduces the evidence and manifest files byte for byte.
 
 No fixture content is a recorded kernel signature. The
@@ -36,7 +34,6 @@ flag tokens.
 | `missing-btf/` | ordinary without the BTF file |
 | `denied-tracepoint/` | format file held but meta-denied |
 | `denied-guest-node/` | sev-guest marker held but meta-denied |
-| `oversized-format/` | 131073-byte format file, past the 128 KiB read cap |
 | `conflicting-flags-sev-tdx/` | sev-guest node with `sev sev_snp tdx_guest` flags |
 | `conflicting-flags-tdx-sev/` | tdx_guest node with `sev tdx_guest` flags |
 | `snp-device-6.1/` | release 6.1.0, sev-guest node and platform device, no `sev` flags, no vmpl |

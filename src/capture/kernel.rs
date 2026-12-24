@@ -220,7 +220,7 @@ pub fn join_op_message(acc: &str, channel: i64, message: &str) -> String {
 }
 
 /// Accumulate one failed rollback step: `; rollback ch{j}: msg`
-/// (Mojo taxonomy; distinct from the plain channel tag so a failed
+/// (distinct from the plain channel tag so a failed
 /// rollback never reads as the original attach failure).
 fn rollback_piece(message: &str, channel: i64, detail: &str) -> String {
     format!("{message}; rollback ch{channel}: {detail}")
@@ -736,14 +736,13 @@ pub fn fb_valid(vals: &[u64]) -> bool {
 }
 
 /// Detail text for a failed fallback-counter read: the channel tag
-/// keeps the `fallback: ` infix (Mojo taxonomy).
+/// keeps the `fallback: ` infix.
 fn fb_read_detail(message: &str) -> String {
     format!("ch2 fallback: {message}")
 }
 
 /// Detail text for invalid fallback counters: the flag reason (or the
-/// short-read marker) joins the channel tag directly, with no infix
-/// (Mojo taxonomy).
+/// short-read marker) joins the channel tag directly, with no infix.
 fn fb_invalid_detail(vals: &[u64]) -> String {
     let reason = if vals.len() == 3 {
         fb_flag_reason(vals[2])
@@ -1915,9 +1914,6 @@ impl KernelSource for AyaKernel {
         // Checked sums fail the read closed on overflow instead of trapping:
         // any wrap breaks the collector identities and fails the run
         // closed, never silently.
-        // Deviation: Mojo traps on these sums; Rust fails the read
-        // closed per project precedent (loud, fail-closed, never a
-        // silent wrapped total).
         let mut received = 0u64;
         let mut delivered = 0u64;
         let mut staged = 0u64;
@@ -2014,7 +2010,6 @@ impl KernelSource for AyaKernel {
     fn recursion_misses(&mut self) -> MissOut {
         let m0 = self.ch0.misses();
         if !m0.ok {
-            // Mojo tags the attempt-misses failure with "ch0 ".
             return MissOut {
                 ok: false,
                 message: format!("ch0 {}", m0.message),
@@ -2035,7 +2030,7 @@ impl KernelSource for AyaKernel {
             if !lc.ok {
                 // Detail failures keep ok:true: the attempt count
                 // stays known and the collector voids only the
-                // detail side (Mojo parity).
+                // detail side.
                 return MissOut {
                     ok: true,
                     message: String::new(),
@@ -2798,8 +2793,7 @@ mod tests {
         // refusal is userspace, so it holds on every privilege;
         // pre-fix the replay proceeded to the loader (EPERM
         // unprivileged).
-        let path = crate::platform::test_support::repo_root().join("tests/fixtures/elf/badmap.o");
-        let elf = std::fs::read(&path).expect("read badmap.o fixture");
+        let elf = crate::platform::test_support::elf_fixture("badmap.o");
         assert_eq!(load_errno(&elf, Some(Channel::Attempt)), None);
     }
 
@@ -2876,7 +2870,7 @@ mod tests {
         assert_eq!(kernel.map_info_at(9, "mv_counts").message, "bad channel");
         assert!(!kernel.install_offsets(&[0u8; 24]).ok);
         assert_eq!(kernel.set_copy_armed(true).message, "session not open");
-        // Bare any-open guards, mirroring the Mojo taxonomy.
+        // Every call refuses while no session is open.
         assert!(!kernel.load().ok);
         assert_eq!(kernel.load().message, "session not open");
         assert!(!kernel.map_info("mv_counts").ok);
@@ -3166,7 +3160,7 @@ mod tests {
         // Live-path regression: a lifecycle detail failure voids
         // only the detail side (ok:true + detail_error), so the
         // collector keeps the exact attempt aggregate instead of
-        // voiding it with an empty reason (Mojo parity).
+        // voiding it with an empty reason.
         // Fresh embedded lifecycle bytes: the checked-in
         // lc-ok.o predates the release probe and correctly
         // refuses open under the exact section gate.
@@ -3255,8 +3249,7 @@ mod tests {
 
     #[test]
     fn ch0_misses_failure_carries_channel_tag() {
-        // Mojo tags the attempt-misses failure ("ch0 " prefix,
-        // zero count); the bare message below the tag pins it.
+        // The attempt-misses failure names its channel and counts zero.
         let mut kernel = AyaKernel::new(vec![1, 2, 3], "mv_attempts", "p", "s", "e");
         let m = kernel.recursion_misses();
         assert!(!m.ok);
@@ -3266,7 +3259,7 @@ mod tests {
     }
 
     #[test]
-    fn fb_detail_strings_match_mojo_taxonomy() {
+    fn fb_detail_strings_name_the_fallback() {
         // A failed fallback read keeps the `fallback: ` infix;
         // invalid counters join the flag reason (or the
         // short-read marker) to the tag directly.
@@ -3285,7 +3278,7 @@ mod tests {
     #[test]
     fn rollback_piece_names_rollback_channel() {
         // Attach rollback joins "; rollback ch{j}: msg", not the
-        // plain channel tag (Mojo taxonomy).
+        // plain channel tag.
         assert_eq!(
             rollback_piece("ch0 boom", 2, "gone"),
             "ch0 boom; rollback ch2: gone"

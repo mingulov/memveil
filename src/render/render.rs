@@ -33,8 +33,7 @@ pub fn render(rep: &Report, format: &str, device_filter: &str) -> Result<String,
         });
     }
     // The Rust renderers are infallible by construction, so there is
-    // no inner failure to wrap; the unknown-format error above keeps
-    // the Mojo dispatch contract.
+    // no inner failure to wrap.
     Ok(match format {
         "json" => render_json(rep, device_filter),
         "markdown" => render_markdown(rep, device_filter),

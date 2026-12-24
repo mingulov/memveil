@@ -439,7 +439,7 @@ fn help_flag_wins_anywhere() {
 
 #[test]
 fn help_bytes_pinned_rust() {
-    // Pinned Rust reality (no Mojo oracle): every --help plus
+    // Every --help plus
     // --version byte-pinned. Help prose describes the shipped
     // product (embedded objects, explicit-only
     // minting); any wording change re-pins here deliberately.

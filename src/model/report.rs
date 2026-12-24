@@ -250,7 +250,7 @@ impl Verdict {
 ///
 /// Division-first form: the exact floor without multiplying the
 /// full count by 10000.
-/// Deviation: Mojo traps on u64 overflow here; Rust computes the exact ratio in u128.
+/// u128, because the sum can pass u64.
 fn loss_ratio_bps(known_lost: u128, delivered: u64) -> i64 {
     let total = known_lost + delivered as u128;
     if total == 0 {
@@ -301,7 +301,7 @@ pub fn verdict_for_counts(
     terminal_lost: u64,
     delivered: u64,
 ) -> Verdict {
-    // Deviation: Mojo traps when loss legs sum past u64::MAX; Rust accumulates exactly in u128.
+    // u128: the two losses can sum past u64::MAX.
     let known_lost = detail_lost as u128 + terminal_lost as u128;
     let all_known = detail_loss_known && terminal_loss_known;
     let any_partial = detail_partial || terminal_partial;
@@ -625,8 +625,7 @@ mod tests {
 
     #[test]
     fn verdict_huge_counts_exact() {
-        // u128 intermediates report the exact ratio where Mojo
-        // traps. Expected values are floor(known*10000/total).
+        // The ratio stays exact past u64. Expected values are floor(known*10000/total).
         let v = counts(true, true, u64::MAX, true, false, true, 0, 1);
         assert_eq!(v.name, "partial_known_loss");
         assert_eq!(v.loss_ratio_bps, 9999);

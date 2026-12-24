@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tarball gate port: layout, manifest, loader, and gap behaviors.
 //!
-//! Ports `tests/package/test_release_runtime.py` to run against
-//! the Rust-built owner bundle, adjusting only for the known
-//! deltas: no `libbpf_mojo.so.1` (the Aya loader links
-//! statically), the shipped `.bpf.o` files are inspection
-//! copies of the embedded Aya objects, the program is one static
-//! executable, and provenance binds the Cargo lockfiles instead
-//! of the pixi lock.
+//! The shipped `.bpf.o` files are inspection copies of the embedded
+//! objects, the program is one static executable, and provenance binds
+//! the Cargo lockfiles.
 
 #[path = "package_helpers/mod.rs"]
 mod package_helpers;
@@ -121,7 +117,7 @@ fn tarball_layout() {
             "bundle lacks examples/policies/{name}"
         );
     }
-    // Known deltas: no bridge, no conda/pixi runtime, no Mojo texts.
+    // No library files beside the static program.
     let mut bridge = Vec::new();
     let mut stack = vec![set.bundle.clone()];
     while let Some(dir) = stack.pop() {
@@ -2348,7 +2344,7 @@ fn notices_cover_closure() {
     );
     assert!(
         !text.contains("pixi") && !text.contains("libbpf_mojo"),
-        "Mojo-tree notices leaked"
+        "notices of parts that are not shipped"
     );
 }
 

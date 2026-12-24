@@ -6,7 +6,7 @@ name: portable candidate
 on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
-    branches: [main, develop/040-rc-integration]
+    branches: [main]
 
 # A close (including a merge) joins the same PR group and skips all jobs.
 concurrency:

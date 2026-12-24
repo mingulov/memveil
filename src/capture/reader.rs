@@ -1485,7 +1485,7 @@ mod tests {
 
     #[test]
     fn reader_scanner_errors_carry_byte_offsets() {
-        // Pinned against the Mojo reader: structural failures render
+        // Structural failures render
         // the scanner byte offset, not just the line number.
         let dir = fixture("interior-corrupt");
         let mut r = read_capture(&dir, false, default_limits()).expect("open");
