@@ -11,6 +11,11 @@ Inside:
   new advisory only warns in a pull request, package lists of other vendors are
   not read, and downloads are tried again. Every lock file is checked, and only
   listed crates may have a build script.
+- The eBPF programs load also when a newer compiler builds them, and a virtio queue
+  whose creation ends with an error pointer counts as failed.
+- On every change CI compares the numbers of `memveil shared` with a kernel module
+  that shares memory itself, on two kernels, and checks how many probe programs
+  load on RHEL 9 and 10 kernels, 6.1 and 7.4 too.
 
 ## 0.6.1
 
