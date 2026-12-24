@@ -86,6 +86,53 @@ def canon_sample(sample):
                canon_quality(sample['quality'])))
 
 
+def canon_fields(value, order, write=lambda key, item: canon_opt_str(item)):
+    require(set(value) == {*order}, 'sealed member set')
+    return '{%s}' % ','.join('"%s":%s' % (key, write(key, value[key]))
+                             for key in order)
+
+
+def canon_shared_range(shared):
+    def write(key, item):
+        if key in ('opened', 'last_return') and item is not None:
+            return canon_fields(item, ('entry_ns', 'exit_ns'),
+                                lambda _, time: canon_u64(time))
+        if key == 'sharer' and item is not None:
+            return canon_fields(item, ('function', 'module',
+                                       'module_loaded_at_end', 'reason'))
+        return canon_opt_str(item)
+    return canon_fields(shared, ('range_id', 'pages', 'returned_pages',
+                                 'failed_pages', 'opened', 'last_return',
+                                 'sharer'), write)
+
+
+def canon_sharing(sharing):
+    def write(key, item):
+        if key == 'complete':
+            return 'true' if item else 'false'
+        if key == 'ranges':
+            return '[%s]' % ','.join(canon_shared_range(one) for one in item)
+        return canon_opt_str(item)
+    return canon_fields(sharing, ('complete', 'reason', 'ranges',
+                                  'shared_pages', 'returned_pages',
+                                  'returned_unseen_pages',
+                                  'failed_unseen_pages', 'crosscheck',
+                                  'crosscheck_reason', 'crosscheck_pages'),
+                        write)
+
+
+def canon_guest_facts(facts):
+    def write(key, item):
+        if key == 'options' and item is not None:
+            return canon_fields(item, ('swiotlb', 'mem_encrypt', 'iommu',
+                                       'kexec_load_disabled'))
+        if key in ('modules', 'device_types') and item is not None:
+            return '[%s]' % ','.join(canon_str(name) for name in item)
+        return canon_opt_str(item)
+    return canon_fields(facts, ('cpu_family', 'hypervisor', 'ram_class_gib',
+                                'options', 'modules', 'device_types'), write)
+
+
 JOURNAL_COUNTER_ORDER = ('entries', 'exits', 'matched_results',
                          'unmatched_exits', 'censored',
                          'operation_exhaustion', 'nesting_exhaustion',
@@ -174,7 +221,8 @@ def canonical_commitment_v3(session):
     canonical decimals: finalization, terminal settlement,
     the session terminal channel, the eight capability
     profile bindings, full coverage rows, samples, and
-    objects (explicit empty arrays when absent), the mixed
+    objects (explicit empty arrays when absent), the sharing
+    and guest facts blocks (left out when absent), the mixed
     journal block (explicit null when absent), window
     bounds, the event digest, the session detail channel,
     the baseline cut (explicit null when absent), the
@@ -192,6 +240,10 @@ def canonical_commitment_v3(session):
                        for sample in exposure.get('baseline_samples', []))
     objects = ','.join(canon_object(object)
                        for object in exposure.get('objects', []))
+    blocks = ''.join(',"%s":%s' % (name, write(exposure[name]))
+                     for name, write in (('sharing', canon_sharing),
+                                         ('guest_facts', canon_guest_facts))
+                     if name in exposure)
     journal = session.get('journal')
     sealed_journal = 'null' if journal is None else canon_journal(journal)
     events = capture['integrity']['events_sha256'] if 'integrity' in capture else ''
@@ -201,7 +253,7 @@ def canonical_commitment_v3(session):
             '"stop":{"outcome":%s,"admission_closed":%s,'
             '"quiescence_observed":%s},"terminal":%s,'
             '"caps":[%s],"sources":[%s],"samples":[%s],'
-            '"objects":[%s],"journal":%s,'
+            '"objects":[%s]%s,"journal":%s,'
             '"window":[%s,%s],"events":%s,"detail":%s,"baseline":%s,'
             '"session_id":%s,"schema_version":%s}'
             % ('true' if capture['finalized'] else 'false',
@@ -210,7 +262,7 @@ def canonical_commitment_v3(session):
                'true' if stop['quiescence_observed'] else 'false',
                terminal,
                caps, sources, samples,
-               objects, sealed_journal,
+               objects, blocks, sealed_journal,
                canon_u64(capture['window']['start_ns']),
                canon_u64(capture['window']['end_ns']),
                canon_str(events),

@@ -17,6 +17,7 @@ from report_oracle import canonical_commitment_v4, commitment_status
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
 from support.dev_input import binary
+from support.seal import commit
 BIN = binary(str(ROOT / 'build/memveil'))
 
 
@@ -52,7 +53,57 @@ def authored_workload_boundary():
     return session
 
 
+SHARING = {
+    'complete': False, 'reason': 'records-lost',
+    'ranges': [
+        {'range_id': 'r-1', 'pages': '512', 'returned_pages': '512', 'failed_pages': '0',
+         'opened': {'entry_ns': '0', 'exit_ns': '9007199254740993'},
+         'last_return': {'entry_ns': '9007199254740994', 'exit_ns': '9007199254740995'},
+         'sharer': {'function': 'planted_share', 'module': 'planted_mod',
+                    'module_loaded_at_end': True, 'reason': 'named'}},
+        {'range_id': 'r-2', 'pages': '3', 'returned_pages': '0', 'failed_pages': '1',
+         'opened': {'entry_ns': '7', 'exit_ns': '8'}, 'last_return': None, 'sharer': None}],
+    'shared_pages': '515', 'returned_pages': '512', 'returned_unseen_pages': '4',
+    'failed_unseen_pages': '5', 'crosscheck': 'differs',
+    'crosscheck_reason': 'compared', 'crosscheck_pages': '-6'}
+GUEST_FACTS = {
+    'cpu_family': 'AuthenticAMD-25', 'hypervisor': None, 'ram_class_gib': '8',
+    'options': {'swiotlb': 'force', 'mem_encrypt': 'not-set', 'iommu': 'pt',
+                'kexec_load_disabled': '0'},
+    'modules': ['planted_mod', 'virtio_net'], 'device_types': None}
+
+
 class OracleTests(unittest.TestCase):
+    def test_oracle_and_program_seal_sharing_and_guest_facts_alike(self):
+        source = ROOT / 'tests/fixtures/reader/lifetimes-combined-040-a'
+        plain = json.loads((source / 'session.json').read_text())
+        for blocks in ({'sharing': SHARING}, {'guest_facts': GUEST_FACTS},
+                       {'sharing': SHARING, 'guest_facts': GUEST_FACTS}):
+            session = copy.deepcopy(plain)
+            session['exposure'].update(copy.deepcopy(blocks))
+            self.assertTrue(commit(session), 'the program seals it')
+            self.assertEqual(commitment_status(session), 'verified')
+            with tempfile.TemporaryDirectory() as tmp:
+                shutil.copy(source / 'events.ndjson', tmp)
+                (Path(tmp) / 'session.json').write_text(json.dumps(session))
+                proc = subprocess.run([BIN, 'report', tmp], capture_output=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+            for name, field, value in (('sharing', 'returned_pages', '511'),
+                                       ('sharing', 'complete', True),
+                                       ('guest_facts', 'hypervisor', 'kvm'),
+                                       ('guest_facts', 'modules', ['virtio_net'])):
+                if name not in blocks:
+                    continue
+                tamper = copy.deepcopy(session)
+                tamper['exposure'][name][field] = value
+                with self.assertRaisesRegex(ValueError, 'commitment digest'):
+                    commitment_status(tamper)
+            for name in blocks:
+                tamper = copy.deepcopy(session)
+                del tamper['exposure'][name]
+                with self.assertRaisesRegex(ValueError, 'commitment digest'):
+                    commitment_status(tamper)
+
     def test_v4_oracle_binds_workload_evidence_without_promoting_synthetic(self):
         session = authored_workload_boundary()
         operative = canonical_commitment_v4(session)

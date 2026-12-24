@@ -9567,3 +9567,19 @@ def test_idle_edge_rejects_unknown_or_invalid_counts(value):
     samples = [(0, {"tp": value}), (10 ** 12, {"tp": value})]
     with pytest.raises(km.OracleError):
         km.bracket_oracle(samples, 1, 10 ** 12)
+
+
+@pytest.mark.parametrize("half", [guest, scguest])
+def test_an_unreadable_profile_ends_the_guest_with_its_reason(
+        tmp_path, monkeypatch, half):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "profiles").mkdir()
+    (tmp_path / "profiles" / "one.json").write_text("{}")
+    out = tmp_path / "out"
+    out.mkdir()
+    monkeypatch.setattr(half, "_OUT", str(out))
+    monkeypatch.setattr(half, "copy_out", lambda: None)
+    with pytest.raises(SystemExit) as end:
+        half.shipped_profiles(km, str(tmp_path / "bin" / "memveil"))
+    assert end.value.code == 1
+    assert "shipped profiles unreadable" in (out / "FAIL.txt").read_text()

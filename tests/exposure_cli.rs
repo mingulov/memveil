@@ -2662,6 +2662,27 @@ fn report_policy_recovered_finding_exit4_both_modes() {
     }
 }
 
+// A recording with a journal has lines that the policy verifier does not
+// know, so a policy is refused and nothing is claimed.
+#[test]
+fn report_policy_refuses_a_recording_with_journal_lines() {
+    let dir = repo_root().join("tests/fixtures/reader/lifetimes-combined-040-a");
+    let events = std::fs::read_to_string(dir.join("events.ndjson")).expect("events");
+    assert!(events.contains("\"schema_version\":\"0.2.0\""));
+    let policy = write_policy("pc-journal-lines", &violates_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &[]));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("cannot evaluate policy: snapshot unverified: records cannot bind"),
+        "{stderr}"
+    );
+    // The recording itself is good.
+    let plain = run_report(&[dir.to_string_lossy().into_owned()]);
+    assert_eq!(plain.status.code(), Some(0));
+}
+
 // Combined strict seeded violation pins exit 5 `violates`:
 // the policy leg wins the combined exit composition, and the
 // JSON envelope proves both documents rendered.

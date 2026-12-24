@@ -29,8 +29,8 @@ pub const RESIDUAL_DIR: u8 = 2;
 
 /// One writer failure: `kind` routes the collector decision.
 ///
-/// Kinds: exists (output present), not usable (not ours), budget (range), io (create/stat failure),
-/// refused (size gate, no write attempted), append_failed (attempted append
+/// Kinds: exists (output present), not usable (not ours), budget (range),
+/// io (create/stat failure), refused (size gate, no write attempted), append_failed (attempted append
 /// failed; prefix recovered), fatal (unrecoverable mid-append), misuse (use
 /// after finalize/close).
 ///
@@ -2504,6 +2504,40 @@ mod tests {
         assert!(err.message.contains("replaced"), "{}", err.message);
         assert_eq!(read_bytes(&target.join("checkpoint.json")), b"FOREIGN\n");
         assert!(!target.join("checkpoint.json.tmp").exists());
+    }
+
+    #[test]
+    fn checkpoint_refuses_a_foreign_staging_file_and_keeps_it() {
+        let tmp = scratch();
+        let target = tmp.path().join("cap");
+        let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
+        w.append(&line(0x41, 100)).expect("append");
+        w.checkpoint(b"one").expect("ckpt1");
+        let staging = target.join("checkpoint.json.tmp");
+        let outside = tmp.path().join("outside");
+        std::fs::write(&outside, b"OUTSIDE\n").expect("outside");
+        for link in [false, true] {
+            if link {
+                std::os::unix::fs::symlink(&outside, &staging).expect("link");
+            } else {
+                std::fs::write(&staging, b"FOREIGN\n").expect("plant");
+            }
+            let err = w.checkpoint(b"two").unwrap_err();
+            assert_eq!(err.kind, "io", "{}", err.message);
+            assert!(err.message.contains("tmp create"), "{}", err.message);
+            let meta = std::fs::symlink_metadata(&staging).expect("kept");
+            assert_eq!(meta.file_type().is_symlink(), link);
+            if !link {
+                assert_eq!(read_bytes(&staging), b"FOREIGN\n");
+            }
+            assert_eq!(read_bytes(&outside), b"OUTSIDE\n");
+            assert_eq!(read_bytes(&target.join("checkpoint.json")), b"one");
+            std::fs::remove_file(&staging).expect("unplant");
+        }
+        // The writer is not harmed: the next checkpoint works.
+        w.checkpoint(b"three").expect("ckpt3");
+        assert_eq!(read_bytes(&target.join("checkpoint.json")), b"three");
+        assert!(!staging.exists());
     }
 
     #[test]

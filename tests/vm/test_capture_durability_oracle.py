@@ -897,6 +897,19 @@ class HostBindingTests(unittest.TestCase):
                 self.assertIn(line, out.getvalue())
                 self.assertEqual('(exit 4)' in line, code == 4)
 
+    def test_an_unarmed_gate_is_a_skip_not_a_pass(self):
+        env = {name: value for name, value in os.environ.items()
+               if not name.startswith('MEMVEIL_VM_')}
+        for gate, args in (('capture_durability.py', []),
+                           ('test_collector_sigkill.py', ['NoSuchCase']),
+                           ('test_collector_sigkill.py', ['SigkillSelfTests.test_host_verify_accepts_mock_evidence'])):
+            proc = subprocess.run([sys.executable, str(Path(__file__).with_name(gate)), *args],
+                                  env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True)
+            with self.subTest(gate=gate, args=args):
+                self.assertEqual(proc.returncode, 1 if 'NoSuchCase' in args else 77)
+                self.assertEqual('SKIP' in proc.stdout, 'NoSuchCase' not in args)
+
     def test_unreadable_program_is_refused_before_boot(self):
         import capture_durability
         for data in (b'', b'#!/bin/sh\n', fake_program()[:70], b'\x7fELF\x01' + bytes(99)):

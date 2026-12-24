@@ -84,7 +84,13 @@ pub const ACCEPTED_SESSION_VERSIONS: [&str; 5] = [
 /// True when the sealed-snapshot verifier admits this version:
 /// every accepted version except the journal family.
 pub fn is_sealed_snapshot_version(version: &str) -> bool {
-    ACCEPTED_SESSION_VERSIONS.contains(&version) && version != JOURNAL_SCHEMA_VERSION
+    ACCEPTED_SESSION_VERSIONS.contains(&version) && has_commitment(version)
+}
+
+/// True when a session of this version has a metadata commitment. A
+/// journal-only one chains through event integrity alone.
+pub fn has_commitment(version: &str) -> bool {
+    version != JOURNAL_SCHEMA_VERSION
 }
 /// Frozen product name echoed into every session document.
 pub(crate) const PRODUCT_NAME: &str = "memveil";
@@ -2757,15 +2763,14 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
     if !has_integrity {
         return Err(ValidationError::new("capture.integrity", "missing"));
     }
-    // Journal-only captures chain through event integrity alone.
-    let journal_only = out_version == JOURNAL_SCHEMA_VERSION;
-    if out.has_commitment && journal_only {
+    let committed = has_commitment(&out_version);
+    if out.has_commitment && !committed {
         return Err(ValidationError::new(
             "capture.commitment",
             "not part of schema 0.2.0",
         ));
     }
-    if !out.has_commitment && !journal_only {
+    if !out.has_commitment && committed {
         return Err(ValidationError::new(
             "capture.commitment",
             COMMITMENT_MISSING,
@@ -2832,7 +2837,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             ));
         }
     } else {
-        if journal_only != out.has_journal {
+        if committed == out.has_journal {
             return Err(ValidationError::new("journal", "requires schema 0.2.0"));
         }
         if (out_version == SESSION_SCHEMA_VERSION_EXPOSURE) != out.has_exposure {
