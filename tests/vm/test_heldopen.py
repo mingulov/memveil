@@ -627,7 +627,8 @@ def build_vng_argv(flight, export, exec_str):
     check_shell_inert_path(export, "export path")
     validate_vng_token(core.VNG_TAG, "kernel selector")
     return flight["prefix"] + ["--run", core.VNG_TAG, "-m",
-                               "6G", "--append",
+                               "6G", "--disable-microvm",
+                               "--append",
                                "swiotlb=force", "--verbose",
                                "--rwdir=/tmp/export=%s"
                                % (export,),
@@ -658,8 +659,8 @@ def self_test_green_selector():
                argv[at + 1] == "v7.0.14"
                == core.VNG_TAG,
                " ".join(argv)) and ok
-    ok = check("selector-microvm",
-               "--disable-microvm" not in argv
+    ok = check("selector-full-machine",
+               "--disable-microvm" in argv
                and "--network" not in argv
                and "--verbose" in argv,
                " ".join(argv)) and ok

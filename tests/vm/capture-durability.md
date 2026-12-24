@@ -26,6 +26,9 @@ claim. The absent-row binding is explicitly weaker than a direct config match:
 an image digest proves image identity, not the exact build config.
 
 Build the test adapter with `python3 tests/cli/prepare_capture_failures.py`.
+The adapter is preloaded, so the candidate must be dynamically linked: a
+static executable, such as the packaged one, ignores it and the checkpoint
+case never reaches its boundary.
 Then supply exact candidate inputs and an absent evidence directory:
 
 ```sh

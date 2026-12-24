@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Every locked runner and oracle version must pass before boot."""
+import ast
 import importlib.machinery
 import importlib.util
 import json
@@ -231,3 +232,46 @@ def test_every_guest_starter_closes_stdin(name, tmp_path,
     assert len(calls) == 1
     assert calls[0][0][0] == "vng"
     assert calls[0][1].get("stdin") == subprocess.DEVNULL
+
+
+def _guest_starters():
+    """Functions with a vng command that runs something in a guest."""
+    root = HERE.parent.parent
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "tests", "tools"],
+        capture_output=True, text=True, check=True).stdout.split()
+    for name in listed:
+        try:
+            text = (root / name).read_text()
+            known = "--exec" in text or "--memory" in text
+            tree = ast.parse(text if known else "")
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef,
+                                     ast.AsyncFunctionDef)):
+                continue
+            words = {item.value for item in ast.walk(node)
+                     if isinstance(item, ast.Constant)}
+            if node.name != "_guest_starters" and (
+                    "--exec" in words
+                    or {"-r", "--memory"} <= words):
+                yield name, node.name, words
+
+
+def test_every_guest_starter_boots_a_full_machine():
+    # The microvm machine of qemu 11.1 does not boot a guest with 2G.
+    found = {(name, function): "--disable-microvm" in words
+             for name, function, words in _guest_starters()}
+    assert {name for name, _ in found} >= {
+        "tests/vm/" + name for name in (
+            "capture_durability.py", "disk_ciphers.py",
+            "live_campaign.py", "test_attempt_capture.py",
+            "test_battery.py", "test_collector_sigkill.py",
+            "test_faults.py", "test_heldopen.py",
+            "test_late_attach.py", "test_lateattach.py",
+            "test_output_stall.py", "test_peer_oracle.py",
+            "test_stress_consumer.py", "vm_boot.py")
+    } | {"tools/kernel-matrix", "tools/vm-probe-load",
+         "tools/vm-sweep"}
+    assert [key for key, full in found.items() if not full] == []

@@ -87,7 +87,7 @@ GUEST_RING_BYTES = 2 << 20
 # COMMAND_LINE_SIZE of 2048. Past that the kernel
 # truncates the exec and the guest hangs silently, so the
 # runner refuses pre-boot instead. Dry-run measurements
-# of this runner's boot shape (vng 1.42, microvm,
+# of this runner's boot shape (vng 1.42, full machine,
 # --run v7.0.14, -m 6G, --append swiotlb=force, --rwdir
 # export) put the fixed overhead at 692 chars quiet and
 # 669 with verbose console capture, constant across
@@ -4282,7 +4282,8 @@ def self_test_console_capture(tmp):
                "--verbose" in tagged and "--verbose" in bare
                and tagged[-2:] == ["--exec", "exec payload"]
                and "v7.0.14" in tagged
-               and "--disable-microvm" not in tagged,
+               and "--disable-microvm" in tagged
+               and "--disable-microvm" in bare,
                " ".join(tagged[-6:])) and ok
     boot = os.path.join(tmp, "mock-boot")
     export = os.path.join(boot, "export")
@@ -4928,7 +4929,7 @@ def build_vng_argv(flight, export, exec_str, kver):
     cmd = flight["prefix"] + ["--run"]
     if kver:
         cmd += [kver]
-    cmd += ["-m", "6G",
+    cmd += ["-m", "6G", "--disable-microvm",
             "--append", GUEST_APPEND, "--verbose",
             "--rwdir=/tmp/export=%s" % (export,),
             "--exec", exec_str]
