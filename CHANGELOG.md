@@ -13,9 +13,13 @@ Recording:
   block the stop signals.
 - `stop.open_mappings` counts one level: bounce allocations when their channel ran,
   else DMA calls.
+- The memory check of `doctor` counts the maps of the built-in programs.
 
 Removed:
 
+- The options `--object`, `--lc-object` and `--cp-object`, the reason code
+  `object-missing`, and the comparison of a program file's hash and ring size
+  with a profile.
 - The source `shared-buffers` (DMA-BUF lifetimes): its probes, profiles, example
   and the question `dma-buf-handoff`.
 - The source `host-interfaces` (TDX, Hyper-V VMBus, GHCB): its probes, options,

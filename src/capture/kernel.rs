@@ -2159,6 +2159,7 @@ mod tests {
     };
     use super::{KernelSource, LifecycleProgs, PollOut};
     use crate::bpf::{Channel, Frame, SessionError};
+    use crate::platform::runtime::object;
 
     struct ScriptPoller {
         outs: Vec<PollOut>,
@@ -2804,7 +2805,7 @@ mod tests {
         // root loads outright and yields nothing.
         // SAFETY: pure id query.
         assert_ne!(unsafe { libc::geteuid() }, 0, "run this as a normal user");
-        let elf = crate::platform::runtime::embedded_object("attempt").expect("embedded attempt");
+        let elf = object::ATTEMPT;
         assert_eq!(load_errno(elf, Some(Channel::Attempt)), Some(1));
     }
 
@@ -2959,9 +2960,7 @@ mod tests {
     fn load_eperm_unprivileged() {
         // Loading the shipped object without privilege fails with the EPERM code.
         assert_ne!(unsafe { libc::geteuid() }, 0, "run this as a normal user");
-        let elf = crate::platform::runtime::embedded_object("attempt")
-            .expect("embedded attempt")
-            .to_vec();
+        let elf = object::ATTEMPT.to_vec();
         let mut kernel = AyaKernel::new(
             elf,
             "mv_attempts",
@@ -3161,12 +3160,7 @@ mod tests {
         // only the detail side (ok:true + detail_error), so the
         // collector keeps the exact attempt aggregate instead of
         // voiding it with an empty reason.
-        // Fresh embedded lifecycle bytes: the checked-in
-        // lc-ok.o predates the release probe and correctly
-        // refuses open under the exact section gate.
-        let lc = crate::platform::runtime::embedded_object("lifecycle")
-            .expect("embedded lifecycle")
-            .to_vec();
+        let lc = object::LIFECYCLE.to_vec();
         let mut kernel = AyaKernel::with_channels(
             elf_fixture("ok.o"),
             "swiotlb",
@@ -3193,12 +3187,7 @@ mod tests {
         // Same ladder through misses_lifecycle: unidentifiable
         // programs (here: zero known fds) report the detail
         // cause with ok:true.
-        // Fresh embedded lifecycle bytes: the checked-in
-        // lc-ok.o predates the release probe and correctly
-        // refuses open under the exact section gate.
-        let lc = crate::platform::runtime::embedded_object("lifecycle")
-            .expect("embedded lifecycle")
-            .to_vec();
+        let lc = object::LIFECYCLE.to_vec();
         let mut kernel = AyaKernel::with_channels(
             elf_fixture("ok.o"),
             "swiotlb",
@@ -3291,8 +3280,8 @@ mod tests {
         // Live-path regression for the invalid-fallback arm:
         // poisoned fallback flags report ok:true with the
         // infix-free detail string through a real load/attach.
-        let attempt = crate::platform::runtime::embedded_object("attempt").expect("embedded");
-        let copy = crate::platform::runtime::embedded_object("copy").expect("embedded");
+        let attempt = object::ATTEMPT;
+        let copy = object::COPY;
         let mut kernel = AyaKernel::with_channels(
             attempt.to_vec(),
             "swiotlb",
@@ -3335,14 +3324,13 @@ mod tests {
         // table afterwards (pre-fix it stayed zeroed and every
         // firing was refused). Needs root + loadable BPF here.
         use memveil_ebpf_common::{MV_COPY_OFFS_MAGIC, MV_COPY_OFFS_VERSION};
-        let runtime = crate::platform::runtime::embedded_object;
         let mut kernel = AyaKernel::with_channels(
-            runtime("attempt").expect("embedded").to_vec(),
+            object::ATTEMPT.to_vec(),
             "swiotlb",
             "swiotlb_bounced",
             Vec::new(),
             false,
-            runtime("copy").expect("embedded").to_vec(),
+            object::COPY.to_vec(),
             true,
         );
         assert!(kernel.open_session().ok && kernel.load().ok);
@@ -3368,14 +3356,13 @@ mod tests {
     #[test]
     #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn a_failed_attach_detaches_the_other_channels() {
-        let runtime = crate::platform::runtime::embedded_object;
         let mut kernel = AyaKernel::with_channels(
-            runtime("attempt").expect("embedded").to_vec(),
+            object::ATTEMPT.to_vec(),
             "swiotlb",
             "swiotlb_bounced",
-            runtime("lifecycle").expect("embedded").to_vec(),
+            object::LIFECYCLE.to_vec(),
             true,
-            runtime("copy").expect("embedded").to_vec(),
+            object::COPY.to_vec(),
             true,
         );
         let attached = |slot: &ChannelSlot| slot.sess.as_ref().expect("open").attached();
@@ -3413,12 +3400,11 @@ mod tests {
         // encodings against live kernel BTF at load: on this
         // (normal 0/1/2) kernel the load passes with the check
         // in place. Needs root + loadable BPF here.
-        let runtime = crate::platform::runtime::embedded_object;
         let mut kernel = AyaKernel::with_channels(
-            runtime("attempt").expect("embedded").to_vec(),
+            object::ATTEMPT.to_vec(),
             "swiotlb",
             "swiotlb_bounced",
-            runtime("lifecycle").expect("embedded").to_vec(),
+            object::LIFECYCLE.to_vec(),
             true,
             Vec::new(),
             false,

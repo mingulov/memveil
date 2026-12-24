@@ -24,8 +24,6 @@ code:
 | stderr | Meaning | Fix |
 |---|---|---|
 | `unknown --profile: ...` | typo or unshipped id | drop `--profile` for auto-select, or check `profiles/manifest.txt` |
-| `object unreadable` | the `--object` file is missing | drop `--object`: the program carries its own |
-| `object refused: ...` | the file is not a usable BPF object | drop `--object`; files of other tools are refused |
 | `format unreadable: ...` | the description of a tracepoint cannot be read | check that tracefs is mounted and run as root |
 | `binding failed: ...` | the hashes of the named profile do not match | drop `--profile`, or use a profile for this kernel |
 | `cannot load profiles: ...` | shipped profiles unreadable | without read permission, run with sudo; else keep `profiles/` beside `bin/` (`<root>/bin/memveil` reads `<root>/profiles`); profiles resolve from the executable, never the working directory |
@@ -92,7 +90,6 @@ Loading the probe programs:
 | `load-enomem` | not enough memory to load | raise `memory.max` or the locked memory limit |
 | `verifier-rejected` | the kernel refused a program | report it with the lines above and `uname -r` |
 | `load-failed` | loading failed for another reason | read the message |
-| `object-missing` | the program file named with an `--object` option cannot be used | leave the option out |
 
 What was asked for:
 

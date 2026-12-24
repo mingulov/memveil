@@ -85,7 +85,6 @@ use crate::platform::hash::sha256_hex;
 use crate::platform::narrow::{encode_offsets_table, validate_table_extents};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader, read_evidence};
-use crate::platform::runtime::embedded_object;
 use crate::platform::signal::{LiveSignalSource, SignalOut};
 
 /// The coverage reason of a scan that had not ended at a checkpoint.
@@ -5485,9 +5484,7 @@ impl Collector {
                 return;
             }
         };
-        let mut backend = page_ledger::SpanNoted::new(direct_map::NativeTraversal::new(
-            embedded_object("direct-map"),
-        ));
+        let mut backend = page_ledger::SpanNoted::new(direct_map::NativeTraversal::new());
         let (record, _) = direct_map::capture_traversal(
             &reader,
             &mut backend,

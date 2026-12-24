@@ -99,29 +99,11 @@ def sha_file(path):
     return digest.hexdigest()
 
 
-def test_absent_bpf_object_refused(bundle, tmp_path):
-    root, _ = bundle
-    trial = tmp_path / "noobj"
-    shutil.copytree(root, trial)
-    missing = trial / "bpf" / "swiotlb_attempt.bpf.o"
-    missing.unlink()
-    cap = tmp_path / "cap"
-    proc = run(str(trial / "bin" / "memveil"), "record",
-               "--output", str(cap),
-               "--object", str(missing),
-               "--duration", "1", cwd=str(tmp_path))
-    assert proc.returncode == 3, proc.stderr
-    assert "object unreadable" in proc.stderr, proc.stderr
-    assert not cap.exists(), "refused record left a capture dir"
-
-
 def test_unknown_profile_refused(bundle, tmp_path):
     root, _ = bundle
     cap = tmp_path / "cap"
     proc = run(str(root / "bin" / "memveil"), "record",
                "--output", str(cap),
-               "--object",
-               str(root / "bpf" / "swiotlb_attempt.bpf.o"),
                "--profile", "release-runtime-bogus-0",
                "--duration", "1", cwd=str(tmp_path))
     assert proc.returncode == 3, proc.stderr
@@ -209,19 +191,17 @@ def test_tar_members_normalized_modes():
 
 
 def test_bare_env_record_fails_past_discovery(bundle, tmp_path):
-    # Zero-config: bundled record with an empty environment and
-    # no --object must resolve the bundled objects. It then
-    # refuses at a later gate (this host lacks readable
+    # Zero-config: bundled record with an empty environment.
+    # It refuses at a later gate (this host lacks readable
     # tracefs) or, on a qualified host, captures; it must never
-    # fail discovery itself. Exit/capture accounting matches the
+    # fail to find its profiles. Exit/capture accounting matches the
     # install-journey record probe exactly.
     root, _ = bundle
     cap = tmp_path / "cap"
     proc = run(str(root / "bin" / "memveil"), "record",
                "--output", str(cap),
                "--duration", "1", cwd=str(tmp_path), env={})
-    for missing in ("no object", "missing --object",
-                    "cannot load profiles",
+    for missing in ("cannot load profiles",
                     "cannot resolve profiles"):
         assert missing not in proc.stderr, proc.stderr
     assert proc.returncode in (0, 3, 4), proc.stderr

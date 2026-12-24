@@ -296,28 +296,6 @@ def test_replay_audited_cleanroom(bundle, tmp_path):
     assert violations == [], violations
 
 
-# Exact refusal diagnostic for the deterministic denial (any
-# user, any host): the object-bytes check does not depend on
-# privilege or kernel identity.
-BAD_OBJECT_DIAG = \
-    "memveil record: object refused: object too small\n"
-
-
-def test_denied_bad_object(bundle, tmp_path):
-    root, _ = bundle
-    binary = str(root / "bin" / "memveil")
-    junk = tmp_path / "junk.o"
-    junk.write_bytes(b"not an elf object")
-    out = tmp_path / "cap-badobj"
-    proc = run(binary, "record", "--output", str(out),
-               "--object", str(junk),
-               "--duration", "2",
-               env={"PATH": "/usr/bin:/bin"})
-    assert proc.returncode == 3, (proc.returncode, proc.stderr)
-    assert proc.stderr == BAD_OBJECT_DIAG, proc.stderr
-    assert not out.exists(), "denied run must create no capture"
-
-
 def test_denied_unprivileged_live(bundle, tmp_path):
     if os.geteuid() == 0:
         pytest.skip("live denial needs an unprivileged caller")
@@ -325,8 +303,6 @@ def test_denied_unprivileged_live(bundle, tmp_path):
     binary = str(root / "bin" / "memveil")
     out = tmp_path / "cap-live"
     proc = run(binary, "record", "--output", str(out),
-               "--object",
-               str(root / "bpf" / "swiotlb_attempt.bpf.o"),
                "--duration", "2",
                env={"PATH": "/usr/bin:/bin"})
     assert proc.returncode == 3, (proc.returncode, proc.stderr)
@@ -336,10 +312,7 @@ def test_denied_unprivileged_live(bundle, tmp_path):
     assert proc.stderr.startswith("memveil record: "), proc.stderr
     reason = proc.stderr[len("memveil record: "):].strip()
     assert reason, "empty refusal reason"
-    assert proc.stderr != BAD_OBJECT_DIAG, \
-        "live attempt hit a static boundary: %s" % proc.stderr
-    assert "object unreadable" not in proc.stderr and \
-        "unknown --profile" not in proc.stderr, \
+    assert "unknown --profile" not in proc.stderr, \
         "live attempt hit a static boundary: %s" % proc.stderr
     assert not out.exists(), "denied run must create no capture"
 

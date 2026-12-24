@@ -18,8 +18,7 @@ from individual sources. See [requirements](support.md#requirements).
 | `top --output` (live) | root: same admission as `record` | retains a capture while printing prefix summaries |
 | `record` | root for BPF tracing. Selected snapshots can run without root | creates the capture directory and reads the selected sources |
 
-`record` loads the BPF programs inside the binary; `--object` uses another file
-instead. `--profile` names one profile. Profiles come from the program's own
+`record` loads only the BPF programs inside the binary. `--profile` names one profile. Profiles come from the program's own
 directory or from inside the program
 (`<root>/bin/memveil` reads `<root>/profiles`), never from the
 working directory. Without `--profile`, the first validated
@@ -49,10 +48,9 @@ directory must not exist, and a refused run creates nothing.
 ## Running under sudo
 
 The programs and the loader are inside the binary, so plain `sudo` works without
-any environment setup. `--object` loads another BPF file:
+any environment setup:
 
-    sudo ./bin/memveil record \
-        --object /path/to/swiotlb_attempt.bpf.o --output /tmp/cap1
+    sudo ./bin/memveil record --output /tmp/cap1
 
 ## Refusals
 
@@ -69,18 +67,16 @@ code.
 3. A named `--profile`: `unknown --profile: <id>`, or
    `profile does not cover this kernel`.
 4. Without `--profile`: `no profile covers this kernel`.
-5. The program file named with `--object`: `object unreadable`,
-   `object refused: ...` (not a BPF object) or `object ring too large`.
-6. The profile does not list a requested source:
+5. The profile does not list a requested source:
    `capability ... unsupported ...` or
    `no profile satisfies requested capabilities`.
-7. The running kernel: tracefs, lockdown, BPF tracing and BTF, with a `code:`
+6. The running kernel: tracefs, lockdown, BPF tracing and BTF, with a `code:`
    line. Without root a run usually stops here, with `tracefs-denied`.
-8. The hooks: `format unreadable: ...`, `layout: ...` (a tracepoint field is
+7. The hooks: `format unreadable: ...`, `layout: ...` (a tracepoint field is
    missing or has another type or size; a field that only moved is read at its
    new place), `bad hook site` or `live check failed: ...`.
-9. A profile with recorded hashes: `binding failed: ...`.
-10. Loading and attaching the programs: the message gives the kernel's error,
+8. A profile with recorded hashes: `binding failed: ...`.
+9. Loading and attaching the programs: the message gives the kernel's error,
     with a `code:` line where the error is a known one.
 
 `doctor` reports the same availability passively (exit 3 with

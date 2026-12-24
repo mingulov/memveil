@@ -36,6 +36,7 @@ use crate::platform::reader::{
     read_first_cpu, stream_evidence_lines,
 };
 use crate::platform::reader::{EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK};
+use crate::platform::runtime::object;
 
 /// Catalog source this producer observes (a reserved wire id).
 pub const TRAVERSAL_SOURCE_ID: &str = "direct-map-census";
@@ -1357,8 +1358,6 @@ const TRAVERSE_PROGRAM: &str = "mv_dm_traverse";
 /// or gapped outcome with evidence specifics; a refused sweep is
 /// never left half-loaded.
 pub struct NativeTraversal {
-    /// Embedded object bytes, when the build served them.
-    elf: Option<&'static [u8]>,
     /// Queued evidence specifics for [`TraversalBackend::drain_evidence`].
     evidence: Vec<String>,
     /// Fault notes folded past the kept prefix.
@@ -1373,12 +1372,16 @@ pub struct NativeTraversal {
 /// session evidence.
 const KEPT_FAULT_NOTES: usize = 8;
 
+impl Default for NativeTraversal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NativeTraversal {
-    /// One backend over the embedded object bytes (or `None`
-    /// when the build served nothing: sweeps then refuse).
-    pub fn new(elf: Option<&'static [u8]>) -> Self {
+    /// One backend over the built-in probe.
+    pub fn new() -> Self {
         Self {
-            elf,
             evidence: Vec::new(),
             folded_faults: 0,
             held: None,
@@ -1708,13 +1711,7 @@ impl TraversalBackend for NativeTraversal {
         use aya::EbpfLoader;
         let started = std::time::Instant::now();
         self.held = None;
-        let Some(elf) = self.elf else {
-            return self.refused(
-                plan,
-                "direct-map-census: embedded object absent".to_string(),
-            );
-        };
-        let mut bpf = match EbpfLoader::new().load(elf) {
+        let mut bpf = match EbpfLoader::new().load(object::DIRECT_MAP) {
             Ok(bpf) => bpf,
             Err(error) => {
                 let mut detail = "direct-map-census: object load refused".to_string();

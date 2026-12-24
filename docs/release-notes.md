@@ -11,6 +11,9 @@ Not released yet.
 - `stop.open_mappings` in `session.json` counts one level: bounce allocations when
   their channel ran, else DMA calls. Before, unmaps of both were taken from the
   bounce maps.
+- The memory check of `doctor` counts the maps of the programs that it would
+  load. Before, it counted only files named with an option, so it could not
+  report too little memory.
 
 | Gone | Use instead |
 | --- | --- |
@@ -25,6 +28,7 @@ Not released yet.
 | `--journal-callers` | `memveil shared` names the function and the module that shared the memory |
 | `--journal-profile` | `--profile` for `object-lifetimes` |
 | `--journal-object` | Nothing: the probes are inside the program |
+| `--object`, `--lc-object` and `--cp-object` of `record`, `doctor` and `top`, and the reason code `object-missing` | Nothing: `memveil` loads only the probes that it was built with. Build the program to try a changed probe |
 | `--exercise-sev-guest` | Nothing: it checked only the probes of the conversion journal |
 | The key `journal` in the JSON of `report --assessment` | Nothing: it described the conversion journal |
 | Session 0.2.0 and 0.3.3, event 0.2.0, report 0.2.0 | Session 0.3.2 and event 0.3.0 for `object-lifetimes`, with report 0.4.0 |

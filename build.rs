@@ -265,7 +265,7 @@ fn main() {
         );
         // Digest of the staged copy the crate embeds (not the
         // build-tree original): the manifest the binary dumps
-        // must name exactly the bytes `embedded_object` serves.
+        // must name exactly the bytes built into the program.
         let staged = std::fs::read(&dest)
             .unwrap_or_else(|error| panic!("hashing {}: {error}", dest.display()));
         println!(

@@ -12,7 +12,6 @@ use memveil::capture::lifetimes::{
     LifetimesKernel, NativeLifetimes, decode_observation, encode_lifetimes_control,
 };
 use memveil::platform::reader::open_evidence_reader;
-use memveil::platform::runtime::embedded_object;
 
 /// Pages one unequal sweep may be away from the walks around it. Loading or
 /// unloading one BPF program was seen to change up to 4; this is twice that. A
@@ -87,7 +86,7 @@ fn live_sweep_is_complete_and_matches_the_witness() {
     let pool_asked = std::env::var_os("MEMVEIL_VM_POOL").is_some();
     let reader = open_evidence_reader("").expect("live reader");
     let levels = resolve_inputs(&reader).expect("inputs resolve").levels;
-    let mut backend = NativeTraversal::new(embedded_object("direct-map"));
+    let mut backend = NativeTraversal::new();
     // Loading the probe unmaps a few pages, and it stays loaded until the next
     // sweep: the walk after a sweep is the one to equal. Other activity may
     // still come between the two.
@@ -155,7 +154,7 @@ fn live_sweep_of_wrong_tables_is_never_complete() {
         plan.base = inputs.base;
         plan.mask = inputs.mask;
         plan.levels = levels;
-        let got = NativeTraversal::new(embedded_object("direct-map")).sweep(&plan, &mut || false);
+        let got = NativeTraversal::new().sweep(&plan, &mut || false);
         assert!(!got.complete);
         got.gaps[0].reason.clone()
     };
@@ -173,7 +172,7 @@ fn live_calls_carry_pages_of_the_direct_map() {
     }
     let inputs = resolve_inputs(&open_evidence_reader("").expect("live reader")).expect("inputs");
     let mut kernel = NativeLifetimes::new();
-    assert!(kernel.setup_embedded());
+    kernel.setup_embedded();
     let control = |admit| encode_lifetimes_control(1, 1, 0, admit, admit);
     assert!(kernel.prepare(&control(false)).ok);
     kernel.set_base_symbol(inputs.base);

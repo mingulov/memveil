@@ -345,9 +345,8 @@ preflight notes.
   (`<root>/bin/memveil` reads `<root>/profiles`), else from inside the program,
   never from the current directory (see
   [profiles](profiles.md#where-profiles-come-from)). The BPF programs are inside
-  the binary, so plain `sudo` works without any setup. `record`, live `top` and
-  `doctor --load-check` take other files with `--object`, `--lc-object` and
-  `--cp-object`.
+  the binary, so plain `sudo` works without any setup. No option loads another
+  program file.
 
 ## Kernel generations
 

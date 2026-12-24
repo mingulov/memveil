@@ -28,9 +28,6 @@ pub const MAX_NARROW_CONFIG_BYTES: usize = 8_388_608;
 pub const MAX_NARROW_BTF_BYTES: usize = MAX_KERNEL_BTF_BYTES;
 /// Trace-format read cap: 1 MiB.
 pub const MAX_NARROW_FORMAT_BYTES: usize = 1_048_576;
-/// BPF object read cap: 64 MiB. Canonical home: the
-/// artifact snapshot adapter imports this value.
-pub const MAX_NARROW_OBJECT_BYTES: usize = 67_108_864;
 /// Boot-image read cap: 256 MiB.
 pub const MAX_NARROW_IMAGE_BYTES: usize = 268_435_456;
 /// Kernel-notes read cap: 1 MiB.
@@ -168,22 +165,10 @@ pub struct NarrowLive {
     pub btf: LiveValue,
     /// Live format hash.
     pub format: LiveValue,
-    /// Live attempt object hash.
-    pub object: LiveValue,
     /// Live image hash.
     pub image: LiveValue,
     /// Live image build id.
     pub image_bid: LiveValue,
-    /// Live attempt ring size.
-    pub ring: LiveValue,
-    /// Live lifecycle object hash.
-    pub lc_object: LiveValue,
-    /// Live lifecycle ring size.
-    pub lc_ring: LiveValue,
-    /// Live copy object hash.
-    pub cp_object: LiveValue,
-    /// Live copy ring size.
-    pub cp_ring: LiveValue,
 }
 
 impl NarrowLive {
@@ -194,14 +179,8 @@ impl NarrowLive {
             config_src: String::new(),
             btf: LiveValue::new(),
             format: LiveValue::new(),
-            object: LiveValue::new(),
             image: LiveValue::new(),
             image_bid: LiveValue::new(),
-            ring: LiveValue::new(),
-            lc_object: LiveValue::new(),
-            lc_ring: LiveValue::new(),
-            cp_object: LiveValue::new(),
-            cp_ring: LiveValue::new(),
         }
     }
 }
@@ -226,24 +205,6 @@ impl NarrowVerdict {
         Self {
             state: String::new(),
             key: String::new(),
-        }
-    }
-}
-
-/// BPF object admission verdict (static ELF checks only).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ObjectCheck {
-    /// True when the object admitted.
-    pub ok: bool,
-    /// Refusal detail; empty on success.
-    pub message: String,
-}
-
-impl ObjectCheck {
-    fn new() -> Self {
-        Self {
-            ok: false,
-            message: String::new(),
         }
     }
 }
@@ -694,16 +655,6 @@ pub fn check_narrow(bind: &NarrowBindings, live: &NarrowLive) -> NarrowVerdict {
         out.key = "format".to_string();
         return out;
     }
-    if live.object.state != "value" {
-        out.state = "uncheckable".to_string();
-        out.key = "object".to_string();
-        return out;
-    }
-    if live.object.value != bind.object {
-        out.state = "mismatch".to_string();
-        out.key = "object".to_string();
-        return out;
-    }
     if live.image.state != "value" {
         out.state = "uncheckable".to_string();
         out.key = "image".to_string();
@@ -723,88 +674,6 @@ pub fn check_narrow(bind: &NarrowBindings, live: &NarrowLive) -> NarrowVerdict {
         out.state = "mismatch".to_string();
         out.key = "image_bid".to_string();
         return out;
-    }
-    if live.ring.state != "value" {
-        out.state = "uncheckable".to_string();
-        out.key = "ring_bytes".to_string();
-        return out;
-    }
-    if live.ring.value != bind.ring {
-        out.state = "mismatch".to_string();
-        out.key = "ring_bytes".to_string();
-        return out;
-    }
-    out.state = "bound".to_string();
-    out.key = String::new();
-    out
-}
-
-/// Compare requested extended bindings (lc before cp).
-///
-/// Unrequested channels bind vacuously. A requested
-/// channel without a note binding mismatches on its
-/// object key; otherwise object bytes then ring size
-/// must match exactly, like the base grammar.
-pub fn check_narrow_extra(
-    bind: &NarrowBindings,
-    live: &NarrowLive,
-    want_lc: bool,
-    want_cp: bool,
-) -> NarrowVerdict {
-    let mut out = NarrowVerdict::new();
-    if want_lc {
-        if bind.lc_object.is_empty() {
-            out.state = "mismatch".to_string();
-            out.key = "lc_object".to_string();
-            return out;
-        }
-        if live.lc_object.state != "value" {
-            out.state = "uncheckable".to_string();
-            out.key = "lc_object".to_string();
-            return out;
-        }
-        if live.lc_object.value != bind.lc_object {
-            out.state = "mismatch".to_string();
-            out.key = "lc_object".to_string();
-            return out;
-        }
-        if live.lc_ring.state != "value" {
-            out.state = "uncheckable".to_string();
-            out.key = "lc_ring_bytes".to_string();
-            return out;
-        }
-        if live.lc_ring.value != bind.lc_ring {
-            out.state = "mismatch".to_string();
-            out.key = "lc_ring_bytes".to_string();
-            return out;
-        }
-    }
-    if want_cp {
-        if bind.cp_object.is_empty() {
-            out.state = "mismatch".to_string();
-            out.key = "cp_object".to_string();
-            return out;
-        }
-        if live.cp_object.state != "value" {
-            out.state = "uncheckable".to_string();
-            out.key = "cp_object".to_string();
-            return out;
-        }
-        if live.cp_object.value != bind.cp_object {
-            out.state = "mismatch".to_string();
-            out.key = "cp_object".to_string();
-            return out;
-        }
-        if live.cp_ring.state != "value" {
-            out.state = "uncheckable".to_string();
-            out.key = "cp_ring_bytes".to_string();
-            return out;
-        }
-        if live.cp_ring.value != bind.cp_ring {
-            out.state = "mismatch".to_string();
-            out.key = "cp_ring_bytes".to_string();
-            return out;
-        }
     }
     out.state = "bound".to_string();
     out.key = String::new();
@@ -1336,301 +1205,6 @@ pub fn encode_offsets_table(
     out
 }
 
-fn le16(data: &[u8], at: i64) -> i64 {
-    let at = at as usize;
-    i64::from(data[at]) | (i64::from(data[at + 1]) << 8)
-}
-
-fn le32(data: &[u8], at: i64) -> i64 {
-    let at = at as usize;
-    i64::from(data[at])
-        | (i64::from(data[at + 1]) << 8)
-        | (i64::from(data[at + 2]) << 16)
-        | (i64::from(data[at + 3]) << 24)
-}
-
-fn le64(data: &[u8], at: i64) -> i64 {
-    let at = at as usize;
-    i64::from(data[at])
-        | (i64::from(data[at + 1]) << 8)
-        | (i64::from(data[at + 2]) << 16)
-        | (i64::from(data[at + 3]) << 24)
-        | (i64::from(data[at + 4]) << 32)
-        | (i64::from(data[at + 5]) << 40)
-        | (i64::from(data[at + 6]) << 48)
-        | (i64::from(data[at + 7]) << 56)
-}
-
-/// NUL-terminated string at base+off, bounded by limit.
-fn strtab_text(data: &[u8], base: i64, limit: i64, off: i64) -> Option<String> {
-    if off < 0 || base + off >= limit {
-        return None;
-    }
-    let mut end = base + off;
-    while end < limit && data[end as usize] != 0 {
-        end += 1;
-    }
-    if end >= limit {
-        return None;
-    }
-    let raw = &data[(base + off) as usize..end as usize];
-    std::str::from_utf8(raw).ok().map(str::to_string)
-}
-
-fn str_starts_with(text: &str, pre: &str) -> bool {
-    starts_with(text.as_bytes(), pre)
-}
-
-fn refuse(message: String) -> ObjectCheck {
-    let mut out = ObjectCheck::new();
-    out.ok = false;
-    out.message = message;
-    out
-}
-
-/// Static admission for a BPF object: class, machine, sections, symbol.
-///
-/// Requires ELF64LE relocatable EM_BPF with a tracepoint
-/// section, a maps section, a license section, and the
-/// named program as a defined global function living in a
-/// tracepoint section. The maps section admits either the
-/// libbpf `.maps` or the Aya/bpf-linker `maps` spelling;
-/// both spellings face identical type and range rigor.
-/// An object carrying both spellings must satisfy both;
-/// neither spelling refuses as `no .maps section`.
-/// When several required sections are bad, the refusal
-/// names the first bad one in section-table order.
-/// Required sections must be PROGBITS inside the file,
-/// and the program symbol must name a non-empty extent
-/// within its section. Any structural defect refuses;
-/// this never executes or loads anything.
-pub fn verify_object(data: &[u8], want_program: &str) -> ObjectCheck {
-    verify_object_inner(data, want_program, "tracepoint/")
-}
-
-/// Static admission for one program in a known section kind.
-///
-/// Same ELF/maps/license/symbol checks as verify_object
-/// (either maps spelling admitted with identical rigor),
-/// but the program must live in a section starting with
-/// section_prefix, one of tracepoint/, fentry/, or fexit/.
-/// Anything else refuses without reading the object.
-pub fn verify_object_program(data: &[u8], want_program: &str, section_prefix: &str) -> ObjectCheck {
-    if section_prefix != "tracepoint/" && section_prefix != "fentry/" && section_prefix != "fexit/"
-    {
-        return refuse("bad section kind".to_string());
-    }
-    verify_object_inner(data, want_program, section_prefix)
-}
-
-/// Shared worker: verify_object with a section-kind prefix.
-fn verify_object_inner(data: &[u8], want_program: &str, prefix: &str) -> ObjectCheck {
-    let total = data.len() as i64;
-    if total < 64 {
-        return refuse("object too small".to_string());
-    }
-    if data[0] != 0x7F
-        || data[1] != 0x45
-        || data[2] != 0x4C
-        || data[3] != 0x46
-        || data[4] != 2
-        || data[5] != 1
-        || data[6] != 1
-    {
-        return refuse("not an ELF64LE object".to_string());
-    }
-    if le16(data, 0x10) != 1 {
-        return refuse("not relocatable".to_string());
-    }
-    if le32(data, 0x14) != 1 {
-        return refuse("bad ELF version".to_string());
-    }
-    if le16(data, 0x12) != 247 {
-        return refuse("not a BPF object".to_string());
-    }
-    let shoff = le64(data, 0x28);
-    let shentsize = le16(data, 0x3A);
-    let shnum = le16(data, 0x3C);
-    let shstrndx = le16(data, 0x3E);
-    if shentsize != 64 || shnum == 0 {
-        return refuse("no section table".to_string());
-    }
-    if shstrndx >= shnum || shoff < 0 || shoff > total {
-        return refuse("section table out of range".to_string());
-    }
-    if shnum > (total - shoff) / 64 {
-        return refuse("section table out of range".to_string());
-    }
-    let str_base = shoff + shstrndx * 64;
-    let str_off = le64(data, str_base + 24);
-    let str_size = le64(data, str_base + 32);
-    if str_off < 0 || str_size < 0 || str_off > total {
-        return refuse("names out of range".to_string());
-    }
-    if str_size > total - str_off {
-        return refuse("names out of range".to_string());
-    }
-    let str_end = str_off + str_size;
-    let mut names: Vec<String> = Vec::new();
-    let mut types: Vec<i64> = Vec::new();
-    let mut offs: Vec<i64> = Vec::new();
-    let mut sizes: Vec<i64> = Vec::new();
-    let mut has_want = false;
-    let mut has_maps = false;
-    let mut has_aya_maps = false;
-    let mut has_license = false;
-    let mut symtab: i64 = -1;
-    for i in 0..shnum {
-        let base = shoff + i * 64;
-        let sh_name = le32(data, base);
-        let sh_type = le32(data, base + 4);
-        let Some(sec_name) = strtab_text(data, str_off, str_end, sh_name) else {
-            return refuse("section names corrupt".to_string());
-        };
-        names.push(sec_name.clone());
-        types.push(sh_type);
-        offs.push(le64(data, base + 24));
-        sizes.push(le64(data, base + 32));
-        if str_starts_with(&sec_name, prefix) {
-            has_want = true;
-        }
-        if sec_name == ".maps" {
-            has_maps = true;
-        }
-        if sec_name == "maps" {
-            has_aya_maps = true;
-        }
-        if sec_name == "license" {
-            has_license = true;
-        }
-        if sh_type == 2 && symtab < 0 {
-            symtab = i;
-        }
-    }
-    if !has_want {
-        let mut display = String::new();
-        for (i, b) in prefix.as_bytes().iter().enumerate() {
-            if *b == 0x2F {
-                break;
-            }
-            display += &prefix[i..i + 1];
-        }
-        return refuse(format!("no {display} section"));
-    }
-    // Either maps spelling admits: libbpf objects carry
-    // `.maps`, Aya/bpf-linker objects carry `maps`. Neither
-    // spelling refuses with the existing taxonomy; an object
-    // carrying both must satisfy both below. When several
-    // required sections are bad, the refusal names the
-    // first bad one in section-table order.
-    if !has_maps && !has_aya_maps {
-        return refuse("no .maps section".to_string());
-    }
-    if !has_license {
-        return refuse("no license section".to_string());
-    }
-    // Required sections must be real PROGBITS content inside
-    // the file: names alone admit out-of-file ranges and
-    // wrong-type sections that later readers would misparse.
-    // Map bytes, geometry, and pins are not parsed here for
-    // either spelling: read_btf_maps owns that rigor
-    // downstream, and its Aya DATASEC lane is a separate
-    // change. This gate stays presence, type, and range.
-    for i in 0..shnum {
-        let iu = i as usize;
-        let required = str_starts_with(&names[iu], prefix)
-            || names[iu] == ".maps"
-            || names[iu] == "maps"
-            || names[iu] == "license";
-        if !required {
-            continue;
-        }
-        if types[iu] != 1 {
-            return refuse(format!("{} section bad type", names[iu]));
-        }
-        if offs[iu] < 0 || sizes[iu] < 0 || offs[iu] > total || sizes[iu] > total - offs[iu] {
-            return refuse(format!("{} section out of range", names[iu]));
-        }
-    }
-    if symtab < 0 {
-        return refuse("no symbol table".to_string());
-    }
-    let sym_base = shoff + symtab * 64;
-    let sym_off = le64(data, sym_base + 24);
-    let sym_size = le64(data, sym_base + 32);
-    let sym_link = le32(data, sym_base + 40);
-    let sym_entsize = le64(data, sym_base + 56);
-    if sym_entsize != 24 {
-        return refuse("bad symtab entry size".to_string());
-    }
-    if sym_off < 0 || sym_size < 0 || sym_off > total {
-        return refuse("symbols out of range".to_string());
-    }
-    if sym_size > total - sym_off {
-        return refuse("symbols out of range".to_string());
-    }
-    if sym_link < 0 || sym_link >= shnum {
-        return refuse("bad symtab link".to_string());
-    }
-    let tab_base = shoff + sym_link * 64;
-    let tab_off = le64(data, tab_base + 24);
-    let tab_size = le64(data, tab_base + 32);
-    if tab_off < 0 || tab_size < 0 || tab_off > total {
-        return refuse("symbols out of range".to_string());
-    }
-    if tab_size > total - tab_off {
-        return refuse("symbols out of range".to_string());
-    }
-    let tab_end = tab_off + tab_size;
-    let mut detail = String::new();
-    let count = sym_size / 24;
-    for s in 0..count {
-        let sb = sym_off + s * 24;
-        let st_name = le32(data, sb);
-        let st_info = i64::from(data[(sb + 4) as usize]);
-        let st_shndx = le16(data, sb + 6);
-        let Some(sym_name) = strtab_text(data, tab_off, tab_end, st_name) else {
-            return refuse("symbol names corrupt".to_string());
-        };
-        if sym_name != want_program {
-            continue;
-        }
-        let bind = st_info >> 4;
-        let typ = st_info & 15;
-        if bind != 1 || typ != 2 {
-            detail = format!("bad binding/type @{st_shndx}");
-            continue;
-        }
-        if st_shndx == 0 || st_shndx >= shnum {
-            detail = "program undefined".to_string();
-            continue;
-        }
-        if !str_starts_with(&names[st_shndx as usize], prefix) {
-            detail = format!("program in {}", names[st_shndx as usize]);
-            continue;
-        }
-        let st_value = le64(data, sb + 8);
-        let st_size = le64(data, sb + 16);
-        if st_size <= 0 {
-            detail = "program empty".to_string();
-            continue;
-        }
-        let sec_size = sizes[st_shndx as usize];
-        if st_value < 0 || st_value > sec_size || st_size > sec_size - st_value {
-            detail = "program outside section".to_string();
-            continue;
-        }
-        let mut out = ObjectCheck::new();
-        out.ok = true;
-        out.message = String::new();
-        return out;
-    }
-    if !detail.is_empty() {
-        return refuse(format!("program symbol unusable: {detail}"));
-    }
-    refuse("program symbol missing".to_string())
-}
-
 /// Translate one profile format path onto the live tracefs root.
 ///
 /// An unopenable root keeps the profile path: the read
@@ -1646,10 +1220,7 @@ pub fn tracefs_format_path(root: &str, format_path: &str) -> String {
 ///
 /// Compares config_src, config, btf, format, image, and
 /// image_bid from the note against the evidence tree under
-/// root, in grammar order with first failure winning. The
-/// object and ring bindings stay record-time checks: object
-/// bytes come from an explicit path and ring sizes from the
-/// loaded object, neither of which passive selection owns.
+/// root, in grammar order with first failure winning.
 pub fn check_identity_bindings(
     root: &str,
     release: &str,
@@ -1747,14 +1318,13 @@ pub fn check_identity_bindings(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_NARROW_OBJECT_BYTES, MV_FIXED_MAX, MV_OFF_TABLE_MAGIC, MV_OFF_TABLE_VERSION,
-        MV_OFFSETS_TABLE_LEN, NarrowLive, check_identity_bindings, check_narrow,
-        check_narrow_extra, encode_offsets_table, parse_narrow_note, parse_notes_bid,
-        parse_trace_format, probe_trace_offsets, read_live_bid, read_live_bytes, read_live_config,
-        read_live_config_text, validate_table_extents, verify_object, verify_object_program,
+        MV_FIXED_MAX, MV_OFF_TABLE_MAGIC, MV_OFF_TABLE_VERSION, MV_OFFSETS_TABLE_LEN, NarrowLive,
+        check_identity_bindings, check_narrow, encode_offsets_table, parse_narrow_note,
+        parse_notes_bid, parse_trace_format, probe_trace_offsets, read_live_bid, read_live_bytes,
+        read_live_config, read_live_config_text, validate_table_extents,
     };
     use crate::platform::reader::open_evidence_reader;
-    use crate::platform::test_support::{elf_fixture, gate_fixture, repo_root};
+    use crate::platform::test_support::{gate_fixture, repo_root};
 
     const REL: &str = "7.0.0-test";
     const CONFIG: &str = "a5af36b05630b51bb596bc68f955ab97bb8802e857cd2fc1de05c0628e398fbb";
@@ -1766,7 +1336,6 @@ mod tests {
     const LC_OBJECT: &str = "9c8e7d6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e";
     const CP_OBJECT: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b";
     const FMT_PATH: &str = "/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/format";
-    const PROG: &str = "mv_swiotlb_attempt";
 
     fn fields(src: &str, ring: &str) -> Vec<String> {
         vec![
@@ -1815,24 +1384,8 @@ mod tests {
         live.config_src = cfg.src;
         live.btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", 67_108_864);
         live.format = read_live_bytes(root, FMT_PATH, "format", 1_048_576);
-        live.object = read_live_bytes(root, "/object.o", "object", MAX_NARROW_OBJECT_BYTES);
         live.image = read_live_bytes(root, &format!("/boot/vmlinuz-{REL}"), "image", 268_435_456);
         live.image_bid = read_live_bid(root);
-        live.ring.state = "value".to_string();
-        live.ring.value = "8388608".to_string();
-        live
-    }
-
-    fn live_extra(lc_object: &str, lc_ring: &str, cp_object: &str, cp_ring: &str) -> NarrowLive {
-        let mut live = NarrowLive::new();
-        live.lc_object.state = "value".to_string();
-        live.lc_object.value = lc_object.to_string();
-        live.lc_ring.state = "value".to_string();
-        live.lc_ring.value = lc_ring.to_string();
-        live.cp_object.state = "value".to_string();
-        live.cp_object.value = cp_object.to_string();
-        live.cp_ring.state = "value".to_string();
-        live.cp_ring.value = cp_ring.to_string();
         live
     }
 
@@ -1973,7 +1526,6 @@ mod tests {
         assert_eq!(live.config.value, CONFIG);
         assert_eq!(live.btf.value, BTF);
         assert_eq!(live.format.value, FORMAT);
-        assert_eq!(live.object.value, OBJECT);
         assert_eq!(live.image.value, IMAGE);
         assert_eq!(live.image_bid.value, BID);
     }
@@ -2028,10 +1580,6 @@ mod tests {
         let btf = read_live_bytes(&root, "/sys/kernel/btf/vmlinux", "btf", 67_108_864);
         assert_eq!(btf.state, "uncheckable");
         assert_eq!(read_live_bid(&root).state, "uncheckable");
-        assert_eq!(
-            read_live_bytes(&root, "/object.o", "object", MAX_NARROW_OBJECT_BYTES).state,
-            "uncheckable"
-        );
     }
 
     #[test]
@@ -2070,11 +1618,6 @@ mod tests {
         let v = check_narrow(&parsed.bindings, &live);
         assert_eq!(v.state, "uncheckable");
         assert_eq!(v.key, "btf");
-        let mut live2 = read_live(&narrow_root("ok"));
-        live2.ring.value = "4096".to_string();
-        let w = check_narrow(&parsed.bindings, &live2);
-        assert_eq!(w.state, "mismatch");
-        assert_eq!(w.key, "ring_bytes");
     }
 
     fn append_u32(blob: &mut Vec<u8>, v: u32) {
@@ -2130,272 +1673,6 @@ mod tests {
     }
 
     #[test]
-    fn object_ok() {
-        let raw = elf_fixture("ok.o");
-        let v = verify_object(&raw, PROG);
-        assert!(v.ok);
-        assert_eq!(v.message, "");
-    }
-
-    #[test]
-    fn object_badarch() {
-        let raw = elf_fixture("badarch.o");
-        let v = verify_object(&raw, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, "not a BPF object");
-    }
-
-    #[test]
-    fn object_nosym() {
-        let raw = elf_fixture("nosym.o");
-        let v = verify_object(&raw, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, "program symbol missing");
-    }
-
-    #[test]
-    fn object_badsec() {
-        // Losing the only tracepoint section refuses before
-        // the symbol walk: section presence beats diagnosis.
-        let raw = elf_fixture("badsec.o");
-        let v = verify_object(&raw, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, "no tracepoint section");
-    }
-
-    #[test]
-    fn object_wrongsec() {
-        // A local decoy plus the global program outside any
-        // tracepoint section refuses with the section detail.
-        let raw = elf_fixture("wrongsec.o");
-        let v = verify_object(&raw, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, "program symbol unusable: program in kprobe/foo");
-    }
-
-    #[test]
-    fn object_tiny() {
-        let raw = elf_fixture("tiny.o");
-        let v = verify_object(&raw, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, "object too small");
-    }
-
-    #[test]
-    fn object_emptysec() {
-        // An emptied program section refuses at the extent
-        // check: the symbol no longer fits its section.
-        let raw = elf_fixture("emptysec.o");
-        let v = verify_object(&raw, PROG);
-        assert!(!v.ok);
-        assert_eq!(
-            v.message,
-            "program symbol unusable: program outside section"
-        );
-    }
-
-    #[test]
-    fn object_zerosym() {
-        let raw = elf_fixture("zerosym.o");
-        let v = verify_object(&raw, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, "program symbol unusable: program empty");
-    }
-
-    #[test]
-    fn object_mapsrange() {
-        let raw = elf_fixture("mapsrange.o");
-        let v = verify_object(&raw, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, ".maps section out of range");
-    }
-
-    #[test]
-    fn object_typemaps() {
-        let raw = elf_fixture("typemaps.o");
-        let v = verify_object(&raw, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, ".maps section bad type");
-    }
-
-    /// Header offset plus name-table offset of one section.
-    fn section_header(raw: &[u8], want: &[u8]) -> (usize, usize) {
-        let shoff = u64::from_le_bytes(raw[0x28..0x30].try_into().unwrap()) as usize;
-        let shnum = u16::from_le_bytes(raw[0x3C..0x3E].try_into().unwrap()) as usize;
-        let shstrndx = u16::from_le_bytes(raw[0x3E..0x40].try_into().unwrap()) as usize;
-        let str_hdr = shoff + shstrndx * 64;
-        let str_off =
-            u64::from_le_bytes(raw[str_hdr + 24..str_hdr + 32].try_into().unwrap()) as usize;
-        for i in 0..shnum {
-            let hdr = shoff + i * 64;
-            let name_off = u32::from_le_bytes(raw[hdr..hdr + 4].try_into().unwrap()) as usize;
-            let mut end = str_off + name_off;
-            assert!(
-                end < raw.len(),
-                "fixture section names must be NUL-terminated"
-            );
-            while raw[end] != 0 {
-                end += 1;
-                assert!(
-                    end < raw.len(),
-                    "fixture section names must be NUL-terminated"
-                );
-            }
-            if &raw[str_off + name_off..end] == want {
-                return (hdr, str_off + name_off);
-            }
-        }
-        panic!("fixture must carry the wanted section");
-    }
-
-    /// Rewrite the `.maps` section name to `maps`, the Aya/
-    /// bpf-linker spelling, keeping every other byte identical.
-    fn aya_shape(raw: &[u8]) -> Vec<u8> {
-        let mut out = raw.to_vec();
-        let (_, name_at) = section_header(&out, b".maps");
-        out[name_at..name_at + 5].copy_from_slice(b"maps\0");
-        out
-    }
-
-    #[test]
-    fn object_aya_shape_ok() {
-        // The Aya lane admits the bpf-linker `maps` spelling
-        // with the same rigor as the libbpf `.maps` lane.
-        let raw = elf_fixture("ok.o");
-        let v = verify_object(&aya_shape(&raw), PROG);
-        assert!(v.ok, "Aya shape refused: {}", v.message);
-        assert_eq!(v.message, "");
-    }
-
-    #[test]
-    fn object_aya_shape_bad_type() {
-        let raw = elf_fixture("ok.o");
-        let (hdr, _) = section_header(&raw, b".maps");
-        let mut shaped = aya_shape(&raw);
-        shaped[hdr + 4..hdr + 8].copy_from_slice(&2u32.to_le_bytes());
-        let v = verify_object(&shaped, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, "maps section bad type");
-    }
-
-    #[test]
-    fn object_aya_shape_out_of_range() {
-        let raw = elf_fixture("ok.o");
-        let (hdr, _) = section_header(&raw, b".maps");
-        let mut shaped = aya_shape(&raw);
-        let past_end = shaped.len() as u64 + 64;
-        shaped[hdr + 24..hdr + 32].copy_from_slice(&past_end.to_le_bytes());
-        let v = verify_object(&shaped, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, "maps section out of range");
-    }
-
-    #[test]
-    fn object_neither_maps_shape_refused() {
-        // Neither spelling present refuses with the existing
-        // taxonomy: unknown shapes stay refused, no new cause.
-        let raw = elf_fixture("ok.o");
-        let (_, name_at) = section_header(&raw, b".maps");
-        let mut out = raw.clone();
-        out[name_at..name_at + 6].copy_from_slice(b"xmaps\0");
-        let v = verify_object(&out, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, "no .maps section");
-    }
-
-    /// Add a well-formed libbpf `.maps` to the Aya shape by
-    /// renaming the spare PROGBITS `.debug_frame` section, so
-    /// the object carries both spellings. REL entries and the
-    /// symtab link use section indices, never names, so the
-    /// rename keeps every other check identical.
-    fn both_shapes(raw: &[u8]) -> Vec<u8> {
-        let mut out = aya_shape(raw);
-        let (_, name_at) = section_header(&out, b".debug_frame");
-        out[name_at..name_at + 6].copy_from_slice(b".maps\0");
-        out
-    }
-
-    #[test]
-    fn object_both_shapes_ok() {
-        // Both spellings present and well-formed admits: an
-        // object carrying both must satisfy both, and this
-        // one does.
-        let raw = elf_fixture("ok.o");
-        let v = verify_object(&both_shapes(&raw), PROG);
-        assert!(v.ok, "both shapes refused: {}", v.message);
-        assert_eq!(v.message, "");
-    }
-
-    #[test]
-    fn object_both_shapes_bad_aya() {
-        // Both present with the Aya `maps` mistyped refuses,
-        // even though the `.maps` spelling is well-formed.
-        let raw = elf_fixture("ok.o");
-        let mut shaped = both_shapes(&raw);
-        let (hdr, _) = section_header(&shaped, b"maps");
-        shaped[hdr + 4..hdr + 8].copy_from_slice(&2u32.to_le_bytes());
-        let v = verify_object(&shaped, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, "maps section bad type");
-    }
-
-    #[test]
-    fn object_both_shapes_bad_libbpf() {
-        // Both present with the libbpf `.maps` out of range
-        // refuses from the other spelling, whatever its
-        // table position relative to `maps`.
-        let raw = elf_fixture("ok.o");
-        let mut shaped = both_shapes(&raw);
-        let (hdr, _) = section_header(&shaped, b".maps");
-        let past_end = shaped.len() as u64 + 64;
-        shaped[hdr + 24..hdr + 32].copy_from_slice(&past_end.to_le_bytes());
-        let v = verify_object(&shaped, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, ".maps section out of range");
-    }
-
-    #[test]
-    fn object_both_shapes_first_bad_wins() {
-        // Both spellings bad: the refusal names the first bad
-        // section in section-table order (`maps` sits earlier
-        // than the renamed spare in the fixture).
-        let raw = elf_fixture("ok.o");
-        let mut shaped = both_shapes(&raw);
-        let (aya_hdr, _) = section_header(&shaped, b"maps");
-        shaped[aya_hdr + 4..aya_hdr + 8].copy_from_slice(&2u32.to_le_bytes());
-        let (lib_hdr, _) = section_header(&shaped, b".maps");
-        let past_end = shaped.len() as u64 + 64;
-        shaped[lib_hdr + 24..lib_hdr + 32].copy_from_slice(&past_end.to_le_bytes());
-        let v = verify_object(&shaped, PROG);
-        assert!(!v.ok);
-        assert_eq!(v.message, "maps section bad type");
-    }
-
-    #[test]
-    fn object_aya_embedded_channels_admitted() {
-        // The build's own Aya objects verify: attempt by
-        // program name, lifecycle/copy per tracing-program
-        // section kind, mirroring object_tracing_ok.
-        let attempt =
-            crate::platform::runtime::embedded_object("attempt").expect("attempt ELF embedded");
-        let v = verify_object(attempt, PROG);
-        assert!(v.ok, "attempt refused: {}", v.message);
-        let lc =
-            crate::platform::runtime::embedded_object("lifecycle").expect("lifecycle ELF embedded");
-        let a = verify_object_program(lc, "mv_map_result", "fexit/");
-        assert!(a.ok, "mv_map_result refused: {}", a.message);
-        let b = verify_object_program(lc, "mv_unmap", "fentry/");
-        assert!(b.ok, "mv_unmap refused: {}", b.message);
-        let cp = crate::platform::runtime::embedded_object("copy").expect("copy ELF embedded");
-        for name in ["mv_sync_device", "mv_sync_cpu", "mv_bounce"] {
-            let p = verify_object_program(cp, name, "fentry/");
-            assert!(p.ok, "{name} refused: {}", p.message);
-        }
-        let x = verify_object_program(cp, "mv_bounce_exit", "fexit/");
-        assert!(x.ok, "mv_bounce_exit refused: {}", x.message);
-    }
-
-    #[test]
     fn grammar_extended_valid() {
         let p = parse_narrow_note(&join(&fields12()));
         assert!(p.ok);
@@ -2446,116 +1723,6 @@ mod tests {
         let s = parse_narrow_note(&join(&f));
         assert!(!s.ok);
         assert_eq!(s.message, "narrow note: bad cp_ring_bytes");
-    }
-
-    #[test]
-    fn check_extra_unwanted() {
-        let parsed = parse_narrow_note(&join(&fields("gz", "8388608")));
-        assert!(parsed.ok);
-        let v = check_narrow_extra(&parsed.bindings, &NarrowLive::new(), false, false);
-        assert_eq!(v.state, "bound");
-        assert_eq!(v.key, "");
-    }
-
-    #[test]
-    fn check_extra_absent_binding() {
-        let parsed = parse_narrow_note(&join(&fields("gz", "8388608")));
-        assert!(parsed.ok);
-        let live = live_extra(LC_OBJECT, "8388608", CP_OBJECT, "8388608");
-        let v = check_narrow_extra(&parsed.bindings, &live, true, false);
-        assert_eq!(v.state, "mismatch");
-        assert_eq!(v.key, "lc_object");
-        let w = check_narrow_extra(&parsed.bindings, &live, false, true);
-        assert_eq!(w.state, "mismatch");
-        assert_eq!(w.key, "cp_object");
-    }
-
-    #[test]
-    fn check_extra_drift() {
-        let parsed = parse_narrow_note(&join(&fields12()));
-        assert!(parsed.ok);
-        let live = live_extra(
-            &format!("0{}", &LC_OBJECT[1..]),
-            "8388608",
-            CP_OBJECT,
-            "8388608",
-        );
-        let v = check_narrow_extra(&parsed.bindings, &live, true, true);
-        assert_eq!(v.state, "mismatch");
-        assert_eq!(v.key, "lc_object");
-        let live2 = live_extra(LC_OBJECT, "8388608", CP_OBJECT, "4096");
-        let w = check_narrow_extra(&parsed.bindings, &live2, true, true);
-        assert_eq!(w.state, "mismatch");
-        assert_eq!(w.key, "cp_ring_bytes");
-    }
-
-    #[test]
-    fn check_extra_bound() {
-        let parsed = parse_narrow_note(&join(&fields12()));
-        assert!(parsed.ok);
-        let live = live_extra(LC_OBJECT, "8388608", CP_OBJECT, "8388608");
-        let v = check_narrow_extra(&parsed.bindings, &live, true, true);
-        assert_eq!(v.state, "bound");
-        assert_eq!(v.key, "");
-    }
-
-    #[test]
-    fn object_tracing_ok() {
-        let lc = elf_fixture("lc-ok.o");
-        let a = verify_object_program(&lc, "mv_map_result", "fexit/");
-        assert!(a.ok);
-        let e = verify_object_program(&lc, "mv_map_enter", "fentry/");
-        assert!(e.ok);
-        let o = verify_object_program(&lc, "mv_map_outer", "fexit/");
-        assert!(o.ok);
-        let b = verify_object_program(&lc, "mv_unmap", "fentry/");
-        assert!(b.ok);
-        let cp = elf_fixture("cp-ok.o");
-        for name in ["mv_sync_device", "mv_sync_cpu", "mv_bounce"] {
-            let v = verify_object_program(&cp, name, "fentry/");
-            assert!(v.ok);
-        }
-        // The fexit fallback records bounces that skipped mv_bounce.
-        let x = verify_object_program(&cp, "mv_bounce_exit", "fexit/");
-        assert!(x.ok);
-    }
-
-    #[test]
-    fn object_tracing_wrongsec() {
-        let lc = elf_fixture("lc-wrongsec.o");
-        let v = verify_object_program(&lc, "mv_unmap", "fentry/");
-        assert!(!v.ok);
-        assert_eq!(
-            v.message,
-            "program symbol unusable: program in kprobe/__swiotlb_tbl_unmap_single"
-        );
-        let cp = elf_fixture("cp-wrongsec.o");
-        let w = verify_object_program(&cp, "mv_bounce", "fentry/");
-        assert!(!w.ok);
-        assert_eq!(
-            w.message,
-            "program symbol unusable: program in kprobe/swiotlb_bounce"
-        );
-    }
-
-    #[test]
-    fn object_bad_section_kind() {
-        let raw = elf_fixture("ok.o");
-        let v = verify_object_program(&raw, PROG, "kprobe/");
-        assert!(!v.ok);
-        assert_eq!(v.message, "bad section kind");
-    }
-
-    #[test]
-    fn object_kind_mismatch() {
-        let raw = elf_fixture("ok.o");
-        let v = verify_object_program(&raw, PROG, "fentry/");
-        assert!(!v.ok);
-        assert_eq!(v.message, "no fentry section");
-        let lc = elf_fixture("lc-ok.o");
-        let w = verify_object_program(&lc, "mv_map_result", "tracepoint/");
-        assert!(!w.ok);
-        assert_eq!(w.message, "no tracepoint section");
     }
 
     fn good_format() -> String {
@@ -2938,7 +2105,6 @@ mod tests {
 
     #[test]
     fn narrow_cap_single() {
-        assert_eq!(MAX_NARROW_OBJECT_BYTES, 67_108_864);
         assert_eq!(
             super::MAX_NARROW_BTF_BYTES,
             crate::platform::btf::MAX_KERNEL_BTF_BYTES

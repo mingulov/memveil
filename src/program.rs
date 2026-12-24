@@ -71,8 +71,8 @@ enum Dispatch {
     ///
     /// Hidden packager surface (kept out of usage text):
     /// one `channel digest` line per channel, naming the
-    /// build-baked SHA-256 of the bytes `embedded_object`
-    /// serves.
+    /// build-baked SHA-256 of the object built into the
+    /// program.
     EmbeddedManifest,
     /// Run one verb with decoded UTF-8 arguments.
     Run { verb: String, rest: Vec<String> },

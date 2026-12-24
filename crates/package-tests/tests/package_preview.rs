@@ -59,15 +59,9 @@ fn preview_report_flows() {
     let tmp = h::scratch("preview");
     let fixtures = h::fixtures_dir();
     let empty = h::valid_empty_dir();
-    // Denial: an unusable object refuses with a diagnostic.
+    // Denial: an unprivileged record refuses with a diagnostic.
     let nope = tmp.join("nope");
-    let out = run(&[
-        "record",
-        "--output",
-        nope.to_str().unwrap(),
-        "--object",
-        fixtures.join("elf").join("ok.o").to_str().unwrap(),
-    ]);
+    let out = run(&["record", "--output", nope.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(3), "denial");
     assert!(!stderr(&out).is_empty(), "denial-stderr");
     // Known-empty capture.

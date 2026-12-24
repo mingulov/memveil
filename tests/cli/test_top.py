@@ -417,8 +417,7 @@ def test_top():
           "replay" in p.stderr and "live" in p.stderr,
           repr(p.stderr[:160]))
 
-    dummy = os.path.join(REPO, "build", "dummy.o")
-    p = run(["top", "--output", live_out, "--object", dummy],
+    p = run(["top", "--output", live_out, "--profile", "no-such-profile"],
             env=live_env)
     check("live-unavailable", p.returncode == 3,
           "exit %d" % p.returncode)
@@ -461,7 +460,7 @@ def test_top():
         # load, while the default profiles proceed past it.
         missing = os.path.join(
             tempfile.mkdtemp(prefix="mvtopprof"), "no-such-dir")
-        p = run(["top", "--output", live_out, "--object", dummy,
+        p = run(["top", "--output", live_out,
                  "--profiles-dir", missing],
                 env=live_env)
         check("live-profiles-missing", p.returncode == 3,
@@ -480,7 +479,7 @@ def test_top():
         os.makedirs(bad)
         with open(os.path.join(bad, "manifest.txt"), "w") as fh:
             fh.write("linux-x86_64-7.0-reference.json\n\n")
-        p = run(["top", "--output", live_out, "--object", dummy,
+        p = run(["top", "--output", live_out,
                  "--profiles-dir", bad],
                 env=live_env)
         check("live-profiles-bad-manifest", p.returncode == 3,
@@ -494,8 +493,6 @@ def test_top():
         # it admits nothing. Both verbs must read that cache and
         # give the same diagnostic.
         live = platform.release()
-        ok_obj = os.path.join(REPO, "tests", "fixtures", "elf", "ok.o")
-        lc_obj = os.path.join(REPO, "tests", "fixtures", "elf", "lc-ok.o")
 
         def sha(c):
             return "sha256:" + c * 64
@@ -535,12 +532,10 @@ def test_top():
         top_out = os.path.join(
             tempfile.mkdtemp(prefix="mvtoptop"), "cap")
         rec = run(["record", "--output", rec_out,
-                   "--object", ok_obj, "--lc-object", lc_obj,
                    "--profiles-dir", alt,
                    "--capability", "attempt-trace,mapping-lifecycle"],
                   env=live_env)
         top = run(["top", "--output", top_out,
-                   "--object", ok_obj, "--lc-object", lc_obj,
                    "--profiles-dir", alt,
                    "--capability", "attempt-trace,mapping-lifecycle"],
                   env=live_env)
@@ -568,7 +563,7 @@ def test_top():
     with open(os.path.join(busy, "session.json"), "w") as fh:
         fh.write("{}")
     before = sorted(os.listdir(busy))
-    p = run(["top", "--output", busy, "--object", dummy],
+    p = run(["top", "--output", busy, "--profile", "no-such-profile"],
             env=live_env)
     check("live-refusal-no-write", p.returncode == 3,
           "exit %d" % p.returncode)

@@ -974,9 +974,6 @@ fn decide_packaged(guest: &std::path::Path, caps: &str) -> memveil::capture::run
         &profiles,
         &doc_path,
         true,
-        "",
-        "",
-        "",
         caps,
     )
 }
@@ -1055,9 +1052,6 @@ fn decide_shipped(guest: &std::path::Path, caps: &str, profile: &str) -> ScanDec
         &load_profiles(profiles_dir).expect("shipped profiles load"),
         profile,
         !profile.is_empty(),
-        "",
-        "",
-        "",
         caps,
     )
 }
@@ -1074,9 +1068,6 @@ fn shipped_doctor(guest: &std::path::Path, caps: &str, profile: &str) -> DoctorO
         profiles_note: String::new(),
         as_json: false,
         capabilities: caps.to_string(),
-        object: String::new(),
-        lc_object: String::new(),
-        cp_object: String::new(),
         profile: profile.to_string(),
         has_profile: !profile.is_empty(),
         load_check: false,
@@ -1184,8 +1175,6 @@ fn doctor_and_record_agree_on_hookless_selections() {
     let root = bound.to_str().expect("utf-8");
     let dir = repo_root().join("tests/fixtures/scan/profiles");
     let dir = dir.to_str().expect("utf-8");
-    let object = repo_root().join("tests/fixtures/elf/ok.o");
-    let object = object.to_str().expect("utf-8");
     let kernel = KernelInfo {
         release: "7.0.0-test".to_string(),
         arch: "x86_64".to_string(),
@@ -1199,23 +1188,13 @@ fn doctor_and_record_agree_on_hookless_selections() {
     selections.push((HOOKLESS_CAPS.join(","), "partial"));
     for (caps, kind) in &selections {
         for profile in ["", "scan-valid"] {
-            let record = decide_record(
-                root,
-                &kernel,
-                &profiles,
-                profile,
-                !profile.is_empty(),
-                object,
-                "",
-                "",
-                caps,
-            );
+            let record =
+                decide_record(root, &kernel, &profiles, profile, !profile.is_empty(), caps);
             let leg = format!("{caps} under {profile:?}");
             assert!(record.ok, "{leg}: {}", record.refusal);
             assert_eq!(record.kind, *kind, "{leg}: {}", record.reason);
             let mut opts = shipped_doctor(&bound, caps, profile);
             opts.profiles_dir = dir.to_string();
-            opts.object = object.to_string();
             assert_agrees(&record, &assess_doctor(&opts), &leg);
         }
     }
@@ -1291,9 +1270,6 @@ fn refusal_names_no_other_platform_when_a_profile_says_unsupported() {
         &[doc],
         "",
         false,
-        "",
-        "",
-        "",
         "copy-actual",
     );
     assert!(!decision.ok);
@@ -1366,9 +1342,6 @@ fn a_profile_that_fits_the_guest_goes_before_one_that_does_not() {
             docs,
             "",
             false,
-            "",
-            "",
-            "",
             caps,
         );
         assert!(decision.ok, "{caps}: {}", decision.refusal);
@@ -1440,9 +1413,6 @@ fn a_refusal_gives_the_reason_of_the_profile_for_this_guest() {
         &docs,
         "",
         false,
-        "",
-        "",
-        "",
         "copy-actual",
     );
     assert!(!decision.ok);
@@ -1473,7 +1443,7 @@ fn selection(root: &str, profiles_dir: &std::path::Path, caps: &str) -> String {
     let dir = profiles_dir.to_str().expect("utf-8");
     let env = detect_environment(&open_evidence_reader(root).expect("root opens"));
     let profiles = load_profiles(dir).expect("profiles load");
-    let decision = decide_record(root, &env.kernel, &profiles, "", false, "", "", "", caps);
+    let decision = decide_record(root, &env.kernel, &profiles, "", false, caps);
     if !decision.ok {
         return format!("refused {}: {}", decision.refusal_code, decision.refusal);
     }

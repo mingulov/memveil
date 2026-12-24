@@ -2,8 +2,7 @@
 //! memveil record: admitted attempt capture, optional channels.
 //!
 //! `run_record` implements `record --duration SEC --max-events-bytes
-//! N --output DIR [--object PATH] [--profile ID]
-//! [--capability IDS] [--lc-object PATH] [--cp-object PATH]
+//! N --output DIR [--profile ID] [--capability IDS]
 //! [--device NAME] [--strict]` against
 //! the live host. `run_record_with` is the same flow against an
 //! explicit evidence root and profiles directory (plus an
@@ -40,11 +39,10 @@ use crate::platform::stdout::write_stdout;
 /// Usage text for the record verb.
 pub fn record_usage() -> String {
     concat!(
-        "usage: memveil record --output DIR [--object PATH]\n",
+        "usage: memveil record --output DIR\n",
         "       [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]\n",
         "       [--profile ID|PATH]\n",
         "       [--profiles-dir DIR] [--capability IDS]\n",
-        "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--device NAME] [--strict]\n",
         "\n",
         "Capture swiotlb bounce attempts into DIR (needs root): the\n",
@@ -72,11 +70,8 @@ pub fn record_usage() -> String {
         "list without spaces (default: attempt-trace).\n",
         "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
         "Snapshot channels do not add attempt tracing.\n",
-        "mapping-lifecycle uses --lc-object\n",
-        "and copy-actual uses --cp-object when given, else the\n",
-        "embedded object for that channel; the winning profile\n",
-        "must declare each requested capability supported (or\n",
-        "candidate) and either bind the matching object bytes\n",
+        "The winning profile must declare each requested\n",
+        "capability supported (or candidate) and either bind\n",
         "or pass the live check, else the run refuses naming\n",
         "the capability. census, mapping-inventory and\n",
         "exposure-context attach no hook and need no declaration.\n",
@@ -93,11 +88,6 @@ pub fn record_usage() -> String {
         "filters with its dropped-attempt count.\n",
         "\n",
         "--strict exits 4 unless the record verdict is complete.\n",
-        "\n",
-        "artifact overrides (rarely needed):\n",
-        "Without --object, --lc-object, or --cp-object, each\n",
-        "channel loads its embedded object bytes; explicit\n",
-        "paths win verbatim.\n",
         "\n",
         "Example:\n",
         "  sudo memveil record --output /tmp/cap1 --duration 10\n",
@@ -162,11 +152,8 @@ const RECORD_VALUE_FLAGS: &[&str] = &[
     "--max-events-bytes",
     "--observe-after-ms",
     "--output",
-    "--object",
     "--profile",
     "--profiles-dir",
-    "--lc-object",
-    "--cp-object",
     "--capability",
     "--device",
 ];
@@ -238,19 +225,6 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
             }
             opts.output = args[i + 1].clone();
             i += 2;
-        } else if tok == "--object" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--object needs a value".to_string(),
-                });
-            }
-            if args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--object needs a value".to_string(),
-                });
-            }
-            opts.object = args[i + 1].clone();
-            i += 2;
         } else if tok == "--profile" {
             if i + 1 >= args.len() {
                 return Err(CliError {
@@ -278,32 +252,6 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
             }
             opts.profiles_dir = args[i + 1].clone();
             opts.has_profiles_dir = true;
-            i += 2;
-        } else if tok == "--lc-object" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--lc-object needs a value".to_string(),
-                });
-            }
-            if args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--lc-object needs a value".to_string(),
-                });
-            }
-            opts.lc_object = args[i + 1].clone();
-            i += 2;
-        } else if tok == "--cp-object" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--cp-object needs a value".to_string(),
-                });
-            }
-            if args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--cp-object needs a value".to_string(),
-                });
-            }
-            opts.cp_object = args[i + 1].clone();
             i += 2;
         } else if tok == "--capability" {
             // A repeated flag refuses instead of silently
@@ -414,10 +362,7 @@ fn record_done_line(end_reason: &str, outcome: &str, exit_code: i64) -> String {
 /// Run the record flow against explicit roots; return exit code.
 ///
 /// `root` is the evidence root ("" for the live host) and
-/// `profiles_dir` holds `manifest.txt`. Absent object
-/// paths fall back to the
-/// embedded objects (explicit user input wins verbatim
-/// and is never root-joined). Refusals print one
+/// `profiles_dir` holds `manifest.txt`. Refusals print one
 /// diagnostic and exit 3 before any BPF or output
 /// resource exists.
 pub fn run_record_with(root: &str, profiles_dir: &str, opts: RecordOptions) -> i64 {
@@ -514,7 +459,7 @@ mod tests {
     }
 
     fn base(extra: &[&str]) -> Vec<String> {
-        let mut words = vec!["--output", "out", "--object", "obj.o"];
+        let mut words = vec!["--output", "out"];
         words.extend(extra.iter());
         args(&words)
     }
@@ -532,9 +477,6 @@ mod tests {
     fn record_args_defaults() {
         let opts = parse_record_args(&base(&[])).expect("base parses");
         assert_eq!(opts.output, "out");
-        assert_eq!(opts.object, "obj.o");
-        assert_eq!(opts.lc_object, "");
-        assert_eq!(opts.cp_object, "");
         assert_eq!(opts.capabilities, "");
         assert_eq!(opts.profiles_dir, "");
         assert!(!opts.has_profiles_dir);
@@ -563,28 +505,20 @@ mod tests {
     #[test]
     fn record_args_channels() {
         let opts = parse_record_args(&base(&[
-            "--lc-object",
-            "lc.o",
-            "--cp-object",
-            "cp.o",
             "--capability",
             "attempt-trace,mapping-lifecycle,copy-actual",
         ]))
         .expect("channels parse");
-        assert_eq!(opts.lc_object, "lc.o");
-        assert_eq!(opts.cp_object, "cp.o");
         assert_eq!(
             opts.capabilities,
             "attempt-trace,mapping-lifecycle,copy-actual"
         );
-        for flag in ["--lc-object", "--cp-object", "--capability"] {
-            let err = parse_record_args(&base(&[flag, ""])).expect_err("empty value rejects");
-            assert_eq!(err.message, format!("{flag} needs a value"));
-        }
+        let err = parse_record_args(&base(&["--capability", ""])).expect_err("empty value rejects");
+        assert_eq!(err.message, "--capability needs a value");
     }
 
     #[test]
-    fn record_args_profile_object() {
+    fn record_args_profile() {
         let opts = parse_record_args(&base(&[
             "--profile",
             "prof",
@@ -597,17 +531,10 @@ mod tests {
         assert!(opts.has_profile);
         assert_eq!(opts.duration_s, 3600);
         assert!(opts.strict);
-        for flag in ["--object", "--profile", "--output"] {
+        for flag in ["--profile", "--output"] {
             let err = parse_record_args(&base(&[flag, ""])).expect_err("empty rejects");
             assert_eq!(err.message, format!("{flag} needs a value"));
         }
-    }
-
-    #[test]
-    fn record_args_object_optional() {
-        let opts = parse_record_args(&args(&["--output", "out"])).expect("objectless parses");
-        assert_eq!(opts.output, "out");
-        assert_eq!(opts.object, "");
     }
 
     #[test]
@@ -680,11 +607,8 @@ mod tests {
             "--output=/tmp/cap-eq",
             "--duration=10s",
             "--max-events-bytes=131072",
-            "--object=obj.o",
             "--profile=prof",
             "--profiles-dir=qd",
-            "--lc-object=lc.o",
-            "--cp-object=cp.o",
             "--capability=attempt-trace,mapping-lifecycle",
             "--device=eth0",
             "--strict",
@@ -693,13 +617,10 @@ mod tests {
         assert_eq!(opts.output, "/tmp/cap-eq");
         assert_eq!(opts.duration_s, 10);
         assert_eq!(opts.max_events_bytes, 131072);
-        assert_eq!(opts.object, "obj.o");
         assert_eq!(opts.profile, "prof");
         assert!(opts.has_profile);
         assert_eq!(opts.profiles_dir, "qd");
         assert!(opts.has_profiles_dir);
-        assert_eq!(opts.lc_object, "lc.o");
-        assert_eq!(opts.cp_object, "cp.o");
         assert_eq!(opts.capabilities, "attempt-trace,mapping-lifecycle");
         assert_eq!(opts.device, "eth0");
         assert!(opts.has_device);
@@ -851,9 +772,7 @@ mod tests {
     #[test]
     fn record_usage_shape() {
         let text = record_usage();
-        assert!(text.starts_with("usage: memveil record --output DIR [--object PATH]"));
-        assert!(text.contains("[--object PATH]"));
-        assert!(text.contains("embedded"));
+        assert!(text.starts_with("usage: memveil record --output DIR\n"));
         assert!(!text.contains("discover"));
         assert!(text.contains("--device NAME"));
         assert!(text.contains("literal"));

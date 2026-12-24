@@ -43,20 +43,20 @@ FORBIDDEN_PROPS = {
 # directory selector (read by doctor/record/top). It adds no data source, no
 # payload/cmdline/environ access, and no exfiltration
 # channel; the invoking operator chooses which profile
-# set to trust, exactly like --profile/--object.
+# set to trust, exactly like --profile.
 # --full: cli/top.rs parse_top_args selects full per-refresh
 # reports instead of headlines. It adds no collection,
 # environment or payload source.
 # --strict: parse_report_args/parse_top_args/parse_record_args select partial-evidence exit policy.
 # These existing selectors add no collection, environment or payload source.
 ALLOWED_FLAGS = {
-    "--allow-partial", "--capability", "--cp-object",
+    "--allow-partial", "--capability",
     "--device", "--duration", "--format", "--full", "--help",
-    "--interval", "--json", "--lc-object", "--load-check",
+    "--interval", "--json", "--load-check",
     "--long-lived-after", "--max-events-bytes", "--max-line-bytes",
-    "--max-session-bytes", "--object", "--output", "--profile",
+    "--max-session-bytes", "--output", "--profile",
     "--profiles-dir", "--strict",
-    # Existing public selectors: profile/object for a packaged hook and
+    # Existing public selectors: the profile for a packaged hook and
     # replay presentation.
     "--bins", "--compare-at", "--no-wait", "--pool-windows", "--refresh-range",
     # observe-after is bounded guest time via a checked local pipe.

@@ -22,7 +22,6 @@ TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
 from support.program import PROGRAM
 BIN = PROGRAM
-ELF = os.path.join(REPO, "tests", "fixtures", "elf", "ok.o")
 ATTEMPTS = os.path.join(REPO, "tests", "fixtures", "attempts")
 
 
@@ -75,7 +74,7 @@ def test_record_refusals():
     for i in range(100):
         out = os.path.join(cyc, "cap-%d" % i)
         p = subprocess.run(
-            [BIN, "record", "--output", out, "--object", ELF],
+            [BIN, "record", "--output", out],
             capture_output=True, text=True)
         if p.returncode not in (2, 3) or os.path.exists(out):
             check("cycle-%d" % i, False, "exit %d residue %s"
@@ -94,7 +93,7 @@ def test_record_refusals():
     for i in range(20):
         out = os.path.join(sigdir, "cap-%d" % i)
         child = subprocess.Popen(
-            [BIN, "record", "--output", out, "--object", ELF],
+            [BIN, "record", "--output", out],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         time.sleep(rng.random() * 0.01)
         child.send_signal(rng.choice([signal.SIGINT, signal.SIGTERM]))

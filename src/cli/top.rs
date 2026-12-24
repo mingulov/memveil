@@ -214,11 +214,10 @@ pub fn top_usage() -> String {
         "       [--allow-partial] [--max-line-bytes N]\n",
         "       [--max-session-bytes N] [--max-events-bytes N] DIR\n",
         "   or: memveil top DIR --compare-at DURATION [--allow-partial]\n",
-        "   or: memveil top --output DIR [--object PATH]\n",
+        "   or: memveil top --output DIR\n",
         "       [--duration SEC] [--max-events-bytes N]\n",
         "       [--profile ID|PATH]\n",
         "       [--profiles-dir DIR] [--capability IDS]\n",
-        "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--interval DURATION] [--device NAME]\n",
         "       [--strict] [--full] [--long-lived-after DURATION]\n",
         "\n",
@@ -274,12 +273,6 @@ pub fn top_usage() -> String {
         "                    collection strictly).\n",
         "  --full            print the full report per refresh\n",
         "                    instead of the short headlines block.\n",
-        "\n",
-        "artifact overrides (rarely needed):\n",
-        "Live collection resolves absent --object,\n",
-        "--lc-object, and --cp-object paths as memveil record\n",
-        "does: embedded objects unless\n",
-        "explicit paths name files.\n",
         "\n",
         "Example:\n",
         "  memveil top --interval 1s /tmp/cap1\n",
@@ -416,12 +409,9 @@ fn is_live_flag(tok: &str) -> bool {
     matches!(
         tok,
         "--output"
-            | "--object"
             | "--profile"
             | "--profiles-dir"
             | "--capability"
-            | "--lc-object"
-            | "--cp-object"
             | "--duration"
             | "--max-events-bytes"
     )
@@ -442,12 +432,9 @@ const TOP_VALUE_FLAGS: &[&str] = &[
     "--max-session-bytes",
     "--max-events-bytes",
     "--output",
-    "--object",
     "--profile",
     "--profiles-dir",
     "--capability",
-    "--lc-object",
-    "--cp-object",
     "--duration",
 ];
 
@@ -462,12 +449,9 @@ const TOP_VALUE_FLAGS_OS: &[&[u8]] = &[
     b"--max-session-bytes",
     b"--max-events-bytes",
     b"--output",
-    b"--object",
     b"--profile",
     b"--profiles-dir",
     b"--capability",
-    b"--lc-object",
-    b"--cp-object",
     b"--duration",
 ];
 
@@ -699,12 +683,9 @@ fn is_live_flag_os(tok: &[u8]) -> bool {
     matches!(
         tok,
         b"--output"
-            | b"--object"
             | b"--profile"
             | b"--profiles-dir"
             | b"--capability"
-            | b"--lc-object"
-            | b"--cp-object"
             | b"--duration"
             | b"--max-events-bytes"
     )
@@ -2160,11 +2141,10 @@ mod tests {
     }
 
     #[test]
-    fn top_live_object_optional() {
+    fn top_live_output_alone() {
         let opts = parse_top_args(&args(&["--output", "out"])).expect("live parses");
         assert!(opts.has_output);
         assert_eq!(opts.live.output, "out");
-        assert_eq!(opts.live.object, "");
     }
 
     #[test]
@@ -2246,8 +2226,6 @@ mod tests {
     #[test]
     fn top_usage_shape() {
         let text = top_usage();
-        assert!(text.contains("[--object PATH]"));
-        assert!(text.contains("embedded objects"));
         assert!(!text.contains("discover"));
         assert!(text.contains("[--profiles-dir DIR]"));
         assert!(text.contains("[--full]"));
