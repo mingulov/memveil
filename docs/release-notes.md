@@ -69,7 +69,7 @@
 - `dma-paths` shows the right size for a scatter/gather operation. Before, a
   list of more than 64 entries was cut without a word, and a chained list
   got a wrong size. A size that the probe cannot read whole is now unknown,
-  with a reason, and is never part of a total. In `events.ndjson`,
+  with a reason, and a byte total that would include it is withheld. In `events.ndjson`,
   `length_bytes` and `mapped_bytes` can then be `null`, with
   `length_bytes_reason` or `mapped_bytes_reason` beside it. A kernel whose
   type data lacks the layout of a list entry refuses this source and names
@@ -158,6 +158,12 @@
   0.6.1. Attempts, unmaps, copies and syncs equal an independent count on both.
   13 to 150 mapping records were missing in each run, 0.2% at most, and exactly
   that number was declared as loss; see [support](support.md#linux-73-and-74).
+- **The pages say what this version does.** Text about earlier builds, test
+  machines and plans is gone, with the pages on running beside other observers,
+  on keeping test evidence and the recipe for one test kernel.
+  [support.md](support.md#what-06x-was-tested-on) has one table of what was
+  tested. The DMA profile for drivers' page and coherent mappings is named where
+  virtio is a module.
 
 ## 0.6.0 - What the host can read, on one screen
 
@@ -178,7 +184,7 @@ This is a full release with the limits named below, not a certificate.
 - **The total.** How much of its memory the guest shares, and where that is: the
   I/O bounce pool, the DMA pools, the kernel image, and the rest. On every
   system tested on AWS the total was the same as an independent count. See
-  [what was tested](support.md#what-was-tested-for-shared-totals).
+  [what was tested](support.md#what-06x-was-tested-on).
 - **Who shared it.** The kernel function and module that called for memory which
   was shared during the recording and is still shared at its end. Memory shared
   earlier, for example at boot, is in the total without a name.
@@ -551,8 +557,7 @@ source `bdf641c36addc345f3fb6d8bf925059c6f1fa714`)
 whose `/usr/bin/memveil` is sha256
 `6fa00bfba2bbff4aecd5b8185a6d736b7170f12fbe26754fd51b97750395275d`.
 The AWS SEV-SNP run installed the older 0.1.0 `.deb`
-(`ae2d3c13...`, historical — see the [support
-appendix](support.md#historical-appendix-010-matrix-superseded)).
+(`ae2d3c13...`, historical).
 The sealed artifacts, all from the one seal:
 
 | Artifact | sha256 | Size |
@@ -590,8 +595,7 @@ reports; see [oracles](oracles.md). Shipping lifecycle/copy qualification
 comes from the shipped-record VM gates on the admitted profile, not from
 these laboratory comparisons. Historical replay/performance and coexistence
 experiments likewise do not establish current-candidate live overhead or
-pairing support; see [performance](performance.md) and
-[coexistence](coexistence.md).
+pairing support; see [performance](performance.md).
 
 For a candidate, retain exact source and dependency revisions, source/runtime
 archive hashes, manifest verification, observed toolchain, binary/BPF/profile

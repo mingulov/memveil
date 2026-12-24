@@ -39,15 +39,15 @@ In a confidential VM this is data corruption on ordinary NVMe reads, plus a slow
 
 ### How it shows up in memveil
 
-Seen in the 6.18.0 row of the kernel matrix (vanilla v6.18, QEMU NVMe, `swiotlb=force`):
+Seen in a VM test with a vanilla v6.18 kernel, a QEMU NVMe disk and `swiotlb=force`:
 
-- `map_result` and `bounce_attempt` outnumber `unmap` and `sync_request` by the number of leaked segments (54592 against 53952 in the matrix run, so 640 leaked).
+- `map_result` and `bounce_attempt` outnumber `unmap` and `sync_request` by the number of leaked segments (54592 against 53952 in one run, so 640 leaked).
 - Read maps outnumber `bounce_to_original` copies by the same number.
 - The session's `stop.open_mappings` equals that difference (640).
 - Pool samples show `used_bytes` rising by the leaked bytes (82313216) and never falling, even after the workload has finished.
 - Lifetime metrics in `memveil report`, such as `allocation_byte_microseconds`, grow without bound, because the leaked mappings stay open until the capture ends.
 
-What memveil does not report on such a kernel: loss. The detail loss is 0, the hook liveness equations hold, and an independent bpftrace oracle saw exactly the same in-window events. The missing unmaps never happened in the kernel at all.
+What memveil does not report on such a kernel: loss. The detail loss is 0, the checks that both hooks of each pair fired hold, and an independent bpftrace count saw exactly the same events in the window. The missing unmaps never happened in the kernel at all.
 
 ### Kernel leak or capture loss?
 
@@ -64,8 +64,8 @@ If any one fails, treat the gap as capture loss and read the loss reason.
 
 This NVMe bug is one case of a general signature: **mappings that a driver never releases**. Any driver that forgets `dma_unmap_*()` or `dma_sync_*_for_cpu()` on a swiotlb-bounced path produces the same picture: open mappings at stop, pool usage that does not come back, and missing bounce-back copies, which mean stale reads. Under ordinary DMA such a bug can stay invisible. Under swiotlb, which every confidential VM uses, it costs data and pool space. When memveil shows open mappings that outlive the workload, check the driver on that device before suspecting memveil.
 
-Kernels known to show this signature (kept current as the matrix grows):
+Kernels known to show it:
 
-| Kernel | Device | Cause | memveil row |
+| Kernel | Device | Cause | What memveil showed on 6.18.0 |
 | --- | --- | --- | --- |
-| v6.18 (and v6.18.1 to v6.18.39 by source) | NVMe with SGL support | f0887e2a52d4, fixed by a54afbc8a213 / bbf04810b2a0 | 6.18.0: 640 open mappings, 82313216 bytes held (384 on a later run; the count varies run to run) |
+| v6.18 (and v6.18.1 to v6.18.39 by source) | NVMe with SGL support | f0887e2a52d4, fixed by a54afbc8a213 / bbf04810b2a0 | 640 open mappings, 82313216 bytes held (384 on a later run; the count varies run to run) |

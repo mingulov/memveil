@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Format compatibility
 
-Product versions, BPF wire versions and each
-external schema family are independent. The current exact contracts are:
+The program version, the kernel record version and each file format have their
+own numbers. These versions are read and written:
 
 | Family | Accepted input | Current output |
 | --- | --- | --- |
@@ -13,10 +13,8 @@ external schema family are independent. The current exact contracts are:
 | Doctor | None (output only) | 0.1.1 |
 
 Every other version is refused with exit 2. For a recording of an earlier
-MemVeil the message is `recorded by an earlier MemVeil, record it again`.
-Session 0.1.6 and event 0.1.1, the ordinary format of 0.6.0, were read up to
-0.6.0. Sessions 0.1.1 to 0.1.5, 0.3.0 and 0.3.1 and profiles 0.1.1 and 0.1.2
-were read up to 0.5.0.
+MemVeil the message is `recorded by an earlier MemVeil, record it again`;
+MemVeil 0.6.0 is the last release that reads session 0.1.6 and event 0.1.1.
 
 The runtime constants and the schema pins in `tests/provenance/test_provenance.py` define the implemented set.
 Every line must have the version that its session writes. In a session with both
@@ -31,42 +29,36 @@ session, 0.1.7, has the key `capture.filters.matched` for a filter recorded
 without a literal. Session 0.3.2 requires the exposure block (coverage sources,
 objects, baseline samples). Session 0.3.3 requires both the journal and the
 exposure block.
-Session 0.3.4 is emitted only for an explicitly requested workload boundary.
-It requires finalized event integrity and metadata commitment v4, and carries
-a versioned local-controller declaration and native timing metadata. Existing
-event versions and ordinary, unmarked capture formats do not change.
-Sessions 0.3.2 to 0.3.4 also accept the `unverified` platform label on
-`mapping-inventory` and `exposure-context` coverage: the guest device node was
-not readable by the recording user. It is not a platform cell. This widened
-those three formats in place, so the 0.5.0 binary refuses a capture that
-carries the label; captures without it are unchanged in both directions. Since
-0.6.1 `census` coverage can carry it too, where the kernel shows only the `sev`
-flag; 0.6.0 refuses such a capture.
-Their exposure block also has an optional `sharing` section, written by
-recordings with `object-lifetimes`: how many pages were shared, which of them
-were returned and when, which function and module shared them, and whether the
-page tables agree. It was added in place
-too, so an older binary refuses a capture that carries it; captures without it
-are unchanged. The metadata commitment covers it.
-The optional `guest_facts` section of the same block says what the guest is and
-how it is configured: CPU family, hypervisor, RAM in whole GiB, four kernel
-settings, module names and kinds of devices. A value that was not read is null.
-It was added in place, with the same effect on older binaries, and the metadata
-commitment covers it.
+Session 0.3.4 is written only when a workload boundary is asked for. It needs a
+finalized event record and a version 4 metadata commitment, and carries the
+local controller's declaration and timing.
+
+Sessions 0.3.2 to 0.3.4 can carry the `unverified` platform label on
+`mapping-inventory`, `exposure-context` and `census` coverage: the guest device
+node was not readable by the recording user, or the kernel shows only the `sev`
+flag. Their exposure block can have a `sharing` section, written by recordings
+with `object-lifetimes`: how many pages were shared, which of them were returned
+and when, which function and module shared them, and whether the page tables
+agree. It can also have a `guest_facts` section: CPU family, hypervisor, RAM in
+whole GiB, four kernel settings, module names and kinds of devices; a value that
+was not read is null. The metadata commitment covers both.
+
 A field that belongs to another version is refused. Reports are output only;
 MemVeil does not read them.
 
 ## Exposure reports
 
-Exposure captures replay into report 0.4.0: the JSON observations block
-contains capture-wide source windows, named samples and retained counts.
-Unobserved counters are absent; unknown loss is null. The raw records
-remain in `session.json` and `events.ndjson`. A combined capture keeps
-its two distinct JSON objects: `journal` on 0.2.0, `ordinary` on 0.4.0.
+Exposure captures replay into report 0.4.0: the JSON observations block has the
+source windows, named samples and counts of the whole capture. A counter that
+was not observed is absent and unknown loss is null. The report summarizes the
+exposure records; the records themselves stay in the exposure block of
+`session.json` and in the `exposure_fact` lines of `events.ndjson`. A combined
+capture keeps two separate JSON objects: `journal` on 0.2.0 and `ordinary` on
+0.4.0.
 
-## Integrity implementation boundary
+## Integrity
 
-A session binds literal event bytes, counts, kinds and contiguous sequences.
+A session binds the literal event bytes, counts, kinds and contiguous sequences.
 Offline readers verify the whole stream before reporting it as `verified`, and
 refuse a session without the record. Report 0.1.4 includes the integrity status
 and verified byte/event counts.
@@ -76,27 +68,16 @@ locked `checkpoint.json`. Only its verified prefix contributes metrics; the
 report includes `unverified_bytes` for the excluded suffix. Recovery always
 returns 4. A checkpoint carries `capture.checkpoint_generation`.
 
-## Journal line
+## Journal
 
-Session, event and report 0.2.0 are the opt-in conversion
-request/result journal line. It retains integrity and recovery
-guarantees; successful API results cannot establish physical
-state or range lifetimes.
+Session, event and report 0.2.0 belong to the conversion journal, which is
+recorded only on request. It keeps the same integrity and recovery guarantees;
+a successful call does not show what state the memory is in or how long a range
+lived.
 
-`report` and `top` read journal 0.2.0 captures, and journal
-reports emit report 0.2.0; the journal suites validate the
-emitted JSON against the frozen 0.2.0 schema files, which are
-normative validation artifacts. `record` produces journal
-captures on SEV-SNP guests that pass the
+`report` and `top` read journal 0.2.0 captures, and their reports are 0.2.0.
+`record` produces journal captures on SEV-SNP guests that pass the
 [checks on the running kernel](conversion-journal.md#which-kernels-it-runs-on).
-
-## Reserved versions (planned, unavailable)
-
-- Report rendering of the exposure records themselves
-  ([exposure coverage](exposure-coverage.md)) is reserved. Report
-  0.4.0 summarizes them; the records are in the session.json
-  exposure block and the events.ndjson exposure_fact lines, as the
-  report limitation note says.
 
 ## Versions by use
 
@@ -105,7 +86,7 @@ captures on SEV-SNP guests that pass the
   [exposure policy](exposure-policy.md)), and 0.1.4 otherwise.
 - Exposure captures write session 0.3.2, 0.3.3 or 0.3.4 and event
   0.3.0. With a journal, lines other than exposure facts are
-  event 0.2.0. There is no session 0.3.0 any more.
+  event 0.2.0.
 - The [policy reader](exposure-policy.md) accepts exposure policy
   0.2.0. Policy 0.3.0 specifies a directional copy cap
   over a whole capture.
@@ -113,9 +94,9 @@ captures on SEV-SNP guests that pass the
 No schema number may be reused. The schema file of a dropped version
 is removed with its reader.
 
-The [integrity and recovery contract](capture-integrity.md) specifies the
-required fields, literal-byte verification, quality demotion, durable
-publication ordering and authoritative exit table for readers and recovery.
+[Capture integrity](capture-integrity.md) gives the required fields, how the
+bytes are checked, when quality is lowered and the exit codes of readers and
+recovery.
 
 The replay path treats every capture as untrusted and stays
 offline: it never loads BPF objects, touches tracefs or
@@ -125,9 +106,7 @@ BTF, opens the network, or requires privileges.
 
 - Unknown schema major, unknown event kind, unknown field, or
   duplicated key: refused, exit 2. There is no last-wins, no
-  silent field drop, and no minor-version tolerance in this
-  release; compatible minor additive fields stay a documented
-  future policy, never an implemented leniency.
+  silent field drop and no tolerance for unknown minor versions.
 - Exact byte bounds: session document 16 MiB, single line
   64 KiB including its newline, events total 1 GiB by default, JSON
   depth 64. Over-bound input is refused before it is parsed.
@@ -173,16 +152,3 @@ sync reference.
 session exists, and returns 4 in normal and strict modes. It changes nothing
 for a capture with a final session: a cut, altered or extended event stream
 exits 2 with and without the flag.
-
-## Fuzzing
-
-`tests/fuzz/run.py` mutates seed captures deterministically
-and replays each case through the built binary: exits stay in
-{0, 2} (the harness never passes --strict), exit 2 keeps
-stdout empty with a stderr reason, exit 0 JSON parses, and
-no crash marker appears. The smoke
-lane runs 200 seeds; the campaign lane runs 10,000 seeds
-(`MEMVEIL_FUZZ_SEEDS` overrides) and records the binary hash.
-Violations retain their seed and input; promoted regressions
-become named adversarial fixtures. Campaign time is sampling,
-not exhaustive proof.

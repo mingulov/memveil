@@ -5,7 +5,7 @@
 
 MemVeil is a guest-side Linux CLI for showing what memory a confidential guest shares with its host, and for explaining covered DMA/SWIOTLB activity. Use `MemVeil` for the product and `memveil` for the executable, repository, and module. The earlier SharedVeil name is historical; do not introduce compatibility aliases for it.
 
-As of 0.6.0, `memveil shared` gives the shared total of an AMD SEV-SNP guest that is not on Hyper-V, who shared memory while recording, what was not given back, and what changed since an earlier recording. This repository also implements attempt collection, optional lifecycle/copy channels, periodic default-pool samples, offline analysis/reporting, live and replay `top`, passive `doctor`, and standalone build/test/package wrappers. Shared totals on Intel TDX and Hyper-V, sustained-pressure diagnosis, live-overhead qualification, and complete terminal settlement remain open. Read the capability-by-mode table in [support](docs/support.md#capabilities-by-mode); historical tests or implementation do not qualify a new artifact.
+As of 0.6.0, `memveil shared` gives the shared total of an AMD SEV-SNP guest that is not on Hyper-V, who shared memory while recording, what was not given back, and what changed since an earlier recording. This repository also implements attempt collection, optional lifecycle/copy channels, periodic default-pool samples, offline analysis/reporting, live and replay `top`, passive `doctor`, and standalone build/test/package wrappers. Open: shared totals on Intel TDX and Hyper-V, diagnosis of sustained pressure, the cost of live recording, and complete terminal settlement of lifecycle and copy recordings. Read the capability-by-mode table in [support](docs/support.md#capabilities-by-mode); a test of an earlier build says nothing about a new one.
 
 This repository must be usable independently. Keep the source, tests, schemas, semantic profiles, build inputs, and usage/contributor documentation needed by a standalone clone here. All documentation, comments, generated text, and release material must be self-contained. References to other public projects, their published APIs, and documented dependencies are allowed when relevant. Describe contributor requirements and contracts directly in this repository.
 
@@ -28,7 +28,7 @@ Implemented module boundaries:
 | `src/platform/` | Platform evidence and profile selection |
 | `src/capture/` | Collector, normalization, framing, and capture writer |
 | `src/model/`, `src/analysis/`, `src/render/` | Versioned types, pure state/metric logic, and presentation |
-| `crates/ebpf/` | Channel eBPF programs (attempt, lifecycle, copy) |
+| `crates/ebpf/` | The eBPF programs: attempts, lifecycle, copies, DMA, shared buffers, sharing calls, page tables and others |
 | `profiles/`, `schemas/` | Source-backed kernel semantics and external format contracts |
 | `tests/`, `tools/`, `scripts/`, `docs/` | Tests/fixtures, harness/gates, packagers/generators, and public documentation |
 
@@ -55,7 +55,7 @@ Analysis and replay must not import collection or live environment readers. No G
 
 ## Formats and user behavior
 
-Keep the BPF wire contract, external schema, and product version independent. Assert fixed-width layouts, alignment, byte order, bounds, and version compatibility. The accepted versions and reserved future versions are listed in [format compatibility](docs/format-compatibility.md). Every capture carries integrity metadata; offline readers verify the literal event bytes and refuse a session without them. Ordinary captures emit session `0.1.7` and event `0.1.2`; session/event/report `0.2.0` are the conversion journal line. Do not add compatibility code for a version that a newer one replaces: drop it and name it in the release notes. The writer, reader, and checkpoint and durability requirements live in [capture integrity](docs/capture-integrity.md). Captures use `session.json`, `events.ndjson`, and optional `report.json`. Preserve synthetic provenance on every export.
+Keep the BPF wire contract, external schema, and product version independent. Assert fixed-width layouts, alignment, byte order, bounds, and version compatibility. The accepted versions are listed in [format compatibility](docs/format-compatibility.md). Every capture carries integrity metadata; offline readers verify the literal event bytes and refuse a session without them. Ordinary captures emit session `0.1.7` and event `0.1.2`; session/event/report `0.2.0` are the conversion journal line. Do not add compatibility code for a version that a newer one replaces: drop it and name it in the release notes. The writer, reader, and checkpoint and durability requirements live in [capture integrity](docs/capture-integrity.md). Captures use `session.json`, `events.ndjson`, and optional `report.json`. Preserve synthetic provenance on every export.
 
 Serialize unsigned 64-bit counts, lengths, timestamps, offsets, and sequences as canonical decimal strings; preserve values above 2^53 exactly and reject overflow beyond u64. Keep signed native errors separate. Use checked arithmetic and null plus a reason for unavailable values. Stream bounded input; reject malformed or unsupported data. The reader rejects altered or truncated finalized input in every mode. Recovery uses only a verified checkpoint prefix when no final session exists.
 

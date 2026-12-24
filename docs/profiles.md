@@ -109,7 +109,10 @@ To select it without `--profile`, put it first in `manifest.txt` of a
 complete profiles directory and pass `--profiles-dir`. The file has one
 name per line, with no blank line and no name twice. The first listed
 profile that passes the live checks wins, so putting yours first gives it
-priority.
+priority, with two exceptions. A profile bound to another platform than this
+guest's is judged after those for this one. For `object-lifetimes`, the
+automatic choice takes only a `validated` profile or the shipped SEV-SNP one, so
+name your own with `--profile`.
 
 ## Common refusals
 

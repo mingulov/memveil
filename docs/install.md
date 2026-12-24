@@ -27,8 +27,6 @@ it. The packages depend on no other package. A capability that
 needs a newer kernel or more privilege says so when you run it;
 it never blocks the install.
 
-The 0.5.0 packages were different: they needed glibc 2.35 or later.
-
 ## Check a download before you copy it
 
 `gh` needs a network and a GitHub login. Run the check on another
@@ -88,10 +86,6 @@ Uninstall and confirm nothing remains:
                                # all absent
 
 
-Versions up to 0.6.0 could keep files of the `qualify` verb in
-`/var/lib/memveil/receipts`. Nothing reads them now. An upgrade
-or a removal leaves them there; you can delete `/var/lib/memveil`.
-
 ## .rpm: build, install, use, uninstall
 
 Build with real `rpmbuild` from a source tree with the
@@ -105,10 +99,8 @@ contributor toolchain from [build](build.md) plus
 
 
 The last line names the `.rpm` in `dist/` (the release may
-carry a distro suffix on Fedora builders). The packager assembles its Source0 from the
-owning checkout (tracked plus unignored-untracked files,
-never a parent's set) and refuses foreign or changed
-source inputs; no build fallback is permitted.
+carry a distro suffix on Fedora builders). The packager takes the source files
+of this checkout and refuses other or changed ones.
 
 On Fedora, AlmaLinux and other Enterprise Linux systems,
 install the file with `sudo dnf install ./FILE.rpm`:
@@ -140,20 +132,7 @@ verbs): `memveil doctor`, `memveil record --output`, and offline
 Fedora and AlmaLinux container images set `tsflags=nodocs`, which skips
 the man pages and license texts at install; real Fedora
 installs ship them. Pass `--setopt=tsflags=` to `dnf
-install` in a container to prove the full payload.
-
-## Manual rpm gate (no docker)
-
-When the containerized `rpm-journey` lane cannot run, the
-same flow by hand is the gate. On the build host, run the
-build above, then on (or in) a Fedora target run install,
-`rpm -V`, `memveil version`, zero-flag `memveil doctor`,
-`ldd` answering `not a dynamic executable`,
-zero-env `memveil record`, uninstall, and the residue check.
-Expected outputs are the ones inline above; every step
-must pass with no `--object` or
-`--profiles-dir` anywhere. Record the `.rpm` sha256 and the
-Fedora release with the result.
+install` in a container to get them.
 
 ## Overrides
 

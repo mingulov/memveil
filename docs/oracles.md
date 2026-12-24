@@ -6,7 +6,7 @@ MemVeil checks itself with oracles that never import reducer code
 and never apply reducer math. Each oracle below states what it
 proves, what it cannot prove, and how to run it. A passing oracle
 proves only its own boundary; read the scope limit before citing
-a result.
+a result. A "lane" on this page is one suite of `tools/test`.
 
 ## Ordinary capture validator (`tools/validate-schemas`)
 
@@ -27,7 +27,7 @@ Run the built-in acceptance suite with no arguments or pass an ordinary
 capture directory. The reports lane uses this oracle to
 recompute counts independently of the renderer.
 
-For current exposure captures use native replay. From the 0.4 portable
+For current exposure captures use native replay. From a portable
 bundle root, for example:
 
 ```sh
@@ -70,16 +70,16 @@ Scope limits:
   4096 bytes), clean map/unmap cycles, one double sync, and one
   mapping held open until unload.
 - Matrix/copy lanes compare decoded records, not shipping product reports.
-  The oracle lane compares a synthetic translated report. Neither qualifies
-  packaged lifecycle/copy collection or an independent per-device witness.
+  The oracle lane compares a synthetic translated report. Neither tests the
+  packaged program's lifecycle and copy recording.
 - VM tools must match `tests/vm/harness.lock.json` (virtme-ng 1.42,
-  QEMU 11.1.3). Missing prerequisites block armed lanes; unarmed wrappers
-  exit 77. Required CI lanes cannot qualify solely through skips.
-  Set `MEMVEIL_VM_KEEP_EXPORTS=1` to retain validated gate exports after
-  success for an artifact-specific receipt; raw ftrace stays guest-local.
+  QEMU 11.1.3). Without their prerequisites the VM lanes fail when asked for,
+  and exit 77 when not.
+  Set `MEMVEIL_VM_KEEP_EXPORTS=1` to keep the checked exports after a
+  success; the raw ftrace output stays in the guest.
 - The module binds no real hardware, performs no DMA to real
   devices, and refuses to load without `mv_oracle_arm=1`.
-  Loading happens only inside the disposable VM gate.
+  Load it only inside a disposable VM.
 
 The scatter-list oracle (`tests/kernel/memveil_sg_oracle.c`) maps lists of
 known size, also chained ones, and logs the true byte total of each. It
@@ -96,16 +96,16 @@ until the disposable guest is rebooted. Forced unload is prohibited.
 The independent native ledger contains only test epoch, native ordinal,
 direction, requested pages and native result, in a bounded sysfs file.
 There are no PFNs, addresses, payloads or kernel-log artifacts. The product
-never consumes this ledger. The qualification validator compares ordered
-request tuples against a separately extracted, caller-labelled product
-projection under an admitted profile. The live projection adapter remains
-unimplemented; a validator pass on authored fixtures is not guest admission.
+never consumes this ledger. A validator compares the ordered request tuples
+with a list taken separately from a product capture, labelled by the caller.
+Nothing makes that list from a live capture yet, so passing on made-up fixtures
+says nothing about a real guest.
 For owned-region operation and safety, read the "Test-only region oracle module"
 section of `tests/kernel/README.md` in the source checkout and the
 [confidential recipe](recipes/confidential-guest.md).
 
 Ordinary per-CPU bpftrace counts, zero-retention control and repeated
-load/unload prove transport only. Native success on an ordinary guest can
+load/unload show only that records arrive. Native success on an ordinary guest can
 be a no-op; even a real confidential request result alone does not establish
 persistent region identity, hardware state or host visibility.
 
@@ -166,7 +166,7 @@ Scope limits:
   independent oracle byte counter bound that shared risk;
   they do not remove it.
 - Only the fixed phased workload and the 20 s busy
-  capture are compared. Nothing here qualifies other
+  capture are compared. Nothing here covers other
   traffic shapes, other devices, or longer sustained
   pressure.
 - Correlation quality stays partial (copy and sync events
@@ -175,8 +175,36 @@ Scope limits:
 - A refused row proves the refusal text and exit only,
   never collection on that kernel.
 
-Run through the `vm-kernels` lane with a built deb (see
-the boot verification recipe in `docs/support.md`).
+Run it through the `vm-kernels` lane with a built deb. The tool refuses to
+write into an existing evidence directory, so start from a fresh one:
+
+```sh
+cargo build --release --locked
+python3 scripts/package-deb.py --out dist
+rm -rf build/vm/kernels
+MV_DEB=dist/memveil_0.6.1~dev-1_amd64.deb \
+  MEMVEIL_VM_KERNELS=1 ./tools/test vm-kernels
+```
+
+`tools/kernel-matrix --all --out DIR` runs the same matrix directly: one
+evidence directory for each kernel and a summary table. Runs that share one
+`DIR` merge their rows by kernel id. Each guest boots with forced swiotlb and a
+read-only emulated NVMe disk, with at most 4 virtual CPUs. A lock
+(`build/vm/suite.lock`) lets only one guest run at a time.
+
+- `MV_DEB` or `MV_KERNELS_BUNDLE`: the program under test, exactly one.
+- `MV_KERNELS_OUT`: the evidence directory (default `build/vm/kernels`).
+- `MV_KERNELS_DISK`: the NVMe disk image (default
+  `build/vm/kernel-matrix-disk.img`).
+- `MV_HOST_CPUS`: host CPUs for the guest processes, through `taskset` (for
+  example `0-7`); without it `taskset` is not used.
+- `MV_BPFTRACE_NOBTF`: absolute path of the bpftrace 0.25 binary that only the
+  `6.12.114-nobtf` row needs. A missing or different binary refuses before
+  anything boots.
+
+`tools/kernel-matrix --scenarios --kernels 7.0 --out DIR` runs the scenarios
+below (the `vm-scenarios` lane, armed by `MEMVEIL_VM_SCENARIOS`, with `MV_DEB`).
+Lockdown and a kernel without BTF are rows of the matrix instead.
 
 Row sources: `archive` rows boot Ubuntu mainline builds
 fetched by virtme-ng; `built` rows are compiled from a
@@ -188,6 +216,14 @@ prove theirs with the `/proc/version` banner. A row may
 carry extra boot arguments; the guest proves each one took
 effect.
 
+Each kernel gets its own evidence directory with a `receipt.json` that
+names the source, toolchain, program and probe hashes, the kernel, the
+command, the expected and actual results, the losses and a hash of every
+file beside it. `tools/kernel-matrix --out DIR --verify-out` re-checks all
+of it without booting anything and fails on any changed, added or missing
+file. It does not run the comparisons again. A claim about a kernel should
+keep its evidence directory until a newer run replaces it.
+
 The scenario lane (`tools/kernel-matrix --scenarios`)
 reuses the matrix guest to prove detection behavior:
 twelve scenarios on the 7.0 row check that readiness,
@@ -197,10 +233,10 @@ unconfigured hosts, empty/truncated BTF, and a memcg
 ceiling). Each scenario judges passive doctor,
 `--load-check` doctor, and record exits against its
 expected codes; negatives additionally check degraded
-capture markers. A scenario proves only its own refusal
-path on an admitted kernel: when the guest itself
-refuses admission, every scenario fails at its
-precondition and the lane proves nothing live.
+capture markers. A scenario shows only its own refusal
+path, on a kernel that passes the live checks: when the guest
+itself is refused, every scenario fails at its
+precondition and nothing is shown.
 
 ## Fuzz oracle (`tests/fuzz/run.py`)
 

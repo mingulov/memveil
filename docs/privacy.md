@@ -189,7 +189,7 @@ resolved topology, never that any bytes are plaintext.
   copying a capture directory is the only export path.
 - Captures contain no secrets, but do contain a per-boot
   identifier and kernel/hardware fingerprints; treat a
-  capture like a `dmesg` — fine to share deliberately,
+  capture like a `dmesg`: fine to share deliberately,
   not anonymous.
 
 ## How this is tested
@@ -199,22 +199,19 @@ resolved topology, never that any bytes are plaintext.
   and drivers replay neutralized in every format; an event
   with an `observer_context` block is refused; opaque
   identities refuse hostile punctuation at parse.
-- `canary` close-out case: address-shaped, path-shaped,
-  overlong, and interface-style wire names yield distinct
+- A device-name test: address-shaped, path-shaped,
+  overlong and interface-style names get distinct
   `d00000N` ids with `unresolved` labels; the canary bytes
   appear in neither capture file nor any replayed report.
 - Stderr canary: an echoed argument path keeps only its
   basename on stderr; the username and home prefix never
   appear.
-- The metadata allowlist audits schemas (no
-  payload/key/address/cmdline/environment property), BPF
-  (pinned per-file read-site triples across probe, CO-RE
-  macro, and relocating builtin reads; no user-memory or
-  debug helpers), and fixed lists of the environment variables the
-  program reads and of its CLI flags.
+- A metadata allowlist test checks the schemas (no
+  payload, key, address, command line or environment property), the
+  probes (every place where each file reads kernel memory is listed;
+  no user-memory or debug helpers), and fixed lists of the environment
+  variables the program reads and of its options.
 - Offline replay is byte-identical under a scrubbed
   environment, and a syscall audit proves no network, BPF,
   BTF, tracefs, or checkout access.
-- Owned-map inspection during live capture stays a live-gate
-  item: it needs privileged capture on qualified probes and
-  is not covered offline.
+- No test reads the kernel maps of a live recording.

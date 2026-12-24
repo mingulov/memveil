@@ -33,22 +33,22 @@ RUSTUP_TOOLCHAIN cargo ...`).
   `dnf`.
 - `strace` for the offline-environment audit.
 - `bpftool`, QEMU/KVM, and passwordless `sudo` only for
-  the armed VM lanes.
+  the tests that boot a VM.
 
 ## Layout and wrappers
 
 | Path | Purpose |
 |---|---|
-| `Cargo.toml`, `build.rs` | Workspace root; the build script compiles the eBPF channels |
+| `Cargo.toml`, `build.rs` | Workspace root; the build script compiles the eBPF programs |
 | `src/` | CLI, platform, capture, model, analysis, and render modules |
-| `crates/ebpf/` | Aya eBPF channel programs (attempt, lifecycle, copy) |
+| `crates/ebpf/` | The eBPF programs (attempts, lifecycle, copies, DMA, shared buffers, sharing calls and others) |
 | `crates/ebpf-common/` | Shared eBPF-side decode tables |
 | `scripts/` | `package-tarball.py`, `package-deb.py`, `package-rpm.py`, `gen-man.py`, `gen-completions.py`, `gen-docs.py` |
 | `packaging/` | deb templates, rpm spec, and the static runtime's licence texts |
 | `tools/test <suite>` | Harness suite runner; `--help` lists suites |
-| `tools/validate-schemas` | Ordinary-capture attempts oracle (Python standard library); optional workload-contract mode uses a native binary and development jsonschema |
+| `tools/validate-schemas` | Independent check of attempt captures (Python standard library); its optional workload mode uses the built program and `jsonschema` |
 | `bpf/include/memveil_events.h` | Shared wire-contract header for the C oracles |
-| `schemas/`, `profiles/` | External format contracts and kernel semantic profiles |
+| `schemas/`, `profiles/` | Capture and report formats, and kernel profiles |
 | `tests/` | Rust integration suites, harness suites, fixtures, and native oracles |
 
 For current exposure captures, use the native replay reader and the installed
@@ -62,7 +62,7 @@ export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"  # one rustc for nested
 env -u RUSTUP_TOOLCHAIN cargo build --release --locked
 env -u RUSTUP_TOOLCHAIN cargo test --workspace --locked --no-fail-fast
 cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
-./tools/test fast                # contributor gate: build + Rust tests + offline suites
+./tools/test fast                # build + Rust tests + offline suites
 ./tools/test --help              # list harness suites
 ./tools/test reports             # one harness suite
 python3 scripts/package-tarball.py --out dist
@@ -78,7 +78,7 @@ with `E0514`. Pointing `RUSTC` at the pinned toolchain's
 build still selects its own pinned nightly.
 `./tools/test fast` sets this pin itself, builds in-tree
 (an exported `CARGO_TARGET_DIR` elsewhere breaks profile
-lookup beside the binary, so the lane ignores it), and
+lookup beside the binary, so the suite ignores it), and
 runs the full workspace tests plus the offline suites
 (schemas, reports, privacy, reader-adversarial, docs) in
 one invocation. `./tools/test fast-full` adds the
@@ -97,12 +97,11 @@ CI sets it. The same journey in a Fedora container needs
 nothing set; `MV_INSTALL_JOURNEY=0` turns it off.
 
 The full `cargo test --workspace` suite needs a git
-checkout: the 92 `package_*` tests clone and stage
+checkout: the `package_*` tests clone and stage
 through git, so they fail on a git-free source export
 while `cargo build --release --locked --offline` and
-every VM-free suite pass there. Run the full suite from
-a checkout; a source-tarball build plus the VM-free
-suites is the documented partial alternative.
+every suite without a VM pass there. Run the full suite from
+a checkout.
 
 `python3 tests/vm/disk_ciphers.py` is run by hand. It boots
 a throwaway VM with virtme-ng, makes disks with and without
@@ -113,25 +112,6 @@ release build, `vng`, `/dev/kvm`, `cryptsetup` and `dmsetup`.
 See [committed fixtures and the VM runner
 preflight](fixture-generation.md) for the complete
 isolated-runner preflight.
-
-## Application behavior
-
-Implemented in `src/` with owning tests per feature:
-
-- Capture parsing and report generation in owned Rust
-  modules with explicit size, depth, and nesting bounds;
-  parsing and accounting are never moved into C or Python.
-- Explicit checked `u64` arithmetic helpers that fail
-  closed instead of wrapping.
-- A statically linked Aya loader: no command needs an
-  external library.
-- Atomic no-replace publication: if the target already
-  exists the run refuses to overwrite it instead of
-  replacing it.
-- Signal handling through a centralized guard: `record`
-  re-execs once under an inherited mask and consumes
-  signals via signalfd; teardown runs in normal control
-  flow.
 
 ## Compiler settings
 
@@ -174,7 +154,7 @@ is read through a verified digest, the staged tree is
 compared byte-for-byte against those digests (missing
 and extra files fail as well as differing bytes), and a
 failed run leaves no staging directory and no final
-bundle. The release binary embeds its three channel
+bundle. The release binary embeds its eBPF
 objects at build time; the packager binds the staged
 objects to the exact bytes the binary embeds
 (`--embedded-manifest`) and refuses a mix of builds.
@@ -194,14 +174,11 @@ locked sources.
 
 ## Pinned executable inputs
 
-Build and automation inputs have explicit admission
-rules. Immutable pins are verified before use; selected
-system tools are checked against exact versions or
-minimum floors. The native `cc` chain and packaging
-helpers are availability-checked ambient inputs whose
-observed identities are retained. Their recorded hashes
-expose changes but do not automatically refuse version
-drift or qualify a resulting artifact.
+Pinned inputs are verified before use. Some system tools
+are checked against exact versions or minimum versions.
+The native C compiler and the packaging helpers only have
+to be present; their versions and hashes are recorded, so
+a change shows, but it is not refused.
 
 | Input | Immutable identity | Verified by |
 |---|---|---|
@@ -214,8 +191,7 @@ drift or qualify a resulting artifact.
 | Native `cc` and linker | Ambient, availability checked | Tests compile shims and oracles on demand |
 | Packaging helpers (`dpkg-deb`, `rpmbuild`, `readelf`, `sha256sum`) | Ambient, availability checked | Packager refusal, manifest records versions |
 
-Refresh routes, one input at a time with the affected
-lanes re-run:
+To update one input at a time, and run its tests again:
 
 - Actions: resolve the tag to its commit with `git
   ls-remote` against the action repository (corroborate
@@ -224,8 +200,7 @@ lanes re-run:
 - Toolchains, crates, linker: update the pins, locks,
   and recorded hashes together; the build and the
   provenance gate re-verify each side.
-- Ambient tools: re-qualify the new versions; builds
-  keep refusing absences.
+- System tools: run the tests with the new versions.
 
 The bundle `MANIFEST.json` carries the source digest,
 receipt hash, and dependency identities, and the `.deb`
@@ -246,8 +221,8 @@ python3 scripts/package-rpm.py --work build/rpm --out dist \
 python3 scripts/package-portable.py --bundle "$PWD/dist/memveil-0.6.1-dev"
 ```
 
-These commands prepare local, unqualified artifacts and
-do not publish them. Release runs the same commands fresh
+These commands build local files and publish nothing.
+A release runs the same commands fresh
 from a version tag (see `RELEASING.md`) and publishes the
 result as a GitHub Release with stock SLSA provenance.
 
@@ -281,29 +256,26 @@ every copied runtime, license, notice, manual and
 example at its installed destination before executing
 the staged engine and again before assembly. Generated
 package metadata, man pages and completions are
-separate outputs. Matching bytes do not grant
-qualification. Keep the matching source export
+separate outputs. Keep the matching source export
 alongside distributable archives.
 
 For package-only verification of a retained bundle,
 build the packages from that bundle directory and run
 the packaging suites against them; an explicit bundle
-input never triggers a product rebuild. Debian and RPM
-install/collection journeys require their designated
-isolated environments; offline extraction equality
-does not satisfy those live gates.
+input never triggers a product rebuild. Installing and
+recording with the DEB or the RPM has to be tried on a
+machine that can be thrown away; comparing unpacked files
+does not replace that.
 
-The source-export gate archives the tree Git-free and
-runs the provenance gate from the export itself, then
-packages from the export to prove the release
-needs no repository metadata.
+A test archives the tree without git, runs the
+provenance checks from that copy and packages from it, so
+a release needs no repository metadata.
 
 RPM assembly compares the current source inventory
 (content, membership and modes) with the recorded build
 inputs before constructing Source0 or invoking rpmbuild.
 File timestamps may differ across identical exports.
-Foreign or changed source inputs refuse; no build
-fallback or qualification inference is permitted.
+Other or changed source files are refused.
 The finished .rpm names the fixed placeholder
 `build.invalid` as its build host instead of the
 builder's hostname; `rpm -qp --queryformat

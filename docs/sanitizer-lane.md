@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Sanitizer lane (AddressSanitizer)
 
-Evidence-only lane: build the host workspace with AddressSanitizer
-and run the named coverage over the instrumented binaries. The lane
-changes no product code; any product fix it forces is reported as a
-separate finding and fixed in its own change, never silently here.
+A "lane" here is one way to build and test: the whole program built with
+AddressSanitizer, and the tests below run on it. It is a check for
+contributors and is not part of CI. A fault it finds is fixed in its own
+change.
 
 ## Toolchain pin
 
@@ -68,15 +68,13 @@ an executable file, `tools/test` resolves it to an absolute
 path first (relative paths are canonicalized against the
 caller directory so later directory changes cannot lose
 them; absolute paths are used verbatim), then `memveil_bin`
-returns it and `rust_bin_setup` skips its release relink
-(`tools/test:192-252`, called at `tools/test:2117`); a
+returns it and `rust_bin_setup` skips its release relink; a
 set-but-missing or non-executable value fails closed, as
 does a bare name that resolves to nothing on PATH. The CLI
 Python drivers
 resolve the same knob through
-`tests/cli/memveil_bin.py`, so the blessed binary is the
-executed binary by construction — no manual
-`build/memveil` pre-pointing.
+`tests/cli/memveil_bin.py`, so the named binary is the one
+that runs, and `build/memveil` need not be changed.
 
 ```sh
 export ASAN_OPTIONS=detect_leaks=0
@@ -93,8 +91,7 @@ sha256sum "$LANE_BIN"     # identity of the executed bytes
 nm "$LANE_BIN" | grep -c __asan   # nonzero (__asan symbols linked into the lane binary)
 ```
 
-`build/memveil` is untouched by the lane leg now (the
-knob bypasses the link entirely), so there is no link to
+`build/memveil` is not touched, so there is no link to
 restore afterwards.
 
 Do not bypass `tools/test` for this leg, and do not
@@ -129,7 +126,7 @@ Three independent checks, all required:
    assert `CARGO_BUILD_RUSTFLAGS` is also unset and no config
    file under the lane environment sets `rustflags`, or print
    the forwarded flag set with the run.
-3. BPF artifacts: the three `memveil-ebpf-*` objects under the
+3. BPF artifacts: the `memveil-ebpf-*` objects under the
    lane `OUT_DIR` contain no `__asan` symbols
    (`nm`/`llvm-objdump` check) and the child build succeeds.
    Negative control: passing `-Zsanitizer=address` for

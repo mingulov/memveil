@@ -33,7 +33,7 @@ so a leaked capture directory exposes measurement
 metadata, not secrets. Captures contain no secrets,
 but do contain a per-boot identifier and
 kernel/hardware fingerprints; treat a capture like a
-`dmesg` — fine to share deliberately, not anonymous.
+`dmesg`: fine to share deliberately, not anonymous.
 The product performs no attestation and renders no
 host-access verdicts;
 do not report those absences as vulnerabilities.

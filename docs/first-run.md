@@ -48,18 +48,17 @@ Look at the question, evidence, guest-clock bounds and next check, not just
 the exit code. For example, two valid counter readings with no increase
 can establish **zero increments in that interval**. An unreadable dump
 control is **unknown**, not disabled. Counted MMIO labels with all ranges
-redacted do not establish a byte footprint. Guest-wide retained copy
-records may establish a lower bound when their source and semantics qualify;
-no such records without a path witness do not establish zero traffic.
+redacted do not say how many bytes they cover. Copy records can show a least
+number of bytes; having none does not show that there was no traffic.
 
 The source list separates what the capture declared from what was observed.
 `not-recorded` does not mean this kernel lacks the feature. Run a separate
 passive check, such as `"$MV" doctor --json --capability attempt-trace,copy-actual`,
 to see current readiness and its reason. A passive match is not attachment;
-attachment is not proof that this workload used the path. Do not equate
-an ordinary guest's partial mapping inventory with SNP, TDX or Hyper-V
-qualification. A sealed recording establishes local consistency, not external
-appraisal of the guest or host.
+attachment is not proof that this workload used the path. A partial mapping
+inventory of an ordinary guest says nothing about a confidential one. The seal
+of a recording shows that its files belong together, not that anybody outside
+the guest has checked the guest or the host.
 
 Absent a policy, exit 0 means the descriptive report rendered. To see the
 difference between a witnessed contradiction and an unanswerable rule,
@@ -149,15 +148,6 @@ these reasons and no number:
 | `census-not-recorded` | The recording did not select `census`. |
 | `sweep-incomplete` | The closing sweep is missing, has gaps, or its counts do not add up. An earlier sweep is never used instead. |
 | `no-encrypted-pages-seen` | No page carries the encryption mark, so shared and private cannot be told apart. |
-
-When [`memveil shared`](shared.md#without-root) runs without root and root would
-help, its JSON has the fact `root` with status `not_measured` and one of these
-reasons:
-
-| Reason | Meaning |
-|---|---|
-| `the-shared-total-needs-root` | This is an SEV-SNP guest: `/dev/sev-guest` exists and only root can read it, or the guest is already identified. Root gives the total. |
-| `root-can-show-more` | Root can identify the guest, or read whether pages carry the encryption mark. A total is not promised. |
 
 The sweep covers everything from the first to the last page of RAM, with 4- or
 5-level page tables. It repeats itself up to two times when the page tables or

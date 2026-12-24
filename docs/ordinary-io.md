@@ -6,8 +6,8 @@ existing disposable Linux x86-64 guest, not on a production host.
 Use the executable and the `profiles/` directory from the same bundle. With
 the program alone, leave out `--profiles-dir` and give `--profile` the file
 name without its directory and `.json`.
-`doctor` is passive; a supported kernel version alone is not admission.
-If `doctor` reports unavailable, keep the reason and do not interpret a
+`doctor` attaches nothing. A kernel version alone does not say that recording
+will work: the live checks decide. If `doctor` reports unavailable, keep the reason and do not interpret a
 missing capture as zero activity.
 
 To see both report forms without a guest or kernel attachment, use the
@@ -16,7 +16,7 @@ and virtio or DMA-BUF capture. The fixture notes are
 `ordinary-dma-synthetic/README.md` and `ordinary-buffers-synthetic/README.md`
 under `examples/` in an unpacked bundle or
 `/usr/share/memveil/docs/examples/` after a DEB or RPM install.
-These separately sealed examples are authored metadata, not device results.
+Both examples were written by hand; they are not results from a device.
 
 ## Try one narrower source on a test machine
 
@@ -59,6 +59,10 @@ work=$(mktemp -d)
 
 ## Virtio and SWIOTLB
 
+The full `dma-paths` profile needs virtio built into the kernel. Where virtio is
+a module, the page/coherent profile above still records the page mappings and
+coherent allocations of drivers.
+
 Use the unpacked bundle root. Prepare the separate workload file on the
 authorized guest scratch disk **before either recording window**. A
 temporary filesystem such as `/tmp` is suitable for bounded capture
@@ -78,7 +82,7 @@ bash examples/ordinary-storage-io/run.sh preflight "$workload" "$work"
 If preflight reports the same mounted device for both paths, choose a
 capture parent on a different filesystem before recording. This check
 does not establish physical isolation. Use the **same explicit profile
-and capabilities** for admission and both recordings. A passive check is not a guarantee of successful attachment.
+and capabilities** for `doctor` and both recordings. A passive check is not a guarantee of successful attachment.
 If it refuses, do not interpret a missing capture as a negative result.
 
 ```sh
@@ -139,15 +143,15 @@ windows.
   count, or cannot be read. The fact then shows `size=unknown` with the
   reason, the operation joins no attempt by size, and byte totals that
   would include it are withheld.
-  Reading a list takes time in the driver's own call: measured in a VM, a
-  recording added 1 to 2 microseconds to one map of a single entry, about
-  12 for 128 entries and about 240 for 2,048, and about half of that or
-  less to the unmap.
+  Reading a list takes time in the driver's own call. Measured in a VM on a
+  busy machine, the median added to one map was 1 to 2 microseconds for a
+  single entry, about 12 for 128 entries and about 240 for 2,048, and about half
+  of that or less to the unmap. Single calls can take much longer.
 - Default-pool samples are point observations. Do not extrapolate a
   missing sample or treat byte movement as a private/shared conversion.
 
 For captures produced with the full DMA profile and a retained split,
-show the four qualified hook counts separately:
+show the four hook counts separately:
 
 ```sh
 ./bin/memveil report --format virtio-hook-mix "$work/dma-active/capture"
@@ -219,12 +223,11 @@ work=$(mktemp -d)
 ```
 
 Use a system DMA heap and a workload which owns its buffers. The optional
-source-tree fixture `tests/vm/fixtures/b6_hold.c` supplies a two-holder
+source-tree program `tests/vm/fixtures/b6_hold.c` supplies a two-holder
 control (`b6_hold w1`) and a buffer initially allocated before the window
 (`b6_hold wpre 10`; start it before the recorder and verify readiness
-before its delayed use). The source-tree VM harness also exercises an
-importer attachment lifecycle. These fixtures are controls, not runtime
-dependencies of the packaged CLI.
+before its delayed use). A VM test in the source tree also goes through an
+importer attachment. The packaged program needs none of them.
 
 Compare confirmed allocations, successful mappings, importer maps and
 final releases. A first holder's close is not a last-reference release;
@@ -233,8 +236,8 @@ not prove shared origin, host access, or bytes copied. Ambiguous install
 or export associations stay unresolved even when an export itself was
 observed. Keep availability, source quality and withheld details with any
 reported counts. The sealed-report reference activity line distinguishes
-retained hook traffic across qualified capture-local generations from
-unqualified rows. A generation with both saved roles need not have a
+retained hook traffic of usable capture-local generations from
+the other rows. A generation with both saved roles need not have a
 matched get/put pair. The counts are not holder counts or a reference
 balance. The event-only profile omits the collector inventory;
 when inventory is selected, it can also generate put observations.

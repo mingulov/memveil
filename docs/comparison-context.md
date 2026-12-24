@@ -65,8 +65,8 @@ CHANGED SINCE LAST
   gap: pages can move between places without changing the total.
 - Not compared: boot id, times, and numbers of calls or events. A device of a
   kind that was there before is not a change.
-- Captures made before these facts were recorded leave the platform and the
-  configuration `unknown`. The kernel fields are not covered by the metadata
+- A recording without any exposure source stores no such facts, so its platform
+  and configuration are `unknown`. The kernel fields are not covered by the metadata
   seal; the other parts are, except the confidential mode in a capture without a
   workload boundary.
 
@@ -133,8 +133,8 @@ the context, including both capture digests. Comparison rechecks the index
 against the original capture. This detects accidental edits. Someone who
 can rewrite the files can also rewrite the digest.
 
-Older references remain readable. For live captures without context, keep
-the raw evidence and save a new reference using known settings. Two
+A reference saved without context can still be read. For live captures without
+context, keep the raw evidence and save a new reference using known settings. Two
 synthetic inputs with no context keep their original illustrative comparison
 under `synthetic-context-undeclared`. In that case a `--vary` label
 is descriptive only. No pair establishes repeatability or causality.

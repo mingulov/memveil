@@ -29,26 +29,19 @@ baseline. A single measured delta is not a reproducible regression. Keep the
 capture, completed-work ledger, independently recorded experiment settings and
 idle control for each run. Do not equate guest-wide activity with a process.
 
-| Question | 0.4.0 | 0.5.0 decision and scope |
-|---|---|---|
-| Can I reuse one verified baseline and see why a delta is unavailable? | Compare two capture directories; interpret refusals separately. | Save a self-contained reference and explain its comparison with retained readings and per-metric next checks. Synthetic example; ordinary terminal gaps still withhold deltas. |
-| Did the source I need settle? | Whole-report strict verdict and source rows. | Ask for named quality channels; a source can meet an aggregate requirement while detail is unavailable, or fail terminal quality even when global strict succeeds. Not a proof that an operation occurred. |
-| How long did recording continue after my read finished? | Helper-side workload bracket; recording end includes finalization. | Opt-in bound receipt plus recorder-loop cutoff. Verified on ordinary Linux; completion is controller-declared, the clock is the guest's and the bound is not continuous source coverage. |
-| Did actual copy activity occur between equal pool gauges? | Already supported: event-time pool windows. | Same historical replay, not a new sensor: count retained records across the capture, never assign them to a pool or a workload based solely on timing. |
-
 For live comparisons, supply [comparison context](comparison-context.md)
 on both runs. The kernel, driver, device and experiment labels are operator
 declarations. Source compatibility is checked separately.
 
 The device option selects bounce attempts only. All copy records remain
-guest-wide. On new marked native captures, the sealed copy descriptor names
-both entry and recovery exit for `swiotlb_bounce`. The record retains the
+guest-wide. In a recording made by MemVeil, the copy descriptor names
+both the entry and the recovery exit of `swiotlb_bounce`. The record retains the
 entry label for the whole family. Its timestamp is the observation time.
 It cannot distinguish a recovered record from an entry or locate the
 instant a transfer completed. A matching partial source can establish
 a lower bound on retained work in the capture. Missing rows, device-filtered
-captures and unbound descriptors cannot prove a zero. The current
-live collector does not establish complete scope for strict phase deltas.
+captures and unbound descriptors cannot prove a zero. A live recording
+does not have complete copy scope, so it gives no strict difference per phase.
 
 For directed-copy comparisons, provide each run's own positive completed-byte
 count and input class only if your workload ledger supports them. Those

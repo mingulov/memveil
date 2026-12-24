@@ -5,7 +5,7 @@
 
 Pinned Rust 1.100.0 toolchain (plus
 nightly-2026-05-20 for the eBPF child build)
-plus the floored system tools; see
+and some system tools; see
 [build](docs/build.md), `rust-toolchain.toml`,
 and `Cargo.lock`. No bridge library, no
 vendored native dependencies.
@@ -13,14 +13,14 @@ vendored native dependencies.
 ## Build and test
 
 ```sh
-./tools/test fast                # contributor gate: build + Rust tests + offline suites
-./tools/test fast-full           # gate plus the examples suite (adds replay wall time)
+./tools/test fast                # build + Rust tests + offline suites
+./tools/test fast-full           # the same plus the examples suite (slower)
 ./tools/test --help              # list harness suites
 ./tools/test reports             # one harness suite
 ```
 
-`./tools/test fast` is the gate to run before
-declaring green: it pins the compiler, builds
+Run `./tools/test fast` before you say that a
+change passes: it pins the compiler, builds
 in-tree, runs the full Rust workspace tests,
 then the offline suites (schemas, reports,
 privacy, reader-adversarial, docs).
@@ -31,13 +31,13 @@ about 7 min cold (fresh target directory), about
 `python3-pytest` and `python3-jsonschema`.
 Shared-host load
 moves these by a minute or two either way.
-Run the suites that cover a change; run the
-full gate before declaring green. Do not
+Run the suites that cover a change, and
+`fast` at the end. Do not
 invent test commands: `cargo test` plus
 `tools/test` are the runners. Privileged
 fixtures belong in the designated isolated
 environment. See [build](docs/build.md) for the
-raw `cargo` commands and why the lane pins
+raw `cargo` commands and why the suite pins
 `RUSTC`.
 
 A probe change also needs the verifier:
@@ -87,8 +87,8 @@ one without: they enter a probe in different ways.
 ## Style and scope
 
 - Keep changes scoped to this repository;
-  coordinate a pinned-input change with the
-  gates that pin it and matching tests.
+  change a pinned input together with the
+  tests that pin it.
 - Every first-party source file carries an
   SPDX header; keep the [agent
   instructions](AGENTS.md) measurement

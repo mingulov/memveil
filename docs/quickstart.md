@@ -22,11 +22,8 @@ The program also runs [as one downloaded
 file](portable-quickstart.md#one-file), without the archive.
 See [package installation](install.md) for Debian and RPM.
 
-The first run needs no qualification: inspect the host
-(step 2), record attempts (step 3), and replay offline
-(step 4). Qualification (step 6) is optional, also for the
-extra lifecycle/copy channels: it checks the sources on this
-machine once and lets later recordings say so.
+For a first run, inspect the host (step 2), record attempts (step 3) and replay
+them offline (step 4).
 
 ## 1. Extract and check the version
 
@@ -36,8 +33,8 @@ machine once and lets later recordings say so.
     ./bin/memveil help           # verb list, exit 0
 
 `BUILD.json` records the source commit and the SHA-256 digest of the
-program and its BPF objects. The [release notes](release-notes.md) describe
-the evidence available for each build.
+program and its BPF objects. The [support page](support.md#what-06x-was-tested-on)
+lists what was tested.
 
 ## 2. Inspect the host (unprivileged, passive)
 
@@ -47,14 +44,15 @@ Doctor loads no BPF and changes nothing. It reports the kernel
 release, guest signals, the selected semantic profile, and
 per-capability reasons, plus bounded preflight facts
 (lockdown, signature enforcement, hibernation, kdump, swap
-backing) when the host exposes them; see the support
-envelope for their meanings and limits. The shipped reference profiles admit
-kernels through live interface checks; a bound document
-additionally needs its exact config/BTF/event-format/object
-bindings to hold, and a rebuilt object can fail the binding.
+backing) when the host exposes them; see the
+[support page](support.md) for their meanings and limits. The shipped reference profiles admit
+kernels through live interface checks; a profile with
+recorded hashes also needs them to match, and a rebuilt object
+can fail that.
 Each unavailable capability carries a `fix:` line naming the
 next action (`--json` renders the same report as JSON).
-Passive availability is not actual attachment or qualification. A `denied
+`doctor` attaches nothing, so `available` does not promise that
+a recording will work. A `denied
 (privilege)` hook means: re-run under `sudo` for collection, or
 stay unprivileged and replay the shipped example (step 5); step 4
 needs a capture of your own.
@@ -124,7 +122,7 @@ for a capture with 30 real events.
 (If step 3 handed the capture off to `~/cap1`, replay that
 path instead.)
 
-Report reads local files only: no BPF, no BTF, no libbpf, no
+Report reads local files only: no BPF, no kernel type data, no
 network. Copy the capture directory to another machine (or
 another user) and the same commands reproduce the same report.
 Exit 0 means the report rendered and is valid; completeness
@@ -147,8 +145,8 @@ fails is rejected.
 The report shows 30 bounce attempts, 122,880 requested bytes, zero
 recorded detail loss and a complete verdict.
 Copy totals are unavailable because this run only traced attempts.
-The captured kernel/profile decision and measured scope describe that
-capture, not admission of the current reader host.
+The recorded kernel, profile decision and scope describe that
+capture, not the machine that reads it.
 Duration uses the recorded window with exact integer arithmetic; JSON
 retains full provenance hashes. Missing or conflicting values remain explicit.
 
@@ -169,4 +167,4 @@ in use. See [measurement windows](measurement-windows.md) and
 Recording writes private capture files. Check [capture contents](privacy.md)
 before sharing them. MemVeil cannot establish what the host read or
 whether a page became private again. See [support](support.md) for
-coverage and [performance](performance.md) for historical measurements.
+coverage and [performance](performance.md) for measurements.

@@ -136,8 +136,10 @@ NOT DISKS             1 served by the host: data (virtiofs)
 - `null cipher`: dm-crypt is there, but with a cipher that changes nothing.
 - `dm-crypt`: every path that was seen passes dm-crypt with a real cipher.
 - `cipher not read`: the name says dm-crypt, but its cipher could not be read.
-  Only root can read it, and kernels before 5.15 usually do not tell it. This is
-  unknown, so `--strict` counts it.
+  Only root can read it, and only from a kernel that can show a device-mapper
+  table without the key. Linux 5.15 and later can, and so can some older
+  distribution kernels, such as that of Rocky Linux 9. This is unknown, so
+  `--strict` counts it.
 - `not known`: the layers could not be followed, or the filesystem uses a second
   device. The mount options of XFS and ext4 can name such a device for the log,
   the journal or real-time data. It is not followed. If the main device is
@@ -369,7 +371,17 @@ Where root gives no total, but can show more about the guest, it says
 `Root can show more: sudo memveil shared`: on Intel TDX, on a guest of unknown
 type, and on an ordinary guest whose CPU is not from Intel. It says neither where
 root adds nothing, such as on an ordinary guest with an Intel CPU, or where
-Hyper-V states isolation.
+Hyper-V states isolation. A guest whose signs about its type contradict each
+other gets neither the line for an ordinary machine nor one of these two
+lines.
+
+In these two cases the JSON has the fact `root` with status `not_measured` and
+one of these reasons:
+
+| Reason | Meaning |
+|---|---|
+| `the-shared-total-needs-root` | This is an SEV-SNP guest: `/dev/sev-guest` exists and only root can read it, or the guest is already identified. Root gives the total. |
+| `root-can-show-more` | Root can identify the guest, or read whether pages carry the encryption mark. A total is not promised. |
 
 ## What it cannot show
 

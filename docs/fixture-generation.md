@@ -1,11 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Committed fixtures and the VM runner preflight
 
-Historical fixtures under `tests/fixtures/` and qualified profiles under
-`profiles/` retain their recorded identities. The C probe sources are gone,
-so the committed BPF objects are not regenerated. Fixture tests establish
-offline coverage only; they do not promote profiles or qualify rebuilt
-artifacts.
+The captures under `tests/fixtures/` and the profiles under `profiles/` keep the
+hashes they were made with. The sources of some committed BPF objects are no
+longer in the tree, so those objects are not rebuilt. Tests with fixtures check
+offline behaviour only.
 
 ## Isolated VM runner preflight
 
@@ -28,7 +27,5 @@ shadow the selected QEMU or oracle executables. The prefix must also be availabl
 to the guest; matching host versions alone does not establish that the guest
 executes the same tools.
 
-The VM suite lease must be held by the designated runner before starting a
-boot. A successful preflight or smoke boot proves environment readiness only.
-Artifact qualification still requires the exact packaged objects and the
-applicable kernel/config/BTF/profile/workload/oracle receipts.
+Only one VM test may run at a time. A passing preflight or test boot shows only
+that the tools work.

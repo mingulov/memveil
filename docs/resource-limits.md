@@ -25,21 +25,13 @@ silently evicted, and no refusal corrupts unrelated state.
 | Report metric rows | 4,096 | prefix kept in order; withheld count recorded |
 | Reader line | 64 KiB | `line too large`; capture rejected (exit 2) |
 | Reader session document | 16 MiB | `session.json too large`; capture rejected |
-| Reader events total | 1 GiB default (a 1 GiB capture replays in about 27 s at 326 MB RSS on a 16-thread Ryzen 9 7940HS) | `events.ndjson too large`; capture rejected |
+| Reader events total | 1 GiB default | `events.ndjson too large`; capture rejected |
 | Reader tracked identities | 4,194,304 | operations plus mappings plus distinct copy/sync references; past budget, `too many tracked identities` and the capture is rejected |
 | Writer tracked identities | 4,194,304 estimate, +2 headroom | `size_limit` latch while the costliest next record (a map plus its mapping) still fits; a finalized capture passes reader admission |
 | Reader JSON depth | 64 | parse error; capture rejected |
 | Diagnostics findings | ≤ 8 per report | fixed code set; stateless by construction |
 | Region table | 4,096 | `region table exhausted`; observation refused, counted |
 | Region interval segments | 65,536 | `interval budget exceeded`; affected region excluded, counted |
-
-The `budgets` lane proves N/N+1 at the exact production
-ceilings for pending (65,536/65,537), active (65,536/65,537
-with raised pending), and devices (4,096/4,097), plus retired
-churn with small live occupancy, tracker refusals with
-limitation notes, exact row truncation (4,096/4,097), and the
-findings bound. The active-ceiling case takes about a minute;
-that cost is the proof.
 
 ## Resolved-operation history
 
@@ -60,14 +52,12 @@ reused operation id opens as a new operation. A copy naming
 a live mapping still pairs against the mapping's recorded
 operation after the operation left history, while a
 mapping-less copy after a retained resolution reads `copy
-after operation resolved`. The `correlation` lane proves
-the plateau, the explicit pressure cause, and the
-expired-horizon verdicts on small histories.
+after operation resolved`.
 
 ## Loss-channel matrix
 
 Detail events and counter deltas are alternative measurements,
-never additive totals. The `quality` lane proves each cell:
+never additive totals.
 
 | Detail | Counters | Result |
 |---|---|---|
@@ -94,10 +84,3 @@ lost what:
 Only armed channels appear; a channel whose evidence is
 invalid reports `unavailable` per component. Attempt-only
 captures keep byte-identical reasons with no suffix.
-
-## Live saturation
-
-Ring and staging exhaustion under load are proved by the
-`vm-saturation` gate on qualified probes; unarmed runs skip.
-Until that gate passes on an admitted profile, live
-saturation behavior on that profile stays unqualified.
