@@ -104,14 +104,14 @@ What was asked for:
 | `lifetimes_profile_not_admitted` | object lifetimes are not recorded here | read the reason; try without `--profile` |
 | `dma_profile_not_admitted` | DMA paths are not recorded here | read the reason; where only virtio or scatter/gather is the problem, add `--profile linux-x86-64-dma-page-coherent` |
 | `journal_exercise_failed` | `--exercise-sev-guest` cannot run or saw nothing | leave the option out |
-| `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe; it does not work with the journal or host interfaces alone |
+| `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe; it does not work with the journal alone |
 | `no-space` | the file system of the output is full | make room, or name a directory on another file system |
 | `recorder-killed` | `shared`: the recording process was killed, mostly for lack of memory | raise `memory.max` of the cgroup, or free memory |
 | `output-exists` | the directory for `shared --output` already exists | name a new one |
 | `output-parent-missing` | the directory above it does not exist | create it, or name another one |
 | `output-denied` | the directory cannot be created there | name a directory that you can write to |
 
-The conversion journal, object lifetimes and host interfaces print these names
+The conversion journal and object lifetimes print these names
 as the reason, usually with a `fix:` line:
 
 | Code | Meaning | What to do |
@@ -122,10 +122,6 @@ as the reason, usually with a `fix:` line:
 | `journal_hooks_not_usable` | the functions the journal watches cannot be hooked here | drop the source |
 | `journal_callers_not_admitted` | the profile does not allow `--journal-callers` | drop the option |
 | `attempts_not_admitted` | attempts cannot be recorded with the journal here | record the journal alone |
-| `host_profile_not_admitted` | no host interface profile fits | follow the `fix:` line |
-| `host_runtime_technology_not_bound` | the guest is not of the type the profile needs | drop the source |
-| `host_peer_topology_not_bound` | the guest is arranged another way than the profile allows | drop the source |
-| `host_hooks_not_usable` | the needed functions cannot be hooked here | drop the source |
 | `lifetimes_runtime_technology_not_bound` | the guest is not of the type object lifetimes need | drop the source |
 | `lifetimes_peer_topology_not_bound` | the guest is arranged another way than the profile allows | drop the source |
 

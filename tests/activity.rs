@@ -55,7 +55,10 @@ fn unselected_copy_never_becomes_a_measured_zero() {
         r#""attempts":30,"requested_bytes":"122880","outbound_bytes":null,"inbound_bytes":null"#
     ));
     assert!(json.contains(r#""peak_attempt_bin":11,"peak_copy_bin":null"#));
-    let b = run("examples/tdx-interfaces", &["--format", "json"]);
+    let b = run(
+        "tests/fixtures/reader/census-denied-040-synthetic",
+        &["--format", "json"],
+    );
     assert_eq!(b.status.code(), Some(4));
     let json = String::from_utf8(b.stdout).unwrap();
     assert!(json.contains(r#""integrity":"verified""#));
@@ -102,7 +105,7 @@ fn pool_windows_retain_cross_channel_late_copies_without_pool_attribution() {
 #[test]
 fn missing_pool_samples_are_not_zero_utilization_or_no_copy() {
     let sealed = run(
-        "examples/tdx-interfaces",
+        "tests/fixtures/reader/census-denied-040-synthetic",
         &["--pool-windows", "--format", "json"],
     );
     assert_eq!(sealed.status.code(), Some(4));

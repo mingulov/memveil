@@ -50,18 +50,6 @@ you how many distinct bytes left the guest. The capture is verified but
 has partial coverage; the README in the
 recording's directory lists the workload.
 
-## What happened to a request to restore private memory?
-
-```sh
-./bin/memveil report examples/tdx-interfaces
-```
-
-In this **synthetic** trace, read the `conversion-result` rows. The
-`share` operation returned `0`. The `restore` operation returned `-5`.
-A request row by itself would miss that failure. The separate
-`tdx-ve-metadata` event belongs to a different source. Neither the final
-state of the pages nor host access can be inferred from these records.
-
 ## Choose a recording
 
 | Try this | What you should see | What it means |
@@ -69,8 +57,7 @@ state of the pages nor host access can be inferred from these records.
 | `./bin/memveil report examples/real-capture` | 30 bounce attempts, 122,880 requested bytes, verdict complete | Real ordinary-guest evidence from 30 disk requests. Requested bytes are not executed copies. |
 | `./bin/memveil report examples/lifecycle-copy` | 168 attempts; 688,128 copied bytes in one direction, 409,600 in the other | Another real recording, not the same workload or observation window. |
 | `./bin/memveil report examples/ordinary-dma-synthetic` | 3 map/allocation results (2 successful, 1 failed), 1 linked bounce and 2 covered nonmatches. 2 queue generations; one use window with 3 observed hook calls. | **Synthetic native collector replay**. Hook calls are not I/O requests, and a covered nonmatch does not establish a physical DMA path. |
-| `./bin/memveil report examples/tdx-interfaces` | Five synthetic facts: two conversion request/result pairs and one separate VE observation. The signed restore result is −5. | The native fixture records the **requested** direction. A wrapper outcome does not establish a host action, page state or confidentiality. |
-| `./bin/memveil report --format json examples/tdx-interfaces` | `observations.sources` gives window, status/reason and separate detail/aggregate/identity/baseline/terminal channels; `fact_counts` counts retained facts | Schema 0.4.0 summarizes capture-wide evidence without exposing object tokens or offsets. A null loss count is not a measured zero. Read the capture for full records. |
+| `./bin/memveil report --format json examples/ordinary-dma-synthetic` | `observations.sources` gives window, status/reason and separate detail/aggregate/identity/baseline/terminal channels; `fact_counts` counts retained facts | Schema 0.4.0 summarizes capture-wide evidence without exposing object tokens or offsets. A null loss count is not a measured zero. Read the capture for full records. |
 
 ## Compare: changed, quiet and missing
 

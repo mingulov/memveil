@@ -24,12 +24,6 @@ pub enum BudgetLoader {
     Dma,
     /// Direct-map transient sweep maps.
     DirectMap,
-    /// Host-GHCB pairing maps.
-    HostGhcb,
-    /// Host-TDX pairing maps.
-    HostTdx,
-    /// Host-VMBus tracepoint maps.
-    HostVmbus,
 }
 
 impl BudgetLoader {
@@ -41,9 +35,6 @@ impl BudgetLoader {
             BudgetLoader::Lifetimes => "lifetimes",
             BudgetLoader::Dma => "dma",
             BudgetLoader::DirectMap => "direct-map",
-            BudgetLoader::HostGhcb => "host-ghcb",
-            BudgetLoader::HostTdx => "host-tdx",
-            BudgetLoader::HostVmbus => "host-vmbus",
         }
     }
 
@@ -55,9 +46,6 @@ impl BudgetLoader {
             BudgetLoader::Lifetimes => 11321628,
             BudgetLoader::Dma => 8946032,
             BudgetLoader::DirectMap => 216,
-            BudgetLoader::HostGhcb => 9044232,
-            BudgetLoader::HostTdx => 9044228,
-            BudgetLoader::HostVmbus => 8471496,
         }
     }
 
@@ -69,9 +57,6 @@ impl BudgetLoader {
             BudgetLoader::Lifetimes => 2336,
             BudgetLoader::Dma => 8,
             BudgetLoader::DirectMap => 0,
-            BudgetLoader::HostGhcb => 16,
-            BudgetLoader::HostTdx => 8,
-            BudgetLoader::HostVmbus => 8,
         }
     }
 
@@ -83,24 +68,18 @@ impl BudgetLoader {
             "lifetimes" => Some(BudgetLoader::Lifetimes),
             "dma" => Some(BudgetLoader::Dma),
             "direct-map" => Some(BudgetLoader::DirectMap),
-            "host-ghcb" => Some(BudgetLoader::HostGhcb),
-            "host-tdx" => Some(BudgetLoader::HostTdx),
-            "host-vmbus" => Some(BudgetLoader::HostVmbus),
             _ => None,
         }
     }
 }
 
 /// Canonical loader order.
-pub const LOADER_ORDER: [BudgetLoader; 8] = [
+pub const LOADER_ORDER: [BudgetLoader; 5] = [
     BudgetLoader::Ordinary,
     BudgetLoader::Journal,
     BudgetLoader::Lifetimes,
     BudgetLoader::Dma,
     BudgetLoader::DirectMap,
-    BudgetLoader::HostGhcb,
-    BudgetLoader::HostTdx,
-    BudgetLoader::HostVmbus,
 ];
 
 /// One evaluated budget verdict.
@@ -198,15 +177,9 @@ mod tests {
         assert_eq!(BudgetLoader::Lifetimes.declared_nonpercpu(), 11321628);
         assert_eq!(BudgetLoader::Dma.declared_nonpercpu(), 8946032);
         assert_eq!(BudgetLoader::DirectMap.declared_nonpercpu(), 216);
-        assert_eq!(BudgetLoader::HostGhcb.declared_nonpercpu(), 9044232);
-        assert_eq!(BudgetLoader::HostTdx.declared_nonpercpu(), 9044228);
-        assert_eq!(BudgetLoader::HostVmbus.declared_nonpercpu(), 8471496);
         assert_eq!(BudgetLoader::Journal.declared_percpu(), 8);
         assert_eq!(BudgetLoader::Lifetimes.declared_percpu(), 2336);
         assert_eq!(BudgetLoader::Dma.declared_percpu(), 8);
-        assert_eq!(BudgetLoader::HostGhcb.declared_percpu(), 16);
-        assert_eq!(BudgetLoader::HostTdx.declared_percpu(), 8);
-        assert_eq!(BudgetLoader::HostVmbus.declared_percpu(), 8);
         assert_eq!(BUDGET_CEILING_BYTES, 1073741824);
     }
 
@@ -216,15 +189,7 @@ mod tests {
         assert!(verdict.fit);
         assert_eq!(
             verdict.total,
-            76439872
-                + 8815120
-                + 11321628
-                + 8946032
-                + 216
-                + 9044232
-                + 9044228
-                + 8471496
-                + (64 - 16 + 2336) * 4096
+            76439872 + 8815120 + 11321628 + 8946032 + 216 + (8 + 8 + 2336) * 4096
         );
         assert_eq!(
             verdict.loaders,
@@ -234,9 +199,6 @@ mod tests {
                 BudgetLoader::Lifetimes,
                 BudgetLoader::Dma,
                 BudgetLoader::DirectMap,
-                BudgetLoader::HostGhcb,
-                BudgetLoader::HostTdx,
-                BudgetLoader::HostVmbus
             ]
         );
     }

@@ -722,8 +722,7 @@
                   "result",
                   "inventory",
                   "lifecycle",
-                  "state",
-                  "native_rejection"
+                  "state"
                 ]
               },
               "retained": {
@@ -1144,10 +1143,6 @@
               "direct-map-census",
               "object-lineage",
               "dma-virtio-paths",
-              "ghcb-exceptions",
-              "tdx-conversions",
-              "tdx-ve-metadata",
-              "vmbus-channels",
               "mapping-inventory-scan",
               "egress-controls",
               "conversion-requests"
@@ -1163,10 +1158,6 @@
               "direct-map-census",
               "object-lineage",
               "dma-virtio-paths",
-              "ghcb-exceptions",
-              "tdx-conversions",
-              "tdx-ve-metadata",
-              "vmbus-channels",
               "mapping-inventory-scan",
               "egress-controls",
               "conversion-requests"

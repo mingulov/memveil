@@ -66,14 +66,6 @@
       "description": "Persistent coherent DMA and virtio queue coverage plus operation-specific path evidence."
     },
     {
-      "id": "host-interfaces",
-      "kind": "exposure",
-      "status": "implemented",
-      "requires_attempt_hook": false,
-      "since": "0.4.0",
-      "description": "Guest/host interface metadata: GHCB and exception interfaces, TDX conversions, VMBus channels."
-    },
-    {
       "id": "mapping-inventory",
       "kind": "exposure",
       "status": "implemented",
@@ -131,7 +123,6 @@
         "census",
         "object-lifetimes",
         "dma-paths",
-        "host-interfaces",
         "mapping-inventory",
         "exposure-context"
       ],
@@ -146,7 +137,6 @@
         "census",
         "object-lifetimes",
         "dma-paths",
-        "host-interfaces",
         "mapping-inventory",
         "exposure-context"
       ],
@@ -161,7 +151,6 @@
         "census",
         "object-lifetimes",
         "dma-paths",
-        "host-interfaces",
         "mapping-inventory",
         "exposure-context"
       ],
@@ -220,46 +209,6 @@
       "reason": "adapter-unimplemented"
     },
     {
-      "source_id": "ghcb-exceptions",
-      "capability": "host-interfaces",
-      "subject_class": "guest-kernel-cc-platform",
-      "peer_class": "host-hypervisor",
-      "address_namespace": "interface_register",
-      "phase": "observed",
-      "status": "unavailable",
-      "reason": "adapter-unimplemented"
-    },
-    {
-      "source_id": "tdx-conversions",
-      "capability": "host-interfaces",
-      "subject_class": "guest-kernel-cc-platform",
-      "peer_class": "host-tdx-module",
-      "address_namespace": "guest_physical",
-      "phase": "observed",
-      "status": "unavailable",
-      "reason": "adapter-unimplemented"
-    },
-    {
-      "source_id": "tdx-ve-metadata",
-      "capability": "host-interfaces",
-      "subject_class": "guest-kernel-cc-platform",
-      "peer_class": "host-tdx-module",
-      "address_namespace": "interface_register",
-      "phase": "observed",
-      "status": "unavailable",
-      "reason": "adapter-unimplemented"
-    },
-    {
-      "source_id": "vmbus-channels",
-      "capability": "host-interfaces",
-      "subject_class": "guest-kernel-vmbus",
-      "peer_class": "host-or-paravisor",
-      "address_namespace": "channel_relid",
-      "phase": "observed",
-      "status": "unavailable",
-      "reason": "adapter-unimplemented"
-    },
-    {
       "source_id": "mapping-inventory-scan",
       "capability": "mapping-inventory",
       "subject_class": "guest-kernel-memory-management",
@@ -298,10 +247,6 @@
       "meaning": "Reviewed kernel sources expose no safe observation point for this entry."
     },
     {
-      "code": "lease-pending",
-      "meaning": "Proof needs a real-cell lease that is not assigned; planning grants no lease."
-    },
-    {
       "code": "access-denied",
       "meaning": "Attachment or readout was refused by the platform (lockdown, permissions, hardening)."
     },
@@ -310,16 +255,8 @@
       "meaning": "The expected hook or tracepoint does not exist on this kernel."
     },
     {
-      "code": "cell-unselected",
-      "meaning": "No exact platform cell is admitted for this entry yet."
-    },
-    {
       "code": "quarantined",
       "meaning": "Evidence exists but is held out of findings pending safety review."
-    },
-    {
-      "code": "not-applicable-platform",
-      "meaning": "A catalog reason explains why this platform cannot produce the entry; absence of events alone never qualifies."
     }
   ],
   "vocabularies": {
@@ -329,8 +266,7 @@
         "result",
         "inventory",
         "lifecycle",
-        "state",
-        "native_rejection"
+        "state"
       ],
       "phase": [
         "boot",
@@ -369,14 +305,10 @@
         "guest_virtual",
         "guest_physical",
         "session_token",
-        "interface_register",
-        "channel_relid",
         "not_applicable"
       ],
       "object_classes": [
         "queue",
-        "buffer",
-        "channel",
         "mapping"
       ],
       "lifecycle_statuses": [
@@ -392,8 +324,6 @@
         "guest-kernel-allocator",
         "guest-driver-virtio",
         "guest-driver-dma",
-        "guest-kernel-cc-platform",
-        "guest-kernel-vmbus",
         "guest-configuration",
         "capture-evidence"
       ],
@@ -645,7 +575,7 @@
           "optional": false,
           "nullable": false,
           "type": "enum",
-          "notes": "One of request, result, inventory, lifecycle, state, native_rejection; absent capability never promotes a record to a stronger class."
+          "notes": "One of request, result, inventory, lifecycle, state; absent capability never promotes a record to a stronger class."
         },
         {
           "name": "quality",
@@ -1078,36 +1008,6 @@
       "source_assumptions": "Queue identity survives the capture window; steady traffic is independently driven."
     },
     {
-      "id": "interface-activity",
-      "family": "host interfaces",
-      "positive_setup": "Covered SNP GHCB and #VC interface activity is observed on the matching SNP cell.",
-      "oracle": "Coverage and rejection-source catalog; supported native errors are facts and rate changes never prove an attack.",
-      "subject": "guest-kernel-cc-platform",
-      "peer": "host-hypervisor",
-      "namespace": "interface_register",
-      "source_assumptions": "SNP interface source admitted for the exact cell; unavailable subchannels labeled separately."
-    },
-    {
-      "id": "tdx-ve-interface-activity",
-      "family": "host interfaces",
-      "positive_setup": "Covered TDX #VE interface activity is observed on the matching TDX cell with per-exit metadata.",
-      "oracle": "TDX exit catalog with supported native errors as facts; rate changes never prove an attack.",
-      "subject": "guest-kernel-cc-platform",
-      "peer": "host-tdx-module",
-      "namespace": "interface_register",
-      "source_assumptions": "TDX #VE source admitted for the exact cell; SNP evidence never qualifies TDX."
-    },
-    {
-      "id": "channel-lifetimes",
-      "family": "host interfaces",
-      "positive_setup": "Channel offer, memory descriptor and flags agree across the channel lifetime.",
-      "oracle": "Host-facing versus confidential-paravisor negative controls; no inference into paravisor internal memory.",
-      "subject": "guest-kernel-vmbus",
-      "peer": "host-or-paravisor",
-      "namespace": "channel_relid",
-      "source_assumptions": "Peer topology is known; channel lifetime events are complete or explicitly gapped."
-    },
-    {
       "id": "mapping-dax-inventory",
       "family": "mapping inventory",
       "positive_setup": "A supported mapping class is observed on a real cell with presence, absence and unsupported fixtures.",
@@ -1436,25 +1336,6 @@
         "supersedes": null,
         "capability": "object-lifetimes",
         "source": "object-lifetimes",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "refuse-atomic",
-        "expected": {
-          "verdict": "refusal",
-          "code": "no-record-channel"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
-      },
-      {
-        "key": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-atomic",
-        "revision": 1,
-        "id": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-atomic-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "host-interfaces",
         "platform": "ordinary-linux",
         "kernel": "7.2",
         "case": "refuse-atomic",
@@ -2497,403 +2378,6 @@
         "note": "Superseded by the shipped dma-paths adapter: the capability now admits with test evidence, so the no-record-channel premise no longer holds; the refusal gate pins the remaining unwired ids plus the dma successor code."
       },
       {
-        "key": "host-interfaces-ghcb-exceptions-sev-snp-7.2-pos",
-        "revision": 1,
-        "id": "host-interfaces-ghcb-exceptions-sev-snp-7.2-pos-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "ghcb-exceptions",
-        "platform": "sev-snp",
-        "kernel": "7.2",
-        "case": "pos",
-        "expected": {
-          "verdict": "positive"
-        },
-        "runner": [
-          "cvm:sev-snp"
-        ],
-        "note": "BLOCKED: no SNP cell access provided, never run. Admitted host capture on the SNP cell during the region-oracle share/restore cycle; the call proof (hook inventory, instrumentability record, bounded firing row with loss counters) is recorded with the row.",
-        "evidence": {
-          "workload": "admitted host capture on the SNP cell during the region-oracle share/restore cycle",
-          "oracle": "oracle ledger count of owned conversions vs matched interface-use facts per operation id"
-        }
-      },
-      {
-        "key": "host-interfaces-ghcb-exceptions-tdx-standalone-7.2-inapplicable",
-        "revision": 1,
-        "id": "host-interfaces-ghcb-exceptions-tdx-standalone-7.2-inapplicable-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "ghcb-exceptions",
-        "platform": "tdx-standalone",
-        "kernel": "7.2",
-        "case": "inapplicable",
-        "expected": {
-          "verdict": "justified-inapplicable"
-        },
-        "runner": [
-          "cvm:tdx-standalone"
-        ],
-        "note": "BLOCKED: no TDX cell access provided, never run. The admitted host-tdx capture on the same cell carries the ghcb-exceptions coverage row as not applicable: the guest call gate cannot fire on Intel confidential computing.",
-        "evidence": {
-          "workload": "the admitted host-tdx capture on the same cell",
-          "oracle": "its ghcb-exceptions coverage row reads not applicable, citing the code gate"
-        }
-      },
-      {
-        "key": "host-interfaces-tdx-conversions-sev-snp-7.2-inapplicable",
-        "revision": 1,
-        "id": "host-interfaces-tdx-conversions-sev-snp-7.2-inapplicable-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "tdx-conversions",
-        "platform": "sev-snp",
-        "kernel": "7.2",
-        "case": "inapplicable",
-        "expected": {
-          "verdict": "justified-inapplicable"
-        },
-        "runner": [
-          "cvm:sev-snp"
-        ],
-        "note": "BLOCKED: no SNP cell access provided, never run. The admitted host-ghcb capture carries the tdx-conversions coverage row as not applicable: the conversion wrappers wire only after TDX detection.",
-        "evidence": {
-          "workload": "the admitted host-ghcb capture",
-          "oracle": "its tdx-conversions coverage row reads not applicable, citing the code gate"
-        }
-      },
-      {
-        "key": "host-interfaces-tdx-conversions-tdx-standalone-7.2-pos",
-        "revision": 1,
-        "id": "host-interfaces-tdx-conversions-tdx-standalone-7.2-pos-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "tdx-conversions",
-        "platform": "tdx-standalone",
-        "kernel": "7.2",
-        "case": "pos",
-        "expected": {
-          "verdict": "positive"
-        },
-        "runner": [
-          "cvm:tdx-standalone"
-        ],
-        "note": "BLOCKED: no TDX cell access provided, never run. One owned conversion cycle through the region oracle; interface activity only, with conversion credit under conversion-journal and journal agreement as consistency only, never double credit.",
-        "evidence": {
-          "workload": "one owned conversion cycle through the region oracle",
-          "oracle": "direction, pages, result tuples per operation id vs the region ledger; journal agreement is consistency only"
-        }
-      },
-      {
-        "key": "host-interfaces-tdx-ve-metadata-sev-snp-7.2-inapplicable",
-        "revision": 1,
-        "id": "host-interfaces-tdx-ve-metadata-sev-snp-7.2-inapplicable-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "tdx-ve-metadata",
-        "platform": "sev-snp",
-        "kernel": "7.2",
-        "case": "inapplicable",
-        "expected": {
-          "verdict": "justified-inapplicable"
-        },
-        "runner": [
-          "cvm:sev-snp"
-        ],
-        "note": "BLOCKED: no SNP cell access provided, never run. The admitted host-ghcb capture carries the tdx-ve-metadata coverage row as not applicable: virtualization exceptions exist only under the Intel TDX guest build.",
-        "evidence": {
-          "workload": "the admitted host-ghcb capture",
-          "oracle": "its tdx-ve-metadata coverage row reads not applicable, citing the code gate"
-        }
-      },
-      {
-        "key": "host-interfaces-tdx-ve-metadata-tdx-standalone-7.2-pos",
-        "revision": 1,
-        "id": "host-interfaces-tdx-ve-metadata-tdx-standalone-7.2-pos-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "tdx-ve-metadata",
-        "platform": "tdx-standalone",
-        "kernel": "7.2",
-        "case": "pos",
-        "expected": {
-          "verdict": "positive"
-        },
-        "runner": [
-          "cvm:tdx-standalone"
-        ],
-        "note": "BLOCKED: no TDX cell access provided, never run. A guest-local virtualization-exception trigger driven a counted number of times.",
-        "evidence": {
-          "workload": "guest-local virtualization-exception trigger driven a counted number of times",
-          "oracle": "exit-observe count and handled/unhandled split vs the trigger ledger"
-        }
-      },
-      {
-        "key": "host-interfaces-vmbus-channels-sev-snp-7.2-inapplicable",
-        "revision": 1,
-        "id": "host-interfaces-vmbus-channels-sev-snp-7.2-inapplicable-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "vmbus-channels",
-        "platform": "sev-snp",
-        "kernel": "7.2",
-        "case": "inapplicable",
-        "expected": {
-          "verdict": "justified-inapplicable"
-        },
-        "runner": [
-          "cvm:sev-snp"
-        ],
-        "note": "BLOCKED: no SNP cell access provided, never run. The admitted host-ghcb capture carries the vmbus-channels coverage row as not applicable: the bus driver binds only with Hyper-V init.",
-        "evidence": {
-          "workload": "the admitted host-ghcb capture",
-          "oracle": "its vmbus-channels coverage row reads not applicable, citing the code gate"
-        }
-      },
-      {
-        "key": "host-interfaces-vmbus-channels-tdx-standalone-7.2-inapplicable",
-        "revision": 1,
-        "id": "host-interfaces-vmbus-channels-tdx-standalone-7.2-inapplicable-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "vmbus-channels",
-        "platform": "tdx-standalone",
-        "kernel": "7.2",
-        "case": "inapplicable",
-        "expected": {
-          "verdict": "justified-inapplicable"
-        },
-        "runner": [
-          "cvm:tdx-standalone"
-        ],
-        "note": "BLOCKED: no TDX cell access provided, never run. The admitted host-tdx capture carries the vmbus-channels coverage row as not applicable: the bus driver binds only with Hyper-V init.",
-        "evidence": {
-          "workload": "the admitted host-tdx capture",
-          "oracle": "its vmbus-channels coverage row reads not applicable, citing the code gate"
-        }
-      },
-      {
-        "key": "host-interfaces-vmbus-channels-hyper-v-7.2-pos",
-        "revision": 1,
-        "id": "host-interfaces-vmbus-channels-hyper-v-7.2-pos-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "vmbus-channels",
-        "platform": "hyper-v",
-        "kernel": "7.2",
-        "case": "pos",
-        "expected": {
-          "verdict": "positive"
-        },
-        "runner": [
-          "cvm:hyper-v"
-        ],
-        "note": "BLOCKED: no Hyper-V cell access provided, never run. One client bind/unbind cycle on the admitted image; the peer stays host-or-paravisor on every fact, whatever the admitted topology.",
-        "evidence": {
-          "workload": "one client bind/unbind cycle on the admitted image",
-          "oracle": "offer, establish, ack, teardown agreement per token and generation vs the guest driver ledger, peer always host-or-paravisor"
-        }
-      },
-      {
-        "key": "host-interfaces-ghcb-exceptions-sev-snp-7.2-rejection-pos",
-        "revision": 1,
-        "id": "host-interfaces-ghcb-exceptions-sev-snp-7.2-rejection-pos-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "ghcb-exceptions",
-        "platform": "sev-snp",
-        "kernel": "7.2",
-        "case": "rejection-pos",
-        "expected": {
-          "verdict": "positive"
-        },
-        "runner": [
-          "cvm:sev-snp"
-        ],
-        "note": "BLOCKED: no SNP cell access provided, never run. A driven guest-hypervisor call the hypervisor answers non-zero (trigger selected on the admitted image). If the return conflates peer rejection with guest-local failure beyond the allowlisted fields, this row is superseded by a justified-inapplicable revision and the source files its no-safe-source coverage row.",
-        "evidence": {
-          "workload": "a driven guest-hypervisor call the hypervisor answers non-zero",
-          "oracle": "native_rejection fact carries that exact result value"
-        }
-      },
-      {
-        "key": "host-interfaces-tdx-conversions-tdx-standalone-7.2-rejection-pos",
-        "revision": 1,
-        "id": "host-interfaces-tdx-conversions-tdx-standalone-7.2-rejection-pos-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "tdx-conversions",
-        "platform": "tdx-standalone",
-        "kernel": "7.2",
-        "case": "rejection-pos",
-        "expected": {
-          "verdict": "positive"
-        },
-        "runner": [
-          "cvm:tdx-standalone"
-        ],
-        "note": "BLOCKED: no TDX cell access provided, never run. A driven conversion the module refuses at finish. If the return conflates peer rejection with guest-local failure beyond the allowlisted fields, this row is superseded by a justified-inapplicable revision and the source files its no-safe-source coverage row.",
-        "evidence": {
-          "workload": "a driven conversion the module refuses at finish",
-          "oracle": "finish fact native_rejection with the native int, request fact intact under the same operation id"
-        }
-      },
-      {
-        "key": "host-interfaces-tdx-ve-metadata-tdx-standalone-7.2-rejection-pos",
-        "revision": 1,
-        "id": "host-interfaces-tdx-ve-metadata-tdx-standalone-7.2-rejection-pos-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "tdx-ve-metadata",
-        "platform": "tdx-standalone",
-        "kernel": "7.2",
-        "case": "rejection-pos",
-        "expected": {
-          "verdict": "positive"
-        },
-        "runner": [
-          "cvm:tdx-standalone"
-        ],
-        "note": "BLOCKED: no TDX cell access provided, never run. A trigger exit the guest handler leaves unhandled. If the return conflates peer rejection with guest-local failure beyond the allowlisted fields, this row is superseded by a justified-inapplicable revision and the source files its no-safe-source coverage row.",
-        "evidence": {
-          "workload": "a trigger exit the guest handler leaves unhandled",
-          "oracle": "exit-observe native_rejection -1 vs the trigger ledger"
-        }
-      },
-      {
-        "key": "host-interfaces-vmbus-channels-hyper-v-7.2-rejection-pos",
-        "revision": 1,
-        "id": "host-interfaces-vmbus-channels-hyper-v-7.2-rejection-pos-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "vmbus-channels",
-        "platform": "hyper-v",
-        "kernel": "7.2",
-        "case": "rejection-pos",
-        "expected": {
-          "verdict": "positive"
-        },
-        "runner": [
-          "cvm:hyper-v"
-        ],
-        "note": "BLOCKED: no Hyper-V cell access provided, never run. A GPADL/open stage the peer answers with failure status. If the return conflates peer rejection with guest-local failure beyond the allowlisted fields, this row is superseded by a justified-inapplicable revision and the source files its no-safe-source coverage row.",
-        "evidence": {
-          "workload": "a GPADL/open stage the peer answers with failure status",
-          "oracle": "that stage's fact native_rejection with the status value, lineage held per the partial-stage shape"
-        }
-      },
-      {
-        "key": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-atomic",
-        "revision": 2,
-        "id": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-atomic-r2",
-        "supersedes": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-atomic-r1",
-        "capability": "host-interfaces",
-        "source": "host-interfaces",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "refuse-atomic",
-        "expected": {
-          "verdict": "justified-inapplicable"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "Superseded by the shipped host-interfaces adapter: the capability now admits with test evidence, so the no-record-channel premise no longer holds; the refusal gate pins the remaining unwired ids plus the host successor codes."
-      },
-      {
-        "key": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-binding",
-        "revision": 1,
-        "id": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-binding-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "host-interfaces",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "refuse-binding",
-        "expected": {
-          "verdict": "refusal",
-          "code": "host_profile_not_admitted"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "Default and null-bound explicit selections refuse at the binding leg. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
-        "evidence": {
-          "workload": "record --capability host-interfaces with the default and with each explicit shipped production id (null-bound documents), standalone; mixed forms refuse earlier at the envelope leg and are pinned in the host matrix suite, not here",
-          "oracle": "typed exit-3 judge with the binding code, no output, no attach, and zero strace watches beside the attempt positive control"
-        }
-      },
-      {
-        "key": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-runtime",
-        "revision": 1,
-        "id": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-runtime-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "host-interfaces",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "refuse-runtime",
-        "expected": {
-          "verdict": "refusal",
-          "code": "host_runtime_technology_not_bound"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "Explicit staged SNP and TDX host copies measured on this image refuse at the runtime leg, standalone; reaching that leg live needs the hook inventory to verify first. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
-        "evidence": {
-          "workload": "record --capability host-interfaces with explicit staged SNP and TDX host copies measured on this image, standalone",
-          "oracle": "typed exit-3 judge with the runtime-technology code, no output, no attach, and zero strace watches beside the attempt positive control"
-        }
-      },
-      {
-        "key": "host-interfaces-host-interfaces-hyper-v-7.2-refuse-runtime",
-        "revision": 1,
-        "id": "host-interfaces-host-interfaces-hyper-v-7.2-refuse-runtime-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "host-interfaces",
-        "platform": "hyper-v",
-        "kernel": "7.2",
-        "case": "refuse-runtime",
-        "expected": {
-          "verdict": "refusal",
-          "code": "host_peer_topology_not_bound"
-        },
-        "runner": [
-          "offline"
-        ],
-        "note": "Pure admission over Hyper-V fixture verdicts: unknown paravisor under a Hyper-V id, mismatched topology, and Hyper-V-present under standalone ids all refuse at the peer-topology leg; never live-reachable on ordinary. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
-        "evidence": {
-          "workload": "pure host admission over Hyper-V fixture verdicts: unknown paravisor under a Hyper-V id, mismatched topology, Hyper-V-present under standalone ids",
-          "oracle": "pure admission judge over fixture roots with the frozen code and fix, no native entry"
-        }
-      },
-      {
-        "key": "host-interfaces-host-interfaces-ordinary-linux-7.2-over-budget",
-        "revision": 1,
-        "id": "host-interfaces-host-interfaces-ordinary-linux-7.2-over-budget-r1",
-        "supersedes": null,
-        "capability": "host-interfaces",
-        "source": "host-interfaces",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "over-budget",
-        "expected": {
-          "verdict": "refusal",
-          "code": "aggregate-over-budget"
-        },
-        "runner": [
-          "p10-host",
-          "offline"
-        ],
-        "note": "The harness enters shared collector startup below admission with one host loader path selected and only declared charges substituted; the shared guard refuses with zero loader markers. Charge override and admission bypass compile only into the harness binary. Results record separately from shipped-CLI evidence and never support a product claim alone.",
-        "evidence": {
-          "workload": "one-host-loader selection with declared over-budget charges",
-          "oracle": "guard accounting record plus loader-marker timeline"
-        }
-      },
-      {
         "key": "conversion-journal-conversion-requests-tdx-standalone-7.2-pos",
         "revision": 1,
         "id": "conversion-journal-conversion-requests-tdx-standalone-7.2-pos-r1",
@@ -3191,8 +2675,7 @@
         "mapping-inventory-scan",
         "egress-controls",
         "object-lineage",
-        "dma-virtio-paths",
-        "ghcb-exceptions"
+        "dma-virtio-paths"
       ],
       "tdx-standalone": [
         "attempt-trace",
@@ -3204,9 +2687,7 @@
         "mapping-inventory-scan",
         "egress-controls",
         "object-lineage",
-        "dma-virtio-paths",
-        "tdx-conversions",
-        "tdx-ve-metadata"
+        "dma-virtio-paths"
       ],
       "hyper-v": [
         "attempt-trace",
@@ -3218,10 +2699,9 @@
         "mapping-inventory-scan",
         "egress-controls",
         "object-lineage",
-        "dma-virtio-paths",
-        "vmbus-channels"
+        "dma-virtio-paths"
       ]
     },
-    "combined_cells_note": "Maximal applicable id sets: a listed source may still read inapplicable or blocked on its rows, but no cell may admit a source outside its set. Exclusions rest on frozen admission rules (journal and lifetimes need confidential runtime evidence; TDX and VMBus sources cannot admit on SNP or ordinary cells), never on guesses; any future universal claim needs its own ruling."
+    "combined_cells_note": "Maximal applicable id sets: a listed source may still read inapplicable or blocked on its rows, but no cell may admit a source outside its set. Exclusions rest on frozen admission rules (journal and lifetimes need confidential runtime evidence), never on guesses; any future universal claim needs its own ruling."
   }
 }

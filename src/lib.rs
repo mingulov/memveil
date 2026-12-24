@@ -59,7 +59,6 @@ pub mod helpers {
     pub use crate::capture::collector::{
         CollectorConfig, budget_gate, select_loaders, startup_guarded,
     };
-    pub use crate::capture::host::HostLoader;
     pub use crate::model::encode::canonical_commitment;
     pub use crate::model::session::parse_session;
     pub use crate::platform::hash::sha256_hex;

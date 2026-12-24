@@ -314,9 +314,6 @@ fn payload_covered(name: &str) -> bool {
         || name == "bpf/direct_map.bpf.o"
         || name == "bpf/lifetimes.bpf.o"
         || name == "bpf/dma.bpf.o"
-        || name == "bpf/host_ghcb.bpf.o"
-        || name == "bpf/host_tdx.bpf.o"
-        || name == "bpf/host_vmbus.bpf.o"
         || name == "bpf/loss_check.bpf.o"
 }
 

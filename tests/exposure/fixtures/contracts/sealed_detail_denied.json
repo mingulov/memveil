@@ -18,7 +18,7 @@
       "commitment": {
         "version": "3",
         "algorithm": "sha256",
-        "sealed_sha256": "d6b0a1726cebcedf4fa690f03144b5b849109f99149530a90ba6a5b3835a88e2"
+        "sealed_sha256": "f7ae5e31edab5c07f4d2355d19742ad18c0ac8922f158ced49484aa02eac41f9"
       },
       "mode": "synthetic",
       "window": {
@@ -204,7 +204,7 @@
         {
           "object_token": "tok-1",
           "generation": "1",
-          "object_class": "buffer",
+          "object_class": "mapping",
           "namespace": "session_token",
           "origin_source": "object-lineage",
           "lifecycle_status": "live",

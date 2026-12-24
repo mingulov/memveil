@@ -429,9 +429,6 @@ fn mismatched_bpf_inputs_refuse() {
         "direct-map",
         "lifetimes",
         "dma",
-        "host-ghcb",
-        "host-tdx",
-        "host-vmbus",
         "loss-check",
     ] {
         let name = format!("memveil-ebpf-{channel}");
@@ -514,9 +511,6 @@ fn appended_bpf_overlay_refuses() {
         "direct-map",
         "lifetimes",
         "dma",
-        "host-ghcb",
-        "host-tdx",
-        "host-vmbus",
         "loss-check",
     ] {
         let name = format!("memveil-ebpf-{channel}");
@@ -742,9 +736,6 @@ fn planted_loadable_section_refuses() {
         "direct-map",
         "lifetimes",
         "dma",
-        "host-ghcb",
-        "host-tdx",
-        "host-vmbus",
         "loss-check",
     ] {
         let name = format!("memveil-ebpf-{channel}");
@@ -839,7 +830,7 @@ fn planted_loadable_section_refuses() {
     );
     let dumped_text = String::from_utf8_lossy(&dumped.stdout).into_owned();
     let rows: Vec<&str> = dumped_text.lines().collect();
-    assert_eq!(rows.len(), 11, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 8, "manifest rows: {rows:?}");
     for (row, channel) in rows.iter().zip([
         "attempt",
         "lifecycle",
@@ -848,9 +839,6 @@ fn planted_loadable_section_refuses() {
         "direct-map",
         "lifetimes",
         "dma",
-        "host-ghcb",
-        "host-tdx",
-        "host-vmbus",
         "loss-check",
     ]) {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
@@ -911,7 +899,7 @@ fn embedded_manifest_matches_bpf_dir() {
     );
     let text = String::from_utf8(proc.stdout).expect("manifest is UTF-8");
     let rows: Vec<&str> = text.lines().collect();
-    assert_eq!(rows.len(), 11, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 8, "manifest rows: {rows:?}");
     for (row, channel) in rows.iter().zip([
         "attempt",
         "lifecycle",
@@ -920,9 +908,6 @@ fn embedded_manifest_matches_bpf_dir() {
         "direct-map",
         "lifetimes",
         "dma",
-        "host-ghcb",
-        "host-tdx",
-        "host-vmbus",
         "loss-check",
     ]) {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
@@ -988,13 +973,13 @@ fn binary_without_manifest_flag_refuses() {
 #[test]
 fn embedded_manifest_parser_rejects_malformed() {
     // Pure-helper probes against the script module: a well
-    // formed dump parses to its eleven digests, while row
+    // formed dump parses to its eight digests, while row
     // count, order, channel, and digest deviations refuse
     // instead of binding.
     let script = h::scripts_dir().join("package-tarball.py");
     let digest = |byte: &str| byte.repeat(32);
     let good = format!(
-        "attempt {}\\nlifecycle {}\\ncopy {}\\njournal {}\\ndirect-map {}\\nlifetimes {}\\ndma {}\\nhost-ghcb {}\\nhost-tdx {}\\nhost-vmbus {}\\nloss-check {}\\n",
+        "attempt {}\\nlifecycle {}\\ncopy {}\\njournal {}\\ndirect-map {}\\nlifetimes {}\\ndma {}\\nloss-check {}\\n",
         digest("aa"),
         digest("bb"),
         digest("cc"),
@@ -1002,9 +987,6 @@ fn embedded_manifest_parser_rejects_malformed() {
         digest("ee"),
         digest("ff"),
         digest("11"),
-        digest("33"),
-        digest("44"),
-        digest("55"),
         digest("66")
     );
     // Dumps travel as Python `\n` escapes (Rust Debug would
@@ -1015,7 +997,7 @@ fn embedded_manifest_parser_rejects_malformed() {
          l = importlib.util.spec_from_file_location('m', {script:?}); \
          m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
          got = m.parse_embedded_manifest('{good}', 'fake-binary'); \
-         assert got == {{'attempt': '{a}', 'lifecycle': '{b}', 'copy': '{c}', 'journal': '{d}', 'direct-map': '{e}', 'lifetimes': '{f}', 'dma': '{g}', 'host-ghcb': '{i}', 'host-tdx': '{j}', 'host-vmbus': '{k}', 'loss-check': '{l}'}}, got; \
+         assert got == {{'attempt': '{a}', 'lifecycle': '{b}', 'copy': '{c}', 'journal': '{d}', 'direct-map': '{e}', 'lifetimes': '{f}', 'dma': '{g}', 'loss-check': '{l}'}}, got; \
          print('manifest-ok')",
         good = py(&good),
         a = digest("aa"),
@@ -1025,9 +1007,6 @@ fn embedded_manifest_parser_rejects_malformed() {
         e = digest("ee"),
         f = digest("ff"),
         g = digest("11"),
-        i = digest("33"),
-        j = digest("44"),
-        k = digest("55"),
         l = digest("66"),
     );
     let text = h::run_ok("python3", &["-B", "-c", &probe], None);
@@ -1041,12 +1020,12 @@ fn embedded_manifest_parser_rejects_malformed() {
         (
             "extra-row",
             format!("{good}spare {}\n", digest("00")),
-            "dumps 12 manifest rows",
+            "dumps 9 manifest rows",
         ),
         (
             "swapped-order",
             format!(
-                "lifecycle {}\nattempt {}\ncopy {}\njournal {}\ndirect-map {}\nlifetimes {}\ndma {}\nhost-ghcb {}\nhost-tdx {}\nhost-vmbus {}\nloss-check {}\n",
+                "lifecycle {}\nattempt {}\ncopy {}\njournal {}\ndirect-map {}\nlifetimes {}\ndma {}\nloss-check {}\n",
                 digest("bb"),
                 digest("aa"),
                 digest("cc"),
@@ -1054,9 +1033,6 @@ fn embedded_manifest_parser_rejects_malformed() {
                 digest("ee"),
                 digest("ff"),
                 digest("11"),
-                digest("33"),
-                digest("44"),
-                digest("55"),
                 digest("66")
             ),
             "bad manifest row",
@@ -1472,9 +1448,6 @@ fn staged_bpf_swap_refuses() {
         "direct-map",
         "lifetimes",
         "dma",
-        "host-ghcb",
-        "host-tdx",
-        "host-vmbus",
         "loss-check",
     ] {
         let name = format!("memveil-ebpf-{channel}");
@@ -1655,7 +1628,7 @@ fn staged_binary_exec_split_refuses() {
     );
     let dumped_text = String::from_utf8_lossy(&dumped.stdout).into_owned();
     let rows: Vec<&str> = dumped_text.lines().collect();
-    assert_eq!(rows.len(), 11, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 8, "manifest rows: {rows:?}");
     for (row, channel) in rows.iter().zip([
         "attempt",
         "lifecycle",
@@ -1664,9 +1637,6 @@ fn staged_binary_exec_split_refuses() {
         "direct-map",
         "lifetimes",
         "dma",
-        "host-ghcb",
-        "host-tdx",
-        "host-vmbus",
         "loss-check",
     ]) {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
@@ -1691,9 +1661,6 @@ fn staged_binary_exec_split_refuses() {
         "direct-map",
         "lifetimes",
         "dma",
-        "host-ghcb",
-        "host-tdx",
-        "host-vmbus",
         "loss-check",
     ] {
         let name = format!("memveil-ebpf-{channel}");
@@ -2106,9 +2073,6 @@ fn swapped_bpf_inputs_refuse() {
                 "lifetimes",
                 "direct-map",
                 "dma",
-                "host-ghcb",
-                "host-tdx",
-                "host-vmbus",
                 "loss-check",
             ],
         ),
@@ -2122,9 +2086,6 @@ fn swapped_bpf_inputs_refuse() {
                 "direct-map",
                 "lifetimes",
                 "dma",
-                "host-ghcb",
-                "host-tdx",
-                "host-vmbus",
                 "loss-check",
             ],
         ),
@@ -2140,9 +2101,6 @@ fn swapped_bpf_inputs_refuse() {
             "direct-map",
             "lifetimes",
             "dma",
-            "host-ghcb",
-            "host-tdx",
-            "host-vmbus",
             "loss-check",
         ]
         .iter()

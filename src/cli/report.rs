@@ -23,17 +23,13 @@ use crate::analysis::exposure_policy::{
 use crate::analysis::journal_conversions::{JournalAnalyzer, apply_journal_checkpoint};
 use crate::analysis::lifetime_timing::LifetimeTiming;
 use crate::analysis::profile_copy::{CopyReadout, CopyReplay, Verification};
-use crate::analysis::tdx_phase_timing::TdxTiming;
 use crate::capture::exposure_records::snapshot_json;
 use crate::capture::reader::{
     CaptureReader, DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
     ReaderLimits, read_capture, read_capture_os, read_remedy,
 };
 use crate::cli::durations::parse_duration_ns_with_millis;
-use crate::model::event::Event;
-use crate::model::exposure::{
-    CoverageSource, JOURNAL_CAPABILITIES, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES,
-};
+use crate::model::exposure::{JOURNAL_CAPABILITIES, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
 use crate::model::policy::{CopyPolicy, validate_policy};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::platform::policy_reader::{ReportPolicy, read_report_policy};
@@ -186,7 +182,7 @@ pub fn report_usage() -> String {
         "\n",
         "  --format NAME     text (default), json, markdown, conversion-timing, virtio-hook-mix, or source-quality.\n",
         "                    conversion-timing is experimental JSON for retained\n",
-        "                    journal, object-lifetimes or TDX callback intervals.\n",
+        "                    journal or object-lifetimes callback intervals.\n",
         "                    virtio-hook-mix reports retained queue hook types.\n",
         "                    source-quality is experimental JSON for a verified source.\n",
         "  --source ID       exact registered source id for source-quality.\n",
@@ -197,7 +193,7 @@ pub fn report_usage() -> String {
         "                    Names: detail,aggregate,identity,baseline,terminal.\n",
         "  --allow-partial   recover a verified checkpoint prefix.\n",
         "  --strict          exit 4 unless the report verdict is\n",
-        "                    complete. Object-lifetime and TDX timing also need\n",
+        "                    complete. Object-lifetime timing also needs\n",
         "                    a finalized capture with verified session commitment.\n",
         "  --assessment      summarize guest-visible observations, gaps and next checks\n",
         "                    (text/json; optional authored --policy, unchanged exits).\n",
@@ -1253,28 +1249,6 @@ pub fn run_report(args: &[String]) -> i64 {
     run_report_parsed(&opts, None)
 }
 
-struct ExposureTimings {
-    lifetimes: Option<Box<LifetimeTiming>>,
-    tdx: Option<Box<TdxTiming>>,
-}
-
-impl ExposureTimings {
-    fn new(sources: &[CoverageSource]) -> Option<Self> {
-        let lifetimes = LifetimeTiming::new(sources).map(Box::new);
-        let tdx = TdxTiming::new(sources).map(Box::new);
-        (lifetimes.is_some() || tdx.is_some()).then_some(Self { lifetimes, tdx })
-    }
-
-    fn observe(&mut self, ev: &Event) {
-        if let Some(lifetimes) = &mut self.lifetimes {
-            lifetimes.observe(ev);
-        }
-        if let Some(tdx) = &mut self.tdx {
-            tdx.observe(ev);
-        }
-    }
-}
-
 /// A typed timing window uses declared exposure-source metadata as
 /// well as event rows. Strict completion needs both verified layers;
 /// an event-only seal is still useful for non-strict retained replay.
@@ -1421,7 +1395,6 @@ fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
                 &reduced.report,
                 Some((&reduced, &reader.session.journal.profile_id)),
                 None,
-                None,
                 &[],
             ) else {
                 let _ =
@@ -1470,7 +1443,7 @@ fn run_combined_report(
     reader: &mut CaptureReader,
     opts: &ReportOptions,
     policy: Option<PreparedPolicy>,
-    mut exposure_timing: Option<ExposureTimings>,
+    mut exposure_timing: Option<Box<LifetimeTiming>>,
 ) -> i64 {
     let mut journal = report_journal_analyzer(reader, opts);
     let mut ordinary = Analyzer::with_lifetime_threshold(
@@ -1587,10 +1560,7 @@ fn run_combined_report(
             let Some((text, incomplete)) = render_conversion_timing(
                 &reduced.report,
                 Some((&reduced, &reader.session.journal.profile_id)),
-                exposure_timing
-                    .as_ref()
-                    .and_then(|t| t.lifetimes.as_deref()),
-                exposure_timing.as_ref().and_then(|t| t.tdx.as_deref()),
+                exposure_timing.as_deref(),
                 &reader.session.exposure.objects,
             ) else {
                 let _ =
@@ -1882,7 +1852,7 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         };
     }
     let mut exposure_timing = if opts.format == CONVERSION_TIMING_FORMAT {
-        ExposureTimings::new(&reader.session.exposure.sources)
+        LifetimeTiming::new(&reader.session.exposure.sources).map(Box::new)
     } else {
         None
     };
@@ -1892,7 +1862,7 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
     {
         return report_failed(
             "memveil report: ",
-            "conversion-timing requires a conversion journal, object-lifetimes or TDX source",
+            "conversion-timing requires a conversion journal or object-lifetimes source",
         );
     }
     let dir_path: &std::path::Path = match dir_os {
@@ -1993,13 +1963,9 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
     let text = if opts.assessment {
         render_assessment(&rep, &reader, opts, assessment_copy, copy_policy)
     } else if let Some(timing) = exposure_timing.as_ref() {
-        let Some((text, incomplete)) = render_conversion_timing(
-            &rep,
-            None,
-            timing.lifetimes.as_deref(),
-            timing.tdx.as_deref(),
-            &reader.session.exposure.objects,
-        ) else {
+        let Some((text, incomplete)) =
+            render_conversion_timing(&rep, None, Some(timing), &reader.session.exposure.objects)
+        else {
             let _ = write_stderr("memveil report: internal error: conversion timing unavailable\n");
             return EXIT_INTERNAL;
         };
@@ -2072,7 +2038,7 @@ mod tests {
             reader
         }
 
-        let verified = finish("examples/tdx-interfaces", false);
+        let verified = finish("examples/real-capture", false);
         assert!(committed_timing_window(&verified));
         let event_only = finish("tests/fixtures/journal/success", false);
         assert!(event_only.session.finalized && event_only.integrity_verified);
@@ -2275,7 +2241,7 @@ mod tests {
         assert_eq!(
             msg,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, conversion-journal, census, object-lifetimes, dma-paths, host-interfaces, mapping-inventory, exposure-context, all"
+             copy-actual, conversion-journal, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all"
         );
     }
 

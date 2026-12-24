@@ -842,7 +842,7 @@ fn sealed_views_project_to_evaluation_records() {
     let object = Object::from_sealed(&sealed_object, "cap-7");
     assert_eq!(object.object_token, "tok-1");
     assert_eq!(object.capture_id, "cap-7");
-    assert_eq!(object.object_class, "buffer");
+    assert_eq!(object.object_class, "mapping");
     assert_eq!(object.origin_source, "object-lineage");
     assert_eq!(object.elapsed, None);
 }
@@ -864,7 +864,7 @@ fn bundle_from_snapshot_replays_verified_records() {
             .all(|fact| fact.capture_id == "exposure-sealed-1")
     );
     assert_eq!(bundle.objects()[0].capture_id, "exposure-sealed-1");
-    assert_eq!(bundle.objects()[0].object_class, "buffer");
+    assert_eq!(bundle.objects()[0].object_class, "mapping");
     let text = capability_policy(
         r#""selector": {"capability": "census", "source_id": "sharing-census", "semantics": "inventory"}"#,
         r#""required_sources": ["sharing-census"]"#,
@@ -1339,7 +1339,7 @@ fn malformed_records_are_no_session_and_bind_nothing() {
             "exposure.objects: missing field",
         ),
         (
-            edit("\"object_class\": \"buffer\"", "\"object_class\": []"),
+            edit("\"object_class\": \"mapping\"", "\"object_class\": []"),
             "exposure.objects: expected byte 34",
         ),
         (

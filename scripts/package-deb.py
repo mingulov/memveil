@@ -88,9 +88,6 @@ BPF_OBJECTS = (
     "direct_map.bpf.o",
     "lifetimes.bpf.o",
     "dma.bpf.o",
-    "host_ghcb.bpf.o",
-    "host_tdx.bpf.o",
-    "host_vmbus.bpf.o",
     "loss_check.bpf.o",
 )
 

@@ -766,8 +766,8 @@ mod tests {
             ..Default::default()
         };
         let out = render_markdown(&rep, "");
-        assert!(out.contains("| tok-1 | 1 | buffer | live | shared |\n"));
-        assert!(out.contains("| tok\\n1 | 1 | buffer | live | shared |\n"));
+        assert!(out.contains("| tok-1 | 1 | mapping | live | shared |\n"));
+        assert!(out.contains("| tok\\n1 | 1 | mapping | live | shared |\n"));
     }
 
     #[test]

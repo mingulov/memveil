@@ -16,7 +16,6 @@
 use aya::programs::{FEntry, FExit, Iter, KProbe, ProgramError, SocketFilter, TracePoint};
 use aya::{Btf, EbpfLoader};
 use aya_obj::{Object, ProgramSection};
-use memveil::capture::host::frozen_sig_for;
 use memveil::platform::btf::read_btf_func_sig;
 use memveil::platform::live_hooks::SET_MEMORY_HOOKS;
 use memveil::platform::profiles::{frozen_sig_matches, parse_profile_bytes};
@@ -24,7 +23,7 @@ use memveil::platform::runtime::embedded_object;
 use std::collections::BTreeMap;
 
 /// Every embedded object kind.
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 8] = [
     "attempt",
     "lifecycle",
     "copy",
@@ -32,9 +31,6 @@ const KINDS: [&str; 11] = [
     "direct-map",
     "lifetimes",
     "dma",
-    "host-ghcb",
-    "host-tdx",
-    "host-vmbus",
     "loss-check",
 ];
 
@@ -100,7 +96,7 @@ fn refusal_text(error: &ProgramError) -> String {
 }
 
 /// Every signature the product checks traced functions against: the
-/// packaged profiles, the host hooks, and the conversion wrappers.
+/// packaged profiles and the conversion wrappers.
 fn known_signatures() -> BTreeMap<String, Vec<String>> {
     let mut known: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut dirs = vec![std::path::PathBuf::from(concat!(
@@ -128,18 +124,6 @@ fn known_signatures() -> BTreeMap<String, Vec<String>> {
         }
     }
     for (function, signature) in SET_MEMORY_HOOKS {
-        known
-            .entry(function.to_string())
-            .or_default()
-            .push(signature.to_string());
-    }
-    for function in [
-        "sev_es_ghcb_hv_call",
-        "tdx_enc_status_change_prepare",
-        "tdx_enc_status_change_finish",
-        "tdx_handle_virt_exception",
-    ] {
-        let signature = frozen_sig_for(function).expect("host hook signature");
         known
             .entry(function.to_string())
             .or_default()

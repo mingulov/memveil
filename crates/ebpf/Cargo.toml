@@ -52,18 +52,6 @@ name = "memveil-ebpf-dma"
 path = "src/bin/dma.rs"
 
 [[bin]]
-name = "memveil-ebpf-host-ghcb"
-path = "src/bin/host_ghcb.rs"
-
-[[bin]]
-name = "memveil-ebpf-host-tdx"
-path = "src/bin/host_tdx.rs"
-
-[[bin]]
-name = "memveil-ebpf-host-vmbus"
-path = "src/bin/host_vmbus.rs"
-
-[[bin]]
 name = "memveil-ebpf-loss-check"
 path = "src/bin/loss_check.rs"
 

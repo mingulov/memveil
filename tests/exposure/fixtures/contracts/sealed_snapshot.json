@@ -14,7 +14,7 @@
       "asserted_mode": null,
       "evidence": []
     },
-    "capture": {"commitment": {"version": "3", "algorithm": "sha256", "sealed_sha256": "da0dddd4470dfade345dbf17d45993188a818283ce1f6ec4fb64ebb467633dd3"}, 
+    "capture": {"commitment": {"version": "3", "algorithm": "sha256", "sealed_sha256": "6220cd5852c604833c47ce9ff2fd13f434352f60db841b54b7f0e61239780494"}, 
       "mode": "synthetic",
       "window": {
         "start_ns": "1000000000",
@@ -199,7 +199,7 @@
         {
           "object_token": "tok-1",
           "generation": "1",
-          "object_class": "buffer",
+          "object_class": "mapping",
           "namespace": "session_token",
           "origin_source": "object-lineage",
           "lifecycle_status": "live",

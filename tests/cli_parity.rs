@@ -557,7 +557,6 @@ Results are descriptive; a single pair is not a regression or safety verdict.
        [--lc-object PATH] [--cp-object PATH]
        [--journal-object PATH] [--journal-callers]
        [--journal-profile ID|PATH] [--exercise-sev-guest]
-       [--host-object PATH] [--host-profile ID|PATH]
        [--device NAME] [--strict]
 
 conversion-journal selects only global wrapper requests/results.
@@ -655,7 +654,7 @@ stderr. Counts always cover the whole capture window.
 
   --format NAME     text (default), json, markdown, conversion-timing, virtio-hook-mix, or source-quality.
                     conversion-timing is experimental JSON for retained
-                    journal, object-lifetimes or TDX callback intervals.
+                    journal or object-lifetimes callback intervals.
                     virtio-hook-mix reports retained queue hook types.
                     source-quality is experimental JSON for a verified source.
   --source ID       exact registered source id for source-quality.
@@ -666,7 +665,7 @@ stderr. Counts always cover the whole capture window.
                     Names: detail,aggregate,identity,baseline,terminal.
   --allow-partial   recover a verified checkpoint prefix.
   --strict          exit 4 unless the report verdict is
-                    complete. Object-lifetime and TDX timing also need
+                    complete. Object-lifetime timing also needs
                     a finalized capture with verified session commitment.
   --assessment      summarize guest-visible observations, gaps and next checks
                     (text/json; optional authored --policy, unchanged exits).
@@ -726,7 +725,6 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
        [--lc-object PATH] [--cp-object PATH]
        [--journal-object PATH] [--journal-callers]
        [--journal-profile ID|PATH]
-       [--host-object PATH] [--host-profile ID|PATH]
        [--interval DURATION] [--device NAME]
        [--strict] [--full] [--long-lived-after DURATION]
 
@@ -819,7 +817,6 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
        [--lc-object PATH] [--cp-object PATH]
        [--profile ID|PATH]
        [--journal-object PATH] [--journal-callers]
-       [--host-object PATH] [--host-profile ID|PATH]
        [--load-check]
 
 Ask whether this machine can be measured: the common case is
@@ -833,7 +830,7 @@ Profiles come from the package this program is in, else from
 inside the program, never from the caller's working directory.
 Passive by default: no BPF load;
 --load-check checks attempt, lifecycle and copy objects without attaching.
-DMA, object-lifetimes, journal and host objects stay load-unchecked.
+DMA, object-lifetimes and journal objects stay load-unchecked.
 A ready census does not prove its optional direct-map traversal.
 conversion-journal selects only global wrapper requests/results.
 --profile selects the journal document and, like record,
@@ -841,9 +838,6 @@ the ordinary explicit profile in the rows and
 the whole-set verdict.
 --journal-object and --journal-callers judge the journal
 row only, with record's selection/admission semantics.
---host-profile (defaulting to --profile) and --host-object
-judge the host row only, with record's selection and
-admission semantics. Host selections stay load-unchecked.
 
   --json            print the doctor-v0.1.1 JSON report.
   --profiles-dir DIR
@@ -1196,38 +1190,6 @@ fn doctor_json_shape_and_schema() {
         "{}",
         String::from_utf8_lossy(&check.stderr)
     );
-    // Host mixes ride the same schema: a mixed-envelope
-    // refusal must validate too, with the shared code.
-    let out = run(
-        &bin(),
-        &[
-            "doctor",
-            "--json",
-            "--profiles-dir",
-            "profiles",
-            "--capability",
-            "attempt-trace,host-interfaces",
-        ],
-    );
-    assert_eq!(out.status.code(), Some(3));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("mixed-envelope-unsupported"));
-    let tmp = std::env::temp_dir().join(format!("memveil-doctor-{}.json", std::process::id()));
-    std::fs::write(&tmp, &out.stdout).expect("write doctor json");
-    let schema = repo_root().join("schemas/doctor-v0.1.1.schema.json");
-    let check = std::process::Command::new("python3")
-        .arg("-c")
-        .arg("import json,jsonschema,sys; jsonschema.validate(json.load(open(sys.argv[1])), json.load(open(sys.argv[2])))")
-        .arg(&tmp)
-        .arg(schema)
-        .output()
-        .expect("run jsonschema");
-    let _ = std::fs::remove_file(&tmp);
-    assert!(
-        check.status.success(),
-        "{}",
-        String::from_utf8_lossy(&check.stderr)
-    );
 }
 
 #[test]
@@ -1241,10 +1203,7 @@ fn doctor_json_selection_refusals_validate() {
             "conversion-journal,exposure-context",
             "mixed-envelope-unsupported",
         ),
-        (
-            "conversion-journal,host-interfaces",
-            "mixed-envelope-unsupported",
-        ),
+        ("conversion-journal,dma-paths", "mixed-envelope-unsupported"),
     ] {
         let out = run(
             &bin(),
@@ -1314,6 +1273,6 @@ fn doctor_usage_errors() {
     );
     assert_eq!(
         out.stderr,
-        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-journal, census, object-lifetimes, dma-paths, host-interfaces, mapping-inventory, exposure-context, all\n"
+        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-journal, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all\n"
     );
 }

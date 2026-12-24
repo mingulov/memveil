@@ -32,6 +32,5 @@ pub mod pools;
 pub mod profile_copy;
 pub(crate) mod shared_total;
 pub(crate) mod sharing;
-pub(crate) mod tdx_phase_timing;
 
 pub mod activity;
