@@ -541,8 +541,7 @@ fn json_is_the_last_line_of_the_output() {
 #[test]
 fn the_command_starts_with_clean_signals_and_files() {
     let at = dir("clean");
-    let script = "grep -E '^Sig(Blk|Ign)' /proc/self/status; ls /proc/self/fd; pwd; \
-                  echo ${MEMVEIL_SIGBLK-unset}";
+    let script = "grep -E '^Sig(Blk|Ign)' /proc/self/status; ls /proc/self/fd; pwd";
     let got = shared(&at.join("cap"), &["--after", "1", "--", "sh", "-c", script])
         .current_dir(&at)
         .output()
@@ -556,7 +555,6 @@ fn the_command_starts_with_clean_signals_and_files() {
     // `ls` opens the directory as 3.
     assert!(text.contains("\n0\n1\n2\n3\n"), "{text}");
     assert!(text.contains(at.canonicalize().unwrap().to_str().unwrap()));
-    assert!(text.contains("\nunset\n"), "{text}");
 }
 
 /// Only against a hang: the tests wait for a state.

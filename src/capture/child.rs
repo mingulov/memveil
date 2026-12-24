@@ -8,8 +8,6 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-/// Marks that the signal mask is inherited; only for the recorder.
-const SIGBLK_SENTINEL: &str = "MEMVEIL_SIGBLK";
 /// The child has the caller's identity and found the command.
 const READY: u8 = b'r';
 const GO: u8 = b'g';
@@ -295,9 +293,8 @@ fn environment(
 ) -> Vec<(OsString, OsString)> {
     const OF_ROOT: [&str; 6] = ["HOME", "USER", "LOGNAME", "SHELL", "MAIL", "USERNAME"];
     let drop = |name: &OsStr| {
-        name == SIGBLK_SENTINEL
-            || caller.is_some()
-                && (OF_ROOT.iter().any(|n| name == *n) || name.as_bytes().starts_with(b"SUDO_"))
+        caller.is_some()
+            && (OF_ROOT.iter().any(|n| name == *n) || name.as_bytes().starts_with(b"SUDO_"))
     };
     let mut out: Vec<_> = vars.filter(|(name, _)| !drop(name)).collect();
     if let Some([name, home, shell]) = caller.and_then(|caller| caller.login.clone()) {
@@ -587,9 +584,7 @@ impl Recorder {
         let exe = c"/proc/self/exe";
         let words = ["memveil", "record"].iter().chain(args);
         let words = Words::new(words.map(|word| word.as_bytes().to_vec()))?;
-        let vars = std::env::vars_os().filter(|(name, _)| name != SIGBLK_SENTINEL);
-        let blocked = (OsString::from(SIGBLK_SENTINEL), OsString::from("1"));
-        let vars = Words::environment(vars.chain([blocked]).collect())?;
+        let vars = Words::environment(std::env::vars_os().collect())?;
         let (stdin, receipt) = pipe()?;
         let (stdout, out) = pipe()?;
         let (stderr, err) = pipe()?;
@@ -712,7 +707,6 @@ mod tests {
             ("MAIL", "/var/mail/root"),
             ("SUDO_COMMAND", "memveil shared -- x"),
             ("SUDO_UID", "1000"),
-            ("MEMVEIL_SIGBLK", "1"),
             ("PATH", "/usr/bin"),
             ("TERM", "xterm"),
         ]);
