@@ -12,6 +12,8 @@ import gzip
 import importlib.util
 import json
 import pathlib
+import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -21,13 +23,19 @@ import tomllib
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+# The tracked directories in the archive, pages included.
+PAGE_TREES = ("LICENSES", "profiles", "schemas", "examples", "docs")
+# A relative link to another file.
+LINK = re.compile(r"\]\((?![a-z][a-z0-9+.-]*:|#)([^)\s]+)\)")
 
 
 def root_guide(text):
-    """Relocate the two sibling guides when staging at the bundle root."""
-    for name in ("first-run.md", "observations-quick-tour.md"):
-        text = text.replace(f"]({name})", f"](docs/{name})")
-    return text
+    """The page docs/portable-quickstart.md, moved to the bundle root."""
+    def moved(match):
+        path, mark, anchor = match.group(1).partition("#")
+        return f"]({posixpath.normpath('docs/' + path)}{mark}{anchor})"
+
+    return LINK.sub(moved, text)
 
 
 def bundle_tools():
@@ -153,7 +161,7 @@ def build(output, root, source=None):
                 raise ValueError(f"BPF copy {filename} differs from embedded {channel}")
             inputs[filename] = (dest, digest)
         tools.check_bpf_markers(inputs)
-        for directory in ("LICENSES", "profiles", "schemas", "examples", "docs"):
+        for directory in PAGE_TREES:
             tools.stage_tracked_tree(root, commit, directory, bundle / directory)
         shutil.copyfile(root / "LICENSE", bundle / "LICENSE")
         guide = (bundle / "docs/portable-quickstart.md").read_text(encoding="utf-8")

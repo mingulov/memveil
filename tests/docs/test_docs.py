@@ -527,6 +527,25 @@ def headings_of(path):
     return slugs
 
 
+def dead_links(path, root):
+    """The local links of one Markdown file that lead nowhere."""
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    rel = os.path.relpath(path, root)
+    dead = []
+    for target in LINK_RE.findall(text):
+        if re.match(r"(https?://|mailto:)", target):
+            continue
+        file_part, _, anchor = target.partition("#")
+        resolved = path if not file_part else os.path.normpath(
+            os.path.join(os.path.dirname(path), file_part))
+        if not os.path.isfile(resolved):
+            dead.append("%s -> %s" % (rel, target))
+        elif anchor and anchor not in headings_of(resolved):
+            dead.append("%s -> %s (no heading)" % (rel, target))
+    return dead
+
+
 def main():
     docs = doc_files()
     check("docs-present", len(docs) >= 8, "%d docs" % len(docs))
@@ -590,18 +609,7 @@ def main():
         for term in ("periodic pool", "live summary"):
             if term in unsupported:
                 stale.append("%s: unsupported lists %r" % (rel, term))
-        for target in LINK_RE.findall(text):
-            if re.match(r"(https?://|mailto:|#)", target):
-                continue
-            file_part, _, anchor = target.partition("#")
-            if not file_part:
-                continue
-            resolved = os.path.normpath(os.path.join(
-                os.path.dirname(path), file_part))
-            if not os.path.isfile(resolved):
-                bad_links.append("%s -> %s" % (rel, target))
-            elif anchor and anchor not in headings_of(resolved):
-                bad_links.append("%s -> %s (no heading)" % (rel, target))
+        bad_links += dead_links(path, ROOT)
         # House convention is backticked paths, not inline links:
         # a backticked span naming a Markdown file must resolve
         # beside the doc or at the repo root.

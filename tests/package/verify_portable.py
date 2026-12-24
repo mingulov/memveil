@@ -4,6 +4,7 @@
 
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -13,6 +14,17 @@ import tempfile
 def require(condition, context):
     if not condition:
         raise ValueError(context)
+
+
+def dead_links(bundle):
+    """Run the link check of the docs suite on every page of the archive."""
+    script = Path(__file__).resolve().parents[1] / "docs/test_docs.py"
+    spec = importlib.util.spec_from_file_location("test_docs", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    pages = sorted(bundle.rglob("*.md"))
+    require(bundle / "QUICKSTART.md" in pages, "the archive has no QUICKSTART.md")
+    return [link for page in pages for link in module.dead_links(str(page), str(bundle))]
 
 
 def verify_synthetic_replays(cli, root, schema_version):
@@ -131,11 +143,8 @@ def verify(bundle, image):
                  "profiles/manifest.txt", "licenses/toolchain/musl-COPYRIGHT",
                  "licenses/toolchain/libunwind-LICENSE.TXT", "licenses/toolchain/Rust-LICENSE-APACHE"):
         require((bundle / path).stat().st_size > 0, f"empty or absent portable component: {path}")
-    for guide in (bundle / "QUICKSTART.md", bundle / "docs/portable-quickstart.md"):
-        for name in ("first-run.md", "observations-quick-tour.md"):
-            target = (bundle / "docs" / name).relative_to(guide.parent)
-            require(f"]({target})" in guide.read_text(encoding="utf-8")
-                    and (guide.parent / target).is_file(), f"broken {guide.name} link to {target}")
+    dead = dead_links(bundle)
+    require(not dead, f"dead links in the archive: {'; '.join(dead[:5])}")
     schema = json.loads((bundle / "schemas/report-v0.4.0.schema.json").read_bytes())
     version = schema["properties"]["schema_version"]["const"]
     require(version == "0.4.0", "packaged report schema does not declare 0.4.0")

@@ -3,8 +3,8 @@
 
 import hashlib
 import importlib.util
-
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,16 +15,37 @@ PACKAGER = ROOT / "scripts/package-portable.py"
 
 
 class PortableGuideTests(unittest.TestCase):
-    def test_links_resolve_from_both_locations(self):
-        spec = importlib.util.spec_from_file_location("package_portable", PACKAGER)
+    def load(self, name, path):
+        spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        original = (ROOT / "docs/portable-quickstart.md").read_text()
-        staged = module.root_guide(original)
-        for name in ("first-run.md", "observations-quick-tour.md"):
-            self.assertIn(f"]({name})", original)
-            self.assertIn(f"](docs/{name})", staged)
-            self.assertTrue((ROOT / "docs" / name).is_file())
+        return module
+
+    def test_every_link_of_the_archive_resolves(self):
+        packager = self.load("package_portable", PACKAGER)
+        verifier = self.load("verify_portable", ROOT / "tests/package/verify_portable.py")
+        with tempfile.TemporaryDirectory() as td:
+            bundle = pathlib.Path(td)
+            for name in packager.PAGE_TREES:
+                shutil.copytree(ROOT / name, bundle / name)
+            guide = (ROOT / "docs/portable-quickstart.md").read_text(encoding="utf-8")
+            (bundle / "QUICKSTART.md").write_text(packager.root_guide(guide), encoding="utf-8")
+            self.assertEqual(verifier.dead_links(bundle), [])
+            # A dead link is found.
+            (bundle / "QUICKSTART.md").write_text(guide, encoding="utf-8")
+            self.assertIn("QUICKSTART.md -> install.md", verifier.dead_links(bundle))
+
+    def test_guide_links_move_with_the_page(self):
+        guide = self.load("package_portable", PACKAGER).root_guide
+        for link, moved in (
+            ("install.md", "docs/install.md"),
+            ("profiles.md#a-b", "docs/profiles.md#a-b"),
+            ("../examples/a/README.md", "examples/a/README.md"),
+            ("#one-file", "#one-file"),
+            ("https://example.org/a.md", "https://example.org/a.md"),
+        ):
+            with self.subTest(link=link):
+                self.assertEqual(guide(f"[a\nb]({link})"), f"[a\nb]({moved})")
 
 
 class PortableElfTests(unittest.TestCase):
