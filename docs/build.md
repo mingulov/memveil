@@ -47,7 +47,7 @@ RUSTUP_TOOLCHAIN cargo ...`).
 |---|---|
 | `Cargo.toml`, `build.rs` | Workspace root; the build script compiles the eBPF programs |
 | `src/` | CLI, platform, capture, model, analysis, and render modules |
-| `crates/ebpf/` | The eBPF programs (attempts, lifecycle, copies, DMA, shared buffers, sharing calls and others) |
+| `crates/ebpf/` | The eBPF programs (attempts, lifecycle, copies, DMA, sharing calls and others) |
 | `crates/ebpf-common/` | Shared eBPF-side decode tables |
 | `scripts/` | `package-tarball.py`, `package-deb.py`, `package-rpm.py`, `gen-man.py`, `gen-completions.py`, `gen-docs.py` |
 | `packaging/` | deb templates, rpm spec, and the static runtime's licence texts |

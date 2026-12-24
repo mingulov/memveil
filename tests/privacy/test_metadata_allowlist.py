@@ -268,30 +268,6 @@ def audit_journal_inventory(code):
         check("journal-inventory-sensitivity", not journal_inventory(mutant))
 
 
-def audit_buffers_user_reads(code):
-    # The buffers ioctl legs bind the UAPI-fixed allocation
-    # struct (len at entry, fd result at exit) through
-    # exactly two checked user reads: `len` at the head of the
-    # struct, and `fd` where the kernel's type data has it. Any
-    # third user read, or a read at another place, fails here
-    # until reviewed.
-    sites = [line for line in code.splitlines()
-             if re.search(r"bpf_probe_read_user\s*\(", line)]
-    check("bpf-buffers-user-reads", len(sites) == 2,
-          "%d sites" % len(sites))
-    for site in sites:
-        check("bpf-buffers-user-offset",
-              "MV_BF_ALLOC_LEN_OFF" in site
-              or ".add(fd_off as usize) as *const u32" in site,
-              site.strip()[:80])
-    # `fd_off` has one source: the slot of that member.
-    writes = re.findall(r"&mut fd_off\b|\bfd_off\s*=[^=].*", code)
-    check("bpf-buffers-user-fd-source",
-          writes == ["fd_off = 0u64;", "&mut fd_off"]
-          and "mv_off(MV_BF_SLOT_HEAP_FD, &mut fd_off)" in code,
-          str(writes))
-
-
 def lifetimes_stack(code):
     # The caller's stack is read once and printed as symbol names without
     # offsets (`%ps`), into a kernel map. The ring record carries a hash of
@@ -515,18 +491,8 @@ def main():
     # indices at host-resolved tabled offsets) through
     # five checked width reads; pairing keys stay in
     # kernel maps and only tokens, generations, counts,
-    # timestamps, sizes, and results cross the ring. The
-    # shared-buffers bin reads dmabuf identity words
-    # (file/inode chain to ino, exporter-name compares,
-    # task birth, scan sizes) through two checked buffer
-    # reads plus eleven checked width reads, and binds the
-    # UAPI-fixed allocation struct (len at entry, fd result
-    # at exit) through exactly two checked user reads
-    # (pinned by the buffers user-read audit below);
-    # attachment pointers and pairing keys stay in kernel
-    # maps and only tokens, generations, ino identities,
-    # tags, sizes, counts, timestamps, and boolean results
-    # cross the ring. GHCB and TDX each have one task-birth word
+    # timestamps, sizes, and results cross the ring. GHCB and
+    # TDX each have one task-birth word
     # (a checked-width read), and VMBus uses only
     # its two typed tracepoint slot readers (separately frozen above).
     read_sites = {
@@ -544,7 +510,6 @@ def main():
         "bin/direct_map.rs": (0, 1, 0),
         "bin/lifetimes.rs": (0, 2, 0),
         "bin/dma.rs": (0, 5, 0),
-        "bin/shared_buffers.rs": (2, 11, 0),
         "bin/host_ghcb.rs": (0, 1, 0),
         "bin/host_tdx.rs": (0, 1, 0),
         "bin/host_vmbus.rs": (0, 0, 0),
@@ -563,14 +528,9 @@ def main():
         text = open(path).read()
         if base == "bin/conversion_journal.rs":
             audit_journal_inventory(text)
-        if base == "bin/shared_buffers.rs":
-            audit_buffers_user_reads(strip_line_comments(text))
         if base == "bin/lifetimes.rs":
             audit_lifetimes_stack(strip_line_comments(text))
         for token in FORBIDDEN_BPF:
-            if base == "bin/shared_buffers.rs" \
-                    and token == "bpf_probe_read_user":
-                continue
             check("bpf-no-%s" % token.replace("bpf_", ""),
                   token not in text, base)
         code = strip_line_comments(text)

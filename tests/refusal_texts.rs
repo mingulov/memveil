@@ -249,7 +249,7 @@ fn the_search_sees_what_it_must() {
         "needs 6.11 or newer",
         "needs 6.11 or later",
         "a kernel >= 6.11",
-        "--profile linux-7.0.14-x86-buffers-events-only records the events",
+        "--profile linux-7.0.14-x86-dma-ordinary records the events",
         "try --profile linux-x86_64-6plus-reference",
         "needs Linux 7.3",
         "re-prove with memveil qualify",

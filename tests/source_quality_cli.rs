@@ -14,7 +14,26 @@ fn report(args: &[&str]) -> Output {
 
 #[test]
 fn source_quality_qualified_aggregate_does_not_change_the_global_verdict_or_detail() {
-    let dir = "examples/ordinary-buffers-synthetic";
+    use memveil::model::encode::{canonical_commitment, encode_session};
+    use memveil::model::session::parse_session;
+    use memveil::platform::hash::sha256_hex;
+    use std::{fs, path::Path};
+
+    // The same synthetic recording with a partial global terminal.
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/ordinary-dma-synthetic");
+    let mut session = parse_session(&fs::read(base.join("session.json")).unwrap()).unwrap();
+    session.q_terminal.status = "partial".into();
+    session.q_terminal.has_loss_count = false;
+    session.commitment.sealed_sha256 =
+        sha256_hex(canonical_commitment(&session).unwrap().as_bytes());
+    let tmp = std::env::temp_dir().join(format!(
+        "memveil-test-source-quality-global-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&tmp).unwrap();
+    fs::write(tmp.join("session.json"), encode_session(&session).unwrap()).unwrap();
+    fs::copy(base.join("events.ndjson"), tmp.join("events.ndjson")).unwrap();
+    let dir = tmp.to_str().unwrap();
     let ordinary = report(&["--strict", "--format", "json", dir]);
     assert_eq!(ordinary.status.code(), Some(4));
     assert!(!String::from_utf8_lossy(&ordinary.stdout).contains("\"kind\":\"source-quality\""));
@@ -26,8 +45,8 @@ fn source_quality_qualified_aggregate_does_not_change_the_global_verdict_or_deta
         let scoped = report(&[
             "--format=source-quality",
             "--source",
-            "heap-dmabuf-objects",
-            "--source-profile=ordinary-buffers-synthetic",
+            "dma-virtio-paths",
+            "--source-profile=ordinary-dma-synthetic",
             "--require-channels",
             channels,
             dir,
@@ -49,6 +68,7 @@ fn source_quality_qualified_aggregate_does_not_change_the_global_verdict_or_deta
             "{body}"
         );
     }
+    fs::remove_dir_all(&tmp).unwrap();
 }
 
 #[test]

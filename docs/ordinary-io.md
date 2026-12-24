@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Observe DMA and shared buffers on an ordinary guest
+# Observe DMA on an ordinary guest
 
-These experimental channels describe different things. Start in an
+This experimental channel describes DMA paths. Start in an
 existing disposable Linux x86-64 guest, not on a production host.
 Use the executable and the `profiles/` directory from the same bundle. With
 the program alone, leave out `--profiles-dir` and give `--profile` the file
@@ -12,40 +12,34 @@ missing capture as zero activity.
 
 To see both report forms without a guest or kernel attachment, use the
 [observation tour](observations-quick-tour.md) to replay the synthetic DMA
-and virtio or DMA-BUF capture. The fixture notes are
-`ordinary-dma-synthetic/README.md` and `ordinary-buffers-synthetic/README.md`
-under `examples/` in an unpacked bundle or
+and virtio capture. The fixture notes are
+`ordinary-dma-synthetic/README.md` under `examples/` in an unpacked bundle or
 `/usr/share/memveil/docs/examples/` after a DEB or RPM install.
-Both examples were written by hand; they are not results from a device.
+The example was written by hand; it is not a result from a device.
 
 ## Try one narrower source on a test machine
 
-From the unpacked bundle root, choose **one** profile. Page/coherent DMA
+From the unpacked bundle root, use the page/coherent profile. It
 observes page map/unmap and coherent alloc/free only: it does not observe
-scatter/gather, virtio, or SWIOTLB. Event-only DMA-BUF still checks the
-heap, event signatures and tracepoint layouts but does not require the
-inventory iterator. Its baseline is unavailable, not an empty inventory.
-Neither profile is a fallback for the full selection.
+scatter/gather, virtio, or SWIOTLB. It is not a fallback for the full
+selection.
 
 ```sh
 cap=dma-paths
 profile=profiles/explicit/linux-x86-64-dma-page-coherent.json
-# Or set both variables to the alternative:
-# cap=shared-buffers
-# profile=profiles/explicit/linux-7.0.14-x86-buffers-events-only.json
 ```
 
 ```sh
 ./bin/memveil doctor --profiles-dir profiles --profile "$profile" --capability "$cap"
 ```
 
-A program installed from a package, or downloaded alone, has these
-profiles too: give the id and leave `--profiles-dir` out, as in
-`memveil doctor --capability shared-buffers --profile linux-7.0.14-x86-buffers-events-only`.
+A program installed from a package, or downloaded alone, has this
+profile too: give the id and leave `--profiles-dir` out, as in
+`memveil doctor --capability dma-paths --profile linux-x86-64-dma-page-coherent`.
 
 If ready, run in a new private directory. Once `record` prints `ready`,
-perform an ordinary workload you own in a second terminal. Do not mix the
-two narrow profiles or treat missing observations as measured zero.
+perform an ordinary workload you own in a second terminal. Do not treat
+missing observations as measured zero.
 
 ```sh
 work=$(mktemp -d)
@@ -171,12 +165,12 @@ channels in one source row. It preserves the capture's recorded
 unbound by the verified metadata, or committed. None authenticates
 a guest. It does not change `report --strict`, which
 checks the whole report. For example, missing bounce attempts can leave
-the whole report partial even when the DMA-BUF aggregate settled.
+the whole report partial even when the DMA aggregate settled.
 
 ```sh
-./bin/memveil report --format source-quality --source heap-dmabuf-objects \
-  --source-profile ordinary-buffers-synthetic --require-channels aggregate,terminal \
-  examples/ordinary-buffers-synthetic
+./bin/memveil report --format source-quality --source dma-virtio-paths \
+  --source-profile ordinary-dma-synthetic --require-channels aggregate,terminal \
+  examples/ordinary-dma-synthetic
 ```
 
 This bundled synthetic capture meets those two requirements. Asking for
@@ -192,47 +186,7 @@ unrequested channels. Unknown loss, a partial source or an unavailable
 channel does not pass. Use `--format virtio-hook-mix` to examine the
 retained hook split where that separate evidence was recorded.
 
-## Shared-buffer lifecycle
-
-```sh
-profiles="$PWD/profiles"
-profile="$profiles/linux-7.0.14-x86-buffers-ordinary.json"
-work=$(mktemp -d)
-```
-
-```sh
-./bin/memveil doctor --profiles-dir "$profiles" --profile "$profile" --capability shared-buffers
-```
-
-```sh
-./bin/memveil record --profiles-dir "$profiles" --profile "$profile" --capability shared-buffers \
-  --duration 20 --max-events-bytes 33554432 --output "$work/buffers-active"
-```
-
-```sh
-./bin/memveil report --format text "$work/buffers-active"
-```
-
-```sh
-./bin/memveil top "$work/buffers-active"
-```
-
-Use a system DMA heap and a workload which owns its buffers.
-
-Compare confirmed allocations, successful mappings, importer maps and
-final releases. A first holder's close is not a last-reference release;
-absence from a snapshot alone is not release. A transfer or mapping does
-not prove shared origin, host access, or bytes copied. Ambiguous install
-or export associations stay unresolved even when an export itself was
-observed. Keep availability, source quality and withheld details with any
-reported counts. The sealed-report reference activity line distinguishes
-retained hook traffic of usable capture-local generations from
-the other rows. A generation with both saved roles need not have a
-matched get/put pair. The counts are not holder counts or a reference
-balance. The event-only profile omits the collector inventory;
-when inventory is selected, it can also generate put observations.
-
-The two recipes create separate capture windows. Do not join their
-session-local queue or buffer identifiers, or claim the captures ran
-simultaneously. Read `session.json` and `events.ndjson` for source-level
-records when exploring aggregate summaries.
+Each recipe creates a separate capture window. Do not join session-local
+queue identifiers, or claim the captures ran simultaneously. Read
+`session.json` and `events.ndjson` for source-level records when exploring
+aggregate summaries.

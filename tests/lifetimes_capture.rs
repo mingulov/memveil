@@ -514,17 +514,11 @@ fn run_mixed_capture_with<J: JournalKernel>(tag: &str, journal: &mut J) -> PathB
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         journal,
         &mut lifetimes,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -604,17 +598,11 @@ fn run_lifetimes_capture_at(
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         lifetimes,
         &mut dma_idle,
-        &mut buffers_idle,
         clock,
         signal,
         &mut writer,
@@ -1027,17 +1015,11 @@ fn window_drops_persist_bounded_count() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1933,17 +1915,11 @@ fn run_mixed_attempt_capture(tag: &str) -> PathBuf {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -2019,17 +1995,11 @@ fn run_mixed_attempt_capture_with<K: KernelSource>(tag: &str, kernel: &mut K) ->
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         kernel,
         &mut journal,
         &mut lifetimes,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -2382,17 +2352,11 @@ fn run_mixed_lccp_capture(tag: &str) -> PathBuf {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -2498,17 +2462,11 @@ fn run_mixed_capture_with_lt<J: JournalKernel, L: LifetimesKernel>(
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         journal,
         lifetimes,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -2803,17 +2761,11 @@ fn delayed_control_opens_at_confirmed_boundary() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,

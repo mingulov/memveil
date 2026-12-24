@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Native fixture recordings for the two synthetic ordinary-I/O examples.
+//! Native fixture recordings for the synthetic ordinary-I/O example.
 //! No real kernel source, privilege, or packaged executable can run this builder.
 
 use super::script::{
@@ -7,9 +7,6 @@ use super::script::{
     timeout_poll,
 };
 use super::{Collector, CollectorConfig};
-use crate::capture::buffers::{
-    BF_CNT_EMITTED, BUFFERS_NATIVE_COUNTERS, BuffersScan, FixtureBuffers, ScanRow,
-};
 use crate::capture::dma::{DM_CNT_EMITTED, DMA_NATIVE_COUNTERS, FixtureDma};
 use crate::capture::journal_kernel::JournalKernel;
 use crate::capture::lifetimes::{FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS};
@@ -19,17 +16,13 @@ use crate::model::event::Event;
 use crate::model::session::{EvidenceItem, Session};
 use crate::platform::test_support::TestDir;
 use memveil_ebpf_common::{
-    Bf, Dma, MV_BF_ATTACH, MV_BF_DETACH, MV_BF_EXPORT, MV_BF_FD_INSTALL, MV_BF_FLAG_ATTACH_DYNAMIC,
-    MV_BF_FLAG_PRE_EXISTING, MV_BF_GET, MV_BF_IOCTL_ALLOC, MV_BF_MAP, MV_BF_MMAP, MV_BF_PUT,
-    MV_BF_RELEASE, MV_BF_TAG_SYSTEM, MV_BF_TAG_UNKNOWN, MV_BF_UNMAP, MV_DMA_OP_ALLOC,
-    MV_DMA_OP_FREE, MV_DMA_OP_MAP, MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE, MV_DMA_QUEUE_RETIRE,
-    MV_DMA_QUEUE_USE, MV_DMA_USE_ADD, MV_DMA_USE_COMPLETE, MV_DMA_USE_KICK,
+    Dma, MV_DMA_OP_ALLOC, MV_DMA_OP_FREE, MV_DMA_OP_MAP, MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE,
+    MV_DMA_QUEUE_RETIRE, MV_DMA_QUEUE_USE, MV_DMA_USE_ADD, MV_DMA_USE_COMPLETE, MV_DMA_USE_KICK,
 };
 use std::fs;
 use std::path::Path;
 
 const DMA: &str = "ordinary-dma-synthetic";
-const BUFFERS: &str = "ordinary-buffers-synthetic";
 const MS: u64 = 1_000_000;
 
 fn configuration(path: &Path, profile: &str) -> CollectorConfig {
@@ -47,13 +40,7 @@ fn configuration(path: &Path, profile: &str) -> CollectorConfig {
     }
 }
 
-fn record(
-    cfg: CollectorConfig,
-    base: u64,
-    kernel: &mut ScriptKernel,
-    dma: &mut FixtureDma,
-    buffers: &mut FixtureBuffers,
-) {
+fn record(cfg: CollectorConfig, base: u64, kernel: &mut ScriptKernel, dma: &mut FixtureDma) {
     let mut collector = Collector::new(cfg);
     collector.synthetic_fixture = true;
     let mut clock = ScriptClock::new();
@@ -63,7 +50,6 @@ fn record(
         &mut JournalKernel::new(),
         &mut FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]),
         dma,
-        buffers,
         &mut clock,
         &mut ScriptSignal::new(),
         &mut LiveWriter::new(),
@@ -173,170 +159,7 @@ fn make_dma_fixture(path: &Path, uses: &[(u64, u16)], counter_overrides: &[(usiz
         base,
         &mut kernel,
         &mut FixtureDma::new_relative(rows, counts),
-        &mut FixtureBuffers::new(Vec::new(), vec![0; BUFFERS_NATIVE_COUNTERS], Vec::new()),
     );
-}
-
-fn make_buffers(path: &Path) {
-    make_buffers_scoped(path, BUFFERS, 1);
-}
-
-fn make_buffers_scoped(path: &Path, profile: &str, duration: u64) -> usize {
-    make_buffers_fixture(path, profile, duration, BuffersScenario::Base)
-}
-
-#[derive(Clone, Copy)]
-enum BuffersScenario {
-    Base,
-    JoinWithheld,
-    ReferenceActivity,
-    ReferenceCooccurrence { mixed: bool },
-    TurnoverIrrelevantTail,
-    TurnoverEndpointTail,
-}
-
-fn make_buffers_fixture(
-    path: &Path,
-    profile: &str,
-    duration: u64,
-    scenario: BuffersScenario,
-) -> usize {
-    let base = 4_000 * MS;
-    let existing = MV_BF_FLAG_PRE_EXISTING;
-    let dynamic = MV_BF_FLAG_ATTACH_DYNAMIC;
-    let mut rows = vec![
-        // Export and FD install are ordered inside the ioctl window.
-        (MV_BF_EXPORT, 1, 11, 0, 0, 120, 125),
-        (MV_BF_FD_INSTALL, 1, 11, 0, 7, 130, 130),
-        (MV_BF_IOCTL_ALLOC, 0, 0, 0, 7, 100, 180),
-        (MV_BF_MMAP, 1, 11, 0, 0, 210, 220),
-        (MV_BF_ATTACH, 20, 11, dynamic, 0, 230, 240),
-        (MV_BF_MAP, 20, 11, 0, 0, 250, 260),
-        (MV_BF_MMAP, 1, 11, 0, 0, 270, 280),
-        (MV_BF_PUT, 1, 11, 0, 0, 310, 310),
-        (MV_BF_GET, 2, 17, existing, 0, 400, 400),
-        (MV_BF_FD_INSTALL, 2, 17, existing, 10, 450, 450),
-        (MV_BF_UNMAP, 20, 11, 0, 0, 500, 510),
-        (MV_BF_DETACH, 20, 11, 0, 0, 530, 530),
-        (MV_BF_RELEASE, 1, 11, 0, 0, 600, 610),
-    ];
-    if matches!(scenario, BuffersScenario::JoinWithheld) {
-        // A retained birth without a terminal record is not a
-        // measured lifetime, despite a successful allocation join.
-        rows.pop();
-        rows.extend([
-            (MV_BF_FD_INSTALL, 3, 21, 0, 12, 710, 710),
-            (MV_BF_IOCTL_ALLOC, 0, 0, 0, 12, 650, 780),
-            (MV_BF_IOCTL_ALLOC, 0, 0, 0, 13, 800, 900),
-        ]);
-    }
-    if matches!(scenario, BuffersScenario::ReferenceActivity) {
-        // Fixture record order is authoritative for the ledger.
-        rows.splice(
-            8..8,
-            [
-                (MV_BF_GET, 1, 11, 0, 0, 320, 320),
-                (MV_BF_PUT, 1, 11, 0, 0, 330, 330),
-            ],
-        );
-        rows.extend([
-            (MV_BF_EXPORT, 3, 21, 0, 0, 680, 685),
-            (MV_BF_GET, 3, 21, 0, 0, 700, 700),
-        ]);
-    }
-    if let BuffersScenario::ReferenceCooccurrence { mixed } = scenario {
-        let first_tail = if mixed { MV_BF_PUT } else { MV_BF_GET };
-        let second_head = if mixed { MV_BF_GET } else { MV_BF_PUT };
-        rows.splice(
-            7..8,
-            [
-                (MV_BF_GET, 1, 11, 0, 0, 310, 310),
-                (first_tail, 1, 11, 0, 0, 320, 320),
-            ],
-        );
-        rows.extend([
-            (MV_BF_EXPORT, 3, 21, 0, 0, 680, 685),
-            (second_head, 3, 21, 0, 0, 700, 700),
-            (MV_BF_PUT, 3, 21, 0, 0, 710, 710),
-        ]);
-    }
-    if matches!(
-        scenario,
-        BuffersScenario::TurnoverIrrelevantTail | BuffersScenario::TurnoverEndpointTail
-    ) {
-        // Both traces finish the stock early attachment and buffer.
-        // A subsequent buffer is used repeatedly; the report-detail
-        // cap (not the transport cap) falls inside those use rows.
-        rows.push((MV_BF_EXPORT, 3, 21, 0, 0, 650, 655));
-        rows.extend(std::iter::repeat_n(
-            (MV_BF_MMAP, 3, 21, 0, 0, 720, 725),
-            4096,
-        ));
-        let terminal = if matches!(scenario, BuffersScenario::TurnoverEndpointTail) {
-            MV_BF_RELEASE
-        } else {
-            MV_BF_MMAP
-        };
-        rows.push((terminal, 3, 21, 0, 0, 940, 940));
-    }
-    let mut counters = vec![0; BUFFERS_NATIVE_COUNTERS];
-    counters[BF_CNT_EMITTED] = rows.len() as u64;
-    let records = rows
-        .into_iter()
-        .enumerate()
-        .map(|(seq, (kind, token, ino, flags, aux, entry, exit))| Bf {
-            kind,
-            token,
-            ino,
-            flags,
-            aux,
-            seq: seq as u64,
-            heap_tag: if kind == MV_BF_IOCTL_ALLOC {
-                MV_BF_TAG_UNKNOWN
-            } else {
-                MV_BF_TAG_SYSTEM
-            },
-            generation: u64::from(token != 0),
-            entry_ns: entry * MS,
-            exit_ns: exit * MS,
-            result: 0,
-        })
-        .collect();
-    let scans = vec![
-        BuffersScan {
-            ok: true,
-            complete: true,
-            ..Default::default()
-        },
-        BuffersScan {
-            ok: true,
-            complete: true,
-            rows: vec![ScanRow {
-                ino: 17,
-                size: 4096,
-                tag: MV_BF_TAG_SYSTEM,
-                generation: 1,
-                token: 2,
-            }],
-            ..Default::default()
-        },
-    ];
-    let mut buffers = FixtureBuffers::new_relative(records, counters, scans);
-    record(
-        CollectorConfig {
-            duration_s: duration,
-            has_attempt: false,
-            has_buffers: true,
-            buffers_cell: "ordinary-linux".into(),
-            buffers_profile: profile.into(),
-            ..configuration(path, profile)
-        },
-        base,
-        &mut ScriptKernel::new(),
-        &mut FixtureDma::new(Vec::new(), vec![0; DMA_NATIVE_COUNTERS]),
-        &mut buffers,
-    );
-    buffers.unconsumed_snapshot_count()
 }
 
 fn sealed(path: &Path) -> (Session, Vec<Event>) {
@@ -699,7 +522,6 @@ fn page_coherent_dma_captures_page_and_alloc_without_unselected_records() {
             2_000 * MS,
             &mut ScriptKernel::new(),
             &mut FixtureDma::new_relative(rows, counts),
-            &mut FixtureBuffers::new(Vec::new(), vec![0; BUFFERS_NATIVE_COUNTERS], Vec::new()),
         );
         let (session, events) = sealed(&output);
         let source = &session.exposure.sources[0];
@@ -752,258 +574,6 @@ fn page_coherent_dma_captures_page_and_alloc_without_unselected_records() {
 }
 
 #[test]
-fn native_buffers_events_only_never_consumes_baseline_periodic_or_close_scans() {
-    use crate::model::exposure::BASELINE;
-    use crate::platform::profiles::BUFFERS_EVENTS_ONLY_PROFILE;
-
-    let scratch = TestDir::create("memveil-buffers-events-only").expect("scratch");
-    let staging =
-        std::env::var_os("MEMVEIL_EVENTS_ONLY_BUFFERS_FIXTURE_STAGE").map(std::path::PathBuf::from);
-    let output = staging.unwrap_or_else(|| Path::new(scratch.as_str()).join("capture"));
-    // Run across both periodic scan cutoffs using the scripted clock.
-    assert_eq!(
-        make_buffers_scoped(&output, BUFFERS_EVENTS_ONLY_PROFILE, 21),
-        2
-    );
-    let (session, events) = sealed(&output);
-    let source = &session.exposure.sources[0];
-    assert_eq!(source.profile_id, BUFFERS_EVENTS_ONLY_PROFILE);
-    assert_eq!(source.quality[BASELINE].status, "unavailable");
-    assert_eq!(source.quality[BASELINE].loss, None);
-    assert!(
-        session
-            .evidence
-            .iter()
-            .any(|entry| entry.source == "heap-dmabuf-objects.observation_scope")
-    );
-    let facts: Vec<_> = events
-        .iter()
-        .filter(|event| event.kind == "exposure_fact")
-        .collect();
-    for direction in [
-        "born",
-        "released",
-        "alloc-confirmed",
-        "use-observed",
-        "edge-mapped",
-        "ref-put-observed",
-    ] {
-        assert!(facts.iter().any(|event| event.fact.direction == direction));
-    }
-    assert!(
-        facts
-            .iter()
-            .all(|event| event.fact.quality[BASELINE].status == "unavailable")
-    );
-    assert!(
-        facts
-            .iter()
-            .all(|event| event.fact.kind != "buffer-scan-agreement")
-    );
-}
-
-#[test]
-fn native_buffer_reference_cooccurrence_distinguishes_equal_raw_totals() {
-    use crate::analysis::{buffer_residency::reference_activity, engine::Analyzer};
-    use crate::platform::profiles::BUFFERS_EVENTS_ONLY_PROFILE;
-
-    let scratch = TestDir::create("memveil-buffers-reference-cooccurrence").expect("scratch");
-    let staging =
-        std::env::var_os("MEMVEIL_BUFFERS_COOCCURRENCE_STAGE").map(std::path::PathBuf::from);
-    let parent = staging
-        .as_deref()
-        .unwrap_or_else(|| Path::new(scratch.as_str()));
-    if staging.is_some() {
-        fs::create_dir(parent).expect("new staging directory");
-    }
-    for (name, mixed, expected) in [
-        ("mixed-by-generation", true, 2),
-        ("separate-by-generation", false, 0),
-    ] {
-        let output = parent.join(name);
-        assert_eq!(
-            make_buffers_fixture(
-                &output,
-                BUFFERS_EVENTS_ONLY_PROFILE,
-                1,
-                BuffersScenario::ReferenceCooccurrence { mixed }
-            ),
-            2
-        );
-        let (session, events) = sealed(&output);
-        let end = session.window_end_ns;
-        let mut analysis = Analyzer::new(session);
-        for event in &events {
-            analysis.consume(event).unwrap();
-        }
-        let summary = reference_activity(&analysis.finish(end, false).unwrap()).unwrap();
-        assert_eq!(
-            (
-                summary.qualified,
-                summary.unqualified,
-                summary.generations,
-                summary.max_per_generation
-            ),
-            (4, 0, 2, Some(2))
-        );
-        assert!(summary.iterator_excluded);
-        assert_eq!(summary.generations_with_both_roles, expected);
-    }
-}
-
-#[test]
-fn native_buffer_reference_activity_synthetic_sealed_two_generations() {
-    use crate::analysis::{buffer_residency::reference_activity, engine::Analyzer};
-    use crate::platform::profiles::BUFFERS_EVENTS_ONLY_PROFILE;
-
-    let scratch = TestDir::create("memveil-buffers-reference-activity").expect("scratch");
-    let staging =
-        std::env::var_os("MEMVEIL_BUFFERS_REFERENCE_FIXTURE_STAGE").map(std::path::PathBuf::from);
-    let parent = staging
-        .as_deref()
-        .unwrap_or_else(|| Path::new(scratch.as_str()));
-    if staging.is_some() {
-        fs::create_dir(parent).expect("new staging directory");
-    }
-    for (profile, remaining, label) in [
-        (BUFFERS_EVENTS_ONLY_PROFILE, 2, "events-only"),
-        (BUFFERS, 0, "with-inventory"),
-    ] {
-        let output = parent.join(label);
-        assert_eq!(
-            make_buffers_fixture(&output, profile, 1, BuffersScenario::ReferenceActivity),
-            remaining
-        );
-        let (session, events) = sealed(&output);
-        let end = session.window_end_ns;
-        let mut analysis = Analyzer::new(session);
-        for event in &events {
-            analysis.consume(event).unwrap();
-        }
-        let report = analysis.finish(end, false).unwrap();
-        let summary = reference_activity(&report).unwrap();
-        assert_eq!(
-            (
-                summary.qualified,
-                summary.unqualified,
-                summary.generations,
-                summary.max_per_generation
-            ),
-            (4, 0, 2, Some(3))
-        );
-        assert_eq!(
-            summary.iterator_excluded,
-            profile == BUFFERS_EVENTS_ONLY_PROFILE
-        );
-        if profile == BUFFERS_EVENTS_ONLY_PROFILE {
-            let mut duplicate_scope = report.clone();
-            let item = duplicate_scope
-                .env
-                .evidence
-                .iter()
-                .find(|item| item.source == "heap-dmabuf-objects.observation_scope")
-                .unwrap()
-                .clone();
-            duplicate_scope.env.evidence.push(item);
-            let ambiguous = reference_activity(&duplicate_scope).unwrap();
-            assert_eq!(ambiguous.qualified, summary.qualified);
-            assert!(!ambiguous.iterator_excluded);
-        }
-    }
-}
-
-#[test]
-fn native_turnover_report_cap_separates_mmap_tail_from_endpoint_tail() {
-    use crate::analysis::{buffer_residency::summarize, engine::Analyzer};
-    use crate::platform::profiles::BUFFERS_EVENTS_ONLY_PROFILE;
-
-    let scratch = TestDir::create("memveil-buffers-turnover-cap").expect("scratch");
-    let staging =
-        std::env::var_os("MEMVEIL_TURNOVER_CAP_FIXTURE_STAGE").map(std::path::PathBuf::from);
-    let parent = staging
-        .as_deref()
-        .unwrap_or_else(|| Path::new(scratch.as_str()));
-    if staging.is_some() {
-        fs::create_dir(parent).expect("new staging directory");
-    }
-    let mut prefix = None;
-    for (name, scenario, expected) in [
-        (
-            "mmap-tail",
-            BuffersScenario::TurnoverIrrelevantTail,
-            Some((475_000_000, 490_000_000)),
-        ),
-        ("endpoint-tail", BuffersScenario::TurnoverEndpointTail, None),
-    ] {
-        let output = parent.join(name);
-        assert_eq!(
-            make_buffers_fixture(&output, BUFFERS_EVENTS_ONLY_PROFILE, 1, scenario),
-            2
-        );
-        let (session, events) = sealed(&output);
-        assert_eq!(session.exposure.sources[0].status, "available");
-        let end = session.window_end_ns;
-        let mut analyzer = Analyzer::new(session);
-        for event in &events {
-            analyzer.consume(event).unwrap();
-        }
-        let rep = analyzer.finish(end, false).unwrap();
-        assert_eq!(rep.exposure_facts.len(), 4096);
-        assert!(rep.exposure_facts_withheld > 0);
-        if let Some((facts, withheld)) = &prefix {
-            assert_eq!(facts, &rep.exposure_facts);
-            assert_eq!(*withheld, rep.exposure_facts_withheld);
-        } else {
-            prefix = Some((rep.exposure_facts.clone(), rep.exposure_facts_withheld));
-        }
-        assert_eq!(summarize(&rep).unwrap().median_ns, expected, "{name}");
-    }
-}
-
-#[test]
-fn native_buffers_allocation_join_diagnostics_without_terminal_bound() {
-    use crate::capture::buffer_ledger::{
-        ALLOCATION_JOIN_EVIDENCE, AllocationJoinCounts, AllocationJoinReason,
-    };
-    use crate::platform::profiles::BUFFERS_EVENTS_ONLY_PROFILE;
-
-    let scratch = TestDir::create("memveil-buffers-withheld").expect("scratch");
-    let staging =
-        std::env::var_os("MEMVEIL_BUFFERS_WITHHELD_FIXTURE_STAGE").map(std::path::PathBuf::from);
-    let output = staging.unwrap_or_else(|| Path::new(scratch.as_str()).join("capture"));
-    assert_eq!(
-        make_buffers_fixture(
-            &output,
-            BUFFERS_EVENTS_ONLY_PROFILE,
-            1,
-            BuffersScenario::JoinWithheld
-        ),
-        2
-    );
-    let (session, events) = sealed(&output);
-    let entry = session
-        .evidence
-        .iter()
-        .find(|row| row.source == ALLOCATION_JOIN_EVIDENCE)
-        .expect("committed retained join decisions");
-    let counts = AllocationJoinCounts::parse(&entry.interpretation).unwrap();
-    assert_eq!(counts.total(), 3);
-    assert_eq!(counts.count(AllocationJoinReason::Confirmed), 1);
-    assert_eq!(counts.count(AllocationJoinReason::NoFdCandidate), 1);
-    assert_eq!(counts.count(AllocationJoinReason::NoExportCandidate), 1);
-    assert!(
-        events
-            .iter()
-            .any(|ev| ev.has_fact && ev.fact.direction == "born")
-    );
-    assert!(
-        !events
-            .iter()
-            .any(|ev| ev.has_fact && ev.fact.direction == "released")
-    );
-}
-
-#[test]
 fn native_ordinary_examples() {
     let scratch = TestDir::create("memveil-ordinary-examples").expect("scratch");
     let staging = std::env::var_os("MEMVEIL_ORDINARY_FIXTURE_STAGE").map(std::path::PathBuf::from);
@@ -1014,71 +584,49 @@ fn native_ordinary_examples() {
         // Explicit refresh always writes a new directory, never a checked-in fixture in place.
         fs::create_dir(target).expect("new staging directory");
     }
-    for (name, make) in [
-        (DMA, make_dma as fn(&Path)),
-        (BUFFERS, make_buffers as fn(&Path)),
-    ] {
-        let generated = target.join(name);
-        make(&generated);
-        let (session, events) = sealed(&generated);
-        assert_eq!(session.exposure.sources.len(), 1);
-        assert_eq!(session.exposure.sources[0].status, "available");
-        let count = |direction| {
-            events
-                .iter()
-                .filter(|event| event.kind == "exposure_fact" && event.fact.direction == direction)
-                .count()
-        };
-        let expected = if name == DMA {
-            let attempts: Vec<_> = events
-                .iter()
-                .filter(|e| e.kind == "bounce_attempt")
-                .collect();
-            assert_eq!(attempts.len(), 1);
-            let uses = events
-                .iter()
-                .find(|e| e.kind == "exposure_fact" && e.fact.kind == "queue-use-window")
-                .expect("one active generation");
-            assert_eq!(uses.fact.length_bytes, Some(3));
-            &[
-                ("map-to-device-bounced", 1),
-                ("map-from-device-direct", 1),
-                ("alloc-none-direct", 1),
-                ("unmap-to-device-unknown", 1),
-                ("free-none-unknown", 1),
-                ("create", 2),
-                ("uses-unknown", 1),
-                ("retire", 1),
-            ][..]
-        } else {
-            &[
-                ("alloc-confirmed", 1),
-                ("unknown-unjoined-fd", 1),
-                ("use-observed", 2),
-                ("use-unknown", 1),
-                ("edge-mapped", 1),
-                ("edge-unmapped", 1),
-                ("edge-detached", 1),
-                ("ref-put-observed", 1),
-                ("released", 1),
-            ][..]
-        };
-        for (direction, expected_count) in expected {
-            assert_eq!(
-                count(*direction),
-                *expected_count,
-                "wrong {direction} count"
-            );
-        }
-        if staging.is_none() {
-            let checked = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("examples")
-                .join(name);
-            let (stored, _) = sealed(&checked);
-            assert_eq!(stored.session_id, session.session_id);
-            let fresh_events = fs::read_to_string(generated.join("events.ndjson")).unwrap();
-            let saved_events = fs::read_to_string(checked.join("events.ndjson")).unwrap();
-            assert_eq!(fresh_events, saved_events);
-        }
+    let name = DMA;
+    let generated = target.join(name);
+    make_dma(&generated);
+    let (session, events) = sealed(&generated);
+    assert_eq!(session.exposure.sources.len(), 1);
+    assert_eq!(session.exposure.sources[0].status, "available");
+    let count = |direction| {
+        events
+            .iter()
+            .filter(|event| event.kind == "exposure_fact" && event.fact.direction == direction)
+            .count()
+    };
+    let attempts: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == "bounce_attempt")
+        .collect();
+    assert_eq!(attempts.len(), 1);
+    let uses = events
+        .iter()
+        .find(|e| e.kind == "exposure_fact" && e.fact.kind == "queue-use-window")
+        .expect("one active generation");
+    assert_eq!(uses.fact.length_bytes, Some(3));
+    let expected = [
+        ("map-to-device-bounced", 1),
+        ("map-from-device-direct", 1),
+        ("alloc-none-direct", 1),
+        ("unmap-to-device-unknown", 1),
+        ("free-none-unknown", 1),
+        ("create", 2),
+        ("uses-unknown", 1),
+        ("retire", 1),
+    ];
+    for (direction, expected_count) in expected {
+        assert_eq!(count(direction), expected_count, "wrong {direction} count");
+    }
+    if staging.is_none() {
+        let checked = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples")
+            .join(name);
+        let (stored, _) = sealed(&checked);
+        assert_eq!(stored.session_id, session.session_id);
+        let fresh_events = fs::read_to_string(generated.join("events.ndjson")).unwrap();
+        let saved_events = fs::read_to_string(checked.join("events.ndjson")).unwrap();
+        assert_eq!(fresh_events, saved_events);
     }
 }

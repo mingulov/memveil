@@ -319,23 +319,6 @@ not on Hyper-V. A machine without memory encryption gets one line instead. See
 A mapping can outlive its original file descriptor. This is a guest resource
 lifetime, not proof of page residence, physical sharing or host access.
 
-## Did a DMA-BUF outlast completion?
-
-For a capture with `shared-buffers` evidence and a workload marker,
-`report --assessment` adds `dma-buf-handoff`. The opening rootless example
-does not request those sources. The row counts retained guest-wide buffer
-pairs. It cannot attribute a buffer to your workload or identify a holder.
-
-For example, suppose an export ended before the controller's completion
-interval of 100 to 110 ms and final release occurred at 130 to 135 ms. The
-release delay was 20 to 35 ms. The row reports bounds on the longest delay
-among qualifying pairs, in nanoseconds. Both endpoints must belong to the
-same generation and fall within the verified source and active windows.
-Even a short follow-up can retain a complete pair. A tie with a completion
-bound, a competing endpoint, or a release seen only during drain cannot
-qualify that pair. An FD close or a reference decrement alone does not
-establish final release. If no pair qualifies, the answer stays unknown.
-
 ## Optional local controls
 
 To test the observation setup, record once while idle and once while you

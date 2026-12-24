@@ -911,7 +911,7 @@ fn sealed_control_fixture_commitment_verified() {
     );
 }
 
-const COMMITTED_BYTES: &str = r#"{"v":"3","finalized":true,"stop":{"outcome":"complete","admission_closed":true,"quiescence_observed":true},"terminal":{"status":"complete_for_scope","loss_count":"0","scope":"synthetic census snapshot","reason":"Synthetic control; this capture is synthetic.","evidence_refs":[]},"caps":[null,null,null,null,null,null],"sources":[{"source_id":"sharing-census","capability":"census","profile_id":"synthetic-census-1","subject_id":"guest-direct-map","platform_cell":"ordinary-linux","address_namespace":"guest_physical","phase":"pre_attach","status":"available","reason":"adapter-unimplemented","window_start_ns":"1000000000","window_end_ns":"4000000000","quality":[{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"}]}],"samples":[{"sample_id":"sample-1","source_id":"sharing-census","start_time":"1000000000","end_time":"1000500000","scope":"direct-map","counts":[["shared-pages","12"]],"units":"bytes","visited":"64","returned":"1","bounded":false,"atomicity":"interval","quality":[{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"}]}],"objects":[{"object_token":"tok-1","generation":"1","object_class":"buffer","namespace":"session_token","origin_source":"heap-dmabuf-objects","lifecycle_status":"live","state":"shared","state_evidence":["ev-1"],"expected_boundary":{"boundary_type":"revert_boundary","reference":"release"},"uncertainty":{"alias_unknown":false,"reuse_unknown":false,"loss_unknown":false,"events_missed":false}}],"journal":null,"window":["1000000000","4000000000"],"events":"c0a0b7486b35ea948b05d69013139d2a71ebbd65dec0cebdd0a77e898cf01eb7","detail":{"status":"complete_for_scope","loss_count":"0","scope":"synthetic census snapshot","reason":"Synthetic control; this capture is synthetic.","evidence_refs":[]},"baseline":null,"session_id":"exposure-sealed-1","schema_version":"0.3.2"}"#;
+const COMMITTED_BYTES: &str = r#"{"v":"3","finalized":true,"stop":{"outcome":"complete","admission_closed":true,"quiescence_observed":true},"terminal":{"status":"complete_for_scope","loss_count":"0","scope":"synthetic census snapshot","reason":"Synthetic control; this capture is synthetic.","evidence_refs":[]},"caps":[null,null,null,null,null,null],"sources":[{"source_id":"sharing-census","capability":"census","profile_id":"synthetic-census-1","subject_id":"guest-direct-map","platform_cell":"ordinary-linux","address_namespace":"guest_physical","phase":"pre_attach","status":"available","reason":"adapter-unimplemented","window_start_ns":"1000000000","window_end_ns":"4000000000","quality":[{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"}]}],"samples":[{"sample_id":"sample-1","source_id":"sharing-census","start_time":"1000000000","end_time":"1000500000","scope":"direct-map","counts":[["shared-pages","12"]],"units":"bytes","visited":"64","returned":"1","bounded":false,"atomicity":"interval","quality":[{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"}]}],"objects":[{"object_token":"tok-1","generation":"1","object_class":"buffer","namespace":"session_token","origin_source":"object-lineage","lifecycle_status":"live","state":"shared","state_evidence":["ev-1"],"expected_boundary":{"boundary_type":"revert_boundary","reference":"release"},"uncertainty":{"alias_unknown":false,"reuse_unknown":false,"loss_unknown":false,"events_missed":false}}],"journal":null,"window":["1000000000","4000000000"],"events":"c0a0b7486b35ea948b05d69013139d2a71ebbd65dec0cebdd0a77e898cf01eb7","detail":{"status":"complete_for_scope","loss_count":"0","scope":"synthetic census snapshot","reason":"Synthetic control; this capture is synthetic.","evidence_refs":[]},"baseline":null,"session_id":"exposure-sealed-1","schema_version":"0.3.2"}"#;
 
 /// Canonical commitment bytes are frozen: a capture sealed by an
 /// earlier build must recompute, so any change here needs a new
@@ -1019,14 +1019,8 @@ fn obligation_absence_requires_commitment_verified() {
     // inconclusive with a missing-elapsed detail.
     let sealed_object = Object::from_sealed(&ExposureObject::example(), CAPTURE);
     assert_eq!(sealed_object.elapsed, None, "sealed elapsed unmeasured");
-    let sealed_policy = obligation_policy("heap-dmabuf-objects", "buffer", "live", Some(5000), 0);
-    let sealed_input = input_bundle(
-        true,
-        true,
-        &["heap-dmabuf-objects"],
-        vec![],
-        vec![sealed_object],
-    );
+    let sealed_policy = obligation_policy("object-lineage", "buffer", "live", Some(5000), 0);
+    let sealed_input = input_bundle(true, true, &["object-lineage"], vec![], vec![sealed_object]);
     let sealed_out = evaluate(&sealed_policy, &sealed_input).expect("sealed duration evaluates");
     let sealed_result = only(&sealed_out.results);
     assert_eq!(sealed_result.result, "inconclusive");
@@ -4118,7 +4112,6 @@ fn class_only_obligation_needs_a_global_scope() {
         "direct-map-census",
         "object-lineage",
         "dma-virtio-paths",
-        "heap-dmabuf-objects",
         "ghcb-exceptions",
         "tdx-conversions",
         "tdx-ve-metadata",
@@ -4157,7 +4150,6 @@ fn resolved_global_violation_keeps_one_lossy_source_visible() {
         "direct-map-census",
         "object-lineage",
         "dma-virtio-paths",
-        "heap-dmabuf-objects",
         "ghcb-exceptions",
         "tdx-conversions",
         "tdx-ve-metadata",

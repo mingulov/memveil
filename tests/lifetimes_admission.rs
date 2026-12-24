@@ -1233,39 +1233,24 @@ fn refusal_on_snp_never_names_a_tdx_profile() {
     // A default selection no profile covers names what is missing for
     // this guest, not the last profile that was tried.
     let guest = packaged_binding_root("refusal-names");
-    for (caps, want) in [
-        (
-            "object-lifetimes,dma-paths",
-            "capability object-lifetimes unsupported: no usable profile for this guest declares it \
-             together with dma-paths",
-        ),
-        (
-            "census,object-lifetimes,shared-buffers",
-            "capability object-lifetimes unsupported: no usable profile for this guest declares it \
-             together with shared-buffers",
-        ),
-        (
-            "dma-paths,shared-buffers",
-            "capability dma-paths unsupported: no usable profile for this guest declares it \
-             together with shared-buffers",
-        ),
-    ] {
-        let out = guest.parent().expect("scratch parent").join("cap");
-        let opts = RecordOptions {
-            output: out.to_str().expect("utf-8").to_string(),
-            capabilities: caps.to_string(),
-            ..Default::default()
-        };
-        let result = run_collector_with(
-            guest.to_str().expect("utf-8"),
-            repo_root().join("profiles").to_str().expect("utf-8"),
-            opts,
-            &mut LiveWriter::new(),
-        );
-        assert_eq!(result.exit_code, 3, "{caps}: {}", result.diagnostic);
-        assert_eq!(result.diagnostic, want, "{caps}");
-        assert!(!out.exists(), "{caps}: zero output");
-    }
+    let caps = "object-lifetimes,dma-paths";
+    let want = "capability object-lifetimes unsupported: no usable profile for this guest declares it \
+             together with dma-paths";
+    let out = guest.parent().expect("scratch parent").join("cap");
+    let opts = RecordOptions {
+        output: out.to_str().expect("utf-8").to_string(),
+        capabilities: caps.to_string(),
+        ..Default::default()
+    };
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        repo_root().join("profiles").to_str().expect("utf-8"),
+        opts,
+        &mut LiveWriter::new(),
+    );
+    assert_eq!(result.exit_code, 3, "{caps}: {}", result.diagnostic);
+    assert_eq!(result.diagnostic, want, "{caps}");
+    assert!(!out.exists(), "{caps}: zero output");
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
 
@@ -1347,21 +1332,20 @@ fn doctor_row_stays_unsupported_when_no_profile_declares_it() {
 }
 
 #[test]
-fn census_joins_the_dma_and_buffers_selections() {
+fn census_joins_the_dma_selection() {
     // Selection passes with no profile named: what refuses on this
     // fixture is the live check, as for the hooked capability alone.
     let guest = packaged_binding_root("hooked-mixes");
-    for hooked in ["dma-paths", "shared-buffers"] {
-        let alone = decide_shipped(&guest, hooked, "");
-        let mixed = decide_shipped(&guest, &format!("census,{hooked}"), "");
-        assert!(
-            alone.refusal.starts_with("live check failed: "),
-            "{hooked}: {}",
-            alone.refusal
-        );
-        assert_eq!(mixed.refusal, alone.refusal, "{hooked}");
-        assert_eq!(mixed.refusal_code, alone.refusal_code, "{hooked}");
-    }
+    let hooked = "dma-paths";
+    let alone = decide_shipped(&guest, hooked, "");
+    let mixed = decide_shipped(&guest, &format!("census,{hooked}"), "");
+    assert!(
+        alone.refusal.starts_with("live check failed: "),
+        "{hooked}: {}",
+        alone.refusal
+    );
+    assert_eq!(mixed.refusal, alone.refusal, "{hooked}");
+    assert_eq!(mixed.refusal_code, alone.refusal_code, "{hooked}");
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
 
@@ -1476,7 +1460,7 @@ fn a_refusal_gives_the_reason_of_the_profile_for_this_guest() {
 }
 
 /// Every capability set a recording can ask for by default.
-const SELECTIONS: [&str; 11] = [
+const SELECTIONS: [&str; 10] = [
     "attempt-trace",
     "mapping-lifecycle",
     "copy-actual",
@@ -1487,7 +1471,6 @@ const SELECTIONS: [&str; 11] = [
     "object-lifetimes",
     SHARED_CAPS,
     "dma-paths",
-    "shared-buffers",
 ];
 
 /// The decision for one set, as `grade reason` or `refused code: reason`.
@@ -1528,17 +1511,7 @@ fn default_selection_follows_the_running_kernel() {
         (
             guest.to_str().expect("utf-8").to_string(),
             [
-                MATCH,
-                MATCH,
-                MATCH,
-                MATCH,
-                IDLE,
-                IDLE,
-                IDLE,
-                SNP,
-                SNP,
-                VIRTIO,
-                "refused btf-hook-absent: live check failed: fexit:dma_heap_ioctl: function dma_heap_ioctl absent from this kernel",
+                MATCH, MATCH, MATCH, MATCH, IDLE, IDLE, IDLE, SNP, SNP, VIRTIO,
             ],
         ),
         (
@@ -1554,7 +1527,6 @@ fn default_selection_follows_the_running_kernel() {
                 WRAPPER,
                 WRAPPER,
                 "refused dma_profile_not_admitted: live check failed: fentry:vring_create_virtqueue: function vring_create_virtqueue not found",
-                "refused btf-hook-missing: live check failed: fexit:dma_heap_ioctl: function dma_heap_ioctl not found",
             ],
         ),
         (
@@ -1570,7 +1542,6 @@ fn default_selection_follows_the_running_kernel() {
                 NO_BTF,
                 NO_BTF,
                 "refused dma_profile_not_admitted: live check failed: bad BTF header",
-                "refused btf-malformed: live check failed: bad BTF header",
             ],
         ),
     ];

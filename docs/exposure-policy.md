@@ -17,7 +17,7 @@ it and shows one result for each rule.
 No recording of this version is complete enough for `conforms`; a real one
 gives `violates`, `inconclusive` or `unavailable`. So a policy can show that
 something happened, not that it did not. A rule that requires an object to
-reach a state (an obligation rule) on DMA, shared buffers or object lifetimes
+reach a state (an obligation rule) on DMA or object lifetimes
 can neither pass nor fail on a real recording.
 
 A policy does not tell you which memory your host can read. For that, run
@@ -124,7 +124,6 @@ Each source belongs to one capability:
 | `census` | `sharing-census`, `direct-map-census` |
 | `object-lifetimes` | `object-lineage` |
 | `dma-paths` | `dma-virtio-paths` |
-| `shared-buffers` | `heap-dmabuf-objects` |
 | `host-interfaces` | `ghcb-exceptions`, `tdx-conversions`, `tdx-ve-metadata`, `vmbus-channels` |
 | `mapping-inventory` | `mapping-inventory-scan` |
 | `exposure-context` | `egress-controls` |
@@ -226,7 +225,7 @@ way. An evaluation without any rule result is inconclusive.
 A rule that no record matches can conform, when its sources are
 complete. No recording of this version gets that far: a real one gives
 `violates`, `inconclusive` or `unavailable`. A rule that requires a state of DMA
-objects, shared buffers or object lifetimes can neither pass nor fail on a real
+objects or object lifetimes can neither pass nor fail on a real
 recording. The snapshot verdict answers another question, whether the collection
 ran, not whether the policy holds.
 

@@ -221,7 +221,7 @@ mod tests {
 
     fn request(channels: &str) -> SourceQualityRequest {
         let mut args = Arguments::default();
-        args.set("--source", "heap-dmabuf-objects").unwrap();
+        args.set("--source", "dma-virtio-paths").unwrap();
         args.set("--source-profile", "ordinary-fixture").unwrap();
         args.set("--require-channels", channels).unwrap();
         args.finish(FORMAT).unwrap().unwrap()
@@ -234,8 +234,8 @@ mod tests {
             ..Session::default()
         };
         let mut row = CoverageSource {
-            source_id: "heap-dmabuf-objects".into(),
-            capability: "shared-buffers".into(),
+            source_id: "dma-virtio-paths".into(),
+            capability: "dma-paths".into(),
             profile_id: "ordinary-fixture".into(),
             subject_id: "guest-kernel-allocator".into(),
             address_namespace: "session_token".into(),
@@ -274,7 +274,7 @@ mod tests {
         }
         let mut args = Arguments::default();
         args.set("--source", "dma-virtio-paths").unwrap();
-        assert!(args.set("--source", "heap-dmabuf-objects").is_err());
+        assert!(args.set("--source", "object-lineage").is_err());
     }
 
     #[test]
@@ -325,7 +325,7 @@ mod tests {
         );
         session.exposure.sources.remove(0);
         assert_eq!(evaluate(&wanted, &session, true).1, "profile-mismatch");
-        session.exposure.sources[0].source_id = "dma-virtio-paths".into();
+        session.exposure.sources[0].source_id = "object-lineage".into();
         assert_eq!(
             evaluate(&wanted, &session, true),
             (None, "source-not-recorded")

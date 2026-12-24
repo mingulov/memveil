@@ -6,7 +6,6 @@
 //! live readers; diagnosis reads finished reports only.
 
 pub mod attempts;
-pub(crate) mod buffer_residency;
 pub(crate) mod changes;
 pub mod diagnostics;
 pub mod engine;

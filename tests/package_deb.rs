@@ -393,11 +393,10 @@ fn bpf_objects_match_build() {
         ("direct-map", h::BPF_OBJECTS[4]),
         ("lifetimes", h::BPF_OBJECTS[5]),
         ("dma", h::BPF_OBJECTS[6]),
-        ("buffers", h::BPF_OBJECTS[7]),
-        ("host-ghcb", h::BPF_OBJECTS[8]),
-        ("host-tdx", h::BPF_OBJECTS[9]),
-        ("host-vmbus", h::BPF_OBJECTS[10]),
-        ("loss-check", h::BPF_OBJECTS[11]),
+        ("host-ghcb", h::BPF_OBJECTS[7]),
+        ("host-tdx", h::BPF_OBJECTS[8]),
+        ("host-vmbus", h::BPF_OBJECTS[9]),
+        ("loss-check", h::BPF_OBJECTS[10]),
     ] {
         let staged = extracted.join("usr").join("lib").join("memveil").join(name);
         assert_eq!(

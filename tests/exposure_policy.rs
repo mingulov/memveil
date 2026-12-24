@@ -843,7 +843,7 @@ fn sealed_views_project_to_evaluation_records() {
     assert_eq!(object.object_token, "tok-1");
     assert_eq!(object.capture_id, "cap-7");
     assert_eq!(object.object_class, "buffer");
-    assert_eq!(object.origin_source, "heap-dmabuf-objects");
+    assert_eq!(object.origin_source, "object-lineage");
     assert_eq!(object.elapsed, None);
 }
 
@@ -1292,7 +1292,7 @@ fn malformed_records_are_no_session_and_bind_nothing() {
     // The commitment is over the parsed session, so a record that the
     // session parser refuses never reaches the bundle, whatever the
     // oracle would say about it later.
-    const ORIGIN: &str = "\"origin_source\": \"heap-dmabuf-objects\"";
+    const ORIGIN: &str = "\"origin_source\": \"object-lineage\"";
     const NO_ORIGIN: &str = "\"origin_source\": \"no-such-source\"";
     const LIVE: &str = "\"lifecycle_status\": \"live\"";
     const BOUNDARY: &str = "\"expected_boundary\": {\n            \"boundary_type\": \"revert_boundary\",\n            \"reference\": \"release\"\n          },";

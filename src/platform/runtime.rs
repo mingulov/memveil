@@ -14,10 +14,10 @@
 
 /// Embedded Aya ELF bytes for one channel, or None.
 ///
-/// The twelve channel objects compile into the binary
+/// The eleven channel objects compile into the binary
 /// through the `DEP_MEMVEIL_EBPF_<CH>_PATH` build contract;
 /// `kind` is `attempt`, `lifecycle`, `copy`, `journal`,
-/// `direct-map`, `lifetimes`, `dma`, `buffers`, `host-ghcb`,
+/// `direct-map`, `lifetimes`, `dma`, `host-ghcb`,
 /// `host-tdx`, `host-vmbus`, or `loss-check`. Anything else
 /// has no artifact.
 pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
@@ -29,7 +29,6 @@ pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
         "direct-map" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_PATH"))),
         "lifetimes" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_LIFETIMES_PATH"))),
         "dma" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_DMA_PATH"))),
-        "buffers" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_BUFFERS_PATH"))),
         "host-ghcb" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_HOST_GHCB_PATH"))),
         "host-tdx" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_HOST_TDX_PATH"))),
         "host-vmbus" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_HOST_VMBUS_PATH"))),
@@ -39,7 +38,7 @@ pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
 }
 
 /// (channel, digest) rows in channel order for `--embedded-manifest`.
-pub fn embedded_manifest() -> [(&'static str, &'static str); 12] {
+pub fn embedded_manifest() -> [(&'static str, &'static str); 11] {
     [
         ("attempt", env!("DEP_MEMVEIL_EBPF_ATTEMPT_DIGEST")),
         ("lifecycle", env!("DEP_MEMVEIL_EBPF_LIFECYCLE_DIGEST")),
@@ -48,7 +47,6 @@ pub fn embedded_manifest() -> [(&'static str, &'static str); 12] {
         ("direct-map", env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_DIGEST")),
         ("lifetimes", env!("DEP_MEMVEIL_EBPF_LIFETIMES_DIGEST")),
         ("dma", env!("DEP_MEMVEIL_EBPF_DMA_DIGEST")),
-        ("buffers", env!("DEP_MEMVEIL_EBPF_BUFFERS_DIGEST")),
         ("host-ghcb", env!("DEP_MEMVEIL_EBPF_HOST_GHCB_DIGEST")),
         ("host-tdx", env!("DEP_MEMVEIL_EBPF_HOST_TDX_DIGEST")),
         ("host-vmbus", env!("DEP_MEMVEIL_EBPF_HOST_VMBUS_DIGEST")),
@@ -105,7 +103,6 @@ mod tests {
             "direct-map",
             "lifetimes",
             "dma",
-            "buffers",
             "host-ghcb",
             "host-tdx",
             "host-vmbus",
@@ -125,7 +122,7 @@ mod tests {
 
     #[test]
     fn embedded_artifacts_are_bpf_objects() {
-        // Re-verifies the build artifact contract: twelve
+        // Re-verifies the build artifact contract: eleven
         // embedded ELFs, EM_BPF machine.
         for kind in [
             "attempt",
@@ -135,7 +132,6 @@ mod tests {
             "direct-map",
             "lifetimes",
             "dma",
-            "buffers",
             "host-ghcb",
             "host-tdx",
             "host-vmbus",
@@ -154,7 +150,7 @@ mod tests {
         // The binding is exact: each baked digest must equal
         // the SHA-256 of the bytes `embedded_object` serves
         // for that channel, and the manifest must carry the
-        // same twelve rows in channel order.
+        // same eleven rows in channel order.
         let manifest = embedded_manifest();
         assert_eq!(
             manifest.map(|row| row.0),
@@ -166,7 +162,6 @@ mod tests {
                 "direct-map",
                 "lifetimes",
                 "dma",
-                "buffers",
                 "host-ghcb",
                 "host-tdx",
                 "host-vmbus",

@@ -3,10 +3,6 @@
 
 pub mod block_facts;
 pub mod budget;
-#[allow(dead_code)] // tests reach parts of it that the program does not
-pub mod buffer_ledger;
-#[allow(dead_code)] // tests reach parts of it that the program does not
-pub mod buffers;
 pub(crate) mod child;
 pub mod collector;
 pub mod correlation;

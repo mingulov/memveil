@@ -18,7 +18,7 @@
       "commitment": {
         "version": "3",
         "algorithm": "sha256",
-        "sealed_sha256": "9f12d903bcd3ab466582d9d6fb7dea6c322b962a6c8bbc9a46484ccd941bc6e0"
+        "sealed_sha256": "fb1b1ac2d25903ca448c0b851dae21c9e39d9606227c019b974f6cfe4f128936"
       },
       "mode": "synthetic",
       "window": {
@@ -212,7 +212,7 @@
           "generation": "1",
           "object_class": "buffer",
           "namespace": "session_token",
-          "origin_source": "heap-dmabuf-objects",
+          "origin_source": "object-lineage",
           "lifecycle_status": "live",
           "state": "shared",
           "state_evidence": [

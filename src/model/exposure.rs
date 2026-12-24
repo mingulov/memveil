@@ -166,11 +166,10 @@ pub const UNITS: [&str; 3] = ["bytes", "count", "unknown"];
 /// Planned exposure capability identifiers: [`PLANNED_CAPABILITIES`]
 /// plus the reserved journal-composition capability. The family
 /// test below pins the exact relation.
-pub const EXPOSURE_CAPABILITIES: [&str; 8] = [
+pub const EXPOSURE_CAPABILITIES: [&str; 7] = [
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,
     CAP_DMA_PATHS,
-    CAP_SHARED_BUFFERS,
     CAP_HOST_INTERFACES,
     CAP_MAPPING_INVENTORY,
     CAP_EXPOSURE_CONTEXT,
@@ -190,8 +189,6 @@ pub const CAP_CENSUS: &str = "census";
 pub const CAP_OBJECT_LIFETIMES: &str = "object-lifetimes";
 /// Capability id: planned DMA paths.
 pub const CAP_DMA_PATHS: &str = "dma-paths";
-/// Capability id: planned shared buffers.
-pub const CAP_SHARED_BUFFERS: &str = "shared-buffers";
 /// Capability id: planned host interfaces.
 pub const CAP_HOST_INTERFACES: &str = "host-interfaces";
 /// Capability id: planned mapping inventory.
@@ -206,11 +203,10 @@ pub const JOURNAL_CAPABILITIES: [&str; 1] = [CAP_CONVERSION_JOURNAL];
 /// Exposure channels.
 /// Closed exposure validation adds the reserved
 /// journal-composition feed (see [`EXPOSURE_CAPABILITIES`]).
-pub const PLANNED_CAPABILITIES: [&str; 7] = [
+pub const PLANNED_CAPABILITIES: [&str; 6] = [
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,
     CAP_DMA_PATHS,
-    CAP_SHARED_BUFFERS,
     CAP_HOST_INTERFACES,
     CAP_MAPPING_INVENTORY,
     CAP_EXPOSURE_CONTEXT,
@@ -221,7 +217,7 @@ pub const DEFAULT_CAPABILITY: &str = CAP_ATTEMPT_TRACE;
 /// Every catalog capability: ordinary, conversion, and exposure.
 /// Selector matching spans all three families; closed exposure
 /// validation uses [`EXPOSURE_CAPABILITIES`] instead.
-pub const ALL_CAPABILITIES: [&str; 11] = [
+pub const ALL_CAPABILITIES: [&str; 10] = [
     CAP_ATTEMPT_TRACE,
     CAP_MAPPING_LIFECYCLE,
     CAP_COPY_ACTUAL,
@@ -229,18 +225,16 @@ pub const ALL_CAPABILITIES: [&str; 11] = [
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,
     CAP_DMA_PATHS,
-    CAP_SHARED_BUFFERS,
     CAP_HOST_INTERFACES,
     CAP_MAPPING_INVENTORY,
     CAP_EXPOSURE_CONTEXT,
 ];
 /// Each catalog source with its owning capability.
-pub const SOURCE_CAPABILITIES: [(&str, &str); 12] = [
+pub const SOURCE_CAPABILITIES: [(&str, &str); 11] = [
     ("sharing-census", CAP_CENSUS),
     ("direct-map-census", CAP_CENSUS),
     ("object-lineage", CAP_OBJECT_LIFETIMES),
     ("dma-virtio-paths", CAP_DMA_PATHS),
-    ("heap-dmabuf-objects", CAP_SHARED_BUFFERS),
     ("ghcb-exceptions", CAP_HOST_INTERFACES),
     ("tdx-conversions", CAP_HOST_INTERFACES),
     ("tdx-ve-metadata", CAP_HOST_INTERFACES),
@@ -273,12 +267,11 @@ pub fn capability_sources(capability: &str) -> Vec<&'static str> {
 
 /// Planned exposure source identifiers, plus the reserved
 /// journal-composition source.
-pub const EXPOSURE_SOURCES: [&str; 12] = [
+pub const EXPOSURE_SOURCES: [&str; 11] = [
     "sharing-census",
     "direct-map-census",
     "object-lineage",
     "dma-virtio-paths",
-    "heap-dmabuf-objects",
     "ghcb-exceptions",
     "tdx-conversions",
     "tdx-ve-metadata",
@@ -839,10 +832,6 @@ impl ExposureFact {
         }
         check_id("kind", &self.kind)?;
         check_id("direction", &self.direction)?;
-        // The untyped reference label: no writer emits it.
-        if self.direction == "importer-ref" {
-            return Err(ExposureError::new("direction", "unknown value"));
-        }
         self.object_token.validate_shape("object_token")?;
         if let Some(token) = self.object_token.value.as_ref() {
             check_id("object_token", token)?;
@@ -931,14 +920,14 @@ pub struct ExposureObject {
 }
 
 impl ExposureObject {
-    /// A valid shared-buffer object with a revert boundary.
+    /// A valid shared object with a revert boundary.
     pub fn example() -> Self {
         Self {
             object_token: "tok-1".to_string(),
             generation: 1,
             object_class: "buffer".to_string(),
             namespace: "session_token".to_string(),
-            origin_source: "heap-dmabuf-objects".to_string(),
+            origin_source: "object-lineage".to_string(),
             lifecycle_status: "live".to_string(),
             state: "shared".to_string(),
             state_evidence: vec!["ev-1".to_string()],
@@ -1158,21 +1147,6 @@ impl PolicyResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn retired_importer_ref_label_is_refused() {
-        let mut fact = ExposureFact::example("bfb-7-1-1", "heap-dmabuf-objects", 1);
-        for direction in ["ref-get-observed", "ref-put-observed"] {
-            fact.direction = direction.to_string();
-            fact.validate().expect("typed reference label");
-        }
-        fact.direction = "importer-ref".to_string();
-        let err = fact.validate().unwrap_err();
-        assert_eq!(
-            (err.what.as_str(), err.message.as_str()),
-            ("direction", "unknown value")
-        );
-    }
 
     #[test]
     fn versions_and_bounds_match_contract() {

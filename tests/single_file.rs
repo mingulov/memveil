@@ -431,8 +431,7 @@ fn lone_program_accepts_every_packaged_profile() {
                 continue;
             };
             let capability = match capability {
-                "" if id.contains("dma") => "dma-paths",
-                "" => "shared-buffers",
+                "" => "dma-paths",
                 other => other,
             };
             let args = ["doctor", "--profile", id, "--capability", capability];
@@ -452,7 +451,7 @@ fn lone_program_accepts_every_packaged_profile() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 26, "one check per selectable profile");
+    assert_eq!(checked, 24, "one check per selectable profile");
 }
 
 #[test]

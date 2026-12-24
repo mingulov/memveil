@@ -28,7 +28,7 @@ Implemented module boundaries:
 | `src/platform/` | Platform evidence and profile selection |
 | `src/capture/` | Collector, normalization, framing, and capture writer |
 | `src/model/`, `src/analysis/`, `src/render/` | Versioned types, pure state/metric logic, and presentation |
-| `crates/ebpf/` | The eBPF programs: attempts, lifecycle, copies, DMA, shared buffers, sharing calls, page tables and others |
+| `crates/ebpf/` | The eBPF programs: attempts, lifecycle, copies, DMA, sharing calls, page tables and others |
 | `profiles/`, `schemas/` | Source-backed kernel semantics and external format contracts |
 | `tests/`, `tools/`, `scripts/`, `docs/` | Tests/fixtures, harness/gates, packagers/generators, and public documentation |
 

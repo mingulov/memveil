@@ -18,8 +18,6 @@
 //!
 //! An empty object path means the linked-in object.
 
-use super::buffers::NativeBuffers;
-use super::buffers::{BUFFERS_PROFILE_NOT_ADMITTED, BuffersScope, buffers_gate};
 use super::collector::{
     Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult, truncate_text,
 };
@@ -51,8 +49,7 @@ use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
     CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
-    CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, ORDINARY_CAPABILITIES, is_ordinary_capability,
-    split_capability_items,
+    CAP_OBJECT_LIFETIMES, ORDINARY_CAPABILITIES, is_ordinary_capability, split_capability_items,
 };
 use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
@@ -75,9 +72,8 @@ use crate::platform::narrow::{
     read_live_config, verify_object, verify_object_program,
 };
 use crate::platform::profiles::{
-    BUFFERS_EVENTS_ONLY_PROFILE, Profile, ProfileHook, explicit_profile, hook_site_paths_agree,
-    load_profiles, named_profile, select_attempt_hook, select_profile, tracing_gap,
-    under_named_profile, verify_live_interfaces,
+    Profile, ProfileHook, explicit_profile, hook_site_paths_agree, load_profiles, named_profile,
+    select_attempt_hook, select_profile, tracing_gap, under_named_profile, verify_live_interfaces,
 };
 use crate::platform::reader::{open_evidence_reader, read_evidence, read_host_file};
 use crate::platform::runtime::{discover_object, embedded_object};
@@ -1180,22 +1176,10 @@ fn dma_gap(doc: &Profile, caps: &[String]) -> bool {
     !selection_gap(doc, &single).is_empty() || !tracing_gap(doc, &single).is_empty()
 }
 
-/// True when the buffers capability is requested but unbound
-/// under `doc`: declaration or tracing bindings fail for it
-/// alone. Binding failures elsewhere keep their own codes.
-fn buffers_gap(doc: &Profile, caps: &[String]) -> bool {
-    if !caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS) {
-        return false;
-    }
-    let single = vec![CAP_SHARED_BUFFERS.to_string()];
-    !selection_gap(doc, &single).is_empty() || !tracing_gap(doc, &single).is_empty()
-}
-
 /// One binding refusal, recoded to the lifetimes leg when the
 /// lifetimes capability is requested but unbound under `doc`,
 /// else to the dma leg when the dma capability is requested
-/// but unbound, else to the buffers leg. Lifetimes keeps
-/// precedence in mixed sets, then dma, then buffers.
+/// but unbound. Lifetimes keeps precedence in mixed sets.
 fn refuse_binding(doc: &Profile, caps: &[String], gap: String) -> ScanDecision {
     if lifetimes_gap(doc, caps) {
         return refuse_scan_code(gap, LIFETIMES_PROFILE_NOT_ADMITTED);
@@ -1203,25 +1187,19 @@ fn refuse_binding(doc: &Profile, caps: &[String], gap: String) -> ScanDecision {
     if dma_gap(doc, caps) {
         return refuse_scan_code(gap, DMA_PROFILE_NOT_ADMITTED);
     }
-    if buffers_gap(doc, caps) {
-        return refuse_scan_code(gap, BUFFERS_PROFILE_NOT_ADMITTED);
-    }
     refuse_scan(gap)
 }
 
 /// Scan-mode skip code: the lifetimes leg when the lifetimes
 /// capability is requested but unbound under `doc`, else the
 /// dma leg when the dma capability is requested but unbound,
-/// else the buffers leg, else the generic selection class.
+/// else the generic selection class.
 fn binding_skip_code(doc: &Profile, caps: &[String]) -> String {
     if lifetimes_gap(doc, caps) {
         return LIFETIMES_PROFILE_NOT_ADMITTED.to_string();
     }
     if dma_gap(doc, caps) {
         return DMA_PROFILE_NOT_ADMITTED.to_string();
-    }
-    if buffers_gap(doc, caps) {
-        return BUFFERS_PROFILE_NOT_ADMITTED.to_string();
     }
     "profile".to_string()
 }
@@ -1464,11 +1442,6 @@ fn explicit_ordinary_scope(profile_id: &str) -> Option<(&'static str, &'static s
             "page/coherent DMA requires standalone dma-paths and live verification",
             DMA_PROFILE_NOT_ADMITTED,
         )),
-        BUFFERS_EVENTS_ONLY_PROFILE => Some((
-            CAP_SHARED_BUFFERS,
-            "events-only profile requires standalone shared-buffers and live verification",
-            BUFFERS_PROFILE_NOT_ADMITTED,
-        )),
         _ => None,
     }
 }
@@ -1543,8 +1516,7 @@ pub fn decide_record(
     // never admits an unbound lifetimes leg.
     let want_lifetimes = ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES);
     let want_dma = ask.caps.iter().any(|cap| cap == CAP_DMA_PATHS);
-    let want_buffers = ask.caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS);
-    let want_extra = want_lc || want_cp || want_lifetimes || want_dma || want_buffers;
+    let want_extra = want_lc || want_cp || want_lifetimes || want_dma;
     let mut selected = ask.caps[0].clone();
     for cap in ask.caps.iter().skip(1) {
         selected = selected + "," + cap;
@@ -1605,15 +1577,6 @@ pub fn decide_record(
         return refuse_scan_code(
             "no object: no dma object available".to_string(),
             DMA_PROFILE_NOT_ADMITTED,
-        );
-    }
-    // The buffers object gates admission like the dma
-    // object: a missing embedded object refuses binding,
-    // never fails at load.
-    if want_buffers && embedded_object("buffers").is_none() {
-        return refuse_scan_code(
-            "no object: no buffers object available".to_string(),
-            BUFFERS_PROFILE_NOT_ADMITTED,
         );
     }
     let elf: Vec<u8> = match resolve_channel_object(object_path, "attempt") {
@@ -2659,13 +2622,11 @@ fn run_journal_only<W: WriterSource>(
     let mut collector = Collector::new(cfg);
     let mut lifetimes = NativeLifetimes::new();
     let mut dma = NativeDma::new();
-    let mut buffers = NativeBuffers::new();
     collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes,
         &mut dma,
-        &mut buffers,
         &mut clock,
         &mut signal,
         writer,
@@ -2835,7 +2796,6 @@ struct ExposureCells {
     context: String,
     lifetimes: String,
     dma: String,
-    buffers: String,
 }
 
 /// Collector settings for one admitted selection: every channel records
@@ -2894,9 +2854,6 @@ fn collector_config(
         has_dma: caps.iter().any(|cap| cap == CAP_DMA_PATHS),
         dma_cell: cells.dma,
         dma_profile: decision.profile.profile_id.clone(),
-        has_buffers: caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS),
-        buffers_cell: cells.buffers,
-        buffers_profile: decision.profile.profile_id.clone(),
         ..Default::default()
     }
 }
@@ -3022,7 +2979,6 @@ pub fn run_collector_with<W: WriterSource>(
                 || cap == CAP_MAPPING_INVENTORY
                 || cap == CAP_EXPOSURE_CONTEXT
                 || cap == CAP_DMA_PATHS
-                || cap == CAP_SHARED_BUFFERS
         })
     {
         return RunResult {
@@ -3289,22 +3245,6 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
-    let buffers_cell =
-        match exposure_cell(&precheck.caps, CAP_SHARED_BUFFERS, &env.guest, &env.hyperv) {
-            Ok(cell) => cell,
-            Err(diagnostic) => {
-                return RunResult {
-                    exit_code: EXIT_REFUSAL,
-                    end_reason: String::new(),
-                    outcome: String::new(),
-                    diagnostic,
-                    fix: cell_fix.clone(),
-                    code: "profile".to_string(),
-                    unknown: false,
-                    trusted: true,
-                };
-            }
-        };
     // The cell resolves without refusing: binding failures keep
     // precedence (floor/status before runtime), so the runtime
     // leg below refuses only after the decision clears (i).
@@ -3444,30 +3384,6 @@ pub fn run_collector_with<W: WriterSource>(
             dma_preflight_offsets = Some(preflight.offsets);
         }
     }
-    // The selected scope controls only whether a snapshot iterator is
-    // requested. Shared object, event BTF, heap and tracepoint checks
-    // remain identical and precede loader construction in both scopes.
-    let mut buffers_preflight_offsets = None;
-    if precheck.caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS) {
-        match buffers_gate(
-            root,
-            BuffersScope::for_profile(&decision.profile.profile_id),
-        ) {
-            Ok(offsets) => buffers_preflight_offsets = Some(offsets),
-            Err(failure) => {
-                return RunResult {
-                    exit_code: EXIT_REFUSAL,
-                    end_reason: String::new(),
-                    outcome: String::new(),
-                    diagnostic: failure.reason,
-                    fix: String::new(),
-                    code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
-                    unknown: failure.unknown,
-                    trusted: true,
-                };
-            }
-        }
-    }
     let timens = check_timens();
     if let Some(refusal) = timens_refusal(&timens) {
         return refusal;
@@ -3497,7 +3413,6 @@ pub fn run_collector_with<W: WriterSource>(
         context: context_cell,
         lifetimes: lifetimes_cell,
         dma: dma_cell,
-        buffers: buffers_cell,
     };
     let mut cfg = collector_config(
         root,
@@ -3572,7 +3487,6 @@ pub fn run_collector_with<W: WriterSource>(
     if want_lifetimes && let Some(offset) = lifetimes_preflight_offset {
         lifetimes.set_preflighted_offset(offset);
     }
-    let want_buffers = precheck.caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS);
     let mut dma = NativeDma::new();
     // Admission already verified the embedded object, so a
     // failed setup here fails closed before any loader call,
@@ -3594,33 +3508,12 @@ pub fn run_collector_with<W: WriterSource>(
     if want_dma && let Some(offsets) = dma_preflight_offsets {
         dma.set_preflighted_offsets(offsets);
     }
-    let mut buffers = NativeBuffers::new();
-    // Admission already verified the embedded object, so a
-    // failed setup here fails closed before any loader call,
-    // under the same binding code. The preflighted offsets
-    // carry into the loader, which writes them verbatim.
-    if want_buffers && !buffers.setup_embedded() {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "no object: no buffers object available".to_string(),
-            fix: String::new(),
-            code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
-            unknown: false,
-            trusted: true,
-        };
-    }
-    if want_buffers && let Some(offsets) = buffers_preflight_offsets {
-        buffers.set_preflighted_offsets(offsets);
-    }
-    let mut out = if journal_armed.is_some() || want_lifetimes || want_dma || want_buffers {
+    let mut out = if journal_armed.is_some() || want_lifetimes || want_dma {
         collector.run_with_journal(
             &mut kernel,
             &mut journal,
             &mut lifetimes,
             &mut dma,
-            &mut buffers,
             &mut clock,
             &mut signal,
             writer,
@@ -3924,7 +3817,6 @@ mod tests {
             "census",
             "object-lifetimes",
             "dma-paths",
-            "shared-buffers",
             "host-interfaces",
             "mapping-inventory",
             "exposure-context",
@@ -3954,47 +3846,6 @@ mod tests {
         assert_eq!(dma.caps, vec!["dma-paths".to_string()]);
         let dma_mixed = parse_requested_caps("attempt-trace,dma-paths");
         assert!(dma_mixed.ok, "{}", dma_mixed.err);
-        let buffers = parse_requested_caps("shared-buffers");
-        assert!(buffers.ok, "{}", buffers.err);
-        assert_eq!(buffers.caps, vec!["shared-buffers".to_string()]);
-        let buffers_mixed = parse_requested_caps("attempt-trace,shared-buffers");
-        assert!(buffers_mixed.ok, "{}", buffers_mixed.err);
-    }
-
-    #[test]
-    fn buffers_events_only_requires_an_explicit_standalone_live_profile() {
-        use crate::capture::buffers::BUFFERS_PROFILE_NOT_ADMITTED;
-        use crate::model::exposure::CAP_SHARED_BUFFERS;
-        use crate::platform::profiles::{
-            BUFFERS_EVENTS_ONLY_PROFILE, Profile, parse_profile_bytes,
-        };
-        let doc = parse_profile_bytes(include_bytes!(
-            "../../profiles/explicit/linux-7.0.14-x86-buffers-events-only.json"
-        ))
-        .expect("experimental profile parses");
-        let decide = |doc: Profile, explicit: bool, capability: &str| {
-            decide_record(
-                "/nonexistent-buffers-readiness-root",
-                &scan_kernel(),
-                &[doc],
-                BUFFERS_EVENTS_ONLY_PROFILE,
-                explicit,
-                "",
-                "",
-                "",
-                capability,
-            )
-        };
-        let automatic = decide(doc.clone(), false, CAP_SHARED_BUFFERS);
-        assert_eq!(automatic.refusal, "no profile covers this kernel");
-        let mixed = decide(doc.clone(), true, "attempt-trace,shared-buffers");
-        assert_eq!(mixed.refusal_code, BUFFERS_PROFILE_NOT_ADMITTED);
-        assert!(mixed.refusal.contains("standalone"));
-        let mut validated = doc;
-        validated.status = "validated".to_string();
-        let forbidden = decide(validated, true, CAP_SHARED_BUFFERS);
-        assert_eq!(forbidden.refusal_code, BUFFERS_PROFILE_NOT_ADMITTED);
-        assert!(forbidden.refusal.contains("live verification"));
     }
 
     fn scan_kernel() -> KernelInfo {
@@ -4972,7 +4823,6 @@ mod tests {
             "conversion-journal,census",
             "conversion-journal,mapping-inventory",
             "conversion-journal,dma-paths",
-            "conversion-journal,shared-buffers",
             "attempt-trace,conversion-journal,exposure-context",
         ] {
             let mut opts = run_opts();
@@ -5247,7 +5097,6 @@ mod tests {
         // Every coverage row of the shared-memory selection carries the
         // SNP profile that admitted it and the SNP cell, although that
         // profile declares only one of the four.
-        use crate::capture::buffers::{BUFFERS_NATIVE_COUNTERS, FixtureBuffers};
         use crate::capture::dma::{DMA_NATIVE_COUNTERS, FixtureDma};
         use crate::capture::lifetimes::{FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS};
         use crate::model::exposure::{
@@ -5267,7 +5116,6 @@ mod tests {
             context: cell(CAP_EXPOSURE_CONTEXT),
             lifetimes: cell(CAP_OBJECT_LIFETIMES),
             dma: String::new(),
-            buffers: String::new(),
         };
         let decision = ScanDecision {
             ok: true,
@@ -5298,7 +5146,6 @@ mod tests {
             &mut super::NativeJournalKernel::new(),
             &mut FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]),
             &mut FixtureDma::new(Vec::new(), vec![0; DMA_NATIVE_COUNTERS]),
-            &mut FixtureBuffers::new(Vec::new(), vec![0; BUFFERS_NATIVE_COUNTERS], Vec::new()),
             &mut clock,
             &mut signal,
             &mut ScriptWriter::new(),
@@ -5621,7 +5468,6 @@ mod tests {
                 "mapping-inventory",
                 "exposure-context",
                 "dma-paths",
-                "shared-buffers",
             ] {
                 let mut opts = run_opts();
                 opts.capabilities = cap.to_string();
@@ -5648,7 +5494,7 @@ mod tests {
     fn service_run_denied_node_hooked_caps_name_the_remedy() {
         // Sources that need an identified platform refuse and
         // say how to identify it, before profiles or output.
-        for cap in ["census", "dma-paths", "shared-buffers"] {
+        for cap in ["census", "dma-paths"] {
             let mut opts = run_opts();
             opts.capabilities = cap.to_string();
             let mut writer = NullWriter;

@@ -5,10 +5,6 @@
 //! Nothing here loads or attaches: the native [`JournalKernel`] is driven
 //! closed and refused, and through a scripted source.
 
-use memveil::capture::buffers::{
-    BUFFERS_NATIVE_COUNTERS, BuffersCounters, BuffersKernel, BuffersPoll, BuffersScan,
-    FixtureBuffers,
-};
 use memveil::capture::collector::{
     ClockSource, Collector, CollectorConfig, EXIT_ERROR, GeomOut, KernelSource, MAP_TYPE_ARRAY,
     MAP_TYPE_RINGBUF, MissOut, PollOut, SignalSource, SnapOut, StatsOut,
@@ -1286,17 +1282,11 @@ fn journal_only_collection_uses_no_attempt_source() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1334,7 +1324,6 @@ fn refused_record_session(mut journal: impl JournalKernel) -> memveil::model::se
         &mut journal,
         &mut memveil::capture::lifetimes::FixtureLifetimes::new(Vec::new(), Vec::new()),
         &mut memveil::capture::dma::FixtureDma::new(Vec::new(), Vec::new()),
-        &mut memveil::capture::buffers::FixtureBuffers::new(Vec::new(), Vec::new(), Vec::new()),
         &mut ScriptClock::new(1000, 100_000_000),
         &mut ScriptSignal,
         &mut writer,
@@ -1374,17 +1363,11 @@ fn journal_only_session_carries_no_commitment() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1416,17 +1399,11 @@ fn journal_checkpoint_carries_open_snapshot() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1530,17 +1507,11 @@ fn unproved_close_keeps_admission_end_absent() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1568,17 +1539,11 @@ fn journal_attach_failure_refuses_cleanly() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1622,17 +1587,11 @@ fn mixed_close_drain_fault_still_detaches_ordinary_session() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
-        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1830,7 +1789,7 @@ impl JournalKernel for Logged<JournalFixture> {
 }
 
 macro_rules! logged_source {
-    ($source:ident, $fixture:ty, $poll:ty, $counters:ty $(, $scan:item)?) => {
+    ($source:ident, $fixture:ty, $poll:ty, $counters:ty) => {
         impl $source for Logged<$fixture> {
             fn prepare(&mut self, control: &[u8]) -> OpOut {
                 self.inner.prepare(control)
@@ -1855,7 +1814,6 @@ macro_rules! logged_source {
             fn close(&mut self) -> OpOut {
                 self.inner.close()
             }
-            $($scan)?
         }
     };
 }
@@ -1867,15 +1825,6 @@ logged_source!(
     LifetimesCounters
 );
 logged_source!(DmaKernel, FixtureDma, DmaPoll, DmaCounters);
-logged_source!(
-    BuffersKernel,
-    FixtureBuffers,
-    BuffersPoll,
-    BuffersCounters,
-    fn scan(&mut self) -> BuffersScan {
-        self.inner.scan()
-    }
-);
 
 /// Run one collector over logged sources and return the order of
 /// events and the parsed final session.
@@ -1896,11 +1845,6 @@ fn run_logged(cfg: CollectorConfig) -> (Vec<String>, memveil::model::session::Se
         "dma",
         &log,
     );
-    let mut buffers = Logged::new(
-        FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], Vec::new()),
-        "buffers",
-        &log,
-    );
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = ScriptSignal;
     let mut writer = MemWriter::new();
@@ -1909,7 +1853,6 @@ fn run_logged(cfg: CollectorConfig) -> (Vec<String>, memveil::model::session::Se
         &mut journal,
         &mut lifetimes,
         &mut dma,
-        &mut buffers,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1959,9 +1902,6 @@ fn ready_comes_after_every_selected_source() {
         has_dma: true,
         dma_cell: "sev-snp".to_string(),
         dma_profile: "matrix-dma".to_string(),
-        has_buffers: true,
-        buffers_cell: "sev-snp".to_string(),
-        buffers_profile: "matrix-buffers".to_string(),
         profile_id: "matrix-capture".to_string(),
         duration_s: 1,
         ..Default::default()
@@ -1975,8 +1915,6 @@ fn ready_comes_after_every_selected_source() {
         "lifetimes:control",
         "dma:attach",
         "dma:control",
-        "buffers:attach",
-        "buffers:control",
     ] {
         assert!(
             before.contains(&wanted.to_string()),
@@ -2080,7 +2018,6 @@ fn run_slow(mut cfg: CollectorConfig, slow: &'static str) -> (u64, u64, u64) {
         &mut journal,
         &mut FixtureLifetimes::new(Vec::new(), vec![0u64; LIFETIMES_NATIVE_COUNTERS]),
         &mut FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]),
-        &mut FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], Vec::new()),
         &mut SharedClock(Rc::clone(&time)),
         &mut ScriptSignal,
         &mut writer,
@@ -2146,7 +2083,6 @@ fn a_journal_that_fails_to_open_prints_no_ready() {
             &mut journal,
             &mut FixtureLifetimes::new(Vec::new(), vec![0u64; LIFETIMES_NATIVE_COUNTERS]),
             &mut FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]),
-            &mut FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], Vec::new()),
             &mut SharedClock(Rc::clone(&time)),
             &mut ScriptSignal,
             &mut MemWriter::new(),

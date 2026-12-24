@@ -19,6 +19,7 @@ Not released yet.
 | `attestation` in `session.json` and the JSON report, `attestation_declared` in the first-run JSON | Nothing: the value was always the same. Text and Markdown reports still say that MemVeil performs no attestation |
 | In `session.json`: `baseline.region_observations`, `capabilities.region_state`, `capabilities.task_context`, and in `stop` `writers_settled`, `in_flight_at_close`, `late_submits_drained`, `submit_after_drain`; the event `marker` | Nothing: each had one possible value |
 | `--capability conversion-observe` | Nothing: it never recorded anything. The name is unknown now (exit 2) |
+| `--capability shared-buffers` (the life of each DMA-BUF), its two profiles `linux-7.0.14-x86-buffers-*`, the source `heap-dmabuf-objects`, the question `dma-buf-handoff` of `report --assessment` and the example `ordinary-buffers-synthetic` | Nothing: no other source names a DMA-BUF. On a confidential guest [`memveil shared`](shared.md) still counts shared memory. To read an old recording of this source, keep the program that made it |
 | The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](ordinary-io.md#virtio-and-swiotlb) |
 | The targets for replay rate and recording overhead in [performance](performance.md) | Nothing: no job measured them. A report of 600,000 attempts in at most 60 seconds and 256 MiB is still tested |
 
