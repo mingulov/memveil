@@ -194,41 +194,6 @@ pub fn is_valid_utf8(data: &[u8]) -> bool {
     true
 }
 
-/// Resolve the running executable via `/proc/self/exe`.
-///
-/// Unlike argv\[0\] this cannot be a bare PATH name or a spoofed
-/// string: the kernel reports the true binary path. Linux-only,
-/// matching the supported collection target. Fails with E_IO when
-/// the link cannot be read, overruns the 4 KiB buffer, or is
-/// not valid UTF-8 (a lossy substitute could resolve a
-/// different tree than the kernel named).
-pub fn readlink_self() -> Result<String, EvidenceError> {
-    let link = to_cstr_local("/proc/self/exe");
-    let mut buf = [0u8; 4096];
-    // SAFETY: NUL-terminated link path with a live 4 KiB buffer.
-    let n = unsafe {
-        libc::readlink(
-            link.as_ptr().cast::<libc::c_char>(),
-            buf.as_mut_ptr().cast::<libc::c_char>(),
-            buf.len(),
-        )
-    };
-    if n <= 0 || n >= 4096 {
-        return Err(EvidenceError::new(
-            E_IO,
-            "cannot resolve executable path".to_string(),
-        ));
-    }
-    let raw = &buf[..n as usize];
-    if !is_valid_utf8(raw) {
-        return Err(EvidenceError::new(
-            E_IO,
-            "executable path not UTF-8".to_string(),
-        ));
-    }
-    Ok(bytes_to_text(raw))
-}
-
 /// Decode one NUL-terminated utsname field.
 fn uname_field(buf: &[libc::c_char; UTS_FIELD_LEN], what: &str) -> Result<String, EvidenceError> {
     let mut raw = Vec::new();
@@ -1733,13 +1698,6 @@ mod tests {
             fs_type_name("/nonexistent-dir-xyz-123"),
             "unavailable: statfs failed"
         );
-    }
-
-    #[test]
-    fn readlink_self_resolves_executable() {
-        let exe = readlink_self().expect("exe resolves");
-        assert!(!exe.is_empty());
-        assert!(std::fs::metadata(&exe).is_ok());
     }
 
     #[test]

@@ -25,14 +25,11 @@ use crate::capture::run::{
     RecordOptions, check_device_selection, parse_requested_caps, repair_warning_for,
     run_collector_with,
 };
-#[cfg(test)]
-use crate::cli::doctor::default_profiles_dir;
-use crate::cli::doctor::resolve_profiles_dir;
 use crate::cli::durations::parse_duration_s;
 use crate::cli::report::{
-    CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, PROFILES_LOAD_PREFIX,
-    expand_flag_eq, final_capture_summary, invalid_capability_message, profiles_refused,
-    refusal_stderr_lines, sanitize_diagnostic, write_stderr, write_stderr_trusted,
+    CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq,
+    final_capture_summary, invalid_capability_message, refusal_stderr_lines, sanitize_diagnostic,
+    write_stderr, write_stderr_trusted,
 };
 use crate::platform::stdout::write_stdout;
 
@@ -336,15 +333,6 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
     Ok(opts)
 }
 
-/// Report one cannot-start failure; return EXIT_REFUSAL.
-fn record_failed(detail: &str) -> i64 {
-    let line = format!("memveil record: {}\n", sanitize_diagnostic(detail));
-    match write_stderr(&line) {
-        Ok(()) => EXIT_REFUSAL,
-        Err(_) => EXIT_INTERNAL,
-    }
-}
-
 /// Report one usage failure; return EXIT_INVALID.
 fn record_misused(detail: &str) -> i64 {
     let line = format!("memveil record: {}\n", sanitize_diagnostic(detail));
@@ -361,22 +349,13 @@ fn record_done_line(end_reason: &str, outcome: &str, exit_code: i64) -> String {
 
 /// Run the record flow against explicit roots; return exit code.
 ///
-/// `root` is the evidence root ("" for the live host) and
-/// `profiles_dir` holds `manifest.txt`. Refusals print one
+/// `root` is the evidence root ("" for the live host). Refusals print one
 /// diagnostic and exit 3 before any BPF or output
 /// resource exists.
-pub fn run_record_with(root: &str, profiles_dir: &str, opts: RecordOptions) -> i64 {
+pub fn run_record_with(root: &str, opts: RecordOptions) -> i64 {
     let mut writer = LiveWriter::new();
     let output = opts.output.clone();
-    let result = run_collector_with(root, profiles_dir, opts, &mut writer);
-    if result.exit_code == EXIT_REFUSAL
-        && result.outcome.is_empty()
-        && result.diagnostic.starts_with(PROFILES_LOAD_PREFIX)
-    {
-        // Matching on the refused load keeps every earlier gate
-        // (budget, floor, evidence) ahead of this shape.
-        return profiles_refused("record", profiles_dir, &result.diagnostic);
-    }
+    let result = run_collector_with(root, opts, &mut writer);
     if result.outcome == "finalized" {
         // A published capture lands root-owned under sudo;
         // hand it to the invoking user. Warn-only: the
@@ -418,8 +397,6 @@ pub fn run_record_with(root: &str, profiles_dir: &str, opts: RecordOptions) -> i
 /// Run the record verb; return the process exit code.
 ///
 /// `args` excludes the program name and the record word.
-/// Profiles resolve from the kernel-resolved binary path,
-/// never from argv[0] or the working directory.
 pub fn run_record(args: &[String]) -> i64 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         match write_stdout(&record_usage()) {
@@ -434,25 +411,13 @@ pub fn run_record(args: &[String]) -> i64 {
         Ok(opts) => opts,
         Err(e) => return record_misused(&e.message),
     };
-    let profiles_dir = if opts.has_profiles_dir {
-        opts.profiles_dir.clone()
-    } else {
-        match resolve_profiles_dir("record") {
-            Ok(dir) => dir,
-            Err(e) => {
-                return record_failed(&format!("cannot resolve profiles location: {}", e.message));
-            }
-        }
-    };
-    run_record_with("", &profiles_dir, opts)
+    run_record_with("", opts)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::EXIT_REFUSAL;
-    use super::{
-        default_profiles_dir, parse_record_args, record_done_line, record_usage, run_record_with,
-    };
+
+    use super::{parse_record_args, record_done_line, record_usage};
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
@@ -462,15 +427,6 @@ mod tests {
         let mut words = vec!["--output", "out"];
         words.extend(extra.iter());
         args(&words)
-    }
-
-    #[test]
-    fn record_missing_profiles_is_refusal() {
-        // A profiles tree without a manifest refuses (3) with the
-        // lone-install shape before admission runs, matching doctor.
-        let opts = parse_record_args(&base(&[])).expect("base parses");
-        let code = run_record_with("", "no-such-profiles", opts);
-        assert_eq!(code, EXIT_REFUSAL);
     }
 
     #[test]
@@ -752,21 +708,6 @@ mod tests {
             record_done_line("signal", "error", 1),
             "record: end=signal outcome=error exit=1"
         );
-    }
-
-    #[test]
-    fn profiles_dir_vectors() {
-        assert_eq!(default_profiles_dir("build/memveil"), "build/../profiles");
-        assert_eq!(
-            default_profiles_dir("/opt/mv/bin/memveil"),
-            "/opt/mv/bin/../profiles"
-        );
-        assert_eq!(
-            default_profiles_dir("/usr/bin/memveil"),
-            "/usr/share/memveil/profiles"
-        );
-        assert_eq!(default_profiles_dir("memveil"), "profiles");
-        assert_eq!(default_profiles_dir("/memveil"), "/../profiles");
     }
 
     #[test]

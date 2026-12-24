@@ -16,20 +16,11 @@
 //! stays with the calling command. Argument parsing and
 //! presentation stay in the commands.
 
-use super::collector::{
-    Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult, truncate_text,
-};
+use super::collector::{Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult};
 use super::dma::NativeDma;
-use super::dma::{
-    DMA_OFFSETS, DMA_PAGE_PROFILE, DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight,
-};
+use super::judge::{Admitted, Evidence, judge_request, tracepoint_file};
 use super::kernel::AyaKernel;
 use super::lifetimes::NativeLifetimes;
-use super::lifetimes::{
-    LIFETIMES_PEER_TOPOLOGY_NOT_BOUND, LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RETAINED_SNP_ID,
-    LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_preflight, lifetimes_required_binding,
-    lifetimes_runtime_ok,
-};
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::loss_check::{LossCheck, check_live};
@@ -44,27 +35,22 @@ use crate::model::exposure::{
 use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
 use crate::model::validate::check_opaque_id;
 use crate::platform::artifact_files::{join_root, restore_capture_ownership};
-use crate::platform::clock::{MonoClock, TimensOut, check_timens};
+use crate::platform::clock::{MonoClock, check_timens};
 use crate::platform::evidence::{
-    EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, detect_environment,
-    guest_source_unread, platform_cell_for_capability, stated_isolation, topology_matches,
-    unknown_cell_reason, unknown_cell_remedy, unknown_guest_fix,
+    GuestInfo, HypervInfo, detect_environment, guest_source_unread, platform_cell_for_capability,
+    stated_isolation, unknown_cell_reason, unknown_cell_remedy,
 };
 use crate::platform::hash::sha256_hex;
-use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
+use crate::platform::kernelgate::remedy_for;
 use crate::platform::narrow::{
     LiveValue, MAX_NARROW_BTF_BYTES, MAX_NARROW_FORMAT_BYTES, MAX_NARROW_IMAGE_BYTES, NarrowLive,
-    OffsetProbe, check_narrow, parse_narrow_note, probe_trace_offsets, read_live_bid,
-    read_live_bytes, read_live_config,
+    OffsetProbe, read_live_bid, read_live_bytes, read_live_config,
 };
-use crate::platform::profiles::{
-    Profile, ProfileHook, explicit_profile, hook_site_paths_agree, load_profiles, named_profile,
-    select_attempt_hook, select_profile, tracing_gap, under_named_profile, verify_live_interfaces,
+use crate::platform::reader::{
+    EvidenceReader, open_evidence_reader, read_evidence, read_host_file,
 };
-use crate::platform::reader::{open_evidence_reader, read_evidence, read_host_file};
 use crate::platform::runtime::object;
 use crate::platform::signal::LiveSignalSource;
-use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
 
 /// Default capture duration in seconds.
 pub const DEFAULT_DURATION_S: u64 = 60;
@@ -74,11 +60,8 @@ pub const DEFAULT_MAX_EVENTS_BYTES: u64 = REPLAY_MAX_EVENTS_BYTES as u64;
 pub const MIN_RECORD_BYTES: u64 = 131072;
 /// Maximum record budget in bytes.
 pub const MAX_RECORD_BYTES: u64 = 4294967296;
-/// Capabilities that attach no hook, so a profile need not declare them.
-pub const HOOKLESS_CAPS: [&str; 3] = [CAP_CENSUS, CAP_MAPPING_INVENTORY, CAP_EXPOSURE_CONTEXT];
 /// The capabilities one recording of shared memory takes together.
 pub const SHARED_CAPS: &str = "census,object-lifetimes,mapping-inventory,exposure-context";
-const PROGRAM: &str = "mv_swiotlb_attempt";
 
 /// Parsed record arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,257 +109,6 @@ impl Default for RecordOptions {
             strict: false,
         }
     }
-}
-
-/// One admitted extra channel: object bytes, hash, ring.
-///
-/// Lifecycle and copy channels admit identically shaped
-/// artifacts (object bytes, sha256, ring size); the struct
-/// keeps that accounting grouped while each channel's
-/// programs, ring map, and event semantics stay
-/// explicit at its own call site. `present` False
-/// carries empty artifacts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExtraChannel {
-    /// True when the channel was requested.
-    pub present: bool,
-    /// Object bytes.
-    pub elf: Vec<u8>,
-    /// Ring size.
-    pub ring_bytes: i64,
-    /// Object sha256.
-    pub object_sha: String,
-}
-
-/// One admission decision: mode, hook, identity, bytes.
-///
-/// `ok` False carries an exit-3 `refusal`; otherwise
-/// `kind` is validated, candidate, or partial, `hook`
-/// is the selected tracepoint hook with a verified live
-/// layout, and `elf` is the built-in object bytes (read
-/// once, hashed and handed to the session unchanged).
-/// Bound decisions also carry the measured narrow
-/// identities (config/src, btf, format, image, image
-/// build-id); partial decisions leave them empty so the
-/// capture marks each one unavailable. `selected_caps`
-/// names the requested capabilities in order; a selected
-/// extra channel carries its object bytes, hash,
-/// and ring size in `lc`/`cp`, and never runs
-/// partial. `layout_evidence` carries one line per
-/// checked 0.1.2 layout item. Admitted decisions carry
-/// the probed
-/// load-time table offsets (`off_*`, -1 when never
-/// probed). Refusals carry a machine `refusal_code`
-/// (`profile` for selection refusals), whether the
-/// evidence was `refusal_unknown`, and a user `fix`
-/// line ("" when none applies).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScanDecision {
-    /// True when admission succeeded.
-    pub ok: bool,
-    /// Refusal reason; empty when ok.
-    pub refusal: String,
-    /// Machine refusal code.
-    pub refusal_code: String,
-    /// True when the refusal is uncertainty.
-    pub refusal_unknown: bool,
-    /// User fix line.
-    pub fix: String,
-    /// validated, candidate, or partial.
-    pub kind: String,
-    /// Admitted profile.
-    pub profile: Profile,
-    /// Selected tracepoint hook.
-    pub hook: ProfileHook,
-    /// Human decision reason.
-    pub reason: String,
-    /// Object sha256.
-    pub object_sha: String,
-    /// Bound ring size.
-    pub ring_bytes: i64,
-    /// Probed dev_name offset.
-    pub off_loc: i64,
-    /// Probed size offset.
-    pub off_size: i64,
-    /// Probed force offset.
-    pub off_force: i64,
-    /// Probed dynamic-data floor.
-    pub off_fixed_end: i64,
-    /// Object bytes.
-    pub elf: Vec<u8>,
-    /// Tracepoint system.
-    pub tp_system: String,
-    /// Tracepoint event.
-    pub tp_event: String,
-    /// Measured config identity.
-    pub measured_config: LiveValue,
-    /// Measured config source.
-    pub measured_config_src: String,
-    /// Measured BTF identity.
-    pub measured_btf: LiveValue,
-    /// Measured format identity.
-    pub measured_format: LiveValue,
-    /// Measured image identity.
-    pub measured_image: LiveValue,
-    /// Measured image build-id.
-    pub measured_image_bid: LiveValue,
-    /// Requested capabilities in order.
-    pub selected_caps: String,
-    /// One line per checked layout item.
-    pub layout_evidence: Vec<String>,
-    /// Admitted extra channels as (word, channel) pairs in
-    /// admission order ("lc", "cp"); later batches append
-    /// exposure channels here instead of growing fields.
-    pub channels: Vec<(String, ExtraChannel)>,
-}
-
-impl ScanDecision {
-    /// Admitted extra channel by word, or a default absent
-    /// channel when the word was not admitted.
-    pub fn channel(&self, name: &str) -> ExtraChannel {
-        self.channels
-            .iter()
-            .find(|(word, _)| word == name)
-            .map(|(_, channel)| channel.clone())
-            .unwrap_or_default()
-    }
-}
-
-impl Default for ScanDecision {
-    fn default() -> Self {
-        Self {
-            ok: false,
-            refusal: String::new(),
-            refusal_code: String::new(),
-            refusal_unknown: false,
-            fix: String::new(),
-            kind: String::new(),
-            profile: Profile::default(),
-            hook: ProfileHook::default(),
-            reason: String::new(),
-            object_sha: String::new(),
-            ring_bytes: 0,
-            off_loc: -1,
-            off_size: -1,
-            off_force: -1,
-            off_fixed_end: -1,
-            elf: Vec::new(),
-            tp_system: String::new(),
-            tp_event: String::new(),
-            measured_config: LiveValue {
-                state: String::new(),
-                value: String::new(),
-                detail: String::new(),
-            },
-            measured_config_src: String::new(),
-            measured_btf: LiveValue {
-                state: String::new(),
-                value: String::new(),
-                detail: String::new(),
-            },
-            measured_format: LiveValue {
-                state: String::new(),
-                value: String::new(),
-                detail: String::new(),
-            },
-            measured_image: LiveValue {
-                state: String::new(),
-                value: String::new(),
-                detail: String::new(),
-            },
-            measured_image_bid: LiveValue {
-                state: String::new(),
-                value: String::new(),
-                detail: String::new(),
-            },
-            selected_caps: String::new(),
-            layout_evidence: Vec::new(),
-            channels: Vec::new(),
-        }
-    }
-}
-
-/// One requested extra channel: its built-in object.
-fn channel_state(want: bool, elf: &[u8], channel: Channel) -> ExtraChannel {
-    if !want {
-        return ExtraChannel::default();
-    }
-    ExtraChannel {
-        present: true,
-        elf: elf.to_vec(),
-        ring_bytes: i64::from(ring_bytes(channel)),
-        object_sha: sha256_hex(elf),
-    }
-}
-
-fn refuse_scan(reason: String) -> ScanDecision {
-    refuse_scan_code(reason, "profile")
-}
-
-/// One admission refusal with an explicit machine code.
-fn refuse_scan_code(reason: String, code: &str) -> ScanDecision {
-    ScanDecision {
-        ok: false,
-        refusal: reason,
-        refusal_code: code.to_string(),
-        ..Default::default()
-    }
-}
-
-/// One kernel-gate refusal: reason, code, unknown flag, fix.
-fn refuse_scan_gate(gate: &GateVerdict) -> ScanDecision {
-    ScanDecision {
-        ok: false,
-        refusal: gate.reason.clone(),
-        refusal_code: gate.code.clone(),
-        refusal_unknown: gate.unknown,
-        fix: gate.remedy.clone(),
-        ..Default::default()
-    }
-}
-
-/// One live refusal code, defaulting to the selection class.
-fn live_skip_code(code: &str) -> String {
-    if code.is_empty() {
-        return "profile".to_string();
-    }
-    code.to_string()
-}
-
-/// One live-check refusal: reason, code, unknown flag, fix.
-fn refuse_scan_live(reason: String, code: &str, unknown: bool) -> ScanDecision {
-    let refusal_code = live_skip_code(code);
-    let fix = remedy_for(&refusal_code);
-    ScanDecision {
-        ok: false,
-        refusal: reason,
-        refusal_code,
-        refusal_unknown: unknown,
-        fix,
-        ..Default::default()
-    }
-}
-
-/// [`refuse_scan_live`] under a profile that the user named.
-fn refuse_named_live(reason: &str, code: &str, unknown: bool) -> ScanDecision {
-    let mut out = refuse_scan_live(under_named_profile(reason), code, unknown);
-    out.fix = under_named_profile(&out.fix);
-    out
-}
-
-/// Last path component: refusal reasons leak no layout.
-fn refusal_basename(path: &str) -> String {
-    let b = path.as_bytes();
-    let mut cut = 0;
-    for (i, byte) in b.iter().enumerate() {
-        if *byte == 0x2F {
-            cut = i + 1;
-        }
-    }
-    if cut >= b.len() {
-        return path.to_string();
-    }
-    String::from_utf8(b[cut..].to_vec()).unwrap_or_else(|_| path.to_string())
 }
 
 /// Parsed capability request: caps in order, or err.
@@ -465,42 +197,6 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
     out
 }
 
-/// True when the doc admits the capability for capture.
-///
-/// Both supported and candidate declarations select;
-/// the decision kind already tells them apart. Only
-/// unsupported or missing declarations refuse.
-fn cap_selectable(doc: &Profile, cap: &str) -> bool {
-    for c in &doc.caps {
-        if c.id == cap {
-            return c.status == "supported" || c.status == "candidate";
-        }
-    }
-    false
-}
-
-/// First hook a requested cap names that the doc lacks.
-fn cap_unknown_hook(doc: &Profile, cap: &str) -> String {
-    for c in &doc.caps {
-        if c.id == cap {
-            for want in &c.hooks {
-                let mut found = false;
-                for h in &doc.hooks {
-                    if h.name == *want {
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    return want.clone();
-                }
-            }
-            return String::new();
-        }
-    }
-    String::new()
-}
-
 /// One frozen tracing program: name plus section kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProgWant {
@@ -552,7 +248,7 @@ fn cp_progs() -> Vec<ProgWant> {
 
 /// Frozen attempt program names for load diagnostics.
 pub fn attempt_program_names() -> Vec<String> {
-    vec![PROGRAM.to_string()]
+    vec!["mv_swiotlb_attempt".to_string()]
 }
 
 /// Frozen lifecycle program names for load diagnostics.
@@ -590,36 +286,6 @@ fn load_fail_channel(refusal: Option<&LoadRefusal>) -> i64 {
     refusal.map(|parsed| parsed.channel).unwrap_or(0)
 }
 
-/// Split a `system:event` hook name into C identifiers.
-fn split_site(name: &str) -> Option<(String, String)> {
-    let raw = name.as_bytes();
-    let mut cut: Option<usize> = None;
-    for (i, byte) in raw.iter().enumerate() {
-        if *byte == 0x3A {
-            if cut.is_some() {
-                return None;
-            }
-            cut = Some(i);
-        }
-    }
-    let cut = cut?;
-    if cut == 0 || cut + 1 >= raw.len() {
-        return None;
-    }
-    for (i, byte) in raw.iter().enumerate() {
-        if i == cut {
-            continue;
-        }
-        let ok = byte.is_ascii_alphanumeric() || *byte == 0x5F;
-        if !ok {
-            return None;
-        }
-    }
-    let sys = String::from_utf8(raw[..cut].to_vec()).ok()?;
-    let evt = String::from_utf8(raw[cut + 1..].to_vec()).ok()?;
-    Some((sys, evt))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BindingOut {
     ok: bool,
@@ -653,77 +319,6 @@ impl Default for BindingOut {
             image_bid: live_value_empty(),
         }
     }
-}
-
-/// Full narrow binding of one doc against live identity.
-///
-/// Release must equal the recorded revision, the note
-/// must parse, every live source must match, and the
-/// live format bytes must equal the embedded text.
-fn check_binding(
-    root: &str,
-    release: &str,
-    doc: &Profile,
-    hook: &ProfileHook,
-    format_bytes: &[u8],
-) -> BindingOut {
-    let mut out = BindingOut::default();
-    if release != doc.identity.source.revision {
-        out.reason = "release != revision".to_string();
-        return out;
-    }
-    let parsed = parse_narrow_note(&doc.identity.source.note);
-    if !parsed.ok {
-        out.reason = parsed.message;
-        return out;
-    }
-    let bind = parsed.bindings;
-    let mut live = NarrowLive::new();
-    let cfg = read_live_config(root, release);
-    live.config = cfg.value;
-    live.config_src = cfg.src;
-    live.btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", MAX_NARROW_BTF_BYTES);
-    live.format = LiveValue {
-        state: "value".to_string(),
-        value: sha256_hex(format_bytes),
-        detail: String::new(),
-    };
-    live.image = read_live_bytes(
-        root,
-        &format!("/boot/vmlinuz-{release}"),
-        "image",
-        MAX_NARROW_IMAGE_BYTES,
-    );
-    live.image_bid = read_live_bid(root);
-    out.config = live.config.clone();
-    out.config_src = live.config_src.clone();
-    out.btf = live.btf.clone();
-    out.format = live.format.clone();
-    out.image = live.image.clone();
-    out.image_bid = live.image_bid.clone();
-    let verdict = check_narrow(&bind, &live);
-    if verdict.state != "bound" {
-        out.reason = format!("{} {}", verdict.state, verdict.key);
-        return out;
-    }
-    if !hook.format_has {
-        out.reason = "uncheckable format_text".to_string();
-        return out;
-    }
-    let want = hook.format_text.as_bytes();
-    if want.len() != format_bytes.len() {
-        out.reason = "mismatch format_text".to_string();
-        return out;
-    }
-    for i in 0..want.len() {
-        if want[i] != format_bytes[i] {
-            out.reason = "mismatch format_text".to_string();
-            return out;
-        }
-    }
-    out.ok = true;
-    out.reason = String::new();
-    out
 }
 
 /// Measure live narrow identities without comparing.
@@ -772,1058 +367,6 @@ fn measure_binding(root: &str, release: &str, format_bytes: Option<&[u8]>) -> Bi
     out
 }
 
-fn covers(kernel: &KernelInfo, doc: &Profile) -> bool {
-    select_profile(kernel, std::slice::from_ref(doc)).has_profile
-}
-
-/// Read hook format bytes; "" when readable.
-///
-/// Failures name the translated path and the evidence
-/// error, keeping the `format unreadable` prefix the
-/// release gate matches.
-fn read_format(root: &str, hook: &ProfileHook) -> Result<Vec<u8>, String> {
-    let treader = match open_evidence_reader(root) {
-        Ok(treader) => treader,
-        Err(e) => {
-            return Err(format!("format unreadable: {}: {}", hook.format_path, e));
-        }
-    };
-    let fpath = tracefs_translate(&probe_tracefs(&treader), &hook.format_path);
-    match read_evidence(&treader, &fpath, MAX_NARROW_FORMAT_BYTES) {
-        Ok(raw) => Ok(raw),
-        Err(e) => Err(format!("format unreadable: {fpath}: {e}")),
-    }
-}
-
-struct AdmittedHook {
-    hook: ProfileHook,
-    raw: Vec<u8>,
-    sys: String,
-    evt: String,
-    probe: OffsetProbe,
-}
-
-/// Copy an admitted attempt hook into the decision.
-///
-/// Hookless requests (census-only, mapping-only,
-/// context-only, or combined) admit no hook: the
-/// decision keeps its default empty hook, offsets, and
-/// tracepoint site instead of probing tracefs.
-fn apply_hook(out: &mut ScanDecision, admitted: &Option<AdmittedHook>) {
-    if let Some(a) = admitted {
-        out.hook = a.hook.clone();
-        out.off_loc = a.probe.loc_off;
-        out.off_size = a.probe.size_off;
-        out.off_force = a.probe.force_off;
-        out.off_fixed_end = a.probe.fixed_end;
-        out.tp_system = a.sys.clone();
-        out.tp_event = a.evt.clone();
-    }
-}
-
-/// Select, read, verify, and probe one doc's hook.
-///
-/// "" when admitted, with the table offsets probed from
-/// the same raw buffer the format binding hashes, so the
-/// offsets inherit that binding.
-fn admit_hook(root: &str, doc: &Profile) -> Result<AdmittedHook, String> {
-    let sel = select_attempt_hook(doc);
-    if !sel.ok {
-        return Err(sel.refusal);
-    }
-    let hook = sel.hook;
-    if !hook_site_paths_agree(&hook) {
-        return Err(format!("hook {} paths disagree with its site", hook.name));
-    }
-    let raw = read_format(root, &hook)?;
-    let probe = probe_trace_offsets(&raw);
-    if !probe.ok {
-        return Err(format!("layout: {}", probe.message));
-    }
-    let Some((sys, evt)) = split_site(&hook.name) else {
-        return Err("bad hook site".to_string());
-    };
-    Ok(AdmittedHook {
-        hook,
-        raw,
-        sys,
-        evt,
-        probe,
-    })
-}
-
-/// First reason a doc cannot satisfy the request, else "".
-///
-/// Every requested extra capability needs a supported
-/// or candidate declaration whose named hooks all
-/// exist in the doc; the message names the capability
-/// and the document. A hookless capability the doc does
-/// not declare is no gap: nothing attaches, so there is
-/// nothing for the doc to bind. The attempt channel keeps
-/// its legacy hook selection and refusals below.
-fn selection_gap(doc: &Profile, caps: &[String]) -> String {
-    for cap in caps {
-        if cap == CAP_ATTEMPT_TRACE || undeclared_hookless(doc, cap) {
-            continue;
-        }
-        if !cap_selectable(doc, cap) {
-            return format!("capability {cap} unsupported by {}", doc.profile_id);
-        }
-        let missing = cap_unknown_hook(doc, cap);
-        if !missing.is_empty() {
-            return format!("capability {cap} names unknown hook {missing}");
-        }
-    }
-    String::new()
-}
-
-/// True for a hookless capability the doc says nothing about.
-fn undeclared_hookless(doc: &Profile, cap: &str) -> bool {
-    HOOKLESS_CAPS.contains(&cap) && !doc.caps.iter().any(|decl| decl.id == cap)
-}
-
-/// Scan order: docs with a gap first, so their verdict never wins, then
-/// docs for this guest before docs for another platform; within each, docs
-/// declaring the whole request, then docs silent on a hookless part.
-fn scan_rank(doc: &Profile, caps: &[String], env: &EnvironmentEvidence) -> u8 {
-    if !selection_gap(doc, caps).is_empty() {
-        return 0;
-    }
-    let silent = caps.iter().any(|cap| undeclared_hookless(doc, cap));
-    let foreign = guest_known(env) && !fits_guest(doc, env);
-    1 + u8::from(silent) + if foreign { FOREIGN_RANK } else { 0 }
-}
-
-/// What `scan_rank` adds for a doc of another platform.
-const FOREIGN_RANK: u8 = 2;
-
-/// True when the doc is bound to no platform, or to this guest's.
-fn fits_guest(doc: &Profile, env: &EnvironmentEvidence) -> bool {
-    let (technology, topology) = lifetimes_required_binding(doc);
-    (technology.is_empty() && topology.is_empty())
-        || (lifetimes_runtime_ok(&env.guest.tech, &env.guest.conflict, &technology)
-            && topology_matches(&topology, &env.hyperv))
-}
-
-/// True when both platform axes are read and nothing contradicts them.
-fn guest_known(env: &EnvironmentEvidence) -> bool {
-    env.guest.tech != "unknown"
-        && env.guest.conflict.is_empty()
-        && env.hyperv.conflict.is_empty()
-        && (env.hyperv.present == "absent"
-            || (env.hyperv.present == "present" && env.hyperv.paravisor != "unknown"))
-}
-
-/// Why no doc of a default scan takes the request, and the doc judged.
-///
-/// Judges the doc for this guest that takes most of the request, the last
-/// one on a tie. A doc for another platform is never judged or named; on
-/// an unknown platform all are judged and no platform's doc is named.
-fn scan_gap<'a>(
-    docs: &[&'a Profile],
-    caps: &[String],
-    env: &EnvironmentEvidence,
-) -> (String, &'a Profile) {
-    let known = guest_known(env);
-    let whose = if known { " for this guest" } else { "" };
-    let takes = |doc: &Profile| -> Vec<&str> {
-        caps.iter()
-            .filter(|cap| *cap != CAP_ATTEMPT_TRACE && !HOOKLESS_CAPS.contains(&cap.as_str()))
-            .filter(|cap| selection_gap(doc, std::slice::from_ref(*cap)).is_empty())
-            .map(String::as_str)
-            .collect()
-    };
-    let best = docs
-        .iter()
-        .copied()
-        .filter(|doc| !known || fits_guest(doc, env))
-        .max_by_key(|doc| (takes(doc).len(), selection_gap(doc, caps).is_empty()));
-    let doc = best.unwrap_or(docs[docs.len() - 1]);
-    let missing = caps
-        .iter()
-        .find(|cap| !selection_gap(doc, std::slice::from_ref(*cap)).is_empty());
-    let judged = best.is_some();
-    if judged {
-        let Some(cap) = missing else {
-            return (tracing_gap(doc, caps), doc);
-        };
-        // The doc's own words, unless they would name a doc for a
-        // platform this guest is not known to be.
-        let silent = !doc.caps.iter().any(|decl| decl.id == *cap);
-        if cap_selectable(doc, cap) || (!silent && fits_guest(doc, env)) {
-            return (selection_gap(doc, caps), doc);
-        }
-    }
-    let cap = missing
-        .or_else(|| caps.iter().find(|cap| *cap != CAP_ATTEMPT_TRACE))
-        .unwrap_or(&caps[0]);
-    let mut reason = format!("capability {cap} unsupported: no usable profile{whose} declares it");
-    let with = takes(doc);
-    if judged && !with.is_empty() {
-        reason += &format!(" together with {}", with.join(", "));
-    }
-    (reason, doc)
-}
-
-/// First privilege-independent selection gap, else "".
-fn static_gap(doc: &Profile, caps: &[String]) -> String {
-    let gap = selection_gap(doc, caps);
-    if !gap.is_empty() {
-        return gap;
-    }
-    tracing_gap(doc, caps)
-}
-
-/// True when the lifetimes capability is requested but unbound
-/// under `doc`: declaration or tracing bindings fail for it
-/// alone. Binding failures elsewhere keep their own codes.
-fn lifetimes_gap(doc: &Profile, caps: &[String]) -> bool {
-    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
-        return false;
-    }
-    let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
-    !selection_gap(doc, &single).is_empty() || !tracing_gap(doc, &single).is_empty()
-}
-
-/// True when the dma capability is requested but unbound
-/// under `doc`: declaration or tracing bindings fail for it
-/// alone. Binding failures elsewhere keep their own codes.
-fn dma_gap(doc: &Profile, caps: &[String]) -> bool {
-    if !caps.iter().any(|cap| cap == CAP_DMA_PATHS) {
-        return false;
-    }
-    let single = vec![CAP_DMA_PATHS.to_string()];
-    !selection_gap(doc, &single).is_empty() || !tracing_gap(doc, &single).is_empty()
-}
-
-/// One binding refusal, recoded to the lifetimes leg when the
-/// lifetimes capability is requested but unbound under `doc`,
-/// else to the dma leg when the dma capability is requested
-/// but unbound. Lifetimes keeps precedence in mixed sets.
-fn refuse_binding(doc: &Profile, caps: &[String], gap: String) -> ScanDecision {
-    if lifetimes_gap(doc, caps) {
-        return refuse_scan_code(gap, LIFETIMES_PROFILE_NOT_ADMITTED);
-    }
-    if dma_gap(doc, caps) {
-        return refuse_scan_code(gap, DMA_PROFILE_NOT_ADMITTED);
-    }
-    refuse_scan(gap)
-}
-
-/// Scan-mode skip code: the lifetimes leg when the lifetimes
-/// capability is requested but unbound under `doc`, else the
-/// dma leg when the dma capability is requested but unbound,
-/// else the generic selection class.
-fn binding_skip_code(doc: &Profile, caps: &[String]) -> String {
-    if lifetimes_gap(doc, caps) {
-        return LIFETIMES_PROFILE_NOT_ADMITTED.to_string();
-    }
-    if dma_gap(doc, caps) {
-        return DMA_PROFILE_NOT_ADMITTED.to_string();
-    }
-    "profile".to_string()
-}
-
-/// Resolve one explicit `--profile` selection to its document:
-/// a loaded-profile id match, else a file.
-/// Returns the diagnostic decide_record reports on failure.
-fn resolve_explicit_doc(
-    explicit: &str,
-    profiles: &[Profile],
-    kernel: &KernelInfo,
-) -> Result<Profile, String> {
-    let doc = match named_profile(profiles, explicit) {
-        Ok(Some(doc)) => doc,
-        Ok(None) => return Err(format!("unknown --profile: {}", refusal_basename(explicit))),
-        Err(e) => return Err(format!("cannot parse --profile: {e}")),
-    };
-    if !covers(kernel, &doc) {
-        return Err("profile does not cover this kernel".to_string());
-    }
-    Ok(doc)
-}
-
-/// Lifetimes pre-decision: the binding (i) and runtime (ii)
-/// legs ahead of the privileged gates.
-///
-/// Gate order is fixed: kernel floor, then document binding
-/// (declaration plus tracing bindings under the selected
-/// doc), then the guest verdict against the required SNP
-/// technology. Every leg refuses privilege-independently
-/// (exit 3, no attach, no output); `None` proceeds to the
-/// full ordinary decision, whose live checks and bindings
-/// still gate recording.
-/// Lifetimes static pre-decision: kernel floor plus static
-/// profile declarations, refusing case (i). The live
-/// config/BTF/object legs run inside the full decision, and
-/// the runtime-technology leg runs after live binding
-/// clears ([`lifetimes_runtime_decision`]), so binding
-/// failures keep precedence over the runtime refusal.
-pub(crate) fn lifetimes_pre_decision(
-    caps: &[String],
-    kernel: &KernelInfo,
-    profiles: &[Profile],
-    explicit: &str,
-    has_explicit: bool,
-) -> Option<RunResult> {
-    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
-        return None;
-    }
-    let refused = |diagnostic: String, fix: String, code: &str| RunResult {
-        exit_code: EXIT_REFUSAL,
-        end_reason: String::new(),
-        outcome: String::new(),
-        diagnostic,
-        fix,
-        code: code.to_string(),
-        unknown: false,
-        trusted: true,
-    };
-    if has_explicit {
-        let doc = match resolve_explicit_doc(explicit, profiles, kernel) {
-            Ok(doc) => doc,
-            Err(diagnostic) => {
-                return Some(refused(
-                    diagnostic,
-                    String::new(),
-                    LIFETIMES_PROFILE_NOT_ADMITTED,
-                ));
-            }
-        };
-        let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
-        let gap = selection_gap(&doc, &single);
-        let gap = if gap.is_empty() {
-            tracing_gap(&doc, &single)
-        } else {
-            gap
-        };
-        if !gap.is_empty() {
-            let fix = OWN_CHOICE.to_string();
-            return Some(refused(gap, fix, LIFETIMES_PROFILE_NOT_ADMITTED));
-        }
-    } else {
-        let bound = profiles
-            .iter()
-            .filter(|doc| covers(kernel, doc) && lifetimes_default_doc(doc))
-            .any(|doc| !lifetimes_gap(doc, caps));
-        if !bound {
-            return Some(refused(
-                format!(
-                    "capability {} has no profile whose hooks this kernel has",
-                    CAP_OBJECT_LIFETIMES
-                ),
-                String::new(),
-                LIFETIMES_PROFILE_NOT_ADMITTED,
-            ));
-        }
-    }
-    None
-}
-
-/// Lifetimes runtime-technology decision, refusing case
-/// (ii). Runs after the full decision clears live binding,
-/// so a binding failure refuses case (i) before the runtime
-/// leg is ever judged. The runtime leg judges first, then
-/// the topology leg.
-pub(crate) fn lifetimes_runtime_decision(
-    guest: &GuestInfo,
-    hyperv: &HypervInfo,
-    required_technology: &str,
-    required_topology: &str,
-) -> Option<RunResult> {
-    if required_technology.is_empty() {
-        return Some(RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "no runtime technology is declared by the profile".to_string(),
-            fix: "select a lifetimes profile that declares its runtime technology".to_string(),
-            code: LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND.to_string(),
-            unknown: false,
-            trusted: true,
-        });
-    }
-    if !lifetimes_runtime_ok(&guest.tech, &guest.conflict, required_technology) {
-        // The SNP strings are exact history; TDX mirrors
-        // them. The parser closes the technology, so the
-        // fallback arm is unreachable defense.
-        let (diagnostic, fix) = match required_technology {
-            "snp" => {
-                let found = match guest.tech.as_str() {
-                    "" | "unknown" => "unknown",
-                    tech => tech,
-                };
-                let fix = if found == "unknown" {
-                    unknown_guest_fix(guest, hyperv)
-                } else {
-                    "run inside an SEV-SNP guest".to_string()
-                };
-                (
-                    format!("needs an identified SEV-SNP guest (found: {found})"),
-                    fix,
-                )
-            }
-            "tdx" => (
-                "tdx runtime evidence is not bound by the profile".to_string(),
-                if guest.tech == "unknown" {
-                    unknown_guest_fix(guest, hyperv)
-                } else {
-                    "run inside a TDX guest with the TDX lifetimes profile".to_string()
-                },
-            ),
-            other => (
-                format!("{other} runtime evidence is not bound by the profile"),
-                format!("run inside a {other} guest with the {other} lifetimes profile"),
-            ),
-        };
-        return Some(RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic,
-            fix,
-            code: LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND.to_string(),
-            unknown: false,
-            trusted: true,
-        });
-    }
-    if !topology_matches(required_topology, hyperv) {
-        // The diagnostic is always the peer leg's; the fix
-        // follows the required topology. The declared
-        // topology is parser-closed on new documents and
-        // empty on retained ones, so the fallback arm is
-        // unreachable defense.
-        let fix = match required_topology {
-            "hyperv-paravisor" => {
-                "run inside a Hyper-V guest whose paravisor topology is bound by the profile"
-                    .to_string()
-            }
-            "hyperv-host" => {
-                "run inside a Hyper-V guest whose host topology is bound by the profile".to_string()
-            }
-            _ => "run outside Hyper-V or select a Hyper-V lifetimes profile".to_string(),
-        };
-        let fix = if hyperv.conflict.is_empty() {
-            fix
-        } else {
-            hyperv.conflict.clone()
-        };
-        return Some(RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "peer topology is not bound by the profile".to_string(),
-            fix,
-            code: LIFETIMES_PEER_TOPOLOGY_NOT_BOUND.to_string(),
-            unknown: false,
-            trusted: true,
-        });
-    }
-    None
-}
-
-/// True when a default selection may bind the lifetimes leg to `doc`: a
-/// validated document, or the packaged SNP document, whose hooks the
-/// running kernel's checks then decide.
-fn lifetimes_default_doc(doc: &Profile) -> bool {
-    doc.status == "validated" || doc.profile_id == LIFETIMES_RETAINED_SNP_ID
-}
-
-/// One unreadable-gate refusal: unknown, never admitted.
-fn refuse_gate_unreadable(detail: String) -> ScanDecision {
-    let mut out = refuse_scan(format!("kernel gate unreadable: {detail}"));
-    out.refusal_unknown = true;
-    out
-}
-
-/// True when the doc can only take the live path.
-///
-/// Reference docs (any status but validated) whose
-/// narrow note is unusable - the source carries no
-/// note or the note fails to parse - never bind
-/// exactly; they verify live interfaces instead.
-/// Docs with a parseable note never take the live
-/// path.
-fn live_doc(doc: &Profile) -> bool {
-    if doc.status == "validated" {
-        return false;
-    }
-    if !doc.identity.source.has_note {
-        return true;
-    }
-    !parse_narrow_note(&doc.identity.source.note).ok
-}
-/// The optional ordinary subprofiles require an explicit standalone
-/// selection and live verification. Neither can be a default fallback.
-fn explicit_ordinary_scope(profile_id: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    match profile_id {
-        DMA_PAGE_PROFILE => Some((
-            CAP_DMA_PATHS,
-            "page/coherent DMA requires standalone dma-paths and live verification",
-            DMA_PROFILE_NOT_ADMITTED,
-        )),
-        _ => None,
-    }
-}
-
-/// Decide admission: scan, object statics, hook, binding.
-///
-/// Explicit mode resolves one doc (id first, then file)
-/// and enforces full binding when bindings exist. Scan
-/// mode tries each covering validated doc in order, then
-/// each covering reference doc against the live host, and
-/// falls back to the first covering doc as partial.
-/// Static object failures refuse
-/// everywhere; identity failures fall through in scan
-/// mode only. Requested extra capabilities need a
-/// supported declaration and
-/// full extended binding; they never fall back to
-/// partial. Reference docs without a usable narrow
-/// note take the live path instead: their tracing
-/// interfaces verify against the live host, and
-/// success admits a candidate carrying measured
-/// identities without exact binding.
-pub fn decide_record(
-    root: &str,
-    kernel: &KernelInfo,
-    profiles: &[Profile],
-    explicit: &str,
-    has_explicit: bool,
-    want_caps: &str,
-) -> ScanDecision {
-    let mut out = ScanDecision::default();
-    let ask = parse_requested_caps(want_caps);
-    if !ask.ok {
-        return refuse_scan(ask.err);
-    }
-    let mut want_lc = false;
-    let mut want_cp = false;
-    // Hookless requests (census-only, mapping-only,
-    // context-only, or combined) admit no attempt hook:
-    // nothing attaches, so tracefs format reads and
-    // offset probes must not gate them.
-    let mut want_attempt_hook = false;
-    for cap in &ask.caps {
-        if cap == CAP_MAPPING_LIFECYCLE {
-            want_lc = true;
-        }
-        if cap == CAP_COPY_ACTUAL {
-            want_cp = true;
-        }
-        if cap == CAP_ATTEMPT_TRACE {
-            want_attempt_hook = true;
-        }
-    }
-    // Lifetimes selections refuse live-binding failures
-    // like the service channels: the legacy partial fallback
-    // never admits an unbound lifetimes leg.
-    let want_lifetimes = ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES);
-    let want_dma = ask.caps.iter().any(|cap| cap == CAP_DMA_PATHS);
-    let want_extra = want_lc || want_cp || want_lifetimes || want_dma;
-    let mut selected = ask.caps[0].clone();
-    for cap in ask.caps.iter().skip(1) {
-        selected = selected + "," + cap;
-    }
-    let mut candidates: Vec<Profile> = Vec::new();
-    let want_explicit = has_explicit;
-    if want_explicit {
-        match resolve_explicit_doc(explicit, profiles, kernel) {
-            Ok(doc) => {
-                if let Some((capability, reason, code)) = explicit_ordinary_scope(&doc.profile_id)
-                    && (ask.caps.as_slice() != [capability]
-                        || doc.status != "reference-unvalidated"
-                        || !live_doc(&doc))
-                {
-                    let mut out = refuse_scan_code(reason.to_string(), code);
-                    out.fix = if ask.caps.as_slice() == [capability] {
-                        OWN_CHOICE.to_string()
-                    } else {
-                        format!("with this profile, ask only for {capability}; {OWN_CHOICE}")
-                    };
-                    return out;
-                }
-                candidates.push(doc);
-            }
-            Err(diagnostic) => return refuse_scan(diagnostic),
-        }
-    } else {
-        for p in profiles {
-            // Reduced scopes are never automatic fallbacks, even in an
-            // external manifest that deliberately lists them.
-            if explicit_ordinary_scope(&p.profile_id).is_none() && covers(kernel, p) {
-                candidates.push(p.clone());
-            }
-        }
-        if candidates.is_empty() {
-            return refuse_scan("no profile covers this kernel".to_string());
-        }
-    }
-    let elf = object::ATTEMPT.to_vec();
-    let sha = sha256_hex(&elf);
-    let ring = i64::from(ring_bytes(Channel::Attempt));
-    let gate_reader = match open_evidence_reader(root) {
-        Ok(reader) => reader,
-        Err(e) => return refuse_gate_unreadable(e.to_string()),
-    };
-    // Privilege-independent selection refuses before the
-    // kernel gate. Hook format reads, live checks, and
-    // bindings all run after it.
-    if ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
-        // Explicit docs bind the leg on their declarations;
-        // default scans bind it through a validated document or
-        // the packaged SNP document. Either way the refusal keeps
-        // the binding code, whatever the privilege.
-        let bound = if want_explicit {
-            candidates.iter().any(|doc| !lifetimes_gap(doc, &ask.caps))
-        } else {
-            candidates
-                .iter()
-                .any(|doc| lifetimes_default_doc(doc) && !lifetimes_gap(doc, &ask.caps))
-        };
-        if !bound {
-            let reason = if want_explicit {
-                static_gap(&candidates[0], &ask.caps)
-            } else {
-                format!(
-                    "capability {} has no profile whose hooks this kernel has",
-                    CAP_OBJECT_LIFETIMES
-                )
-            };
-            return refuse_scan_code(reason, LIFETIMES_PROFILE_NOT_ADMITTED);
-        }
-    }
-    if want_explicit {
-        let egap = static_gap(&candidates[0], &ask.caps);
-        if !egap.is_empty() {
-            return refuse_binding(&candidates[0], &ask.caps, egap);
-        }
-    } else if want_extra {
-        let docs: Vec<&Profile> = candidates
-            .iter()
-            .filter(|doc| doc.status == "validated" || live_doc(doc))
-            .collect();
-        if docs.is_empty() {
-            return refuse_scan("no profile satisfies requested capabilities".to_string());
-        }
-        // One doc without a gap goes on to the live checks.
-        if docs
-            .iter()
-            .all(|doc| !static_gap(doc, &ask.caps).is_empty())
-        {
-            let (gap, doc) = scan_gap(&docs, &ask.caps, &detect_environment(&gate_reader));
-            return refuse_binding(doc, &ask.caps, gap);
-        }
-    }
-    let gated = kernel_gate(&gate_reader, &kernel.release, &ask.caps);
-    if !gated.ok {
-        return refuse_scan_gate(&gated);
-    }
-    let mut order: Vec<usize> = Vec::new();
-    let mut order_live: Vec<bool> = Vec::new();
-    if want_explicit {
-        order.push(0);
-        order_live.push(live_doc(&candidates[0]));
-    } else {
-        for (i, candidate) in candidates.iter().enumerate() {
-            if candidate.status == "validated" {
-                order.push(i);
-                order_live.push(false);
-            }
-        }
-        // Default lifetimes binding takes validated documents, then
-        // only the packaged SNP document, checked live.
-        for (i, candidate) in candidates.iter().enumerate() {
-            let checked_live = if want_lifetimes {
-                candidate.status != "validated" && candidate.profile_id == LIFETIMES_RETAINED_SNP_ID
-            } else {
-                live_doc(candidate)
-            };
-            if checked_live {
-                order.push(i);
-                order_live.push(true);
-            }
-        }
-    }
-    // Skip verdicts are last-wins like the pool above:
-    // docs that declare the requested caps judge after
-    // docs that omit them, so the packaged SNP doc never
-    // shadows the declaring docs' verdicts. Stable within
-    // each group; success still binds the first doc that
-    // clears, and explicit selection is a single doc.
-    // A doc for another platform judges after all of them, and its
-    // verdict never replaces that of a doc for this guest.
-    let env = detect_environment(&gate_reader);
-    let ranks: Vec<u8> = order
-        .iter()
-        .map(|i| scan_rank(&candidates[*i], &ask.caps, &env))
-        .collect();
-    let mut slots: Vec<usize> = (0..order.len()).collect();
-    slots.sort_by_key(|oi| ranks[*oi]);
-    let own_docs = ranks
-        .iter()
-        .filter(|rank| (1..=FOREIGN_RANK).contains(*rank))
-        .count();
-    let first_foreign = ranks.iter().filter(|rank| **rank <= FOREIGN_RANK).count();
-    let order: Vec<usize> = slots.iter().map(|oi| order[*oi]).collect();
-    let order_live: Vec<bool> = slots.iter().map(|oi| order_live[*oi]).collect();
-    let mut skip_reason = String::new();
-    let mut skip_code = "profile".to_string();
-    let mut skip_unknown = false;
-    let mut own_skip = None;
-    for oi in 0..order.len() {
-        if own_docs > 0 && oi == first_foreign {
-            own_skip = Some((skip_reason.clone(), skip_code.clone(), skip_unknown));
-        }
-        let doc = candidates[order[oi]].clone();
-        let gap = selection_gap(&doc, &ask.caps);
-        if !gap.is_empty() {
-            if want_explicit {
-                return refuse_binding(&doc, &ask.caps, gap);
-            }
-            skip_reason = gap;
-            skip_code = binding_skip_code(&doc, &ask.caps);
-            skip_unknown = false;
-            continue;
-        }
-        let tgap = tracing_gap(&doc, &ask.caps);
-        if !tgap.is_empty() {
-            if want_explicit {
-                return refuse_binding(&doc, &ask.caps, tgap);
-            }
-            skip_reason = tgap;
-            skip_code = binding_skip_code(&doc, &ask.caps);
-            skip_unknown = false;
-            continue;
-        }
-        let admitted: Option<AdmittedHook> = if want_attempt_hook {
-            match admit_hook(root, &doc) {
-                Ok(admitted) => Some(admitted),
-                Err(herr) => {
-                    if want_explicit {
-                        return refuse_scan(herr);
-                    }
-                    skip_reason = herr;
-                    skip_code = "profile".to_string();
-                    skip_unknown = false;
-                    continue;
-                }
-            }
-        } else {
-            None
-        };
-        if order_live[oi] {
-            // The lifetimes leg verifies first and alone, so
-            // its live failures refuse case (i) under the
-            // lifetimes code even inside mixed selections;
-            // the dma leg verifies next and alone under the
-            // dma code; the remaining legs keep their
-            // existing codes.
-            let mut lt_caps: Vec<String> = Vec::new();
-            let mut dm_caps: Vec<String> = Vec::new();
-            let mut other_caps: Vec<String> = Vec::new();
-            for cap in &ask.caps {
-                if cap == CAP_OBJECT_LIFETIMES {
-                    lt_caps.push(cap.clone());
-                } else if cap == CAP_DMA_PATHS {
-                    dm_caps.push(cap.clone());
-                } else {
-                    other_caps.push(cap.clone());
-                }
-            }
-            let mut evidence: Vec<String> = Vec::new();
-            if !lt_caps.is_empty() {
-                let lt = verify_live_interfaces(root, &doc, &lt_caps);
-                if !lt.ok {
-                    if want_explicit {
-                        return refuse_named_live(
-                            &format!("live check failed: {}", lt.reason),
-                            LIFETIMES_PROFILE_NOT_ADMITTED,
-                            lt.unknown,
-                        );
-                    }
-                    skip_reason = format!("live check failed: {}", lt.reason);
-                    skip_code = LIFETIMES_PROFILE_NOT_ADMITTED.to_string();
-                    skip_unknown = lt.unknown;
-                    continue;
-                }
-                evidence.extend(lt.evidence);
-            }
-            if !dm_caps.is_empty() {
-                let dm = verify_live_interfaces(root, &doc, &dm_caps);
-                if !dm.ok {
-                    if want_explicit {
-                        return refuse_named_live(
-                            &format!("live check failed: {}", dm.reason),
-                            DMA_PROFILE_NOT_ADMITTED,
-                            dm.unknown,
-                        );
-                    }
-                    skip_reason = format!("live check failed: {}", dm.reason);
-                    skip_code = DMA_PROFILE_NOT_ADMITTED.to_string();
-                    skip_unknown = dm.unknown;
-                    continue;
-                }
-                evidence.extend(dm.evidence);
-            }
-            // An undeclared hookless capability has no interface to verify.
-            other_caps.retain(|cap| !undeclared_hookless(&doc, cap));
-            if !other_caps.is_empty() {
-                let live = verify_live_interfaces(root, &doc, &other_caps);
-                if !live.ok {
-                    if want_explicit {
-                        if want_extra {
-                            return refuse_named_live(
-                                &format!("live check failed: {}", live.reason),
-                                &live.code,
-                                live.unknown,
-                            );
-                        }
-                        out.ok = true;
-                        out.kind = "partial".to_string();
-                        out.reason = format!(
-                            "explicit {} (reference, live check failed: {})",
-                            doc.profile_id,
-                            under_named_profile(&live.reason)
-                        );
-                        out.profile = doc;
-                        apply_hook(&mut out, &admitted);
-                        out.object_sha = sha.clone();
-                        out.ring_bytes = ring;
-                        out.elf = elf.clone();
-                        out.selected_caps = selected.clone();
-                        return out;
-                    }
-                    skip_reason = format!("live check failed: {}", live.reason);
-                    skip_code = live_skip_code(&live.code);
-                    skip_unknown = live.unknown;
-                    continue;
-                }
-                evidence.extend(live.evidence);
-            }
-            out.layout_evidence = evidence;
-            let measured = measure_binding(
-                root,
-                &kernel.release,
-                admitted.as_ref().map(|a| a.raw.as_slice()),
-            );
-            out.ok = true;
-            out.kind = "candidate".to_string();
-            out.reason = if want_attempt_hook || want_extra {
-                format!(
-                    "candidate {}: hooks match this kernel (profile unvalidated)",
-                    doc.profile_id
-                )
-            } else {
-                format!(
-                    "candidate {}: nothing attaches, no hook checked (profile unvalidated)",
-                    doc.profile_id
-                )
-            };
-            out.profile = doc;
-            apply_hook(&mut out, &admitted);
-            out.object_sha = sha.clone();
-            out.ring_bytes = ring;
-            out.elf = elf.clone();
-            out.measured_config = measured.config;
-            out.measured_config_src = measured.config_src;
-            out.measured_btf = measured.btf;
-            out.measured_format = measured.format;
-            out.measured_image = measured.image;
-            out.measured_image_bid = measured.image_bid;
-            out.selected_caps = selected.clone();
-            out.channels = vec![
-                (
-                    "lc".to_string(),
-                    channel_state(want_lc, object::LIFECYCLE, Channel::Lifecycle),
-                ),
-                (
-                    "cp".to_string(),
-                    channel_state(want_cp, object::COPY, Channel::Copy),
-                ),
-            ];
-            return out;
-        }
-        let parsed = parse_narrow_note(&doc.identity.source.note);
-        if !parsed.ok {
-            if want_explicit {
-                if want_extra {
-                    return refuse_scan(format!("binding failed: {}", parsed.message));
-                }
-                // Unparseable bindings are never validated,
-                // whatever the document status claims: without
-                // a parsed note no identity check ran. Both
-                // statuses proceed as unbound partials with
-                // wording that reserves "validated" for
-                // successful binding checks.
-                out.ok = true;
-                out.kind = "partial".to_string();
-                if doc.status == "validated" {
-                    out.reason = format!("explicit {} (unbound, no bindings)", doc.profile_id);
-                } else {
-                    out.reason = format!("explicit {} (reference, no bindings)", doc.profile_id);
-                }
-                out.profile = doc;
-                apply_hook(&mut out, &admitted);
-                out.object_sha = sha.clone();
-                out.ring_bytes = ring;
-                out.elf = elf.clone();
-                out.selected_caps = selected.clone();
-                return out;
-            }
-            skip_reason = format!("binding failed: {}", parsed.message);
-            skip_code = "profile".to_string();
-            skip_unknown = false;
-            continue;
-        }
-        // A named doc with bindings takes a hookless-only request:
-        // nothing attaches, so nothing is bound and the grade says so.
-        if want_explicit && admitted.is_none() && !want_extra {
-            out.ok = true;
-            out.kind = "partial".to_string();
-            out.reason = format!(
-                "explicit {} (nothing attaches, bindings not checked)",
-                doc.profile_id
-            );
-            out.profile = doc;
-            out.object_sha = sha.clone();
-            out.ring_bytes = ring;
-            out.elf = elf.clone();
-            out.selected_caps = selected.clone();
-            return out;
-        }
-        // Binding-checked paths (validated, narrow
-        // note) verify attempt-channel artifacts a hookless
-        // request never admits: without an attempt hook
-        // there is nothing to bind, so the check fails
-        // closed with a hookless reason instead of running
-        // against empty bytes.
-        let bound = match admitted.as_ref() {
-            Some(a) => check_binding(root, &kernel.release, &doc, &a.hook, &a.raw),
-            None => BindingOut {
-                ok: false,
-                reason: "hookless request cannot verify attempt bindings".to_string(),
-                ..Default::default()
-            },
-        };
-        if !bound.ok {
-            if want_explicit {
-                return refuse_scan(format!("binding failed: {}", bound.reason));
-            }
-            skip_reason = format!("binding failed: {}", bound.reason);
-            skip_code = "profile".to_string();
-            skip_unknown = false;
-            continue;
-        }
-        out.ok = true;
-        if doc.status == "validated" {
-            out.kind = "validated".to_string();
-            out.reason = format!("validated {}: bindings hold", doc.profile_id);
-        } else {
-            out.kind = "candidate".to_string();
-            out.reason = format!(
-                "candidate {}: bindings hold (profile unvalidated)",
-                doc.profile_id
-            );
-        }
-        out.profile = doc;
-        apply_hook(&mut out, &admitted);
-        out.object_sha = sha.clone();
-        out.ring_bytes = ring;
-        out.elf = elf.clone();
-        out.measured_config = bound.config;
-        out.measured_config_src = bound.config_src;
-        out.measured_btf = bound.btf;
-        out.measured_format = bound.format;
-        out.measured_image = bound.image;
-        out.measured_image_bid = bound.image_bid;
-        out.selected_caps = selected.clone();
-        out.channels = vec![
-            (
-                "lc".to_string(),
-                channel_state(want_lc, object::LIFECYCLE, Channel::Lifecycle),
-            ),
-            (
-                "cp".to_string(),
-                channel_state(want_cp, object::COPY, Channel::Copy),
-            ),
-        ];
-        return out;
-    }
-    // Scan mode only: explicit always returns inside the loop.
-    if let Some(own) = own_skip {
-        (skip_reason, skip_code, skip_unknown) = own;
-    }
-    if want_extra {
-        if skip_reason.is_empty() {
-            return refuse_scan("no profile satisfies requested capabilities".to_string());
-        }
-        let docs: Vec<&Profile> = order.iter().map(|i| &candidates[*i]).collect();
-        if docs
-            .iter()
-            .all(|doc| !selection_gap(doc, &ask.caps).is_empty())
-        {
-            skip_reason = scan_gap(&docs, &ask.caps, &env).0;
-        }
-        // Default lifetimes binding needs validated
-        // standing: when nothing bound and the leg was
-        // requested by default, the lifetimes leg is
-        // determinative, so the refusal keeps case (i)
-        // with the underlying reason.
-        let code = if want_lifetimes && !want_explicit {
-            LIFETIMES_PROFILE_NOT_ADMITTED.to_string()
-        } else {
-            skip_code
-        };
-        return refuse_scan_live(skip_reason, &code, skip_unknown);
-    }
-    // The fallback skips the in-loop checks, so it takes the
-    // first doc whose declarations and tracing bindings hold, one
-    // for this guest before one for another platform:
-    // never one that marks a hookless capability unsupported or
-    // declares it with hooks that bind nothing. Attempt-trace
-    // never gaps either check (legacy hook selection below),
-    // so its fallback is the first doc.
-    let Some(first) = candidates
-        .iter()
-        .filter(|doc| static_gap(doc, &ask.caps).is_empty())
-        .min_by_key(|doc| guest_known(&env) && !fits_guest(doc, &env))
-        .cloned()
-    else {
-        let docs: Vec<&Profile> = candidates.iter().collect();
-        let (gap, doc) = scan_gap(&docs, &ask.caps, &env);
-        return refuse_binding(doc, &ask.caps, gap);
-    };
-    let admitted: Option<AdmittedHook> = if want_attempt_hook {
-        match admit_hook(root, &first) {
-            Ok(admitted) => Some(admitted),
-            Err(perr) => return refuse_scan(perr),
-        }
-    } else {
-        None
-    };
-    out.ok = true;
-    out.kind = "partial".to_string();
-    let mut had_validated = false;
-    for candidate in &candidates {
-        if candidate.status == "validated" {
-            had_validated = true;
-            break;
-        }
-    }
-    if had_validated {
-        out.reason = format!("partial {}: narrow identity unverified", first.profile_id);
-    } else {
-        out.reason = format!("partial {}: no validated profile", first.profile_id);
-    }
-    out.profile = first;
-    apply_hook(&mut out, &admitted);
-    out.object_sha = sha.clone();
-    out.ring_bytes = ring;
-    out.elf = elf.clone();
-    out.selected_caps = selected.clone();
-    out
-}
-
 /// Live boot id when present and well-formed, else None.
 fn read_boot_id(root: &str) -> Option<String> {
     let mut raw = read_host_file(
@@ -1841,18 +384,6 @@ fn read_boot_id(root: &str) -> Option<String> {
     let text = String::from_utf8(raw).ok()?;
     check_opaque_id(&text).ok()?;
     Some(text)
-}
-
-/// The decision, and where its profile came from. One item: the
-/// session keeps a limited number of them.
-fn decision_item(decision: &ScanDecision) -> EvidenceItem {
-    let doc = &decision.profile;
-    // A long reason must not push the digest over the text limit.
-    let mut text = truncate_text(&decision.reason, 384);
-    if !doc.origin.is_empty() {
-        text += &format!("; profile {} sha256:{}", doc.origin, doc.sha256);
-    }
-    value_item("profile.decision".to_string(), text)
 }
 
 fn value_item(source: String, value: String) -> EvidenceItem {
@@ -1878,25 +409,6 @@ pub fn attempt_loss_evidence(release: &str, check: &LossCheck) -> Vec<EvidenceIt
         });
     }
     out
-}
-
-/// Append one present channel's hash and ring provenance.
-///
-/// Lifecycle and copy channels report the identical pair
-/// (``<name>.object.sha256``, ``<name>.ring.bytes``);
-/// absent channels append nothing.
-fn append_channel_evidence(evidence: &mut Vec<EvidenceItem>, name: &str, channel: &ExtraChannel) {
-    if !channel.present {
-        return;
-    }
-    evidence.push(value_item(
-        format!("{name}.object.sha256"),
-        channel.object_sha.clone(),
-    ));
-    evidence.push(value_item(
-        format!("{name}.ring.bytes"),
-        format!("{}", channel.ring_bytes),
-    ));
 }
 
 /// Append one layout item per checked CO-RE layout line.
@@ -1979,105 +491,122 @@ fn name_full_disk(out: &mut RunResult) {
     }
 }
 
-/// The way out when the named profile lacks a capability or its hooks.
-pub(crate) const OWN_CHOICE: &str = "without --profile, memveil picks a profile itself";
+/// What an admitted request records with.
+struct Admission {
+    sources: Admitted,
+    /// The requested capabilities in order.
+    selected_caps: String,
+    measured: BindingOut,
+}
 
-/// The refusal for a clock that may be shifted, or `None`.
-fn timens_refusal(timens: &TimensOut) -> Option<RunResult> {
-    let (diagnostic, fix) = if !timens.ok {
-        (
-            format!("time namespace unverifiable: {}", timens.message),
-            "run memveil where all of /proc/self can be read, outside a sandbox or container that hides parts of /proc",
-        )
-    } else if timens.offset {
-        (
-            "time namespace offset present: the clock of this process is shifted, so event times would be wrong"
-                .to_string(),
-            "run memveil outside the time namespace",
-        )
+impl Admission {
+    fn has(&self, capability: &str) -> bool {
+        self.sources
+            .iter()
+            .any(|(source, _)| source.capability == capability)
+    }
+}
+
+/// What the recording and `doctor` say about an admitted request.
+pub(crate) fn decision_text(sources: &Admitted) -> &'static str {
+    if sources.is_empty() {
+        "nothing attaches, no hook checked"
     } else {
-        return None;
-    };
-    Some(RunResult {
-        exit_code: EXIT_REFUSAL,
-        end_reason: String::new(),
-        outcome: String::new(),
-        diagnostic,
-        fix: fix.to_string(),
-        code: String::new(),
-        unknown: false,
-        trusted: true,
-    })
+        "checked on this running kernel"
+    }
+}
+
+/// The bytes that describe the tracepoint of the attempts, when they are asked for.
+fn attempt_format(reader: &EvidenceReader, sources: &Admitted) -> Option<Vec<u8>> {
+    let (_, ready) = sources
+        .iter()
+        .find(|(source, _)| source.capability == CAP_ATTEMPT_TRACE)?;
+    let site = ready.hooks.first()?;
+    let name = format!("{}:{}", site.target_a, site.target_b);
+    let path = tracepoint_file(reader, &name, "format");
+    read_evidence(reader, &path, MAX_NARROW_FORMAT_BYTES).ok()
 }
 
 /// Admission evidence of one ordinary run, in capture order.
 fn run_evidence(
-    decision: &ScanDecision,
+    admission: &Admission,
     release: &str,
     guest: &GuestInfo,
     no_timens: bool,
     loss: Option<&LossCheck>,
 ) -> Vec<EvidenceItem> {
     let mut evidence = Vec::new();
-    evidence.push(decision_item(decision));
+    evidence.push(value_item(
+        "profile.decision".to_string(),
+        decision_text(&admission.sources).to_string(),
+    ));
     if no_timens {
         evidence.push(value_item("clock.time_namespace".into(), "absent".into()));
     }
     evidence.push(value_item(
         "object.sha256".to_string(),
-        decision.object_sha.clone(),
+        sha256_hex(object::ATTEMPT),
     ));
     evidence.push(value_item(
         "ring.bytes".to_string(),
-        format!("{}", decision.ring_bytes),
+        ring_bytes(Channel::Attempt).to_string(),
     ));
     evidence.push(value_item(
         "capabilities.selected".to_string(),
-        decision.selected_caps.clone(),
+        admission.selected_caps.clone(),
     ));
     if let Some(check) = loss {
         evidence.extend(attempt_loss_evidence(release, check));
     }
-    for (word, channel) in &decision.channels {
-        append_channel_evidence(&mut evidence, word, channel);
+    for (capability, name, elf, channel) in [
+        (
+            CAP_MAPPING_LIFECYCLE,
+            "lc",
+            object::LIFECYCLE,
+            Channel::Lifecycle,
+        ),
+        (CAP_COPY_ACTUAL, "cp", object::COPY, Channel::Copy),
+    ] {
+        if admission.has(capability) {
+            evidence.push(value_item(format!("{name}.object.sha256"), sha256_hex(elf)));
+            evidence.push(value_item(
+                format!("{name}.ring.bytes"),
+                ring_bytes(channel).to_string(),
+            ));
+        }
     }
-    append_layout_evidence(&mut evidence, &decision.layout_evidence);
-    if release.is_empty() {
-        evidence.push(value_item(
-            "kernel.release".to_string(),
-            "unavailable: release unknown".to_string(),
-        ));
+    let layouts: Vec<String> = admission
+        .sources
+        .iter()
+        .flat_map(|(_, ready)| ready.layouts.clone())
+        .collect();
+    append_layout_evidence(&mut evidence, &layouts);
+    let release = if release.is_empty() {
+        "unavailable: release unknown"
     } else {
-        evidence.push(value_item(
-            "kernel.release".to_string(),
-            release.to_string(),
-        ));
-    }
+        release
+    };
+    evidence.push(value_item(
+        "kernel.release".to_string(),
+        release.to_string(),
+    ));
     evidence.extend(stated_isolation_item(guest));
-    evidence.push(render_provenance(
-        "kernel.build_id",
-        &decision.measured_image_bid,
-    ));
-    evidence.push(render_provenance(
-        "config.sha256",
-        &decision.measured_config,
-    ));
+    let measured = &admission.measured;
+    evidence.push(render_provenance("kernel.build_id", &measured.image_bid));
+    evidence.push(render_provenance("config.sha256", &measured.config));
     let mut config_src = LiveValue {
         state: String::new(),
         value: String::new(),
         detail: String::new(),
     };
-    if !decision.measured_config_src.is_empty() {
+    if !measured.config_src.is_empty() {
         config_src.state = "value".to_string();
-        config_src.value = decision.measured_config_src.clone();
+        config_src.value = measured.config_src.clone();
     }
     evidence.push(render_provenance("config.src", &config_src));
-    evidence.push(render_provenance("btf.sha256", &decision.measured_btf));
-    evidence.push(render_provenance(
-        "format.sha256",
-        &decision.measured_format,
-    ));
-    evidence.push(render_provenance("image.sha256", &decision.measured_image));
+    evidence.push(render_provenance("btf.sha256", &measured.btf));
+    evidence.push(render_provenance("format.sha256", &measured.format));
+    evidence.push(render_provenance("image.sha256", &measured.image));
     evidence
 }
 
@@ -2128,16 +657,23 @@ struct ExposureCells {
     dma: String,
 }
 
+/// What stands in the recorded fields for the id of a profile.
+const RUNNING_KERNEL: &str = "running-kernel";
+
 /// Collector settings for one admitted selection: every channel records
-/// the admitted profile and the platform cell the guest maps to.
+/// the platform cell the guest maps to.
 fn collector_config(
     root: &str,
     opts: &RecordOptions,
-    caps: &[String],
-    decision: &ScanDecision,
+    admission: &Admission,
     cells: ExposureCells,
-    lifetimes_profile: String,
 ) -> CollectorConfig {
+    let has = |capability| admission.has(capability);
+    let offsets = admission
+        .sources
+        .iter()
+        .find_map(|(_, ready)| ready.attempt_offsets());
+    let offset = |field: fn(&OffsetProbe) -> i64| offsets.map_or(-1, field);
     // Live captures sample the default SWIOTLB pool counters at
     // start, periodically, and close; unreadable counters stay
     // in the samples as unavailable halves, never as failed runs.
@@ -2145,20 +681,20 @@ fn collector_config(
         duration_s: opts.duration_s,
         max_events_bytes: opts.max_events_bytes,
         output: opts.output.clone(),
-        profile_id: decision.profile.profile_id.clone(),
-        grade: decision.kind.clone(),
-        off_loc: decision.off_loc,
-        off_size: decision.off_size,
-        off_force: decision.off_force,
-        off_fixed_end: decision.off_fixed_end,
+        profile_id: RUNNING_KERNEL.to_string(),
+        grade: "candidate".to_string(),
+        off_loc: offset(|probe| probe.loc_off),
+        off_size: offset(|probe| probe.size_off),
+        off_force: offset(|probe| probe.force_off),
+        off_fixed_end: offset(|probe| probe.fixed_end),
         has_pool_sample: true,
         pid: std::process::id() as i64,
         has_ring_bytes: true,
-        ring_bytes: decision.ring_bytes as u32,
-        has_lifecycle: decision.channel("lc").present,
-        lifecycle_ring_bytes: decision.channel("lc").ring_bytes as u32,
-        has_copy: decision.channel("cp").present,
-        copy_ring_bytes: decision.channel("cp").ring_bytes as u32,
+        ring_bytes: ring_bytes(Channel::Attempt),
+        has_lifecycle: has(CAP_MAPPING_LIFECYCLE),
+        lifecycle_ring_bytes: ring_bytes(Channel::Lifecycle),
+        has_copy: has(CAP_COPY_ACTUAL),
+        copy_ring_bytes: ring_bytes(Channel::Copy),
         has_device_filter: opts.has_device,
         device_filter: opts.device.clone(),
         strict: opts.strict,
@@ -2177,21 +713,20 @@ fn collector_config(
         direct_map_root: root.to_string(),
         // The same root again: never facts of another guest.
         guest_facts_root: Some(root.to_string()),
-        has_attempt: caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
-        has_lifetimes: caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES),
+        has_attempt: has(CAP_ATTEMPT_TRACE),
+        has_lifetimes: has(CAP_OBJECT_LIFETIMES),
         lifetimes_cell: cells.lifetimes,
-        lifetimes_profile,
-        has_dma: caps.iter().any(|cap| cap == CAP_DMA_PATHS),
+        lifetimes_profile: RUNNING_KERNEL.to_string(),
+        has_dma: has(CAP_DMA_PATHS),
         dma_cell: cells.dma,
-        dma_profile: decision.profile.profile_id.clone(),
+        dma_profile: RUNNING_KERNEL.to_string(),
         ..Default::default()
     }
 }
 
 /// Run admission plus collection; return the raw outcome.
 ///
-/// `root` is the evidence root ("" for the live host) and
-/// `profiles_dir` holds `manifest.txt`. Pre-run
+/// `root` is the evidence root ("" for the live host). Pre-run
 /// refusals return exit 3 with an empty end reason and
 /// the diagnostic unprefixed; the caller adds its verb
 /// prefix. The collector runs only on approval, so
@@ -2212,8 +747,7 @@ fn workload_refusal(reason: &str) -> RunResult {
 /// Admit configured recording and run its bounded capture.
 pub fn run_collector_with<W: WriterSource>(
     root: &str,
-    profiles_dir: &str,
-    mut opts: RecordOptions,
+    opts: RecordOptions,
     writer: &mut W,
 ) -> RunResult {
     let precheck = parse_requested_caps(&opts.capabilities);
@@ -2350,152 +884,33 @@ pub fn run_collector_with<W: WriterSource>(
         &env.hyperv,
     )
     .unwrap_or_default();
-    let profiles = match load_profiles(profiles_dir) {
-        Ok(profiles) => profiles,
-        Err(e) => {
+    let timens = check_timens();
+    let evidence = Evidence {
+        reader: &reader,
+        env: &env,
+        clock: &timens,
+    };
+    let sources = match judge_request(&precheck.caps, &evidence) {
+        Ok(sources) => sources,
+        Err(no) => {
             return RunResult {
                 exit_code: EXIT_REFUSAL,
                 end_reason: String::new(),
                 outcome: String::new(),
-                diagnostic: format!("cannot load profiles: {e}"),
-                fix: String::new(),
-                code: String::new(),
-                unknown: false,
-                trusted: false,
+                diagnostic: no.reason,
+                fix: no.fix,
+                code: no.code,
+                unknown: no.unknown,
+                trusted: true,
             };
         }
     };
-    if opts.has_profile {
-        opts.profile = explicit_profile(profiles_dir, &profiles, &opts.profile);
-    }
-    // The lifetimes static legs run here, before the privileged ordinary gates, refusing
-    // case (i); the live binding legs run inside the full
-    // decision, and the runtime leg runs after live binding
-    // clears — each atomic with no attach or output.
-    if let Some(refusal) = lifetimes_pre_decision(
-        &precheck.caps,
-        &env.kernel,
-        &profiles,
-        &opts.profile,
-        opts.has_profile,
-    ) {
-        return refusal;
-    }
-    let decision = decide_record(
-        root,
-        &env.kernel,
-        &profiles,
-        &opts.profile,
-        opts.has_profile,
-        &opts.capabilities,
-    );
-    if !decision.ok {
-        // Added here only: `doctor` has its own line for each profile code.
-        let lacks = opts.has_profile
-            && decision.fix.is_empty()
-            && decision.refusal.starts_with("capability ");
-        let fix = if lacks {
-            OWN_CHOICE.to_string()
-        } else {
-            decision.fix.clone()
-        };
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: decision.refusal.clone(),
-            fix,
-            code: decision.refusal_code.clone(),
-            unknown: decision.refusal_unknown,
-            trusted: true,
-        };
-    }
-    // The lifetimes layout/object preflight runs after live
-    // binding clears and before the runtime leg and any
-    // loader call: the passive checks move ahead of
-    // admission and startup, and the checked offset carries
-    // into the loader. Any failure refuses case (i).
-    let mut lifetimes_preflight_offset: Option<u64> = None;
-    if precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
-        let preflight = lifetimes_preflight(root);
-        if !preflight.ok {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic: preflight.reason.clone(),
-                fix: String::new(),
-                code: LIFETIMES_PROFILE_NOT_ADMITTED.to_string(),
-                unknown: preflight.unknown,
-                trusted: true,
-            };
-        }
-        lifetimes_preflight_offset = Some(preflight.birth_offset);
-    }
-    // The lifetimes runtime leg judges only after live
-    // binding clears: a binding failure above already
-    // refused case (i), so reaching here with evidence the
-    // selected document does not bind refuses case (ii)
-    // before any loader call. The document judged is the one the
-    // decision bound: one that failed to bind lends nothing.
-    if precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
-        let (technology, topology) = lifetimes_required_binding(&decision.profile);
-        if let Some(refusal) =
-            lifetimes_runtime_decision(&env.guest, &env.hyperv, &technology, &topology)
-        {
-            return refusal;
-        }
-    }
-    // The dma geometry/offset preflight runs after live
-    // binding clears and before any loader call: the
-    // passive checks move ahead of admission and startup,
-    // and the checked offsets carry into the loader. Any
-    // failure refuses under the single dma code. Dma has
-    // no runtime-technology leg: the ordinary host profile
-    // binds the channel wherever live verification passes.
-    let dma_scope = DmaScope::for_profile(&decision.profile.profile_id);
-    let mut dma_preflight_offsets: Option<[u64; DMA_OFFSETS]> = None;
-    if precheck.caps.iter().any(|cap| cap == CAP_DMA_PATHS) {
-        let preflight = dma_preflight(root, dma_scope);
-        if !preflight.ok {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic: preflight.reason.clone(),
-                fix: String::new(),
-                code: DMA_PROFILE_NOT_ADMITTED.to_string(),
-                unknown: preflight.unknown,
-                trusted: true,
-            };
-        }
-        if dma_scope == DmaScope::Full {
-            dma_preflight_offsets = Some(preflight.offsets);
-        }
-    }
-    let timens = check_timens();
-    if let Some(refusal) = timens_refusal(&timens) {
-        return refusal;
-    }
-    // Offset probes gate attempt-channel runs only:
-    // hookless requests admit no hook to probe.
-    if precheck.caps.iter().any(|cap| is_ordinary_capability(cap))
-        && (decision.off_loc < 0
-            || decision.off_size < 0
-            || decision.off_force < 0
-            || decision.off_fixed_end < 0)
-    {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "admission did not probe offsets".to_string(),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: true,
-        };
-    }
+    let format = attempt_format(&reader, &sources);
+    let admission = Admission {
+        sources,
+        selected_caps: precheck.caps.join(","),
+        measured: measure_binding(root, &env.kernel.release, format.as_deref()),
+    };
     let cells = ExposureCells {
         census: census_cell,
         mapping: mapping_cell,
@@ -2503,14 +918,7 @@ pub fn run_collector_with<W: WriterSource>(
         lifetimes: lifetimes_cell,
         dma: dma_cell,
     };
-    let mut cfg = collector_config(
-        root,
-        &opts,
-        &precheck.caps,
-        &decision,
-        cells,
-        decision.profile.profile_id.clone(),
-    );
+    let mut cfg = collector_config(root, &opts, &admission, cells);
     if let Some(boot_id) = read_boot_id(root) {
         cfg.has_boot_id = true;
         cfg.boot_id = boot_id;
@@ -2522,20 +930,21 @@ pub fn run_collector_with<W: WriterSource>(
         cfg.attempt_loss_reason = check.reason();
     }
     cfg.evidence = run_evidence(
-        &decision,
+        &admission,
         &env.kernel.release,
         &env.guest,
         timens.ok && !timens.message.is_empty(),
         loss.as_ref(),
     );
+    // The sites follow with the hand-over below.
     let mut kernel = AyaKernel::with_channels(
-        decision.elf.clone(),
-        &decision.tp_system,
-        &decision.tp_event,
-        decision.channel("lc").elf.clone(),
-        decision.channel("lc").present,
-        decision.channel("cp").elf.clone(),
-        decision.channel("cp").present,
+        object::ATTEMPT.to_vec(),
+        "",
+        "",
+        object::LIFECYCLE.to_vec(),
+        cfg.has_lifecycle,
+        object::COPY.to_vec(),
+        cfg.has_copy,
     );
     kernel.set_guest_encrypted(env.guest.memory_encrypted());
     let mut clock = MonoClock::new();
@@ -2548,16 +957,12 @@ pub fn run_collector_with<W: WriterSource>(
     if want_lifetimes {
         lifetimes.setup_embedded();
     }
-    if want_lifetimes && let Some(offset) = lifetimes_preflight_offset {
-        lifetimes.set_preflighted_offset(offset);
-    }
     let mut dma = NativeDma::new();
     if want_dma {
         dma.setup_embedded();
     }
-    dma.set_scope(dma_scope);
-    if want_dma && let Some(offsets) = dma_preflight_offsets {
-        dma.set_preflighted_offsets(offsets);
+    for (source, ready) in &admission.sources {
+        ready.hand_over(source, &mut kernel, &mut lifetimes, &mut dma);
     }
     let mut out = if want_lifetimes || want_dma {
         collector.run_with(
@@ -2579,11 +984,11 @@ pub fn run_collector_with<W: WriterSource>(
     if is_load_errno_failure(refusal.as_ref()) {
         let fail_ch = load_fail_channel(refusal.as_ref());
         let diag: LoadDiag = if fail_ch == 1 {
-            diagnose_load(&decision.channel("lc").elf, &lifecycle_program_names())
+            diagnose_load(object::LIFECYCLE, &lifecycle_program_names())
         } else if fail_ch == 2 {
-            diagnose_load(&decision.channel("cp").elf, &copy_program_names())
+            diagnose_load(object::COPY, &copy_program_names())
         } else {
-            diagnose_load(&decision.elf, &attempt_program_names())
+            diagnose_load(object::ATTEMPT, &attempt_program_names())
         };
         for line in &diag.lines {
             out.diagnostic += &format!("\n{line}");
@@ -2679,23 +1084,30 @@ pub fn repair_warning_for<W: WriterSource>(output: &str, writer: &W) -> String {
 /// recording, with every optional item of a run that worked.
 #[cfg(test)]
 pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
-    let channel = ExtraChannel {
-        present: true,
-        ..ExtraChannel::default()
-    };
+    use super::judge::{Offsets, Ready};
     let example = crate::platform::test_support::repo_root().join("examples/lifecycle-copy");
     let session = std::fs::read(example.join("session.json")).expect("example");
     let session = crate::model::session::parse_session(&session).expect("parses");
     let layouts = session.evidence.iter().filter(|e| e.source == "kernel BTF");
-    let decision = ScanDecision {
-        reason: "r".repeat(600),
-        profile: load_profiles(crate::platform::built_in_profiles::DIR).expect("loads")[0].clone(),
-        channels: vec![
-            ("lc".to_string(), channel.clone()),
-            ("cp".to_string(), channel),
+    let layouts: Vec<String> = layouts.map(|e| e.interpretation.clone()).collect();
+    let ready = |source, layouts| {
+        let ready = Ready {
+            hooks: Vec::new(),
+            optional: Vec::new(),
+            offsets: Offsets::None,
+            layouts,
+            unrecorded: Vec::new(),
+        };
+        (source, ready)
+    };
+    let admission = Admission {
+        sources: vec![
+            ready(&crate::platform::hooks::ATTEMPT, layouts),
+            ready(&crate::platform::hooks::LIFECYCLE, Vec::new()),
+            ready(&crate::platform::hooks::COPY, Vec::new()),
         ],
-        layout_evidence: layouts.map(|e| e.interpretation.clone()).collect(),
-        ..ScanDecision::default()
+        selected_caps: ORDINARY_CAPABILITIES.join(","),
+        measured: BindingOut::default(),
     };
     let guest = GuestInfo {
         tech: "snp".to_string(),
@@ -2704,7 +1116,7 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
         conflict: String::new(),
     };
     run_evidence(
-        &decision,
+        &admission,
         "7.0.0",
         &guest,
         true,
@@ -2715,11 +1127,9 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
-        is_load_errno_failure, lifetimes_pre_decision, lifetimes_runtime_decision,
-        load_fail_channel, ownership_warning, parse_requested_caps, refusal_fix, render_provenance,
-        repair_warning_for, resolve_explicit_doc, run_collector_with, split_site,
-        stamp_load_refusal_code,
+        RecordOptions, attempt_loss_evidence, is_load_errno_failure, load_fail_channel,
+        ownership_warning, parse_requested_caps, refusal_fix, render_provenance,
+        repair_warning_for, run_collector_with, stamp_load_refusal_code,
     };
     use crate::bpf::session::{Channel, SessionError, format_failed_link, spec_for_program};
     use crate::capture::collector::EXIT_REFUSAL;
@@ -2728,17 +1138,14 @@ mod tests {
     };
     use crate::capture::collector::{Collector, CollectorConfig, EXIT_OK, RunResult};
     use crate::capture::kernel::session_message;
-    use crate::capture::lifetimes::{
-        LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RETAINED_SNP_ID,
-        LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
-    };
+
     use crate::capture::live::WriterSource;
     use crate::capture::loadcheck::parse_load_refusal;
     use crate::cli::report::refusal_stderr_lines;
-    use crate::platform::evidence::KernelInfo;
+
     use crate::platform::narrow::LiveValue;
     use crate::platform::outcome::OpOut;
-    use crate::platform::profiles::load_profiles;
+
     use crate::platform::test_support::{TestDir, repo_root};
 
     fn fixture(path: &str) -> String {
@@ -2764,33 +1171,10 @@ mod tests {
             ..Default::default()
         };
         let mut writer = ScriptWriter::new();
-        let result = run_collector_with("", "", opts, &mut writer);
+        let result = run_collector_with("", opts, &mut writer);
         assert_eq!(result.exit_code, 2);
         assert_eq!(result.diagnostic, "invalid capability selector");
         assert_eq!(writer.creates, 0);
-    }
-
-    #[test]
-    fn decision_evidence_keeps_the_digest_of_the_profile() {
-        let evidence = super::largest_mix_evidence();
-        let text = |source: &str| {
-            let mut found = evidence.iter().filter(|e| e.source == source);
-            let item = found.next().expect(source);
-            assert!(found.next().is_none(), "{source} twice");
-            item.interpretation.clone()
-        };
-        let decision = text("profile.decision");
-        let doc = &load_profiles(crate::platform::built_in_profiles::DIR).expect("loads")[0];
-        let suffix = format!("rrr; profile built-in sha256:{}", doc.sha256);
-        assert!(decision.ends_with(&suffix), "{decision}");
-        assert!(decision.len() <= 512, "{}", decision.len());
-        for (i, item) in evidence.iter().enumerate() {
-            assert!(
-                !evidence[..i].contains(item),
-                "{} repeats",
-                item.interpretation
-            );
-        }
     }
 
     #[test]
@@ -2869,387 +1253,6 @@ mod tests {
         assert!(dma_mixed.ok, "{}", dma_mixed.err);
     }
 
-    fn scan_kernel() -> KernelInfo {
-        KernelInfo {
-            release: "7.0.0-test".to_string(),
-            arch: "x86_64".to_string(),
-        }
-    }
-
-    fn scan_profiles() -> Vec<crate::platform::profiles::Profile> {
-        load_profiles(&fixture("tests/fixtures/scan/profiles")).expect("load profiles")
-    }
-
-    #[test]
-    fn lifetimes_live_binding_failure_refuses_own_code() {
-        // Explicit lifetimes-only admission with a
-        // failing live binding (the fixture BTF carries no
-        // set_memory_* functions) refuses case (i) — never
-        // the legacy partial admission.
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/ok"),
-            &scan_kernel(),
-            &profiles,
-            &fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json"),
-            true,
-            "object-lifetimes",
-        );
-        assert!(!decision.ok, "live failure must refuse");
-        assert_ne!(decision.kind, "partial", "live failure never partial");
-        assert_eq!(decision.refusal_code, LIFETIMES_PROFILE_NOT_ADMITTED);
-        assert!(
-            decision.refusal.contains("live check failed"),
-            "{}",
-            decision.refusal
-        );
-    }
-
-    #[test]
-    fn a_signature_refusal_under_a_named_profile_speaks_of_that_profile() {
-        let id = "linux-x86_64-7.0-reference";
-        let mut text = std::fs::read_to_string(fixture(&format!("profiles/{id}.json")))
-            .expect("packaged doc reads");
-        // Without its second spelling the profile does not fit a 7.3 kernel.
-        let start = text.find("\"signature_alt\"").expect("second spelling");
-        let end = start + text[start..].find("],").expect("end of the list") + 2;
-        text.replace_range(start..end, "");
-        let doc = crate::platform::profiles::parse_profile_bytes(text.as_bytes())
-            .expect("packaged doc parses");
-        let decision = decide_record(
-            &fixture("tests/fixtures/capabilities/kernel-38-73"),
-            &scan_kernel(),
-            &[doc],
-            id,
-            true,
-            "mapping-lifecycle",
-        );
-        assert_eq!(
-            decision.refusal_code, "signature-mismatch",
-            "{}",
-            decision.refusal
-        );
-        let words = "so this source cannot run here with this profile";
-        assert!(decision.refusal.contains(words), "{}", decision.refusal);
-        assert!(decision.fix.contains(words), "{}", decision.fix);
-    }
-
-    #[test]
-    fn a_named_profile_that_lacks_the_capability_names_the_way_out() {
-        let tmp = TestDir::create("memveil-lacks").expect("mkdtemp");
-        // A file of the user's that declares the path without all of its hooks.
-        let page = "linux-x86-64-dma-page-coherent";
-        let text = std::fs::read_to_string(fixture(&format!("profiles/explicit/{page}.json")))
-            .expect("packaged doc reads");
-        let mine = format!("{}/mine.json", tmp.as_str());
-        std::fs::write(&mine, text.replace(page, "mine")).expect("write");
-        let reference = "linux-x86_64-7.0-reference";
-        for (capability, profile) in [
-            ("dma-paths", reference),
-            ("object-lifetimes", reference),
-            ("dma-paths", mine.as_str()),
-        ] {
-            let opts = RecordOptions {
-                output: format!("{}/cap", tmp.as_str()),
-                capabilities: capability.to_string(),
-                profile: profile.to_string(),
-                has_profile: true,
-                ..Default::default()
-            };
-            let out = run_collector_with(
-                &fixture("tests/fixtures/capabilities/kernel-38"),
-                &fixture("profiles"),
-                opts,
-                &mut NullWriter,
-            );
-            assert_eq!(out.exit_code, EXIT_REFUSAL);
-            assert!(
-                out.diagnostic.starts_with("capability "),
-                "{}",
-                out.diagnostic
-            );
-            assert_eq!(
-                out.fix, "without --profile, memveil picks a profile itself",
-                "{}",
-                out.diagnostic
-            );
-        }
-    }
-
-    fn packaged_snp_doc() -> crate::platform::profiles::Profile {
-        let bytes = std::fs::read(fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json"))
-            .expect("packaged doc reads");
-        crate::platform::profiles::parse_profile_bytes(&bytes).expect("packaged doc parses")
-    }
-
-    #[test]
-    fn packaged_snp_doc_routes_both_envelope_variants() {
-        // One packaged document statically routes
-        // the lifetimes capability with and
-        // without legacy channels — the static pre-decision
-        // clears for both selections under explicit choice.
-        use crate::model::exposure::{CAP_ATTEMPT_TRACE, CAP_OBJECT_LIFETIMES};
-        let doc = packaged_snp_doc();
-        let path = fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json");
-        for caps in [
-            vec![CAP_OBJECT_LIFETIMES.to_string()],
-            vec![
-                CAP_ATTEMPT_TRACE.to_string(),
-                CAP_OBJECT_LIFETIMES.to_string(),
-            ],
-        ] {
-            let decision = lifetimes_pre_decision(
-                &caps,
-                &scan_kernel(),
-                std::slice::from_ref(&doc),
-                &path,
-                true,
-            );
-            assert!(decision.is_none(), "variant routes: {caps:?}");
-        }
-    }
-
-    #[test]
-    fn default_lifetimes_binds_the_packaged_snp_document() {
-        // With no profile named, the packaged SNP document binds the leg,
-        // and the running kernel's checks decide; without it nothing does.
-        use crate::model::exposure::CAP_OBJECT_LIFETIMES;
-        let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
-        let caps = vec![CAP_OBJECT_LIFETIMES.to_string()];
-        assert!(lifetimes_pre_decision(&caps, &scan_kernel(), &profiles, "", false).is_none());
-        let others: Vec<crate::platform::profiles::Profile> = profiles
-            .into_iter()
-            .filter(|doc| doc.profile_id != LIFETIMES_RETAINED_SNP_ID)
-            .collect();
-        let refusal =
-            lifetimes_pre_decision(&caps, &scan_kernel(), &others, "", false).expect("refuses");
-        assert_eq!(refusal.code, LIFETIMES_PROFILE_NOT_ADMITTED);
-        assert_eq!(refusal.exit_code, EXIT_REFUSAL);
-    }
-
-    #[test]
-    fn packaged_snp_doc_routes_lifecycle_and_copy_selections() {
-        // The packaged document binds
-        // the legacy mapping-lifecycle and copy-actual
-        // selections from the frozen mixed envelope —
-        // capabilities declared, hooks bound.
-        use super::selection_gap;
-        use crate::model::exposure::{
-            CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
-        };
-        use crate::platform::profiles::tracing_gap;
-        let doc = packaged_snp_doc();
-        for caps in [
-            vec![CAP_MAPPING_LIFECYCLE.to_string()],
-            vec![CAP_COPY_ACTUAL.to_string()],
-            vec![
-                CAP_OBJECT_LIFETIMES.to_string(),
-                CAP_MAPPING_LIFECYCLE.to_string(),
-                CAP_COPY_ACTUAL.to_string(),
-            ],
-        ] {
-            assert!(
-                selection_gap(&doc, &caps).is_empty(),
-                "lc/cp declares: {caps:?}"
-            );
-            assert!(tracing_gap(&doc, &caps).is_empty(), "lc/cp binds: {caps:?}");
-        }
-    }
-
-    #[test]
-    fn default_lc_refusal_unchanged_by_packaged_declarations() {
-        // Characterization (green both
-        // sides by design, not a RED pin): ordinary
-        // selections prepend the attempt leg, so hook
-        // admission gates before live verification and all
-        // three manifest documents fail closed identically
-        // on this fixture. The widened packaged
-        // declarations change no default-lifecycle outcome:
-        // the refusal stays the shared admission failure
-        // with the generic code, never a selection gap.
-        // (Reworks the narrower-doc pin, whose omit
-        // premise the new declarations retire; omitter
-        // precedence stays pinned below with a synthetic
-        // doc, and the new declarations stay RED-pinned by
-        // the routing pins.)
-        let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
-        assert!(
-            profiles
-                .iter()
-                .any(|doc| doc.profile_id == "linux-7.0.14-x86-lifetimes-snp"),
-            "manifest lists the packaged document"
-        );
-        let decision = decide_record(
-            &fixture("tests/fixtures/capabilities/ordinary-7.0"),
-            &scan_kernel(),
-            &profiles,
-            "",
-            false,
-            "mapping-lifecycle",
-        );
-        assert!(!decision.ok, "admission failures refuse");
-        assert!(
-            !decision.refusal.contains("unsupported by"),
-            "{}",
-            decision.refusal
-        );
-        assert_eq!(decision.refusal, "layout: missing field common_type");
-        assert_eq!(decision.refusal_code, "profile");
-    }
-
-    #[test]
-    fn pool_verdict_prefers_declaring_doc_over_narrower_doc() {
-        // Pool verdicts are
-        // last-wins; docs that declare the requested caps
-        // judge after docs that omit them. The packaged SNP
-        // doc now declares the legacy channels, so the
-        // omitter role moves to a synthetic doc (the
-        // partial minus its lifecycle capability) while the
-        // precedence property stays identical.
-        let bytes = std::fs::read(fixture("tests/fixtures/scan/profiles/lc-missing.json"))
-            .expect("partial doc reads");
-        let partial =
-            crate::platform::profiles::parse_profile_bytes(&bytes).expect("partial doc parses");
-        let mut omitter = partial.clone();
-        omitter.profile_id = "pool-omitter".to_string();
-        omitter.caps.retain(|cap| cap.id != "mapping-lifecycle");
-        let profiles = vec![partial, omitter];
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/ok"),
-            &scan_kernel(),
-            &profiles,
-            "",
-            false,
-            "mapping-lifecycle",
-        );
-        assert!(!decision.ok, "all pool docs gap");
-        assert!(
-            !decision.refusal.contains("pool-omitter"),
-            "{}",
-            decision.refusal
-        );
-        assert!(
-            decision.refusal.contains("does not name the hook"),
-            "{}",
-            decision.refusal
-        );
-    }
-
-    #[test]
-    fn manifest_id_selection_binds_snp_doc() {
-        // Explicit ID selection resolves the
-        // packaged document through the manifest-backed
-        // lookup, declaring both envelope variants.
-        let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
-        let doc = resolve_explicit_doc("linux-7.0.14-x86-lifetimes-snp", &profiles, &scan_kernel())
-            .expect("ID resolves");
-        let caps: Vec<String> = doc.caps.iter().map(|cap| cap.id.clone()).collect();
-        assert!(caps.iter().any(|cap| cap == "object-lifetimes"));
-        assert!(caps.iter().any(|cap| cap == "attempt-trace"));
-        // The packaged ID also binds
-        // the legacy envelope selections.
-        assert!(caps.iter().any(|cap| cap == "mapping-lifecycle"));
-        assert!(caps.iter().any(|cap| cap == "copy-actual"));
-    }
-
-    #[test]
-    fn lifetimes_runtime_leg_judges_guest_evidence() {
-        // The runtime leg judges after live
-        // binding clears — direct pin of its guest table.
-        use crate::platform::evidence::{GuestInfo, HypervInfo};
-        let absent = HypervInfo {
-            present: "absent".to_string(),
-            isolation: "unknown".to_string(),
-            paravisor: "unknown".to_string(),
-            asserted: false,
-            isolation_stated: false,
-            conflict: String::new(),
-        };
-        let snp = GuestInfo {
-            tech: "snp".to_string(),
-            signals: Vec::new(),
-            asserted: false,
-            conflict: String::new(),
-        };
-        assert!(lifetimes_runtime_decision(&snp, &absent, "snp", "").is_none());
-        for (tech, conflict) in [
-            ("ordinary", ""),
-            ("unknown", ""),
-            ("snp", "sev-guest and tdx-guest nodes both present"),
-        ] {
-            let guest = GuestInfo {
-                tech: tech.to_string(),
-                signals: Vec::new(),
-                asserted: false,
-                conflict: conflict.to_string(),
-            };
-            let refusal = lifetimes_runtime_decision(&guest, &absent, "snp", "").expect("refuses");
-            assert_eq!(refusal.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
-            assert_eq!(refusal.exit_code, EXIT_REFUSAL);
-            assert_eq!(
-                refusal.diagnostic,
-                format!("needs an identified SEV-SNP guest (found: {tech})")
-            );
-            let fix = if tech == "unknown" {
-                "run as root (sudo) so the guest can be identified"
-            } else {
-                "run inside an SEV-SNP guest"
-            };
-            assert_eq!(refusal.fix, fix);
-        }
-        // Root cannot settle a contradiction: the fix names it.
-        let guest = GuestInfo {
-            tech: "unknown".to_string(),
-            signals: Vec::new(),
-            asserted: false,
-            conflict: "load the sev-guest module".to_string(),
-        };
-        let refusal = lifetimes_runtime_decision(&guest, &absent, "snp", "").expect("refuses");
-        assert_eq!(refusal.fix, "load the sev-guest module");
-        // Unreadable evidence beside it still needs root.
-        let guest = GuestInfo {
-            signals: vec!["sev-vmpl:denied".to_string()],
-            ..guest
-        };
-        let refusal = lifetimes_runtime_decision(&guest, &absent, "snp", "").expect("refuses");
-        assert!(refusal.fix.contains("load the sev-guest module"));
-        assert!(refusal.fix.contains("sudo"), "{}", refusal.fix);
-    }
-
-    #[test]
-    fn stated_hyperv_isolation_admits_no_lifetimes_profile() {
-        use crate::platform::evidence::detect_environment;
-        use crate::platform::reader::open_evidence_reader;
-        for (root, tech) in [
-            ("hyperv-isolated-snp", "snp"),
-            ("hyperv-isolated-tdx", "tdx"),
-        ] {
-            let reader =
-                open_evidence_reader(&fixture(&format!("tests/fixtures/capabilities/{root}")))
-                    .expect("fixture opens");
-            let env = detect_environment(&reader);
-            for topology in ["", "hyperv-paravisor", "hyperv-host"] {
-                let refusal = lifetimes_runtime_decision(&env.guest, &env.hyperv, tech, topology)
-                    .expect("refuses");
-                assert_eq!(refusal.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
-                // Root cannot identify this guest, so sudo is no fix.
-                assert!(!refusal.fix.contains("sudo"), "{}", refusal.fix);
-                assert!(
-                    refusal.fix.contains(&format!("states {tech} isolation")),
-                    "{}",
-                    refusal.fix
-                );
-            }
-            // Kernel-proven technology with a stated paravisor binds none either.
-            let mut proven = env.guest.clone();
-            proven.tech = tech.to_string();
-            assert!(
-                lifetimes_runtime_decision(&proven, &env.hyperv, tech, "hyperv-paravisor")
-                    .is_some()
-            );
-        }
-    }
-
     /// Record hookless sources over one fixture and read the capture back.
     fn hookless_capture(root: &str, name: &str) -> crate::model::session::Session {
         use crate::capture::live::LiveWriter;
@@ -3261,7 +1264,7 @@ mod tests {
             ..Default::default()
         };
         let mut writer = LiveWriter::new();
-        let out = run_collector_with(root, &fixture("profiles"), opts, &mut writer);
+        let out = run_collector_with(root, opts, &mut writer);
         assert_eq!(out.exit_code, EXIT_OK, "{} {}", out.diagnostic, out.fix);
         let bytes = std::fs::read(format!("{}/cap/session.json", tmp.as_str())).expect("session");
         crate::model::session::parse_session(&bytes).expect("parses")
@@ -3321,216 +1324,6 @@ mod tests {
             "snp paravisor=present (stated by the hypervisor, not attested); \
              some guest evidence unreadable"
         );
-    }
-
-    #[test]
-    fn lifetimes_runtime_leg_generalizes_technology_and_topology() {
-        // TDX-required legs admit TDX evidence with the TDX
-        // strings; undeclared legs refuse with the undeclared
-        // strings; Hyper-V documents refuse unknown and
-        // mismatched peers with per-required fixes; standalone
-        // documents refuse Hyper-V-present guests.
-        use crate::capture::lifetimes::LIFETIMES_PEER_TOPOLOGY_NOT_BOUND;
-        use crate::platform::evidence::{GuestInfo, HypervInfo};
-        let guest = |tech: &str| GuestInfo {
-            tech: tech.to_string(),
-            signals: Vec::new(),
-            asserted: false,
-            conflict: String::new(),
-        };
-        let hyperv = |present: &str, paravisor: &str| HypervInfo {
-            present: present.to_string(),
-            isolation: "tdx".to_string(),
-            paravisor: paravisor.to_string(),
-            asserted: true,
-            isolation_stated: false,
-            conflict: String::new(),
-        };
-        let absent = HypervInfo {
-            present: "absent".to_string(),
-            isolation: "unknown".to_string(),
-            paravisor: "unknown".to_string(),
-            asserted: false,
-            isolation_stated: false,
-            conflict: String::new(),
-        };
-        assert!(lifetimes_runtime_decision(&guest("tdx"), &absent, "tdx", "").is_none());
-        let refusal =
-            lifetimes_runtime_decision(&guest("snp"), &absent, "tdx", "").expect("refuses");
-        assert_eq!(refusal.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
-        assert_eq!(
-            refusal.diagnostic,
-            "tdx runtime evidence is not bound by the profile"
-        );
-        assert_eq!(
-            refusal.fix,
-            "run inside a TDX guest with the TDX lifetimes profile"
-        );
-        let refusal = lifetimes_runtime_decision(&guest("tdx"), &absent, "", "").expect("refuses");
-        assert_eq!(
-            refusal.diagnostic,
-            "no runtime technology is declared by the profile"
-        );
-        assert_eq!(
-            refusal.fix,
-            "select a lifetimes profile that declares its runtime technology"
-        );
-        let host = hyperv("present", "absent");
-        assert!(
-            lifetimes_runtime_decision(&guest("tdx"), &host, "tdx", "hyperv-host").is_none(),
-            "matching Hyper-V binding admits"
-        );
-        let unknown = HypervInfo::default();
-        let refusal = lifetimes_runtime_decision(&guest("tdx"), &unknown, "tdx", "hyperv-host")
-            .expect("refuses");
-        assert_eq!(refusal.code, LIFETIMES_PEER_TOPOLOGY_NOT_BOUND);
-        assert_eq!(
-            refusal.diagnostic,
-            "peer topology is not bound by the profile"
-        );
-        assert_eq!(
-            refusal.fix,
-            "run inside a Hyper-V guest whose host topology is bound by the profile"
-        );
-        let refusal = lifetimes_runtime_decision(&guest("tdx"), &host, "tdx", "").expect("refuses");
-        assert_eq!(refusal.code, LIFETIMES_PEER_TOPOLOGY_NOT_BOUND);
-        assert_eq!(
-            refusal.fix,
-            "run outside Hyper-V or select a Hyper-V lifetimes profile"
-        );
-    }
-
-    #[test]
-    fn service_extra_channels_grouped() {
-        // Requested extras verify as artifacts and land
-        // grouped per channel (bytes, hash, ring), never
-        // partial: the decision carries all three objects.
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/ok"),
-            &scan_kernel(),
-            &profiles,
-            &fixture("tests/fixtures/scan/profiles/valid-lc.json"),
-            true,
-            "attempt-trace,mapping-lifecycle,copy-actual",
-        );
-        assert!(decision.ok, "{}", decision.refusal);
-        assert_eq!(decision.kind, "validated");
-        assert_eq!(decision.ring_bytes, 8388608);
-        assert!(decision.channel("lc").present);
-        assert!(decision.channel("cp").present);
-        assert_eq!(decision.channel("lc").ring_bytes, 33554432);
-        assert_eq!(decision.channel("cp").ring_bytes, 33554432);
-        // Hashes bind the exact admitted bytes.
-        assert_eq!(decision.object_sha.len(), 64);
-        assert_eq!(decision.channel("lc").object_sha.len(), 64);
-        assert_eq!(decision.channel("cp").object_sha.len(), 64);
-        assert!(!decision.elf.is_empty());
-        assert!(!decision.channel("lc").elf.is_empty());
-        assert!(!decision.channel("cp").elf.is_empty());
-        assert_eq!(
-            decision.selected_caps,
-            "attempt-trace,mapping-lifecycle,copy-actual"
-        );
-        // The channel map keeps admission order: evidence
-        // lines render lc before cp exactly as before.
-        let words: Vec<&str> = decision
-            .channels
-            .iter()
-            .map(|(word, _)| word.as_str())
-            .collect();
-        assert_eq!(words, vec!["lc", "cp"]);
-        assert!(decision.channel("nope").elf.is_empty());
-        assert!(!decision.channel("nope").present);
-    }
-
-    #[test]
-    fn service_unknown_profile_refuses() {
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/ok"),
-            &scan_kernel(),
-            &profiles,
-            "no-such-profile",
-            true,
-            "",
-        );
-        assert!(!decision.ok);
-        assert!(decision.refusal.contains("unknown --profile"));
-        assert_eq!(decision.refusal_code, "profile");
-    }
-
-    #[test]
-    fn service_bad_caps_refuse() {
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/ok"),
-            &scan_kernel(),
-            &profiles,
-            "",
-            false,
-            "attempt-trace,nope",
-        );
-        assert!(!decision.ok);
-        assert!(decision.refusal.contains("unknown capability"));
-    }
-
-    #[test]
-    fn a_limited_profile_names_what_it_records_and_the_way_out() {
-        let id = "linux-x86-64-dma-page-coherent";
-        let doc = crate::platform::profiles::parse_profile_bytes(
-            &std::fs::read(fixture(&format!("profiles/explicit/{id}.json"))).expect("reads"),
-        )
-        .expect("packaged doc parses");
-        for want in ["attempt-trace", "dma-paths,census"] {
-            let decision = decide_record(
-                &fixture("tests/fixtures/scan/ok"),
-                &scan_kernel(),
-                std::slice::from_ref(&doc),
-                id,
-                true,
-                want,
-            );
-            assert_eq!(decision.refusal_code, "dma_profile_not_admitted", "{want}");
-            assert_eq!(
-                decision.fix,
-                "with this profile, ask only for dma-paths; without --profile, memveil picks a profile itself",
-                "{want}"
-            );
-        }
-    }
-
-    #[test]
-    fn service_no_coverage_refuses() {
-        let profiles = scan_profiles();
-        let kernel = KernelInfo {
-            release: "7.0.0-test".to_string(),
-            arch: "riscv64".to_string(),
-        };
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/ok"),
-            &kernel,
-            &profiles,
-            "",
-            false,
-            "",
-        );
-        assert!(!decision.ok);
-        assert_eq!(decision.refusal, "no profile covers this kernel");
-    }
-
-    #[test]
-    fn split_site_matrix() {
-        assert_eq!(
-            split_site("swiotlb:swiotlb_bounced"),
-            Some(("swiotlb".to_string(), "swiotlb_bounced".to_string()))
-        );
-        assert_eq!(split_site("nosite"), None);
-        assert_eq!(split_site(":evt"), None);
-        assert_eq!(split_site("sys:"), None);
-        assert_eq!(split_site("a:b:c"), None);
-        assert_eq!(split_site("sy-s:evt"), None);
-        assert_eq!(split_site("sys:ev t"), None);
     }
 
     #[test]
@@ -3645,473 +1438,11 @@ mod tests {
             let mut opts = run_opts();
             opts.max_events_bytes = budget;
             let mut writer = NullWriter;
-            let out = run_collector_with("", "", opts, &mut writer);
+            let out = run_collector_with("", opts, &mut writer);
             assert_eq!(out.exit_code, EXIT_REFUSAL);
             assert!(out.diagnostic.contains("budget"));
             assert!(out.trusted);
         }
-    }
-
-    #[test]
-    fn service_run_missing_profiles_refuse() {
-        // The evidence root "" (live host) opens first.
-        let tmp = TestDir::create("memveil-run").expect("mkdtemp");
-        let mut opts = run_opts();
-        opts.profiles_dir = format!("{}/no-profiles", tmp.as_str());
-        let mut writer = NullWriter;
-        let out = run_collector_with("", &opts.profiles_dir.clone(), opts, &mut writer);
-        assert_eq!(out.exit_code, EXIT_REFUSAL);
-        assert!(out.diagnostic.contains("cannot load profiles"));
-        assert!(!out.trusted);
-    }
-
-    #[test]
-    fn service_census_only_skips_tracing_admission() {
-        // Hookless census admits on a host with no
-        // tracefs, no BTF, and no config: nothing
-        // attaches, so the tracing stack must not gate
-        // it. The decision keeps the default empty hook
-        // and an unmeasured format identity.
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/notracing"),
-            &scan_kernel(),
-            &profiles,
-            &fixture("tests/fixtures/scan/profiles/census-ref.json"),
-            true,
-            "census",
-        );
-        assert!(decision.ok, "{}", decision.refusal);
-        assert_eq!(decision.kind, "candidate");
-        assert_eq!(decision.off_loc, -1);
-        assert!(decision.tp_system.is_empty());
-        assert_eq!(decision.measured_format.state, "unmeasured");
-    }
-
-    #[test]
-    fn service_mapping_only_skips_tracing_admission() {
-        // Hookless mapping admits on a host with no
-        // tracefs, no BTF, and no config: the snapshot
-        // reads /proc and sysfs, so the tracing stack
-        // must not gate it.
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/notracing"),
-            &scan_kernel(),
-            &profiles,
-            &fixture("tests/fixtures/scan/profiles/mapping-ref.json"),
-            true,
-            "mapping-inventory",
-        );
-        assert!(decision.ok, "{}", decision.refusal);
-        assert_eq!(decision.kind, "candidate");
-        assert_eq!(decision.off_loc, -1);
-        assert!(decision.tp_system.is_empty());
-        assert_eq!(decision.measured_format.state, "unmeasured");
-    }
-
-    #[test]
-    fn service_context_only_skips_tracing_admission() {
-        // Hookless exposure-context admits on a host
-        // with no tracefs, no BTF, and no config: the
-        // resample reads control files, so the tracing
-        // stack must not gate it.
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/notracing"),
-            &scan_kernel(),
-            &profiles,
-            &fixture("tests/fixtures/scan/profiles/context-ref.json"),
-            true,
-            "exposure-context",
-        );
-        assert!(decision.ok, "{}", decision.refusal);
-        assert_eq!(decision.kind, "candidate");
-        assert_eq!(decision.off_loc, -1);
-        assert!(decision.tp_system.is_empty());
-        assert_eq!(decision.measured_format.state, "unmeasured");
-    }
-
-    #[test]
-    fn service_attempt_still_needs_tracepoint_format() {
-        // The hookless skip is hookless-only:
-        // attempt-trace on the same bare root refuses
-        // naming the unreadable tracepoint format.
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/notracing"),
-            &scan_kernel(),
-            &profiles,
-            &fixture("tests/fixtures/scan/profiles/ref.json"),
-            true,
-            "attempt-trace",
-        );
-        assert!(!decision.ok);
-        assert!(
-            decision.refusal.contains("format unreadable")
-                || decision.refusal.contains("tracepoint")
-                || decision.refusal.contains("tracefs"),
-            "{}",
-            decision.refusal
-        );
-    }
-
-    #[test]
-    fn page_coherent_dma_requires_explicit_standalone_live_admission() {
-        let doc = crate::platform::profiles::parse_profile_bytes(include_bytes!(
-            "../../profiles/explicit/linux-x86-64-dma-page-coherent.json"
-        ))
-        .expect("narrow profile");
-        assert_eq!(doc.profile_id, super::DMA_PAGE_PROFILE);
-        let kernel = scan_kernel();
-        let root = fixture("tests/fixtures/scan/notracing");
-        let decide = |docs: &[crate::platform::profiles::Profile], selector: &str, caps: &str| {
-            decide_record(&root, &kernel, docs, selector, !selector.is_empty(), caps)
-        };
-        let default = decide(std::slice::from_ref(&doc), "", "dma-paths");
-        assert!(!default.ok);
-        assert!(
-            default.refusal.contains("no profile covers"),
-            "{}",
-            default.refusal
-        );
-        let mixed = decide(
-            std::slice::from_ref(&doc),
-            &doc.profile_id,
-            "dma-paths,attempt-trace",
-        );
-        assert!(!mixed.ok);
-        assert!(
-            mixed.refusal.contains("requires standalone dma-paths"),
-            "{}",
-            mixed.refusal
-        );
-        let mut wrong_status = doc.clone();
-        wrong_status.status = "validated".into();
-        let exact_without_live = decide(
-            std::slice::from_ref(&wrong_status),
-            &wrong_status.profile_id,
-            "dma-paths",
-        );
-        assert!(!exact_without_live.ok);
-    }
-
-    #[test]
-    fn hookless_capabilities_need_no_profile() {
-        // Each alone is admitted under a profile that never declared
-        // it, named or not; one that says `unsupported` still refuses.
-        let snp = packaged_snp_doc();
-        let mut denies = snp.clone();
-        denies.profile_id = "denies-hookless".to_string();
-        for cap in super::HOOKLESS_CAPS {
-            assert!(!snp.caps.iter().any(|decl| decl.id == cap), "{cap}");
-            denies
-                .caps
-                .push(crate::platform::profiles::ProfileCapability {
-                    id: cap.to_string(),
-                    status: "unsupported".to_string(),
-                    hooks: Vec::new(),
-                    reason: "synthetic".to_string(),
-                });
-        }
-        let decide = |doc: &crate::platform::profiles::Profile, explicit: bool, cap: &str| {
-            decide_record(
-                &fixture("tests/fixtures/scan/notracing"),
-                &scan_kernel(),
-                std::slice::from_ref(doc),
-                if explicit { &doc.profile_id } else { "" },
-                explicit,
-                cap,
-            )
-        };
-        for cap in super::HOOKLESS_CAPS {
-            for explicit in [false, true] {
-                let decision = decide(&snp, explicit, cap);
-                assert!(decision.ok, "{cap} {explicit}: {}", decision.refusal);
-                assert_eq!(decision.kind, "candidate", "{cap} {explicit}");
-                assert_eq!(decision.profile.profile_id, snp.profile_id);
-                assert_eq!(
-                    decision.reason,
-                    format!(
-                        "candidate {}: nothing attaches, no hook checked (profile unvalidated)",
-                        snp.profile_id
-                    )
-                );
-                let refused = decide(&denies, explicit, cap);
-                assert!(!refused.ok, "{cap} {explicit}");
-                assert_eq!(
-                    refused.refusal,
-                    format!("capability {cap} unsupported by denies-hookless")
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn four_way_rows_name_the_selected_profile_and_platform() {
-        // Every coverage row of the shared-memory selection carries the
-        // SNP profile that admitted it and the SNP cell, although that
-        // profile declares only one of the four.
-        use crate::capture::dma::{DMA_NATIVE_COUNTERS, FixtureDma};
-        use crate::capture::lifetimes::{FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS};
-        use crate::model::exposure::{
-            CAP_CENSUS, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_OBJECT_LIFETIMES,
-        };
-        use crate::platform::evidence::detect_environment;
-        use crate::platform::reader::open_evidence_reader;
-        let root = fixture("tests/fixtures/capabilities/snp-7.0");
-        let env = detect_environment(&open_evidence_reader(&root).expect("root opens"));
-        let caps = parse_requested_caps(super::SHARED_CAPS).caps;
-        let cell = |cap: &str| {
-            super::exposure_cell(&caps, cap, &env.guest, &env.hyperv).expect("cell maps")
-        };
-        let cells = super::ExposureCells {
-            census: cell(CAP_CENSUS),
-            mapping: cell(CAP_MAPPING_INVENTORY),
-            context: cell(CAP_EXPOSURE_CONTEXT),
-            lifetimes: cell(CAP_OBJECT_LIFETIMES),
-            dma: String::new(),
-        };
-        let decision = ScanDecision {
-            ok: true,
-            kind: "candidate".to_string(),
-            profile: packaged_snp_doc(),
-            ..Default::default()
-        };
-        let tmp = TestDir::create("memveil-four-way").expect("scratch");
-        let opts = RecordOptions {
-            duration_s: 1,
-            output: format!("{}/cap", tmp.as_str()),
-            ..Default::default()
-        };
-        let cfg = super::collector_config(
-            &root,
-            &opts,
-            &caps,
-            &decision,
-            cells,
-            LIFETIMES_RETAINED_SNP_ID.to_string(),
-        );
-        let mut clock = ScriptClock::new();
-        clock.add(0);
-        let mut signal = ScriptSignal::new();
-        signal.add("pending");
-        let result = Collector::new(cfg).run_with(
-            &mut ScriptKernel::new(),
-            &mut FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]),
-            &mut FixtureDma::new(Vec::new(), vec![0; DMA_NATIVE_COUNTERS]),
-            &mut clock,
-            &mut signal,
-            &mut ScriptWriter::new(),
-        );
-        assert_eq!(result.exit_code, EXIT_OK, "{}", result.diagnostic);
-        let raw = std::fs::read(format!("{}/cap/session.json", tmp.as_str())).expect("session");
-        let session = crate::model::session::parse_session(&raw).expect("session parses");
-        for cap in &caps {
-            assert!(
-                session
-                    .exposure
-                    .sources
-                    .iter()
-                    .any(|row| row.capability == *cap),
-                "{cap} has a row"
-            );
-        }
-        for row in &session.exposure.sources {
-            assert_eq!(
-                row.profile_id, LIFETIMES_RETAINED_SNP_ID,
-                "{}",
-                row.source_id
-            );
-            assert_eq!(row.platform_cell, "sev-snp", "{}", row.source_id);
-        }
-    }
-
-    #[test]
-    fn hookless_fallback_judges_every_profile() {
-        // The bindings of neither profile hold here. The first says
-        // `unsupported`, so the second takes it; if both say so, the
-        // refusal about all profiles is true.
-        let valid = scan_profiles().remove(0);
-        let mut denies = valid.clone();
-        denies.profile_id = "denies-census".to_string();
-        denies
-            .caps
-            .push(crate::platform::profiles::ProfileCapability {
-                id: "census".to_string(),
-                status: "unsupported".to_string(),
-                hooks: Vec::new(),
-                reason: "synthetic".to_string(),
-            });
-        let decide = |docs: &[crate::platform::profiles::Profile]| {
-            decide_record(
-                &fixture("tests/fixtures/scan/notracing"),
-                &scan_kernel(),
-                docs,
-                "",
-                false,
-                "census",
-            )
-        };
-        let taken = decide(&[denies.clone(), valid.clone()]);
-        assert!(taken.ok, "{}", taken.refusal);
-        assert_eq!(taken.kind, "partial");
-        assert_eq!(taken.profile.profile_id, valid.profile_id);
-        let refused = decide(&[denies.clone(), denies]);
-        assert_eq!(
-            refused.refusal,
-            "capability census unsupported by denies-census"
-        );
-    }
-
-    #[test]
-    fn hookless_selection_prefers_a_declaring_profile() {
-        // Admission without a declaration never takes a recording
-        // away from a profile that declares the capability.
-        let raw = std::fs::read(fixture("tests/fixtures/scan/profiles/census-ref.json"))
-            .expect("read doc");
-        let declares = crate::platform::profiles::parse_profile_bytes(&raw).expect("parse doc");
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/notracing"),
-            &scan_kernel(),
-            &[packaged_snp_doc(), declares.clone()],
-            "",
-            false,
-            "census",
-        );
-        assert!(decision.ok, "{}", decision.refusal);
-        assert_eq!(decision.profile.profile_id, declares.profile_id);
-    }
-
-    #[test]
-    fn service_fallback_admits_undeclared_census() {
-        // The only manifest profile never declared the capability;
-        // it attaches no hook, so the fallback records under it.
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/notracing"),
-            &scan_kernel(),
-            &profiles,
-            "",
-            false,
-            "census",
-        );
-        assert!(decision.ok, "{}", decision.refusal);
-        assert_eq!(decision.kind, "partial");
-        assert_eq!(decision.profile.profile_id, profiles[0].profile_id);
-    }
-
-    #[test]
-    fn service_fallback_admits_undeclared_mapping() {
-        // The only manifest profile never declared the capability;
-        // it attaches no hook, so the fallback records under it.
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/notracing"),
-            &scan_kernel(),
-            &profiles,
-            "",
-            false,
-            "mapping-inventory",
-        );
-        assert!(decision.ok, "{}", decision.refusal);
-        assert_eq!(decision.kind, "partial");
-        assert_eq!(decision.profile.profile_id, profiles[0].profile_id);
-    }
-
-    #[test]
-    fn service_fallback_refuses_hooked_census_doc() {
-        // A doc declaring census with hooks binds nothing
-        // frozen: the in-loop tracing check skips it, and
-        // the fallback must not admit it leniently.
-        let raw = std::fs::read(fixture("tests/fixtures/scan/profiles/census-hooked.json"))
-            .expect("read doc");
-        let doc = crate::platform::profiles::parse_profile_bytes(&raw).expect("parse doc");
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/notracing"),
-            &scan_kernel(),
-            &[doc],
-            "",
-            false,
-            "census",
-        );
-        assert!(!decision.ok);
-        assert!(
-            decision.refusal.contains("is not a function that")
-                || decision.refusal.contains("not a tracing hook"),
-            "{}",
-            decision.refusal
-        );
-    }
-
-    #[test]
-    fn service_fallback_refuses_hooked_mapping_doc() {
-        // A doc declaring mapping-inventory with hooks
-        // binds nothing frozen: the in-loop tracing
-        // check skips it, and the fallback must not
-        // admit it leniently.
-        let raw = std::fs::read(fixture("tests/fixtures/scan/profiles/mapping-hooked.json"))
-            .expect("read doc");
-        let doc = crate::platform::profiles::parse_profile_bytes(&raw).expect("parse doc");
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/notracing"),
-            &scan_kernel(),
-            &[doc],
-            "",
-            false,
-            "mapping-inventory",
-        );
-        assert!(!decision.ok);
-        assert!(
-            decision.refusal.contains("is not a function that")
-                || decision.refusal.contains("not a tracing hook"),
-            "{}",
-            decision.refusal
-        );
-    }
-
-    #[test]
-    fn service_fallback_admits_undeclared_context() {
-        // The only manifest profile never declared the capability;
-        // it attaches no hook, so the fallback records under it.
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/notracing"),
-            &scan_kernel(),
-            &profiles,
-            "",
-            false,
-            "exposure-context",
-        );
-        assert!(decision.ok, "{}", decision.refusal);
-        assert_eq!(decision.kind, "partial");
-        assert_eq!(decision.profile.profile_id, profiles[0].profile_id);
-    }
-
-    #[test]
-    fn service_fallback_refuses_hooked_context_doc() {
-        // A doc declaring exposure-context with hooks
-        // binds nothing frozen: the in-loop tracing
-        // check skips it, and the fallback must not
-        // admit it leniently.
-        let raw = std::fs::read(fixture("tests/fixtures/scan/profiles/context-hooked.json"))
-            .expect("read doc");
-        let doc = crate::platform::profiles::parse_profile_bytes(&raw).expect("parse doc");
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/notracing"),
-            &scan_kernel(),
-            &[doc],
-            "",
-            false,
-            "exposure-context",
-        );
-        assert!(!decision.ok);
-        assert!(
-            decision.refusal.contains("is not a function that")
-                || decision.refusal.contains("not a tracing hook"),
-            "{}",
-            decision.refusal
-        );
     }
 
     #[test]
@@ -4124,7 +1455,6 @@ mod tests {
         let mut writer = NullWriter;
         let out = run_collector_with(
             &fixture("tests/fixtures/capabilities/conflicting-evidence"),
-            "/nonexistent-profiles-dir-xyz",
             opts,
             &mut writer,
         );
@@ -4148,7 +1478,6 @@ mod tests {
         let mut writer = NullWriter;
         let out = run_collector_with(
             &fixture("tests/fixtures/capabilities/conflicting-evidence"),
-            "/nonexistent-profiles-dir-xyz",
             opts,
             &mut writer,
         );
@@ -4173,7 +1502,6 @@ mod tests {
         let mut writer = NullWriter;
         let out = run_collector_with(
             &fixture("tests/fixtures/capabilities/conflicting-evidence"),
-            "/nonexistent-profiles-dir-xyz",
             opts,
             &mut writer,
         );
@@ -4204,7 +1532,6 @@ mod tests {
                 let mut writer = NullWriter;
                 let out = run_collector_with(
                     &fixture(&format!("tests/fixtures/capabilities/{root}")),
-                    "/nonexistent-profiles-dir-xyz",
                     opts,
                     &mut writer,
                 );
@@ -4230,7 +1557,6 @@ mod tests {
             let mut writer = NullWriter;
             let out = run_collector_with(
                 &fixture("tests/fixtures/capabilities/denied-guest-node"),
-                "/nonexistent-profiles-dir-xyz",
                 opts,
                 &mut writer,
             );
@@ -4246,41 +1572,96 @@ mod tests {
     }
 
     #[test]
+    fn an_admitted_request_reaches_the_collector_and_the_recording() {
+        use super::*;
+        let kernel = crate::capture::judge::tests::kernel_like("base");
+        let reader = open_evidence_reader(kernel.as_str()).expect("reader");
+        let env = detect_environment(&reader);
+        let clock = crate::platform::clock::TimensOut {
+            ok: true,
+            offset: false,
+            message: String::new(),
+        };
+        let evidence = Evidence {
+            reader: &reader,
+            env: &env,
+            clock: &clock,
+        };
+        for (caps, copies) in [("all", true), ("attempt-trace", false), ("census", false)] {
+            let caps = parse_requested_caps(caps).caps;
+            let sources = judge_request(&caps, &evidence).expect("runs");
+            let format = attempt_format(&reader, &sources);
+            let admission = Admission {
+                sources,
+                selected_caps: caps.join(","),
+                measured: measure_binding(kernel.as_str(), "7.0.0", format.as_deref()),
+            };
+            let cells = ExposureCells {
+                census: "c".to_string(),
+                mapping: "m".to_string(),
+                context: "x".to_string(),
+                lifetimes: "l".to_string(),
+                dma: "d".to_string(),
+            };
+            let cfg = collector_config("", &run_opts(), &admission, cells);
+            let attempts = caps[0] == CAP_ATTEMPT_TRACE;
+            assert_eq!((cfg.has_attempt, cfg.has_copy), (attempts, copies));
+            assert_eq!(cfg.has_lifecycle, copies);
+            let offsets = [cfg.off_loc, cfg.off_size, cfg.off_force, cfg.off_fixed_end];
+            assert!(
+                offsets.iter().all(|off| (*off > 0) == attempts),
+                "{offsets:?}"
+            );
+            let shown = [&cfg.census_cell, &cfg.mapping_cell, &cfg.context_cell];
+            assert_eq!(shown, ["c", "m", "x"]);
+            assert_eq!((&*cfg.lifetimes_cell, &*cfg.dma_cell), ("l", "d"));
+            let items = run_evidence(&admission, "7.0.0", &env.guest, false, None);
+            let text = |source: &str| {
+                let item = items.iter().find(|item| item.source == source);
+                item.map(|item| item.interpretation.clone())
+            };
+            assert_eq!(text("cp.object.sha256").is_some(), copies);
+            let measured = format.map(|raw| sha256_hex(&raw));
+            assert_eq!(measured.is_some(), attempts);
+            if attempts {
+                assert_eq!(text("format.sha256"), measured);
+                let want = "checked on this running kernel";
+                assert_eq!(text("profile.decision").as_deref(), Some(want));
+            }
+        }
+    }
+
+    #[test]
     fn service_run_denied_node_hookless_caps_pass_the_cell_gate() {
-        // The hookless scanners read no guest type: they pass
-        // the cell gate and stop later, at the missing profiles.
+        // The hookless scanners read no guest type: they pass every
+        // gate and stop later, at the writer that takes nothing.
         for caps in [
             "mapping-inventory",
             "exposure-context",
             "mapping-inventory,exposure-context",
         ] {
             let mut opts = run_opts();
+            opts.duration_s = 1;
             opts.capabilities = caps.to_string();
             let mut writer = NullWriter;
             let out = run_collector_with(
                 &fixture("tests/fixtures/capabilities/denied-guest-node"),
-                "/nonexistent-profiles-dir-xyz",
                 opts,
                 &mut writer,
             );
-            assert_eq!(out.exit_code, EXIT_REFUSAL, "{caps}");
-            assert!(
-                out.diagnostic.contains("cannot load profiles"),
-                "{caps}: {}",
-                out.diagnostic
-            );
+            assert_ne!(out.exit_code, EXIT_REFUSAL, "{caps}: {}", out.diagnostic);
         }
         // Neither does the page-table census, behind the sev flag alone.
         let mut opts = run_opts();
+        opts.duration_s = 1;
         opts.capabilities = "census,mapping-inventory,exposure-context".to_string();
         let out = run_collector_with(
             &fixture("tests/fixtures/gate/cc-sev-nonode"),
-            "/nonexistent-profiles-dir-xyz",
             opts,
             &mut NullWriter,
         );
         assert!(
-            out.diagnostic.contains("cannot load profiles"),
+            !out.diagnostic.contains("platform cell"),
             "{}",
             out.diagnostic
         );
@@ -4290,7 +1671,6 @@ mod tests {
         let mut writer = NullWriter;
         let out = run_collector_with(
             &fixture("tests/fixtures/capabilities/denied-guest-node"),
-            "/nonexistent-profiles-dir-xyz",
             opts,
             &mut writer,
         );
@@ -4350,21 +1730,9 @@ mod tests {
     fn service_run_cannot_open_evidence() {
         let opts = run_opts();
         let mut writer = NullWriter;
-        let out = run_collector_with("/nonexistent-evidence-root-xyz", "", opts, &mut writer);
+        let out = run_collector_with("/nonexistent-evidence-root-xyz", opts, &mut writer);
         assert_eq!(out.exit_code, EXIT_REFUSAL);
         assert!(out.diagnostic.contains("cannot open evidence"));
-        assert!(!out.trusted);
-    }
-
-    #[test]
-    fn service_run_cannot_load_profiles() {
-        let tmp = TestDir::create("memveil-run").expect("mkdtemp");
-        let mut opts = run_opts();
-        opts.profiles_dir = format!("{}/no-profiles", tmp.as_str());
-        let mut writer = NullWriter;
-        let out = run_collector_with("", &opts.profiles_dir.clone(), opts, &mut writer);
-        assert_eq!(out.exit_code, EXIT_REFUSAL);
-        assert!(out.diagnostic.contains("cannot load profiles"));
         assert!(!out.trusted);
     }
 
@@ -4373,25 +1741,6 @@ mod tests {
         // No finalize pin, no sudo: nothing attempted, no warning.
         let writer = NullWriter;
         assert_eq!(repair_warning_for("/tmp/whatever", &writer), "");
-    }
-
-    #[test]
-    fn scan_decision_defaults_unprobed() {
-        let d = ScanDecision::default();
-        assert!(!d.ok);
-        assert_eq!(d.off_loc, -1);
-        assert_eq!(d.off_size, -1);
-        assert_eq!(d.off_force, -1);
-        assert_eq!(d.off_fixed_end, -1);
-        assert!(!d.channel("lc").present);
-        assert!(!d.channel("cp").present);
-    }
-
-    #[test]
-    fn extra_channel_default_absent() {
-        let c = ExtraChannel::default();
-        assert!(!c.present);
-        assert!(c.elf.is_empty());
     }
 
     fn failed_out(message: &str) -> OpOut {

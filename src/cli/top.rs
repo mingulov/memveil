@@ -44,15 +44,13 @@ use crate::capture::run::{
     run_collector_with,
 };
 use crate::capture::tee::{LiveAnalyzer, RefreshSink, TeeWriter};
-use crate::cli::doctor::resolve_profiles_dir;
 use crate::cli::durations::parse_duration_ns_with_millis;
 use crate::cli::record::parse_record_args;
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, MAX_RENDERED_BYTES,
-    PROFILES_LOAD_PREFIX, analysis_error_text, check_rendered_size, exit_for_report,
-    expand_flag_eq, expand_flag_eq_os, parse_limit, parse_limit_bytes, profiles_refused,
-    refusal_stderr_lines, sanitize_diagnostic, write_capture_location, write_stderr,
-    write_stderr_trusted,
+    analysis_error_text, check_rendered_size, exit_for_report, expand_flag_eq, expand_flag_eq_os,
+    parse_limit, parse_limit_bytes, refusal_stderr_lines, sanitize_diagnostic,
+    write_capture_location, write_stderr, write_stderr_trusted,
 };
 use crate::model::event::Event;
 use crate::model::exposure::CAP_MAPPING_LIFECYCLE;
@@ -1401,31 +1399,11 @@ fn finish_live(dir: &str, opts: &TopOptions, shown: usize, capture_exit: i64) ->
 /// replay of that capture. Refusals name their reason on stderr and
 /// create nothing; printed prefixes stand when the run fails.
 pub fn run_top_live(opts: &TopOptions) -> i64 {
-    let profiles_dir = if opts.live.has_profiles_dir {
-        opts.live.profiles_dir.clone()
-    } else {
-        match resolve_profiles_dir("top") {
-            Ok(dir) => dir,
-            Err(e) => {
-                let _ = write_stderr(&format!(
-                    "memveil top: cannot resolve profiles location: {}\n",
-                    sanitize_diagnostic(&e.message)
-                ));
-                return EXIT_REFUSAL;
-            }
-        }
-    };
     let template = live_template(&opts.live.capabilities);
     let sink = StdoutSink::new(opts);
     let mut writer =
         TeeWriter::<StdoutSink, TopLiveAnalyzer>::new(template, opts.interval_ns, sink);
-    let result = run_collector_with("", &profiles_dir, opts.live.clone(), &mut writer);
-    if result.exit_code == EXIT_REFUSAL
-        && result.outcome.is_empty()
-        && result.diagnostic.starts_with(PROFILES_LOAD_PREFIX)
-    {
-        return profiles_refused("top", &profiles_dir, &result.diagnostic);
-    }
+    let result = run_collector_with("", opts.live.clone(), &mut writer);
     if result.outcome == "finalized" {
         // A published capture lands root-owned under sudo; hand it to
         // the invoking user. Warn-only: the capture stands whatever

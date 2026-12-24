@@ -21,14 +21,12 @@ use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGB
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::{
-    MemberNeed, OffsetRefusal, btf_funcs_present, read_btf_func_sig, resolve_btf_type,
-    resolve_member,
+    MemberNeed, OffsetRefusal, btf_funcs_present, resolve_btf_type, resolve_member,
 };
 use crate::platform::hooks::{self, DMA_UNRECORDED};
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
-use crate::platform::profiles::{frozen_sig_matches, read_live_btf};
-use crate::platform::reader::{open_evidence_reader, read_host_file};
+use crate::platform::reader::read_host_file;
 use crate::platform::runtime::object;
 use aya::maps::{Array, Map, MapData, RingBuf};
 use aya::programs::fentry::FEntryLinkId;
@@ -85,8 +83,9 @@ impl DmaScope {
         }
     }
 
-    fn attach_specs(self) -> impl Iterator<Item = AttachSpec> {
-        dma_attach_specs()
+    /// The sites of the admitted programs.
+    fn attach_specs(self, sites: Vec<AttachSpec>) -> impl Iterator<Item = AttachSpec> {
+        sites
             .into_iter()
             .filter(move |spec| self.includes_target(&spec.target_a))
     }
@@ -114,24 +113,6 @@ pub const DMA_PROFILE_NOT_ADMITTED: &str = "dma_profile_not_admitted";
 
 /// Admission control block length in bytes.
 pub const CONTROL_LEN: usize = 48;
-
-/// True when live BTF declares the direct functions as the probe reads them.
-/// The functions that the source always hooks are judged with the source.
-pub(crate) fn phys_hooks_supported(btf: &[u8]) -> bool {
-    let always = |function| hooks::DMA.hooks.iter().any(|h| h.target.name == function);
-    hooks::DMA.optional.iter().all(|hook| {
-        let function = hook.target.name;
-        if always(function) {
-            return true;
-        }
-        let live = read_btf_func_sig(btf, function);
-        let known = hook.target.signatures;
-        live.ok
-            && known
-                .iter()
-                .any(|sig| frozen_sig_matches(&live, sig, function))
-    })
-}
 
 /// DMA entry points this kernel has and the capture does not record.
 /// `phys` tells whether the direct hooks are live.
@@ -541,21 +522,6 @@ pub fn resolve_dma_offsets(data: &[u8]) -> Result<[u64; DMA_OFFSETS], OffsetRefu
     Ok(out)
 }
 
-/// One preflight verdict: the offsets or a typed refusal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreflightVerdict {
-    /// True when the offsets resolved and bind.
-    pub ok: bool,
-    /// Always false: dma preflight never reports unknown.
-    pub unknown: bool,
-    /// Resolved offsets in slot order.
-    pub offsets: [u64; DMA_OFFSETS],
-    /// Entry points of this kernel that no hook will record.
-    pub unrecorded: Vec<String>,
-    /// Refusal reason when not ok.
-    pub reason: String,
-}
-
 /// True when the embedded-style object bytes parse with the
 /// sixteen dma programs, the direct-map group and the nine frozen maps.
 #[cfg(test)]
@@ -592,64 +558,6 @@ fn check_dma_object_geometry(elf: &[u8]) -> bool {
     true
 }
 
-/// Passive preflight under one evidence root: the embedded
-/// object must be present and parse at the frozen
-/// geometry, and the offsets that the probe reads must
-/// resolve from the root BTF. Admission refuses case (i)
-/// on any failure; the resolved offsets carry into the loader.
-pub(crate) fn dma_preflight(root: &str, scope: DmaScope) -> PreflightVerdict {
-    let refused_verdict = |reason: String| PreflightVerdict {
-        ok: false,
-        unknown: false,
-        offsets: [0; DMA_OFFSETS],
-        unrecorded: Vec::new(),
-        reason,
-    };
-    let unknown_verdict = |reason: String| PreflightVerdict {
-        ok: false,
-        unknown: true,
-        offsets: [0; DMA_OFFSETS],
-        unrecorded: Vec::new(),
-        reason,
-    };
-    let reader = match open_evidence_reader(root) {
-        Ok(reader) => reader,
-        Err(e) => return unknown_verdict(format!("dma offsets unavailable: {e}")),
-    };
-    let mut btf = Vec::new();
-    let bread = read_live_btf(&reader, &mut btf);
-    if !bread.ok {
-        if bread.unknown {
-            return unknown_verdict(format!("dma offsets unavailable: {}", bread.reason));
-        }
-        return refused_verdict(format!("dma offsets unavailable: {}", bread.reason));
-    }
-    let phys = scope.wants_phys() && phys_hooks_supported(&btf);
-    let unrecorded = unrecorded_paths(&btf, phys);
-    // The limited program set never reads a queue or virtio member.
-    // Live BTF and every remaining hook signature are still required.
-    if scope == DmaScope::PageCoherent {
-        return PreflightVerdict {
-            ok: true,
-            unknown: false,
-            offsets: [0; DMA_OFFSETS],
-            unrecorded,
-            reason: String::new(),
-        };
-    }
-    match resolve_dma_offsets(&btf) {
-        Ok(offsets) => PreflightVerdict {
-            ok: true,
-            unknown: false,
-            offsets,
-            unrecorded,
-            reason: String::new(),
-        },
-        Err(refusal) if refusal.unknown => unknown_verdict(refusal.reason),
-        Err(refusal) => refused_verdict(refusal.reason),
-    }
-}
-
 /// Native dma source: explicit ELF bytes plus one owned session.
 ///
 /// Native diagnostics never export verifier contents: every failure
@@ -661,11 +569,15 @@ pub struct NativeDma {
     /// Object bytes to load at prepare.
     elf: Vec<u8>,
     /// Checked offsets carried from admission preflight.
-    preflighted_offsets: Option<[u64; DMA_OFFSETS]>,
+    pub(crate) preflighted_offsets: Option<[u64; DMA_OFFSETS]>,
     /// The admitted program set; full is the default.
     scope: DmaScope,
     /// Entry points left unrecorded, known once attached.
     unrecorded: Vec<String>,
+    /// Where the programs attach, in order.
+    pub(crate) sites: Vec<AttachSpec>,
+    /// The direct functions; the kernel may still refuse them.
+    pub(crate) optional: Vec<AttachSpec>,
     /// Owned session while open.
     session: Option<NativeSession>,
 }
@@ -677,6 +589,8 @@ impl NativeDma {
             elf: Vec::new(),
             preflighted_offsets: None,
             scope: DmaScope::Full,
+            sites: dma_attach_specs(),
+            optional: hooks::specs(hooks::DMA.optional),
             unrecorded: Vec::new(),
             session: None,
         }
@@ -694,8 +608,11 @@ impl NativeDma {
         self.preflighted_offsets = Some(offsets);
     }
 
-    pub(crate) fn set_scope(&mut self, scope: DmaScope) {
-        self.scope = scope;
+    /// Attach where the check of the kernel found the hooks.
+    /// The optional group is empty when this kernel lacks a part of it.
+    pub fn set_sites(&mut self, sites: Vec<AttachSpec>, optional: Vec<AttachSpec>) {
+        self.sites = sites;
+        self.optional = optional;
     }
 
     /// Stage the built-in object bytes.
@@ -817,7 +734,7 @@ impl DmaKernel for NativeDma {
             Ok(btf) => btf,
             Err(_) => return refused("dma attach failed"),
         };
-        for spec in self.scope.attach_specs() {
+        for spec in self.scope.attach_specs(self.sites.clone()) {
             match attach_spec(&mut session.bpf, &spec, &live_btf) {
                 Some(link) => session.links.push(link),
                 None => {
@@ -829,11 +746,11 @@ impl DmaKernel for NativeDma {
         // The kernel decides, not its version: distributions backport these
         // functions. A kernel that refuses them keeps the wrappers above.
         let btf = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES).unwrap_or_default();
-        let mut phys = self.scope.wants_phys() && phys_hooks_supported(&btf);
+        let mut phys = self.scope.wants_phys() && !self.optional.is_empty();
         if phys {
             let outer = session.links.len();
-            for spec in hooks::specs(hooks::DMA.optional) {
-                match attach_spec(&mut session.bpf, &spec, &live_btf) {
+            for spec in &self.optional {
+                match attach_spec(&mut session.bpf, spec, &live_btf) {
                     Some(link) => session.links.push(link),
                     None => {
                         phys = false;
@@ -1498,8 +1415,11 @@ mod tests {
     fn page_coherent_loader_has_six_original_ordered_hooks_and_no_queue_or_sg() {
         let scope = DmaScope::for_profile(DMA_PAGE_PROFILE);
         let full = DmaScope::for_profile("linux-7.0.14-x86-dma-ordinary");
-        assert_eq!(full.attach_specs().count(), 16);
-        let admitted: Vec<_> = scope.attach_specs().map(|spec| spec.program).collect();
+        assert_eq!(full.attach_specs(dma_attach_specs()).count(), 16);
+        let admitted: Vec<_> = scope
+            .attach_specs(dma_attach_specs())
+            .map(|spec| spec.program)
+            .collect();
         assert_eq!(
             admitted,
             [
@@ -1606,34 +1526,6 @@ mod tests {
         }
         out.extend_from_slice(&strings);
         out
-    }
-
-    #[test]
-    fn direct_map_support_is_read_from_the_running_kernel() {
-        let both = phys_btf(&["dma_map_phys", "dma_unmap_phys"], true);
-        assert!(phys_hooks_supported(&both));
-        // One side alone would leave maps without releases.
-        assert!(!phys_hooks_supported(&phys_btf(&["dma_map_phys"], true)));
-        assert!(!phys_hooks_supported(&phys_btf(
-            &["dma_map_page_attrs"],
-            true
-        )));
-        // The same names with other types are not the functions the probe reads.
-        assert!(!phys_hooks_supported(&phys_btf(
-            &["dma_unmap_phys", "dma_map_phys_x"],
-            true
-        )));
-        let swapped = phys_btf(&["dma_map_phys", "dma_unmap_phys"], true);
-        let text = String::from_utf8_lossy(&swapped).into_owned();
-        assert!(text.contains("phys_addr_t"));
-        let mut renamed = swapped.clone();
-        let at = renamed
-            .windows(11)
-            .position(|w| w == b"phys_addr_t")
-            .expect("type name present");
-        renamed[at..at + 11].copy_from_slice(b"other_types");
-        assert!(!phys_hooks_supported(&renamed));
-        assert!(!phys_hooks_supported(&[]));
     }
 
     #[test]

@@ -95,7 +95,6 @@ What was asked for:
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `unsupported` | `doctor`: the source cannot be recorded as asked | read the reason beside it |
 | `profile` | `doctor`: no profile fits the request | read the reason beside it |
 | `lifetimes_profile_not_admitted` | object lifetimes are not recorded here | read the reason; try without `--profile` |
 | `dma_profile_not_admitted` | DMA paths are not recorded here | read the reason; where only virtio or scatter/gather is the problem, add `--profile linux-x86-64-dma-page-coherent` |

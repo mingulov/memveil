@@ -7,15 +7,12 @@
 //! output.
 
 use memveil::capture::lifetimes::{
-    LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_preflight,
+    LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
 };
 use memveil::capture::live::LiveWriter;
-use memveil::capture::run::{
-    HOOKLESS_CAPS, RecordOptions, SHARED_CAPS, ScanDecision, decide_record, run_collector_with,
-};
-use memveil::cli::doctor::{DoctorOptions, DoctorReport2, assess_doctor};
-use memveil::platform::evidence::{KernelInfo, detect_environment};
-use memveil::platform::profiles::{load_profiles, parse_profile_bytes};
+use memveil::capture::run::{RecordOptions, SHARED_CAPS, run_collector_with};
+use memveil::cli::doctor::{DoctorCap, DoctorOptions, assess_doctor};
+use memveil::platform::evidence::detect_environment;
 use memveil::platform::reader::open_evidence_reader;
 
 fn repo_root() -> std::path::PathBuf {
@@ -141,7 +138,7 @@ fn fixture_btf_member(offset_bits: Option<i64>) -> Vec<u8> {
 /// clears), so a mixed selection reaches the legacy leg
 /// under test.
 fn packaged_routing_root(tag: &str) -> std::path::PathBuf {
-    let root = snp_good_binding_root(tag, false);
+    let root = snp_good_binding_root(tag, true);
     let site = root.join("sys/kernel/tracing/events/swiotlb/swiotlb_bounced");
     std::fs::create_dir_all(&site).expect("tracepoint site dir");
     let model = repo_root().join(
@@ -149,8 +146,6 @@ fn packaged_routing_root(tag: &str) -> std::path::PathBuf {
     );
     std::fs::copy(model.join("id"), site.join("id")).expect("tracepoint id copies");
     std::fs::copy(model.join("format"), site.join("format")).expect("tracepoint format copies");
-    // No symbol table: the BTF verdict on the swiotlb hooks stands alone.
-    std::fs::remove_file(root.join("proc/kallsyms")).expect("kallsyms removes");
     root
 }
 
@@ -558,32 +553,15 @@ fn passing_runtime_failing_binding_refuses_before_startup() {
     assert_eq!(env.guest.tech, "snp", "fixture runtime passes");
     assert!(env.guest.conflict.is_empty(), "fixture runtime clean");
     let out = guest.parent().expect("scratch parent").join("cap");
-    let doc = repo_root()
-        .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
-        .to_str()
-        .expect("utf-8")
-        .to_string();
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
         capabilities: "object-lifetimes".to_string(),
-        profile: doc,
-        has_profile: true,
         ..Default::default()
     };
     let mut writer = LiveWriter::new();
-    let result = run_collector_with(
-        guest.to_str().expect("utf-8"),
-        repo_root().join("profiles").to_str().expect("utf-8"),
-        opts,
-        &mut writer,
-    );
+    let result = run_collector_with(guest.to_str().expect("utf-8"), opts, &mut writer);
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert_eq!(result.code, LIFETIMES_PROFILE_NOT_ADMITTED);
-    assert!(
-        result.diagnostic.contains("live check failed"),
-        "binding leg refuses: {}",
-        result.diagnostic
-    );
     assert!(!out.exists(), "zero output");
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
@@ -630,52 +608,6 @@ fn ordinary_good_binding_root(tag: &str) -> std::path::PathBuf {
     guest
 }
 
-/// Scratch profiles directory: the packaged set plus a
-/// validated clone of the SNP lifetimes document (same
-/// declarations, validated standing, unparseable note so
-/// it fails binding).
-fn validated_clone_profiles_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("memveil-ltadm-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let profiles = dir.join("profiles");
-    std::fs::create_dir_all(&profiles).expect("profiles dir");
-    copy_tree(&repo_root().join("profiles"), &profiles);
-    let snp = std::fs::read_to_string(profiles.join("linux-7.0.14-x86-lifetimes-snp.json"))
-        .expect("packaged SNP doc reads");
-    let clone = snp
-        .replacen(
-            "\"profile_id\": \"linux-7.0.14-x86-lifetimes-snp\"",
-            "\"profile_id\": \"linux-7.0.14-x86-lifetimes-validated\"",
-            1,
-        )
-        .replacen(
-            "\"status\": \"reference-unvalidated\"",
-            "\"status\": \"validated\"",
-            1,
-        );
-    assert!(
-        clone.contains("linux-7.0.14-x86-lifetimes-validated"),
-        "clone re-identified"
-    );
-    assert!(
-        clone.contains("\"status\": \"validated\""),
-        "clone validated"
-    );
-    std::fs::write(
-        profiles.join("linux-7.0.14-x86-lifetimes-validated.json"),
-        clone,
-    )
-    .expect("clone writes");
-    let manifest = std::fs::read_to_string(profiles.join("manifest.txt")).expect("manifest reads");
-    let sep = if manifest.ends_with('\n') { "" } else { "\n" };
-    std::fs::write(
-        profiles.join("manifest.txt"),
-        format!("{manifest}{sep}linux-7.0.14-x86-lifetimes-validated.json\n"),
-    )
-    .expect("manifest appends");
-    profiles
-}
-
 #[test]
 fn missing_task_member_refuses_binding_before_loader() {
     // Wrapper signatures clear and the
@@ -693,25 +625,13 @@ fn missing_task_member_refuses_binding_before_loader() {
     assert_eq!(env.guest.tech, "snp", "fixture runtime passes");
     assert!(env.guest.conflict.is_empty(), "fixture runtime clean");
     let out = guest.parent().expect("scratch parent").join("cap");
-    let doc = repo_root()
-        .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
-        .to_str()
-        .expect("utf-8")
-        .to_string();
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
         capabilities: "object-lifetimes".to_string(),
-        profile: doc,
-        has_profile: true,
         ..Default::default()
     };
     let mut writer = LiveWriter::new();
-    let result = run_collector_with(
-        guest.to_str().expect("utf-8"),
-        repo_root().join("profiles").to_str().expect("utf-8"),
-        opts,
-        &mut writer,
-    );
+    let result = run_collector_with(guest.to_str().expect("utf-8"), opts, &mut writer);
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert_eq!(result.code, LIFETIMES_PROFILE_NOT_ADMITTED);
     assert!(
@@ -742,25 +662,13 @@ fn unusable_task_member_refuses_binding_before_loader() {
             "{tag}: fixture runtime clean"
         );
         let out = guest.parent().expect("scratch parent").join("cap");
-        let doc = repo_root()
-            .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
-            .to_str()
-            .expect("utf-8")
-            .to_string();
         let opts = RecordOptions {
             output: out.to_str().expect("utf-8").to_string(),
             capabilities: "object-lifetimes".to_string(),
-            profile: doc,
-            has_profile: true,
             ..Default::default()
         };
         let mut writer = LiveWriter::new();
-        let result = run_collector_with(
-            guest.to_str().expect("utf-8"),
-            repo_root().join("profiles").to_str().expect("utf-8"),
-            opts,
-            &mut writer,
-        );
+        let result = run_collector_with(guest.to_str().expect("utf-8"), opts, &mut writer);
         assert_eq!(result.exit_code, 3, "{tag}: {}", result.diagnostic);
         assert_eq!(
             result.code, LIFETIMES_PROFILE_NOT_ADMITTED,
@@ -778,13 +686,8 @@ fn unusable_task_member_refuses_binding_before_loader() {
 }
 
 #[test]
-fn default_lifetimes_falls_back_to_packaged_snp_after_validated_fails() {
-    // A validated document that declares the leg but fails binding
-    // does not end a default selection: the packaged SNP document is
-    // checked next, and on this ordinary guest it refuses on the guest
-    // type, exactly like naming it by id or path.
+fn an_ordinary_guest_with_the_functions_is_refused_for_its_technology() {
     let guest = ordinary_good_binding_root("ordinary-guest");
-    let profiles = validated_clone_profiles_dir("validated-profiles");
     let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
     let env = detect_environment(&reader);
     assert_ne!(env.guest.tech, "snp", "fixture runtime ordinary");
@@ -795,12 +698,7 @@ fn default_lifetimes_falls_back_to_packaged_snp_after_validated_fails() {
         ..Default::default()
     };
     let mut writer = LiveWriter::new();
-    let result = run_collector_with(
-        guest.to_str().expect("utf-8"),
-        profiles.to_str().expect("utf-8"),
-        opts,
-        &mut writer,
-    );
+    let result = run_collector_with(guest.to_str().expect("utf-8"), opts, &mut writer);
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert_eq!(
         result.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
@@ -808,123 +706,43 @@ fn default_lifetimes_falls_back_to_packaged_snp_after_validated_fails() {
         result.diagnostic
     );
     assert!(!out.exists(), "zero output");
-    for (leg, profile) in [
-        ("id", "linux-7.0.14-x86-lifetimes-snp".to_string()),
-        (
-            "path",
-            profiles
-                .join("linux-7.0.14-x86-lifetimes-snp.json")
-                .to_str()
-                .expect("utf-8")
-                .to_string(),
-        ),
-    ] {
-        let out = guest
-            .parent()
-            .expect("scratch parent")
-            .join(format!("cap-{leg}"));
-        let opts = RecordOptions {
-            output: out.to_str().expect("utf-8").to_string(),
-            capabilities: "object-lifetimes".to_string(),
-            profile,
-            has_profile: true,
-            ..Default::default()
-        };
-        let mut writer = LiveWriter::new();
-        let result = run_collector_with(
-            guest.to_str().expect("utf-8"),
-            profiles.to_str().expect("utf-8"),
-            opts,
-            &mut writer,
-        );
-        assert_eq!(result.exit_code, 3, "{leg}: {}", result.diagnostic);
-        assert_eq!(
-            result.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
-            "{leg}: {}",
-            result.diagnostic
-        );
-        assert!(!out.exists(), "{leg}: zero output");
-    }
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-    let _ = std::fs::remove_dir_all(profiles.parent().expect("scratch parent"));
 }
 
 #[test]
-fn packaged_lifecycle_selection_routes_to_live_verdict() {
-    // The packaged SNP document binds
-    // mapping-lifecycle, so an explicit mixed selection
-    // routes past static selection into live verification
-    // (which fails here: the fixture BTF carries no swiotlb
-    // hooks). Pre-declaration code refuses statically with
-    // the generic code instead.
+fn a_lifecycle_that_cannot_run_refuses_the_lifetimes_beside_it() {
+    // The conversions could be read, the bounce buffer could not: one
+    // source that cannot run refuses the request, under its own code.
     let guest = packaged_routing_root("lifecycle-route");
     let out = guest.parent().expect("scratch parent").join("cap");
-    let doc = repo_root()
-        .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
-        .to_str()
-        .expect("utf-8")
-        .to_string();
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
         capabilities: "object-lifetimes,mapping-lifecycle".to_string(),
-        profile: doc,
-        has_profile: true,
         ..Default::default()
     };
     let mut writer = LiveWriter::new();
-    let result = run_collector_with(
-        guest.to_str().expect("utf-8"),
-        repo_root().join("profiles").to_str().expect("utf-8"),
-        opts,
-        &mut writer,
-    );
+    let result = run_collector_with(guest.to_str().expect("utf-8"), opts, &mut writer);
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
-    assert_eq!(result.code, "btf-hook-missing", "{}", result.diagnostic);
-    assert!(
-        result.diagnostic.contains("live check failed"),
-        "live leg judges: {}",
-        result.diagnostic
-    );
+    assert_eq!(result.code, "btf-hook-absent", "{}", result.diagnostic);
     assert!(!out.exists(), "zero output");
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
 
 #[test]
-fn packaged_copy_selection_routes_to_live_verdict() {
-    // The packaged SNP document binds
-    // copy-actual, so an explicit mixed selection routes
-    // past static selection into live verification (which
-    // fails here: the fixture BTF carries no swiotlb
-    // hooks). Pre-declaration code refuses statically with
-    // the generic code instead.
+fn copies_that_cannot_run_refuse_the_lifetimes_beside_them() {
+    // The conversions could be read, the bounce buffer could not: one
+    // source that cannot run refuses the request, under its own code.
     let guest = packaged_routing_root("copy-route");
     let out = guest.parent().expect("scratch parent").join("cap");
-    let doc = repo_root()
-        .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
-        .to_str()
-        .expect("utf-8")
-        .to_string();
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
         capabilities: "object-lifetimes,copy-actual".to_string(),
-        profile: doc,
-        has_profile: true,
         ..Default::default()
     };
     let mut writer = LiveWriter::new();
-    let result = run_collector_with(
-        guest.to_str().expect("utf-8"),
-        repo_root().join("profiles").to_str().expect("utf-8"),
-        opts,
-        &mut writer,
-    );
+    let result = run_collector_with(guest.to_str().expect("utf-8"), opts, &mut writer);
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
-    assert_eq!(result.code, "btf-hook-missing", "{}", result.diagnostic);
-    assert!(
-        result.diagnostic.contains("live check failed"),
-        "live leg judges: {}",
-        result.diagnostic
-    );
+    assert_eq!(result.code, "btf-hook-absent", "{}", result.diagnostic);
     assert!(!out.exists(), "zero output");
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
@@ -950,480 +768,6 @@ fn packaged_binding_root(tag: &str) -> std::path::PathBuf {
     root
 }
 
-/// Run the passive record decision for one packaged
-/// mixed selection against the packaged SNP document: no
-/// load is possible on this path, so success proves the
-/// static declarations plus the live interfaces bind.
-fn decide_packaged(guest: &std::path::Path, caps: &str) -> memveil::capture::run::ScanDecision {
-    let bytes = std::fs::read(repo_root().join("profiles/linux-7.0.14-x86-lifetimes-snp.json"))
-        .expect("packaged doc reads");
-    let doc = parse_profile_bytes(&bytes).expect("packaged doc parses");
-    let kernel = KernelInfo {
-        release: "7.0.0-test".to_string(),
-        arch: "x86_64".to_string(),
-    };
-    let profiles = vec![doc];
-    let doc_path = repo_root()
-        .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
-        .to_str()
-        .expect("utf-8")
-        .to_string();
-    decide_record(
-        guest.to_str().expect("utf-8"),
-        &kernel,
-        &profiles,
-        &doc_path,
-        true,
-        caps,
-    )
-}
-
-#[test]
-fn packaged_lifecycle_selection_binds_passively() {
-    // The packaged lifecycle selection binds through the
-    // passive decision: static declarations route and the
-    // live signature, layout, and tracepoint legs verify
-    // against interfaces the fixture carries, with the
-    // lifetimes preflight clearing beside them. Real
-    // lifecycle recording stays separately gated.
-    let guest = packaged_binding_root("lifecycle-bind");
-    let decision = decide_packaged(&guest, "object-lifetimes,mapping-lifecycle");
-    assert!(decision.ok, "passive binding binds: {}", decision.refusal);
-    assert_eq!(decision.kind, "candidate");
-    assert_eq!(
-        decision.profile.profile_id,
-        "linux-7.0.14-x86-lifetimes-snp"
-    );
-    assert!(
-        decision.reason.contains("hooks match this kernel"),
-        "live legs judge: {}",
-        decision.reason
-    );
-    let preflight = lifetimes_preflight(guest.to_str().expect("utf-8"));
-    assert!(
-        preflight.ok,
-        "lifetimes preflight clears: {}",
-        preflight.reason
-    );
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
-#[test]
-fn packaged_copy_selection_binds_passively() {
-    // The packaged copy selection binds through the
-    // passive decision: static declarations route and the
-    // live signature, layout, and tracepoint legs verify
-    // against interfaces the fixture carries, with the
-    // lifetimes preflight clearing beside them. Real copy
-    // recording stays separately gated.
-    let guest = packaged_binding_root("copy-bind");
-    let decision = decide_packaged(&guest, "object-lifetimes,copy-actual");
-    assert!(decision.ok, "passive binding binds: {}", decision.refusal);
-    assert_eq!(decision.kind, "candidate");
-    assert_eq!(
-        decision.profile.profile_id,
-        "linux-7.0.14-x86-lifetimes-snp"
-    );
-    assert!(
-        decision.reason.contains("hooks match this kernel"),
-        "live legs judge: {}",
-        decision.reason
-    );
-    let preflight = lifetimes_preflight(guest.to_str().expect("utf-8"));
-    assert!(
-        preflight.ok,
-        "lifetimes preflight clears: {}",
-        preflight.reason
-    );
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
-/// Decide one selection with the shipped profiles, as `record` does.
-fn decide_shipped(guest: &std::path::Path, caps: &str, profile: &str) -> ScanDecision {
-    let profiles_dir = repo_root().join("profiles");
-    let profiles_dir = profiles_dir.to_str().expect("utf-8");
-    let kernel = KernelInfo {
-        release: "7.0.0-test".to_string(),
-        arch: "x86_64".to_string(),
-    };
-    decide_record(
-        guest.to_str().expect("utf-8"),
-        &kernel,
-        &load_profiles(profiles_dir).expect("shipped profiles load"),
-        profile,
-        !profile.is_empty(),
-        caps,
-    )
-}
-
-/// Doctor options for one selection with the shipped profiles.
-fn shipped_doctor(guest: &std::path::Path, caps: &str, profile: &str) -> DoctorOptions {
-    DoctorOptions {
-        root: guest.to_str().expect("utf-8").to_string(),
-        profiles_dir: repo_root()
-            .join("profiles")
-            .to_str()
-            .expect("utf-8")
-            .to_string(),
-        profiles_note: String::new(),
-        as_json: false,
-        capabilities: caps.to_string(),
-        profile: profile.to_string(),
-        has_profile: !profile.is_empty(),
-        load_check: false,
-    }
-}
-
-const SNP_PROFILE: &str = "linux-7.0.14-x86-lifetimes-snp";
-
-#[test]
-fn snp_lifetimes_profile_admits_census() {
-    // One recording carries all four: with no profile named and with
-    // the SNP profile named, that profile is the one selected.
-    let guest = packaged_binding_root("shared-caps");
-    for profile in ["", SNP_PROFILE] {
-        let decision = decide_shipped(&guest, SHARED_CAPS, profile);
-        assert!(decision.ok, "{profile:?}: {}", decision.refusal);
-        assert_eq!(decision.kind, "candidate");
-        assert_eq!(decision.profile.profile_id, SNP_PROFILE);
-        for cap in SHARED_CAPS.split(',') {
-            assert!(
-                decision.selected_caps.split(',').any(|got| got == cap),
-                "{cap}: {}",
-                decision.selected_caps
-            );
-        }
-    }
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
-/// Ordinary guest whose kernel files match the `scan-valid` bindings.
-fn bound_guest_root(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("memveil-ltadm-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let guest = dir.join("guest");
-    std::fs::create_dir_all(&guest).expect("guest dir");
-    copy_tree(&repo_root().join("tests/fixtures/scan/ok"), &guest);
-    std::fs::write(
-        guest.join("proc/cpuinfo"),
-        "processor\t: 0\nflags\t\t: fpu vme hypervisor\n",
-    )
-    .expect("cpuinfo");
-    guest
-}
-
-/// Doctor's verdict, profile and rows say what record decided.
-fn assert_agrees(record: &ScanDecision, doctor: &DoctorReport2, leg: &str) {
-    if !record.ok {
-        assert_eq!(doctor.verdict, "unavailable", "{leg}");
-        assert_eq!(
-            doctor.summary,
-            format!("unavailable: {}", record.refusal),
-            "{leg}"
-        );
-        return;
-    }
-    assert_eq!(
-        doctor.verdict, "ready-load-unchecked",
-        "{leg}: {}",
-        doctor.summary
-    );
-    assert_eq!(doctor.profile_id, record.profile.profile_id, "{leg}");
-    for row in &doctor.caps {
-        assert_eq!(
-            row.status, "available-load-unchecked",
-            "{leg} {}: {}",
-            row.id, row.reason
-        );
-        assert_eq!(row.reason, record.reason, "{leg} {}", row.id);
-        if row.id == "census" {
-            let want = format!(
-                "admitted under profile {} ({})",
-                record.profile.profile_id, record.kind
-            );
-            assert!(row.evidence.contains(&want), "{leg}: {:?}", row.evidence);
-        }
-    }
-}
-
-#[test]
-fn doctor_and_record_agree_on_hookless_selections() {
-    // Doctor's whole-set verdict and record's decision admit the same
-    // selections, and doctor's rows name record's profile.
-    let guest = packaged_binding_root("doctor-agrees");
-    let mut selections = vec![
-        SHARED_CAPS.to_string(),
-        "object-lifetimes,dma-paths".to_string(),
-        "census,dma-paths,object-lifetimes".to_string(),
-    ];
-    selections.extend(HOOKLESS_CAPS.iter().map(|cap| cap.to_string()));
-    selections.extend(
-        HOOKLESS_CAPS
-            .iter()
-            .map(|cap| format!("{cap},object-lifetimes")),
-    );
-    for caps in &selections {
-        for profile in ["", SNP_PROFILE] {
-            let record = decide_shipped(&guest, caps, profile);
-            let doctor = assess_doctor(&shipped_doctor(&guest, caps, profile));
-            assert_agrees(&record, &doctor, &format!("{caps} under {profile:?}"));
-        }
-    }
-    // A profile with exact bindings, silent on the three: beside a
-    // bound channel they take its grade, alone nothing is bound.
-    let bound = bound_guest_root("doctor-agrees-bound");
-    let root = bound.to_str().expect("utf-8");
-    let dir = repo_root().join("tests/fixtures/scan/profiles");
-    let dir = dir.to_str().expect("utf-8");
-    let kernel = KernelInfo {
-        release: "7.0.0-test".to_string(),
-        arch: "x86_64".to_string(),
-    };
-    let profiles = load_profiles(dir).expect("scan profiles load");
-    let mut selections = vec![("attempt-trace".to_string(), "validated")];
-    for cap in HOOKLESS_CAPS {
-        selections.push((cap.to_string(), "partial"));
-        selections.push((format!("attempt-trace,{cap}"), "validated"));
-    }
-    selections.push((HOOKLESS_CAPS.join(","), "partial"));
-    for (caps, kind) in &selections {
-        for profile in ["", "scan-valid"] {
-            let record =
-                decide_record(root, &kernel, &profiles, profile, !profile.is_empty(), caps);
-            let leg = format!("{caps} under {profile:?}");
-            assert!(record.ok, "{leg}: {}", record.refusal);
-            assert_eq!(record.kind, *kind, "{leg}: {}", record.reason);
-            let mut opts = shipped_doctor(&bound, caps, profile);
-            opts.profiles_dir = dir.to_string();
-            assert_agrees(&record, &assess_doctor(&opts), &leg);
-        }
-    }
-    let _ = std::fs::remove_dir_all(bound.parent().expect("scratch parent"));
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
-#[test]
-fn refusal_on_snp_never_names_a_tdx_profile() {
-    // A default selection no profile covers names what is missing for
-    // this guest, not the last profile that was tried.
-    let guest = packaged_binding_root("refusal-names");
-    let caps = "object-lifetimes,dma-paths";
-    let want = "capability object-lifetimes unsupported: no usable profile for this guest declares it \
-             together with dma-paths";
-    let out = guest.parent().expect("scratch parent").join("cap");
-    let opts = RecordOptions {
-        output: out.to_str().expect("utf-8").to_string(),
-        capabilities: caps.to_string(),
-        ..Default::default()
-    };
-    let result = run_collector_with(
-        guest.to_str().expect("utf-8"),
-        repo_root().join("profiles").to_str().expect("utf-8"),
-        opts,
-        &mut LiveWriter::new(),
-    );
-    assert_eq!(result.exit_code, 3, "{caps}: {}", result.diagnostic);
-    assert_eq!(result.diagnostic, want, "{caps}");
-    assert!(!out.exists(), "{caps}: zero output");
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
-#[test]
-fn refusal_on_an_unknown_platform_names_no_platform() {
-    // The guest node is denied, as for a user who is not root: the
-    // refusal claims nothing about this guest and names no profile.
-    let guest = packaged_binding_root("refusal-unknown");
-    let meta = guest.join("meta.txt");
-    let text = std::fs::read_to_string(&meta).expect("meta reads");
-    std::fs::write(&meta, format!("{text}denied=/dev/sev-guest\n")).expect("meta writes");
-    let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
-    assert_eq!(detect_environment(&reader).guest.tech, "unknown");
-    let decision = decide_shipped(&guest, "object-lifetimes,dma-paths", "");
-    assert!(!decision.ok);
-    assert_eq!(
-        decision.refusal,
-        "capability dma-paths unsupported: no usable profile declares it together with \
-         object-lifetimes"
-    );
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
-#[test]
-fn refusal_names_no_other_platform_when_a_profile_says_unsupported() {
-    // A TDX profile that marks a capability unsupported is still the
-    // wrong profile to name on an SNP guest.
-    let guest = packaged_binding_root("refusal-declared");
-    let raw = std::fs::read(repo_root().join("profiles/linux-7.0.14-x86-lifetimes-tdx.json"))
-        .expect("TDX doc reads");
-    let mut doc = parse_profile_bytes(&raw).expect("TDX doc parses");
-    for cap in &mut doc.caps {
-        if cap.id == "copy-actual" {
-            cap.status = "unsupported".to_string();
-        }
-    }
-    let decision = decide_record(
-        guest.to_str().expect("utf-8"),
-        &KernelInfo {
-            release: "7.0.0-test".to_string(),
-            arch: "x86_64".to_string(),
-        },
-        &[doc],
-        "",
-        false,
-        "copy-actual",
-    );
-    assert!(!decision.ok);
-    assert_eq!(
-        decision.refusal,
-        "capability copy-actual unsupported: no usable profile for this guest declares it"
-    );
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
-#[test]
-fn doctor_row_stays_unsupported_when_no_profile_declares_it() {
-    // The row's status does not depend on which wording refused it.
-    let guest = packaged_binding_root("doctor-unsupported");
-    let dir = guest.parent().expect("scratch parent").join("profiles");
-    std::fs::create_dir_all(&dir).expect("profiles dir");
-    let name = "linux-7.0.14-x86-lifetimes-snp.json";
-    std::fs::copy(repo_root().join("profiles").join(name), dir.join(name)).expect("doc copies");
-    std::fs::write(dir.join("manifest.txt"), format!("{name}\n")).expect("manifest writes");
-    let mut opts = shipped_doctor(&guest, "dma-paths", "");
-    opts.profiles_dir = dir.to_str().expect("utf-8").to_string();
-    let report = assess_doctor(&opts);
-    assert_eq!(report.verdict, "unavailable");
-    assert_eq!(report.caps[0].status, "unsupported");
-    assert_eq!(report.caps[0].reason_code, "unsupported");
-    assert_eq!(
-        report.caps[0].reason,
-        "capability dma-paths unsupported: no usable profile for this guest declares it"
-    );
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
-#[test]
-fn census_joins_the_dma_selection() {
-    // Selection passes with no profile named: what refuses on this
-    // fixture is the live check, as for the hooked capability alone.
-    let guest = packaged_binding_root("hooked-mixes");
-    let hooked = "dma-paths";
-    let alone = decide_shipped(&guest, hooked, "");
-    let mixed = decide_shipped(&guest, &format!("census,{hooked}"), "");
-    assert!(
-        alone.refusal.starts_with("live check failed: "),
-        "{hooked}: {}",
-        alone.refusal
-    );
-    assert_eq!(mixed.refusal, alone.refusal, "{hooked}");
-    assert_eq!(mixed.refusal_code, alone.refusal_code, "{hooked}");
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
-/// One shipped profile, parsed.
-fn shipped_doc(name: &str) -> memveil::platform::profiles::Profile {
-    let raw = std::fs::read(repo_root().join("profiles").join(name)).expect("doc reads");
-    parse_profile_bytes(&raw).expect("doc parses")
-}
-
-#[test]
-fn a_profile_that_fits_the_guest_goes_before_one_that_does_not() {
-    // The TDX profile is listed first and its hooks exist here too: on an
-    // SNP guest the SNP profile is taken, by the scan and by the fallback.
-    let guest = packaged_binding_root("fits-first");
-    let kernel = KernelInfo {
-        release: "7.0.0-test".to_string(),
-        arch: "x86_64".to_string(),
-    };
-    let decide = |docs: &[memveil::platform::profiles::Profile], caps: &str| {
-        let decision = decide_record(
-            guest.to_str().expect("utf-8"),
-            &kernel,
-            docs,
-            "",
-            false,
-            caps,
-        );
-        assert!(decision.ok, "{caps}: {}", decision.refusal);
-        decision
-    };
-    let mut docs = [
-        shipped_doc("linux-7.0.14-x86-lifetimes-tdx.json"),
-        shipped_doc("linux-7.0.14-x86-lifetimes-snp.json"),
-    ];
-    let scanned = decide(&docs, "copy-actual");
-    assert_eq!(scanned.kind, "candidate", "{}", scanned.reason);
-    assert_eq!(scanned.profile.profile_id, SNP_PROFILE);
-    // A usable note takes both off the live checks: only the fallback is left.
-    let noted = std::fs::read(repo_root().join("tests/fixtures/scan/profiles/valid-lc.json"))
-        .expect("noted doc reads");
-    let noted = parse_profile_bytes(&noted).expect("noted doc parses");
-    for doc in &mut docs {
-        doc.identity.source.has_note = true;
-        doc.identity.source.note = noted.identity.source.note.clone();
-    }
-    let fallback = decide(&docs, "attempt-trace");
-    assert_eq!(fallback.kind, "partial", "{}", fallback.reason);
-    assert_eq!(fallback.profile.profile_id, SNP_PROFILE);
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
-#[test]
-fn a_validated_profile_that_fails_to_bind_lends_nothing() {
-    // The validated TDX document declares the leg but cannot bind. The
-    // packaged SNP document is taken, so its platform is the one required.
-    let guest = packaged_binding_root("validated-fails");
-    let dir = guest.parent().expect("scratch parent").join("profiles");
-    std::fs::create_dir_all(&dir).expect("profiles dir");
-    let (snp, tdx) = (
-        "linux-7.0.14-x86-lifetimes-snp.json",
-        "linux-7.0.14-x86-lifetimes-tdx.json",
-    );
-    std::fs::copy(repo_root().join("profiles").join(snp), dir.join(snp)).expect("doc copies");
-    let text = std::fs::read_to_string(repo_root().join("profiles").join(tdx)).expect("doc reads");
-    let validated = text.replacen("\"reference-unvalidated\"", "\"validated\"", 1);
-    assert_ne!(validated, text);
-    std::fs::write(dir.join(tdx), validated).expect("doc writes");
-    std::fs::write(dir.join("manifest.txt"), format!("{tdx}\n{snp}\n")).expect("manifest writes");
-    let mut opts = shipped_doctor(&guest, "object-lifetimes", "");
-    opts.profiles_dir = dir.to_str().expect("utf-8").to_string();
-    let report = assess_doctor(&opts);
-    let row = &report.caps[0];
-    assert_eq!(row.status, "available-load-unchecked", "{}", row.reason);
-    assert!(row.reason.contains(SNP_PROFILE), "{}", row.reason);
-    assert_eq!(report.verdict, "ready-load-unchecked", "{}", report.summary);
-    assert_eq!(report.profile_id, SNP_PROFILE);
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
-#[test]
-fn a_refusal_gives_the_reason_of_the_profile_for_this_guest() {
-    // Neither can record copies here: the SNP profile for lack of a usable
-    // binding, the TDX profile for lack of the hook. The first one counts.
-    let guest = packaged_routing_root("own-verdict");
-    let mut snp = shipped_doc("linux-7.0.14-x86-lifetimes-snp.json");
-    snp.status = "validated".to_string();
-    let docs = [snp, shipped_doc("linux-7.0.14-x86-lifetimes-tdx.json")];
-    let decision = decide_record(
-        guest.to_str().expect("utf-8"),
-        &KernelInfo {
-            release: "7.0.0-test".to_string(),
-            arch: "x86_64".to_string(),
-        },
-        &docs,
-        "",
-        false,
-        "copy-actual",
-    );
-    assert!(!decision.ok);
-    assert!(
-        decision.refusal.starts_with("binding failed: "),
-        "{}",
-        decision.refusal
-    );
-    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
-}
-
 /// Every capability set a recording can ask for by default.
 const SELECTIONS: [&str; 10] = [
     "attempt-trace",
@@ -1438,34 +782,44 @@ const SELECTIONS: [&str; 10] = [
     "dma-paths",
 ];
 
-/// The decision for one set, as `grade reason` or `refused code: reason`.
-fn selection(root: &str, profiles_dir: &std::path::Path, caps: &str) -> String {
-    let dir = profiles_dir.to_str().expect("utf-8");
-    let env = detect_environment(&open_evidence_reader(root).expect("root opens"));
-    let profiles = load_profiles(dir).expect("profiles load");
-    let decision = decide_record(root, &env.kernel, &profiles, "", false, caps);
-    if !decision.ok {
-        return format!("refused {}: {}", decision.refusal_code, decision.refusal);
-    }
-    // The reason starts with the grade and names the profile.
-    let head = format!("{} {}", decision.kind, decision.profile.profile_id);
-    assert!(decision.reason.starts_with(&head), "{}", decision.reason);
-    decision.reason
+/// What `doctor` says about a request, and that `record` refuses alike.
+fn selection(root: &str, caps: &str) -> String {
+    let report = assess_doctor(&DoctorOptions {
+        root: root.to_string(),
+        capabilities: caps.to_string(),
+        ..Default::default()
+    });
+    let Some(reason) = report.summary.strip_prefix("unavailable: ") else {
+        assert_eq!(report.verdict, "ready-load-unchecked", "{}", report.summary);
+        let hooked = |row: &&DoctorCap| row.reason.starts_with("checked");
+        let row = report.caps.iter().find(hooked).or(report.caps.last());
+        return row.expect("row").reason.clone();
+    };
+    let opts = RecordOptions {
+        output: format!("{root}-never"),
+        capabilities: caps.to_string(),
+        ..Default::default()
+    };
+    let result = run_collector_with(root, opts, &mut LiveWriter::new());
+    assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
+    assert_eq!(result.diagnostic, reason);
+    format!("refused {}: {reason}", result.code)
 }
 
 #[test]
 fn default_selection_follows_the_running_kernel() {
-    const MATCH: &str =
-        "candidate linux-x86_64-7.0-reference: hooks match this kernel (profile unvalidated)";
-    const SNP: &str =
-        "candidate linux-7.0.14-x86-lifetimes-snp: hooks match this kernel (profile unvalidated)";
-    const IDLE: &str = "candidate linux-x86_64-7.0-reference: nothing attaches, no hook checked (profile unvalidated)";
-    const LAYOUT: &str = "refused layout-missing: live check failed: layout: dma_data_direction.DMA_BIDIRECTIONAL absent from kernel BTF";
-    const WRAPPER: &str = "refused lifetimes_profile_not_admitted: live check failed: fentry:set_memory_decrypted: function set_memory_decrypted not found";
-    const FORMAT: &str = "refused profile: layout: missing field common_type";
-    const VIRTIO: &str = "refused dma_profile_not_admitted: live check failed: fentry:vring_create_virtqueue: virtio is a module or not present on this kernel (no vring_create_virtqueue in the kernel's own BTF), so virtio DMA paths are not measured";
-    const NO_BTF: &str =
-        "refused lifetimes_profile_not_admitted: live check failed: bad BTF header";
+    const MATCH: &str = "checked on this running kernel";
+    const IDLE: &str = "nothing attaches, no hook checked";
+    const CENSUS: &str = "refused profile: platform cell unknown for census: guest tech unknown";
+    const INVENTORY: &str =
+        "refused profile: platform cell unknown for mapping-inventory: guest tech unknown";
+    const CONTEXT: &str =
+        "refused profile: platform cell unknown for exposure-context: guest tech unknown";
+    const LAYOUT: &str = "refused layout-missing: layout: dma_data_direction.DMA_BIDIRECTIONAL absent from kernel BTF";
+    const WRAPPER: &str = "refused lifetimes_profile_not_admitted: fexit:set_memory_decrypted: function set_memory_decrypted not found";
+    const FORMAT: &str = "refused : layout: missing field common_type";
+    const VIRTIO: &str = "refused dma_profile_not_admitted: fexit:vring_create_virtqueue: virtio is a module or not present on this kernel (no vring_create_virtqueue in the kernel's own BTF), so virtio DMA paths are not measured";
+    const NO_BTF: &str = "refused lifetimes_profile_not_admitted: bad BTF header";
     let guest = packaged_binding_root("selection");
     let fixture = |name: &str| {
         let path = repo_root().join("tests/fixtures").join(name);
@@ -1476,7 +830,7 @@ fn default_selection_follows_the_running_kernel() {
         (
             guest.to_str().expect("utf-8").to_string(),
             [
-                MATCH, MATCH, MATCH, MATCH, IDLE, IDLE, IDLE, SNP, SNP, VIRTIO,
+                MATCH, MATCH, MATCH, MATCH, IDLE, IDLE, IDLE, MATCH, MATCH, VIRTIO,
             ],
         ),
         (
@@ -1486,12 +840,12 @@ fn default_selection_follows_the_running_kernel() {
                 LAYOUT,
                 LAYOUT,
                 LAYOUT,
-                IDLE,
-                IDLE,
-                IDLE,
+                CENSUS,
+                INVENTORY,
+                CONTEXT,
                 WRAPPER,
-                WRAPPER,
-                "refused dma_profile_not_admitted: live check failed: fentry:vring_create_virtqueue: function vring_create_virtqueue not found",
+                CENSUS,
+                "refused profile: platform cell unknown for dma-paths: guest tech unknown",
             ],
         ),
         (
@@ -1506,34 +860,15 @@ fn default_selection_follows_the_running_kernel() {
                 IDLE,
                 NO_BTF,
                 NO_BTF,
-                "refused dma_profile_not_admitted: live check failed: bad BTF header",
+                "refused dma_profile_not_admitted: bad BTF header",
             ],
         ),
     ];
-    let shipped = repo_root().join("profiles");
     let scratch = guest.parent().expect("scratch parent");
     for (root, want) in &kernels {
         for (caps, want) in SELECTIONS.iter().zip(want) {
-            assert_eq!(selection(root, &shipped, caps), *want, "{root} {caps}");
+            assert_eq!(selection(root, caps), *want, "{root} {caps}");
         }
     }
-    // A listed profile whose note pins one kernel image is never checked
-    // live, so it only serves as the fallback for attempts.
-    let bound = bound_guest_root("selection-bound");
-    let root = bound.to_str().expect("utf-8");
-    let noted = scratch.join("noted");
-    std::fs::create_dir_all(&noted).expect("profiles dir");
-    std::fs::copy(fixture("scan/profiles/ref-lc.json"), noted.join("p.json")).expect("doc copies");
-    std::fs::write(noted.join("manifest.txt"), "p.json\n").expect("manifest writes");
-    const NONE: &str = "refused profile: no profile satisfies requested capabilities";
-    for (caps, want) in [
-        ("attempt-trace", "partial scan-ref-lc: no validated profile"),
-        ("mapping-lifecycle", NONE),
-        ("copy-actual", NONE),
-        ("all", NONE),
-    ] {
-        assert_eq!(selection(root, &noted, caps), want, "{caps}");
-    }
-    let _ = std::fs::remove_dir_all(bound.parent().expect("scratch parent"));
     let _ = std::fs::remove_dir_all(scratch);
 }

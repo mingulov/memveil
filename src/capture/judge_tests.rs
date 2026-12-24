@@ -1,0 +1,894 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Each test takes one thing away from a kernel that has everything.
+
+use super::*;
+use crate::platform::evidence::detect_environment;
+use crate::platform::hooks::{ATTEMPT, COPY, DMA, LIFECYCLE, LIFETIMES, SOURCES};
+use crate::platform::reader::open_evidence_reader;
+use crate::platform::test_support::{TestDir, capabilities_fixture, gate_fixture};
+
+const VMLINUX: &str = "sys/kernel/btf/vmlinux";
+const FILTER: &str = "sys/kernel/tracing/available_filter_functions";
+const SITE: &str = "sys/kernel/tracing/events/swiotlb/swiotlb_bounced";
+
+type Verdict = Result<Ready, Refusal>;
+
+/// The type data of a made-up kernel.
+struct Types {
+    /// Name, return type, parameter types.
+    functions: Vec<(String, String, Vec<String>)>,
+    /// Owner, member, type, offset in bits.
+    fields: Vec<(&'static str, &'static str, &'static str, u32)>,
+    enumerators: Vec<&'static str>,
+    size_t_bits: u32,
+}
+
+/// Splits a signature of the table into its types, without names.
+fn function(name: &str, signature: &str) -> (String, String, Vec<String>) {
+    let types = crate::platform::profiles::frozen_sig_types(signature, name);
+    assert!(types.has, "{signature}");
+    (name.to_string(), types.ret, types.params)
+}
+
+impl Types {
+    /// Everything that the table names, and the members the offsets need.
+    fn full() -> Self {
+        let mut out = Self {
+            functions: Vec::new(),
+            fields: vec![
+                ("virtqueue", "index", "unsigned int", 256),
+                ("virtqueue", "vdev", "unsigned long", 192),
+                ("virtio_device", "index", "unsigned int", 0),
+                ("virtio_device", "id", "unsigned int", 32),
+                ("scatterlist", "page_link", "unsigned long", 0),
+                ("scatterlist", "length", "unsigned int", 96),
+                ("task_struct", "start_boottime", "unsigned long", 3200),
+            ],
+            enumerators: Vec::new(),
+            size_t_bits: 64,
+        };
+        for source in SOURCES {
+            for hook in source.hooks.iter().chain(source.optional) {
+                let target = hook.first();
+                let seen = out.functions.iter().any(|(name, ..)| name == target.name);
+                if !seen && let Some(signature) = target.signatures.first() {
+                    out.functions.push(function(target.name, signature));
+                }
+            }
+            for row in source.layouts {
+                match row.item {
+                    Item::Enumerator(name) if !out.enumerators.contains(&name) => {
+                        out.enumerators.push(name);
+                    }
+                    Item::Field(name)
+                        if !out.fields.iter().any(|f| (f.0, f.1) == (row.owner, name)) =>
+                    {
+                        let ty = match (row.kind, row.bits) {
+                            ("ptr", _) => "void *",
+                            (_, 64) => "unsigned long",
+                            (_, 32) => "unsigned int",
+                            _ => "char",
+                        };
+                        let at = out.fields.iter().filter(|f| f.0 == row.owner).count();
+                        out.fields.push((row.owner, name, ty, at as u32 * 64));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    fn without(mut self, function: &str) -> Self {
+        let before = self.functions.len();
+        self.functions.retain(|(name, ..)| name != function);
+        assert_eq!(self.functions.len() + 1, before, "{function}");
+        self
+    }
+
+    fn with(mut self, name: &str, signature: &str) -> Self {
+        self.functions.retain(|(have, ..)| have != name);
+        self.functions.push(function(name, signature));
+        self
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = Writer {
+            strings: vec![0],
+            words: Vec::new(),
+            ids: Vec::new(),
+        };
+        for (name, ret, params) in &self.functions {
+            let types: Vec<u32> = params.iter().map(|p| out.id(self, p)).collect();
+            let ret = out.id(self, ret);
+            let mut proto = vec![0, (13 << 24) | types.len() as u32, ret];
+            for ty in types {
+                proto.extend([out.name("arg"), ty]);
+            }
+            let proto = out.push(name, proto);
+            let words = vec![out.name(name), 12 << 24, proto];
+            out.push(&format!("{name}()"), words);
+        }
+        for (owner, ..) in &self.fields {
+            out.id(self, &format!("struct {owner}"));
+        }
+        let type_len = (out.words.len() * 4) as u32;
+        let mut raw = vec![0x9F, 0xEB, 1, 0];
+        for word in [24, 0, type_len, type_len, out.strings.len() as u32] {
+            raw.extend(u32::to_le_bytes(word));
+        }
+        for word in &out.words {
+            raw.extend(word.to_le_bytes());
+        }
+        raw.extend(&out.strings);
+        raw
+    }
+}
+
+struct Writer {
+    strings: Vec<u8>,
+    words: Vec<u32>,
+    /// The text of each type, in the order of its id from 1.
+    ids: Vec<String>,
+}
+
+impl Writer {
+    fn name(&mut self, text: &str) -> u32 {
+        let at = self.strings.len() as u32;
+        self.strings.extend(text.as_bytes());
+        self.strings.push(0);
+        at
+    }
+
+    fn push(&mut self, text: &str, words: Vec<u32>) -> u32 {
+        self.words.extend(words);
+        self.ids.push(text.to_string());
+        self.ids.len() as u32
+    }
+
+    fn id(&mut self, types: &Types, text: &str) -> u32 {
+        if text == "void" {
+            return 0;
+        }
+        if let Some(at) = self.ids.iter().position(|have| have == text) {
+            return at as u32 + 1;
+        }
+        let int = |bytes: u32| [1 << 24, bytes, bytes * 8];
+        let words = if let Some(inner) = text.strip_suffix('*') {
+            vec![0, 2 << 24, self.id(types, inner.trim_end())]
+        } else if text == "fn(...)" {
+            vec![0, 13 << 24, 0]
+        } else if let Some(owner) = text.strip_prefix("enum ") {
+            let mut words = vec![
+                self.name(owner),
+                (6 << 24) | types.enumerators.len() as u32,
+                4,
+            ];
+            for (value, name) in types.enumerators.iter().enumerate() {
+                words.extend([self.name(name), value as u32]);
+            }
+            words
+        } else if let Some(owner) = text.strip_prefix("struct ") {
+            let members: Vec<_> = types.fields.iter().filter(|f| f.0 == owner).collect();
+            let ids: Vec<u32> = members.iter().map(|f| self.id(types, f.2)).collect();
+            let size = members.iter().map(|f| f.3 / 8 + 8).max().unwrap_or(8);
+            let mut words = vec![
+                self.name(owner),
+                (4 << 24) | members.len() as u32,
+                size.next_multiple_of(8)
+                    .max(32 * u32::from(owner == "scatterlist")),
+            ];
+            for (field, ty) in members.iter().zip(ids) {
+                words.extend([self.name(field.1), ty, field.3]);
+            }
+            words
+        } else if text.ends_with("_t") || text == "bool" {
+            let wide = match text {
+                "gfp_t" => "unsigned int",
+                "bool" => "_Bool",
+                "size_t" if types.size_t_bits == 32 => "unsigned int",
+                _ => "unsigned long",
+            };
+            let inner = self.id(types, wide);
+            vec![self.name(text), 8 << 24, inner]
+        } else {
+            let (name, bytes) = match text {
+                "unsigned long" => ("long unsigned int", 8),
+                "_Bool" => ("_Bool", 1),
+                "char" => ("char", 1),
+                _ => (text, 4),
+            };
+            let mut words = vec![self.name(name)];
+            words.extend(int(bytes));
+            words
+        };
+        self.push(text, words)
+    }
+}
+
+/// A kernel that has everything, as a directory.
+struct Kernel {
+    dir: TestDir,
+}
+
+impl Kernel {
+    fn new(types: &Types) -> Self {
+        let dir = TestDir::create("memveil-judge").expect("scratch");
+        let out = Self { dir };
+        out.put("meta.txt", "arch=x86_64\nrelease=7.0.0\neuid=0\n");
+        out.put(
+            "proc/mounts",
+            "tracefs /sys/kernel/tracing tracefs rw 0 0\nsecurityfs /sys/kernel/security securityfs rw 0 0\n",
+        );
+        out.put("proc/sys/kernel/ftrace_enabled", "1\n");
+        out.put(VMLINUX, types.bytes());
+        let model = capabilities_fixture("kernel-38");
+        for file in ["id", "format"] {
+            let from = format!("{model}/{SITE}/{file}");
+            out.put(
+                &format!("{SITE}/{file}"),
+                std::fs::read(from).expect("model"),
+            );
+        }
+        let lines = |line: fn(&str) -> String| -> String {
+            types
+                .functions
+                .iter()
+                .map(|(name, ..)| line(name))
+                .collect()
+        };
+        out.put(FILTER, lines(|name| format!("{name}\n")));
+        out.put("proc/kallsyms", lines(|name| format!("0 T {name}\n")));
+        out
+    }
+
+    fn put(&self, path: &str, data: impl AsRef<[u8]>) {
+        let path = self.dir.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        std::fs::write(path, data).expect("file");
+    }
+
+    fn remove(&self, path: &str) {
+        std::fs::remove_file(self.dir.path().join(path)).expect("removed");
+    }
+
+    fn add(&self, path: &str, text: &str) {
+        let old = std::fs::read_to_string(self.dir.path().join(path)).expect("file");
+        self.put(path, old + text);
+    }
+
+    fn judge(&self, source: &Source) -> Verdict {
+        self.judge_as(source, |_| {})
+    }
+
+    fn judge_as(&self, source: &Source, edit: impl Fn(&mut EnvironmentEvidence)) -> Verdict {
+        judge_root(self.dir.as_str(), source, edit, &clock(true, false))
+    }
+}
+
+/// A kernel that has everything, with the other files of a gate fixture.
+pub(crate) fn kernel_like(name: &str) -> TestDir {
+    fn copy(kernel: &Kernel, root: &std::path::Path, dir: &std::path::Path) {
+        for entry in std::fs::read_dir(dir).expect("fixture") {
+            let path = entry.expect("entry").path();
+            let inner = path.strip_prefix(root).expect("inside");
+            let inner = inner.to_str().expect("utf-8");
+            if path.is_dir() {
+                copy(kernel, root, &path);
+            } else if ![VMLINUX, FILTER, "proc/kallsyms"].contains(&inner)
+                && !inner.starts_with(SITE)
+                && let Ok(data) = std::fs::read(&path)
+            {
+                kernel.put(inner, data);
+            }
+        }
+    }
+    let kernel = Kernel::new(&Types::full());
+    let root = gate_fixture(name);
+    copy(&kernel, root.as_ref(), root.as_ref());
+    kernel.dir
+}
+
+fn clock(ok: bool, offset: bool) -> TimensOut {
+    TimensOut {
+        ok,
+        offset,
+        message: String::new(),
+    }
+}
+
+/// Judge in an SEV-SNP guest outside Hyper-V, unless `edit` says otherwise.
+fn judge_root(
+    root: &str,
+    source: &Source,
+    edit: impl Fn(&mut EnvironmentEvidence),
+    clock: &TimensOut,
+) -> Verdict {
+    let reader = open_evidence_reader(root).expect("tree opens");
+    let mut env = detect_environment(&reader);
+    env.guest.tech = "snp".to_string();
+    env.guest.conflict.clear();
+    env.hyperv.present = "absent".to_string();
+    env.hyperv.conflict.clear();
+    edit(&mut env);
+    judge(
+        source,
+        &Evidence {
+            reader: &reader,
+            env: &env,
+            clock,
+        },
+    )
+}
+
+fn fixture(root: &str, source: &Source) -> Verdict {
+    judge_root(root, source, |_| {}, &clock(true, false))
+}
+
+fn ready(verdict: Verdict) -> Ready {
+    verdict.expect("ready")
+}
+
+fn cannot(verdict: Verdict) -> Refusal {
+    let no = verdict.expect_err("refused");
+    assert!(!no.unknown, "{no:?}");
+    no
+}
+
+fn unknown(verdict: Verdict) -> Refusal {
+    let no = verdict.expect_err("unknown");
+    assert!(no.unknown, "{no:?}");
+    no
+}
+
+/// The hooks of a source without its layouts, for the small fixtures.
+fn hooks_only(source: &Source) -> Source {
+    Source {
+        capability: source.capability,
+        hooks: source.hooks,
+        optional: source.optional,
+        layouts: &[],
+    }
+}
+
+/// One capability's hooks replaced by hand-made ones.
+fn one_hook(program: &'static str, kind: AttachKind, targets: &'static [Target]) -> Source {
+    Source {
+        capability: COPY.capability,
+        hooks: Box::leak(Box::new([Hook {
+            program,
+            kind,
+            targets,
+        }])),
+        optional: &[],
+        layouts: &[],
+    }
+}
+
+#[test]
+fn a_kernel_with_everything_runs_every_source() {
+    let kernel = Kernel::new(&Types::full());
+    for source in SOURCES {
+        let got = ready(kernel.judge(source));
+        assert_eq!(got.hooks, crate::platform::hooks::specs(source.hooks));
+        assert_eq!(got.optional, crate::platform::hooks::specs(source.optional));
+        assert_eq!(got.layouts.len(), source.layouts.len());
+        match source.capability {
+            CAP_OBJECT_LIFETIMES => assert_eq!(got.offsets, Offsets::Birth(400)),
+            CAP_DMA_PATHS => {
+                assert_eq!(got.offsets, Offsets::Dma([32, 24, 0, 0, 12, 32]));
+            }
+            "attempt-trace" => assert!(matches!(got.offsets, Offsets::Attempt(_))),
+            _ => assert_eq!(got.offsets, Offsets::None),
+        }
+    }
+}
+
+#[test]
+fn each_hook_needs_its_function_as_the_probe_reads_it() {
+    for source in [&LIFECYCLE, &COPY, &LIFETIMES, &DMA] {
+        for hook in source.hooks {
+            let name = hook.first().name;
+            // Alone, so that a second hook on the function cannot answer.
+            let alone = Source {
+                capability: source.capability,
+                hooks: std::slice::from_ref(hook),
+                optional: &[],
+                layouts: &[],
+            };
+            let gone = Kernel::new(&Types::full().without(name));
+            let no = cannot(gone.judge(&alone));
+            assert!(no.reason.starts_with(&label(hook, hook.first())), "{no:?}");
+            let types = Types::full().with(name, &format!("void {name}(unsigned int other)"));
+            let no = cannot(Kernel::new(&types).judge(&alone));
+            assert!(no.reason.contains("takes other arguments"), "{no:?}");
+            // Not one function in the list of the tracer, or two.
+            let kernel = Kernel::new(&Types::full());
+            kernel.add(FILTER, &format!("{name}\n"));
+            let no = cannot(kernel.judge(&alone));
+            assert!(no.reason.contains("ambiguous (2"), "{no:?}");
+            kernel.put(FILTER, "other\n");
+            let no = cannot(kernel.judge(&alone));
+            assert!(no.reason.contains("not listed in"), "{no:?}");
+        }
+    }
+}
+
+#[test]
+fn the_end_of_a_copy_is_judged_too() {
+    assert!(COPY.hooks.iter().any(|h| h.program == "mv_bounce_exit"));
+    let no = cannot(
+        Kernel::new(&Types::full().without("swiotlb_bounce")).judge(&one_hook(
+            "mv_bounce_exit",
+            AttachKind::FExit,
+            &[Target {
+                name: "swiotlb_bounce",
+                signatures: &["void swiotlb_bounce(int a)"],
+            }],
+        )),
+    );
+    assert!(no.reason.starts_with("fexit:swiotlb_bounce: "), "{no:?}");
+}
+
+const TWO_NAMES: &[Target] = &[
+    Target {
+        name: "new_name",
+        signatures: &["void new_name(int a)"],
+    },
+    Target {
+        name: "swiotlb_bounce",
+        signatures: &["void swiotlb_bounce(int a)"],
+    },
+];
+
+#[test]
+fn the_first_name_that_fits_reaches_the_loader() {
+    let source = one_hook("mv_bounce", AttachKind::FEntry, TWO_NAMES);
+    let old = || Types::full().with("swiotlb_bounce", "void swiotlb_bounce(int a)");
+    let site = |types: &Types| {
+        ready(Kernel::new(types).judge(&source)).hooks[0]
+            .target_a
+            .clone()
+    };
+    assert_eq!(site(&old()), "swiotlb_bounce");
+    assert_eq!(
+        site(&old().with("new_name", "void new_name(int a)")),
+        "new_name"
+    );
+    assert_eq!(
+        site(&old().with("new_name", "void new_name(char a)")),
+        "swiotlb_bounce"
+    );
+    // None fits: the message names the one that exists, else the preferred.
+    let reason = |types: &Types| cannot(Kernel::new(types).judge(&source)).reason;
+    assert!(reason(&Types::full()).starts_with("fentry:swiotlb_bounce: this kernel's"));
+    let none = Types::full().without("swiotlb_bounce");
+    assert!(reason(&none).starts_with("fentry:new_name: "));
+}
+
+#[test]
+fn each_layout_is_checked_in_presence_kind_and_size() {
+    for source in SOURCES {
+        for row in source.layouts {
+            let without = |other: Option<&'static str>| {
+                let mut types = Types::full();
+                match row.item {
+                    Item::Field(name) => {
+                        let at = types
+                            .fields
+                            .iter()
+                            .position(|f| (f.0, f.1) == (row.owner, name));
+                        let field = types.fields.remove(at.expect("field"));
+                        if let Some(ty) = other {
+                            types.fields.push((field.0, field.1, ty, field.3));
+                        }
+                    }
+                    Item::Enumerator(name) => types.enumerators.retain(|have| *have != name),
+                    Item::Type => types.fields.retain(|f| f.0 != row.owner),
+                }
+                Kernel::new(&types).judge(source)
+            };
+            let missing = without(None);
+            if row.optional {
+                ready(missing);
+            } else {
+                assert_eq!(cannot(missing).code, "layout-missing", "{row:?}");
+            }
+            if matches!(row.item, Item::Field(_)) {
+                let kind = if row.kind == "ptr" {
+                    "unsigned long"
+                } else {
+                    "void *"
+                };
+                assert_eq!(cannot(without(Some(kind))).code, "layout-kind", "{row:?}");
+                if row.kind == "int" {
+                    let size = if row.bits == 32 {
+                        "unsigned long"
+                    } else {
+                        "unsigned int"
+                    };
+                    assert_eq!(cannot(without(Some(size))).code, "layout-size", "{row:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_layout_binds_only_its_own_source() {
+    let mut types = Types::full();
+    types.fields.retain(|f| f.0 != "io_tlb_pool");
+    let kernel = Kernel::new(&types);
+    cannot(kernel.judge(&COPY));
+    ready(kernel.judge(&LIFECYCLE));
+}
+
+#[test]
+fn the_small_fixtures_get_the_verdicts_they_had() {
+    let maps = hooks_only(&LIFECYCLE);
+    let caps = capabilities_fixture;
+    let one = |name| one_hook("mv_map_result", AttachKind::FExit, name);
+    let old_only: &[Target] = &[Target {
+        name: "swiotlb_tbl_map_single",
+        signatures: &[
+            "phys_addr_t swiotlb_tbl_map_single(struct device *dev, phys_addr_t orig_addr, size_t mapping_size, unsigned int alloc_align_mask, enum dma_data_direction dir, unsigned long attrs)",
+        ],
+    }];
+    // Both forms of the function, and other parameter names.
+    for root in [
+        caps("kernel-38"),
+        caps("kernel-38-73"),
+        gate_fixture("sig-rename"),
+    ] {
+        ready(fixture(&root, &maps));
+    }
+    ready(fixture(&caps("kernel-38"), &one(old_only)));
+    assert_eq!(
+        cannot(fixture(&caps("kernel-38-73"), &one(old_only))).reason,
+        "fexit:swiotlb_tbl_map_single: this kernel's function takes other arguments \
+         or returns another type, so this source cannot run here \
+         (live: phys_addr_t (struct device *dev, \
+         phys_addr_t orig_addr, size_t mapping_size, \
+         unsigned int alloc_align_mask, \
+         enum dma_data_direction dir, unsigned long *attrs))"
+    );
+    let no = cannot(fixture(&gate_fixture("sig-swap"), &maps));
+    assert_eq!(no.code, "signature-mismatch");
+    let no = cannot(fixture(&gate_fixture("sig-width"), &maps));
+    assert_eq!(no.code, "signature-width");
+    assert_eq!(
+        no.reason,
+        "fexit:swiotlb_tbl_map_single: this kernel's function takes other arguments \
+         (size_t has 32 bits, not 64), so this source cannot run here"
+    );
+    assert!(
+        cannot(fixture(&caps("missing-btf"), &maps))
+            .reason
+            .starts_with("BTF absent")
+    );
+    assert_eq!(
+        unknown(fixture(&caps("kernel-6.8"), &maps)).code,
+        "btf-malformed"
+    );
+    assert_eq!(
+        unknown(fixture(&gate_fixture("btf-split"), &maps)).code,
+        "btf-split"
+    );
+}
+
+#[test]
+fn a_narrow_size_type_refuses() {
+    let mut types = Types::full();
+    types.size_t_bits = 32;
+    let kernel = Kernel::new(&types);
+    assert_eq!(cannot(kernel.judge(&LIFECYCLE)).code, "signature-width");
+    let no = cannot(kernel.judge(&DMA));
+    assert!(no.reason.contains("size_t has 32 bits"), "{no:?}");
+}
+
+#[test]
+fn signatures_differ_by_count_and_by_return_type() {
+    for other in [
+        "void set_memory_decrypted(unsigned long addr, int numpages)",
+        "int set_memory_decrypted(unsigned long addr)",
+        "int set_memory_decrypted(unsigned long addr, int numpages, int more)",
+        "int set_memory_decrypted(int numpages, unsigned long addr)",
+    ] {
+        let types = Types::full().with("set_memory_decrypted", other);
+        let no = cannot(Kernel::new(&types).judge(&LIFETIMES));
+        assert!(
+            no.reason.contains("takes other arguments"),
+            "{other}: {no:?}"
+        );
+        assert_eq!(no.code, LIFETIMES_PROFILE_NOT_ADMITTED);
+    }
+}
+
+#[test]
+fn the_tracepoint_needs_its_id_and_the_format_the_probe_reads() {
+    let kernel = Kernel::new(&Types::full());
+    kernel.remove(&format!("{SITE}/id"));
+    let no = cannot(kernel.judge(&ATTEMPT));
+    assert_eq!(no.reason, "tracepoint swiotlb:swiotlb_bounced id absent");
+    kernel.put(&format!("{SITE}/format"), "name: swiotlb_bounced\n");
+    let no = cannot(kernel.judge(&ATTEMPT));
+    assert!(no.reason.starts_with("layout: "), "{no:?}");
+    kernel.remove(&format!("{SITE}/format"));
+    let no = cannot(kernel.judge(&ATTEMPT));
+    assert!(no.reason.starts_with("format unreadable: "), "{no:?}");
+    // The other sources never look at it.
+    ready(kernel.judge(&COPY));
+}
+
+#[test]
+fn attempts_need_neither_type_data_nor_function_tracing() {
+    let kernel = Kernel::new(&Types::full());
+    kernel.remove(VMLINUX);
+    kernel.remove(FILTER);
+    kernel.put("proc/sys/kernel/ftrace_enabled", "0\n");
+    ready(kernel.judge(&ATTEMPT));
+    for source in [&LIFECYCLE, &COPY, &LIFETIMES, &DMA] {
+        let no = cannot(kernel.judge(source));
+        assert!(no.reason.starts_with("BTF absent"), "{no:?}");
+    }
+}
+
+#[test]
+fn function_tracing_must_be_on_and_listed() {
+    let kernel = Kernel::new(&Types::full());
+    for source in [&LIFECYCLE, &COPY, &LIFETIMES, &DMA] {
+        kernel.put("proc/sys/kernel/ftrace_enabled", "0\n");
+        let no = cannot(kernel.judge(source));
+        assert!(no.reason.contains("ftrace_enabled is 0"), "{no:?}");
+        kernel.put("proc/sys/kernel/ftrace_enabled", "many\n");
+        let no = unknown(kernel.judge(source));
+        assert!(no.reason.contains("ftrace_enabled unreadable"), "{no:?}");
+        kernel.put("proc/sys/kernel/ftrace_enabled", "1\n");
+    }
+    kernel.remove(FILTER);
+    let no = cannot(kernel.judge(&COPY));
+    assert!(
+        no.reason.starts_with("available_filter_functions absent"),
+        "{no:?}"
+    );
+}
+
+#[test]
+fn the_kernel_gate_decides_first() {
+    let kernel = Kernel::new(&Types::full());
+    kernel.put(
+        "sys/kernel/security/lockdown",
+        "none integrity [confidentiality]\n",
+    );
+    kernel.remove(VMLINUX);
+    for source in SOURCES {
+        let no = cannot(kernel.judge(source));
+        assert_eq!(no.code, "lockdown-confidentiality");
+        assert!(!no.fix.is_empty());
+    }
+    let kernel = Kernel::new(&Types::full());
+    let no = cannot(kernel.judge_as(&ATTEMPT, |env| env.kernel.arch = "aarch64".to_string()));
+    assert!(no.reason.contains("aarch64"), "{no:?}");
+}
+
+#[test]
+fn a_copy_of_a_conversion_function_refuses() {
+    let kernel = Kernel::new(&Types::full());
+    kernel.add("proc/kallsyms", "0 t set_memory_encrypted.constprop.0\n");
+    let no = cannot(kernel.judge(&LIFETIMES));
+    assert!(
+        no.reason.contains("set_memory_encrypted.constprop.0"),
+        "{no:?}"
+    );
+    kernel.remove("proc/kallsyms");
+    let no = unknown(kernel.judge(&LIFETIMES));
+    assert!(no.reason.contains("/proc/kallsyms"), "{no:?}");
+    ready(kernel.judge(&DMA));
+}
+
+#[test]
+fn the_offsets_must_be_there_and_usable() {
+    for (owner, member, source) in [
+        ("task_struct", "start_boottime", &LIFETIMES),
+        ("virtqueue", "vdev", &DMA),
+        ("scatterlist", "length", &DMA),
+    ] {
+        let mut types = Types::full();
+        types.fields.retain(|f| (f.0, f.1) != (owner, member));
+        let no = cannot(Kernel::new(&types).judge(source));
+        assert!(no.reason.contains("offsets unavailable"), "{no:?}");
+        assert!(no.reason.contains(member), "{no:?}");
+    }
+    let mut types = Types::full();
+    types.fields.retain(|f| f.0 != "task_struct");
+    types
+        .fields
+        .push(("task_struct", "start_boottime", "unsigned long", 0));
+    let no = cannot(Kernel::new(&types).judge(&LIFETIMES));
+    assert!(no.reason.ends_with("start_boottime unusable"), "{no:?}");
+}
+
+#[test]
+fn a_missing_optional_hook_drops_its_group_only() {
+    let types = Types::full().without("dma_unmap_phys");
+    let got = ready(Kernel::new(&types).judge(&DMA));
+    assert!(got.optional.is_empty());
+    assert_eq!(got.hooks.len(), DMA.hooks.len());
+    assert_eq!(got.unrecorded, ["dma_map_phys"]);
+    // Another signature drops it too: the probe would read wrong arguments.
+    let types = Types::full().with("dma_unmap_phys", "int dma_unmap_phys(int)");
+    assert!(ready(Kernel::new(&types).judge(&DMA)).optional.is_empty());
+    let got = ready(Kernel::new(&Types::full()).judge(&DMA));
+    assert!(got.unrecorded.is_empty(), "{:?}", got.unrecorded);
+}
+
+#[test]
+fn conversions_need_an_identified_guest() {
+    let kernel = Kernel::new(&Types::full());
+    let judged = |tech: &str, conflict: &str, hyperv: [&str; 3]| {
+        kernel.judge_as(&LIFETIMES, |env| {
+            env.guest.tech = tech.to_string();
+            env.guest.conflict = conflict.to_string();
+            env.hyperv.present = hyperv[0].to_string();
+            env.hyperv.paravisor = hyperv[1].to_string();
+            env.hyperv.conflict = hyperv[2].to_string();
+        })
+    };
+    let absent = ["absent", "unknown", ""];
+    for tech in ["snp", "tdx"] {
+        ready(judged(tech, "", absent));
+        ready(judged(tech, "", ["unknown", "unknown", ""]));
+        let no = cannot(judged(tech, "two signs", absent));
+        assert_eq!(no.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
+        for present in ["absent", "present"] {
+            let no = cannot(judged(tech, "", [present, "unknown", "two signs"]));
+            assert_eq!(no.code, LIFETIMES_PEER_TOPOLOGY_NOT_BOUND);
+            assert_eq!(no.fix, "two signs");
+        }
+    }
+    for tech in ["ordinary", "sev-classic", "unknown", ""] {
+        let no = cannot(judged(tech, "", absent));
+        assert_eq!(no.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
+        assert!(
+            no.reason
+                .starts_with("needs an identified SEV-SNP or TDX guest")
+        );
+        assert!(!no.fix.is_empty(), "{tech}");
+    }
+    // The kernel speaks before the guest, and no other source asks for one.
+    let bare = Kernel::new(&Types::full().without("set_memory_decrypted"));
+    let ordinary = |env: &mut EnvironmentEvidence| env.guest.tech = "ordinary".to_string();
+    let no = cannot(bare.judge_as(&LIFETIMES, ordinary));
+    assert_eq!(no.code, LIFETIMES_PROFILE_NOT_ADMITTED);
+    for source in [&ATTEMPT, &LIFECYCLE, &COPY, &DMA] {
+        ready(kernel.judge_as(source, ordinary));
+    }
+}
+
+fn hyperv_guest(paravisor: &str) {
+    let kernel = Kernel::new(&Types::full());
+    for tech in ["snp", "tdx"] {
+        ready(kernel.judge_as(&LIFETIMES, |env| {
+            env.guest.tech = tech.to_string();
+            env.guest.conflict = String::new();
+            env.hyperv.present = "present".to_string();
+            env.hyperv.paravisor = paravisor.to_string();
+            env.hyperv.conflict = String::new();
+            // What a real guest gives: nobody asserts it.
+            env.hyperv.asserted = false;
+        }));
+    }
+}
+
+#[test]
+fn conversions_are_read_on_hyperv_with_a_paravisor() {
+    hyperv_guest("present");
+}
+
+#[test]
+fn conversions_are_read_on_hyperv_without_a_paravisor() {
+    hyperv_guest("absent");
+}
+
+/// The answer to a request on this kernel: its capabilities, or the refusal.
+fn request(
+    kernel: &Kernel,
+    caps: &[&str],
+    clock: &TimensOut,
+) -> Result<Vec<&'static str>, Refusal> {
+    let reader = open_evidence_reader(kernel.dir.as_str()).expect("reader");
+    let mut env = detect_environment(&reader);
+    env.kernel.arch = "x86_64".to_string();
+    env.guest.tech = "ordinary".to_string();
+    let evidence = Evidence {
+        reader: &reader,
+        env: &env,
+        clock,
+    };
+    let caps: Vec<String> = caps.iter().map(|cap| cap.to_string()).collect();
+    let admitted = judge_request(&caps, &evidence)?;
+    Ok(admitted
+        .iter()
+        .map(|(source, _)| source.capability)
+        .collect())
+}
+
+#[test]
+fn one_source_that_cannot_run_refuses_its_request() {
+    let kernel = Kernel::new(&Types::full());
+    let fine = clock(true, false);
+    let all = ["attempt-trace", "mapping-lifecycle", "copy-actual"];
+    assert_eq!(request(&kernel, &all, &fine).expect("runs"), all);
+    let no = request(&kernel, &["census", "object-lifetimes"], &fine).expect_err("ordinary");
+    assert_eq!(no.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
+    kernel.remove(&format!("{SITE}/id"));
+    let no = request(&kernel, &all, &fine).expect_err("no id");
+    assert!(no.reason.contains("id absent"), "{no:?}");
+}
+
+#[test]
+fn a_request_that_attaches_nothing_needs_the_gate_and_the_clock_only() {
+    let bare = Kernel::new(&Types::full().without("set_memory_decrypted"));
+    bare.remove(&format!("{SITE}/format"));
+    let caps = ["census", "mapping-inventory", "exposure-context"];
+    assert!(
+        request(&bare, &caps, &clock(true, false))
+            .expect("runs")
+            .is_empty()
+    );
+    let no = request(&bare, &caps, &clock(true, true)).expect_err("shifted");
+    assert!(
+        no.reason.starts_with("time namespace offset present"),
+        "{no:?}"
+    );
+}
+
+#[test]
+fn a_shifted_or_unproven_clock_refuses_every_source() {
+    let kernel = Kernel::new(&Types::full());
+    let judged =
+        |source: &Source, clock: &TimensOut| judge_root(kernel.dir.as_str(), source, |_| {}, clock);
+    for source in SOURCES {
+        let no = cannot(judged(source, &clock(true, true)));
+        assert!(
+            no.reason.starts_with("time namespace offset present"),
+            "{no:?}"
+        );
+        let no = unknown(judged(source, &clock(false, false)));
+        assert!(
+            no.reason.starts_with("time namespace unverifiable"),
+            "{no:?}"
+        );
+    }
+}
+
+#[test]
+fn the_loaders_attach_where_the_judge_found_the_hooks() {
+    let site = |program: &str| vec![AttachSpec::new(program, AttachKind::FEntry, "f", "")];
+    let mut kernel = AyaKernel::with_channels(vec![1], "s", "e", vec![2], true, vec![3], true);
+    let mut lifetimes = NativeLifetimes::new();
+    let mut dma = NativeDma::new();
+    for source in SOURCES {
+        let ready = Ready {
+            hooks: site(source.capability),
+            optional: site("optional"),
+            offsets: match source.capability {
+                CAP_OBJECT_LIFETIMES => Offsets::Birth(8),
+                CAP_DMA_PATHS => Offsets::Dma([4; DMA_OFFSETS]),
+                _ => Offsets::None,
+            },
+            layouts: Vec::new(),
+            unrecorded: Vec::new(),
+        };
+        ready.hand_over(source, &mut kernel, &mut lifetimes, &mut dma);
+    }
+    assert_eq!(
+        kernel.sites(),
+        [CAP_ATTEMPT_TRACE, CAP_MAPPING_LIFECYCLE, CAP_COPY_ACTUAL].map(site)
+    );
+    assert_eq!(lifetimes.sites, site(CAP_OBJECT_LIFETIMES));
+    assert_eq!(lifetimes.preflighted_offset, Some(8));
+    assert_eq!(dma.sites, site(CAP_DMA_PATHS));
+    assert_eq!(dma.optional, site("optional"));
+    assert_eq!(dma.preflighted_offsets, Some([4; DMA_OFFSETS]));
+}

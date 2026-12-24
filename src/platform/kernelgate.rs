@@ -380,12 +380,11 @@ pub fn remedy_for(code: &str) -> String {
         return "the kernel verifier rejected the object; see the verifier lines above".to_string();
     }
     if code == "lifetimes_profile_not_admitted" {
-        return "object lifetimes are not recorded here; the reason says why. Without --profile, memveil picks a profile itself. On the kernel side they need set_memory_decrypted and set_memory_encrypted in its types and symbol table"
+        return "object lifetimes are not recorded here; the reason says why. On the kernel side they need set_memory_decrypted and set_memory_encrypted in its types and symbol table"
             .to_string();
     }
     if code == "dma_profile_not_admitted" {
-        return "DMA paths are not measured here; the reason says why. Without --profile, memveil picks a profile itself. Where only virtio or scatter-gather is the problem, --capability dma-paths --profile linux-x86-64-dma-page-coherent records page mappings and coherent allocations alone"
-            .to_string();
+        return "DMA paths are not measured here; the reason says why".to_string();
     }
     String::new()
 }
@@ -903,12 +902,10 @@ mod tests {
 
     #[test]
     fn profile_codes_do_not_blame_the_kernel() {
-        // They also stand for a wrong profile, a mixed request and a missing
-        // program object.
+        // They stand for everything that the source needs.
         for leg in ["lifetimes", "dma"] {
             let got = remedy_for(&format!("{leg}_profile_not_admitted"));
-            let why = "the reason says why. Without --profile, memveil picks a profile itself";
-            assert!(got.contains(why), "{got}");
+            assert!(got.contains("the reason says why"), "{got}");
             assert!(got.len() <= 512, "{got}");
         }
     }

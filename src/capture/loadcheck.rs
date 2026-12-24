@@ -18,11 +18,12 @@
 //! loaded, since a structural replay failure also leaves
 //! the errno empty.
 
-use crate::bpf::Session;
 use crate::bpf::session::{
     SessionError, channel_for_programs, check_replay_maps, core_precondition, declared_map_specs,
     diagnose_program_loads,
 };
+use crate::bpf::{AttachSpec, Session};
+use crate::platform::hooks::{ATTEMPT, COPY, LIFECYCLE, specs};
 use crate::platform::reader::bytes_to_text;
 use aya::programs::ProgramError;
 use aya::{BtfError, EbpfLoader, VerifierLogLevel};
@@ -485,6 +486,15 @@ pub struct LoadTarget {
     pub programs: Vec<String>,
 }
 
+/// The programs of one channel kind, where the table wants them.
+fn specs_for_kind(kind: &str) -> Vec<AttachSpec> {
+    specs(match kind {
+        "lifecycle" => LIFECYCLE.hooks,
+        "copy" => COPY.hooks,
+        _ => ATTEMPT.hooks,
+    })
+}
+
 /// Ring name for a load kind; unknown kinds pass through and
 /// fail open with an unknown-ring refusal.
 fn ring_for_kind(kind: &str) -> &str {
@@ -690,7 +700,7 @@ pub fn load_check(objects: &[LoadTarget]) -> Vec<LoadResult> {
             continue;
         };
         let verdict = match sess.load() {
-            Ok(()) => sess.load_programs(),
+            Ok(()) => sess.load_programs(&specs_for_kind(&target.kind)),
             Err(error) => Err(error),
         };
         match verdict {

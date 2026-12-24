@@ -1608,6 +1608,20 @@ impl AyaKernel {
         kernel
     }
 
+    /// Attach one channel where the check of the kernel found its hooks.
+    pub fn set_sites(&mut self, channel: Channel, specs: Vec<AttachSpec>) {
+        match channel {
+            Channel::Attempt => self.ch0.specs = specs,
+            Channel::Lifecycle => self.ch1.specs = specs,
+            Channel::Copy => self.ch2.specs = specs,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sites(&self) -> [&[AttachSpec]; 3] {
+        [&self.ch0.specs, &self.ch1.specs, &self.ch2.specs]
+    }
+
     /// Attempt plus optional lifecycle/copy channels.
     pub fn with_channels(
         elf_attempt: Vec<u8>,

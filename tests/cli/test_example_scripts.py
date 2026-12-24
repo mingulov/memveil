@@ -72,8 +72,11 @@ def window_refusals(out):
 
 def test_a_refused_recording_leaves_no_window(tmp_path):
     out = tmp_path / 'new'
-    done = start('bash', SCRIPTS / 'run.sh', out, MEMVEIL=PROGRAM,
-                 MEMVEIL_PROFILE='no-such-profile')
+    refuses = tmp_path / 'memveil'
+    refuses.write_text('#!/bin/sh\necho "$1" >> "$0.asked"\nexit 3\n')
+    refuses.chmod(0o755)
+    done = start('bash', SCRIPTS / 'run.sh', out, MEMVEIL=refuses)
+    assert (tmp_path / 'memveil.asked').read_text() == 'doctor\n'
     assert done.returncode == 3 and 'Doctor refused' in done.stderr
     assert not (out / 'idle').exists()
     assert not (out / 'workload-window.json').exists()

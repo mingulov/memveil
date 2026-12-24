@@ -10,7 +10,6 @@ handling, and live-mode failure behavior.
 
 import json
 import os
-import platform
 import shutil
 import signal
 import subprocess
@@ -443,117 +442,17 @@ def test_top():
           "live options need --output" in p.stderr,
           repr(p.stderr[:160]))
 
-    # Profile resolution runs past the kernel-floor gate, so
-    # the admission checks below need x86_64 kernel >= 7,
-    # mirroring the record lane; parser and replay
-    # checks stay unconditional.
-    eligible = False
-    major = platform.release().split(".")[0]
-    if (platform.machine() == "x86_64" and len(major) > 0
-            and all(c in "0123456789" for c in major)):
-        eligible = int(major) >= 7
-    if not eligible:
-        print("skip live-profiles-* (needs x86_64 kernel >= 7)")
-    else:
-        # The selected cache, not the default, reaches
-        # admission: a missing override refuses at profile
-        # load, while the default profiles proceed past it.
-        missing = os.path.join(
-            tempfile.mkdtemp(prefix="mvtopprof"), "no-such-dir")
-        p = run(["top", "--output", live_out,
-                 "--profiles-dir", missing],
-                env=live_env)
-        check("live-profiles-missing", p.returncode == 3,
+    # Both verbs ask the same judge: this user is refused by both alike.
+    said = []
+    for verb in ("record", "top"):
+        out = os.path.join(tempfile.mkdtemp(prefix="mvalike"), "cap")
+        p = run([verb, "--output", out, "--capability",
+                 "attempt-trace,mapping-lifecycle"], env=live_env)
+        check("live-alike-%s-exit" % verb, p.returncode == 3,
               "exit %d" % p.returncode)
-        check("live-profiles-missing-msg",
-              "no profiles found: " in p.stderr,
-              repr(p.stderr[:160]))
-        check("live-profiles-missing-clean",
-              not os.path.exists(live_out), live_out)
-
-        # A malformed manifest in the override refuses the
-        # same way: the manifest half of the cache is read
-        # from the selected directory.
-        bad = os.path.join(tempfile.mkdtemp(prefix="mvtopbad"),
-                           "profiles")
-        os.makedirs(bad)
-        with open(os.path.join(bad, "manifest.txt"), "w") as fh:
-            fh.write("linux-x86_64-7.0-reference.json\n\n")
-        p = run(["top", "--output", live_out,
-                 "--profiles-dir", bad],
-                env=live_env)
-        check("live-profiles-bad-manifest", p.returncode == 3,
-              "exit %d" % p.returncode)
-        check("live-profiles-bad-manifest-msg",
-              "cannot load profiles" in p.stderr,
-              repr(p.stderr[:160]))
-
-        # Routing oracle: an alternate cache holds one profile
-        # whose recorded bindings do not match this machine, so
-        # it admits nothing. Both verbs must read that cache and
-        # give the same diagnostic.
-        live = platform.release()
-
-        def sha(c):
-            return "sha256:" + c * 64
-
-        doc = json.load(open(os.path.join(
-            REPO, "profiles", "linux-x86_64-7.0-reference.json")))
-        doc["profile_id"] = "live-synth"
-        # The routing oracle needs an unsupported extra
-        # capability; the shipped reference now declares
-        # lifecycle a live-verified candidate, so force it
-        # back for this fixture.
-        for cap in doc["capabilities"]:
-            if cap["id"] == "mapping-lifecycle":
-                cap["status"] = "unsupported"
-                cap["hooks"] = []
-                cap["reason"] = ("Synthetic routing oracle:"
-                                 " extra cap unsupported.")
-        doc["identity"]["source"]["revision"] = live
-        doc["identity"]["source"]["note"] = (
-            "config=%s config_src=file btf=%s format=%s object=%s "
-            "image=%s image_bid=%s ring_bytes=131072 "
-            "lc_object=%s lc_ring_bytes=131072 "
-            "cp_object=%s cp_ring_bytes=131072"
-            % (sha("a"), sha("b"), sha("c"), sha("d"), sha("e"),
-               "f" * 40, sha("1"), sha("2")))
-
-        alt = os.path.join(
-            tempfile.mkdtemp(prefix="mvtopalt"), "profiles")
-        os.makedirs(alt)
-        with open(os.path.join(alt, "live-synth.json"), "w") as fh:
-            json.dump(doc, fh)
-        with open(os.path.join(alt, "manifest.txt"), "w") as fh:
-            fh.write("live-synth.json\n")
-        want = "no profile satisfies requested capabilities"
-        rec_out = os.path.join(
-            tempfile.mkdtemp(prefix="mvtoprec"), "cap")
-        top_out = os.path.join(
-            tempfile.mkdtemp(prefix="mvtoptop"), "cap")
-        rec = run(["record", "--output", rec_out,
-                   "--profiles-dir", alt,
-                   "--capability", "attempt-trace,mapping-lifecycle"],
-                  env=live_env)
-        top = run(["top", "--output", top_out,
-                   "--profiles-dir", alt,
-                   "--capability", "attempt-trace,mapping-lifecycle"],
-                  env=live_env)
-        check("live-other-machine-record-exit", rec.returncode == 3,
-              "exit %d" % rec.returncode)
-        check("live-other-machine-top-exit", top.returncode == 3,
-              "exit %d" % top.returncode)
-        rec_diag = rec.stderr.replace("memveil record: ", "").strip()
-        top_diag = top.stderr.replace("memveil top: ", "").strip()
-        check("live-other-machine-record-want", rec_diag == want, rec_diag[:160])
-        check("live-other-machine-top-want", top_diag == want, top_diag[:160])
-        check("live-other-machine-same-refusal", rec_diag == top_diag,
-              "record %r top %r"
-              % (rec.stderr[:160], top.stderr[:160]))
-        check("live-other-machine-record-clean",
-              not os.path.exists(rec_out), rec_out)
-        check("live-other-machine-top-clean",
-              not os.path.exists(top_out), top_out)
+        check("live-alike-%s-clean" % verb, not os.path.exists(out), out)
+        said.append(p.stderr.replace("memveil %s: " % verb, ""))
+    check("live-alike-same-refusal", said[0] == said[1], repr(said)[:320])
 
     # Refusal precedes any write: an occupied dir stays
     # untouched when admission refuses first. The exact
