@@ -1,9 +1,118 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
-## Unreleased
+## 0.6.1
 
-The development version is 0.6.1-dev.
+The [release notes](docs/release-notes.md) say what to do for each point that
+needs it.
+
+Disks and storage:
+
+- `shared`, `report --assessment` and `doctor` ask the kernel for the cipher of a
+  dm-crypt volume; `cipher_null` and drives that encrypt themselves are not
+  listed as `dm-crypt`.
+- Without root the cipher is `cipher not read`; `--strict` exits 4.
+- `NOT DISKS` names filesystems served by the host or the network.
+- An XFS or ext4 volume with a second device for its log, journal or real-time
+  data is `not known`.
+- More than 64 mounts are counted in full; a recording keeps up to 64 names of
+  each kind.
+- `doctor`: one swap area without encryption gives
+  `no_guest_encryption_observed`; the reason `mixed` is gone.
+
+Machines without memory encryption:
+
+- `shared` and `report --assessment` give one answer there, with the reason
+  `no-memory-encryption`. Without a reported hypervisor it is `unknown`.
+- A `sev` flag alone is `unknown` in `doctor`, not an ordinary guest.
+- No `copy_private_pool_bytes` on a machine without private memory.
+
+Numbers:
+
+- Mapping totals count bounce allocations once when `dma-paths` and
+  `mapping-lifecycle` are recorded together. `activity` has `map_level`.
+- Copy and mapping rows of one device have no value when the recording did not
+  link every record to a device.
+- A bounce pool peak of 0, or below the use, is `untracked`. The
+  `sharing-census` source of a full recording is then `partial`.
+- `dma-paths` reads scatter/gather lists whole. A size that it cannot read is
+  `null` with `length_bytes_reason` or `mapped_bytes_reason`.
+- The live and peak mapping rows no longer lose their value because of a DMA
+  release or a failed allocation.
+- The text of the mapping source counts the records of the bounce-buffer hooks
+  only. The detail reason says `copies missing` where that is why no loss count
+  is given.
+
+Recording:
+
+- All bounce-buffer hooks start together, and the window starts at the last one.
+  A relation with a kind of record missing after a loss is `partial`.
+- `shared-buffers` and `dma-paths` find kernel structure members in the type data
+  of the running kernel and name what is missing.
+- Kernels without time namespaces and `/proc/cpuinfo` or `/proc/iomem` above
+  1 MiB work. `/sys/kernel/tracing` is tried before debugfs.
+- Copy records of 48 bytes are not read; a record of a wrong size counts as
+  `malformed`. Files for `--lc-object` and `--cp-object` must declare the maps of
+  this version.
+- Killed recordings of `mapping-inventory` and `exposure-context` can be
+  recovered with `report --allow-partial`.
+
+Formats:
+
+- One ordinary format: session 0.1.7 with event 0.1.2. Session 0.1.6 and event
+  0.1.1 are refused; 0.6.0 reads them.
+- A recording without its metadata commitment, `quality.correlation.relations`
+  or `stop.checkpoint_failures` is refused, with the name of what is missing.
+- In a recording with a journal or exposure sources, a line in the version of an
+  ordinary recording is refused.
+- Exposure policy 0.1.0 is refused; 0.2.0 names one profile for each source.
+- A profile that does not match makes the rules over that source `inconclusive`,
+  or `unavailable` when a required source is missing too, and no longer refuses
+  the report.
+- A source without evidence no longer hides a proved policy violation.
+- The event format has no `observer_context`, exposure facts no `importer-ref`,
+  and the report schemas no `legacy_unverified`. Recordings have no
+  `bridge.sha256` and `bridge.abi` rows; finished ones with them still open. The
+  profile schema has `runtime_binding`.
+
+Removed:
+
+- `qualify`, `bind-profile` and receipts; a recording with the grade
+  `local-auto` is refused.
+- `profile residence`, `profile cleanup`, the state residence lines and the
+  `state_residence` key of `profile compare`.
+- `--bridge`, `LMB_NATIVE_LIB` and `top --compact`.
+- `examples/cleanup-050`, `examples/exposure/`, and the closed-scope and
+  lifecycle-boundary policies.
+- The pages on the security walkthrough, the review backlog, running beside other
+  observers, keeping test evidence and the recipe for one test kernel; the run
+  logs of the exposure examples and the frozen 0.3.0 test cells file.
+
+Messages:
+
+- An unknown command is named before the usage text.
+- `shared --output` refuses with `code:` and `fix:` lines, and says first what
+  stops every recording, such as a directory on a network share.
+- `report` and `top` never advise to take over a directory; paths are printed
+  whole.
+- Refusals say what is missing instead of naming kernel releases or libbpf. Where
+  virtio is not built into the kernel they say so, and name the DMA profile for
+  page and coherent mappings.
+- `record` and `doctor` say what to change when a named profile does not take the
+  request. `record --capability conversion-observe` prints its code.
+- `compare`, `profile save` and `profile compare` name a missing metadata
+  commitment as `report` does.
+- The advice for a policy of another version starts with the version.
+- [troubleshooting](docs/troubleshooting.md#codes) lists every refusal code.
+
+Tests, pages and packages:
+
+- Tested on Linux 7.3 and 7.4 in local VMs. CI compares the numbers of a report
+  with the kernel's own counters on two kernels.
+- The pages name two more limits: memory shared through `memremap()`, and old
+  data in unused slots of the bounce pool.
+- The pages for downloading start with a way that needs no account.
+- Every link in the quickstart page of the archive works.
 
 ## 0.6.0
 

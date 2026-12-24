@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# What MemVeil supports (0.6.0)
+# What MemVeil supports (0.6.1)
 
 Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
 
-0.6.0 is a full release with the limits on this page. It is not a certificate
+0.6.1 is a full release with the limits on this page. It is not a certificate
 for any machine or kernel.
 
 ## What 0.6.x was tested on
@@ -22,17 +22,18 @@ for any machine or kernel.
 | 0.6.0 | local VM | CentOS Stream 9 and Rocky Linux 9 | 5.14 | 2026-12-21 | attempts, lifecycle and copies are recorded |
 | 0.6.0 | Hyper-V, ordinary VM | Ubuntu 26.04 | 7.0.0-48-generic | 2026-12-21 | all probe programs load there; how the guest is identified |
 | 0.6.0 and 0.6.1 | local VM, on every change | mainline kernels | 6.0, 6.12, 7.2 | since 2026-12-21 | the kernel accepts every probe program; nothing is recorded |
-| 0.6.1 in development | local VM, on every change | mainline kernels | 6.12, 7.4 | since 2026-12-24 | the numbers of a report equal the kernel's own counters |
-| 0.6.1 in development | local VM | mainline kernels | 7.2.6, 7.3.0, 7.3.11, 7.4.0 | 2026-12-24 | attempts, mappings, copies and syncs are recorded: [equal, or declared as lost](#linux-73-and-74) |
-| 0.6.1 in development | local VM | CentOS Stream 9 | 5.14.0-775.el9 | 2026-12-23 | which disks are reported as encrypted |
-| 0.6.1 in development | local VM | Rocky Linux 9 | 5.14.0-741.37.1.el9_9 | 2026-12-23 | which disks are reported as encrypted |
+| 0.6.1, development build | local VM, on every change | mainline kernels | 6.12, 7.4 | since 2026-12-24 | the numbers of a report equal the kernel's own counters |
+| 0.6.1, development build | local VM | mainline kernels | 7.2.6, 7.3.0, 7.3.11, 7.4.0 | 2026-12-24 | attempts, mappings, copies and syncs are recorded: [equal, or declared as lost](#linux-73-and-74) |
+| 0.6.1, development build | local VM | CentOS Stream 9 | 5.14.0-775.el9 | 2026-12-23 | which disks are reported as encrypted |
+| 0.6.1, development build | local VM | Rocky Linux 9 | 5.14.0-741.37.1.el9_9 | 2026-12-23 | which disks are reported as encrypted |
 
-0.6.1 has not been tested on AWS or on Hyper-V.
+A version was tested only where the table names it. 0.6.1 was not tested again on
+Hyper-V: the results there are of 0.6.0.
 
-Every AWS guest was AMD SEV-SNP at VMPL0: c6a.large with 2 CPUs and 4 GiB of
-memory, and once r6a.4xlarge with 16 CPUs and 128 GiB. These tests ran on the
-released program. "All equal" means that each of these was the same as an
-independent count:
+Every AWS guest of the 0.6.0 rows was AMD SEV-SNP at VMPL0: c6a.large with 2
+CPUs and 4 GiB of memory, and once r6a.4xlarge with 16 CPUs and 128 GiB. These
+tests ran the released 0.6.0 program. "All equal" means that each of these was
+the same as an independent count:
 
 - the shared total: a test kernel module that walks the page tables itself
 - where the shared memory is: the kernel's own counters

@@ -1,199 +1,135 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil release notes
 
-## 0.6.1 (in development)
+## 0.6.1 - Corrected disks and numbers, and Linux 7.3 and 7.4
 
-- **A null cipher is no longer called encryption.** 0.6.0 listed every LUKS
-  volume as `dm-crypt`. With the cipher `cipher_null` such a volume writes plain
-  text, and a drive that encrypts itself uses the same kind of name without
-  dm-crypt. `shared`, `report --assessment` and `doctor` now ask the kernel for
-  the cipher and list a volume as `dm-crypt` only when it has a real one.
-- **Without root the cipher is unknown.** Encrypted volumes are then `cipher not
-  read`, and `--strict` exits 4. `doctor` says `cipher_not_read` for swap. A
-  recording of 0.6.0 did not read the cipher, so its volumes are `cipher not
-  read` too.
-- **Storage that is not a disk is listed.** `NOT DISKS` names filesystems that
-  the host or the network serves, such as virtiofs, 9p and NFS.
-- **A second device is not passed over.** An XFS or ext4 volume whose mount
-  options name another device for its log, journal or real-time data is `not
-  known`, not `dm-crypt`.
-- **Long lists are counted in full.** 0.6.0 stopped at 64 mounts. A recording now
-  keeps up to 64 names of each kind, and the numbers have all.
-- **A machine without memory encryption gets one clear answer.** `shared`
-  printed six lines of `not supported here yet` there. An ordinary VM now reads
-  `all of it: without memory encryption the host can read all memory of this
-  VM`. Where no hypervisor is reported the answer is `unknown`, because a VM can
-  hide it. `report --assessment` gives the same sentence with the new reason
-  `no-memory-encryption`. On a CPU that is not from Intel this needs root: a
-  guest with plain SEV can look like an ordinary VM, and only the page tables
-  tell. Facts in JSON keep their ids; `--strict` still exits 4.
-- **A `sev` flag alone is no longer an ordinary guest.** `doctor` says `unknown`.
-  `shared` lists the disks and says `memory encryption is active` when the page
-  tables show it.
-- **A peak that the kernel does not track is not measured.** Linux 7.3 and 7.4
-  track the peak use of the bounce pool only with `track_hiwater` in the
-  `swiotlb=` boot option and show 0 without it. Recordings had that 0 as the
-  peak. Now a peak of 0, or below the use, is left out with the reason
-  `untracked`, also in the report of a 0.6.0 recording. On such a kernel the
-  `sharing-census` source of a full recording is then `partial`.
-- **One open swap path decides in `doctor` too.** Encrypted swap beside swap
-  without encryption was `unknown (mixed)`. It is now
-  `no_guest_encryption_observed`, as in `shared`. The reason `mixed` is gone.
-- The docs name two more limits: memory shared through `memremap()`, and old data
-  in unused slots of the bounce pool.
-- **No private pool on a machine without private memory.** On Linux 7.3 and 7.4,
-  an ordinary machine reported every copy through the bounce pool as
-  `copy_private_pool_bytes`. That row is gone there, and has no value in the
-  report of a 0.6.0 recording. In a guest with encrypted memory Linux 7.3 and
-  7.4 mark every bounce pool as shared, so no row is expected there either. The
-  copy totals are unchanged.
-- `memveil profile residence` and `memveil profile cleanup` are removed, with
-  `examples/cleanup-050`. They gave results only for synthetic recordings.
-  `profile compare` no longer prints state residence lines or the
-  `state_residence` key. `memveil shared -- COMMAND` says what was not given
-  back on a real guest.
-- **Mapping totals count each mapping once.** With `dma-paths` and
-  `mapping-lifecycle` in one recording, `successful_allocations`,
-  `mapped_bytes_total` and the maps of `activity` counted the DMA API call and
-  the bounce allocation inside it. They now count bounce allocations only, and
-  the report says how many DMA records are not added. The live and peak rows no
-  longer lose their value because of a DMA release. With `dma-paths` alone the
-  totals are the same, and the text says that they are DMA API mappings. The
-  JSON of `activity` has the new field `map_level`: `bounce`, `dma-api`, or
-  `null` when no mapping result is recorded.
-- **Clearer refusals.** An unknown command is named before the usage text.
-  `memveil shared --output` refuses with a `code:` and a `fix:` line, as `record`
-  does. The refusal of an ordinary 0.6.0 recording says that 0.6.0 reads it.
-- **No advice that breaks a system.** `report` and `top` on a directory that is
-  no recording, such as `/etc`, advised to take over its ownership. They now say
-  that it is no recording, and never advise that again. Paths
-  such as `/sys/kernel/tracing` are printed whole in the messages of `shared`.
-- **CI checks the numbers.** On two kernels the packaged program records traffic
-  of known size, and its totals and list sizes must equal the kernel's own.
-- **An unknown share of a device is not 0.** The rows of one device said
-  `Attributed copies on this device` with 0 or with a part of the bytes when the
-  recording did not link every copy to a device. The same held for the mapping
-  rows, also with `dma-paths` alone. Such copy and mapping rows now
-  have no value and say why. The totals of all devices are unchanged.
-- Since when: the double count is in 0.4.0 to 0.6.0, the zero of a device in
-  0.1.0 to 0.6.0. The fault was in the report, not in the recording: `report` of
-  this version counts a `dma-paths` recording of 0.6.0 right.
-- `dma-paths` shows the right size for a scatter/gather operation. Before, a
-  list of more than 64 entries was cut without a word, and a chained list
-  got a wrong size. A size that the probe cannot read whole is now unknown,
-  with a reason, and a byte total that would include it is withheld. In `events.ndjson`,
-  `length_bytes` and `mapped_bytes` can then be `null`, with
-  `length_bytes_reason` or `mapped_bytes_reason` beside it. A kernel whose
-  type data lacks the layout of a list entry refuses this source and names
-  what is missing.
-- `shared-buffers` finds each kernel structure member in the type data of the
-  running kernel. Before, the size of a buffer was read at a fixed place
-  without a check, and a kernel that has one of three other members at
-  another place was refused. A refusal now names the member, event or event
-  field that is missing. The copy source refuses a kernel whose copy-length
-  rule is not known; none of the kernels we tested is affected.
-- The security walkthrough page, the run logs of the exposure examples, the
-  review backlog page and the frozen 0.3.0 test cells file are removed. The
-  known limits of policies are in [exposure-policy.md](exposure-policy.md).
-- The verbs `qualify` and `bind-profile` are removed. With the shipped
-  profiles they changed nothing: `record` checks the running kernel at every
-  start. Nothing reads the old files in `/var/lib/memveil/receipts`; an upgrade
-  leaves them there and you can delete them. A recording with the grade
-  `local-auto` is refused.
-- **Refusals say what is missing.** They no longer name kernel releases or
-  libbpf. Where virtio is not built into the kernel, the refusal says so and
-  that virtio DMA paths are not measured.
-- **More machines record.** Kernels without time namespaces, and machines whose
-  `/proc/cpuinfo` or `/proc/iomem` is larger than 1 MiB.
-  `/sys/kernel/tracing` is now tried before debugfs.
-- Things that nothing wrote are removed. `top --compact` is a usage error; it
-  did nothing. The event format has no `observer_context` block for process
-  names and ids any more; an event with it is refused. An exposure fact with
-  the label `importer-ref` is refused. The report schemas no longer list the
-  integrity status `legacy_unverified`.
-- An exposure policy has one format, 0.2.0, with a profile for each source. A
-  policy file 0.1.0 is refused with exit 2. Change `schema_version` to `0.2.0`
-  and replace `"profile": "P"` in `applies_to` with
-  `"source_profiles": {"SOURCE": "P"}`: one entry for each source in
-  `required_sources`, and one for each other source that a rule covers. A rule
-  covers its `source_id`, or all sources of its `capability`, or all sources
-  when it names neither. A profile that does not match no longer refuses the
-  whole report. A rule over that source is `inconclusive`, or `unavailable` if
-  a required source is missing as well; for a required source this holds for
-  every rule. `--strict` then exits 4, or 5 if another rule is violated.
-- A source without usable evidence no longer hides a proved violation in a
-  policy 0.2.0. The rule is `violates` and `--strict` exits 5; a missing
-  required source is still named. Without a violation such a rule stays
-  `inconclusive` or `unavailable`, as before.
-- **Record again what 0.6.0 recorded without exposure sources.** Such ordinary
-  recordings now have one format, session 0.1.7 with event 0.1.2, in place of
-  two that differed in optional parts. The same holds for a recording with a
-  workload boundary and no exposure sources. `report` and `top` refuse session
-  0.1.6 and event 0.1.1 with exit 2 and `recorded by an earlier MemVeil, record
-  it again`. `shared --since` says it before it starts to record. 0.6.0 is the
-  last release that reads them. Recordings with exposure sources, which is what
-  `shared` makes, keep their format.
-- A recording without its metadata commitment is refused with exit 2 and `the
-  metadata commitment is missing: the file was changed, or MemVeil did not write
-  it`.
-  MemVeil writes one into every recording except a journal-only one. Before,
-  `report` read such a file and only said `commitment=absent`. A refusal of an
-  unfinished recording names `checkpoint.json`; it named `session.json`.
-- A recording without `quality.correlation.relations` or
-  `stop.checkpoint_failures` is refused with exit 2 and a reason that names the
-  missing key. Every release that wrote a format read here wrote both. In the
-  refreshes of live `top`, a copy or sync without its mapping now makes only the
-  copy or sync rows partial, as in the report on the finished recording.
-- In a recording with a journal or with exposure sources, a line in the version
-  of an ordinary recording is refused.
+This version corrects answers of 0.6.0 that were wrong, removes old formats and
+commands, and was tested on the released Linux 7.3 and 7.4. Everyone who uses
+0.6.0 should update: it calls some disks encrypted that are not, and some totals
+in its reports are too high.
+
+### What you must do
+
+- **Look at your disks again:** run `sudo memveil shared`.
+- **Make ordinary recordings again,** or keep the 0.6.0 program to read the old
+  ones. See [which recordings still open](#which-recordings-still-open).
+- **Compare numbers that you noted** with the table
+  [below](#numbers-that-were-wrong).
+- **Take removed commands and options out of scripts.** See
+  [the list](#removed).
+- **Change policy files of version 0.1.0** to 0.2.0.
+
+0.6.0 told you to run `qualify` again after an update. That advice no longer
+holds.
+
+### Disks
+
+- 0.6.0 listed every LUKS volume as `dm-crypt`. But one with the cipher
+  `cipher_null` writes plain text, and a drive that encrypts itself does not use
+  dm-crypt. Now only a volume with a real cipher is `dm-crypt`.
+- Reading the cipher needs root. Without it the volume is `cipher not read` and
+  `--strict` exits 4. `doctor` says `cipher_not_read` for swap.
+- An XFS or ext4 volume that keeps its log, journal or real-time data on a second
+  device is `not known`.
+- `NOT DISKS` lists storage that the host or the network serves, such as
+  virtiofs, 9p and NFS.
+- More than 64 mounts are counted in full.
+- `doctor` says `no_guest_encryption_observed` as soon as one swap area has no
+  encryption. The reason `mixed` is gone.
+
+### Numbers that were wrong
+
+"New report" means: run `report` of 0.6.1 on the old recording, if it
+[still opens](#which-recordings-still-open). If not, record again.
+
+| What 0.6.0 showed | What to do |
+| --- | --- |
+| Mappings counted twice with `dma-paths` and `mapping-lifecycle` in one recording: `successful_allocations`, `mapped_bytes_total`, the maps of `activity` (0.4.0 to 0.6.0) | New report |
+| Copies and mappings of one device as 0 or too low, when not all were linked to a device (0.1.0 to 0.6.0) | New report: the row has no value and says why |
+| Sizes of scatter/gather operations in `dma-paths`: lists of more than 64 entries were cut, chained lists were wrong | Record again: the wrong size is in the recording |
+| Which disks are encrypted | Record again as root. A new report says only `cipher not read` |
+| A peak use of the bounce pool of 0 on Linux 7.3 and 7.4 | New report: it leaves the peak out as `untracked`. For the real peak, boot with `track_hiwater` in the `swiotlb=` option and record again |
+| `copy_private_pool_bytes` on an ordinary machine with Linux 7.3 or 7.4, which has no private pool | New report: the row has no value. The wrong mark stays in the old recording |
+| Sync attribution as complete although all syncs or unmaps were lost | New report: `partial`, and it names what is missing. To get the records, record again |
+
+### Which recordings still open
+
+- **Recordings of `memveil shared` still open,** and so do those of the
+  conversion journal and of exposure sources, such as `dma-paths` or `census`.
+- **Ordinary recordings of 0.6.0 must be made again.** These hold only
+  `attempt-trace`, `mapping-lifecycle` or `copy-actual`. `report` and `top` refuse
+  them with exit 2, and `shared --since` before it records. 0.6.0 is the last
+  version that reads them.
+- **0.6.0 cannot read ordinary recordings of 0.6.1.** It says `commitment
+  mismatch`, or names a value that it does not know.
+- A recording without its integrity data is refused with exit 2 and a message
+  that names what is missing. See [format compatibility](format-compatibility.md).
+
+### Removed
+
+| Gone | Use instead |
+| --- | --- |
+| `qualify`, `bind-profile` | Nothing: `record` checks the running kernel at every start. Files in `/var/lib/memveil/receipts` are not read; you can delete them |
+| `profile residence`, `profile cleanup`, and the `state_residence` key of `profile compare` | `memveil shared -- COMMAND` says what was not given back |
+| `--bridge`, `LMB_NATIVE_LIB` | Nothing: the option only stored the hash of a file |
+| `top --compact` | Nothing: it did nothing |
+| Policy files 0.1.0 | Set `schema_version` to `0.2.0`. In `applies_to`, replace `"profile": "P"` with `"source_profiles": {"SOURCE": "P"}`, with one entry for each source that the policy requires or judges. See [policies](exposure-policy.md) |
+| Files for `--lc-object` and `--cp-object` built for an older version | Files built for this version |
+| The examples `examples/exposure/` and `examples/cleanup-050`, and two policies | `examples/policies/` has the ones that can give a result |
+
+### Unknown is now said as unknown
+
+- On an ordinary VM `shared` gives one clear answer: the host can read all of its
+  memory. Where no hypervisor is reported it says `unknown`, because a VM can hide
+  its hypervisor.
+- A `sev` flag alone is no longer taken for an ordinary guest. On a CPU that is
+  not from Intel, only root can tell the two apart.
+- A size that cannot be read whole is unknown, and so is a total with it.
+- A policy rule that is proved violated is now `violates`, and `--strict` exits
+  5, also when another source gave no evidence. A profile that does not match
+  makes its rules `inconclusive` and no longer refuses the whole report.
+
+**For scripts:** `length_bytes` and `mapped_bytes` in `events.ndjson` can be
+`null`, with a reason beside them. `activity` has the new JSON field `map_level`.
+`report --assessment` has the new reason `no-memory-encryption`. The
+`observer_context` block, and the evidence rows `bridge.sha256` and `bridge.abi`,
+are no longer written.
+
+### More machines can record
+
+- Kernels without time namespaces, machines with a very large `/proc/cpuinfo` or
+  `/proc/iomem`, and kernels that keep the fields for `shared-buffers` at another
+  place.
 - A recording of `mapping-inventory` or `exposure-context` that was killed can be
-  recovered with `report --allow-partial`. It was refused.
-- **One copy record and one set of maps per probe object.** Copy records of 48
-  bytes, which only the C probes of older versions sent, are not read any more:
-  a record of a wrong size counts as `malformed` in the detail loss. A file for
-  `--lc-object` or `--cp-object` must declare the maps of this version. Older
-  objects are refused before recording starts, with the reason, for
-  example the missing map.
-- **`--bridge` is gone.** `record`, `top` and `doctor` refuse it as an unknown
-  option (exit 2), and `LMB_NATIVE_LIB` is not read. The option only named a
-  file whose hash the recording kept; no such library exists any more. New
-  recordings have no `bridge.sha256` and `bridge.abi` evidence rows. Finished
-  recordings that have them still open.
-- **All bounce-buffer hooks of a recording start together.** They went live one
-  after the other. On a busy machine that took up to seconds, and a recording
-  that lost records could have copies but no sync or unmap at all, while the
-  report called sync attribution complete. Now nothing is recorded or counted
-  until the last hook is attached, and the window starts there. When records
-  were lost and a kind of record is missing altogether, its relation is
-  `partial` and names that kind, also in reports on older recordings.
-- **Tested on the released Linux 7.3 and 7.4**, with a development build of
-  0.6.1. Attempts, unmaps, copies and syncs equal an independent count on both.
-  13 to 150 mapping records were missing in each run, 0.2% at most, and exactly
-  that number was declared as loss; see [support](support.md#linux-73-and-74).
-- **The pages say what this version does.** Text about earlier builds, test
-  machines and plans is gone, with the pages on running beside other observers,
-  on keeping test evidence and the recipe for one test kernel.
-  [support.md](support.md#what-06x-was-tested-on) has one table of what was
-  tested. The DMA profile for drivers' page and coherent mappings is named where
-  virtio is a module. [troubleshooting.md](troubleshooting.md#codes) lists every
-  refusal code.
-- **Only policy examples that can give a result remain.** `examples/exposure/`
-  and the closed-scope and lifecycle-boundary policies are gone: their rules
-  could not match or judge a real recording. `examples/policies/` holds three
-  that can.
-- When nothing can be recorded, `shared` says first what stops everything. In a
-  directory on a network share it named a missing SEV-SNP guest; now it says that
-  the new directory belongs to another user, and `record` does too.
-- `compare`, `profile save` and `profile compare` name the missing metadata
-  commitment with the same sentence as `report`.
-- The recorded text of the mapping source counts the records of the bounce
-  buffer hooks only, without those of `dma-paths`.
-- The detail reason says `copies missing` when another rule is named first and
-  missing copies are why no loss count is given.
-- `record` and `doctor` say what to change when a named profile does not take the
-  request, and `record --capability conversion-observe` prints its refusal code.
-- The advice for a policy of another version starts with the version.
-- The profile schema has `runtime_binding`, which shipped profiles use.
+  recovered with `report --allow-partial`.
+- A refusal names what is missing and what to do, and an unknown command is
+  named. `report` and `top` no longer advise to take over the ownership of a
+  directory that is no recording, such as `/etc`.
+
+### What was tested
+
+- Linux 7.3 and 7.4 in local VMs, with a development build of 0.6.1. Attempts,
+  unmaps, copies and syncs were the same as an independent count. At most 0.2% of
+  the mapping records were missing, and exactly that number was reported as lost.
+  See [the runs](support.md#linux-73-and-74).
+- Every change is now checked on two kernels: the numbers of a report must equal
+  the kernel's own counters.
+- 0.6.1 was not tested again on Hyper-V: the results there are of 0.6.0. The table
+  in [support](support.md#what-06x-was-tested-on) names the version for each test
+  on AWS and elsewhere.
+
+### Known limits of 0.6.1
+
+The [limits of 0.6.0](#known-limits-of-060) still hold. The pages now name two
+more: memory that the kernel maps as shared with `memremap()` can be missing from
+the total, and unused parts of the bounce pool still hold old data.
+
+### Inside
+
+All bounce-buffer hooks of a recording now start together. Unused code and pages
+about earlier builds are gone. The
+[changelog](https://github.com/mingulov/memveil/blob/main/CHANGELOG.md) has the
+full list.
 
 ## 0.6.0 - What the host can read, on one screen
 
