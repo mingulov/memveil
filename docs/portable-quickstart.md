@@ -12,12 +12,18 @@ examples and BPF files for inspection.
 The single file needs nothing beside it: the reference profiles are inside.
 
 ```sh
-file=memveil-0.6.0-linux-x86_64-musl
-gh release download v0.6.0 --repo mingulov/memveil --pattern "$file" &&
-gh attestation verify "$file" --repo mingulov/memveil --source-ref refs/tags/v0.6.0 &&
+file=memveil-0.6.1-linux-x86_64-musl
+url=https://github.com/mingulov/memveil/releases/download/v0.6.1
+curl -fsSLO "$url/$file" &&
+curl -fsSLO "$url/SHA256SUMS" &&
+sha256sum -c --ignore-missing SHA256SUMS &&
 chmod +x "$file" &&
 sudo "./$file" shared
 ```
+
+This needs no account. `sha256sum` finds a broken download. It does not find a
+changed release, because the list comes from the same place: see
+[who built it](#who-built-it).
 
 `"./$file" doctor` checks whether this machine allows I/O tracing.
 Without root it usually ends with `verdict: unavailable`, because only root can
@@ -28,29 +34,36 @@ It prints `profile-source: built-in`. See
 
 ## The bundle
 
-For a GitHub Release, verify the downloaded tarball before unpacking
-with a current, authenticated GitHub CLI. Do it on another machine and
-copy only the checked file into the VM:
+For the archive, set `file=memveil-0.6.1-linux-x86_64-musl.tar.gz` and run the
+same two `curl` commands and `sha256sum`. The [DEB and RPM](install.md) hold the
+same program.
+
+### Who built it
+
+The GitHub CLI `gh` shows which workflow and commit built a file:
 
 ```sh
-gh attestation verify memveil-0.6.0-linux-x86_64-musl.tar.gz --repo mingulov/memveil \
-  --source-ref refs/tags/v0.6.0
+gh attestation verify "$file" --repo mingulov/memveil \
+  --source-ref refs/tags/v0.6.1
 ```
 
-There is no release attestation for a build that you made yourself or took from
-a pull request. To check its checksums, save both files in one directory and use
-`sha256sum -c SHA256SUMS`. The `SHA256SUMS` of a release lists every other file
-of it; use `sha256sum -c --ignore-missing SHA256SUMS` if you downloaded only
-some of them. The [DEB and RPM](install.md) hold
-the same executable. The archive's `BUILD.json`
-identifies the source commit, executable and embedded BPF objects.
+It needs `gh` 2.49 or newer, a network and a GitHub login. The `gh` packages of
+Ubuntu 24.04 and Debian 13 are older. Any machine will do: check the file there
+and copy it into the VM.
 
-Unpack the verified bundle in a fresh directory. The extracted directory
+There is no release attestation for a build that you made yourself or took from
+a pull request. For that one, save its files and its `SHA256SUMS` in one
+directory and use `sha256sum -c SHA256SUMS`. The archive's `BUILD.json` names the
+source commit, the program and the BPF objects in it.
+
+### Unpack and run
+
+Unpack the archive in a fresh directory. The extracted directory
 has the same name as the standalone executable, so keep that executable
 outside the extraction directory. Set `version` to the release version.
 
 ```sh
-version=0.6.0
+version=0.6.1
 tar -xzf "memveil-${version}-linux-x86_64-musl.tar.gz"
 cd "memveil-${version}-linux-x86_64-musl"
 ```

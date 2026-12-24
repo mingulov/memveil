@@ -82,7 +82,7 @@ never as zero.
 
 Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
 
-- **Tested:** Ubuntu 22.04, 24.04 and 26.04, Red Hat Enterprise Linux 9,
+- **Tested there, with 0.6.0:** Ubuntu 22.04, 24.04 and 26.04, Red Hat Enterprise Linux 9,
   AlmaLinux 9 and 10, and Amazon Linux 2023. The total was the same as an
   independent count on each. Every system was tested with 4 GiB of memory, and
   Ubuntu 24.04 also with 128 GiB.
@@ -116,30 +116,44 @@ not know.
 ## Get it
 
 Every download holds the same program. It is static: it needs no other package
-and no glibc version. The quickest way is the single file:
+and no glibc version. The quickest way is the single file, and needs no account:
 
 ```sh
-file=memveil-0.6.0-linux-x86_64-musl
-gh release download v0.6.0 --repo mingulov/memveil --pattern "$file" &&
-gh attestation verify "$file" --repo mingulov/memveil \
-  --source-ref refs/tags/v0.6.0 &&
+file=memveil-0.6.1-linux-x86_64-musl
+url=https://github.com/mingulov/memveil/releases/download/v0.6.1
+curl -fsSLO "$url/$file" &&
+curl -fsSLO "$url/SHA256SUMS" &&
+sha256sum -c --ignore-missing SHA256SUMS &&
 chmod +x "$file" &&
 sudo "./$file" shared
 ```
 
-`gh attestation verify` checks that the file was built from this repository for
-that release. `gh` needs a network and a GitHub login, so you can also check the
-file on another machine and copy it into the VM. For another kind of download,
-set `file` to its name, run the same first two commands, and then:
+`sha256sum` finds a broken download. It does not find a changed release, because
+the list comes from the same place. To see who built the file, use the GitHub CLI
+`gh`:
+
+```sh
+gh attestation verify "$file" --repo mingulov/memveil \
+  --source-ref refs/tags/v0.6.1
+```
+
+This checks that the file was built from this repository for that release. It
+needs `gh` 2.49 or newer, a network and a GitHub login. The `gh` packages of
+Ubuntu 24.04 and Debian 13 are older. Any machine will do: check the file there
+and copy it into the VM.
+
+For another kind of download, set `file` to its name, run the same two `curl`
+commands and `sha256sum`, and then:
 
 | `file` | After the check |
 |---|---|
-| `memveil-0.6.0-linux-x86_64-musl.tar.gz` | `tar -xzf "$file"`, then `sudo ./bin/memveil shared` in the new directory. It also has the examples and schemas. That directory has the name of the single file, so do not unpack it beside that one. |
-| `memveil_0.6.0-1_amd64.deb` | `sudo dpkg -i "$file"`, then `sudo memveil shared` |
-| `memveil-0.6.0-1.x86_64.rpm` | `sudo dnf install "./$file"`, then `sudo memveil shared` |
+| `memveil-0.6.1-linux-x86_64-musl.tar.gz` | `tar -xzf "$file"`, then `sudo ./bin/memveil shared` in the new directory. It also has the examples and schemas. That directory has the name of the single file, so do not unpack it beside that one. |
+| `memveil_0.6.1-1_amd64.deb` | `sudo apt install "./$file"`, then `sudo memveil shared` |
+| `memveil-0.6.1-1.x86_64.rpm` | `sudo dnf install "./$file"`, then `sudo memveil shared` |
 
-The other files of the [release](https://github.com/mingulov/memveil/releases/tag/v0.6.0)
-are `SHA256SUMS` and the SBOM. See [packages](docs/install.md) and the
+The packages are not signed. The other files of the
+[release](https://github.com/mingulov/memveil/releases/tag/v0.6.1) are
+`SHA256SUMS` and the SBOM. See [packages](docs/install.md) and the
 [portable quickstart](docs/portable-quickstart.md).
 
 ## Next steps
