@@ -26,64 +26,24 @@ use std::path::Path;
 /// Installed binary both formats share.
 pub const INSTALLED_BIN: &str = "/usr/bin/memveil";
 
-/// True when passwordless sudo works (privileged journeys need it).
-pub fn have_passwordless_sudo() -> bool {
-    have_passwordless_sudo_with("sudo")
-}
+/// Why the two tests that install here are ignored.
+pub const IGNORE_REASON: &str = "installs on this machine: CI runs it by name";
 
-/// Probe one sudo binary name.
-///
-/// A missing binary reads as unusable, never panics in the
-/// spawn: the install smoke tests call this before the gate,
-/// so an absent sudo must reach the gate as `false`, which
-/// decides, not abort the suite.
-pub fn have_passwordless_sudo_with(sudo: &str) -> bool {
-    if !super::tool_present(sudo) {
-        return false;
-    }
-    run(sudo, &["-n", "true"], None).status.success()
-}
+/// The two tests with that reason, and their suites.
+pub const JOURNEYS: [(&str, &str); 2] = [
+    ("package_deb", "install_doctor_uninstall_smoke"),
+    ("package_rpm", "rpm_install_doctor_uninstall_smoke"),
+];
 
-/// The one variable of the install journeys: `1` lets them change this machine.
-pub const JOURNEY_ENV: &str = "MV_INSTALL_JOURNEY";
-
-/// What `MV_INSTALL_JOURNEY` says.
-pub fn journey_setting() -> Option<String> {
-    std::env::var(JOURNEY_ENV).ok()
-}
-
-/// Skip reason of a journey that would install on this machine unasked.
-pub const NOT_ASKED_REASON: &str =
-    "the install journey changes this machine; set MV_INSTALL_JOURNEY=1 to run it";
-
-/// Install-journey entry verdict.
-#[derive(Debug, PartialEq, Eq)]
-pub enum JourneyGate {
-    /// Run the privileged journey.
-    Proceed,
-    /// Skip with its print line.
-    Skip(String),
-}
-
-/// Decide the install-journey entry (pure: test the matrix directly).
-///
-/// `tool` names the package manager ("dpkg"/"rpm") for
-/// diagnostics. Only `MV_INSTALL_JOURNEY=1` lets it run; then missing
-/// tooling or missing passwordless sudo is an error, never a skip.
-pub fn journey_gate(
-    tool: &str,
-    tool_present: bool,
-    sudo_ok: bool,
-    setting: Option<&str>,
-) -> Result<JourneyGate, String> {
-    if setting != Some("1") {
-        return Ok(JourneyGate::Skip(NOT_ASKED_REASON.to_string()));
-    }
-    if !tool_present || !sudo_ok {
-        let reason = format!("install smoke needs {tool} plus passwordless sudo");
-        return Err(reason);
-    }
-    Ok(JourneyGate::Proceed)
+/// Fail without the package manager or without passwordless sudo.
+pub fn need_install_tools(tool: &str) {
+    let ready = super::tool_present(tool)
+        && super::tool_present("sudo")
+        && run("sudo", &["-n", "true"], None).status.success();
+    assert!(
+        ready,
+        "the install journey needs {tool} and passwordless sudo"
+    );
 }
 
 /// Fail a test whose tool is missing: a skip is no pass.

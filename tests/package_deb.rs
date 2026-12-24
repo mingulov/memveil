@@ -733,75 +733,28 @@ fn lintian_overrides_exact() {
     assert_eq!(tags.len(), 2);
 }
 
+/// CI runs both install journeys by name; a renamed one must not vanish.
 #[test]
-fn journey_gate_matrix() {
-    // Only MV_INSTALL_JOURNEY=1 proceeds, and only with full
-    // tooling. Both package managers share the gate.
-    for tool in ["dpkg", "rpm"] {
-        assert_eq!(
-            j::journey_gate(tool, true, true, Some("1")),
-            Ok(j::JourneyGate::Proceed),
-            "{tool}"
-        );
-        for (present, sudo) in [(false, true), (true, false), (false, false)] {
-            match j::journey_gate(tool, present, sudo, Some("1")) {
-                Err(reason) => {
-                    assert!(reason.contains(tool), "{tool}: {reason}");
-                    assert!(reason.contains("passwordless sudo"), "{reason}");
-                }
-                other => panic!("{tool}: asked for, so it must fail, got {other:?}"),
-            }
-        }
-        for setting in [None, Some(""), Some("0"), Some("yes")] {
-            match j::journey_gate(tool, true, true, setting) {
-                Ok(j::JourneyGate::Skip(reason)) => {
-                    assert!(reason.contains("MV_INSTALL_JOURNEY=1"), "{reason}");
-                }
-                other => panic!("{tool} {setting:?}: must skip, got {other:?}"),
-            }
-        }
-    }
-}
-
-/// The CI step that runs the whole suite asks for the install journeys.
-#[test]
-fn ci_asks_for_the_install_journeys() {
+fn ci_runs_the_install_journeys() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let text = fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
     let step = text
         .split("\n      - ")
-        .find(|step| step.contains("cargo test --workspace --locked"))
-        .expect("the step that runs the suite");
-    assert!(step.contains("MV_INSTALL_JOURNEY: \"1\""), "{step}");
-}
-
-#[test]
-fn sudo_probe_short_circuits_absent_tool() {
-    // Neither tool is probed by spawning blindly: an absent
-    // sudo binary reads as unusable (the gate matrix above
-    // turns that into a clean dev skip), never panics.
-    // The absent name must be false;
-    // the real probe is the control that it still returns.
-    assert!(!j::have_passwordless_sudo_with("memveil-absent-sudo-probe"));
-    let _ = j::have_passwordless_sudo();
-}
-
-#[test]
-fn install_doctor_uninstall_smoke() {
-    match j::journey_gate(
-        "dpkg",
-        h::tool_present("dpkg"),
-        j::have_passwordless_sudo(),
-        j::journey_setting().as_deref(),
-    )
-    .unwrap_or_else(|reason| panic!("{reason}"))
-    {
-        j::JourneyGate::Proceed => {}
-        j::JourneyGate::Skip(reason) => {
-            eprintln!("skip: {reason}");
-            return;
-        }
+        .find(|step| step.contains("--ignored"))
+        .expect("the step that runs the install journeys");
+    for (suite, name) in j::JOURNEYS {
+        assert!(step.contains(&format!("{suite} {name}\n")), "{step}");
+        let source = fs::read_to_string(root.join(format!("tests/{suite}.rs"))).unwrap();
+        let test = format!("#[ignore = \"{}\"]\nfn {name}()", j::IGNORE_REASON);
+        assert!(source.contains(&test), "{suite}: {name}");
     }
+    assert!(step.contains("1 passed; 0 failed; 0 ignored"), "{step}");
+}
+
+#[test]
+#[ignore = "installs on this machine: CI runs it by name"]
+fn install_doctor_uninstall_smoke() {
+    j::need_install_tools("dpkg");
     let deb = h::ensure_deb();
     let version = h::engine_version();
     let probe = h::run("dpkg", &["-s", "memveil"], None);

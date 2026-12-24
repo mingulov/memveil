@@ -82,12 +82,15 @@ using only this repository. No Python test is skipped:
 what cannot run fails.
 
 The tests that install the DEB and the RPM on the machine,
-run the program as root and remove it again run only with
-`MV_INSTALL_JOURNEY=1`, on a machine that can be thrown away.
-Then a missing `dpkg`, `rpm` or passwordless `sudo` fails them.
-CI sets it. The same journey in a Fedora container always
-runs, and fails without docker; `MV_INSTALL_JOURNEY=0`
-leaves it out.
+run the program as root and remove it again are ignored tests.
+Run them on a machine that can be thrown away, as CI does:
+
+    cargo test --locked --test package_deb -- --ignored
+    cargo test --locked --test package_rpm -- --ignored
+
+They fail without `dpkg`, `rpm` or passwordless `sudo`. The
+same journey in a Fedora container always runs and needs
+docker; `-- --skip rpm_fedora_journey` leaves it out.
 
 The full `cargo test --workspace` suite needs a git
 checkout: the `package_*` tests clone and stage
