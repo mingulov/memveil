@@ -8,6 +8,7 @@ and expects a failure that names it.
 
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -128,13 +129,18 @@ def _slots():
 LEDGER = """\
 walk start_ns=1 end_ns=2 mapped=1000 shared=2 ram_mapped=990 ram_shared=2
 share id=0 pages=8 rc=0 start_ns=10 end_ns=20
+share id=6 pages=512 rc=0 start_ns=30 end_ns=40
+pool pages=1024 large=512
+walk start_ns=50 end_ns=60 mapped=1000 shared=1546 ram_mapped=990 ram_shared=9
 share id=1 pages=4 rc=0 start_ns=100 end_ns=110
 return id=1 offset=0 pages=2 rc=0 start_ns=200 end_ns=210
 share id=2 pages=1 rc=0 start_ns=300 end_ns=310
+again id=2 pages=1 rc=0 start_ns=320 end_ns=330
+share id=5 pages=512 rc=0 start_ns=340 end_ns=350
 return id=0 offset=0 pages=3 rc=0 start_ns=400 end_ns=410
 share id=4 pages=5 rc=0 start_ns=500 end_ns=510
 return id=4 offset=0 pages=5 rc=0 start_ns=900 end_ns=920
-walk start_ns=990 end_ns=999 mapped=1004 shared=10 ram_mapped=990 ram_shared=10
+walk start_ns=990 end_ns=999 mapped=1004 shared=2058 ram_mapped=990 ram_shared=9
 image pages=5 shared=0
 """
 
@@ -146,7 +152,7 @@ def _fact(name, /, **values):
 
 def _caller(**changes):
     return _fact("called-from", **{
-        "function": "witness_command_set", "module": nc.WITNESS,
+        "function": "witness_decrypt", "module": nc.WITNESS,
         "module_loaded_at_end": "true", "ranges": 2, "pages": 3, **changes})
 
 
@@ -154,17 +160,32 @@ def _shared():
     """The screen that fits LEDGER."""
     return [
         _fact("guest", platform="AMD SEV-SNP"),
-        _fact("shared-at-end", shared_pages=15, shared_bytes=61440,
+        _fact("shared-at-end", shared_pages=2063, shared_bytes=2063 * 4096,
               mapped_pages=1000),
-        _fact("bounce-pool", pages=0), _fact("dma-pools", pages=0),
-        _fact("kernel-image", pages=5), _fact("other", pages=10),
-        _fact("not-given-back", ranges=2, pages=3), _caller(),
+        _fact("bounce-pool", pages=1024), _fact("dma-pools", pages=5),
+        _fact("kernel-image", pages=5), _fact("other", pages=1029),
+        _fact("not-given-back", ranges=3, pages=515), _caller(),
+        _caller(function="witness_decrypt_large", ranges=1, pages=512),
+        _fact("change", part="shared-total", from_bytes=1551 * 4096,
+              to_bytes=2063 * 4096),
+        _fact("change", part="shared-total", place="other",
+              from_bytes=517 * 4096, to_bytes=1029 * 4096),
+        _fact("change", part="sharers", function="witness_decrypt"),
         _fact("given-back", pages=7, pages_returned_without_a_share_seen=3,
               held_at_most_ns=415),
         _fact("failed-returns", pages=0),
         _fact("given-back-late", ranges=1, pages_at_most=5),
         _fact("page-table-check", pages_more_shared_than_the_calls_say=0),
         _fact("command", exit_status=0)]
+
+
+SCREEN = """\
+SHARED AT THE END     6.1 MiB of 2.00 GiB mapped RAM (3.2%)
+  I/O bounce pool     4.0 MiB (0 KiB in use at the last reading)
+  DMA pools           20 KiB, kernel reserve for device buffers
+  kernel image        20 KiB
+  other               2.0 MiB, owner not identified
+"""
 
 
 def _lines(events):
@@ -228,6 +249,9 @@ def run(tmp_path):
         "witnessed.json.exit": "0\n",
         "witnessed.json": json.dumps({"facts": _shared()}),
         "ledger.txt": LEDGER,
+        "nslabs.txt": "2048\n",
+        "before.txt": SCREEN,
+        "before.txt.exit": "0\n",
     }
     (tmp_path / "capture").mkdir()
     for name, text in files.items():
@@ -511,7 +535,7 @@ def test_witnesses_that_disagree_fail(run):
     "shared.txt", "dmesg.txt", "attempts.hist", "kprobe_profile.txt",
     "capture/session.json", "capture/events.ndjson", "overload.hist",
     "overload.stored", "overload.json", "overload.txt", "witnessed.json",
-    "ledger.txt"])
+    "ledger.txt", "before.txt", "nslabs.txt"])
 def test_a_missing_file_fails(run, name):
     (run / name).unlink()
     assert _one(run) == ("guest", "file " + name, "missing")
@@ -584,7 +608,8 @@ def _facts(run, facts):
 
 
 @pytest.mark.parametrize("name,key", [
-    (fact["id"], key) for fact in _shared() if fact["id"] != "called-from"
+    (fact["id"], key) for fact in _shared()
+    if fact["id"] not in ("called-from", "change")
     for key in fact["values"]])
 def test_each_number_of_shared_is_compared(run, name, key):
     facts = _shared()
@@ -603,13 +628,40 @@ def test_each_number_of_shared_is_compared(run, name, key):
     {"pages": 4}, {"ranges": 1}, {"module": "other"}, {"function": "0x1"},
     {"module_loaded_at_end": "false"}])
 def test_a_wrong_caller_fails(run, change):
-    facts = [f for f in _shared() if f["id"] != "called-from"]
+    facts = [f for f in _shared()
+             if f["values"].get("function") != "witness_decrypt"]
     _facts(run, facts + [_caller(**change)])
     assert _one(run).channel == "shared, called from"
     _facts(run, facts)
     assert _one(run).channel == "shared, called from"
     _facts(run, facts + [_caller(), _caller(**change)])
     assert nc.check(run)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("from-bytes", "0"), ("to-bytes", "4096"), ("place", "dma-pools")])
+@pytest.mark.parametrize("which", [0, 1])
+def test_a_wrong_difference_fails(run, which, key, value):
+    facts = _shared()
+    [f for f in facts if f["id"] == "change"][which]["values"][key] = value
+    _facts(run, facts)
+    assert _one(run).channel == "shared, since"
+
+
+@pytest.mark.parametrize("line", SCREEN.splitlines())
+def test_each_size_of_the_text_screen_is_compared(run, line):
+    label, size = re.match(r" *(\S.*?) {2,}(\S+)", line).groups()
+    for new in (line.replace(size, "71", 1), ""):
+        (run / "before.txt").write_text(SCREEN.replace(line, new))
+        assert _one(run).channel == "shared, text, " + label
+
+
+def test_large_entries_and_the_whole_pool_must_take_part(run):
+    (run / "ledger.txt").write_text(LEDGER.replace("large=512", "large=0"))
+    assert _one(run).channel == "sharing module, 2 MiB entries"
+    (run / "ledger.txt").write_text(LEDGER)
+    (run / "nslabs.txt").write_text("4096\n")
+    assert _one(run).channel == "sharing module, pages of the bounce pool"
 
 
 @pytest.mark.parametrize("old,new", [
