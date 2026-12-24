@@ -209,7 +209,10 @@ pub fn mv_swiotlb_attempt(ctx: TracePointContext) -> u32 {
         mv_submit_fail();
         return 0;
     }
-    for i in 0..dlen {
+    for i in 0..MV_NAME_MAX as u32 + 1 {
+        if i >= dlen {
+            break;
+        }
         let byte = unsafe { *payload.as_ptr().add(MV_OFF_NAME + i as usize) };
         if i + 1 == dlen {
             if byte != 0 {

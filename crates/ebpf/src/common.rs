@@ -17,6 +17,12 @@
 //! current call sites pass `get_ptr_mut` results, field projections of
 //! them, or `ctx.as_ptr()` — but that audit lives at the call sites, not
 //! in these signatures, so the unsafety is marked, not assumed.
+//!
+//! Two rules for every program here, or a newer compiler makes code that
+//! the kernels refuse:
+//! - a loop has a constant limit; a shorter count is a `break` inside it,
+//! - a function that is not inlined returns at most 8 bytes; more goes
+//!   through a pointer argument.
 
 use core::ffi::c_void;
 
