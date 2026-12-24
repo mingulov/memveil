@@ -9,10 +9,9 @@ publish = false
 
 [dependencies]
 # aya-build (currently 0.2.0) reaches the BPF link only through Cargo.lock,
-# transitively via aya-ebpf: no manifest pins it. Never `cargo update` this
-# crate unattended — a new aya-build can change generated bindings or the
-# link, so review the lockfile diff and rebuild every channel object after
-# any update.
+# transitively via aya-ebpf: no manifest pins it. A new aya-build can
+# change generated bindings or the link: after `cargo update`, review the
+# lockfile diff, rebuild every channel object and run tools/vm-probe-load.
 aya-ebpf = "=0.2.1"
 memveil-ebpf-common = { version = "0.0.0", path = "../ebpf-common", default-features = false }
 
@@ -78,3 +77,6 @@ lto = true
 codegen-units = 1
 
 [workspace]
+# Edition 2021 defaults to a resolver that ignores rust-version: `cargo
+# update` then takes crates that the pinned nightly refuses to build.
+resolver = "3"
