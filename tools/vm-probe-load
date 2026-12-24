@@ -112,8 +112,10 @@ def boot(vng, kernel, binary, kvm=True, verbose=False):
            *accel, "--user", "root", "--",
            "%s --ignored --nocapture --test-threads=1" % binary]
     try:
-        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True,
-                              text=True, timeout=timeout)
+        # An inherited socket that closes would hang the guest.
+        proc = subprocess.run(cmd, cwd=ROOT, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True,
+                              timeout=timeout)
     except subprocess.TimeoutExpired:
         return False, "boot timed out after %ds" % timeout
     out = proc.stdout + proc.stderr
