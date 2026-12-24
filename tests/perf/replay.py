@@ -250,7 +250,7 @@ def main():
         check("sealed-bytes", metric(doc, "requested_bounce_bytes")["value"] == str(sealed_total))
         check("sealed-integrity", doc["integrity"] == {
             "status": "verified", "verified_bytes": str(sealed_size),
-            "verified_events": str(COUNT)})
+            "verified_events": str(COUNT), "commitment": "verified"})
         check("sealed-wall", wall <= wall_budget, "%.1fs" % wall)
         check("sealed-rss", rss <= rss_budget, "%d KiB" % rss)
         print("perf: sealed replay %.1fs, rss %d KiB (upper bound)" % (wall, rss))
