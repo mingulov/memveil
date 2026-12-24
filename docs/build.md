@@ -215,10 +215,10 @@ pass its directory to both package adapters:
 
 ```sh
 python3 scripts/package-tarball.py --build --out dist
-python3 scripts/package-deb.py --bundle "$PWD/dist/memveil-0.6.1" --out dist
+python3 scripts/package-deb.py --bundle "$PWD/dist/memveil-0.7.0-dev" --out dist
 python3 scripts/package-rpm.py --work build/rpm --out dist \
-    --bundle "$PWD/dist/memveil-0.6.1"
-python3 scripts/package-portable.py --bundle "$PWD/dist/memveil-0.6.1"
+    --bundle "$PWD/dist/memveil-0.7.0-dev"
+python3 scripts/package-portable.py --bundle "$PWD/dist/memveil-0.7.0-dev"
 ```
 
 These commands build local files and publish nothing.

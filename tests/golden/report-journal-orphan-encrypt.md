@@ -3,7 +3,7 @@
 - summary: conversion journal 1 requests (1 successes, 0 failures), 0 unmatched exits in 1.00 s (of the 1.50 s recording)
 - summary scope: proves conversion requests were counted; does not prove conversions took effect, state changed, or bytes were shared
 - synthetic: yes
-- engine: memveil-0.6.1
+- engine: memveil-0.7.0-dev
 - integrity: verified (verified bytes=690, events=1); literal capture bytes match SHA-256; no authenticity claim; commitment=absent
 - verdict: partial_unknown_loss (loss not known, 1 delivered)
 - window: [1000000000,2500000000)

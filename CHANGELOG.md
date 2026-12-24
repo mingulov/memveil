@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
+## Unreleased
+
+The development version is 0.7.0-dev.
+
 ## 0.6.1
 
 The [release notes](docs/release-notes.md) say what to do for each point that

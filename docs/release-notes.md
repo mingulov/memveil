@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil release notes
 
+## 0.7.0 (in development)
+
+Not released yet.
+
 ## 0.6.1 - Corrected disks and numbers, and Linux 7.3 and 7.4
 
 This version corrects answers of 0.6.0 that were wrong, removes old formats and

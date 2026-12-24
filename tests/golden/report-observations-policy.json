@@ -3,7 +3,7 @@
   "integrity": {"status": "verified", "verified_bytes": "1155", "verified_events": "3", "commitment": "verified"},
   "session_id": "attempts-3-session",
   "synthetic": true,
-  "engine_version": "memveil-0.6.1",
+  "engine_version": "memveil-0.7.0-dev",
   "end_reason": "duration",
   "environment": {
     "mode": "unknown",
