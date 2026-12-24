@@ -21,8 +21,8 @@ directory and proves, from outside the source checkout, that:
 Environment: MV_BUNDLE_TARBALL (optional explicit tarball),
 MV_VALID_EMPTY (optional, defaults to the in-repo fixture).
 The behavioral tests use the newest tarball
-the packaging suites built (run the cargo package_tarball
-suite first); a missing tarball fails closed with the remedy.
+the packaging suites built (run cargo test -p
+memveil-package-tests first); a missing tarball fails closed with the remedy.
 
 Requires strace on PATH for the syscall audit; fails
 otherwise (the audit is the proof, not an optional extra).

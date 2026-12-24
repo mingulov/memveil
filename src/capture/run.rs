@@ -3000,6 +3000,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_capability_is_refused_before_the_writer() {
+        let opts = RecordOptions {
+            capabilities: "attempt-trace,nope".to_string(),
+            ..Default::default()
+        };
+        let mut writer = ScriptWriter::new();
+        let result = run_collector_with("", "", opts, &mut writer);
+        assert_eq!(result.exit_code, 2);
+        assert_eq!(result.diagnostic, "invalid capability selector");
+        assert_eq!(writer.creates, 0);
+    }
+
+    #[test]
     fn decision_evidence_keeps_the_digest_of_the_profile() {
         let evidence = super::largest_mix_evidence();
         let text = |source: &str| {

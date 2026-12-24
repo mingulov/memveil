@@ -467,6 +467,7 @@ impl VirtioHookMix {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn from_sample(sample: &BaselineSample, source: &CoverageSource) -> Option<Self> {
         if !(6..=7).contains(&sample.counts.len())
             || sample.sample_id != VIRTIO_HOOK_MIX_SCOPE

@@ -118,7 +118,7 @@ def main():
                 # explicit negation (it is never performed).
                 # The `gh attestation` release-provenance
                 # command is the documented release trust
-                # root (mirrors tests/package_preview.rs).
+                # root (mirrors package_preview.rs).
                 bad = [ln for ln in text.split("\n")
                        if "attestation" in ln.lower()
                        and not any(neg in ln.lower() for neg in

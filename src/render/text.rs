@@ -257,49 +257,6 @@ fn exposure_text(rep: &Report) -> String {
     out
 }
 
-/// Evaluated policy outcomes, or "" when no policy ran
-/// (reports without --policy render byte-identically to before).
-fn policy_text(rep: &Report) -> String {
-    if !rep.has_policy_results {
-        return String::new();
-    }
-    fn list(items: &[String]) -> String {
-        items
-            .iter()
-            .map(|item| escape_text(item))
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-    let mut out = String::new();
-    out.push_str("policy (");
-    out.push_str(&rep.policy_results.len().to_string());
-    out.push_str(") overall=");
-    out.push_str(&escape_text(&rep.policy_overall));
-    out.push_str(":\n");
-    for result in &rep.policy_results {
-        out.push_str("  ");
-        out.push_str(&escape_text(&result.rule_id));
-        out.push_str(": ");
-        out.push_str(&escape_text(&result.result));
-        out.push_str(" scope=");
-        out.push_str(&escape_text(&result.scope_id));
-        out.push_str(" evidence=");
-        out.push_str(&result.evidence_ids.len().to_string());
-        out.push_str(" missing=[");
-        out.push_str(&list(&result.missing_sources));
-        out.push_str("] gaps=[");
-        out.push_str(&list(&result.detail_gaps));
-        out.push_str("] exceptions=[");
-        out.push_str(&list(&result.exceptions_applied));
-        out.push_str("] clock=");
-        out.push_str(&escape_text(&result.clock_domain));
-        out.push_str("\n    reason: ");
-        out.push_str(&escape_text(&result.reason));
-        out.push('\n');
-    }
-    out
-}
-
 fn lifetime_callback_marker(fact: &ExposureFact) -> Option<&'static str> {
     if fact.source_id != "object-lineage"
         || fact.kind != LT_FACT_KIND
@@ -1230,7 +1187,6 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
     out.push_str(&channel_block("baseline", &rep.q_baseline));
     out.push_str(&channel_block("terminal", &rep.q_terminal));
     out.push_str(&exposure_text(rep));
-    out.push_str(&policy_text(rep));
     let shown_count = rep.metrics.iter().filter(|m| shown(m, &filt)).count();
     out.push_str("metrics (");
     out.push_str(&shown_count.to_string());
@@ -1772,16 +1728,6 @@ mod tests {
         assert_eq!(
             render_text(&rep, ""),
             golden("tests/golden/report-exposure.txt")
-        );
-    }
-
-    #[test]
-    fn golden_text_policy() {
-        let mut rep = analyze_fixture("tests/fixtures/reader/exposure-030");
-        super::super::attach_policy_results(&mut rep);
-        assert_eq!(
-            render_text(&rep, ""),
-            golden("tests/golden/report-policy.txt")
         );
     }
 

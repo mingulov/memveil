@@ -183,15 +183,14 @@ because only root can read the tracing files. That verdict is not about
 
 ## Look deeper
 
-MemVeil can also trace I/O through the bounce pool, compare two runs, and check
-a recording against your own rules.
+MemVeil can also trace I/O through the bounce pool and compare two runs.
 
 | Question | Where to look |
 | --- | --- |
 | What do the single steps behind `shared` say? | [First run](docs/first-run.md) |
 | How much data did the kernel copy for a device, and when? | [SWIOTLB tracing](examples/lifecycle-copy/README.md) |
 | What changed for a workload after an update? | [Behavior profiles](docs/behavior-profile.md), [comparison](examples/observations-compare/README.md) |
-| Does a recording break my sharing rules? | [Policies](docs/observations-quick-tour.md#evaluate-a-policy) |
+| Is a recording within my limit? | [A limit on the JSON report](docs/observations-quick-tour.md#set-a-limit-on-the-json-report) |
 | Which queues did an ordinary guest use? | [DMA and virtio tracing](docs/ordinary-io.md) |
 
 These sources have their own limits. [Support](docs/support.md#capabilities-by-mode)

@@ -27,8 +27,6 @@ Layout of ``dist/memveil-<version>/``::
     examples/real-capture/ sanitized real capture (worked example)
     examples/lifecycle-copy/ recorded three-channel capture
                            (worked example)
-    examples/policies/     authored policy files (worked examples
-                           for the offline policy evaluator)
     LICENSE, LICENSES/   MemVeil's own license texts
     licenses/              GCC texts for the Rust target's startup
                            objects
@@ -629,7 +627,7 @@ def stage_tracked_tree(root, commit, source, destination, *, include=None):
             for rel, oid, _mode in selected}
 
 
-GNU_SCHEMAS = ("report-v0.4.0.schema.json", "policy-v0.3.0.schema.json")
+GNU_SCHEMAS = ("report-v0.4.0.schema.json",)
 
 
 def include_profile(rel):
@@ -2122,11 +2120,6 @@ def main(argv):
                 src = os.path.join(example, name)
                 if not os.path.isfile(src):
                     fail("missing %s" % src)
-        policies = os.path.join(staged, "examples", "policies")
-        for name in ("README.md", "config-deviation.json",
-                     "dma-queue-demo.json", "incomplete-observation.json"):
-            if not os.path.isfile(os.path.join(policies, name)):
-                fail("missing %s" % os.path.join(policies, name))
         # License texts: MemVeil's own plus the static runtime's.
         # A missing text fails the package.
         src = os.path.join(root, "LICENSE")

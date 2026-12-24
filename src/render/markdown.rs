@@ -219,53 +219,6 @@ fn exposure_markdown(rep: &Report) -> String {
     out
 }
 
-/// Evaluated policy outcomes table, or "" when no policy ran
-/// (reports without --policy render byte-identically to before).
-fn policy_markdown(rep: &Report) -> String {
-    if !rep.has_policy_results {
-        return String::new();
-    }
-    fn cells(items: &[String]) -> String {
-        items
-            .iter()
-            .map(|item| escape_text(item))
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-    let mut out = String::from("\n## Policy\n\n");
-    out.push_str("overall: ");
-    out.push_str(&escape_text(&rep.policy_overall));
-    out.push_str(" (");
-    out.push_str(&rep.policy_results.len().to_string());
-    out.push_str(" rules)\n\n");
-    out.push_str(
-        "| rule | result | scope | evidence | missing | gaps | exceptions | clock | reason |\n",
-    );
-    out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
-    for result in &rep.policy_results {
-        out.push_str("| ");
-        out.push_str(&escape_text(&result.rule_id));
-        out.push_str(" | ");
-        out.push_str(&escape_text(&result.result));
-        out.push_str(" | ");
-        out.push_str(&escape_text(&result.scope_id));
-        out.push_str(" | ");
-        out.push_str(&result.evidence_ids.len().to_string());
-        out.push_str(" | ");
-        out.push_str(&cells(&result.missing_sources));
-        out.push_str(" | ");
-        out.push_str(&cells(&result.detail_gaps));
-        out.push_str(" | ");
-        out.push_str(&cells(&result.exceptions_applied));
-        out.push_str(" | ");
-        out.push_str(&escape_text(&result.clock_domain));
-        out.push_str(" | ");
-        out.push_str(&escape_markdown(&result.reason));
-        out.push_str(" |\n");
-    }
-    out
-}
-
 /// Exposure-fact rows table, or "" when none were reduced.
 ///
 /// Frozen-vocabulary cells render verbatim like the
@@ -397,7 +350,6 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
     out.push_str(&quality_row("baseline", &rep.q_baseline));
     out.push_str(&quality_row("terminal", &rep.q_terminal));
     out.push_str(&exposure_markdown(rep));
-    out.push_str(&policy_markdown(rep));
     out.push_str("\n## Metrics\n\n");
     out.push_str(
         "| name | dimensions | value | unit | measurement | coverage | confidence | scope | notes |\n",
@@ -518,16 +470,6 @@ mod tests {
         assert_eq!(
             render_markdown(&rep, ""),
             golden("tests/golden/report-exposure.md")
-        );
-    }
-
-    #[test]
-    fn golden_markdown_policy() {
-        let mut rep = analyze_fixture("tests/fixtures/reader/exposure-030");
-        super::super::attach_policy_results(&mut rep);
-        assert_eq!(
-            render_markdown(&rep, ""),
-            golden("tests/golden/report-policy.md")
         );
     }
 

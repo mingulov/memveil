@@ -6,8 +6,8 @@ use crate::capture::reader::{DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_SESSION_BYTES
 use crate::cli::compare::{DeclaredWork, ReferenceBinding, json_escape, run_compare_bound};
 use crate::cli::report::{sanitize_diagnostic, write_stderr, write_stderr_trusted};
 use crate::model::exposure::is_opaque_id;
-use crate::platform::policy_reader::{Json, parse_decimal_u64, parse_json};
 use crate::platform::stdout::write_stdout;
+use crate::platform::strict_json::{Json, parse_decimal_u64, parse_json};
 use std::ffi::OsString;
 use std::io::{Read, Seek, Write};
 use std::path::Path;

@@ -255,13 +255,6 @@
         "not_applicable",
         "disabled"
       ],
-      "policy_result": [
-        "conforms",
-        "deviates_known",
-        "violates",
-        "inconclusive",
-        "unavailable"
-      ],
       "compatibility": [
         "compatible",
         "incompatible",
@@ -723,73 +716,6 @@
         }
       ]
     },
-    "PolicyResult": {
-      "fields": [
-        {
-          "name": "rule_id",
-          "optional": false,
-          "nullable": false,
-          "type": "string",
-          "notes": "Stable authored rule id."
-        },
-        {
-          "name": "scope_id",
-          "optional": false,
-          "nullable": false,
-          "type": "string",
-          "notes": "Scope the rule was evaluated against."
-        },
-        {
-          "name": "result",
-          "optional": false,
-          "nullable": false,
-          "type": "enum",
-          "notes": "One of conforms, deviates_known, violates, inconclusive, unavailable."
-        },
-        {
-          "name": "evidence_ids",
-          "optional": false,
-          "nullable": false,
-          "type": "array",
-          "notes": "Evidence supporting this result."
-        },
-        {
-          "name": "missing_sources",
-          "optional": false,
-          "nullable": false,
-          "type": "array",
-          "notes": "Required sources without usable evidence (absent or unusable)."
-        },
-        {
-          "name": "detail_gaps",
-          "optional": false,
-          "nullable": false,
-          "type": "array",
-          "notes": "Sources the rule reasons over that lack complete detail evidence."
-        },
-        {
-          "name": "exceptions_applied",
-          "optional": false,
-          "nullable": false,
-          "type": "array",
-          "notes": "Bounded exceptions that applied, each naming its rule."
-        },
-        {
-          "name": "clock_domain",
-          "optional": false,
-          "nullable": false,
-          "type": "label",
-          "notes": "Clock domain of the temporal evaluation."
-        },
-        {
-          "name": "reason",
-          "optional": false,
-          "nullable": false,
-          "type": "string",
-          "notes": "Human-readable rule/outcome explanation with a next investigation."
-        }
-      ]
-    },
     "ComparisonResult": {
       "fields": [
         {
@@ -881,27 +807,11 @@
       "schema_file": true,
       "accepted": false,
       "produced": false
-    },
-    {
-      "family": "report",
-      "version": "0.3.0",
-      "carries": "exposure records",
-      "schema_file": true,
-      "accepted": false,
-      "produced": false
-    },
-    {
-      "family": "policy",
-      "version": "0.1.0",
-      "carries": "authored policy files (standalone)",
-      "schema_file": true,
-      "accepted": false,
-      "produced": false
     }
   ],
   "exit_table": [
     {
-      "condition": "Invalid capture, invalid policy/schema, unsafe output or comparison inputs",
+      "condition": "Invalid capture, invalid schema, unsafe output or comparison inputs",
       "exit": 2,
       "result": "No repaired or guessed result."
     },
@@ -913,27 +823,22 @@
     {
       "condition": "Recovered unfinalized capture",
       "exit": 4,
-      "result": "Findings may be shown but recovery stays partial regardless of policy flags."
+      "result": "Findings may be shown but recovery stays partial."
     },
     {
-      "condition": "Valid finalized ordinary report, including with policy and no strict flag",
+      "condition": "Valid finalized ordinary report without strict flag",
       "exit": 0,
-      "result": "Show independent quality and policy fields."
+      "result": "Show independent quality fields."
     },
     {
-      "condition": "Valid finalized strict policy result, a proved policy violation",
-      "exit": 5,
-      "result": "Retain gaps and known findings."
-    },
-    {
-      "condition": "Valid finalized strict result without violation but required evidence incomplete",
+      "condition": "Valid finalized strict result, required evidence incomplete",
       "exit": 4,
-      "result": "Never conforms."
+      "result": "Never complete."
     },
     {
-      "condition": "Valid finalized strict result, required scope complete and no violation",
+      "condition": "Valid finalized strict result, required scope complete",
       "exit": 0,
-      "result": "Conforms or explicitly permitted deviates_known."
+      "result": "Complete."
     },
     {
       "condition": "Comparison with incompatible requested metrics",
@@ -1001,16 +906,6 @@
       "peer": "host-device",
       "namespace": "guest_physical",
       "source_assumptions": "Path admission per operation; outer completion observed independently."
-    },
-    {
-      "id": "authored-policy-finding",
-      "family": "policy",
-      "positive_setup": "An unexpected covered operation trips an authored rule; a proved lifecycle violation, an independently established configuration deviation, and an inconclusive-on-unknown case are also shown.",
-      "oracle": "Golden policy files with expected findings, including configuration fixtures set independently of the collector; unknown required evidence prevents conformity.",
-      "subject": "capture-evidence",
-      "peer": "none-observed",
-      "namespace": "not_applicable",
-      "source_assumptions": "Policy file immutable for the run; all applicable rules intersect."
     },
     {
       "id": "before-after-delta",
@@ -1819,98 +1714,6 @@
         }
       },
       {
-        "key": "policy-ordinary-mixed-ordinary-linux-7.2-strict-conforms-primary",
-        "revision": 1,
-        "id": "policy-ordinary-mixed-ordinary-linux-7.2-strict-conforms-primary-r1",
-        "supersedes": null,
-        "capability": "policy",
-        "source": "ordinary-mixed",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "strict-conforms-primary",
-        "expected": {
-          "verdict": "positive",
-          "outcome": "strict report --policy exits 0 with conforms over full-window evidence"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "Active iff the route record shows verified integrity plus complete spans plus finalized known-zero settlement on snapshot recaptures; else this row reads justified-inapplicable and the fallback route decides the case.",
-        "evidence": {
-          "workload": "healthy ordinary mixed workload, recollected with full-window evidence",
-          "oracle": "per-source coverage and settlement verification"
-        }
-      },
-      {
-        "key": "policy-ordinary-mixed-ordinary-linux-7.2-strict-inconclusive-primary",
-        "revision": 1,
-        "id": "policy-ordinary-mixed-ordinary-linux-7.2-strict-inconclusive-primary-r1",
-        "supersedes": null,
-        "capability": "policy",
-        "source": "ordinary-mixed",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "strict-inconclusive-primary",
-        "expected": {
-          "verdict": "positive",
-          "outcome": "strict report --policy exits 4 with inconclusive on finalized missing-coverage input"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "Missing-coverage control for the primary route; never conforms.",
-        "evidence": {
-          "workload": "finalized missing-coverage control over ordinary mixed inputs",
-          "oracle": "per-source coverage and settlement verification"
-        }
-      },
-      {
-        "key": "policy-dma-paths-ordinary-linux-7.2-strict-conforms-fallback",
-        "revision": 1,
-        "id": "policy-dma-paths-ordinary-linux-7.2-strict-conforms-fallback-r1",
-        "supersedes": null,
-        "capability": "policy",
-        "source": "dma-paths",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "strict-conforms-fallback",
-        "expected": {
-          "verdict": "positive",
-          "outcome": "strict report --policy exits 0 with conforms over full-window evidence"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "Binds different inputs than the primary attempt: the persistent-queue workload plus the continuous dma-paths ledger plus the outer-operation ledger. Active iff the route record selects fallback.",
-        "evidence": {
-          "workload": "ordinary persistent-queue workload",
-          "oracle": "outer-operation and segment ledger over the identical window"
-        }
-      },
-      {
-        "key": "policy-dma-paths-ordinary-linux-7.2-strict-inconclusive-fallback",
-        "revision": 1,
-        "id": "policy-dma-paths-ordinary-linux-7.2-strict-inconclusive-fallback-r1",
-        "supersedes": null,
-        "capability": "policy",
-        "source": "dma-paths",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "strict-inconclusive-fallback",
-        "expected": {
-          "verdict": "positive",
-          "outcome": "strict report --policy exits 4 with inconclusive on finalized missing-coverage input"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "Missing-coverage control for the fallback route; never conforms.",
-        "evidence": {
-          "workload": "finalized missing-coverage control over fallback inputs",
-          "oracle": "outer-operation and segment ledger over the identical window"
-        }
-      },
-      {
         "key": "exposure-context-egress-controls-ordinary-linux-7.2-pos",
         "revision": 1,
         "id": "exposure-context-egress-controls-ordinary-linux-7.2-pos-r1",
@@ -2351,28 +2154,7 @@
         "phase": "observed",
         "note": "Reserved wire ids for the direct-map traversal producer: distinct from the pool sweep source sharing-census. The census implementer uses exactly these ids and does not re-choose them; no frozen row embeds an undecided wire name."
       },
-      "route_keys": [
-        {
-          "key": "policy-ordinary-mixed-ordinary-linux-7.2-strict-conforms-primary",
-          "route": "primary",
-          "activation": "Active iff ordinary sources can supply full-window evidence per the route record; the inactive route's row reads justified-inapplicable citing that decision."
-        },
-        {
-          "key": "policy-ordinary-mixed-ordinary-linux-7.2-strict-inconclusive-primary",
-          "route": "primary",
-          "activation": "Same route decision as its conforms sibling."
-        },
-        {
-          "key": "policy-dma-paths-ordinary-linux-7.2-strict-conforms-fallback",
-          "route": "fallback",
-          "activation": "Active iff the route record selects fallback; binds different inputs than the primary attempt."
-        },
-        {
-          "key": "policy-dma-paths-ordinary-linux-7.2-strict-inconclusive-fallback",
-          "route": "fallback",
-          "activation": "Same route decision as its conforms sibling."
-        }
-      ],
+      "route_keys": [],
       "route_rule": "Before any acceptance run the route record names exactly one active route per case. A failed active route stays FAIL; switching routes after a failure is forbidden. A successor revision needs fresh evidence for its changed content but never reopens the route choice after a failure.",
       "aggregate_memory": {
         "ceiling_bytes": 1073741824,

@@ -666,7 +666,7 @@ impl<R: std::io::BufRead> crate::capture::exposure_records::SealedLines for Lite
 /// a seal error, or a seal that does not verify (bytes
 /// contradicting the digest, or no digest at all) refuse the
 /// side as invalid: records never bind to an unverified seal,
-/// mirroring the policy lane; only a verified but unsettled
+/// only a verified but unsettled
 /// side reads with no projected captures, so its requested
 /// metrics refuse downstream instead of guessing.
 /// One capture projects per sample; a sample projects only

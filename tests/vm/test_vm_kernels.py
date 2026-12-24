@@ -74,7 +74,7 @@ def test_a_package_with_another_hash_is_refused(tmp_path):
         vk.fetch_package(source.as_uri(), "0" * 64, str(dest))
     assert not dest.exists()
     with pytest.raises(vk.HostError, match="download"):
-        vk.fetch_package((tmp_path / "gone").as_uri(), "0" * 64, str(dest))
+        vk.fetch_package((tmp_path / "gone").as_uri(), "0" * 64, str(dest), tries=1)
 
 
 def test_an_unknown_row_is_refused():

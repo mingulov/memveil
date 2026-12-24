@@ -23,13 +23,21 @@ Not released yet.
 | `--capability host-interfaces` (GHCB calls, TDX conversions and #VE records, Hyper-V VMBus channels), its options `--host-object` and `--host-profile`, its profiles `linux-7.0.14-x86-host-*`, its four sources and the example `tdx-interfaces` | Nothing: no other source records these calls. `memveil shared` and `doctor` still say on which platform they run. To read an old recording of this source, keep the program that made it |
 | `--capability conversion-journal` (each call that shares memory or makes it private), its source `conversion-requests`, its page and its profiles `linux-7.0.14-x86-journal-*` | `--capability object-lifetimes` records the same calls, and [`memveil shared`](shared.md) gives the sum. To read an old recording of this source, keep the program that made it |
 | `--journal-callers` | `memveil shared` names the function and the module that shared the memory |
-| `--journal-profile`, `--journal-object` | `--profile` for `object-lifetimes` |
+| `--journal-profile` | `--profile` for `object-lifetimes` |
+| `--journal-object` | Nothing: the probes are inside the program |
 | `--exercise-sev-guest` | Nothing: it checked only the probes of the conversion journal |
 | The key `journal` in the JSON of `report --format conversion-timing` and of `report --assessment` | `object_lifetimes` in `conversion-timing` |
 | Session 0.2.0 and 0.3.3, event 0.2.0, report 0.2.0 | Session 0.3.2 and event 0.3.0 for `object-lifetimes`, with report 0.4.0 |
-| The code `mixed-envelope-unsupported` | Nothing: only the conversion journal could not record with some sources |
+| The code `mixed-envelope-unsupported` | Nothing: only the conversion journal and `host-interfaces` could not record with other sources |
 | The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](ordinary-io.md#virtio-and-swiotlb) |
 | The targets for replay rate and recording overhead in [performance](performance.md) | Nothing: no job measured them. A report of 600,000 attempts in at most 60 seconds and 256 MiB is still tested |
+| `report --policy`, policy files of versions 0.2.0 and 0.3.0, their schemas and page, `examples/policies/`, and `policy_results` in the JSON report | `memveil report --format json` with `jq -e`: [a limit on the JSON report](observations-quick-tour.md#set-a-limit-on-the-json-report) |
+| Exit status 5 (a proved policy violation) | The exit status of `jq -e`. `memveil` exits with 0, 1, 2, 3 or 4 |
+| Report 0.3.0 and its schema | Report 0.1.4 or 0.4.0 |
+| The `policy` key in the JSON of `report --assessment` | Nothing |
+| `report --format conversion-timing` | [`memveil shared`](shared.md) says when shared pages were returned |
+| `report --format virtio-hook-mix` | The counts by hook stay in `session.json`, in `exposure.baseline_samples` |
+| `report --format source-quality` and `--source`, `--source-profile`, `--require-channels` | `observations.sources` in `report --format json` has the quality of each source |
 
 ## 0.6.1 - Corrected disks and numbers, and Linux 7.3 and 7.4
 
@@ -111,7 +119,7 @@ holds.
 | `profile residence`, `profile cleanup`, and the `state_residence` key of `profile compare` | `memveil shared -- COMMAND` says what was not given back |
 | `--bridge`, `LMB_NATIVE_LIB` | Nothing: the option only stored the hash of a file |
 | `top --compact` | Nothing: it did nothing |
-| Policy files 0.1.0 | Set `schema_version` to `0.2.0`. In `applies_to`, replace `"profile": "P"` with `"source_profiles": {"SOURCE": "P"}`, with one entry for each source that the policy requires or judges. See [policies](exposure-policy.md) |
+| Policy files 0.1.0 | Set `schema_version` to `0.2.0`. In `applies_to`, replace `"profile": "P"` with `"source_profiles": {"SOURCE": "P"}`, with one entry for each source that the policy requires or judges. |
 | Files for `--lc-object` and `--cp-object` built for an older version | Files built for this version |
 | The examples `examples/exposure/` and `examples/cleanup-050`, and two policies | `examples/policies/` has the ones that can give a result |
 
@@ -337,7 +345,7 @@ which quality channels matter independently of whole-report strict mode.
 
 A first run needs no reference: [assess one local capture](first-run.md) to
 see witnessed facts, unavailable evidence and results of any explicit rules.
-A [directional copy policy](exposure-policy.md) can flag retained guest-wide
+A directional copy policy can flag retained guest-wide
 bytes above a declared cap. The current native source remains partial, so
 an under-limit live observation is inconclusive. Device selection applies
 only to attempts. Where a marked capture includes qualified DMA-BUF pairs,

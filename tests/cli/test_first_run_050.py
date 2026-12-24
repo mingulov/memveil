@@ -18,7 +18,6 @@ from support.program import PROGRAM
 BIN = PROGRAM
 EX = ROOT / 'examples'
 CAPTURE = EX / 'ordinary-dma-synthetic'
-POLICY = EX / 'policies' / 'dma-queue-demo.json'
 
 
 def assess(capture=CAPTURE, *args):
@@ -27,12 +26,12 @@ def assess(capture=CAPTURE, *args):
 
 
 class FirstRunAcceptance(unittest.TestCase):
-    def test_without_policy_is_descriptive_and_no_reference_is_required(self):
+    def test_assessment_is_descriptive_and_no_reference_is_required(self):
         proc = assess(CAPTURE, '--format', 'json')
         self.assertEqual(proc.returncode, 0, proc.stderr)
         doc = json.loads(proc.stdout)
         self.assertEqual(doc['kind'], 'first-run-assessment')
-        self.assertIsNone(doc['policy'])
+        self.assertNotIn('policy', doc)
         self.assertFalse(doc['capture']['attestation_used'])
         self.assertTrue(doc['questions'])
         self.assertIn('unknown', {q['outcome'] for q in doc['questions']})
@@ -53,29 +52,6 @@ class FirstRunAcceptance(unittest.TestCase):
         self.assertIn('hostile kernel', doc['trust_model'])
         self.assertIn(doc['trust_model'], text.stdout.splitlines())
 
-    def test_authored_rule_reveals_contradiction_and_unrelated_unknown(self):
-        proc = assess(CAPTURE, '--format', 'json', '--strict', '--policy', str(POLICY))
-        self.assertEqual(proc.returncode, 5, proc.stderr)
-        doc = json.loads(proc.stdout)
-        rules = {r['rule_id']: r for r in doc['policy']['rules']}
-        self.assertEqual(rules['no-queue-use']['result'], 'violates')
-        self.assertIn('dmq-1-1-use', rules['no-queue-use']['evidence_ids'])
-        self.assertEqual(rules['no-queue-use']['scope_id'], 'offline-report-scope')
-        self.assertEqual(rules['no-queue-use']['clock_domain'], 'guest_monotonic_active')
-        self.assertEqual(rules['no-queue-use']['evidence_time_ns'], ['1126000000', '1226000000'])
-        self.assertEqual(rules['device-peer-permitted']['result'], 'inconclusive')
-        for rule in rules.values():
-            for field in ('scope_id', 'evidence_ids', 'clock_domain',
-                          'missing_sources', 'detail_gaps', 'reason', 'next_check', 'evidence_time_ns'):
-                self.assertIn(field, rule)
-
-    def test_human_output_explains_both_rule_outcomes_and_evidence(self):
-        proc = assess(CAPTURE, '--strict', '--policy', str(POLICY))
-        self.assertEqual(proc.returncode, 5, proc.stderr)
-        for part in ('no-queue-use', 'violates', 'device-peer-permitted',
-                     'inconclusive', 'dmq-1-1-use'):
-            self.assertIn(part, proc.stdout)
-
     def test_copy_lower_bound_survives_unrelated_loss_without_fabricating_zero(self):
         rows = {}
         for name in ('baseline', 'partial', 'mismatch', 'zero'):
@@ -93,14 +69,14 @@ class FirstRunAcceptance(unittest.TestCase):
         self.assertEqual(rows['zero'][key]['outcome'], 'unknown')
         self.assertNotIn('retained-copy-bytes', rows['zero'][key]['observations'])
 
-    def test_strict_coverage_exit_is_preserved_without_policy(self):
+    def test_strict_coverage_exit_is_preserved(self):
         capture = EX / 'copy-profile-050' / 'partial'
         plain = subprocess.run([BIN, 'report', '--strict', '--format', 'json', str(capture)],
                                capture_output=True, text=True, check=False)
         summary = assess(capture, '--strict', '--format', 'json')
         self.assertEqual(plain.returncode, 4, plain.stderr)
         self.assertEqual(summary.returncode, plain.returncode, summary.stderr)
-        self.assertIsNone(json.loads(summary.stdout)['policy'])
+        self.assertNotIn('policy', json.loads(summary.stdout))
 
     def test_identical_guest_histories_are_indistinguishable(self):
         # Pure model control: a hypothetical host action with no guest-visible
@@ -123,10 +99,10 @@ class FirstRunAcceptance(unittest.TestCase):
             shutil.copytree(CAPTURE, capture)
             with (capture / 'events.ndjson').open('ab') as out:
                 out.write(b'tamper\n')
-            proc = assess(capture, '--format', 'json', '--strict', '--policy', str(POLICY))
+            proc = assess(capture, '--format', 'json', '--strict')
             self.assertEqual(proc.returncode, 2)
             self.assertEqual(proc.stdout, '')
-            self.assertIn('unverified', proc.stderr)
+            self.assertIn('cannot read capture', proc.stderr)
 
 
 if __name__ == '__main__':

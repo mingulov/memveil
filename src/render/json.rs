@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! JSON report renderer for ordinary, observation and policy report lines.
+//! JSON report renderer for ordinary and observation report lines.
 //!
 //! Every string passes through [`escape_json`], which emits the quoted JSON
 //! literal with short escapes for quote, backslash, and common controls
@@ -10,9 +10,7 @@
 //! empty.
 
 use super::filter::resolve_device_filter;
-use crate::model::report::{
-    OBSERVATION_REPORT_SCHEMA_VERSION, POLICY_REPORT_SCHEMA_VERSION, REPORT_SCHEMA_VERSION, Report,
-};
+use crate::model::report::{OBSERVATION_REPORT_SCHEMA_VERSION, REPORT_SCHEMA_VERSION, Report};
 use crate::model::session::Channel;
 use crate::model::validate::format_u64;
 
@@ -147,14 +145,12 @@ fn text_or_null(text: &str) -> String {
     }
 }
 
-/// Render observations on the 0.4 line; keep legacy ordinary and policy-only formats.
+/// Render observations on the 0.4 line, ordinary reports on 0.1.
 pub fn render_json(rep: &Report, device_filter: &str) -> String {
     let filt = resolve_device_filter(&rep.devices, device_filter);
     let observations = rep.has_exposure || !rep.exposure_facts.is_empty();
     let version = if observations {
         OBSERVATION_REPORT_SCHEMA_VERSION
-    } else if rep.has_policy_results {
-        POLICY_REPORT_SCHEMA_VERSION
     } else {
         REPORT_SCHEMA_VERSION
     };
@@ -172,8 +168,7 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
             format_u64(rep.unverified_bytes)
         ));
     }
-    // Only the historic 0.3.0 policy-only shape forbids this echo.
-    if !rep.commitment_status.is_empty() && (observations || !rep.has_policy_results) {
+    if !rep.commitment_status.is_empty() {
         out.push_str(&format!(
             ", \"commitment\": {}",
             escape_json(&rep.commitment_status)
@@ -408,43 +403,13 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
             "Observations describe retained capture-wide evidence, not absence of activity; see session.json exposure and events.ndjson exposure_fact lines for the original records.".to_string(),
         );
     }
-    let tail = if rep.has_policy_results { "," } else { "" };
     if limitations.is_empty() {
-        out.push_str(&format!("  \"limitations\": []{tail}\n"));
+        out.push_str("  \"limitations\": []\n");
     } else {
         out.push_str("  \"limitations\": [\n");
         for (i, limitation) in limitations.iter().enumerate() {
             out.push_str(&format!("    {}", escape_json(limitation)));
             if i + 1 < limitations.len() {
-                out.push(',');
-            }
-            out.push('\n');
-        }
-        out.push_str(&format!("  ]{tail}\n"));
-    }
-    if rep.has_policy_results {
-        fn ids(items: &[String]) -> String {
-            items
-                .iter()
-                .map(|item| escape_json(item))
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
-        out.push_str("  \"policy_results\": [\n");
-        for (i, result) in rep.policy_results.iter().enumerate() {
-            out.push_str(&format!(
-                "    {{\"rule_id\": {}, \"scope_id\": {}, \"result\": {}, \"evidence_ids\": [{}], \"missing_sources\": [{}], \"detail_gaps\": [{}], \"exceptions_applied\": [{}], \"clock_domain\": {}, \"reason\": {}}}",
-                escape_json(&result.rule_id),
-                escape_json(&result.scope_id),
-                escape_json(&result.result),
-                ids(&result.evidence_ids),
-                ids(&result.missing_sources),
-                ids(&result.detail_gaps),
-                ids(&result.exceptions_applied),
-                escape_json(&result.clock_domain),
-                escape_json(&result.reason),
-            ));
-            if i + 1 < rep.policy_results.len() {
                 out.push(',');
             }
             out.push('\n');
@@ -628,20 +593,6 @@ mod tests {
         assert!(out.contains("\"semantics\": \"inventory\", \"retained\": \"2\""));
         assert!(out.contains("no-safe-source"));
         assert!(!out.contains("\"object_token\""));
-    }
-
-    #[test]
-    fn golden_json_policy() {
-        let mut rep = analyze_fixture("tests/fixtures/reader/exposure-030");
-        super::super::attach_policy_results(&mut rep);
-        let doc = render_json(&rep, "");
-        assert!(doc.contains("\"schema_version\": \"0.4.0\""));
-        assert!(doc.contains("\"observations\":"));
-        assert!(doc.contains("\"policy_results\":"));
-        assert_eq!(
-            doc,
-            super::super::golden("tests/golden/report-observations-policy.json")
-        );
     }
 
     #[test]

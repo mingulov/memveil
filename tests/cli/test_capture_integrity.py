@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 from support.program import PROGRAM
 from support import recording
 from support.seal import commit
+from test_large_recording import size, write
 
 FIXTURES = ROOT / 'tests/fixtures/reader'
 BIN = Path(PROGRAM)
@@ -78,27 +79,30 @@ class IntegrityTests(unittest.TestCase):
                                 self.assertEqual(proc.stdout, b'')
                                 self.assertTrue(proc.stderr)
 
-    def test_open_time_fifo_swap_reads_the_pinned_regular_descriptor(self):
-        shims = tempfile.TemporaryDirectory()
-        self.addCleanup(shims.cleanup)
-        shim = Path(shims.name, 'swap.so')
-        subprocess.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
-                        str(ROOT / 'tests/cli/open_swap.c'), '-o', str(shim)], check=True)
-        for verb in ('report', 'top'):
-            for flags in ((), ('--allow-partial',), ('--strict',), ('--allow-partial', '--strict')):
-                with self.subTest(verb=verb, flags=flags), tempfile.TemporaryDirectory() as tmp:
-                    path = Path(tmp)
-                    for name in ('session.json', 'events.ndjson'):
-                        shutil.copy(FIXTURES / 'sealed-complete' / name, path)
-                    env = dict(os.environ, LD_PRELOAD=str(shim),
-                               SWAP_AFTER_OPEN=str(path / 'events.ndjson'))
-                    proc = subprocess.run([str(BIN), verb, *flags, str(path)], env=env,
-                                          capture_output=True, timeout=120)
-                    self.assertEqual(proc.returncode, 0, proc.stderr)
-                    self.assertTrue(proc.stdout)
-                    self.assertTrue((path / 'events.ndjson').is_fifo())
-                    self.assertEqual((path / 'events.ndjson.saved').read_bytes(),
-                                     (FIXTURES / 'sealed-complete/events.ndjson').read_bytes())
+    def test_events_replaced_while_they_are_read(self):
+        """Large enough that the first pass over the events outlasts the swap."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, 'recording')
+            write(path, 30000, size)
+            events, saved = path / 'events.ndjson', path / 'events.ndjson.saved'
+            for verb in ('report', 'top'):
+                for flags in ((), ('--allow-partial', '--strict')):
+                    with self.subTest(verb=verb, flags=flags):
+                        command = [str(BIN), verb, *flags, str(path)]
+                        whole = subprocess.run(command, capture_output=True, timeout=120)
+                        with subprocess.Popen(command, stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE) as proc:
+                            fds = Path('/proc', str(proc.pid), 'fd')
+                            while str(events) not in map(os.path.realpath, fds.iterdir()):
+                                self.assertIsNone(proc.poll(), 'swap came too late')
+                            events.rename(saved)
+                            os.mkfifo(events)
+                            self.assertIsNone(proc.poll(), 'swap came too late')
+                            out, err = proc.communicate(timeout=120)
+                        self.assertEqual((proc.returncode, out, err),
+                                         (whole.returncode, whole.stdout, whole.stderr))
+                        self.assertTrue(events.is_fifo() and out)
+                        saved.replace(events)
 
     def test_finalized_regular_symlinks_and_hardlinks_remain_compatible(self):
         for kind in ('symlink', 'hardlink'):

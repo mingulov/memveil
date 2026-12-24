@@ -354,7 +354,6 @@ fn first_run_retains_repeated_copy_work_without_attributing_pool_state_or_enabli
         measured.capture.refusal,
         Some(CopyRefusal::CoverageIncomplete)
     );
-    assert!(!rep.has_policy_results);
 
     for (device, matched_key) in [(true, false), (true, true), (false, true)] {
         let mut filtered = s.clone();

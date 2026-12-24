@@ -139,53 +139,6 @@ before comparing windows.
 - Default-pool samples are point observations. Do not extrapolate a
   missing sample or treat byte movement as a private/shared conversion.
 
-For captures produced with the full DMA profile and a retained split,
-show the four hook counts separately:
-
-```sh
-./bin/memveil report --format virtio-hook-mix "$work/dma-active"
-```
-
-This view reconciles with the saved queue-use records. Add, kick, and
-notify count entries; get_buf counts non-null returns. They do not measure
-successful submissions, I/O requests, interrupts, or host traffic. Older
-captures, unverified prefixes, and the page/coherent profile cannot supply
-a split. Partial positive reports show source detail quality separately
-from terminal settlement. Settled shutdown does not make an incomplete
-stream complete. Check the separate unmatched or unretained record
-counts before comparing runs. The first and last saved hook times are
-relative to the DMA source window, not the recorder's start. They do
-not show activity or gaps between those times.
-
-## Check one source independently of the whole report
-
-`source-quality` checks the recorded quality of explicitly named
-channels in one source row. It preserves the capture's recorded
-`synthetic` flag. `provenance` says whether the declaration is unverified,
-unbound by the verified metadata, or committed. None authenticates
-a guest. It does not change `report --strict`, which
-checks the whole report. For example, missing bounce attempts can leave
-the whole report partial even when the DMA aggregate settled.
-
-```sh
-./bin/memveil report --format source-quality --source dma-virtio-paths \
-  --source-profile ordinary-dma-synthetic --require-channels aggregate,terminal \
-  examples/ordinary-dma-synthetic
-```
-
-This bundled synthetic capture meets those two requirements. Asking for
-`detail` returns `withheld`: its loss count is null, not zero. The format
-returns an independent JSON document (`kind: source-quality`, schema
-`0.1.0`), with the requested channels and the uniquely bound source row
-when verified. It exits 0 only for `requirements-met`, 4 for `withheld`,
-and 2 for invalid input or arguments. Both the finalized event stream
-and session commitment must verify. A matching profile is an optional
-assertion, not a way to resolve multiple rows for one source. The result
-is not an attestation, a proof of activity, or a completeness claim for
-unrequested channels. Unknown loss, a partial source or an unavailable
-channel does not pass. Use `--format virtio-hook-mix` to examine the
-retained hook split where that separate evidence was recorded.
-
 Each recipe creates a separate capture window. Do not join session-local
 queue identifiers, or claim the captures ran simultaneously. Read
 `session.json` and `events.ndjson` for source-level records when exploring

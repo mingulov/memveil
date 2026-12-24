@@ -633,7 +633,7 @@ fn open_ranges_are_grouped_by_who_shared_them() {
 
 fn rendered(sharing: Sharing, json: bool) -> String {
     let (rep, session) = pair(Some(sharing));
-    crate::render::assessment::render(&rep, &session, &rows(&rep, &session), json, false)
+    crate::render::assessment::render(&rep, &session, &rows(&rep, &session), json)
 }
 
 #[test]
@@ -706,7 +706,7 @@ fn names_are_untrusted_text() {
     }]);
     let (rep, session) = pair(None);
     for json in [false, true] {
-        let out = crate::render::assessment::render(&rep, &session, &[row.clone()], json, false);
+        let out = crate::render::assessment::render(&rep, &session, &[row.clone()], json);
         assert!(out.contains("[2J"), "shown: {out}");
         assert!(!out.contains(['\u{1b}', '\u{7}']) && !out.contains("[2J\n"));
         assert!(!json || out.contains(r#"[2J\nx\""#));

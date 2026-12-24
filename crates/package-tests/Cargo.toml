@@ -1,0 +1,11 @@
+[package]
+name = "memveil-package-tests"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-or-later"
+description = "MemVeil tests of the packages; they start the finished program and need none of its library"
+publish = false
+
+[dev-dependencies]
+memveil-release-entry = { version = "0.7.0-dev", path = "../release-entry" }

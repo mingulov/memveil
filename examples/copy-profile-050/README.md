@@ -43,18 +43,3 @@ python3 examples/copy-profile-050/run.py --memveil ./bin/memveil
 The runner verifies changed and unchanged inputs, a valid measured-zero
 model, mismatched source, partial detail, input-class mismatch, and zero
 completed-byte refusal. It runs only local synthetic replay.
-
-## Check an authored cap
-
-From the extracted bundle, run the supplied [policy](policy.json)
-against the changed synthetic capture.
-
-```sh
-EX=examples/copy-profile-050
-./bin/memveil report "$EX/changed" --assessment --strict --policy "$EX/policy.json" --format json
-```
-
-The expected exit is 5. The 8,192 guest-wide original-to-bounce bytes
-exceed the 4,096-byte cap. Substitute `baseline` for equality and exit 0,
-or `partial` for incomplete coverage and exit 4. See the
-“Directional CPU copy cap” section in `docs/exposure-policy.md`.

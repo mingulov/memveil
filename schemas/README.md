@@ -10,7 +10,7 @@ measured zero; an absent counter is not zero. Unknown loss stays null.
 Ranges are monotonic within each session, not a cross-run wall clock.
 Device filtering does not narrow capture-wide measurements. The original
 records remain in the capture. Source and profile labels are visible;
-raw object tokens and offsets are not exported by this summary. Policy results remain separate from observation completeness.
+raw object tokens and offsets are not exported by this summary.
 Ordinary reports without exposure use 0.1.4.
 
 These are self-contained JSON Schema Draft 2020-12 **producer contracts**;
@@ -23,10 +23,9 @@ reader. Families version independently of the product and BPF wire version.
 | --- | --- | --- |
 | Session | 0.1.7 (0.3.2 exposure; 0.3.4 workload boundary) | None |
 | Event | 0.1.2 (0.3.0 exposure) | None |
-| Report | 0.1.4 (ordinary), 0.3.0 (policy only), 0.4.0 (observation summaries) | None (output only) |
+| Report | 0.1.4 (ordinary), 0.4.0 (observation summaries) | None (output only) |
 | Profile | 0.1.3 | None |
 | Doctor | 0.1.1 | None (output only) |
-| Policy | 0.3.0 (copy cap), 0.2.0 (exposure policy) | None |
 
 Never reuse a schema number. Every session carries the integrity record and
 the metadata commitment described in
@@ -36,17 +35,13 @@ change event records.
 Session 0.3.2 and
 event 0.3.0 carry the exposure records in
 [exposure coverage](../docs/exposure-coverage.md): readers accept
-them and exposure captures emit them. Report 0.4.0 carries the observation summary and also the policy results
-when a policy was evaluated. Raw records are not duplicated by either version.
+them and exposure captures emit them. Report 0.4.0 carries the observation summary. Raw records are not duplicated by either version.
 The exposure block's optional `sharing` section holds page counts and times of
 memory shared and returned, and names of the kernel function and module that
 shared it, never a page number, address or offset.
 Its optional `guest_facts` section holds what [a comparison of two
 recordings](../docs/comparison-context.md) needs and no other field has, never
 the kernel command line, a serial number or a machine id.
-The [policy reader](../docs/exposure-policy.md) accepts exposure
-policy 0.2.0, with one profile for each source. Use [policy 0.3.0](policy-v0.3.0.schema.json)
-for one directional copy cap over a whole capture.
 
 ## Files and integer representation
 

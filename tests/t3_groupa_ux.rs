@@ -28,7 +28,7 @@ fn repo_root() -> PathBuf {
 /// stall a fresh fork for seconds, so the budget spans 6 s; every other spawn
 /// error panics immediately, and persistent ETXTBSY still panics (reporting
 /// the retry count). Same pattern as `spawn_output` in
-/// `tests/package_helpers/mod.rs`.
+/// `package_helpers/mod.rs` of `crates/package-tests`.
 fn spawn_output(command: &mut Command) -> Output {
     let mut tries = 0;
     loop {
@@ -301,7 +301,7 @@ fn spawn_retries_transient_txtbsy() {
     // through the transient instead of panicking. Deterministic: the holder
     // rendezvous guarantees the first spawn attempt hits the busy window.
     // Same pin as `spawn_retries_transient_txtbsy` in
-    // `tests/package_tarball.rs`.
+    // `package_tarball.rs` of `crates/package-tests`.
     let dir = tmp_dir("txtbsy-pin");
     let target = dir.join("probe");
     std::fs::copy("/bin/true", &target).expect("copy probe");

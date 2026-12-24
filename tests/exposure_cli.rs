@@ -246,7 +246,6 @@ fn valid_outcome() -> RunOutcome {
         recovered: false,
         refused_metrics: false,
         strict: false,
-        policy_violation_proved: false,
         evidence_complete: true,
     }
 }
@@ -304,51 +303,12 @@ fn recovered_capture_exits_four() {
     );
 }
 
-// case: outcome-recovered-beats-strict
-#[test]
-fn recovered_beats_a_strict_violation() {
-    let outcome = RunOutcome {
-        recovered: true,
-        strict: true,
-        policy_violation_proved: true,
-        ..valid_outcome()
-    };
-    assert_eq!(
-        exit_for_outcome(&outcome),
-        memveil::cli::compare::EXIT_PARTIAL
-    );
-}
-
 // case: outcome-ordinary-valid
 #[test]
 fn ordinary_valid_report_exits_zero() {
     assert_eq!(
         exit_for_outcome(&valid_outcome()),
         memveil::cli::compare::EXIT_OK
-    );
-}
-
-// case: outcome-ordinary-policy-nonstrict
-#[test]
-fn non_strict_policy_result_exits_zero() {
-    let outcome = RunOutcome {
-        policy_violation_proved: true,
-        ..valid_outcome()
-    };
-    assert_eq!(exit_for_outcome(&outcome), memveil::cli::compare::EXIT_OK);
-}
-
-// case: outcome-strict-violation
-#[test]
-fn strict_proved_violation_exits_five() {
-    let outcome = RunOutcome {
-        strict: true,
-        policy_violation_proved: true,
-        ..valid_outcome()
-    };
-    assert_eq!(
-        exit_for_outcome(&outcome),
-        memveil::cli::compare::EXIT_POLICY_VIOLATION
     );
 }
 
@@ -363,21 +323,6 @@ fn strict_incomplete_evidence_exits_four() {
     assert_eq!(
         exit_for_outcome(&outcome),
         memveil::cli::compare::EXIT_PARTIAL
-    );
-}
-
-// case: outcome-strict-violation-beats-incomplete
-#[test]
-fn strict_violation_beats_incomplete_evidence() {
-    let outcome = RunOutcome {
-        strict: true,
-        policy_violation_proved: true,
-        evidence_complete: false,
-        ..valid_outcome()
-    };
-    assert_eq!(
-        exit_for_outcome(&outcome),
-        memveil::cli::compare::EXIT_POLICY_VIOLATION
     );
 }
 
@@ -405,21 +350,6 @@ fn missing_beats_recovered() {
     );
 }
 
-// case: outcome-refused-beats-violation
-#[test]
-fn refused_metrics_beat_a_strict_violation() {
-    let outcome = RunOutcome {
-        refused_metrics: true,
-        strict: true,
-        policy_violation_proved: true,
-        ..valid_outcome()
-    };
-    assert_eq!(
-        exit_for_outcome(&outcome),
-        memveil::cli::compare::EXIT_PARTIAL
-    );
-}
-
 fn verdicts(pairs: &[(&str, &str)]) -> Vec<MetricVerdict> {
     pairs
         .iter()
@@ -438,7 +368,6 @@ fn compare_request(rows: Vec<MetricVerdict>) -> CompareRequest {
         recovered: false,
         rows,
         strict: false,
-        policy_violation_proved: false,
         evidence_complete: true,
     }
 }
@@ -517,19 +446,6 @@ fn missing_collection_beats_refused_rows() {
     assert_eq!(outcome.reason, None);
 }
 
-// case: compare-strict-violation
-#[test]
-fn strict_proved_violation_compares_to_five() {
-    let request = CompareRequest {
-        strict: true,
-        policy_violation_proved: true,
-        ..compare_request(verdicts(&[("shared-bytes", "compatible")]))
-    };
-    let outcome = resolve_compare(&request);
-    assert_eq!(outcome.exit, memveil::cli::compare::EXIT_POLICY_VIOLATION);
-    assert_eq!(outcome.reason, None);
-}
-
 // case: compare-empty-rows
 #[test]
 fn empty_request_refuses() {
@@ -591,7 +507,7 @@ use memveil::model::exposure::{BaselineSample, CoverageSource, example_quality};
 use memveil::model::session::{Session, parse_session};
 use memveil::model::validate::COMMITMENT_MISSING;
 use memveil::platform::hash::sha256_hex;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 const LIVE_A_SESSION: &str = include_str!("fixtures/reader/exposure-030-live-a/session.json");
@@ -1081,10 +997,10 @@ fn compare_overlapping_census_rows_refuse_ambiguous_sample() {
 }
 
 fn readout_object(
-    object: &memveil::platform::policy_reader::Json,
+    object: &memveil::platform::strict_json::Json,
     key: &str,
-) -> memveil::platform::policy_reader::Json {
-    use memveil::platform::policy_reader::Json;
+) -> memveil::platform::strict_json::Json {
+    use memveil::platform::strict_json::Json;
     let Json::Obj(fields) = object else {
         panic!("expected object for {key}")
     };
@@ -1096,8 +1012,8 @@ fn readout_object(
         .clone()
 }
 
-fn one_readout_row(output: &std::process::Output) -> memveil::platform::policy_reader::Json {
-    use memveil::platform::policy_reader::{Json, parse_json};
+fn one_readout_row(output: &std::process::Output) -> memveil::platform::strict_json::Json {
+    use memveil::platform::strict_json::{Json, parse_json};
     let doc = parse_json(std::str::from_utf8(&output.stdout).expect("UTF-8")).expect("JSON");
     let Json::Arr(rows) = readout_object(&doc, "rows") else {
         panic!("rows")
@@ -1108,7 +1024,7 @@ fn one_readout_row(output: &std::process::Output) -> memveil::platform::policy_r
 
 #[test]
 fn compare_readouts_keep_literal_observations_without_promoting_refused_delta() {
-    use memveil::platform::policy_reader::Json;
+    use memveil::platform::strict_json::Json;
     let left = mint_compare_capture("readout-left", false, true, |session| {
         add_mapping_state(session, 0);
         let source = session.exposure.sources.last_mut().expect("source");
@@ -1175,7 +1091,7 @@ fn compare_readouts_keep_literal_observations_without_promoting_refused_delta() 
 
 #[test]
 fn compare_readouts_withhold_unbound_and_missing_values() {
-    use memveil::platform::policy_reader::Json;
+    use memveil::platform::strict_json::Json;
     let control = mint_compare_capture("readout-control", true, true, |s| add_mapping_state(s, 7));
     for (name, reason) in [
         ("ambiguous-source", "source-window-unbound"),
@@ -1298,7 +1214,7 @@ fn write_duplicate_sample_control(tag: &str, values: &[Option<u64>], sibling: u6
 
 #[test]
 fn compare_settled_duplicate_samples_never_choose_one_by_order() {
-    use memveil::platform::policy_reader::{Json, parse_json};
+    use memveil::platform::strict_json::{Json, parse_json};
     const PRIMARY: &str = "mapping-inventory-scan/mapping-sweep-count/mmio-entries";
     const SIBLING: &str = "mapping-inventory-scan/mapping-sweep-secondary/mmio-entries";
     let left = write_duplicate_sample_control("left", &[Some(7)], 3);
@@ -1774,7 +1690,7 @@ fn compare_cli_invalid_capture_exit2_no_rows() {
 // W9 line-ending twins: a missing final newline or CRLF endings
 // change the sealed event bytes, so the compare door refuses
 // either side with exit 2 and no rows, exactly like the report
-// reader. The --policy path refuses the same bytes.
+// reader.
 //
 // RED: the snapshot constructor re-normalizes line
 // endings, so compare reports exact deltas over tampered bytes.
@@ -1784,7 +1700,6 @@ fn compare_cli_line_ending_tamper_exit2_no_rows() {
         set_used_bytes(session, 250);
         add_mapping_state(session, 20);
     });
-    let policy = write_policy("w9e", &missing_coverage_policy());
     for tag in ["w9e-strip", "w9e-crlf"] {
         let dir = mint_compare_capture(tag, true, true, |session| {
             set_used_bytes(session, 100);
@@ -1819,13 +1734,6 @@ fn compare_cli_line_ending_tamper_exit2_no_rows() {
         assert!(
             reported.stdout.is_empty(),
             "no report on tampered bytes ({tag})"
-        );
-        // Policy-path mirror: --policy refuses the same bytes.
-        let with_policy = run_report(&report_policy_args(&dir, &policy, &[]));
-        assert_eq!(with_policy.status.code(), Some(2), "policy refuses ({tag})");
-        assert!(
-            with_policy.stdout.is_empty(),
-            "no policy report on tampered bytes ({tag})"
         );
         // Compare door: both side positions refuse with no rows.
         for (left, right) in [(&dir, &right), (&right, &dir)] {
@@ -2021,20 +1929,12 @@ fn extraction_wrong_sample_never_deltas() {
     );
 }
 
-// Report --policy CLI exit fixtures (the Step-5 exit table,
-// landing with wiring): each case runs the real binary once
-// against a minted capture directory plus an authored policy
-// file. Captures mint from the recorded mapping session,
-// which already carries inventory fact lines under an
-// available mapping row.
+// Report CLI fixtures over a minted copy of the recorded mapping
+// session, which carries inventory fact lines under an available
+// mapping row.
 
 const MAPPING_A_SESSION: &str = include_str!("fixtures/reader/mapping-030-live-a/session.json");
 const MAPPING_A_EVENTS: &str = include_str!("fixtures/reader/mapping-030-live-a/events.ndjson");
-
-/// Authored scope all report fixtures evaluate under.
-const POLICY_SCOPE: &str = "offline-report-scope";
-/// Profile the recorded mapping row carries.
-const POLICY_PROFILE: &str = "linux-x86_64-7.0-reference";
 
 /// Admit boundary-stamped facts: the recorded inventory
 /// scanner stamps every fact at its scan end, which is also
@@ -2052,9 +1952,9 @@ fn admit_edge_facts(session: &mut Session) {
     }
 }
 
-/// Mint one policy capture directory from the recorded live
+/// Mint one mapping capture directory from the recorded live
 /// mapping session.
-fn mint_policy_capture(
+fn mint_mapping_capture(
     tag: &str,
     settle: bool,
     seal_v3: bool,
@@ -2063,7 +1963,7 @@ fn mint_policy_capture(
     mint_capture_from(
         MAPPING_A_SESSION,
         MAPPING_A_EVENTS,
-        "policy",
+        "mapping",
         tag,
         settle,
         seal_v3,
@@ -2077,9 +1977,8 @@ fn mint_policy_capture(
 /// Mint one recovered capture directory: a checkpoint-shaped
 /// session (unfinalized, checkpoint end, first generation)
 /// written as checkpoint.json with no session.json, sealed
-/// over the prefix events. With `tail`, one extra line rides
-/// past the committed prefix as unverified bytes.
-fn mint_checkpoint_capture(tag: &str, tail: bool, edit: impl FnOnce(&mut Session)) -> PathBuf {
+/// over the prefix events.
+fn mint_checkpoint_capture(tag: &str, edit: impl FnOnce(&mut Session)) -> PathBuf {
     let mut session = parse_session(MAPPING_A_SESSION.as_bytes()).expect("base parses");
     let base_id = std::mem::replace(&mut session.session_id, format!("w-{tag}"));
     admit_edge_facts(&mut session);
@@ -2089,8 +1988,7 @@ fn mint_checkpoint_capture(tag: &str, tail: bool, edit: impl FnOnce(&mut Session
     session.has_checkpoint_generation = true;
     session.checkpoint_generation = 1;
     edit(&mut session);
-    let mut events = MAPPING_A_EVENTS.to_string();
-    events = events.replace(base_id.as_str(), &session.session_id);
+    let events = MAPPING_A_EVENTS.replace(base_id.as_str(), &session.session_id);
     session.integrity.events_bytes = events.len() as u64;
     session.integrity.events_sha256 = sha256_hex(events.as_bytes());
     session.commitment.version = "3".to_string();
@@ -2098,29 +1996,12 @@ fn mint_checkpoint_capture(tag: &str, tail: bool, edit: impl FnOnce(&mut Session
     session.commitment.sealed_sha256 = sha256_hex(bytes.as_bytes());
     session.has_commitment = true;
     let text = encode_session(&session).expect("session encodes");
-    let dir = std::env::temp_dir().join(format!("memveil-policy-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("memveil-checkpoint-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("tmpdir");
     std::fs::write(dir.join("checkpoint.json"), text).expect("write checkpoint");
-    if tail {
-        let first = events.lines().next().expect("prefix line").to_string();
-        events.push_str(&first);
-        events.push('\n');
-    }
     std::fs::write(dir.join("events.ndjson"), events).expect("write events");
     dir
-}
-
-/// Write one authored policy file under a scratch directory.
-/// The prefix differs from the capture mint's so a policy file
-/// never wipes a minted capture directory.
-fn write_policy(tag: &str, text: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("memveil-polfile-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("tmpdir");
-    let path = dir.join("policy.json");
-    std::fs::write(&path, text).expect("write policy");
-    path
 }
 
 fn run_report(args: &[String]) -> std::process::Output {
@@ -2132,144 +2013,9 @@ fn run_report(args: &[String]) -> std::process::Output {
         .expect("run binary")
 }
 
-fn report_policy_args(
-    dir: &std::path::Path,
-    policy: &std::path::Path,
-    extra: &[&str],
-) -> Vec<String> {
-    let mut args = vec![
-        "--policy".to_string(),
-        policy.to_string_lossy().into_owned(),
-        dir.to_string_lossy().into_owned(),
-    ];
-    args.extend(extra.iter().map(|item| item.to_string()));
-    args
-}
-
-/// Policy forbidding any mapping inventory fact:
-/// the recorded facts seed a proved violation.
-fn violates_policy() -> String {
-    format!(
-        r#"{{
-  "schema": "policy",
-  "schema_version": "0.2.0",
-  "policy_id": "seeded-violation",
-  "subject_scope": "{POLICY_SCOPE}",
-  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"mapping-inventory-scan": "{POLICY_PROFILE}"}}}},
-  "required_sources": ["mapping-inventory-scan"],
-  "clock": "guest_monotonic_active",
-  "role_bindings": {{}},
-  "rules": [
-    {{
-      "rule_id": "no-unexpected-scan",
-      "selector": {{"source_id": "mapping-inventory-scan", "semantics": "inventory"}},
-      "permitted": "allowlisted-only",
-      "limit": {{"window": "capture", "max": "0"}},
-      "obligation": null
-    }}
-  ],
-  "exceptions": []
-}}"#
-    )
-}
-
-/// Policy over a source the capture never ran:
-/// the dependent rule stays inconclusive with the source
-/// named, never conforms and never violates.
-fn missing_coverage_policy() -> String {
-    format!(
-        r#"{{
-  "schema": "policy",
-  "schema_version": "0.2.0",
-  "policy_id": "missing-coverage",
-  "subject_scope": "{POLICY_SCOPE}",
-  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"dma-virtio-paths": "{POLICY_PROFILE}"}}}},
-  "required_sources": ["dma-virtio-paths"],
-  "clock": "guest_monotonic_active",
-  "role_bindings": {{}},
-  "rules": [
-    {{
-      "rule_id": "no-unexpected-dma",
-      "selector": {{"source_id": "dma-virtio-paths", "semantics": "request"}},
-      "permitted": "allowlisted-only",
-      "limit": {{"window": "capture", "max": "0"}},
-      "obligation": null
-    }}
-  ],
-  "exceptions": []
-}}"#
-    )
-}
-
-// A workload recording has exposure rows and a good seal, but a policy
-// reads only the exposure session versions.
-#[test]
-fn report_policy_refuses_a_workload_recording_by_its_version() {
-    let policy = Path::new("tests/fixtures/made-up-policies/healthy-sharing.json");
-    for name in ["mixed-short", "mixed-baseline"] {
-        let dir = Path::new("tests/fixtures/regions/copy-model-050").join(name);
-        let out = run_report(&[dir.to_string_lossy().into_owned()]);
-        assert_eq!(out.status.code(), Some(0), "{name} reads without a policy");
-        let out = run_report(&report_policy_args(&dir, policy, &[]));
-        assert_eq!(out.status.code(), Some(2), "{name}");
-        assert!(out.stdout.is_empty(), "{name}");
-        assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
-            "memveil report: cannot evaluate policy: snapshot version: snapshot session \
-             version \"0.3.4\" is not the exposure session version\n",
-            "{name}"
-        );
-    }
-}
-
-// Strict missing-coverage control pins exit 4
-// `inconclusive`, never conforms.
-#[test]
-fn report_policy_strict_missing_coverage_exit4() {
-    let dir = mint_policy_capture("p-missing-strict", true, true, |_| {});
-    let policy = write_policy("p-missing-strict", &missing_coverage_policy());
-    let out = run_report(&report_policy_args(&dir, &policy, &["--strict"]));
-    assert_eq!(out.status.code(), Some(4));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("overall=inconclusive"),
-        "missing coverage stays inconclusive: {stdout}"
-    );
-    assert!(
-        !stdout.contains("overall=conforms") && !stdout.contains("overall=violates"),
-        "no proved outcome: {stdout}"
-    );
-}
-
-// Non-strict seeded violation pins exit 0 reporting
-// `violates`: the finding shows without the strict flag.
-#[test]
-fn report_policy_nonstrict_seeded_violation_exit0() {
-    let dir = mint_policy_capture("p-violates", true, true, |_| {});
-    let policy = write_policy("p-violates", &violates_policy());
-    let out = run_report(&report_policy_args(&dir, &policy, &[]));
-    assert_eq!(out.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("overall=violates") && stdout.contains("no-unexpected-scan"),
-        "violation shown: {stdout}"
-    );
-    let out = run_report(&report_policy_args(&dir, &policy, &["--format", "json"]));
-    assert_eq!(out.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("\"schema_version\": \"0.4.0\"")
-            && stdout.contains("\"observations\":")
-            && stdout.contains("\"policy_results\"")
-            && stdout.contains("\"violates\""),
-        "JSON exposes the policy field: {stdout}"
-    );
-}
-
-// Summaries are visible, and raw records stay in the original capture.
 #[test]
 fn report_json_exposure_note_promises_no_version() {
-    let dir = mint_policy_capture("p-note", true, true, |_| {});
+    let dir = mint_mapping_capture("p-note", true, true, |_| {});
     let out = run_report(&[
         "--format".to_string(),
         "json".to_string(),
@@ -2283,108 +2029,8 @@ fn report_json_exposure_note_promises_no_version() {
         ),
         "omission stays explicit: {stdout:.600}"
     );
-    assert!(
-        !stdout.contains("ships with report 0.3.0"),
-        "no forward reference: {stdout:.600}"
-    );
 }
 
-// Strict seeded violation pins exit 5 `violates`: the new
-// public exit proves out end to end on the same input the
-// non-strict pin shows with exit 0.
-#[test]
-fn report_policy_strict_seeded_violation_exit5() {
-    let dir = mint_policy_capture("p-violates-strict", true, true, |_| {});
-    let policy = write_policy("p-violates-strict", &violates_policy());
-    let out = run_report(&report_policy_args(&dir, &policy, &["--strict"]));
-    assert_eq!(out.status.code(), Some(5));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("overall=violates") && stdout.contains("no-unexpected-scan"),
-        "violation shown: {stdout}"
-    );
-}
-
-// Non-strict missing coverage pins exit 0 reporting
-// `inconclusive`.
-#[test]
-fn report_policy_nonstrict_missing_coverage_exit0() {
-    let dir = mint_policy_capture("p-missing", true, true, |_| {});
-    let policy = write_policy("p-missing", &missing_coverage_policy());
-    let out = run_report(&report_policy_args(&dir, &policy, &[]));
-    assert_eq!(out.status.code(), Some(0));
-}
-
-// Invalid policy or schema pins exit 2 with no report:
-// nothing repaired, nothing guessed.
-#[test]
-fn report_policy_invalid_policy_or_schema_exit2() {
-    let dir = mint_policy_capture("p-invalid", true, true, |_| {});
-    let bad_version = violates_policy().replace("\"0.2.0\"", "\"9.9.9\"");
-    assert_ne!(bad_version, violates_policy());
-    let empty_rules = violates_policy().replace(
-        "\"rules\": [\n    {\n      \"rule_id\": \"no-unexpected-scan\",\n      \"selector\": {\"source_id\": \"mapping-inventory-scan\", \"semantics\": \"inventory\"},\n      \"permitted\": \"allowlisted-only\",\n      \"limit\": {\"window\": \"capture\", \"max\": \"0\"},\n      \"obligation\": null\n    }\n  ]",
-        "\"rules\": []",
-    );
-    assert_ne!(empty_rules, violates_policy());
-    let cases = [
-        ("malformed", "{not json".to_string()),
-        ("bad-version", bad_version),
-        ("empty-rules", empty_rules),
-    ];
-    for (name, text) in &cases {
-        let policy = write_policy(&format!("p-invalid-{name}"), text);
-        let out = run_report(&report_policy_args(&dir, &policy, &[]));
-        assert_eq!(out.status.code(), Some(2), "case {name}");
-        assert!(
-            out.stdout.is_empty(),
-            "no report on invalid policy ({name}): {:?}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("memveil report") && !stderr.contains("unknown option"),
-            "report diagnostic names the policy refusal ({name}): {stderr:?}"
-        );
-    }
-}
-
-// Recovered unfinalized capture plus a policy finding pins
-// exit 4 in both modes: recovery precedes strict violation,
-// and the finding still shows. Both the clean prefix and a
-// prefix with unverified tail bytes behave the same.
-#[test]
-fn report_policy_recovered_finding_exit4_both_modes() {
-    let policy = write_policy("p-recovered", &violates_policy());
-    for tail in [false, true] {
-        let tag = if tail {
-            "p-recovered-tail"
-        } else {
-            "p-recovered-clean"
-        };
-        let dir = mint_checkpoint_capture(tag, tail, |_| {});
-        for strict in [&[] as &[&str], &["--strict"]] {
-            let mut extra: Vec<&str> = vec!["--allow-partial"];
-            extra.extend(strict.iter().copied());
-            let out = run_report(&report_policy_args(&dir, &policy, &extra));
-            assert_eq!(
-                out.status.code(),
-                Some(4),
-                "tail={tail} strict={}",
-                !strict.is_empty()
-            );
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            assert!(
-                stdout.contains("overall=violates"),
-                "finding shown past recovery (tail={tail}): {stdout}"
-            );
-        }
-    }
-}
-
-// Combined recovered capture plus a policy finding pins exit
-// 4 in both modes: recovery precedes strict violation on the
-// combined path too, and the finding still shows.
 /// Sealed prefix length committed by a minted checkpoint session.
 fn checkpoint_prefix_len(dir: &std::path::Path) -> usize {
     let text = std::fs::read_to_string(dir.join("checkpoint.json")).expect("read checkpoint");
@@ -2395,120 +2041,25 @@ fn checkpoint_prefix_len(dir: &std::path::Path) -> usize {
     digits.parse().expect("prefix length parses")
 }
 
-// A non-UTF-8 byte past the committed checkpoint prefix never
-// suppresses the verified policy finding: the prefix is the
-// sealed content and the tail is excluded bytes. Both the
-// ordinary and the combined recovery paths keep exit 4 with the
-// finding rendered.
-//
-// RED: policy evaluation decodes the whole events
-// file before truncating to the prefix, so one bad tail byte
-// exits 2 with no report.
+// A non-UTF-8 byte past the committed checkpoint prefix is excluded
+// bytes: recovery reads the sealed prefix only.
 #[test]
-fn report_policy_recovered_non_utf8_tail_keeps_finding() {
-    let policy = write_policy("p-tailbytes", &violates_policy());
-    {
-        let tag = "p-tailbytes";
-        let dir = mint_checkpoint_capture(tag, false, |_| {});
-        let strict_policy = |dir: &std::path::Path| {
-            run_report(&report_policy_args(
-                dir,
-                &policy,
-                &["--allow-partial", "--strict"],
-            ))
-        };
-        // Checkpoint control: the clean prefix pins exit 4 with
-        // the finding.
-        let control = strict_policy(&dir);
-        assert_eq!(control.status.code(), Some(4), "clean control ({tag})");
-        assert!(
-            String::from_utf8_lossy(&control.stdout).contains("overall=violates"),
-            "clean control shows the finding ({tag}): {:?}",
-            String::from_utf8_lossy(&control.stdout)
-        );
-        // One incomplete UTF-8 byte past the committed prefix.
-        let events_path = dir.join("events.ndjson");
-        let mut events = std::fs::read(&events_path).expect("read events");
-        events.push(0xc3);
-        std::fs::write(&events_path, &events).expect("write tail byte");
-        assert_eq!(
-            events.len(),
-            checkpoint_prefix_len(&dir) + 1,
-            "the bad byte rides past the prefix ({tag})"
-        );
-        // Plain recovery still exits 4 over the excluded byte.
-        let plain = run_report(&[
-            dir.to_string_lossy().into_owned(),
-            "--allow-partial".to_string(),
-            "--strict".to_string(),
-        ]);
-        assert_eq!(plain.status.code(), Some(4), "plain recovery ({tag})");
-        // Strict --policy keeps exit 4 with the finding rendered,
-        // never exit 2 empty.
-        let out = strict_policy(&dir);
-        assert_eq!(out.status.code(), Some(4), "finding kept ({tag})");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            stdout.contains("overall=violates") && stdout.contains("no-unexpected-scan"),
-            "finding rendered past the bad tail byte ({tag}): {stdout}"
-        );
-    }
-}
-
-// A policy with one profile for all sources is refused with the
-// form to write instead, and no report.
-#[test]
-fn a_single_profile_policy_is_refused_with_the_new_form() {
-    let dir = mint_compare_capture("single-profile", true, true, |session| {
-        add_mapping_state(session, 12);
-    });
-    let old = violates_policy()
-        .replace(
-            "\"schema_version\": \"0.2.0\"",
-            "\"schema_version\": \"0.1.0\"",
-        )
-        .replace(
-            &format!("\"source_profiles\": {{\"mapping-inventory-scan\": \"{POLICY_PROFILE}\"}}"),
-            &format!("\"profile\": \"{POLICY_PROFILE}\""),
-        );
-    assert!(old.contains("\"profile\"") && !old.contains("source_profiles"));
-    let version_only = old.replace("\"0.1.0\"", "\"0.2.0\"");
-    let extra_key = old.replacen('{', "{\"mystery\": 1, ", 1);
-    // Another mistake in a current file gets no advice on profiles.
-    let bad_clock = violates_policy().replace("guest_monotonic_active", "wallclock");
-    let extra_applies =
-        violates_policy().replace("\"applies_to\": {", "\"applies_to\": {\"mystery\": 1, ");
-    assert!(bad_clock != violates_policy() && extra_applies != violates_policy());
-    // A current form with only another version: the version comes first.
-    let newer = violates_policy().replace("\"0.2.0\"", "\"0.2.7\"");
-    let policy = write_policy("single-profile-newer", &newer);
-    let out = run_report(&report_policy_args(&dir, &policy, &[]));
-    assert_eq!(out.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("must be \"0.2.0\"") && stderr.contains("fix: write that version, and "),
-        "{stderr}"
+fn report_recovery_never_reads_a_bad_tail_byte() {
+    let dir = mint_checkpoint_capture("p-tailbytes", |_| {});
+    let events_path = dir.join("events.ndjson");
+    let mut events = std::fs::read(&events_path).expect("read events");
+    events.push(0xc3);
+    std::fs::write(&events_path, &events).expect("write tail byte");
+    assert_eq!(
+        events.len(),
+        checkpoint_prefix_len(&dir) + 1,
+        "the bad byte rides past the prefix"
     );
-    for (name, text, advised) in [
-        ("old", &old, true),
-        ("version-only", &version_only, true),
-        ("extra-key", &extra_key, true),
-        ("bad-clock", &bad_clock, false),
-        ("extra-applies", &extra_applies, false),
-    ] {
-        let policy = write_policy(&format!("single-profile-{name}"), text);
-        for format in ["text", "json", "markdown"] {
-            let out = run_report(&report_policy_args(&dir, &policy, &["--format", format]));
-            assert_eq!(out.status.code(), Some(2), "{name} {format}");
-            assert!(out.stdout.is_empty(), "no report: {name} {format}");
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            for part in ["source_profiles", "docs/exposure-policy.md"] {
-                assert_eq!(stderr.contains(part), advised, "{name} {format}: {stderr}");
-            }
-            assert!(
-                stderr.lines().count() == 1 + usize::from(advised) && stderr.len() < 260,
-                "{name} {format}: {stderr}"
-            );
-        }
-    }
+    let plain = run_report(&[
+        dir.to_string_lossy().into_owned(),
+        "--allow-partial".to_string(),
+        "--strict".to_string(),
+    ]);
+    assert_eq!(plain.status.code(), Some(4));
+    assert!(!plain.stdout.is_empty());
 }

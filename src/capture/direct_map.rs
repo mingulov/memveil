@@ -1812,7 +1812,7 @@ impl TraversalBackend for NativeTraversal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::exposure::{DETAIL, is_exposure_source};
+    use crate::model::exposure::{DETAIL, EXPOSURE_SOURCES};
 
     struct FixtureBackend {
         outcome: TraversalOutcome,
@@ -1867,7 +1867,7 @@ mod tests {
 
     #[test]
     fn wire_labels_stay_in_vocab() {
-        assert!(is_exposure_source(TRAVERSAL_SOURCE_ID));
+        assert!(EXPOSURE_SOURCES.contains(&TRAVERSAL_SOURCE_ID));
         assert_eq!(TRAVERSAL_CLASSES.len(), 5);
         // The recorded sample must hold the largest sweep.
         assert_eq!(TRAVERSAL_MAX_SLOTS, crate::model::exposure::MAX_VISITED);

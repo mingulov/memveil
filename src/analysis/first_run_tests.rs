@@ -240,19 +240,14 @@ fn no_mmio_label_is_zero_only_after_a_whole_sweep() {
 }
 
 #[test]
-fn existing_policy_and_attestation_do_not_drive_observation_outcomes() {
+fn unverified_events_leave_every_outcome_unknown() {
     let (mut rep, session) = site();
-    let observed = project(&rep, &session);
-    rep.has_policy_results = true;
-    rep.policy_overall = "violates".into();
-    assert_eq!(project(&rep, &session), observed);
     rep.integrity_status = "unverified".into();
     assert!(
         project(&rep, &session)
             .iter()
             .all(|r| r.outcome == "unknown")
     );
-    assert_eq!(rep.policy_overall, "violates");
 }
 
 #[test]

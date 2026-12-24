@@ -29,7 +29,7 @@ fn top_usage() -> String {
         "  shared        show what memory the host can read, on one screen\n",
         "  doctor        check which observations are available (passive by default)\n",
         "  record        capture selected guest activity (root for eBPF tracing)\n",
-        "  report        inspect a capture or evaluate a policy offline\n",
+        "  report        inspect a capture offline\n",
         "  compare       compare compatible measurements across two captures\n",
         "  profile       save and compare a local workload reference\n",
         "  activity      find bounce and copy bursts, including between pool samples\n",

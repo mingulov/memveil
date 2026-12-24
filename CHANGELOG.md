@@ -22,6 +22,11 @@ Removed:
   profiles and example, and the object classes `buffer` and `channel`.
 - The conversion journal (`conversion-journal`): its probes, options, profiles and
   file formats. `object-lifetimes` and `memveil shared` stay.
+- A recording of one of these three sources is refused with the version that
+  made it and can read it.
+- `report --policy` with policy files, their schemas and examples, report 0.3.0,
+  exit status 5, and `report --format conversion-timing`, `virtio-hook-mix` and
+  `source-quality`.
 - The example scripts in `examples/ordinary-storage-io/`.
 - The targets for replay rate and recording overhead in `docs/performance.md`:
   nothing measured them.
@@ -415,7 +420,7 @@ workload boundary, and six synthetic cleanup-policy controls. Existing
 unmarked recordings and the whole-report strict verdict remain unchanged.
 
 First-run assessment now includes qualified DMA-BUF handoff observations.
-Add guest-wide [directional byte caps](docs/exposure-policy.md), require
+Add guest-wide directional byte caps, require
 [matching context](docs/comparison-context.md) for live profile deltas,
 and keep partial copy observations separate from complete totals.
 

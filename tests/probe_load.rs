@@ -59,6 +59,36 @@ fn section_names(bytes: &[u8]) -> Option<Vec<String>> {
     Some(names)
 }
 
+#[test]
+fn every_object_names_each_section_once() {
+    // Two sections with one name leave the loader one size for both, and the
+    // kernel then refuses the object's BTF.
+    for kind in KINDS {
+        let mut names = section_names(embedded_object(kind).expect("object")).expect("sections");
+        let total = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), total, "{kind}: a section name twice");
+    }
+}
+
+#[test]
+fn birth_reads_take_the_task_address_as_a_number() {
+    // Older verifiers (6.12) refuse an offset added to the typed task
+    // pointer (158), so the start time is read from the plain address (35).
+    const CALL: u8 = 0x85;
+    let object = Object::parse(embedded_object("lifetimes").expect("object")).expect("parses");
+    let helpers: Vec<i32> = object
+        .functions
+        .values()
+        .flat_map(|function| &function.instructions)
+        .filter(|insn| insn.code == CALL && insn.src_reg() == 0)
+        .map(|insn| insn.imm)
+        .collect();
+    assert!(helpers.contains(&35), "{helpers:?}");
+    assert!(!helpers.contains(&158), "{helpers:?}");
+}
+
 /// Attach target after the section prefix (`fentry/<fn>`, `iter/<name>`).
 fn target(section: &str) -> &str {
     section.split_once('/').map_or("", |(_, rest)| rest)

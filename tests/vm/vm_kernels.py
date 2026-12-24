@@ -90,12 +90,12 @@ def fault(row):
     return "no modules in %s" % base
 
 
-def fetch_package(url, sha, dest):
+def fetch_package(url, sha, dest, tries=5):
     """Download one pinned package, or take the one that is there."""
     if os.path.isfile(dest) and sha_file(dest) == sha:
         return
     done = subprocess.run(
-        ["curl", "-sSfL", "--retry", "4", "--retry-all-errors",
+        ["curl", "-sSfL", "--retry", str(tries - 1), "--retry-all-errors",
          "--connect-timeout", "30", "--speed-limit", "50000",
          "--speed-time", "60", "-o", dest, url],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,

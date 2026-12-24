@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Sealed exposure records and source quality: contract tests.
+//! Sealed exposure records: contract tests.
 //!
-//! The three modules resolve through the wired library, so the
+//! The modules resolve through the wired library, so the
 //! tests exercise the same single-compiled code the product runs.
 
-use memveil::analysis::exposure_quality::{RuleOutcome, evaluate_all, rule_outcome_with_facts};
 use memveil::capture::exposure_records::{
-    EvidenceKey, RequiredSourceEvidence, SNAPSHOT_MAX_LINE_BYTES, check_evidence_keys,
-    snapshot_bundle_data, snapshot_scope_inputs, snapshot_source_evidence, verify_sealed_snapshot,
+    EvidenceKey, SNAPSHOT_MAX_LINE_BYTES, check_evidence_keys, verify_sealed_snapshot,
 };
 use memveil::model::encode::canonical_commitment;
 use memveil::model::exposure::{
-    BaselineSample, CLOCK_DOMAINS, CoverageSource, ExposureFact, ExposureObject, PolicyResult,
-    SEMANTICS, is_exposure_version,
+    BaselineSample, CLOCK_DOMAINS, CoverageSource, ExposureFact, ExposureObject, SEMANTICS,
+    is_exposure_version,
 };
 use memveil::model::session::parse_session;
 use memveil::platform::hash::sha256_hex;
@@ -228,25 +226,12 @@ fn keys_of(facts: &[ExposureFact]) -> Vec<EvidenceKey<'_>> {
         .collect()
 }
 
-fn terminal_status(snapshot: &str) -> String {
-    snapshot_scope_inputs(snapshot)
-        .expect("snapshot carries scope")
-        .terminal_status
-}
-
 #[test]
-fn unsealed_snapshot_cannot_satisfy_rule() {
+fn unsealed_snapshot_cannot_verify() {
     let sealed = verify_sealed_snapshot(SEALED).expect("positive control seals");
     assert!(sealed.verified());
-    let terminal = terminal_status(SEALED);
-    assert_eq!(terminal, "complete_for_scope");
-    assert_eq!(seal_verdict(SEALED), RuleOutcome::Satisfied);
-
     let unsealed = verify_sealed_snapshot(UNSEALED).expect("unsealed parses");
     assert!(!unsealed.verified());
-    let outcome = seal_verdict(UNSEALED);
-    assert_eq!(outcome, RuleOutcome::Inconclusive);
-    assert_ne!(outcome, RuleOutcome::Satisfied);
 }
 
 #[test]
@@ -274,27 +259,9 @@ fn duplicate_source_and_cross_epoch_evidence_rejected() {
     let err = check_evidence_keys(&keys_of(&mixed)).unwrap_err();
     assert_eq!(err.what, "source_id");
 
-    let control = verify_sealed_snapshot(SEALED).expect("positive control seals");
-    assert!(control.verified());
-    let owned = snapshot_bundle_data(SEALED).expect("control replays").facts;
-    assert!(!owned.is_empty(), "control carries fact identities");
-    check_evidence_keys(&keys_of(&owned)).unwrap();
-
-    for (name, snapshot, what) in [
-        ("duplicate", DUPLICATE, "evidence_id"),
-        ("mixed epochs", CROSS_EPOCH, "source_id"),
-    ] {
+    for (name, snapshot) in [("duplicate", DUPLICATE), ("mixed epochs", CROSS_EPOCH)] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
         assert!(!report.verified(), "{name} evidence cannot verify");
-        let outcome = seal_verdict(snapshot);
-        assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
-        assert_ne!(outcome, RuleOutcome::Satisfied, "{name} never satisfies");
-        let owned = snapshot_bundle_data(snapshot)
-            .expect("tainted replays")
-            .facts;
-        assert!(owned.len() >= 2, "{name} carries two identities");
-        let err = check_evidence_keys(&keys_of(&owned)).unwrap_err();
-        assert_eq!(err.what, what);
     }
 }
 
@@ -306,11 +273,6 @@ fn foreign_session_and_malformed_facts_cannot_verify() {
     ] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
         assert!(!report.verified(), "{name} evidence cannot verify");
-        let terminal = terminal_status(snapshot);
-        assert_eq!(terminal, "complete_for_scope", "{name} stays settled");
-        let outcome = seal_verdict(snapshot);
-        assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
-        assert_ne!(outcome, RuleOutcome::Satisfied, "{name} never satisfies");
     }
 }
 
@@ -322,11 +284,6 @@ fn unknown_fact_enums_cannot_verify() {
     ] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
         assert!(!report.verified(), "{name} evidence cannot verify");
-        let terminal = terminal_status(snapshot);
-        assert_eq!(terminal, "complete_for_scope", "{name} stays settled");
-        let outcome = seal_verdict(snapshot);
-        assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
-        assert_ne!(outcome, RuleOutcome::Satisfied, "{name} never satisfies");
     }
 
     // Every frozen enum value still validates: the seal gate refuses
@@ -344,87 +301,6 @@ fn unknown_fact_enums_cannot_verify() {
 }
 
 #[test]
-fn required_sources_need_matching_sealed_facts() {
-    let owned = snapshot_bundle_data(SEALED).expect("control replays").facts;
-    let sources: Vec<&str> = owned.iter().map(|key| key.source_id.as_str()).collect();
-    assert!(sources.iter().all(|source| *source == "sharing-census"));
-    let terminal = terminal_status(SEALED);
-    let outcome = rule_outcome_with_facts(
-        true,
-        &terminal,
-        Some(0),
-        true,
-        &[("sharing-census", "available", true, true)],
-        &sources,
-    );
-    assert_eq!(outcome, RuleOutcome::Satisfied);
-
-    for (name, facts) in [
-        ("undeclared-only", vec!["egress-controls"]),
-        ("no facts", vec![]),
-    ] {
-        let outcome = rule_outcome_with_facts(
-            true,
-            "complete_for_scope",
-            Some(0),
-            true,
-            &[("sharing-census", "available", true, true)],
-            &facts,
-        );
-        assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} never satisfies");
-        assert_ne!(outcome, RuleOutcome::Satisfied, "{name} never satisfies");
-    }
-}
-
-/// Replayed fact sources for the composed seal-to-verdict path.
-///
-/// Snapshots that refuse replay carry no covering facts; the seal
-/// gate already failed them, so an empty source list is exact.
-fn replayed_sources(snapshot: &str) -> Vec<String> {
-    snapshot_bundle_data(snapshot)
-        .map(|bundle| {
-            bundle
-                .facts
-                .into_iter()
-                .map(|fact| fact.source_id)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The composed verdict over one snapshot for one required source.
-///
-/// The required source's status and quality usability come from the
-/// snapshot's own session, never from a hardcoded triple, so an
-/// incomplete persisted source reaches the gate unchanged.
-fn seal_verdict(snapshot: &str) -> RuleOutcome {
-    let report = verify_sealed_snapshot(snapshot).expect("snapshot parses");
-    let scope = snapshot_scope_inputs(snapshot).expect("snapshot carries scope");
-    let terminal = scope.terminal_status.clone();
-    let owned = replayed_sources(snapshot);
-    let sources: Vec<&str> = owned.iter().map(String::as_str).collect();
-    let evidence = scope
-        .sources
-        .iter()
-        .find(|(id, _)| id == "sharing-census")
-        .map(|(_, evidence)| evidence.clone())
-        .unwrap_or_else(RequiredSourceEvidence::absent);
-    rule_outcome_with_facts(
-        report.verified(),
-        &terminal,
-        scope.terminal_loss,
-        scope.finalized,
-        &[(
-            "sharing-census",
-            evidence.status.as_str(),
-            evidence.present,
-            evidence.quality_usable,
-        )],
-        &sources,
-    )
-}
-
-#[test]
 fn persisted_seal_refusals_cannot_verify() {
     for (name, snapshot) in [
         ("empty reason", EMPTY_REASON),
@@ -436,36 +312,33 @@ fn persisted_seal_refusals_cannot_verify() {
     ] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
         assert!(!report.verified(), "{name} evidence cannot verify");
-        let outcome = seal_verdict(snapshot);
-        assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
-        assert_ne!(outcome, RuleOutcome::Satisfied, "{name} never satisfies");
     }
     let err = verify_sealed_snapshot(MISSING_CENSUS_KIND).unwrap_err();
     assert_eq!(err.what, "kinds");
 }
 
 #[test]
-fn sealed_bounce_control_verifies_and_satisfies() {
-    let report = verify_sealed_snapshot(SEALED_WITH_BOUNCE).expect("bounce control seals");
-    assert!(report.verified());
-    assert_eq!(seal_verdict(SEALED_WITH_BOUNCE), RuleOutcome::Satisfied);
+fn sealed_controls_verify() {
+    for (name, snapshot) in [
+        ("bounce", SEALED_WITH_BOUNCE),
+        ("empty stream", SEALED_EMPTY_STREAM),
+        ("detail denied", SEALED_DETAIL_DENIED),
+        ("empty stream, detail denied", SEALED_EMPTY_DETAIL_DENIED),
+        ("incomplete source", INCOMPLETE_SOURCE),
+        ("disjoint usable rows", MULTI_USABLE_SOURCES),
+        ("disjoint mixed rows", MIXED_SOURCES),
+        ("open capture", UNFINALIZED_STREAM),
+        ("missing terminal", MISSING_TERMINAL),
+    ] {
+        let report = verify_sealed_snapshot(snapshot).expect("control parses");
+        assert!(report.verified(), "{name} seals");
+    }
 }
 
 #[test]
-fn source_scoped_verdict_needs_matching_facts() {
-    // Facts from a source with no coverage rows bind nothing:
-    // the seal fails (no second profile smuggled past
-    // run-context derivation) and the verdict stays
-    // inconclusive, never satisfied.
+fn facts_from_a_source_without_coverage_fail_the_seal() {
     let report = verify_sealed_snapshot(SOURCE_SCOPE).expect("scope parses");
     assert!(!report.verified(), "unlisted facts fail the seal");
-    let outcome = seal_verdict(SOURCE_SCOPE);
-    assert_eq!(
-        outcome,
-        RuleOutcome::Inconclusive,
-        "facts from another source never satisfy"
-    );
-    assert_ne!(outcome, RuleOutcome::Satisfied, "never satisfies");
 }
 
 #[test]
@@ -479,40 +352,22 @@ fn persisted_shape_refusals_cannot_verify() {
     for (name, snapshot) in [("bad gap payload", BAD_GAP), ("empty hook", EMPTY_HOOK)] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
         assert!(!report.verified(), "{name} cannot verify");
-        let outcome = seal_verdict(snapshot);
-        assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
-        assert_ne!(outcome, RuleOutcome::Satisfied, "{name} never satisfies");
     }
-}
-
-#[test]
-fn incomplete_source_evidence_is_incomplete() {
-    let report = verify_sealed_snapshot(INCOMPLETE_SOURCE).expect("partial parses");
-    assert!(report.verified(), "incomplete evidence still seals");
-    let outcome = seal_verdict(INCOMPLETE_SOURCE);
-    assert_eq!(outcome, RuleOutcome::Incomplete);
-    assert_ne!(outcome, RuleOutcome::Satisfied);
 }
 
 #[test]
 fn duplicate_coverage_sources_refused_deterministically() {
     let report = verify_sealed_snapshot(DUPLICATE_SOURCES).expect("tainted parses");
     assert!(!report.verified(), "duplicate sources cannot verify");
-    let outcome = seal_verdict(DUPLICATE_SOURCES);
-    assert_eq!(outcome, RuleOutcome::Inconclusive);
-    assert_ne!(outcome, RuleOutcome::Satisfied);
 }
 
 #[test]
-fn available_source_without_quality_cannot_satisfy() {
+fn available_source_without_quality_is_refused() {
     let err = verify_sealed_snapshot(AVAILABLE_NO_QUALITY).expect_err("no such session");
     assert_eq!(
         (err.what.as_str(), err.message.as_str()),
         ("exposure.sources", "missing field")
     );
-    let evidence =
-        snapshot_source_evidence(AVAILABLE_NO_QUALITY, "sharing-census").expect("source reads");
-    assert!(evidence.present && !evidence.quality_usable);
 }
 
 #[test]
@@ -522,131 +377,37 @@ fn partial_bogus_quality_is_refused() {
         (err.what.as_str(), err.message.as_str()),
         ("exposure.sources", "unknown quality field")
     );
-    let evidence =
-        snapshot_source_evidence(PARTIAL_BOGUS_QUALITY, "sharing-census").expect("source reads");
-    assert!(evidence.present && !evidence.quality_usable);
 }
 
 #[test]
 fn overflow_return_code_cannot_verify() {
     let report = verify_sealed_snapshot(OVERFLOW_RETURN_CODE).expect("tainted parses");
     assert!(!report.verified(), "return_code past i64 cannot verify");
-    let outcome = seal_verdict(OVERFLOW_RETURN_CODE);
-    assert_eq!(outcome, RuleOutcome::Inconclusive);
-    assert_ne!(outcome, RuleOutcome::Satisfied);
 }
 
 #[test]
-fn multi_usable_sources_satisfy() {
-    let report = verify_sealed_snapshot(MULTI_USABLE_SOURCES).expect("control parses");
-    assert!(report.verified(), "disjoint usable rows verify");
-    let outcome = seal_verdict(MULTI_USABLE_SOURCES);
-    assert_eq!(outcome, RuleOutcome::Satisfied);
-}
-
-#[test]
-fn mixed_coverage_sources_are_incomplete() {
-    let report = verify_sealed_snapshot(MIXED_SOURCES).expect("tainted parses");
-    assert!(report.verified(), "disjoint mixed rows verify");
-    let outcome = seal_verdict(MIXED_SOURCES);
-    assert_eq!(outcome, RuleOutcome::Incomplete);
-    assert_ne!(outcome, RuleOutcome::Satisfied);
-}
-
-#[test]
-fn unknown_coverage_fields_cannot_satisfy() {
-    let control = verify_sealed_snapshot(SEALED).expect("positive control seals");
-    assert!(control.verified());
-    assert_eq!(seal_verdict(SEALED), RuleOutcome::Satisfied);
-    for (name, snapshot, why) in [
-        (
-            "extra row field",
-            COVERAGE_EXTRA_FIELD,
-            "unknown coverage field",
-        ),
-        (
-            "extra window field",
-            COVERAGE_EXTRA_WINDOW_FIELD,
-            "unknown window field",
-        ),
+fn unknown_coverage_fields_are_refused() {
+    for (snapshot, why) in [
+        (COVERAGE_EXTRA_FIELD, "unknown coverage field"),
+        (COVERAGE_EXTRA_WINDOW_FIELD, "unknown window field"),
     ] {
         let err = verify_sealed_snapshot(snapshot).expect_err("no such session");
         assert_eq!(
             (err.what.as_str(), err.message.as_str()),
             ("exposure.sources", why)
         );
-        let evidence =
-            snapshot_source_evidence(snapshot, "sharing-census").expect("snapshot carries sources");
-        assert!(evidence.present, "{name} source stays present");
-        assert_eq!(evidence.status, "available");
-        assert!(
-            !evidence.quality_usable,
-            "{name} unknown key never supplies usability"
-        );
     }
-}
-
-#[test]
-fn missing_terminal_evidence_is_partial() {
-    let settled = verify_sealed_snapshot(SEALED).expect("positive control seals");
-    assert!(settled.verified());
-    let terminal = terminal_status(SEALED);
-    assert_eq!(terminal, "complete_for_scope");
-    assert_eq!(seal_verdict(SEALED), RuleOutcome::Satisfied);
-
-    let unsettled = verify_sealed_snapshot(MISSING_TERMINAL).expect("partial parses");
-    assert!(unsettled.verified(), "partial evidence still seals");
-    let terminal = terminal_status(MISSING_TERMINAL);
-    assert_ne!(terminal, "complete_for_scope");
-    let outcome = seal_verdict(MISSING_TERMINAL);
-    assert_eq!(outcome, RuleOutcome::Partial);
-    assert_ne!(outcome, RuleOutcome::Satisfied);
-}
-
-#[test]
-fn terminal_loss_shape_refuses_bogus_counts() {
-    // A malformed terminal loss count refuses: settlement never
-    // reads through a loss it cannot parse.
-    let needle = "\"terminal\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",";
-    assert_eq!(SEALED.matches(needle).count(), 1, "needle anchors terminal");
-    let bogus = SEALED.replace(
-        needle,
-        "\"terminal\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"bogus\",",
-    );
-    let err = snapshot_scope_inputs(&bogus).expect_err("bogus loss refuses");
-    assert_eq!(err.what, "terminal");
-    assert!(err.message.contains("loss count"), "{}", err.message);
-}
-
-#[test]
-fn unfinalized_stream_seals_but_carries_open_capture() {
-    // Finalization is not the seal's verdict: the stream seal
-    // verifies, and the scope reader reports the complete
-    // terminal next to the open capture instead of settling.
-    let report = verify_sealed_snapshot(UNFINALIZED_STREAM).expect("unfinalized parses");
-    assert!(report.verified(), "open capture still seals");
-    assert_eq!(terminal_status(UNFINALIZED_STREAM), "complete_for_scope");
-    let inputs = snapshot_scope_inputs(UNFINALIZED_STREAM).expect("batch reads");
-    assert!(!inputs.finalized);
-    assert!(is_exposure_version(&inputs.session_version));
-    // The snapshot verdict agrees with the evaluator: a
-    // complete terminal on an open capture is partial, never
-    // satisfied.
-    assert_eq!(seal_verdict(UNFINALIZED_STREAM), RuleOutcome::Partial);
 }
 
 #[test]
 fn ordinary_session_with_exposure_section_is_not_exposure() {
     // An ordinary session carrying a fabricated exposure section is
-    // no session at all, and its version refuses exposure treatment.
+    // no session at all.
     let err = verify_sealed_snapshot(ORDINARY_EXPOSURE).expect_err("no such session");
     assert_eq!(
         (err.what.as_str(), err.message.as_str()),
         ("exposure", "requires schema 0.3.2")
     );
-    let inputs = snapshot_scope_inputs(ORDINARY_EXPOSURE).expect("batch reads legacy rows");
-    assert_eq!(inputs.session_version, "0.1.7");
-    assert!(!is_exposure_version(&inputs.session_version));
 }
 
 #[test]
@@ -768,198 +529,15 @@ fn unlisted_source_fact_fails_the_seal() {
 }
 
 #[test]
-fn detail_gaps_block_absence_on_both_sides() {
-    // Mirrors the oracle twin: sealed detail
-    // gaps with positive or unknown loss fail detail while
-    // leaving the seal and usability untouched; an explicit
-    // zero-loss gap changes nothing.
-    for (snapshot, expect_detail, label) in [
-        (SEALED_GAP_LOST, false, "lost gap"),
-        (SEALED_GAP_UNKNOWN, false, "unknown gap"),
-        (SEALED_GAP_ZERO, true, "zero gap"),
+fn gap_snapshots_seal() {
+    for (snapshot, label) in [
+        (SEALED_GAP_LOST, "lost gap"),
+        (SEALED_GAP_UNKNOWN, "unknown gap"),
+        (SEALED_GAP_ZERO, "zero gap"),
     ] {
         let report = verify_sealed_snapshot(snapshot).expect("gap snapshot parses");
         assert!(report.verified(), "{label} seals");
-        let evidence = snapshot_source_evidence(snapshot, "sharing-census").expect("source reads");
-        assert!(evidence.quality_usable, "{label} stays usable");
-        assert_eq!(evidence.detail_complete, expect_detail, "{label}");
     }
-}
-
-#[test]
-fn scope_bits_match_oracle_mirror() {
-    // Bit-equality twin of the oracle's scope-mirror test:
-    // (settled, per-source (usable, detail)) per fixture,
-    // hand-derived from the bytes. Settlement recomputes the
-    // attested rule (complete terminal, known-zero loss,
-    // finalized capture) over the read inputs.
-    for (name, snapshot, settled, usable, detail) in [
-        ("sealed", SEALED, true, true, true),
-        ("empty", SEALED_EMPTY_STREAM, true, true, true),
-        ("denied", SEALED_DETAIL_DENIED, true, true, false),
-        (
-            "empty-denied",
-            SEALED_EMPTY_DETAIL_DENIED,
-            true,
-            true,
-            false,
-        ),
-        ("unfinalized", UNFINALIZED_STREAM, false, true, true),
-        ("gap-lost", SEALED_GAP_LOST, true, true, false),
-        ("gap-unknown", SEALED_GAP_UNKNOWN, true, true, false),
-        ("gap-zero", SEALED_GAP_ZERO, true, true, true),
-        ("missing-terminal", MISSING_TERMINAL, false, true, true),
-        ("duplicate", DUPLICATE_SOURCES, true, false, false),
-        ("mixed", MIXED_SOURCES, true, false, false),
-        ("multi", MULTI_USABLE_SOURCES, true, true, true),
-    ] {
-        let inputs = snapshot_scope_inputs(snapshot).expect("scope reads");
-        assert_eq!(
-            inputs.terminal_status == "complete_for_scope"
-                && inputs.terminal_loss == Some(0)
-                && inputs.finalized,
-            settled,
-            "{name} settled"
-        );
-        assert_eq!(inputs.sources.len(), 1, "{name} one source");
-        let (id, evidence) = &inputs.sources[0];
-        assert_eq!(id, "sharing-census", "{name} source");
-        assert_eq!(evidence.quality_usable, usable, "{name} usable");
-        assert_eq!(evidence.detail_complete, detail, "{name} detail");
-    }
-}
-
-#[test]
-fn scope_window_rules_match_oracle_mirror() {
-    // Mirrors the oracle twin: a reversed
-    // capture window is incoherent and a baseline cut past
-    // window start fails the window closed (detail false,
-    // usability untouched); a cut at start keeps the window.
-    const WINDOW: &str = "\"window\": {\n        \"start_ns\": \"1000000000\",\n        \"end_ns\": \"4000000000\"\n      }";
-    assert_eq!(SEALED_EMPTY_STREAM.matches(WINDOW).count(), 1);
-    let reversed = SEALED_EMPTY_STREAM.replace(
-        WINDOW,
-        "\"window\": {\n        \"start_ns\": \"4000000000\",\n        \"end_ns\": \"1000000000\"\n      }",
-    );
-    let inputs = snapshot_scope_inputs(&reversed).expect("scope reads");
-    assert_eq!(inputs.sources.len(), 1);
-    assert!(inputs.sources[0].1.quality_usable, "reversed stays usable");
-    assert!(
-        !inputs.sources[0].1.detail_complete,
-        "reversed clears detail"
-    );
-    let late = SEALED_EMPTY_STREAM.replace(
-        WINDOW,
-        "\"window\": {\n        \"start_ns\": \"1000000000\",\n        \"end_ns\": \"4000000000\",\n        \"baseline_start_ns\": \"1000000001\"\n      }",
-    );
-    let inputs = snapshot_scope_inputs(&late).expect("scope reads");
-    assert!(inputs.sources[0].1.quality_usable, "late cut stays usable");
-    assert!(
-        !inputs.sources[0].1.detail_complete,
-        "late cut clears detail"
-    );
-    let cut = SEALED_EMPTY_STREAM.replace(
-        WINDOW,
-        "\"window\": {\n        \"start_ns\": \"1000000000\",\n        \"end_ns\": \"4000000000\",\n        \"baseline_start_ns\": \"1000000000\"\n      }",
-    );
-    let inputs = snapshot_scope_inputs(&cut).expect("scope reads");
-    assert!(inputs.sources[0].1.quality_usable, "cut keeps usable");
-    assert!(inputs.sources[0].1.detail_complete, "cut keeps detail");
-}
-
-#[test]
-fn scope_session_channel_branches_match_oracle_mirror() {
-    // Mirrors the oracle twin: a partial,
-    // lossy, or missing session detail channel fails detail
-    // for every source while usability stays untouched.
-    const BLOCK: &str = "      \"detail\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      },\n";
-    assert_eq!(SEALED_EMPTY_STREAM.matches(BLOCK).count(), 1);
-    for (label, block) in [
-        (
-            "partial/7",
-            "      \"detail\": {\n        \"status\": \"partial\",\n        \"loss_count\": \"7\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      },\n",
-        ),
-        (
-            "complete/null",
-            "      \"detail\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": null,\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      },\n",
-        ),
-        (
-            "complete/3",
-            "      \"detail\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"3\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      },\n",
-        ),
-        ("missing block", ""),
-    ] {
-        let tainted = SEALED_EMPTY_STREAM.replace(BLOCK, block);
-        assert_ne!(tainted, SEALED_EMPTY_STREAM, "{label}");
-        let inputs = snapshot_scope_inputs(&tainted).expect("scope reads");
-        assert_eq!(inputs.sources.len(), 1, "{label}");
-        assert!(inputs.sources[0].1.quality_usable, "{label} usable");
-        assert!(!inputs.sources[0].1.detail_complete, "{label} detail");
-    }
-}
-
-#[test]
-fn scope_group_cover_branches_match_oracle_mirror() {
-    // Mirrors the oracle twin: jointly
-    // covering rows settle detail only within one (subject,
-    // phase) group; a split subject or a split phase leaves
-    // every group short of the window.
-    fn replace_second(haystack: &str, pat: &str, rep: &str) -> String {
-        let first = haystack.find(pat).expect("two rows");
-        let second = haystack[first + pat.len()..].find(pat).expect("two rows") + first + pat.len();
-        format!(
-            "{}{}{}",
-            &haystack[..second],
-            rep,
-            &haystack[second + pat.len()..]
-        )
-    }
-    assert_eq!(
-        MULTI_USABLE_SOURCES
-            .matches("\"subject_id\": \"guest-direct-map\"")
-            .count(),
-        2
-    );
-    assert_eq!(
-        MULTI_USABLE_SOURCES
-            .matches("\"phase\": \"pre_attach\"")
-            .count(),
-        2
-    );
-    for (label, pat, rep) in [
-        (
-            "split subject",
-            "\"subject_id\": \"guest-direct-map\"",
-            "\"subject_id\": \"guest-kernel-allocator\"",
-        ),
-        (
-            "split phase",
-            "\"phase\": \"pre_attach\"",
-            "\"phase\": \"observed\"",
-        ),
-    ] {
-        let tainted = replace_second(MULTI_USABLE_SOURCES, pat, rep);
-        let inputs = snapshot_scope_inputs(&tainted).expect("scope reads");
-        assert_eq!(inputs.sources.len(), 1, "{label}");
-        assert!(inputs.sources[0].1.quality_usable, "{label} usable");
-        assert!(!inputs.sources[0].1.detail_complete, "{label} detail");
-    }
-}
-
-#[test]
-fn malformed_row_status_refuses_on_both_sides() {
-    // Mirrors the oracle twin: a row naming a
-    // source without a string status refuses the scope read
-    // instead of degrading to a verdict.
-    assert_eq!(
-        SEALED_EMPTY_STREAM
-            .matches("\"status\": \"available\"")
-            .count(),
-        1
-    );
-    let tainted = SEALED_EMPTY_STREAM.replace("\"status\": \"available\"", "\"status\": 5");
-    let err = snapshot_source_evidence(&tainted, "sharing-census").expect_err("refuses");
-    assert_eq!(err.what, "status");
 }
 
 #[test]
@@ -999,7 +577,6 @@ fn record_shapes_validate_frozen_fields() {
         .unwrap();
     ExposureObject::example().validate().unwrap();
     BaselineSample::example().validate().unwrap();
-    PolicyResult::example().validate().unwrap();
 
     let mut bad = CoverageSource::example();
     bad.status = "made_up".to_string();
@@ -1015,10 +592,6 @@ fn record_shapes_validate_frozen_fields() {
 
     let mut bad = BaselineSample::example();
     bad.units = "pages".to_string();
-    assert!(bad.validate().is_err());
-
-    let mut bad = PolicyResult::example();
-    bad.result = "conforms_maybe".to_string();
     assert!(bad.validate().is_err());
 }
 
@@ -1144,73 +717,4 @@ fn other_versions_stay_outside_exposure() {
     assert!(!is_exposure_version("0.1.7"));
     assert!(!is_exposure_version("0.2.0"));
     assert!(!is_exposure_version(""));
-}
-
-#[test]
-fn quality_channels_stay_independent() {
-    let statuses = [
-        "complete_for_scope",
-        "complete_for_scope",
-        "complete_for_scope",
-        "complete_for_scope",
-        "complete_for_scope",
-    ];
-    let losses = [Some(0), Some(0), Some(0), Some(0), Some(0)];
-    let base = evaluate_all(&statuses, &losses);
-    assert!(base.iter().all(|usable| *usable));
-    for channel in 0..5 {
-        let mut varied = statuses;
-        varied[channel] = "unavailable";
-        let mut varied_loss = losses;
-        varied_loss[channel] = None;
-        let out = evaluate_all(&varied, &varied_loss);
-        for (index, usable) in out.iter().enumerate() {
-            assert_eq!(
-                *usable,
-                index != channel,
-                "channel {channel} must not move channel {index}"
-            );
-        }
-    }
-}
-
-#[test]
-fn snapshot_readers_replay_verified_records() {
-    let bundle = snapshot_bundle_data(SEALED).expect("bundle reads");
-    assert_eq!(
-        bundle.inputs,
-        snapshot_scope_inputs(SEALED).expect("scope reads")
-    );
-    let facts = bundle.facts;
-    assert_eq!(facts.len(), 2);
-    assert!(facts.iter().all(|fact| fact.source_id == "sharing-census"));
-    for fact in &facts {
-        fact.validate().expect("replayed fact validates");
-    }
-    let objects = bundle.objects;
-    assert_eq!(objects.len(), 1);
-    assert_eq!(objects[0].object_token, "tok-1");
-    assert_eq!(objects[0].generation, 1);
-}
-
-#[test]
-fn snapshot_scope_inputs_match_single_shot_readers() {
-    let batch = snapshot_scope_inputs(SEALED).expect("batch reads");
-    assert_eq!(batch.session_id, "exposure-sealed-1");
-    assert_eq!(batch.terminal_status, "complete_for_scope");
-    assert_eq!(batch.platforms, vec!["ordinary-linux".to_string()]);
-    assert_eq!(
-        batch.source_profiles,
-        vec![(
-            "sharing-census".to_string(),
-            Some("synthetic-census-1".to_string())
-        )]
-    );
-    assert_eq!(batch.sources.len(), 1);
-    for (id, evidence) in &batch.sources {
-        assert_eq!(
-            evidence,
-            &snapshot_source_evidence(SEALED, id).expect("source reads")
-        );
-    }
 }
