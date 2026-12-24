@@ -287,8 +287,8 @@ def embedded_manifest(binary):
     """{channel: sha256} the binary reports for its embedded objects.
 
     Runs the hidden `--embedded-manifest` probe, which prints
-    the build-baked digest of the exact bytes `embedded_object`
-    serves per channel. A binary that predates the flag (or
+    for each channel the build-baked digest of the exact bytes
+    built into the program. A binary that predates the flag (or
     otherwise fails the probe) refuses with a rebuild pointer
     instead of falling back to an occurrence search, which
     cannot tell planted bytes apart from the runtime bytes.
@@ -1960,8 +1960,8 @@ def main(argv):
 
         # Then the binding: each inspection input's digest must
         # equal the build-baked digest the binary dumps for its
-        # channel — the hash of the exact bytes `embedded_object`
-        # serves. An occurrence search cannot make this
+        # channel — the hash of the exact bytes built into the program
+        # for that channel. An occurrence search cannot make this
         # distinction: correctly marked bytes planted in an
         # unused loadable section occur inside the mapped
         # ranges while the executable keeps running its

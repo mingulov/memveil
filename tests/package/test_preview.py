@@ -62,9 +62,7 @@ def main():
     p = run(["doctor", "--json"])
     check("doctor-json", p.returncode in (0, 3))
 
-    p = run(["record", "--output", os.path.join(TESTS, "nope"),
-             "--object", os.path.join(REPO, "tests", "fixtures",
-                                      "elf", "ok.o")])
+    p = run(["record", "--output", os.path.join(TESTS, "nope")])
     check("denial", p.returncode == 3, "exit %d" % p.returncode)
     check("denial-stderr", p.stderr != "")
 

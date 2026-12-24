@@ -1,35 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Zero-config runtime discovery for the embedded Aya artifacts.
-//!
-//! Collection verbs resolve per-channel BPF objects through
-//! this module instead of requiring flags or environment
-//! setup. Retarget note: the Rust binary embeds the three
-//! channel ELFs at compile time (see
-//! [`embedded_object`]); there are no `.bpf.o` files
-//! to find on disk. Explicit paths stay authoritative
-//! user overrides and are returned verbatim, never probed;
-//! without an explicit path, discovery yields "" and the
-//! caller uses the embedded bytes. Discovery never loads
-//! anything.
+//! The probe programs inside this program. There is no other source
+//! for them: no file is read and no option replaces one.
 
-/// Embedded Aya ELF bytes for one channel, or None.
-///
-/// The seven channel objects compile into the binary
-/// through the `DEP_MEMVEIL_EBPF_<CH>_PATH` build contract;
-/// `kind` is `attempt`, `lifecycle`, `copy`,
-/// `direct-map`, `lifetimes`, `dma`, or `loss-check`. Anything else
-/// has no artifact.
-pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
-    match kind {
-        "attempt" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH"))),
-        "lifecycle" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_LIFECYCLE_PATH"))),
-        "copy" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_COPY_PATH"))),
-        "direct-map" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_PATH"))),
-        "lifetimes" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_LIFETIMES_PATH"))),
-        "dma" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_DMA_PATH"))),
-        "loss-check" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_LOSS_CHECK_PATH"))),
-        _ => None,
-    }
+/// The probe programs, built into this program.
+pub mod object {
+    pub const ATTEMPT: &[u8] = include_bytes!(env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH"));
+    pub const LIFECYCLE: &[u8] = include_bytes!(env!("DEP_MEMVEIL_EBPF_LIFECYCLE_PATH"));
+    pub const COPY: &[u8] = include_bytes!(env!("DEP_MEMVEIL_EBPF_COPY_PATH"));
+    pub const DIRECT_MAP: &[u8] = include_bytes!(env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_PATH"));
+    pub const LIFETIMES: &[u8] = include_bytes!(env!("DEP_MEMVEIL_EBPF_LIFETIMES_PATH"));
+    pub const DMA: &[u8] = include_bytes!(env!("DEP_MEMVEIL_EBPF_DMA_PATH"));
+    pub const LOSS_CHECK: &[u8] = include_bytes!(env!("DEP_MEMVEIL_EBPF_LOSS_CHECK_PATH"));
 }
 
 /// (channel, digest) rows in channel order for `--embedded-manifest`.
@@ -45,112 +26,33 @@ pub fn embedded_manifest() -> [(&'static str, &'static str); 7] {
     ]
 }
 
-/// Resolve one channel's BPF object path, or "" when none.
-///
-/// Retargeted: only an explicit path (an override file)
-/// ever resolves; "" otherwise names the embedded
-/// artifact from [`embedded_object`], including for
-/// unknown kinds, which have no artifact at all. Explicit
-/// values stay authoritative user input, returned verbatim
-/// and never probed; nothing is ever loaded here.
-pub fn discover_object(_kind: &str, explicit: &str, has_explicit: bool, _exe_path: &str) -> String {
-    if has_explicit {
-        return explicit.to_string();
-    }
-    String::new()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{discover_object, embedded_manifest, embedded_object};
+    use super::{embedded_manifest, object};
     use crate::platform::hash::sha256_hex;
 
-    const EXE: &str = "tests/fixtures/runtime/bin/memveil";
-
     #[test]
-    fn object_explicit_wins_verbatim() {
-        let missing = "tests/fixtures/runtime/bpf/absent.bpf.o";
-        let got = discover_object("attempt", missing, true, EXE);
-        assert_eq!(got, missing);
-    }
-
-    #[test]
-    fn object_unknown_kind_explicit_wins() {
-        let missing = "tests/fixtures/runtime/bpf/absent.bpf.o";
-        let got = discover_object("bogus", missing, true, EXE);
-        assert_eq!(got, missing);
-    }
-
-    #[test]
-    fn object_without_explicit_is_embedded() {
-        // Retarget: without an explicit override there is no
-        // file to find; "" names the embedded artifact, which
-        // exists for every known channel.
-        for kind in [
-            "attempt",
-            "lifecycle",
-            "copy",
-            "direct-map",
-            "lifetimes",
-            "dma",
-            "loss-check",
-        ] {
-            assert_eq!(discover_object(kind, "", false, EXE), "");
-            assert!(embedded_object(kind).is_some(), "kind {kind}");
-        }
-    }
-
-    #[test]
-    fn object_unknown_kind_has_no_artifact() {
-        assert_eq!(discover_object("bogus", "", false, EXE), "");
-        assert!(embedded_object("bogus").is_none());
-        assert!(embedded_object("").is_none());
-    }
-
-    #[test]
-    fn embedded_artifacts_are_bpf_objects() {
-        // Re-verifies the build artifact contract: seven
-        // embedded ELFs, EM_BPF machine.
-        for kind in [
-            "attempt",
-            "lifecycle",
-            "copy",
-            "direct-map",
-            "lifetimes",
-            "dma",
-            "loss-check",
-        ] {
-            let bytes = embedded_object(kind).expect("channel embedded");
-            assert!(!bytes.is_empty(), "kind {kind}");
-            assert_eq!(&bytes[..4], b"\x7fELF", "kind {kind}");
-            let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
-            assert_eq!(machine, 247, "kind {kind}");
-        }
-    }
-
-    #[test]
-    fn embedded_digests_name_the_served_bytes() {
-        // The binding is exact: each baked digest must equal
-        // the SHA-256 of the bytes `embedded_object` serves
-        // for that channel, and the manifest must carry the
-        // same seven rows in channel order.
+    fn manifest_names_the_built_in_objects() {
+        // Seven BPF objects, each with the digest of its own bytes.
+        let built_in = [
+            ("attempt", object::ATTEMPT),
+            ("lifecycle", object::LIFECYCLE),
+            ("copy", object::COPY),
+            ("direct-map", object::DIRECT_MAP),
+            ("lifetimes", object::LIFETIMES),
+            ("dma", object::DMA),
+            ("loss-check", object::LOSS_CHECK),
+        ];
         let manifest = embedded_manifest();
-        assert_eq!(
-            manifest.map(|row| row.0),
-            [
-                "attempt",
-                "lifecycle",
-                "copy",
-                "direct-map",
-                "lifetimes",
-                "dma",
-                "loss-check"
-            ]
-        );
-        for (channel, digest) in manifest {
-            let bytes = embedded_object(channel).expect("channel embedded");
-            assert_eq!(digest, sha256_hex(bytes), "kind {channel}");
-            assert_eq!(digest.len(), 64, "kind {channel}");
+        assert_eq!(manifest.map(|row| row.0), built_in.map(|row| row.0));
+        for ((kind, digest), (_, bytes)) in manifest.into_iter().zip(built_in) {
+            assert_eq!(&bytes[..4], b"\x7fELF", "kind {kind}");
+            assert_eq!(
+                u16::from_le_bytes([bytes[18], bytes[19]]),
+                247,
+                "kind {kind}"
+            );
+            assert_eq!(digest, sha256_hex(bytes), "kind {kind}");
         }
     }
 }

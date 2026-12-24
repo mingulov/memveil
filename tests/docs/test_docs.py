@@ -305,7 +305,7 @@ VERSION_LOCK_CRATES = (
 CODE_PATTERNS = (
     r'"((?:btf|hook|layout|signature|ftrace|tracefs|load|lockdown)'
     r'-[a-z]+(?:-[a-z]+)*|no-bpf-[a-z]+|memcg-headroom'
-    r'|verifier-rejected|object-missing)"',
+    r'|verifier-rejected)"',
     r'(?:refusal_code|reason_code|code)\s*[:=]\s*"([a-z_-]+)"',
     r'const [A-Z_]+(?:NOT_ADMITTED|NOT_BOUND|NOT_USABLE|FAILED|REFUSED): '
     r'&str =\s*"([a-z]+(?:_[a-z]+)+)"',

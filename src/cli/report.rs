@@ -1325,26 +1325,26 @@ mod tests {
         // A word in value position never splits, even when it
         // spells another known flag inline.
         let out = expand_flag_eq(
-            &args(&["--profiles-dir", "--object=x"]),
-            &["--profiles-dir", "--object"],
+            &args(&["--profiles-dir", "--device=x"]),
+            &["--profiles-dir", "--device"],
         );
-        assert_eq!(out, args(&["--profiles-dir", "--object=x"]));
+        assert_eq!(out, args(&["--profiles-dir", "--device=x"]));
         // A consumed flag-word does not arm the next word: only
         // genuine flag position does.
         let out = expand_flag_eq(
-            &args(&["--profiles-dir", "--capability", "--object=x"]),
-            &["--profiles-dir", "--capability", "--object"],
+            &args(&["--profiles-dir", "--capability", "--device=x"]),
+            &["--profiles-dir", "--capability", "--device"],
         );
         assert_eq!(
             out,
-            args(&["--profiles-dir", "--capability", "--object", "x"])
+            args(&["--profiles-dir", "--capability", "--device", "x"])
         );
         // An inline word never arms the next word either.
         let out = expand_flag_eq(
-            &args(&["--format=json", "--object=x"]),
-            &["--format", "--object"],
+            &args(&["--format=json", "--device=x"]),
+            &["--format", "--device"],
         );
-        assert_eq!(out, args(&["--format", "json", "--object", "x"]));
+        assert_eq!(out, args(&["--format", "json", "--device", "x"]));
         // Byte-level expansion keeps raw value bytes.
         let raw = expand_flag_eq_os(
             &os(&[b"--format=json".as_slice(), b"d".as_slice()]),
@@ -1356,12 +1356,12 @@ mod tests {
         );
         // The raw arm tracks value position the same way.
         let raw = expand_flag_eq_os(
-            &os(&[b"--profiles-dir".as_slice(), b"--object=x".as_slice()]),
-            &[b"--profiles-dir".as_slice(), b"--object".as_slice()],
+            &os(&[b"--profiles-dir".as_slice(), b"--device=x".as_slice()]),
+            &[b"--profiles-dir".as_slice(), b"--device".as_slice()],
         );
         assert_eq!(
             raw,
-            os(&[b"--profiles-dir".as_slice(), b"--object=x".as_slice()])
+            os(&[b"--profiles-dir".as_slice(), b"--device=x".as_slice()])
         );
     }
 

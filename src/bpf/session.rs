@@ -8,7 +8,7 @@
 //! dropping a session releases it too.
 
 use super::attach::{AttachKind, AttachSpec, attempt_specs, copy_specs, lifecycle_specs};
-use super::maps::{BPF_MAP_TYPE_RINGBUF, MapGeometry, MapSpec, check_maps_loaded, expected_maps};
+use super::maps::{BPF_MAP_TYPE_RINGBUF, MapGeometry, MapSpec, check_maps_loaded};
 use super::offsets::{encode_copy_offsets, validate_copy_offsets};
 use super::poll::{Frame, Stats, decode_frame, open_consumer};
 use crate::capture::loadcheck::{
@@ -353,22 +353,12 @@ fn effective_ring_bytes(declared: u32, page_size: u32) -> u64 {
         .saturating_mul(u64::from(page_size))
 }
 
-/// Frozen ring ceiling for one channel. Every channel carries
-/// exactly one ring; a missing row refuses everything.
-fn frozen_ring_ceiling(channel: Channel) -> u32 {
-    expected_maps(channel)
-        .iter()
-        .find(|row| row.map_type == BPF_MAP_TYPE_RINGBUF)
-        .map(|row| row.max_entries)
-        .unwrap_or(0)
-}
-
 /// Largest frozen ring ceiling across channels: the abuse cap for
 /// loads that cannot know the channel.
 pub(crate) fn max_frozen_ring_bytes() -> u32 {
     [Channel::Attempt, Channel::Lifecycle, Channel::Copy]
         .iter()
-        .map(|channel| frozen_ring_ceiling(*channel))
+        .map(|channel| super::maps::ring_bytes(*channel))
         .max()
         .unwrap_or(0)
 }
@@ -1573,6 +1563,7 @@ pub(crate) fn diagnose_program_loads(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bpf::maps::{expected_maps, map_bytes, shared_identity_maps};
 
     /// Minimal 64-bit BPF ELF header with caller-chosen section-table
     /// fields; the body is zeros.
@@ -1866,7 +1857,7 @@ mod tests {
             assert!(cp.contains(&shared), "{}", shared.name);
         }
         assert_eq!(
-            crate::bpf::maps::shared_identity_bytes(),
+            map_bytes(&shared_identity_maps()),
             32768 * 24 + 8 + 4096 * 32 + 4096 * 24
         );
         let names: Vec<String> = crate::bpf::maps::shared_identity_maps()
@@ -1889,8 +1880,18 @@ mod tests {
         ] {
             let elf = std::fs::read(var).expect("read embedded object");
             let declared = declared_map_specs(&elf).expect("embedded object must parse");
-            assert_eq!(declared.len(), expected_maps(channel).len());
             check_declared_maps(channel, &declared).expect("embedded object must pre-pass");
+            // Exactly, the ring included: the recording and the memory
+            // budget take the sizes from this list.
+            let sorted = |mut rows: Vec<MapSpec>| {
+                rows.sort_by(|a, b| a.name.cmp(&b.name));
+                rows
+            };
+            assert_eq!(
+                sorted(declared),
+                sorted(expected_maps(channel)),
+                "{channel}"
+            );
         }
         let dir = crate::platform::test_support::repo_root().join("tests/fixtures/elf");
         let cp = std::fs::read(dir.join("cp-ok.o")).expect("read cp-ok.o");

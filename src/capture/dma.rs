@@ -28,7 +28,7 @@ use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
 use crate::platform::profiles::{frozen_sig_matches, read_live_btf};
 use crate::platform::reader::{open_evidence_reader, read_host_file};
-use crate::platform::runtime::embedded_object;
+use crate::platform::runtime::object;
 use aya::maps::{Array, Map, MapData, RingBuf};
 use aya::programs::fentry::FEntryLinkId;
 use aya::programs::fexit::FExitLinkId;
@@ -576,7 +576,8 @@ pub struct PreflightVerdict {
 
 /// True when the embedded-style object bytes parse with the
 /// sixteen dma programs, the direct-map group and the nine frozen maps.
-pub fn check_dma_object_geometry(elf: &[u8]) -> bool {
+#[cfg(test)]
+fn check_dma_object_geometry(elf: &[u8]) -> bool {
     let object = match aya_obj::Object::parse(elf) {
         Ok(object) => object,
         Err(_) => return false,
@@ -629,12 +630,6 @@ pub(crate) fn dma_preflight(root: &str, scope: DmaScope) -> PreflightVerdict {
         unrecorded: Vec::new(),
         reason,
     };
-    let Some(elf) = embedded_object("dma") else {
-        return refused_verdict("no object: no dma object available".to_string());
-    };
-    if !check_dma_object_geometry(elf) {
-        return refused_verdict("dma map geometry".to_string());
-    }
     let reader = match open_evidence_reader(root) {
         Ok(reader) => reader,
         Err(e) => return unknown_verdict(format!("dma offsets unavailable: {e}")),
@@ -721,15 +716,9 @@ impl NativeDma {
         self.scope = scope;
     }
 
-    /// Stage the embedded dma object bytes, when present.
-    pub fn setup_embedded(&mut self) -> bool {
-        match embedded_object("dma") {
-            Some(bytes) => {
-                self.setup(bytes.to_vec());
-                true
-            }
-            None => false,
-        }
+    /// Stage the built-in object bytes.
+    pub fn setup_embedded(&mut self) {
+        self.setup(object::DMA.to_vec());
     }
 
     /// Resolve the probe offsets from live
@@ -1512,7 +1501,7 @@ mod tests {
         // frozen programs, the seven optional direct-map
         // programs and nine frozen maps, and keeps
         // BTF for the verifier.
-        let bytes = crate::platform::runtime::embedded_object("dma").expect("dma object embedded");
+        let bytes = crate::platform::runtime::object::DMA;
         assert!(check_dma_object_geometry(bytes), "dma geometry gates");
         let object = aya_obj::Object::parse(bytes).expect("object parses");
         assert_eq!(object.programs.len(), 16 + dma_phys_specs().len());

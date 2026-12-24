@@ -17,7 +17,8 @@
 //! existing notes channel as `preflight ...` lines. Every
 //! interpolated evidence fragment is sanitized for its sink.
 
-use crate::bpf::{SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
+use crate::bpf::maps::{expected_maps, map_bytes, shared_identity_maps};
+use crate::bpf::{Channel, SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
 
 use crate::capture::dma::{DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight};
 use crate::capture::lifetimes::{
@@ -27,7 +28,7 @@ use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_fo
 use crate::capture::run::{
     HOOKLESS_CAPS, OWN_CHOICE, ScanDecision, attempt_program_names, copy_program_names,
     decide_record, lifecycle_program_names, lifetimes_pre_decision, lifetimes_runtime_decision,
-    parse_requested_caps, resolve_channel_object, resolve_object,
+    parse_requested_caps,
 };
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
@@ -39,7 +40,6 @@ use crate::model::exposure::{
     CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, UNVERIFIED_CELL,
     is_planned_capability,
 };
-use crate::platform::btf::read_object_map_bytes;
 use crate::platform::built_in_profiles;
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, PreflightFacts, detect_environment,
@@ -56,8 +56,9 @@ use crate::platform::profiles::{
 };
 use crate::platform::reader::{
     EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceError, EvidenceReader, bytes_to_text, file_state,
-    open_evidence_reader, read_evidence, read_host_file, readlink_self,
+    open_evidence_reader, read_evidence, readlink_self,
 };
+use crate::platform::runtime::object;
 use crate::platform::stdout::write_stdout;
 use crate::render::json::escape_json;
 use std::ffi::{OsStr, OsString};
@@ -68,24 +69,9 @@ use std::path::Path;
 /// Unavailable collection: the requested set is not ready.
 pub const EXIT_UNAVAILABLE: i64 = EXIT_REFUSAL;
 /// Value-taking doctor flags: the `--flag=value` set.
-const DOCTOR_VALUE_FLAGS: &[&str] = &[
-    "--profiles-dir",
-    "--capability",
-    "--object",
-    "--lc-object",
-    "--cp-object",
-    "--profile",
-];
+const DOCTOR_VALUE_FLAGS: &[&str] = &["--profiles-dir", "--capability", "--profile"];
 /// Byte-wise [`DOCTOR_VALUE_FLAGS`] for the raw parser.
-const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[
-    b"--profiles-dir",
-    b"--capability",
-    b"--object",
-    b"--lc-object",
-    b"--cp-object",
-    b"--profile",
-];
-const OBJECT_BYTES_CAP: usize = 67108864;
+const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[b"--profiles-dir", b"--capability", b"--profile"];
 const CMDLINE_CAP: usize = 65536;
 const NSLABS_CAP: usize = 64;
 
@@ -93,9 +79,7 @@ const NSLABS_CAP: usize = 64;
 pub fn doctor_usage() -> String {
     concat!(
         "usage: memveil doctor [--json] [--profiles-dir DIR]\n",
-        "       [--capability LIST] [--object PATH]\n",
-        "       [--lc-object PATH] [--cp-object PATH]\n",
-        "       [--profile ID|PATH]\n",
+        "       [--capability LIST] [--profile ID|PATH]\n",
         "       [--load-check]\n",
         "\n",
         "Ask whether this machine can be measured: the common case is\n",
@@ -125,13 +109,6 @@ pub fn doctor_usage() -> String {
         "                    loads without attaching. Other requested\n",
         "                    probe objects remain load-unchecked.\n",
         "\n",
-        "artifact overrides (rarely needed):\n",
-        "  --object PATH     attempt channel object (default:\n",
-        "                    embedded).\n",
-        "  --lc-object PATH  lifecycle channel object (default:\n",
-        "                    embedded).\n",
-        "  --cp-object PATH  copy channel object (default:\n",
-        "                    embedded).\n",
         "  --profile ID|PATH shipped profile id, else a file (name\n",
         "                    a file with a path: ./my-host.json).\n",
         "\n",
@@ -358,12 +335,6 @@ pub struct DoctorOptions {
     pub as_json: bool,
     /// Requested capability list.
     pub capabilities: String,
-    /// Attempt channel object override.
-    pub object: String,
-    /// Lifecycle channel object override.
-    pub lc_object: String,
-    /// Copy channel object override.
-    pub cp_object: String,
     /// Explicit profile id or path for the rows and the whole-set
     /// verdict, like record.
     pub profile: String,
@@ -381,9 +352,6 @@ impl Default for DoctorOptions {
             profiles_note: String::new(),
             as_json: false,
             capabilities: "all".to_string(),
-            object: String::new(),
-            lc_object: String::new(),
-            cp_object: String::new(),
             profile: String::new(),
             has_profile: false,
             load_check: false,
@@ -574,49 +542,12 @@ fn swiotlb_pool_inactive(reader: &EvidenceReader) -> bool {
     }
 }
 
-/// True when record refused over a channel object.
-fn is_object_refusal(refusal: &str) -> bool {
-    if refusal.starts_with("no object:") {
-        return true;
-    }
-    if refusal == "object unreadable" {
-        return true;
-    }
-    if refusal.starts_with("object refused") {
-        return true;
-    }
-    if refusal.starts_with("object ring too large") {
-        return true;
-    }
-    if refusal.contains(" object unreadable") {
-        return true;
-    }
-    if refusal.contains(" object refused") {
-        return true;
-    }
-    refusal.contains(" object ring too large")
-}
-
 /// True for 'capability <cap> unsupported by <doc>', and for
 /// 'capability <cap> unsupported: <why>' when no doc declares it.
 fn is_unsupported_declaration(refusal: &str, cap: &str) -> bool {
     refusal
         .strip_prefix(&format!("capability {cap} unsupported"))
         .is_some_and(|rest| rest.starts_with(" by ") || rest.starts_with(": "))
-}
-
-/// One machine code for a record refusal.
-///
-/// Gate codes pass through; selection refusals decode to the object
-/// or profile code from their text.
-fn reason_code_for(refusal: &str, code: &str) -> String {
-    if code != "profile" {
-        return code.to_string();
-    }
-    if is_object_refusal(refusal) {
-        return "object-missing".to_string();
-    }
-    "profile".to_string()
 }
 
 /// One evidence line for a non-pass pre-check.
@@ -645,22 +576,10 @@ pub fn precheck_demotes(fail_code: &str, loading: bool) -> bool {
     !fail_code.is_empty() && !loading
 }
 
-/// One load entry: attempted result, race synthetic, or skipped.
-fn result_for_cap(
-    ti: i64,
-    results: &[LoadResult],
-    synth_caps: &[usize],
-    synth_res: &[LoadResult],
-    ci: usize,
-    cap_id: &str,
-) -> LoadResult {
+/// One load entry: attempted result, or skipped.
+fn result_for_cap(ti: i64, results: &[LoadResult], cap_id: &str) -> LoadResult {
     if ti >= 0 {
         return results[ti as usize].clone();
-    }
-    for (s, cap) in synth_caps.iter().enumerate() {
-        if *cap == ci {
-            return synth_res[s].clone();
-        }
     }
     let kind = load_kind(cap_id);
     let object = if kind.is_empty() {
@@ -852,9 +771,6 @@ fn decide_doctor_whole(
     guest: &GuestInfo,
     hyperv: &HypervInfo,
     profiles: &[Profile],
-    object_path: &str,
-    lc_path: &str,
-    cp_path: &str,
     want: &str,
     profile: &str,
     has_profile: bool,
@@ -875,17 +791,7 @@ fn decide_doctor_whole(
             ..Default::default()
         };
     }
-    let decision = decide_record(
-        root,
-        kernel,
-        profiles,
-        profile,
-        has_profile,
-        object_path,
-        lc_path,
-        cp_path,
-        want,
-    );
+    let decision = decide_record(root, kernel, profiles, profile, has_profile, want);
     let decision = apply_lifetimes_preflight(decision, root, &ask.caps);
     let decision = apply_dma_preflight(decision, root, &ask.caps);
     apply_lifetimes_runtime(decision, &ask.caps, guest, hyperv)
@@ -1050,46 +956,20 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     out.btf = gated.btf.clone();
     out.lockdown = gated.lockdown.clone();
     out.preflight = collect_preflight(&reader, &env.kernel.release, &out.lockdown);
-    let object_path = resolve_object(&opts.object);
-    let lc_path = resolve_object(&opts.lc_object);
-    let cp_path = resolve_object(&opts.cp_object);
-    let mut need: i64 = 0;
-    let mut identity_objects = 0;
-    for cap in &ask.caps {
-        let mut p = object_path.clone();
-        if cap == CAP_MAPPING_LIFECYCLE {
-            p = lc_path.clone();
-        } else if cap == CAP_COPY_ACTUAL {
-            p = cp_path.clone();
-        } else if cap != CAP_ATTEMPT_TRACE {
-            continue;
-        }
-        if p.is_empty() {
-            continue;
-        }
-        let elf = match read_host_file(&p, "object", OBJECT_BYTES_CAP) {
-            Ok(elf) => elf,
-            Err(_) => continue,
-        };
-        let mb = read_object_map_bytes(&elf);
-        if !mb.ok || mb.bytes <= 0 {
-            continue;
-        }
-        if (cap == CAP_MAPPING_LIFECYCLE || cap == CAP_COPY_ACTUAL)
-            && crate::bpf::session::declared_map_specs(&elf)
-                .is_some_and(|maps| crate::bpf::maps::has_identity_maps(&maps))
-        {
-            identity_objects += 1;
-        }
-        if need <= i64::MAX - mb.bytes {
-            need += mb.bytes;
-        } else {
-            need = i64::MAX;
-        }
-    }
+    // The memory that the maps of the requested channels take.
+    let wants = |id: &str| ask.caps.iter().any(|cap| cap == id);
+    let mut need: i64 = [
+        (CAP_ATTEMPT_TRACE, Channel::Attempt),
+        (CAP_MAPPING_LIFECYCLE, Channel::Lifecycle),
+        (CAP_COPY_ACTUAL, Channel::Copy),
+    ]
+    .into_iter()
+    .filter(|(id, _)| wants(id))
+    .map(|(_, channel)| map_bytes(&expected_maps(channel)))
+    .sum();
     // Lifecycle and copy share one instance of the identity maps.
-    if identity_objects == 2 {
-        need = need.saturating_sub(crate::bpf::maps::shared_identity_bytes());
+    if wants(CAP_MAPPING_LIFECYCLE) && wants(CAP_COPY_ACTUAL) {
+        need -= map_bytes(&shared_identity_maps());
     }
     let privc = check_privilege(&reader);
     let mem = check_memcg(&reader, need);
@@ -1126,9 +1006,6 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         &env.guest,
         &env.hyperv,
         &profiles,
-        &object_path,
-        &lc_path,
-        &cp_path,
         &whole_want,
         &explicit,
         opts.has_profile,
@@ -1213,9 +1090,6 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 &profiles,
                 &explicit,
                 opts.has_profile,
-                &object_path,
-                &lc_path,
-                &cp_path,
                 &want,
             )
         };
@@ -1225,10 +1099,10 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 entry.reason_code = "unsupported".to_string();
             } else if pick.refusal_unknown {
                 entry.status = "unknown".to_string();
-                entry.reason_code = reason_code_for(&pick.refusal, &pick.refusal_code);
+                entry.reason_code = pick.refusal_code.clone();
             } else {
                 entry.status = "unavailable".to_string();
-                entry.reason_code = reason_code_for(&pick.refusal, &pick.refusal_code);
+                entry.reason_code = pick.refusal_code.clone();
             }
             entry.reason = clip_n(&pick.refusal, 512);
             if !pick.fix.is_empty() {
@@ -1382,8 +1256,6 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         out.mode = "load-check".to_string();
         let mut targets: Vec<LoadTarget> = Vec::new();
         let mut target_for_cap: Vec<i64> = vec![-1; out.caps.len()];
-        let mut synth_caps: Vec<usize> = Vec::new();
-        let mut synth_res: Vec<LoadResult> = Vec::new();
         for (i, cap) in out.caps.iter().enumerate() {
             let kind = load_kind(&cap.id);
             if kind.is_empty() {
@@ -1392,28 +1264,12 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             if cap.status != "available-load-unchecked" {
                 continue;
             }
-            let mut path = object_path.clone();
-            if kind == "lifecycle" {
-                path = lc_path.clone();
-            } else if kind == "copy" {
-                path = cp_path.clone();
+            let elf = match kind {
+                "attempt" => object::ATTEMPT,
+                "lifecycle" => object::LIFECYCLE,
+                _ => object::COPY,
             }
-            // Load targets resolve like admission (explicit path
-            // wins, else the embedded object), so passive and
-            // load-check judge the same bytes under zero-config.
-            let elf = match resolve_channel_object(&path, kind) {
-                Ok(elf) => elf,
-                Err(_) => {
-                    synth_caps.push(i);
-                    synth_res.push(LoadResult {
-                        object: kind.to_string(),
-                        state: "failed".to_string(),
-                        detail: "object unreadable at load".to_string(),
-                        ..LoadResult::default()
-                    });
-                    continue;
-                }
-            };
+            .to_vec();
             let programs = if kind == "attempt" {
                 attempt_program_names()
             } else if kind == "lifecycle" {
@@ -1443,14 +1299,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             if load_kind(&cap_id).is_empty() {
                 continue;
             }
-            let res = result_for_cap(
-                target_for_cap[i],
-                &results,
-                &synth_caps,
-                &synth_res,
-                i,
-                &cap_id,
-            );
+            let res = result_for_cap(target_for_cap[i], &results, &cap_id);
             // Record refuses OP_LOAD on DMA-direction drift, so a
             // loaded lifecycle row is not available until the same
             // verify passes here.
@@ -2260,9 +2109,6 @@ pub fn run_doctor(args: &[String]) -> i64 {
     let mut has_profiles_dir = false;
     let mut capabilities = "all".to_string();
     let mut seen_capability = false;
-    let mut object = String::new();
-    let mut lc_object = String::new();
-    let mut cp_object = String::new();
     let mut profile = String::new();
     let mut has_profile = false;
     let mut load_check = false;
@@ -2293,24 +2139,6 @@ pub fn run_doctor(args: &[String]) -> i64 {
             }
             capabilities = args[i + 1].clone();
             seen_capability = true;
-            i += 2;
-        } else if tok == "--object" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return doctor_failed("--object needs a value");
-            }
-            object = args[i + 1].clone();
-            i += 2;
-        } else if tok == "--lc-object" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return doctor_failed("--lc-object needs a value");
-            }
-            lc_object = args[i + 1].clone();
-            i += 2;
-        } else if tok == "--cp-object" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return doctor_failed("--cp-object needs a value");
-            }
-            cp_object = args[i + 1].clone();
             i += 2;
         } else if tok == "--profile" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
@@ -2343,9 +2171,6 @@ pub fn run_doctor(args: &[String]) -> i64 {
         profiles_note,
         as_json,
         capabilities,
-        object,
-        lc_object,
-        cp_object,
         profile,
         has_profile,
         load_check,
@@ -2391,9 +2216,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     let mut has_profiles_dir = false;
     let mut capabilities = "all".to_string();
     let mut seen_capability = false;
-    let mut object = String::new();
-    let mut lc_object = String::new();
-    let mut cp_object = String::new();
     let mut profile = String::new();
     let mut has_profile = false;
     let mut load_check = false;
@@ -2430,28 +2252,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
             }
             capabilities = args[i + 1].to_str().unwrap_or(",").to_string();
             seen_capability = true;
-            i += 2;
-        } else if tok == b"--object" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return Err(OsDoctorFail::Message("--object needs a value".to_string()));
-            }
-            object = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
-            i += 2;
-        } else if tok == b"--lc-object" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return Err(OsDoctorFail::Message(
-                    "--lc-object needs a value".to_string(),
-                ));
-            }
-            lc_object = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
-            i += 2;
-        } else if tok == b"--cp-object" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return Err(OsDoctorFail::Message(
-                    "--cp-object needs a value".to_string(),
-                ));
-            }
-            cp_object = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
             i += 2;
         } else if tok == b"--profile" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
@@ -2493,9 +2293,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
         profiles_note,
         as_json,
         capabilities,
-        object,
-        lc_object,
-        cp_object,
         profile,
         has_profile,
         load_check,
@@ -2566,27 +2363,13 @@ mod tests {
         repo("profiles")
     }
 
-    fn elf(name: &str) -> String {
-        repo(&format!("tests/fixtures/elf/{name}"))
-    }
-
-    fn doctor2_opts(
-        root: String,
-        profiles_dir: String,
-        capabilities: &str,
-        obj: &str,
-        lc: &str,
-        cp: &str,
-    ) -> DoctorOptions {
+    fn doctor2_opts(root: String, profiles_dir: String, capabilities: &str) -> DoctorOptions {
         DoctorOptions {
             root,
             profiles_dir,
             profiles_note: String::new(),
             as_json: false,
             capabilities: capabilities.to_string(),
-            object: obj.to_string(),
-            lc_object: lc.to_string(),
-            cp_object: cp.to_string(),
             profile: String::new(),
             has_profile: false,
             load_check: false,
@@ -2594,14 +2377,7 @@ mod tests {
     }
 
     fn drep2_for(fxname: &str, profdir: &str) -> super::DoctorReport2 {
-        assess_doctor(&doctor2_opts(
-            fx(fxname),
-            profdir.to_string(),
-            "all",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        ))
+        assess_doctor(&doctor2_opts(fx(fxname), profdir.to_string(), "all"))
     }
 
     fn live38_opts() -> DoctorOptions {
@@ -2609,9 +2385,6 @@ mod tests {
             gate_fixture("base"),
             repo("tests/fixtures/scan/profiles-live"),
             "all",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         )
     }
 
@@ -2814,14 +2587,7 @@ mod tests {
                 DMA_PROFILE_NOT_ADMITTED,
             ),
         ] {
-            let mut opts = doctor2_opts(
-                fx("ready-validated"),
-                profiles_dir(),
-                caps,
-                &elf("ok.o"),
-                &elf("lc-ok.o"),
-                &elf("cp-ok.o"),
-            );
+            let mut opts = doctor2_opts(fx("ready-validated"), profiles_dir(), caps);
             opts.profile = profile.to_string();
             opts.has_profile = true;
             let rep = assess_doctor(&opts);
@@ -2849,14 +2615,7 @@ mod tests {
 
     #[test]
     fn doctor2_suggests_no_other_command_for_a_profile_that_lacks_the_capability() {
-        let mut opts = doctor2_opts(
-            fx("ready-validated"),
-            profiles_dir(),
-            "dma-paths",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let mut opts = doctor2_opts(fx("ready-validated"), profiles_dir(), "dma-paths");
         opts.profile = "linux-x86_64-7.0-reference".to_string();
         opts.has_profile = true;
         let rep = assess_doctor(&opts);
@@ -3185,9 +2944,6 @@ mod tests {
             gate_fixture("tracefs-hidden"),
             profiles_dir(),
             "attempt-trace",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         );
         let rep = assess_doctor(&opts);
         assert_eq!(rep.verdict, "unavailable");
@@ -3241,9 +2997,6 @@ mod tests {
             gate_fixture("tracefs-unmounted"),
             profiles_dir(),
             "attempt-trace",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         );
         let rep = assess_doctor(&opts);
         assert_eq!(rep.verdict, "unavailable");
@@ -3561,14 +3314,7 @@ mod tests {
     #[test]
     fn exit_unknown_capability_is_a_usage_error() {
         // Unknown ids are a usage error (exit 2).
-        let bad = doctor2_opts(
-            fx("ordinary-7.0"),
-            profiles_dir(),
-            "attempt-trace,nope",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let bad = doctor2_opts(fx("ordinary-7.0"), profiles_dir(), "attempt-trace,nope");
         assert_eq!(run_doctor_opts(&bad), 2);
     }
 
@@ -3579,14 +3325,7 @@ mod tests {
         // whole-set verdict must refuse with it too.
         let root = gate_fixture("base");
         let profiles = repo("tests/fixtures/scan/profiles-live");
-        let mut opts = doctor2_opts(
-            root.clone(),
-            profiles.clone(),
-            "attempt-trace",
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
-        );
+        let mut opts = doctor2_opts(root.clone(), profiles.clone(), "attempt-trace");
         opts.profile = "no-such-profile".to_string();
         opts.has_profile = true;
         let reader = open_evidence_reader(&root).expect("root opens");
@@ -3598,9 +3337,6 @@ mod tests {
             &ps,
             &opts.profile,
             opts.has_profile,
-            &repo("tests/fixtures/elf/ok.o"),
-            &repo("tests/fixtures/elf/lc-ok.o"),
-            &repo("tests/fixtures/elf/cp-ok.o"),
             "attempt-trace",
         );
         assert!(!record.ok, "record refuses the unknown explicit id");
@@ -3645,39 +3381,19 @@ mod tests {
         let reader = open_evidence_reader(&root).expect("root opens");
         let env = detect_environment(&reader);
         let ps = load_profiles(&pdir).expect("profiles load");
-        let admitted = decide_record(
-            &root,
-            &env.kernel,
-            &ps,
-            &explicit,
-            true,
-            &elf("ok.o"),
-            "",
-            "",
-            "attempt-trace",
-        );
+        let admitted = decide_record(&root, &env.kernel, &ps, &explicit, true, "attempt-trace");
         assert!(
             admitted.ok,
             "explicit path must admit: {}",
             admitted.refusal
         );
-        let refused = decide_record(
-            &root,
-            &env.kernel,
-            &ps,
-            "",
-            false,
-            &elf("ok.o"),
-            "",
-            "",
-            "attempt-trace",
-        );
+        let refused = decide_record(&root, &env.kernel, &ps, "", false, "attempt-trace");
         assert!(!refused.ok, "default must refuse");
         // ...and doctor agrees on the row, the verdict, and
         // the displayed profile: the ready report names the
         // explicit profile that admitted the request, never
         // the refusing default or none.
-        let mut opts = doctor2_opts(root, pdir, "attempt-trace", &elf("ok.o"), "", "");
+        let mut opts = doctor2_opts(root, pdir, "attempt-trace");
         opts.profile = explicit;
         opts.has_profile = true;
         let rep = assess_doctor(&opts);
@@ -3816,7 +3532,7 @@ mod tests {
         // the directory, so a manifest-less word is
         // unavailable (3), not a usage error (2).
         assert_eq!(
-            run_doctor(&args(&["--profiles-dir", "--object=r100-canary"])),
+            run_doctor(&args(&["--profiles-dir", "--capability=r100-canary"])),
             EXIT_UNAVAILABLE
         );
     }
@@ -4073,9 +3789,6 @@ mod tests {
             repo("tests/fixtures/scan/ok"),
             repo("tests/fixtures/scan/profiles"),
             "attempt-trace",
-            &elf("ok.o"),
-            "",
-            "",
         );
         let drep = assess_doctor(&opts);
         assert_eq!(drep.verdict, "ready-load-unchecked");
@@ -4131,26 +3844,13 @@ mod tests {
             "tracefs-unmounted",
         ];
         let profiles_dir = repo("tests/fixtures/scan/profiles-live");
-        let ok_o = elf("ok.o");
-        let lc_o = elf("lc-ok.o");
-        let cp_o = elf("cp-ok.o");
         for name in variants {
             let root = gate_fixture(name);
             let reader = open_evidence_reader(&root).expect("gate root opens");
             let env = detect_environment(&reader);
             let ps = load_profiles(&profiles_dir).expect("profiles load");
-            let decision = decide_record(
-                &root,
-                &env.kernel,
-                &ps,
-                "",
-                false,
-                &ok_o,
-                &lc_o,
-                &cp_o,
-                "all",
-            );
-            let opts = doctor2_opts(root, profiles_dir.clone(), "all", &ok_o, &lc_o, &cp_o);
+            let decision = decide_record(&root, &env.kernel, &ps, "", false, "all");
+            let opts = doctor2_opts(root, profiles_dir.clone(), "all");
             let drep = assess_doctor(&opts);
             assert_eq!(
                 drep.verdict == "unavailable",
@@ -4172,9 +3872,6 @@ mod tests {
             gate_fixture(fxname),
             repo("tests/fixtures/scan/profiles-live"),
             "all",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         );
         let drep = assess_doctor(&opts);
         drep.caps
@@ -4253,14 +3950,7 @@ mod tests {
         write_tmp_bytes(&tmp.path().join("manifest.txt"), b"rv-a.json\nrv-b.json\n");
         let pdir = tmp.as_str().to_string();
         let root = gate_fixture("base");
-        let opts = doctor2_opts(
-            root.clone(),
-            pdir.clone(),
-            "all",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let opts = doctor2_opts(root.clone(), pdir.clone(), "all");
         let drep = assess_doctor(&opts);
         assert_eq!(drep.verdict, "unavailable");
         assert_eq!(
@@ -4278,38 +3968,10 @@ mod tests {
             &load_profiles(&pdir).expect("tmp profiles"),
             "",
             false,
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
             "attempt-trace,mapping-lifecycle,copy-actual",
         );
         assert!(!whole.ok);
         assert_eq!(drep.summary, format!("unavailable: {}", whole.refusal));
-    }
-
-    #[test]
-    fn doctor2_missing_objects_refuse() {
-        // Explicit-but-absent objects refuse each row with the
-        // object-missing code.
-        let missing = repo("tests/fixtures/elf/no-such-object-xyz.o");
-        let opts = doctor2_opts(
-            gate_fixture("base"),
-            repo("tests/fixtures/scan/profiles-live"),
-            "all",
-            &missing,
-            &missing,
-            &missing,
-        );
-        let drep = assess_doctor(&opts);
-        assert_eq!(drep.caps.len(), 3);
-        assert_eq!(drep.caps[0].id, "attempt-trace");
-        assert_eq!(drep.caps[0].status, "unavailable");
-        assert_eq!(drep.caps[0].reason_code, "object-missing");
-        assert_eq!(
-            drep.caps[0].remedy,
-            "install the memveil BPF objects or pass --object, --lc-object, --cp-object"
-        );
-        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
     }
 
     #[test]
@@ -4331,9 +3993,6 @@ mod tests {
             root.to_string(),
             profiles_dir(),
             "census,mapping-inventory,exposure-context",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         );
         let report = assess_doctor(&opts);
         assert!(
@@ -4364,14 +4023,7 @@ mod tests {
     #[test]
     fn doctor2_precheck_fail() {
         let profiles_dir = repo("tests/fixtures/scan/profiles-live");
-        let opts = doctor2_opts(
-            gate_fixture("caps-none"),
-            profiles_dir.clone(),
-            "all",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let opts = doctor2_opts(gate_fixture("caps-none"), profiles_dir.clone(), "all");
         let drep = assess_doctor(&opts);
         assert_eq!(drep.caps.len(), 3);
         for cap in &drep.caps {
@@ -4389,28 +4041,14 @@ mod tests {
         let text = render_doctor_text2(&drep);
         let next = text.lines().last().unwrap_or_default();
         assert!(next.starts_with("next: sudo ") && next.ends_with(" shared"));
-        let mopts = doctor2_opts(
-            gate_fixture("memcg-v1"),
-            profiles_dir.clone(),
-            "all",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let mopts = doctor2_opts(gate_fixture("memcg-v1"), profiles_dir.clone(), "all");
         let mdrep = assess_doctor(&mopts);
         assert_eq!(mdrep.caps.len(), 3);
         for cap in &mdrep.caps {
             assert_eq!(cap.status, "available-load-unchecked");
             assert!(cap.evidence.iter().any(|e| e.starts_with("memcg: unknown")));
         }
-        let sopts = doctor2_opts(
-            gate_fixture("memcg-small"),
-            profiles_dir,
-            "all",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let sopts = doctor2_opts(gate_fixture("memcg-small"), profiles_dir, "all");
         let sdrep = assess_doctor(&sopts);
         assert_eq!(sdrep.caps.len(), 3);
         for cap in &sdrep.caps {
@@ -4432,26 +4070,12 @@ mod tests {
         let profiles_dir = repo("tests/fixtures/scan/profiles-live");
         let want = "no swiotlb pool active: attempts will be 0";
         for name in ["swiotlb-noforce", "swiotlb-inactive", "swiotlb-noslabs"] {
-            let opts = doctor2_opts(
-                gate_fixture(name),
-                profiles_dir.clone(),
-                "all",
-                &elf("ok.o"),
-                &elf("lc-ok.o"),
-                &elf("cp-ok.o"),
-            );
+            let opts = doctor2_opts(gate_fixture(name), profiles_dir.clone(), "all");
             let drep = assess_doctor(&opts);
             assert!(drep.notes.iter().any(|n| n == want), "fixture {name}");
         }
         for name in ["base", "swiotlb-debugonly", "swiotlb-active"] {
-            let opts = doctor2_opts(
-                gate_fixture(name),
-                profiles_dir.clone(),
-                "all",
-                &elf("ok.o"),
-                &elf("lc-ok.o"),
-                &elf("cp-ok.o"),
-            );
+            let opts = doctor2_opts(gate_fixture(name), profiles_dir.clone(), "all");
             let drep = assess_doctor(&opts);
             assert!(!drep.notes.iter().any(|n| n == want), "fixture {name}");
         }
@@ -4461,14 +4085,7 @@ mod tests {
     fn doctor2_census_cell_rows() {
         // A contradicted guest verdict refuses the census
         // row with the cell gap instead of claiming a cell.
-        let conflicted = doctor2_opts(
-            fx("conflicting-evidence"),
-            profiles_dir(),
-            "census",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let conflicted = doctor2_opts(fx("conflicting-evidence"), profiles_dir(), "census");
         let rep = assess_doctor(&conflicted);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "census");
@@ -4483,14 +4100,7 @@ mod tests {
         assert_eq!(rep.caps[0].reason_code, "profile");
         assert_eq!(rep.verdict, "unavailable");
         // An ordinary verdict lets census reach admission.
-        let ordinary = doctor2_opts(
-            fx("ordinary-7.0"),
-            profiles_dir(),
-            "census",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let ordinary = doctor2_opts(fx("ordinary-7.0"), profiles_dir(), "census");
         let rep = assess_doctor(&ordinary);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "census");
@@ -4504,14 +4114,7 @@ mod tests {
         // with no tracefs and no BTF the row stays
         // usable instead of inheriting the attempt
         // channel's interfaces.
-        let bare = doctor2_opts(
-            fx("ordinary-7.0-notracing"),
-            profiles_dir(),
-            "census",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let bare = doctor2_opts(fx("ordinary-7.0-notracing"), profiles_dir(), "census");
         let rep = assess_doctor(&bare);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "census");
@@ -4525,14 +4128,7 @@ mod tests {
         // readiness. The fixture lacks traversal inputs, so
         // readiness degrades honestly while the row stays
         // usable (per-source degradation is display-only).
-        let ordinary = doctor2_opts(
-            fx("ordinary-7.0"),
-            profiles_dir(),
-            "census",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let ordinary = doctor2_opts(fx("ordinary-7.0"), profiles_dir(), "census");
         let rep = assess_doctor(&ordinary);
         assert_eq!(rep.caps.len(), 1);
         let row = &rep.caps[0];
@@ -4588,14 +4184,7 @@ mod tests {
             ffffffff9d345000 d sme_me_mask\n",
         )
         .expect("kallsyms");
-        let full = doctor2_opts(
-            root.to_string(),
-            profiles_dir(),
-            "census",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let full = doctor2_opts(root.to_string(), profiles_dir(), "census");
         let rep = assess_doctor(&full);
         assert_eq!(rep.caps.len(), 1);
         assert!(
@@ -4615,9 +4204,6 @@ mod tests {
             fx("ordinary-7.0-notracing"),
             profiles_dir(),
             "mapping-inventory",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         );
         let mut ready = assess_doctor(&opts);
         assert_eq!(ready.verdict, "ready-load-unchecked");
@@ -4685,9 +4271,6 @@ mod tests {
             fx("conflicting-evidence"),
             profiles_dir(),
             "mapping-inventory",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         );
         let rep = assess_doctor(&conflicted);
         assert_eq!(rep.caps.len(), 1);
@@ -4703,14 +4286,7 @@ mod tests {
         assert_eq!(rep.caps[0].reason_code, "profile");
         assert_eq!(rep.verdict, "unavailable");
         // An ordinary verdict lets mapping reach admission.
-        let ordinary = doctor2_opts(
-            fx("ordinary-7.0"),
-            profiles_dir(),
-            "mapping-inventory",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let ordinary = doctor2_opts(fx("ordinary-7.0"), profiles_dir(), "mapping-inventory");
         let rep = assess_doctor(&ordinary);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "mapping-inventory");
@@ -4727,14 +4303,7 @@ mod tests {
                 "exposure-context",
                 "dma-paths",
             ] {
-                let rep = assess_doctor(&doctor2_opts(
-                    fx(root),
-                    profiles_dir(),
-                    cap,
-                    &elf("ok.o"),
-                    &elf("lc-ok.o"),
-                    &elf("cp-ok.o"),
-                ));
+                let rep = assess_doctor(&doctor2_opts(fx(root), profiles_dir(), cap));
                 assert_eq!(rep.caps.len(), 1, "{root}/{cap}");
                 assert_eq!(rep.caps[0].status, "unavailable", "{root}/{cap}");
                 assert!(
@@ -4753,9 +4322,6 @@ mod tests {
                 gate_fixture("cc-sev-nonode"),
                 profiles_dir(),
                 cap,
-                &elf("ok.o"),
-                &elf("lc-ok.o"),
-                &elf("cp-ok.o"),
             ));
             assert_eq!((&*rep.guest.tech, &*rep.guest.conflict), ("unknown", ""));
             rep.caps.swap_remove(0)
@@ -4775,14 +4341,7 @@ mod tests {
         // Hookless rows stay usable without the guest type and
         // say so; a source that needs it names the remedy.
         for cap in ["mapping-inventory", "exposure-context"] {
-            let rep = assess_doctor(&doctor2_opts(
-                fx("denied-guest-node"),
-                profiles_dir(),
-                cap,
-                &elf("ok.o"),
-                &elf("lc-ok.o"),
-                &elf("cp-ok.o"),
-            ));
+            let rep = assess_doctor(&doctor2_opts(fx("denied-guest-node"), profiles_dir(), cap));
             assert_eq!(rep.guest.tech, "unknown");
             assert_eq!(rep.caps.len(), 1);
             assert_eq!(
@@ -4803,9 +4362,6 @@ mod tests {
             fx("denied-guest-node"),
             profiles_dir(),
             "census",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         ));
         assert_eq!(rep.caps[0].status, "unavailable");
         assert!(
@@ -4825,9 +4381,6 @@ mod tests {
             fx("ordinary-7.0-notracing"),
             profiles_dir(),
             "mapping-inventory",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         );
         let rep = assess_doctor(&bare);
         assert_eq!(rep.caps.len(), 1);
@@ -4844,9 +4397,6 @@ mod tests {
             fx("conflicting-evidence"),
             profiles_dir(),
             "exposure-context",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         );
         let rep = assess_doctor(&conflicted);
         assert_eq!(rep.caps.len(), 1);
@@ -4862,14 +4412,7 @@ mod tests {
         assert_eq!(rep.caps[0].reason_code, "profile");
         assert_eq!(rep.verdict, "unavailable");
         // An ordinary verdict lets context reach admission.
-        let ordinary = doctor2_opts(
-            fx("ordinary-7.0"),
-            profiles_dir(),
-            "exposure-context",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
-        );
+        let ordinary = doctor2_opts(fx("ordinary-7.0"), profiles_dir(), "exposure-context");
         let rep = assess_doctor(&ordinary);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "exposure-context");
@@ -4887,9 +4430,6 @@ mod tests {
             fx("ordinary-7.0-notracing"),
             profiles_dir(),
             "exposure-context",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         );
         let rep = assess_doctor(&bare);
         assert_eq!(rep.caps.len(), 1);
@@ -4931,14 +4471,7 @@ mod tests {
         // --load-check on the live host they satisfy
         // the verdict at load-unchecked instead of
         // failing it. No tracefs, no BPF.
-        let mut opts = doctor2_opts(
-            String::new(),
-            profiles_dir(),
-            "census,mapping-inventory",
-            "",
-            "",
-            "",
-        );
+        let mut opts = doctor2_opts(String::new(), profiles_dir(), "census,mapping-inventory");
         opts.load_check = true;
         let rep = assess_doctor(&opts);
         assert_eq!(rep.mode, "load-check");
@@ -4971,12 +4504,11 @@ mod tests {
 
     #[test]
     #[ignore = "needs root: tools/vm-root-tests runs it"]
-    fn load_check_falls_back_to_embedded() {
-        // Zero-config load-check on the live host judges the
-        // embedded bytes like admission instead of synthesizing
-        // "object unreadable at load". Needs root: unprivileged
+    fn load_check_loads_the_built_in_object() {
+        // Load-check on the live host loads the built-in
+        // object. Needs root: unprivileged
         // the tracefs gate refuses before the load phase runs.
-        let mut opts = doctor2_opts(String::new(), profiles_dir(), "attempt-trace", "", "", "");
+        let mut opts = doctor2_opts(String::new(), profiles_dir(), "attempt-trace");
         opts.load_check = true;
         let rep = assess_doctor(&opts);
         assert_eq!(rep.mode, "load-check");
@@ -5102,9 +4634,6 @@ mod tests {
             String::new(),
             profiles_dir(),
             "attempt-trace,mapping-lifecycle",
-            "",
-            "",
-            "",
         );
         opts.load_check = true;
         let rep = assess_doctor(&opts);
@@ -5131,14 +4660,7 @@ mod tests {
         // a loaded copy row reads available — the same verdict
         // record's install reaches. Needs root: only privilege
         // reaches the load phase.
-        let mut opts = doctor2_opts(
-            String::new(),
-            profiles_dir(),
-            "attempt-trace,copy-actual",
-            "",
-            "",
-            "",
-        );
+        let mut opts = doctor2_opts(String::new(), profiles_dir(), "attempt-trace,copy-actual");
         opts.load_check = true;
         let rep = assess_doctor(&opts);
         assert_eq!(rep.mode, "load-check");
@@ -5181,23 +4703,17 @@ mod tests {
         let opts = super::parse_doctor_args_os(&os(&[
             b"--profiles-dir=qd".as_slice(),
             b"--capability=attempt-trace".as_slice(),
-            b"--object=o.o".as_slice(),
-            b"--lc-object=lc.o".as_slice(),
-            b"--cp-object=cp.o".as_slice(),
         ]))
         .expect("eq forms parse");
         assert_eq!(opts.profiles_dir, "qd");
         assert_eq!(opts.capabilities, "attempt-trace");
-        assert_eq!(opts.object, "o.o");
-        assert_eq!(opts.lc_object, "lc.o");
-        assert_eq!(opts.cp_object, "cp.o");
         let opts = super::parse_doctor_args_os(&os(&[b"--profile=PROF".as_slice()]))
             .expect("profile eq form parses");
         assert_eq!(opts.profile, "PROF");
         assert!(opts.has_profile);
-        let opts = super::parse_doctor_args_os(&os(&[b"--object=\xff".as_slice()]))
+        let opts = super::parse_doctor_args_os(&os(&[b"--profile=\xff".as_slice()]))
             .expect("raw path parses");
-        assert_eq!(opts.object, super::UNREADABLE_PATH);
+        assert_eq!(opts.profile, super::UNREADABLE_PATH);
         for raw in [
             b"--capability=\xff".as_slice(),
             b"--capability=bogus".as_slice(),
@@ -5249,9 +4765,6 @@ mod tests {
             "no-such-root".to_string(),
             "no-such-profiles".to_string(),
             "bogus",
-            &elf("ok.o"),
-            &elf("lc-ok.o"),
-            &elf("cp-ok.o"),
         );
         assert_eq!(run_doctor_opts(&bad), 2);
     }
@@ -5306,29 +4819,13 @@ mod tests {
         // before the profiles location resolves. UTF-8 values
         // pass verbatim.
         let opts = super::parse_doctor_args_os(&os(&[
-            b"--object".as_slice(),
-            b"\xff".as_slice(),
-            b"--profiles-dir".as_slice(),
-            profiles_dir().as_bytes(),
-        ]))
-        .expect("object routes");
-        assert_eq!(opts.object, "\0");
-        let opts = super::parse_doctor_args_os(&os(&[
-            b"--lc-object".as_slice(),
+            b"--profile".as_slice(),
             b"a\xffb".as_slice(),
             b"--profiles-dir".as_slice(),
             profiles_dir().as_bytes(),
         ]))
-        .expect("lc routes");
-        assert_eq!(opts.lc_object, "\0");
-        let opts = super::parse_doctor_args_os(&os(&[
-            b"--cp-object".as_slice(),
-            b"\xff".as_slice(),
-            b"--profiles-dir".as_slice(),
-            profiles_dir().as_bytes(),
-        ]))
-        .expect("cp routes");
-        assert_eq!(opts.cp_object, "\0");
+        .expect("profile routes");
+        assert_eq!(opts.profile, "\0");
         let opts =
             super::parse_doctor_args_os(&os(&[b"--profiles-dir".as_slice(), b"\xff".as_slice()]))
                 .expect("profiles dir routes");
@@ -5350,16 +4847,16 @@ mod tests {
         let opts = super::parse_doctor_args_os(&os(&[
             b"--capability".as_slice(),
             b"attempt-trace".as_slice(),
-            b"--object".as_slice(),
-            b"obj.o".as_slice(),
+            b"--profile".as_slice(),
+            b"PROF".as_slice(),
             b"--profiles-dir".as_slice(),
             profiles_dir().as_bytes(),
         ]))
         .expect("utf-8 values pass");
         assert_eq!(opts.capabilities, "attempt-trace");
-        assert_eq!(opts.object, "obj.o");
+        assert_eq!(opts.profile, "PROF");
         // Needs-a-value rules are unchanged.
-        for flag in [b"--object".as_slice(), b"--capability".as_slice()] {
+        for flag in [b"--profile".as_slice(), b"--capability".as_slice()] {
             let flag_text = String::from_utf8_lossy(flag).into_owned();
             match super::parse_doctor_args_os(&os(&[flag])) {
                 Err(super::OsDoctorFail::Message(detail)) => {
@@ -5375,24 +4872,6 @@ mod tests {
         // The stand-ins render exactly like a missing path: the
         // routing leaks no NUL or comma into any diagnostic.
         let missing = "/nonexistent-memveil-doctor-os-xyz";
-        let oto = |object: &str| {
-            doctor2_opts(
-                fx("ordinary-7.0"),
-                profiles_dir(),
-                "attempt-trace",
-                object,
-                "",
-                "",
-            )
-        };
-        let routed = assess_doctor(&oto("\0"));
-        let absent = assess_doctor(&oto(missing));
-        assert_eq!(routed, absent);
-        assert!(
-            routed.summary.contains("unreadable"),
-            "object flow must be reached, got: {}",
-            routed.summary
-        );
         // Profiles and capability stand-ins refuse identically.
         let a = load_profiles("\0").expect_err("nul profiles must refuse");
         let b = load_profiles(missing).expect_err("missing profiles must refuse");

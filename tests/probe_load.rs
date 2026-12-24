@@ -19,7 +19,7 @@ use aya_obj::{Object, ProgramSection};
 use memveil::platform::btf::read_btf_func_sig;
 use memveil::platform::live_hooks::SET_MEMORY_HOOKS;
 use memveil::platform::profiles::{frozen_sig_matches, parse_profile_bytes};
-use memveil::platform::runtime::embedded_object;
+use memveil::platform::runtime::object;
 use std::collections::BTreeMap;
 
 /// Every embedded object kind.
@@ -32,6 +32,20 @@ const KINDS: [&str; 7] = [
     "dma",
     "loss-check",
 ];
+
+/// The built-in object of one kind.
+fn built_in(kind: &str) -> &'static [u8] {
+    match kind {
+        "attempt" => object::ATTEMPT,
+        "lifecycle" => object::LIFECYCLE,
+        "copy" => object::COPY,
+        "direct-map" => object::DIRECT_MAP,
+        "lifetimes" => object::LIFETIMES,
+        "dma" => object::DMA,
+        "loss-check" => object::LOSS_CHECK,
+        _ => panic!("unknown kind {kind}"),
+    }
+}
 
 /// Section names by index, fail-closed.
 fn section_names(bytes: &[u8]) -> Option<Vec<String>> {
@@ -64,7 +78,7 @@ fn every_object_names_each_section_once() {
     // Two sections with one name leave the loader one size for both, and the
     // kernel then refuses the object's BTF.
     for kind in KINDS {
-        let mut names = section_names(embedded_object(kind).expect("object")).expect("sections");
+        let mut names = section_names(built_in(kind)).expect("sections");
         let total = names.len();
         names.sort_unstable();
         names.dedup();
@@ -77,7 +91,7 @@ fn birth_reads_take_the_task_address_as_a_number() {
     // Older verifiers (6.12) refuse an offset added to the typed task
     // pointer (158), so the start time is read from the plain address (35).
     const CALL: u8 = 0x85;
-    let object = Object::parse(embedded_object("lifetimes").expect("object")).expect("parses");
+    let object = Object::parse(object::LIFETIMES).expect("parses");
     let helpers: Vec<i32> = object
         .functions
         .values()
@@ -197,7 +211,7 @@ fn every_probe_program_loads_on_this_kernel() {
     let mut refused = Vec::new();
     let (mut loaded, mut absent, mut differs) = (0usize, 0usize, 0usize);
     for kind in KINDS {
-        let bytes = embedded_object(kind).expect("embedded object");
+        let bytes = built_in(kind);
         let object = Object::parse(bytes).expect("object parses");
         let sections = section_names(bytes).expect("section headers");
         let mut loader = EbpfLoader::new();

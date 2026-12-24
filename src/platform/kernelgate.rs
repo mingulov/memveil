@@ -376,10 +376,6 @@ pub fn remedy_for(code: &str) -> String {
     if code == "memcg-headroom" || code == "load-enomem" {
         return "raise the cgroup memory limit (memory.max) or RLIMIT_MEMLOCK".to_string();
     }
-    if code == "object-missing" {
-        return "install the memveil BPF objects or pass --object, --lc-object, --cp-object"
-            .to_string();
-    }
     if code == "verifier-rejected" {
         return "the kernel verifier rejected the object; see the verifier lines above".to_string();
     }
@@ -984,10 +980,6 @@ mod tests {
             ("signature-width", sig),
             ("memcg-headroom", mem),
             ("load-enomem", mem),
-            (
-                "object-missing",
-                "install the memveil BPF objects or pass --object, --lc-object, --cp-object",
-            ),
             (
                 "verifier-rejected",
                 "the kernel verifier rejected the object; see the verifier lines above",

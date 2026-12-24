@@ -47,8 +47,7 @@ per-capability reasons, plus bounded preflight facts
 backing) when the host exposes them; see the
 [support page](support.md) for their meanings and limits. The shipped reference profiles admit
 kernels through live interface checks; a profile with
-recorded hashes also needs them to match, and a rebuilt object
-can fail that.
+recorded hashes also needs them to match.
 Each unavailable capability carries a `fix:` line naming the
 next action (`--json` renders the same report as JSON).
 `doctor` attaches nothing, so `available` does not promise that
@@ -75,9 +74,6 @@ Normal exit 0 includes finalized output with partial terminal evidence,
 including zero-event and signal stops; inspect the recorded verdict. With
 `--strict`, partial evidence returns 4. Exit 3 names the refusal reason
 (profile, privilege); exit 2 is a usage error; exit 1 is an error.
-`--object`, `--lc-object`, and `--cp-object` are optional
-overrides for non-embedded artifacts, taken verbatim.
-Without them the embedded objects run.
 
 The running kernel is checked at every start. When no profile
 passes, attempt-only recording reports partial diagnostics, and

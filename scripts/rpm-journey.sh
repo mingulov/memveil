@@ -124,8 +124,7 @@ rm -rf /tmp/journey-cap
 out=$(cd /tmp && env -i /usr/bin/memveil record --output /tmp/journey-cap \
     --duration 1 2>/tmp/journey-record.err)
 rc=$?
-for missing in "no object" "missing --object" \
-    "cannot load profiles" "cannot resolve profiles"; do
+for missing in "cannot load profiles" "cannot resolve profiles"; do
     grep -q "$missing" /tmp/journey-record.err \
         && die "record discovery failed: $missing"
 done

@@ -12,7 +12,6 @@ Module.symvers
 modules.order
 # Committed test fixtures.
 !tests/fixtures/elf/*.o
-!tests/fixtures/narrow/*/*.o
 # CO-RE kind fixture, committed.
 !tests/fixtures/core/*.bpf.o
 # Direct eBPF-crate builds (the workspace build uses target/).

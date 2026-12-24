@@ -153,10 +153,8 @@ install` in a container to get them.
 
 `--profiles-dir DIR` still selects another profiles tree
 for development; see [where profiles come
-from](profiles.md#where-profiles-come-from). `--object`
-likewise selects non-shipped artifacts explicitly;
-without them the embedded objects
-run with no environment (under `sudo` the environment is
-ignored by design). See [support](support.md) for the
-capability envelope and [build](build.md) for the
-toolchain.
+from](profiles.md#where-profiles-come-from). The BPF
+programs are inside `memveil`: it needs no environment
+(under `sudo` the environment is ignored by design). See
+[support](support.md) for the capability envelope and
+[build](build.md) for the toolchain.

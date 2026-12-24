@@ -144,6 +144,27 @@ fn verb_help_flags_exit_zero() {
 }
 
 #[test]
+fn an_option_for_another_probe_file_is_unknown() {
+    // The program loads only the probes it was built with.
+    for verb in ["record", "doctor", "top"] {
+        for option in ["--object", "--lc-object", "--cp-object"] {
+            for args in [vec![verb, option, "x.o"], vec![verb, "--strict", option]] {
+                if verb == "doctor" && args[1] == "--strict" {
+                    continue;
+                }
+                let out = run(&bin(), &args);
+                let text = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(out.status.code(), Some(2), "{args:?}: {text}");
+                assert!(
+                    text.contains(&format!("unknown option: {option}")),
+                    "{args:?}: {text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn the_removed_commands_are_usage_errors() {
     // Without words, with --help, with the options they took, and as a help topic.
     let usage = run(&bin(), &["--help"]).stdout;
@@ -151,7 +172,7 @@ fn the_removed_commands_are_usage_errors() {
         for rest in [
             vec![],
             vec!["--help"],
-            vec!["--output", "/nonexistent/out", "--object", "attempt.bpf.o"],
+            vec!["--output", "/nonexistent/out", "--strict"],
         ] {
             let args: Vec<&str> = [vec![verb], rest].concat();
             let out = run(&bin(), &args);
@@ -481,11 +502,10 @@ never means that all is fine. 1: error, 2: usage, 3: cannot record,
 compared, for example another guest or RAM size. See docs/shared.md.
 MemVeil performs no attestation and cannot observe host reads.
 "#;
-    const RECORD_HELP: &str = r#"usage: memveil record --output DIR [--object PATH]
+    const RECORD_HELP: &str = r#"usage: memveil record --output DIR
        [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]
        [--profile ID|PATH]
        [--profiles-dir DIR] [--capability IDS]
-       [--lc-object PATH] [--cp-object PATH]
        [--device NAME] [--strict]
 
 Capture swiotlb bounce attempts into DIR (needs root): the
@@ -513,11 +533,8 @@ path: ./my-host.json.
 list without spaces (default: attempt-trace).
 Only mapping-lifecycle and copy-actual imply attempt-trace.
 Snapshot channels do not add attempt tracing.
-mapping-lifecycle uses --lc-object
-and copy-actual uses --cp-object when given, else the
-embedded object for that channel; the winning profile
-must declare each requested capability supported (or
-candidate) and either bind the matching object bytes
+The winning profile must declare each requested
+capability supported (or candidate) and either bind
 or pass the live check, else the run refuses naming
 the capability. census, mapping-inventory and
 exposure-context attach no hook and need no declaration.
@@ -534,11 +551,6 @@ the selector is recorded in the session capture
 filters with its dropped-attempt count.
 
 --strict exits 4 unless the record verdict is complete.
-
-artifact overrides (rarely needed):
-Without --object, --lc-object, or --cp-object, each
-channel loads its embedded object bytes; explicit
-paths win verbatim.
 
 Example:
   sudo memveil record --output /tmp/cap1 --duration 10
@@ -615,11 +627,10 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
        [--allow-partial] [--max-line-bytes N]
        [--max-session-bytes N] [--max-events-bytes N] DIR
    or: memveil top DIR --compare-at DURATION [--allow-partial]
-   or: memveil top --output DIR [--object PATH]
+   or: memveil top --output DIR
        [--duration SEC] [--max-events-bytes N]
        [--profile ID|PATH]
        [--profiles-dir DIR] [--capability IDS]
-       [--lc-object PATH] [--cp-object PATH]
        [--interval DURATION] [--device NAME]
        [--strict] [--full] [--long-lived-after DURATION]
 
@@ -676,12 +687,6 @@ Diagnostics go to stderr.
   --full            print the full report per refresh
                     instead of the short headlines block.
 
-artifact overrides (rarely needed):
-Live collection resolves absent --object,
---lc-object, and --cp-object paths as memveil record
-does: embedded objects unless
-explicit paths name files.
-
 Example:
   memveil top --interval 1s /tmp/cap1
   memveil top --no-wait --interval 100ms --refresh-range 2s:3s /tmp/cap1
@@ -704,9 +709,7 @@ kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const DOCTOR_HELP: &str = r#"usage: memveil doctor [--json] [--profiles-dir DIR]
-       [--capability LIST] [--object PATH]
-       [--lc-object PATH] [--cp-object PATH]
-       [--profile ID|PATH]
+       [--capability LIST] [--profile ID|PATH]
        [--load-check]
 
 Ask whether this machine can be measured: the common case is
@@ -736,13 +739,6 @@ rows and the whole-set verdict.
                     loads without attaching. Other requested
                     probe objects remain load-unchecked.
 
-artifact overrides (rarely needed):
-  --object PATH     attempt channel object (default:
-                    embedded).
-  --lc-object PATH  lifecycle channel object (default:
-                    embedded).
-  --cp-object PATH  copy channel object (default:
-                    embedded).
   --profile ID|PATH shipped profile id, else a file (name
                     a file with a path: ./my-host.json).
 
@@ -1015,13 +1011,7 @@ fn top_live_mode_refusals() {
     // Unavailable collection refuses cleanly with no escape bytes.
     let out = run(
         &bin(),
-        &[
-            "top",
-            "--output",
-            live_str,
-            "--object",
-            "tests/fixtures/elf/ok.o",
-        ],
+        &["top", "--output", live_str, "--profile", "no-such-profile"],
     );
     assert_eq!(out.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&out.stderr).contains("memveil top:"));

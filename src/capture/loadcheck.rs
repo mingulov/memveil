@@ -741,6 +741,7 @@ mod tests {
         LoadTarget, ReplayStatus, diagnose_load, errno_name, load_check, load_code_for,
         load_refusal_code, parse_load_refusal, segment_is_link_phase, verifier_tail,
     };
+    use crate::platform::runtime::object;
     use crate::platform::test_support::repo_root;
 
     #[test]
@@ -1170,9 +1171,7 @@ mod tests {
     }
 
     fn attempt_target() -> LoadTarget {
-        let elf = crate::platform::runtime::embedded_object("attempt")
-            .expect("embedded attempt")
-            .to_vec();
+        let elf = object::ATTEMPT.to_vec();
         LoadTarget {
             kind: "attempt".to_string(),
             elf,

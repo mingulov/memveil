@@ -25,7 +25,7 @@ use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
 use crate::platform::profiles::read_live_btf;
 use crate::platform::reader::{open_evidence_reader, read_host_file};
-use crate::platform::runtime::embedded_object;
+use crate::platform::runtime::object;
 use aya::maps::{Array, HashMap, Map, MapData, RingBuf};
 use aya::programs::fentry::FEntryLinkId;
 use aya::programs::fexit::FExitLinkId;
@@ -486,7 +486,8 @@ pub fn resolve_birth_offset(btf: &[u8]) -> Option<u64> {
 /// Parse-check the lifetimes object geometry without
 /// loading: the five frozen programs plus the eleven frozen
 /// maps at their exact geometry, nothing more.
-pub fn check_lifetimes_object_geometry(elf: &[u8]) -> bool {
+#[cfg(test)]
+fn check_lifetimes_object_geometry(elf: &[u8]) -> bool {
     let object = match aya_obj::Object::parse(elf) {
         Ok(object) => object,
         Err(_) => return false,
@@ -536,12 +537,6 @@ pub fn lifetimes_preflight(root: &str) -> PreflightVerdict {
         birth_offset: 0,
         reason,
     };
-    let Some(elf) = embedded_object("lifetimes") else {
-        return refused("no object: no lifetimes object available".to_string());
-    };
-    if !check_lifetimes_object_geometry(elf) {
-        return refused("lifetimes map geometry".to_string());
-    }
     if let Err(reason) = check_live_hooks(root, &SET_MEMORY_HOOKS) {
         return refused(format!("lifetimes hooks not usable: {reason}"));
     }
@@ -640,15 +635,9 @@ impl NativeLifetimes {
         self.preflighted_offset = Some(offset);
     }
 
-    /// Stage the embedded lifetimes object bytes, when present.
-    pub fn setup_embedded(&mut self) -> bool {
-        match embedded_object("lifetimes") {
-            Some(bytes) => {
-                self.setup(bytes.to_vec());
-                true
-            }
-            None => false,
-        }
+    /// Stage the built-in object bytes.
+    pub fn setup_embedded(&mut self) {
+        self.setup(object::LIFETIMES.to_vec());
     }
 
     /// Resolve the `task_struct.start_boottime` byte offset from live
@@ -1534,11 +1523,8 @@ mod tests {
         // garbage on both legs (geometry parse, member
         // resolution). The item pin above proves the
         // admission refusal end to end.
-        let elf = crate::platform::runtime::embedded_object("lifetimes")
-            .expect("lifetimes object embeds");
+        let elf = crate::platform::runtime::object::LIFETIMES;
         assert!(check_lifetimes_object_geometry(elf));
-        assert!(!check_lifetimes_object_geometry(&[]));
-        assert!(!check_lifetimes_object_geometry(&elf[..elf.len() / 2]));
         assert!(resolve_birth_offset(&[]).is_none());
         assert!(resolve_birth_offset(&[0u8; 64]).is_none());
     }
@@ -1892,8 +1878,7 @@ mod tests {
         // the embedded object parses, carries the five
         // frozen programs and eleven frozen maps, and keeps
         // BTF for the verifier.
-        let bytes = crate::platform::runtime::embedded_object("lifetimes")
-            .expect("lifetimes object embedded");
+        let bytes = crate::platform::runtime::object::LIFETIMES;
         let object = aya_obj::Object::parse(bytes).expect("object parses");
         for program in [
             "mv_lt_dec_enter",

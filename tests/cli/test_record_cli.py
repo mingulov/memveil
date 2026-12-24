@@ -7,10 +7,8 @@ import subprocess
 import pytest
 
 from support import recording
-from support.program import PROGRAM, ROOT
+from support.program import PROGRAM
 
-ELF = ROOT / "tests/fixtures/elf"
-OBJECT = ("--object", ELF / "ok.o")
 
 
 @pytest.fixture(autouse=True)
@@ -42,15 +40,7 @@ def refused(verb, path, args, code, reasons):
     (("--capability", "attempt-trace,nope"), 2, "unknown capability: nope"),
     ((), 3, "code: tracefs-denied")], ids=str)
 def test_record_refuses_and_leaves_nothing(tmp_path, args, code, reason):
-    refused("record", tmp_path / "out", (*OBJECT, *args), code, [reason])
-
-
-def test_record_refuses_a_file_that_is_no_probe(tmp_path):
-    data = bytearray((ELF / "ok.o").read_bytes())
-    data[18] = 62  # e_machine: x86-64
-    (tmp_path / "x86.o").write_bytes(data)
-    refused("record", tmp_path / "out", ("--object", tmp_path / "x86.o"), 3,
-            ["object refused: not a BPF object"])
+    refused("record", tmp_path / "out", args, code, [reason])
 
 
 def test_record_needs_an_output_and_has_a_help():
@@ -64,7 +54,7 @@ def test_record_needs_an_output_and_has_a_help():
 @pytest.mark.parametrize("args,code,reasons", [
     (("--capability", "attempt-trace,attempt-trace"), 2,
      ("duplicate capability: attempt-trace",)),
-    (("--capability", "conversion-observe", *OBJECT), 2,
+    (("--capability", "conversion-observe"), 2,
      ("unknown capability: conversion-observe",)),
     (("--capability", "census", "--device", "device"), 2,
      ("device selects alongside ordinary channels only",))], ids=str)

@@ -15,8 +15,6 @@
 //! warn-once line, else ""), while writing that line
 //! stays with the calling command. Argument parsing and
 //! presentation stay in the commands.
-//!
-//! An empty object path means the linked-in object.
 
 use super::collector::{
     Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult, truncate_text,
@@ -36,6 +34,8 @@ use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::loss_check::{LossCheck, check_live};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
+use crate::bpf::Channel;
+use crate::bpf::maps::ring_bytes;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
     CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, ORDINARY_CAPABILITIES,
@@ -44,7 +44,6 @@ use crate::model::exposure::{
 use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
 use crate::model::validate::check_opaque_id;
 use crate::platform::artifact_files::{join_root, restore_capture_ownership};
-use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::clock::{MonoClock, TimensOut, check_timens};
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, detect_environment,
@@ -54,17 +53,16 @@ use crate::platform::evidence::{
 use crate::platform::hash::sha256_hex;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
 use crate::platform::narrow::{
-    LiveValue, MAX_NARROW_BTF_BYTES, MAX_NARROW_FORMAT_BYTES, MAX_NARROW_IMAGE_BYTES,
-    MAX_NARROW_OBJECT_BYTES, MAX_NARROW_RING_BYTES, NarrowLive, OffsetProbe, check_narrow,
-    check_narrow_extra, parse_narrow_note, probe_trace_offsets, read_live_bid, read_live_bytes,
-    read_live_config, verify_object, verify_object_program,
+    LiveValue, MAX_NARROW_BTF_BYTES, MAX_NARROW_FORMAT_BYTES, MAX_NARROW_IMAGE_BYTES, NarrowLive,
+    OffsetProbe, check_narrow, parse_narrow_note, probe_trace_offsets, read_live_bid,
+    read_live_bytes, read_live_config,
 };
 use crate::platform::profiles::{
     Profile, ProfileHook, explicit_profile, hook_site_paths_agree, load_profiles, named_profile,
     select_attempt_hook, select_profile, tracing_gap, under_named_profile, verify_live_interfaces,
 };
 use crate::platform::reader::{open_evidence_reader, read_evidence, read_host_file};
-use crate::platform::runtime::{discover_object, embedded_object};
+use crate::platform::runtime::object;
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
 
@@ -81,10 +79,6 @@ pub const HOOKLESS_CAPS: [&str; 3] = [CAP_CENSUS, CAP_MAPPING_INVENTORY, CAP_EXP
 /// The capabilities one recording of shared memory takes together.
 pub const SHARED_CAPS: &str = "census,object-lifetimes,mapping-inventory,exposure-context";
 const PROGRAM: &str = "mv_swiotlb_attempt";
-// Capability ids and family classifiers import from the model
-// contract, the single owner (see `model::exposure`).
-const RING_LC_MAP: &str = "mv_lifecycle";
-const RING_CP_MAP: &str = "mv_copies";
 
 /// Parsed record arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,8 +91,6 @@ pub struct RecordOptions {
     pub max_events_bytes: u64,
     /// Output capture directory.
     pub output: String,
-    /// Explicit attempt object path.
-    pub object: String,
     /// Explicit profile id or path.
     pub profile: String,
     /// True when --profile was passed.
@@ -107,10 +99,6 @@ pub struct RecordOptions {
     pub profiles_dir: String,
     /// True when --profiles-dir was passed.
     pub has_profiles_dir: bool,
-    /// Explicit lifecycle object path.
-    pub lc_object: String,
-    /// Explicit copy object path.
-    pub cp_object: String,
     /// Requested capabilities list.
     pub capabilities: String,
     /// Device selector.
@@ -128,13 +116,10 @@ impl Default for RecordOptions {
             observe_after_ms: None,
             max_events_bytes: DEFAULT_MAX_EVENTS_BYTES,
             output: String::new(),
-            object: String::new(),
             profile: String::new(),
             has_profile: false,
             profiles_dir: String::new(),
             has_profiles_dir: false,
-            lc_object: String::new(),
-            cp_object: String::new(),
             capabilities: String::new(),
             device: String::new(),
             has_device: false,
@@ -143,22 +128,21 @@ impl Default for RecordOptions {
     }
 }
 
-/// One admitted extra channel: verified bytes, hash, ring.
+/// One admitted extra channel: object bytes, hash, ring.
 ///
 /// Lifecycle and copy channels admit identically shaped
-/// artifacts (verified object bytes, sha256, bound ring
-/// size) through the same static checks; the struct
+/// artifacts (object bytes, sha256, ring size); the struct
 /// keeps that accounting grouped while each channel's
 /// programs, ring map, and event semantics stay
 /// explicit at its own call site. `present` False
 /// carries empty artifacts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExtraChannel {
-    /// True when the channel was requested and verified.
+    /// True when the channel was requested.
     pub present: bool,
-    /// Verified object bytes.
+    /// Object bytes.
     pub elf: Vec<u8>,
-    /// Bound ring size.
+    /// Ring size.
     pub ring_bytes: i64,
     /// Object sha256.
     pub object_sha: String,
@@ -169,15 +153,15 @@ pub struct ExtraChannel {
 /// `ok` False carries an exit-3 `refusal`; otherwise
 /// `kind` is validated, candidate, or partial, `hook`
 /// is the selected tracepoint hook with a verified live
-/// layout, and `elf` is the verified object bytes (read
+/// layout, and `elf` is the built-in object bytes (read
 /// once, hashed and handed to the session unchanged).
 /// Bound decisions also carry the measured narrow
 /// identities (config/src, btf, format, image, image
 /// build-id); partial decisions leave them empty so the
 /// capture marks each one unavailable. `selected_caps`
 /// names the requested capabilities in order; a selected
-/// extra channel carries its verified object bytes, hash,
-/// and bound ring size in `lc`/`cp`, and never runs
+/// extra channel carries its object bytes, hash,
+/// and ring size in `lc`/`cp`, and never runs
 /// partial. `layout_evidence` carries one line per
 /// checked 0.1.2 layout item. Admitted decisions carry
 /// the probed
@@ -218,7 +202,7 @@ pub struct ScanDecision {
     pub off_force: i64,
     /// Probed dynamic-data floor.
     pub off_fixed_end: i64,
-    /// Verified object bytes.
+    /// Object bytes.
     pub elf: Vec<u8>,
     /// Tracepoint system.
     pub tp_system: String,
@@ -312,20 +296,16 @@ impl Default for ScanDecision {
     }
 }
 
-/// One admitted extra channel from its verified object.
-///
-/// The caller verified the object already (unwanted
-/// channels carry a default verification); presence
-/// follows the request, bytes follow presence.
-fn channel_state(want: bool, verified: &ExtraOut) -> ExtraChannel {
+/// One requested extra channel: its built-in object.
+fn channel_state(want: bool, elf: &[u8], channel: Channel) -> ExtraChannel {
     if !want {
         return ExtraChannel::default();
     }
     ExtraChannel {
         present: true,
-        elf: verified.elf.clone(),
-        ring_bytes: verified.ring,
-        object_sha: verified.sha.clone(),
+        elf: elf.to_vec(),
+        ring_bytes: i64::from(ring_bytes(channel)),
+        object_sha: sha256_hex(elf),
     }
 }
 
@@ -610,58 +590,6 @@ fn load_fail_channel(refusal: Option<&LoadRefusal>) -> i64 {
     refusal.map(|parsed| parsed.channel).unwrap_or(0)
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct ExtraOut {
-    ok: bool,
-    refusal: String,
-    elf: Vec<u8>,
-    sha: String,
-    ring: i64,
-}
-
-/// Static admission for one extra channel object.
-///
-/// Verifies every frozen tracing program in its section
-/// kind over the resolved bytes, and reads the channel
-/// ring size from BTF. Refusals name the channel word.
-fn verify_extra_object(
-    elf: &[u8],
-    word: &str,
-    ring_var: &str,
-    ring_word: &str,
-    wants: &[ProgWant],
-) -> ExtraOut {
-    let mut out = ExtraOut::default();
-    for want in wants {
-        let chk = verify_object_program(elf, &want.name, &want.section);
-        if !chk.ok {
-            out.refusal = format!("{word} object refused: {}", chk.message);
-            return out;
-        }
-    }
-    let maps = read_btf_maps_ring(elf, ring_var, ring_word);
-    if !maps.ok {
-        out.refusal = format!("{word} object refused: {}", maps.message);
-        return out;
-    }
-    if maps.ring_bytes > MAX_NARROW_RING_BYTES {
-        out.refusal = format!("{word} object ring too large");
-        return out;
-    }
-    if word == "cp" {
-        let fb = read_btf_copy_fb(elf);
-        if !fb.ok {
-            out.refusal = format!("{word} object refused: {}", fb.message);
-            return out;
-        }
-    }
-    out.ok = true;
-    out.elf = elf.to_vec();
-    out.sha = sha256_hex(elf);
-    out.ring = maps.ring_bytes;
-    out
-}
-
 /// Split a `system:event` hook name into C identifiers.
 fn split_site(name: &str) -> Option<(String, String)> {
     let raw = name.as_bytes();
@@ -730,25 +658,14 @@ impl Default for BindingOut {
 /// Full narrow binding of one doc against live identity.
 ///
 /// Release must equal the recorded revision, the note
-/// must parse, every live source must match, requested
-/// extra channels must bind their object bytes and ring
-/// sizes, and the live format bytes must equal the
-/// embedded text.
-#[allow(clippy::too_many_arguments)]
+/// must parse, every live source must match, and the
+/// live format bytes must equal the embedded text.
 fn check_binding(
     root: &str,
     release: &str,
     doc: &Profile,
     hook: &ProfileHook,
-    object_sha: &str,
-    ring_bytes: i64,
     format_bytes: &[u8],
-    lc_sha: &str,
-    lc_ring: i64,
-    cp_sha: &str,
-    cp_ring: i64,
-    want_lc: bool,
-    want_cp: bool,
 ) -> BindingOut {
     let mut out = BindingOut::default();
     if release != doc.identity.source.revision {
@@ -771,11 +688,6 @@ fn check_binding(
         value: sha256_hex(format_bytes),
         detail: String::new(),
     };
-    live.object = LiveValue {
-        state: "value".to_string(),
-        value: object_sha.to_string(),
-        detail: String::new(),
-    };
     live.image = read_live_bytes(
         root,
         &format!("/boot/vmlinuz-{release}"),
@@ -783,11 +695,6 @@ fn check_binding(
         MAX_NARROW_IMAGE_BYTES,
     );
     live.image_bid = read_live_bid(root);
-    live.ring = LiveValue {
-        state: "value".to_string(),
-        value: format!("{ring_bytes}"),
-        detail: String::new(),
-    };
     out.config = live.config.clone();
     out.config_src = live.config_src.clone();
     out.btf = live.btf.clone();
@@ -797,31 +704,6 @@ fn check_binding(
     let verdict = check_narrow(&bind, &live);
     if verdict.state != "bound" {
         out.reason = format!("{} {}", verdict.state, verdict.key);
-        return out;
-    }
-    live.lc_object = LiveValue {
-        state: "value".to_string(),
-        value: lc_sha.to_string(),
-        detail: String::new(),
-    };
-    live.lc_ring = LiveValue {
-        state: "value".to_string(),
-        value: format!("{lc_ring}"),
-        detail: String::new(),
-    };
-    live.cp_object = LiveValue {
-        state: "value".to_string(),
-        value: cp_sha.to_string(),
-        detail: String::new(),
-    };
-    live.cp_ring = LiveValue {
-        state: "value".to_string(),
-        value: format!("{cp_ring}"),
-        detail: String::new(),
-    };
-    let extra = check_narrow_extra(&bind, &live, want_lc, want_cp);
-    if extra.state != "bound" {
-        out.reason = format!("{} {}", extra.state, extra.key);
         return out;
     }
     if !hook.format_has {
@@ -1394,26 +1276,19 @@ fn explicit_ordinary_scope(profile_id: &str) -> Option<(&'static str, &'static s
 /// Static object failures refuse
 /// everywhere; identity failures fall through in scan
 /// mode only. Requested extra capabilities need a
-/// supported declaration, a resolvable object path, and
+/// supported declaration and
 /// full extended binding; they never fall back to
 /// partial. Reference docs without a usable narrow
 /// note take the live path instead: their tracing
 /// interfaces verify against the live host, and
 /// success admits a candidate carrying measured
 /// identities without exact binding.
-///
-/// Empty object paths resolve to the linked-in
-/// artifacts; only an explicit unreadable path refuses.
-#[allow(clippy::too_many_arguments)]
 pub fn decide_record(
     root: &str,
     kernel: &KernelInfo,
     profiles: &[Profile],
     explicit: &str,
     has_explicit: bool,
-    object_path: &str,
-    lc_object: &str,
-    cp_object: &str,
     want_caps: &str,
 ) -> ScanDecision {
     let mut out = ScanDecision::default();
@@ -1483,69 +1358,9 @@ pub fn decide_record(
             return refuse_scan("no profile covers this kernel".to_string());
         }
     }
-    if want_lc && lc_object.is_empty() && embedded_object("lifecycle").is_none() {
-        return refuse_scan("no object: pass --lc-object PATH".to_string());
-    }
-    if want_cp && cp_object.is_empty() && embedded_object("copy").is_none() {
-        return refuse_scan("no object: pass --cp-object PATH".to_string());
-    }
-    // The lifetimes object gates admission like the channel
-    // objects: a missing embedded object refuses binding
-    // case (i), never fails at load.
-    if want_lifetimes && embedded_object("lifetimes").is_none() {
-        return refuse_scan_code(
-            "no object: no lifetimes object available".to_string(),
-            LIFETIMES_PROFILE_NOT_ADMITTED,
-        );
-    }
-    // The dma object gates admission like the lifetimes
-    // object: a missing embedded object refuses binding,
-    // never fails at load.
-    if want_dma && embedded_object("dma").is_none() {
-        return refuse_scan_code(
-            "no object: no dma object available".to_string(),
-            DMA_PROFILE_NOT_ADMITTED,
-        );
-    }
-    let elf: Vec<u8> = match resolve_channel_object(object_path, "attempt") {
-        Ok(elf) => elf,
-        Err(_) => return refuse_scan("object unreadable".to_string()),
-    };
-    let accuse = verify_object(&elf, PROGRAM);
-    if !accuse.ok {
-        return refuse_scan(format!("object refused: {}", accuse.message));
-    }
-    let maps = read_btf_maps(&elf);
-    if !maps.ok {
-        return refuse_scan(format!("object refused: {}", maps.message));
-    }
-    let ring = maps.ring_bytes;
+    let elf = object::ATTEMPT.to_vec();
     let sha = sha256_hex(&elf);
-    if ring > MAX_NARROW_RING_BYTES {
-        return refuse_scan("object ring too large".to_string());
-    }
-    let mut lc = ExtraOut::default();
-    if want_lc {
-        let lc_elf = match resolve_channel_object(lc_object, "lifecycle") {
-            Ok(elf) => elf,
-            Err(_) => return refuse_scan("lc object unreadable".to_string()),
-        };
-        lc = verify_extra_object(&lc_elf, "lc", RING_LC_MAP, "lifecycle", &lc_progs());
-        if !lc.ok {
-            return refuse_scan(lc.refusal.clone());
-        }
-    }
-    let mut cp = ExtraOut::default();
-    if want_cp {
-        let cp_elf = match resolve_channel_object(cp_object, "copy") {
-            Ok(elf) => elf,
-            Err(_) => return refuse_scan("cp object unreadable".to_string()),
-        };
-        cp = verify_extra_object(&cp_elf, "cp", RING_CP_MAP, "copy", &cp_progs());
-        if !cp.ok {
-            return refuse_scan(cp.refusal.clone());
-        }
-    }
+    let ring = i64::from(ring_bytes(Channel::Attempt));
     let gate_reader = match open_evidence_reader(root) {
         Ok(reader) => reader,
         Err(e) => return refuse_gate_unreadable(e.to_string()),
@@ -1817,8 +1632,14 @@ pub fn decide_record(
             out.measured_image_bid = measured.image_bid;
             out.selected_caps = selected.clone();
             out.channels = vec![
-                ("lc".to_string(), channel_state(want_lc, &lc)),
-                ("cp".to_string(), channel_state(want_cp, &cp)),
+                (
+                    "lc".to_string(),
+                    channel_state(want_lc, object::LIFECYCLE, Channel::Lifecycle),
+                ),
+                (
+                    "cp".to_string(),
+                    channel_state(want_cp, object::COPY, Channel::Copy),
+                ),
             ];
             return out;
         }
@@ -1877,21 +1698,7 @@ pub fn decide_record(
         // closed with a hookless reason instead of running
         // against empty bytes.
         let bound = match admitted.as_ref() {
-            Some(a) => check_binding(
-                root,
-                &kernel.release,
-                &doc,
-                &a.hook,
-                &sha,
-                ring,
-                &a.raw,
-                &lc.sha,
-                lc.ring,
-                &cp.sha,
-                cp.ring,
-                want_lc,
-                want_cp,
-            ),
+            Some(a) => check_binding(root, &kernel.release, &doc, &a.hook, &a.raw),
             None => BindingOut {
                 ok: false,
                 reason: "hookless request cannot verify attempt bindings".to_string(),
@@ -1931,8 +1738,14 @@ pub fn decide_record(
         out.measured_image_bid = bound.image_bid;
         out.selected_caps = selected.clone();
         out.channels = vec![
-            ("lc".to_string(), channel_state(want_lc, &lc)),
-            ("cp".to_string(), channel_state(want_cp, &cp)),
+            (
+                "lc".to_string(),
+                channel_state(want_lc, object::LIFECYCLE, Channel::Lifecycle),
+            ),
+            (
+                "cp".to_string(),
+                channel_state(want_cp, object::COPY, Channel::Copy),
+            ),
         ];
         return out;
     }
@@ -2009,27 +1822,6 @@ pub fn decide_record(
     out.elf = elf.clone();
     out.selected_caps = selected.clone();
     out
-}
-
-/// Resolve one channel's object bytes: explicit path wins verbatim, else the linked-in artifact.
-///
-/// Shared by record admission and doctor load-check so both judge the
-/// same bytes under zero-config.
-pub(crate) fn resolve_channel_object(path: &str, kind: &str) -> Result<Vec<u8>, ()> {
-    if !path.is_empty() {
-        return read_host_file(path, "object", MAX_NARROW_OBJECT_BYTES).map_err(|_| ());
-    }
-    embedded_object(kind).map(|b| b.to_vec()).ok_or(())
-}
-
-/// Explicit object path verbatim, else the linked-in artifact.
-///
-/// `kind` is attempt, lifecycle, or copy. An explicit
-/// path wins unprobed; otherwise "" names the embedded
-/// object bytes the loader carries.
-pub fn resolve_object(explicit: &str) -> String {
-    let has_explicit = !explicit.is_empty();
-    discover_object("", explicit, has_explicit, "")
 }
 
 /// Live boot id when present and well-formed, else None.
@@ -2399,9 +2191,7 @@ fn collector_config(
 /// Run admission plus collection; return the raw outcome.
 ///
 /// `root` is the evidence root ("" for the live host) and
-/// `profiles_dir` holds `manifest.txt`. Absent
-/// object paths are discovered (explicit user input
-/// wins verbatim and is never root-joined). Pre-run
+/// `profiles_dir` holds `manifest.txt`. Pre-run
 /// refusals return exit 3 with an empty end reason and
 /// the diagnostic unprefixed; the caller adds its verb
 /// prefix. The collector runs only on approval, so
@@ -2458,9 +2248,6 @@ pub fn run_collector_with<W: WriterSource>(
     if let Some(refusal) = check_record_budget(opts.max_events_bytes) {
         return refusal;
     }
-    let object_path = resolve_object(&opts.object);
-    let lc_object = resolve_object(&opts.lc_object);
-    let cp_object = resolve_object(&opts.cp_object);
     let reader = match open_evidence_reader(root) {
         Ok(reader) => reader,
         Err(e) => {
@@ -2600,9 +2387,6 @@ pub fn run_collector_with<W: WriterSource>(
         &profiles,
         &opts.profile,
         opts.has_profile,
-        &object_path,
-        &lc_object,
-        &cp_object,
         &opts.capabilities,
     );
     if !decision.ok {
@@ -2761,41 +2545,15 @@ pub fn run_collector_with<W: WriterSource>(
     let mut collector = Collector::new(cfg);
     collector.set_workload(workload);
     let mut lifetimes = NativeLifetimes::new();
-    // Admission already verified the embedded object, so a
-    // failed setup here fails closed before any loader call,
-    // under the same binding code. The preflighted offset
-    // carries into the loader, which writes it verbatim.
-    if want_lifetimes && !lifetimes.setup_embedded() {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "no object: no lifetimes object available".to_string(),
-            fix: String::new(),
-            code: LIFETIMES_PROFILE_NOT_ADMITTED.to_string(),
-            unknown: false,
-            trusted: true,
-        };
+    if want_lifetimes {
+        lifetimes.setup_embedded();
     }
     if want_lifetimes && let Some(offset) = lifetimes_preflight_offset {
         lifetimes.set_preflighted_offset(offset);
     }
     let mut dma = NativeDma::new();
-    // Admission already verified the embedded object, so a
-    // failed setup here fails closed before any loader call,
-    // under the same binding code. The preflighted offsets
-    // carry into the loader, which writes them verbatim.
-    if want_dma && !dma.setup_embedded() {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "no object: no dma object available".to_string(),
-            fix: String::new(),
-            code: DMA_PROFILE_NOT_ADMITTED.to_string(),
-            unknown: false,
-            trusted: true,
-        };
+    if want_dma {
+        dma.setup_embedded();
     }
     dma.set_scope(dma_scope);
     if want_dma && let Some(offsets) = dma_preflight_offsets {
@@ -2960,8 +2718,8 @@ mod tests {
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
         is_load_errno_failure, lifetimes_pre_decision, lifetimes_runtime_decision,
         load_fail_channel, ownership_warning, parse_requested_caps, refusal_fix, render_provenance,
-        repair_warning_for, resolve_channel_object, resolve_explicit_doc, resolve_object,
-        run_collector_with, split_site, stamp_load_refusal_code,
+        repair_warning_for, resolve_explicit_doc, run_collector_with, split_site,
+        stamp_load_refusal_code,
     };
     use crate::bpf::session::{Channel, SessionError, format_failed_link, spec_for_program};
     use crate::capture::collector::EXIT_REFUSAL;
@@ -3135,9 +2893,6 @@ mod tests {
             &profiles,
             &fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json"),
             true,
-            &fixture("tests/fixtures/elf/ok.o"),
-            &fixture("tests/fixtures/elf/lc-ok.o"),
-            &fixture("tests/fixtures/elf/cp-ok.o"),
             "object-lifetimes",
         );
         assert!(!decision.ok, "live failure must refuse");
@@ -3167,9 +2922,6 @@ mod tests {
             &[doc],
             id,
             true,
-            &fixture("tests/fixtures/elf/ok.o"),
-            &fixture("tests/fixtures/elf/lc-ok.o"),
-            &fixture("tests/fixtures/elf/cp-ok.o"),
             "mapping-lifecycle",
         );
         assert_eq!(
@@ -3333,9 +3085,6 @@ mod tests {
             &profiles,
             "",
             false,
-            &fixture("tests/fixtures/elf/ok.o"),
-            &fixture("tests/fixtures/elf/lc-ok.o"),
-            &fixture("tests/fixtures/elf/cp-ok.o"),
             "mapping-lifecycle",
         );
         assert!(!decision.ok, "admission failures refuse");
@@ -3371,9 +3120,6 @@ mod tests {
             &profiles,
             "",
             false,
-            &fixture("tests/fixtures/elf/ok.o"),
-            &fixture("tests/fixtures/elf/lc-ok.o"),
-            &fixture("tests/fixtures/elf/cp-ok.o"),
             "mapping-lifecycle",
         );
         assert!(!decision.ok, "all pool docs gap");
@@ -3666,9 +3412,6 @@ mod tests {
             &profiles,
             &fixture("tests/fixtures/scan/profiles/valid-lc.json"),
             true,
-            &fixture("tests/fixtures/elf/ok.o"),
-            &fixture("tests/fixtures/elf/lc-ok.o"),
-            &fixture("tests/fixtures/elf/cp-ok.o"),
             "attempt-trace,mapping-lifecycle,copy-actual",
         );
         assert!(decision.ok, "{}", decision.refusal);
@@ -3710,9 +3453,6 @@ mod tests {
             &profiles,
             "no-such-profile",
             true,
-            &fixture("tests/fixtures/elf/ok.o"),
-            "",
-            "",
             "",
         );
         assert!(!decision.ok);
@@ -3729,9 +3469,6 @@ mod tests {
             &profiles,
             "",
             false,
-            &fixture("tests/fixtures/elf/ok.o"),
-            "",
-            "",
             "attempt-trace,nope",
         );
         assert!(!decision.ok);
@@ -3752,9 +3489,6 @@ mod tests {
                 std::slice::from_ref(&doc),
                 id,
                 true,
-                &fixture("tests/fixtures/elf/ok.o"),
-                "",
-                "",
                 want,
             );
             assert_eq!(decision.refusal_code, "dma_profile_not_admitted", "{want}");
@@ -3764,24 +3498,6 @@ mod tests {
                 "{want}"
             );
         }
-    }
-
-    #[test]
-    fn service_unreadable_object_refuses() {
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/ok"),
-            &scan_kernel(),
-            &profiles,
-            "",
-            false,
-            "/nonexistent/object.o",
-            "",
-            "",
-            "",
-        );
-        assert!(!decision.ok);
-        assert_eq!(decision.refusal, "object unreadable");
     }
 
     #[test]
@@ -3797,32 +3513,10 @@ mod tests {
             &profiles,
             "",
             false,
-            &fixture("tests/fixtures/elf/ok.o"),
-            "",
-            "",
             "",
         );
         assert!(!decision.ok);
         assert_eq!(decision.refusal, "no profile covers this kernel");
-    }
-
-    #[test]
-    fn service_missing_extra_object_refuses() {
-        // An explicit unreadable extra object names its channel.
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/ok"),
-            &scan_kernel(),
-            &profiles,
-            "",
-            false,
-            &fixture("tests/fixtures/elf/ok.o"),
-            "/nonexistent/lc.o",
-            "",
-            "attempt-trace,mapping-lifecycle",
-        );
-        assert!(!decision.ok);
-        assert_eq!(decision.refusal, "lc object unreadable");
     }
 
     #[test]
@@ -3857,29 +3551,6 @@ mod tests {
             ownership_warning(1000, 100),
             "memveil record: warning: cannot restore capture ownership to 1000:100\n"
         );
-    }
-
-    #[test]
-    fn resolve_object_explicit_verbatim() {
-        assert_eq!(resolve_object("/x/y.o"), "/x/y.o");
-        assert_eq!(resolve_object(""), "");
-    }
-
-    #[test]
-    fn resolve_channel_object_explicit_or_embedded() {
-        // Explicit bytes win verbatim; an empty path falls back to
-        // the embedded artifact; unknown kinds and missing files
-        // refuse. Admission and load-check share this rule.
-        for kind in ["attempt", "lifecycle", "copy"] {
-            let got = resolve_channel_object("", kind).expect("embedded bytes");
-            let want = crate::platform::runtime::embedded_object(kind).expect("embedded");
-            assert_eq!(got, want.to_vec());
-        }
-        assert!(resolve_channel_object("", "bogus").is_err());
-        assert!(resolve_channel_object("tests/fixtures/elf/no-such.o", "attempt").is_err());
-        let path = fixture("tests/fixtures/elf/ok.o");
-        let got = resolve_channel_object(&path, "attempt").expect("explicit bytes");
-        assert_eq!(got, std::fs::read(&path).expect("read fixture"));
     }
 
     #[test]
@@ -4008,9 +3679,6 @@ mod tests {
             &profiles,
             &fixture("tests/fixtures/scan/profiles/census-ref.json"),
             true,
-            "",
-            "",
-            "",
             "census",
         );
         assert!(decision.ok, "{}", decision.refusal);
@@ -4033,9 +3701,6 @@ mod tests {
             &profiles,
             &fixture("tests/fixtures/scan/profiles/mapping-ref.json"),
             true,
-            "",
-            "",
-            "",
             "mapping-inventory",
         );
         assert!(decision.ok, "{}", decision.refusal);
@@ -4058,9 +3723,6 @@ mod tests {
             &profiles,
             &fixture("tests/fixtures/scan/profiles/context-ref.json"),
             true,
-            "",
-            "",
-            "",
             "exposure-context",
         );
         assert!(decision.ok, "{}", decision.refusal);
@@ -4082,9 +3744,6 @@ mod tests {
             &profiles,
             &fixture("tests/fixtures/scan/profiles/ref.json"),
             true,
-            &fixture("tests/fixtures/elf/ok.o"),
-            "",
-            "",
             "attempt-trace",
         );
         assert!(!decision.ok);
@@ -4107,17 +3766,7 @@ mod tests {
         let kernel = scan_kernel();
         let root = fixture("tests/fixtures/scan/notracing");
         let decide = |docs: &[crate::platform::profiles::Profile], selector: &str, caps: &str| {
-            decide_record(
-                &root,
-                &kernel,
-                docs,
-                selector,
-                !selector.is_empty(),
-                "",
-                "",
-                "",
-                caps,
-            )
+            decide_record(&root, &kernel, docs, selector, !selector.is_empty(), caps)
         };
         let default = decide(std::slice::from_ref(&doc), "", "dma-paths");
         assert!(!default.ok);
@@ -4172,9 +3821,6 @@ mod tests {
                 std::slice::from_ref(doc),
                 if explicit { &doc.profile_id } else { "" },
                 explicit,
-                "",
-                "",
-                "",
                 cap,
             )
         };
@@ -4304,9 +3950,6 @@ mod tests {
                 docs,
                 "",
                 false,
-                "",
-                "",
-                "",
                 "census",
             )
         };
@@ -4334,9 +3977,6 @@ mod tests {
             &[packaged_snp_doc(), declares.clone()],
             "",
             false,
-            "",
-            "",
-            "",
             "census",
         );
         assert!(decision.ok, "{}", decision.refusal);
@@ -4354,9 +3994,6 @@ mod tests {
             &profiles,
             "",
             false,
-            "",
-            "",
-            "",
             "census",
         );
         assert!(decision.ok, "{}", decision.refusal);
@@ -4375,9 +4012,6 @@ mod tests {
             &profiles,
             "",
             false,
-            "",
-            "",
-            "",
             "mapping-inventory",
         );
         assert!(decision.ok, "{}", decision.refusal);
@@ -4399,9 +4033,6 @@ mod tests {
             &[doc],
             "",
             false,
-            "",
-            "",
-            "",
             "census",
         );
         assert!(!decision.ok);
@@ -4428,9 +4059,6 @@ mod tests {
             &[doc],
             "",
             false,
-            "",
-            "",
-            "",
             "mapping-inventory",
         );
         assert!(!decision.ok);
@@ -4453,9 +4081,6 @@ mod tests {
             &profiles,
             "",
             false,
-            "",
-            "",
-            "",
             "exposure-context",
         );
         assert!(decision.ok, "{}", decision.refusal);
@@ -4478,9 +4103,6 @@ mod tests {
             &[doc],
             "",
             false,
-            "",
-            "",
-            "",
             "exposure-context",
         );
         assert!(!decision.ok);

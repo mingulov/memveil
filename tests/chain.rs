@@ -145,7 +145,6 @@ fn capture_report_top_chain() {
 #[ignore = "needs root: tools/vm-root-tests runs it"]
 fn record_report_top_live_chain() {
     let root = repo_root();
-    let aya_obj = PathBuf::from(env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH"));
     let profiles = root.join("profiles");
     let work = workdir("live");
     let cap = work.join("cap");
@@ -156,8 +155,6 @@ fn record_report_top_live_chain() {
         "2",
         "--output",
         cap.to_str().expect("tmp path is UTF-8"),
-        "--object",
-        aya_obj.to_str().expect("object path is UTF-8"),
         "--profiles-dir",
         profiles.to_str().expect("profiles path is UTF-8"),
     ]);

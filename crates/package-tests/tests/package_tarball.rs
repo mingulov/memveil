@@ -2330,36 +2330,6 @@ fn unknown_profile_refused() {
 }
 
 #[test]
-fn absent_bpf_object_refused() {
-    let set = h::ensure_tarball();
-    let tmp = h::scratch("absent-object");
-    let missing = tmp.join("swiotlb_attempt.bpf.o");
-    let cap = tmp.join("cap");
-    let binary = set.bundle.join("bin").join("memveil");
-    let out = h::run(
-        binary.to_str().unwrap(),
-        &[
-            "record",
-            "--output",
-            cap.to_str().unwrap(),
-            "--object",
-            missing.to_str().unwrap(),
-            "--duration",
-            "1",
-        ],
-        Some(&tmp),
-    );
-    assert_eq!(
-        out.status.code(),
-        Some(3),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(String::from_utf8_lossy(&out.stderr).contains("object unreadable"));
-    assert!(!cap.exists(), "refused record left a capture dir");
-}
-
-#[test]
 fn bare_env_record_passes_discovery() {
     let set = h::ensure_tarball();
     let tmp = h::scratch("bare-env");
@@ -2380,9 +2350,7 @@ fn bare_env_record_passes_discovery() {
         .output()
         .expect("run record");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    for missing in ["no object", "missing --object"] {
-        assert!(!stderr.contains(missing), "{stderr}");
-    }
+    assert!(!stderr.contains("cannot load profiles"), "{stderr}");
     assert!(
         out.status.code() == Some(0) || out.status.code() == Some(3),
         "{stderr}"

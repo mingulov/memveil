@@ -144,9 +144,8 @@ fn attach_trigger(ebpf: &mut aya::Ebpf) -> Result<(), String> {
 /// Run the trial once and return what it saw.
 pub fn observe() -> Result<Observation, String> {
     use aya::maps::Array;
-    let bytes = crate::platform::runtime::embedded_object("loss-check")
-        .ok_or_else(|| "no check object".to_string())?;
-    let mut ebpf = aya::Ebpf::load(bytes).map_err(|e| format!("load: {e}"))?;
+    let mut ebpf = aya::Ebpf::load(crate::platform::runtime::object::LOSS_CHECK)
+        .map_err(|e| format!("load: {e}"))?;
     let victim_fd = attach_victim(&mut ebpf)?;
     attach_trigger(&mut ebpf)?;
     // SAFETY: gettid and getpid have no preconditions.

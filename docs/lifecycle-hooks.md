@@ -42,23 +42,20 @@ sudo memveil record --output DIR \
 
 `--capability` takes a comma-separated list without spaces (the default is
 `attempt-trace`, which `mapping-lifecycle` and `copy-actual` include).
-`--lc-object` and `--cp-object` load other program files instead of the ones
-inside the binary. The profile must declare each requested capability
+The profile must declare each requested capability
 `supported` or `candidate` with all its hooks; `census`, `mapping-inventory` and
 `exposure-context` attach no hook and need no declaration. Every hook of a
 capability must be named with its function, attach point and signature:
 `mapping-lifecycle` needs the map exit, the entry and exit of `swiotlb_map`, the
 unmap entry and the release entry; `copy-actual` needs the two sync entries and
-the bounce entry. A profile with a recorded hash of a program file or a ring
-size (`lc_object`, `lc_ring_bytes`, `cp_object`, `cp_ring_bytes`) also needs
-that hash or size to match.
+the bounce entry.
 
 A source that cannot be used refuses the whole recording with exit 3 and names
 the capability, for example
 `capability mapping-lifecycle unsupported by <profile-id>` (the named profile,
 or one that marks it `unsupported`),
 `capability dma-paths unsupported: no usable profile for this guest declares it`,
-`binding failed: mismatch lc_object` or `live check failed: ...`. A requested
+`binding failed: mismatch btf` or `live check failed: ...`. A requested
 source is never recorded without its checks.
 
 ## Signatures

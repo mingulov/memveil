@@ -2927,7 +2927,7 @@ fn live_calls_after_the_close_are_no_gap() {
     // Exits and unmatched exits after one share under this control block.
     let after = |end_ns, open| {
         let mut kernel = NativeLifetimes::new();
-        assert!(kernel.setup_embedded());
+        kernel.setup_embedded();
         let control = |end_ns, open| encode_lifetimes_control(1, 1, end_ns, open, true);
         assert!(kernel.prepare(&control(0, false)).ok && kernel.attach().ok);
         assert!(kernel.control(&control(0, true)).ok);
@@ -2954,7 +2954,7 @@ fn live_calls_after_the_close_are_no_gap() {
 fn live_shares_name_the_witness_module() {
     let record = |tag, commands, unload| {
         let mut kernel = NativeLifetimes::new();
-        assert!(kernel.setup_embedded());
+        kernel.setup_embedded();
         let mut witness = Witness {
             commands,
             unload,

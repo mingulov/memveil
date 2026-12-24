@@ -122,18 +122,22 @@ pub fn shared_identity_maps() -> Vec<MapSpec> {
     ]
 }
 
-/// Bytes of the shared identity maps, by the lower-bound rule the map
-/// budget uses: a run loading both objects allocates them once.
-pub fn shared_identity_bytes() -> i64 {
-    let round8 = |n: u32| (i64::from(n) + 7) / 8 * 8;
-    shared_identity_maps()
+/// Size of one channel's ring.
+pub fn ring_bytes(channel: Channel) -> u32 {
+    expected_maps(channel)
         .iter()
-        .map(|m| {
-            let entry = match m.map_type {
-                BPF_MAP_TYPE_ARRAY => round8(m.value_size),
-                _ => round8(m.key_size) + round8(m.value_size),
-            };
-            i64::from(m.max_entries) * entry
+        .find(|row| row.map_type == BPF_MAP_TYPE_RINGBUF)
+        .map_or(0, |row| row.max_entries)
+}
+
+/// Lower bound of the memory these maps take, for the memory budget.
+pub fn map_bytes(maps: &[MapSpec]) -> i64 {
+    let round8 = |n: u32| (i64::from(n) + 7) / 8 * 8;
+    maps.iter()
+        .map(|m| match m.map_type {
+            BPF_MAP_TYPE_RINGBUF => i64::from(m.max_entries),
+            BPF_MAP_TYPE_ARRAY => i64::from(m.max_entries) * round8(m.value_size),
+            _ => i64::from(m.max_entries) * (round8(m.key_size) + round8(m.value_size)),
         })
         .sum()
 }
@@ -176,13 +180,6 @@ fn check_loaded_against(expected: &[MapSpec], actual: &[MapSpec]) -> Result<(), 
         }
     }
     Ok(())
-}
-
-/// True when an object declares the shared identity maps.
-pub fn has_identity_maps(actual: &[MapSpec]) -> bool {
-    shared_identity_maps()
-        .iter()
-        .all(|want| actual.iter().any(|got| got.name == want.name))
 }
 
 /// Load-time map gate: every expected map present, no unexpected maps,

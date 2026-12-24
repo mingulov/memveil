@@ -16,10 +16,8 @@ import subprocess
 import tempfile
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO = os.path.dirname(TESTS)
 from support.program import PROGRAM
 BIN = PROGRAM
-ELF = os.path.join(REPO, "tests", "fixtures", "elf", "ok.o")
 
 
 def check(name, cond, detail=""):
@@ -64,8 +62,7 @@ def test_a_bad_output_path_changes_nothing():
              os.path.join("rodir", "child")]
     for case in cases:
         target = case if os.path.isabs(case) else os.path.join(tmp, case)
-        p = subprocess.run([BIN, "record", "--output", target,
-                            "--object", ELF],
+        p = subprocess.run([BIN, "record", "--output", target],
                            capture_output=True, text=True, cwd=tmp)
         name = case.replace(os.sep, "_")
         check("refuse-%s" % name, p.returncode in (2, 3),
