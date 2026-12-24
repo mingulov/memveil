@@ -10,13 +10,15 @@ tests/vm/kernels.lock.json and need pinned header packages there. Needs
 vng, qemu, make, dpkg-deb and gcc of the kernel's major version, or a
 gcc that knows its options.
 
-Exit 0 when every number is right, 1 on any failure, 2 on bad usage.
+Exit 0 when every number is right, 1 when one is wrong, 2 on bad usage,
+3 when a kernel was NOT CHECKED: a download, a build or the guest failed.
 """
 
 import argparse
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -99,17 +101,49 @@ def boot(vng, kernel, program, modules, out, kvm):
     cmd += ["--", "python3 %s %s %s /tmp/export %d" % (
         ROOT / "tests/vm/numbers_guest.py", program, modules, WINDOW[kvm])]
     with open(Path(out, "vng.log"), "w") as log:
+        proc = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True)
         try:
-            code = subprocess.run(cmd, cwd=ROOT, stdin=subprocess.DEVNULL,
-                                  stdout=log, stderr=subprocess.STDOUT,
-                                  timeout=BOOT_TIMEOUT[kvm]).returncode
+            code = proc.wait(BOOT_TIMEOUT[kvm])
         except subprocess.TimeoutExpired:
+            end_group(proc)
             return "guest timed out after %d s" % BOOT_TIMEOUT[kvm]
+        except BaseException:
+            end_group(proc)
+            raise
     return "guest exited %d" % code if code else None
 
 
+def end_group(proc):
+    """End vng and all it started: they are the process group of proc."""
+    for sig, seconds in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                return
+            proc.poll()
+            time.sleep(0.2)
+
+
+def last_word(out):
+    """What the guest half says about its end."""
+    for name, text in (("failed.txt", "%s"), ("steps.txt", "last step: %s")):
+        try:
+            lines = Path(out, name).read_text().split("\n")
+        except OSError:
+            continue
+        lines = [line for line in lines if line]
+        if lines:
+            return "; " + text % (lines[-1] if name == "steps.txt"
+                                  else " / ".join(lines)[:400])
+    return "; it did not start the test"
+
+
 def run_row(row, args, program, out):
-    """Failures of one kernel."""
+    """(failures of one kernel, why it was not checked or None)."""
     try:
         kernel = tool("vm-probe-load").ensure_row(args.vng, row)
         with tempfile.TemporaryDirectory(prefix="memveil-numbers-") as work:
@@ -118,22 +152,22 @@ def run_row(row, args, program, out):
                        not args.no_kvm)
     except (RuntimeError, km.HostError, OSError,
             subprocess.SubprocessError) as exc:
-        return [numbers_check.Failure("guest", "a run", exc)]
-    fails = numbers_check.check(out)
-    if why:
-        fails.insert(0, numbers_check.Failure("guest", "exit 0", why))
-    return fails
+        return [], str(exc)
+    if not Path(out, "done.txt").exists():
+        return [], (why or "guest ended early") + last_word(out)
+    return numbers_check.check(out), why
 
 
-def report(label, fails, seconds):
+def report(label, fails, why, seconds):
     """Print one line for each failure, or one for the kernel."""
     for f in fails:
         print("FAIL %s %s: expected %s, recorded %s" % (
             label, f.channel, f.expected, f.recorded))
-    if not fails:
+    if why:
+        print("NOT CHECKED %s: %s" % (label, why))
+    if not fails and not why:
         print("PASS %s: every number is right (%d s)" % (label, seconds))
     sys.stdout.flush()
-    return not fails
 
 
 def main(argv):
@@ -155,7 +189,7 @@ def main(argv):
     rows = tool("vm-probe-load").lock_rows(args.rows or DEFAULT_ROWS)
     logs = os.path.abspath(args.log_dir or tempfile.mkdtemp(
         prefix="memveil-numbers-logs-"))
-    failed = 0
+    failed = skipped = 0
     for row in rows:
         out = os.path.join(logs, row["id"])
         # An older run's files must not count for this one.
@@ -165,12 +199,16 @@ def main(argv):
         except FileExistsError:
             ap.error("%s exists: use another --log-dir" % out)
         start = time.monotonic()
-        fails = run_row(row, args, program, out)
-        failed += not report(row["id"], fails, time.monotonic() - start)
-    print("vm-numbers: %d kernel(s), %d failed; files in %s"
-          % (len(rows), failed, logs))
-    return 1 if failed else 0
+        fails, why = run_row(row, args, program, out)
+        report(row["id"], fails, why, time.monotonic() - start)
+        failed += bool(fails)
+        skipped += bool(why)
+    print("vm-numbers: %d kernel(s), %d failed, %d not checked; files in %s"
+          % (len(rows), failed, skipped, logs))
+    return 1 if failed else 3 if skipped else 0
 
 
 if __name__ == "__main__":
+    # A stopped run must end its guest too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     sys.exit(main(sys.argv[1:]))

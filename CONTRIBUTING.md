@@ -54,6 +54,18 @@ size, and its numbers must equal the logs of two test
 modules and the kernel's own trace histograms. It needs
 the tools of `tools/vm-probe-load` and a C compiler. CI
 runs it with the packaged program.
+It does not cover the pool rows and samples, the times
+and percentiles of lifetimes, the rows of open and live
+mappings, `allocation_byte_microseconds`, or the virtio
+queue records. `NOT CHECKED`
+(exit code 3) means that a download, a build or the
+guest failed, not that a number is wrong.
+A change to the check itself must still fail the released
+0.6.0 program, with `tools/vm-numbers --program FILE`: on
+both kernels for wrong list sizes, for mappings counted
+twice (`successful_allocations`, `mapped_bytes_total`) and
+for device copies shown as 0, and on the newest one also
+for `copy_private_pool_bytes`.
 
 A change to the direct-map sweep also needs
 `tools/vm-sweep`: it runs a live sweep in a guest,
