@@ -538,6 +538,7 @@ fn live_lifecycle_and_copy_wait_for_the_gate() {
 }
 
 #[test]
+#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn live_negative_corrupt_attempt_table() {
     let bytes = channel_bytes(Channel::Attempt);
     let mut session = Session::open(&bytes, "mv_attempts").expect("open");

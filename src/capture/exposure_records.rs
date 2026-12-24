@@ -3122,16 +3122,14 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
         Some(JsonValue::Str(version)) => version.clone(),
         _ => return Err(SealError::new("schema_version", "expected string")),
     };
-    let (terminal_status, terminal_loss) = (|| {
-        let JsonValue::Object(quality) = find_field(session, "quality")? else {
-            return None;
-        };
-        let JsonValue::Object(terminal) = find_field(quality, "terminal")? else {
-            return None;
-        };
-        terminal_read_in(terminal).ok()
-    })()
-    .ok_or_else(|| SealError::new("terminal", "expected status"))?;
+    let quality = find_field(session, "quality");
+    let Some(JsonValue::Object(terminal)) = quality.and_then(|quality| match quality {
+        JsonValue::Object(block) => find_field(block, "terminal"),
+        _ => None,
+    }) else {
+        return Err(SealError::new("terminal", "expected status"));
+    };
+    let (terminal_status, terminal_loss) = terminal_read_in(terminal)?;
     let finalized = match find_field(session, "capture").and_then(|capture| match capture {
         JsonValue::Object(block) => find_field(block, "finalized"),
         _ => None,
