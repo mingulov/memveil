@@ -17,6 +17,7 @@ Exit 0 when every kernel passes, 1 on any failure, 2 on bad usage.
 """
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -90,8 +91,8 @@ def lock_rows(ids):
 
 
 def drop_partial_download(base):
-    """vng takes a file that exists for a complete one: remove what
-    makes it skip a package or the whole download."""
+    """Drop the whole download of this version before the next try: vng
+    takes a file that exists for a complete one."""
     for path in (*Path(base).glob("*.deb"), *Path(base).glob("boot/vmlinuz*")):
         path.unlink()
 
@@ -100,6 +101,16 @@ def ensure_row(vng, row):
     """Download one archive row if needed, check its hashes, and
     return the verified kernel image path (booted by path, so vng
     never resolves the version tag again)."""
+    base = km.cache_base(os.path.expanduser("~"), row["source"]["vng_version"])
+    os.makedirs(os.path.dirname(base), exist_ok=True)
+    # Two runs must not delete each other's files.
+    with open(base + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return fetch_row(vng, row)
+
+
+def fetch_row(vng, row):
+    """ensure_row under the lock of the version."""
     home = os.path.expanduser("~")
     ok, why, _ = km.verify_entry_cache(home, row)
     base = km.cache_base(home, row["source"]["vng_version"])
@@ -145,7 +156,8 @@ def boot(vng, kernel, binary, kvm=True, verbose=False):
 
 def main(argv):
     ap = argparse.ArgumentParser(
-        description="Load every probe program on several kernels.")
+        description="Load every probe program on several kernels.",
+        epilog="Row 5.15 is expected to be refused.")
     ap.add_argument("rows", nargs="*",
                     help="lock row ids (default: %s)"
                     % " ".join(DEFAULT_ROWS))
