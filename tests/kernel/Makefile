@@ -4,7 +4,6 @@
 # that of the guest. This makefile never installs or loads the module.
 
 obj-m += memveil_dma_oracle.o
-obj-m += memveil_region_oracle.o
 obj-m += memveil_shared_witness.o
 obj-m += memveil_sg_oracle.o
 
