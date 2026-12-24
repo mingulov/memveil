@@ -65,7 +65,8 @@ size, and its numbers must equal the logs of two test
 modules and the kernel's own trace histograms. Then it
 gets more traffic than it can store: the stored records
 and those that the report calls lost must be all that
-the kernel counted. Further recordings hold a mapping
+the kernel counted, and the program may use at most
+256 MiB of memory. Further recordings hold a mapping
 older than they are and one that fails, copies that the
 kernel cuts short, and a mapping still open at the end;
 or they run under `memveil top`, whose numbers of the
