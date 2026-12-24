@@ -9,7 +9,7 @@ use crate::render::markdown::render_markdown;
 use crate::render::text::{render_compact, render_text};
 
 const BOUNCE: &str = "tests/fixtures/lifecycle/mapping-levels";
-const DMA_ONLY: &str = "examples/ordinary-dma-synthetic";
+const DMA_ONLY: &str = "tests/fixtures/ordinary-dma-synthetic";
 
 /// The report of a fixture whose session was changed first.
 fn report(fixture: &str, change: impl Fn(&mut Session)) -> Report {

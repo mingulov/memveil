@@ -16,9 +16,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const FROZEN_VERBS: [&str; 10] = [
-    "shared", "record", "report", "compare", "profile", "activity", "top", "doctor", "help",
-    "version",
+const FROZEN_VERBS: [&str; 8] = [
+    "shared", "record", "report", "activity", "top", "doctor", "help", "version",
 ];
 const FROZEN_TOP_FLAGS: [&str; 3] = ["--help", "--version", "-h"];
 /// Long flags top --help names outside the top-level surface:
@@ -28,7 +27,7 @@ const FROZEN_TOP_FLAGS: [&str; 3] = ["--help", "--version", "-h"];
 /// binds FROZEN_TOP_FLAGS alone); they are pinned here so a
 /// typo'd example token fails naming it.
 const FROZEN_TOP_EXAMPLE_FLAGS: [&str; 3] = ["--output", "--duration", "--strict"];
-const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
+const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
     (
         "shared",
         &[
@@ -74,39 +73,6 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
             "--max-session-bytes",
             "--since",
             "--strict",
-            "-h",
-        ],
-    ),
-    (
-        "compare",
-        &[
-            "--explain",
-            "--format",
-            "--help",
-            "--left-epoch",
-            "--left-role",
-            "--left-workload",
-            "--metric",
-            "--right-epoch",
-            "--right-role",
-            "--right-workload",
-            "--show-samples",
-            "-h",
-        ],
-    ),
-    (
-        "profile",
-        &[
-            "--completed-bytes",
-            "--context",
-            "--epoch",
-            "--format",
-            "--help",
-            "--input-class",
-            "--metric",
-            "--output",
-            "--vary",
-            "--workload",
             "-h",
         ],
     ),
@@ -164,16 +130,13 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
         ],
     ),
 ];
-const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 5] = [
+const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 3] = [
     ("shared", &["text", "json"]),
     ("report", &["text", "json", "markdown"]),
-    ("compare", &["text", "json"]),
-    ("profile", &["text", "json"]),
     ("activity", &["text", "json"]),
 ];
-const FROZEN_NOVALUE_FLAGS: [&str; 12] = [
+const FROZEN_NOVALUE_FLAGS: [&str; 10] = [
     "--assessment",
-    "--explain",
     "--help",
     "--allow-partial",
     "--full",
@@ -181,13 +144,10 @@ const FROZEN_NOVALUE_FLAGS: [&str; 12] = [
     "--load-check",
     "--strict",
     "-h",
-    "--show-samples",
     "--no-wait",
     "--pool-windows",
 ];
-const MAN_VERBS: [&str; 8] = [
-    "shared", "record", "report", "compare", "profile", "activity", "top", "doctor",
-];
+const MAN_VERBS: [&str; 6] = ["shared", "record", "report", "activity", "top", "doctor"];
 
 fn frozen_flags(verb: &str) -> &'static [&'static str] {
     FROZEN_FLAGS

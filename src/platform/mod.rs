@@ -22,7 +22,6 @@ pub mod reader;
 pub mod runtime;
 pub mod signal;
 pub mod stdout;
-pub mod strict_json;
 pub mod tracefs;
 
 #[cfg(test)]

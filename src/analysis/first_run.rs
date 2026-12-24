@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! First-run questions over the already checked native report. These rows
 //! do not turn local consistency into producer authenticity.
-use super::profile_copy::{CopyReadout, CopyRefusal};
+use super::copy_replay::{CopyReadout, CopyRefusal};
 use super::shared_total::{NOT_COUNTED, NOT_COUNTED_ELSEWHERE, next_step, shared_total};
 use super::sharing;
 use super::sharing::SharerGroup;

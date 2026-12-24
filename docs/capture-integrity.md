@@ -4,8 +4,8 @@
 A recording is a directory. `events.ndjson` holds one record per line and
 `session.json` describes the run. `session.json` also stores a SHA-256 checksum
 of the event file, the number of lines and the number of records of each kind.
-`report`, `top` and `compare` check these while they read, and refuse a
-directory that does not match or that lacks them.
+`report` and `top` check these while they read, and refuse a directory that
+does not match or that lacks them.
 
 This finds damage and simple edits. It is not a signature: whoever can change
 the events can also write a new checksum. This page says what is checked, which

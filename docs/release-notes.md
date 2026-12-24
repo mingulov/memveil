@@ -38,6 +38,10 @@ Not released yet.
 | `report --format conversion-timing` | [`memveil shared`](shared.md) says when shared pages were returned |
 | `report --format virtio-hook-mix` | The counts by hook stay in `session.json`, in `exposure.baseline_samples` |
 | `report --format source-quality` and `--source`, `--source-profile`, `--require-channels` | `observations.sources` in `report --format json` has the quality of each source |
+| `compare`, with the roles, workload names and epochs that it asked for | `memveil report --since OLD NEW` [says what changed](comparison-context.md), and `shared --since OLD` records and says it. For one number, two JSON reports and `jq` |
+| `profile save` and `profile compare`, stored references, and the declared context (`--context`, `--vary`, `--completed-bytes`, `--input-class`) | Keep the directory of the earlier recording and give it to `--since`. Write your settings down yourself |
+| The page about behavior profiles | [Compare two recordings](comparison-context.md) |
+| The made-up examples `ordinary-dma-synthetic`, `observations-compare` and `copy-profile-050` | `examples/real-capture` and `examples/lifecycle-copy`, recorded on a kernel |
 
 ## 0.6.1 - Corrected disks and numbers, and Linux 7.3 and 7.4
 
@@ -51,7 +55,7 @@ in its reports are too high or too low.
 - **Look at your disks again:** run `sudo memveil shared`.
 - **Make ordinary recordings again,** or keep the 0.6.0 program to read the old
   ones. See [which recordings still open](#which-recordings-still-open).
-- **Save references again** that `memveil profile save` made from an ordinary
+- **Save references again** that `profile save` made from an ordinary
   recording.
 - **Compare numbers that you noted** with the table
   [below](#numbers-that-were-wrong).
@@ -338,7 +342,7 @@ This research preview lets you save and compare local workload references.
 For a first experiment, download `memveil-0.5.0-linux-x86_64-musl.tar.gz`
 and follow [the first-run guide](https://github.com/mingulov/memveil/blob/v0.5.0/docs/first-run.md).
 Live collection on SNP, TDX and Hyper-V confidential VMs remains unqualified.
-Start with [Compare an owned workload](behavior-profile.md). You can save a
+Start with "Compare an owned workload". You can save a
 reusable local reference, compare an update, and see an actionable reason
 instead of a misleading zero when the source or metric is missing. Specify
 which quality channels matter independently of whole-report strict mode.

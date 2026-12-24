@@ -25,7 +25,7 @@ use underscores in the stem.
 import os
 import sys
 
-FROZEN_VERBS = ("shared", "record", "report", "compare", "profile", "activity",
+FROZEN_VERBS = ("shared", "record", "report", "activity",
                 "top", "doctor", "help", "version")
 FROZEN_TOP_FLAGS = ("--help", "--version", "-h")
 FROZEN_FLAGS = {
@@ -40,10 +40,6 @@ FROZEN_FLAGS = {
                "--long-lived-after", "--max-events-bytes",
                "--max-line-bytes", "--max-session-bytes",
                "--since", "--strict", "-h"),
-    "compare": ("--explain", "--format", "--help", "--left-epoch", "--left-role",
-                "--left-workload", "--metric", "--right-epoch",
-                "--right-role", "--right-workload", "--show-samples", "-h"),
-    "profile": ("--completed-bytes", "--context", "--epoch", "--format", "--help", "--input-class", "--metric", "--output", "--vary", "--workload", "-h"),
     "activity": ("--allow-partial", "--bins", "--format", "--help",
                  "--pool-windows", "-h"),
     "top": ("--allow-partial", "--capability",
@@ -61,13 +57,10 @@ FROZEN_FLAGS = {
 FROZEN_FORMAT_VALUES = {
     "shared": ("text", "json"),
     "report": ("text", "json", "markdown"),
-    "compare": ("text", "json"),
-    "profile": ("text", "json"),
     "activity": ("text", "json"),
 }
-FROZEN_NOVALUE_FLAGS = ("--assessment", "--explain", "--help", "--allow-partial", "--full",
+FROZEN_NOVALUE_FLAGS = ("--assessment", "--help", "--allow-partial", "--full",
                           "--json", "--load-check", "--strict",
-                          "--show-samples",
                           "--no-wait", "--pool-windows", "-h")
 
 # One-line zsh descriptions; flag presence (not these words)
@@ -79,30 +72,21 @@ _ZSH_DESC = {
     "--allow-partial": "drop a truncated final record",
     "--bins": "number of equal time bins",
     "--capability": "extra channel ids",
-    "--completed-bytes": "caller-declared completed logical bytes",
-    "--context": "caller-declared experiment context KEY=ID (repeatable)",
     "--compare-at": "compare file order and event time at this replay cut",
     "--cp-object": "copy channel object",
     "--device": "device rows to show",
     "--duration": "capture seconds",
-    "--epoch": "caller-asserted epoch",
-    "--explain": "explain comparison and next checks",
     "--format": "output format",
     "--full": "full report per refresh",
     "--help": "show help",
-    "--input-class": "caller-declared input class",
     "--interval": "refresh interval",
     "--json": "print the JSON report",
     "--lc-object": "lifecycle channel object",
-    "--left-epoch": "left epoch",
-    "--left-role": "left logical role",
-    "--left-workload": "left workload id",
     "--load-check": "load objects without attaching",
     "--long-lived-after": "long-lived finding age",
     "--max-events-bytes": "total work cap",
     "--max-line-bytes": "per-record cap",
     "--max-session-bytes": "session file cap",
-    "--metric": "metric id to compare",
     "--no-wait": "skip replay refresh waits",
     "--object": "attempt channel object",
     "--observe-after-ms": "requested observation time after the workload receipt",
@@ -111,14 +95,8 @@ _ZSH_DESC = {
     "--profile": "profile id or path",
     "--profiles-dir": "profiles directory",
     "--refresh-range": "capture-relative replay refresh range",
-    "--right-epoch": "right epoch",
-    "--right-role": "right logical role",
-    "--right-workload": "right workload id",
-    "--show-samples": "include independently retained sample counts",
     "--since": "earlier capture directory",
     "--strict": "exit 4 unless complete",
-    "--vary": "caller-declared changed factor",
-    "--workload": "caller-asserted workload name",
 }
 
 

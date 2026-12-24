@@ -7,10 +7,9 @@
 
 pub mod attempts;
 pub(crate) mod changes;
+pub mod copy_replay;
 pub mod diagnostics;
 pub mod engine;
-#[allow(dead_code)] // tests reach parts of it that the program does not
-pub mod exposure_compare;
 pub mod exposure_context;
 pub mod exposure_mappings;
 pub(crate) mod exposure_timeline;
@@ -20,7 +19,6 @@ pub mod mappings;
 pub mod metrics;
 pub(crate) mod pool_windows;
 pub mod pools;
-pub mod profile_copy;
 pub(crate) mod shared_total;
 pub(crate) mod sharing;
 

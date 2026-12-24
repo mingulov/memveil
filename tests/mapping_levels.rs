@@ -12,7 +12,7 @@ use std::process::Command;
 
 const KNOWN: &str = "tests/fixtures/lifecycle/mapping-levels";
 const UNKNOWN: &str = "tests/fixtures/lifecycle/mapping-levels-unknown-size";
-const DMA_ONLY: &str = "examples/ordinary-dma-synthetic";
+const DMA_ONLY: &str = "tests/fixtures/ordinary-dma-synthetic";
 
 /// Command output in its present form, for text and JSON checks.
 fn run(args: &[&str]) -> String {

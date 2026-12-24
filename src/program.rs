@@ -3,9 +3,7 @@
 
 use crate::ENGINE_VERSION;
 use crate::capture::collector::EXIT_REFUSAL;
-use crate::cli::compare::{compare_usage, run_compare_os};
 use crate::cli::doctor::{doctor_usage, run_doctor_os};
-use crate::cli::profile::{profile_usage, run_profile_os};
 use crate::cli::record::{record_usage, run_record};
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, report_usage, run_report_os, write_stderr,
@@ -23,15 +21,13 @@ use std::process::ExitCode;
 /// Usage text for the memveil program.
 fn top_usage() -> String {
     concat!(
-        "usage: memveil <shared|record|report|compare|profile|activity|top|doctor|help|version> [args]\n",
+        "usage: memveil <shared|record|report|activity|top|doctor|help|version> [args]\n",
         "\n",
         "Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:\n",
         "  shared        show what memory the host can read, on one screen\n",
         "  doctor        check which observations are available (passive by default)\n",
         "  record        capture selected guest activity (root for eBPF tracing)\n",
         "  report        inspect a capture offline\n",
-        "  compare       compare compatible measurements across two captures\n",
-        "  profile       save and compare a local workload reference\n",
         "  activity      find bounce and copy bursts, including between pool samples\n",
         "  top           watch live, or replay a capture over time\n",
         "Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND\n",
@@ -121,8 +117,7 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
         // top-level text.
         if let Some(second) = raw.get(1).and_then(|w| w.to_str()) {
             match second {
-                "shared" | "record" | "report" | "compare" | "profile" | "activity" | "top"
-                | "doctor" => {
+                "shared" | "record" | "report" | "activity" | "top" | "doctor" => {
                     return Dispatch::VerbHelp {
                         verb: second.to_string(),
                     };
@@ -143,13 +138,7 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
     if verb == "--embedded-manifest" {
         return Dispatch::EmbeddedManifest;
     }
-    if verb == "report"
-        || verb == "doctor"
-        || verb == "compare"
-        || verb == "profile"
-        || verb == "activity"
-        || verb == "shared"
-    {
+    if verb == "report" || verb == "doctor" || verb == "activity" || verb == "shared" {
         return Dispatch::RunOs {
             verb: verb.to_string(),
             rest: raw[1..].to_vec(),
@@ -217,8 +206,6 @@ pub fn main() -> ExitCode {
                 "shared" => shared_usage(),
                 "record" => record_usage(),
                 "report" => report_usage(),
-                "compare" => compare_usage(),
-                "profile" => profile_usage(),
                 "activity" => crate::cli::activity::usage(),
                 "top" => top_verb_usage(),
                 _ => doctor_usage(),
@@ -254,10 +241,6 @@ pub fn main() -> ExitCode {
                 run_shared_os(&rest)
             } else if verb == "activity" {
                 crate::cli::activity::run_os(&rest)
-            } else if verb == "profile" {
-                run_profile_os(&rest)
-            } else if verb == "compare" {
-                run_compare_os(&rest)
             } else {
                 run_report_os(&rest)
             };
@@ -358,7 +341,7 @@ mod tests {
         // `help <verb>` prints that verb's usage; unknown and
         // undecodable second words keep the top-level text, and
         // extra words past the verb are ignored.
-        for verb in ["record", "report", "compare", "activity", "top", "doctor"] {
+        for verb in ["record", "report", "activity", "top", "doctor"] {
             for flag in [b"help".as_slice(), b"--help", b"-h"] {
                 match dispatch(&os(&[flag, verb.as_bytes()])) {
                     Dispatch::VerbHelp { verb: v } => assert_eq!(v, verb),

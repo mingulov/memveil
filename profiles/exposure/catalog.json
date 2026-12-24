@@ -255,11 +255,6 @@
         "not_applicable",
         "disabled"
       ],
-      "compatibility": [
-        "compatible",
-        "incompatible",
-        "unavailable"
-      ],
       "atomicity": [
         "interval",
         "unknown"
@@ -318,7 +313,7 @@
         "rule": "Freezes from admitted sources during adapter implementation; the identity producer owns the values."
       },
       "scopes": {
-        "rule": "Freezes from admitted sources during adapter implementation; scan and comparison scopes stay distinct."
+        "rule": "Freezes from admitted sources during adapter implementation; scan scopes stay distinct."
       },
       "null_reasons": {
         "rule": "Freezes with the 0.3.0 schemas; reason codes are a closed slug set."
@@ -445,7 +440,7 @@
           "optional": false,
           "nullable": false,
           "type": "u64",
-          "notes": "Measurement epoch; resets break comparability."
+          "notes": "Measurement epoch; counters restart with it."
         },
         {
           "name": "operation_id",
@@ -715,73 +710,6 @@
           "notes": "Per-sample quality."
         }
       ]
-    },
-    "ComparisonResult": {
-      "fields": [
-        {
-          "name": "metric_id",
-          "optional": false,
-          "nullable": false,
-          "type": "string",
-          "notes": "Compared metric."
-        },
-        {
-          "name": "compatibility",
-          "optional": false,
-          "nullable": false,
-          "type": "enum",
-          "notes": "One of compatible, incompatible, unavailable."
-        },
-        {
-          "name": "reason",
-          "optional": false,
-          "nullable": false,
-          "type": "string",
-          "notes": "Per-metric compatibility reason; no numeric delta for incompatible metrics."
-        },
-        {
-          "name": "left_evidence",
-          "optional": false,
-          "nullable": false,
-          "type": "string",
-          "notes": "Left-capture evidence handle."
-        },
-        {
-          "name": "right_evidence",
-          "optional": false,
-          "nullable": false,
-          "type": "string",
-          "notes": "Right-capture evidence handle."
-        },
-        {
-          "name": "delta",
-          "optional": true,
-          "nullable": true,
-          "type": "s64",
-          "notes": "Absent for incompatible metrics; null with reason when compatible but uncomputable."
-        },
-        {
-          "name": "unit",
-          "optional": false,
-          "nullable": false,
-          "type": "label",
-          "notes": "Delta unit."
-        },
-        {
-          "name": "scope",
-          "optional": false,
-          "nullable": false,
-          "type": "label",
-          "notes": "Vocabularies deferred scopes; compatibility-checked before use."
-        },
-        {
-          "name": "quality",
-          "optional": false,
-          "nullable": false,
-          "type": "object",
-          "notes": "Per-comparison quality."
-        }
-      ]
     }
   },
   "quality_dimensions": [
@@ -811,7 +739,7 @@
   ],
   "exit_table": [
     {
-      "condition": "Invalid capture, invalid schema, unsafe output or comparison inputs",
+      "condition": "Invalid capture, invalid schema or unsafe output",
       "exit": 2,
       "result": "No repaired or guessed result."
     },
@@ -839,11 +767,6 @@
       "condition": "Valid finalized strict result, required scope complete",
       "exit": 0,
       "result": "Complete."
-    },
-    {
-      "condition": "Comparison with incompatible requested metrics",
-      "exit": 4,
-      "result": "Per-metric reasons; no numeric delta for those metrics."
     }
   ],
   "scenarios": [
@@ -906,16 +829,6 @@
       "peer": "host-device",
       "namespace": "guest_physical",
       "source_assumptions": "Path admission per operation; outer completion observed independently."
-    },
-    {
-      "id": "before-after-delta",
-      "family": "comparison",
-      "positive_setup": "Two compatible captures produce per-metric deltas; an incompatible pair refuses per metric.",
-      "oracle": "Identity, profile, workload, window and unit compatibility checks; smaller totals never imply improved confidentiality.",
-      "subject": "capture-evidence",
-      "peer": "none-observed",
-      "namespace": "not_applicable",
-      "source_assumptions": "Both captures carry the facts the requested metrics need."
     },
     {
       "id": "loss-and-bounds",

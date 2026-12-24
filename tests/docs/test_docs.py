@@ -505,8 +505,8 @@ def main():
     check("verbs-from-source", bool(match))
     verbs = set(match.group(1).split("|"))
     check("verbs-known", verbs == {
-        "shared", "record", "report", "compare", "activity", "top", "doctor",
-        "profile", "help", "version"},
+        "shared", "record", "report", "activity", "top", "doctor", "help",
+        "version"},
         " ".join(sorted(verbs)))
 
     odd = version_forms()

@@ -189,7 +189,7 @@ MemVeil can also trace I/O through the bounce pool and compare two runs.
 | --- | --- |
 | What do the single steps behind `shared` say? | [First run](docs/first-run.md) |
 | How much data did the kernel copy for a device, and when? | [SWIOTLB tracing](examples/lifecycle-copy/README.md) |
-| What changed for a workload after an update? | [Behavior profiles](docs/behavior-profile.md), [comparison](examples/observations-compare/README.md) |
+| What changed since an earlier recording? | [Compare two recordings](docs/comparison-context.md#what-changed-since-an-earlier-recording) |
 | Is a recording within my limit? | [A limit on the JSON report](docs/observations-quick-tour.md#set-a-limit-on-the-json-report) |
 | Which queues did an ordinary guest use? | [DMA and virtio tracing](docs/ordinary-io.md) |
 
@@ -206,14 +206,14 @@ confidential VM:
 ```
 
 ```sh
-./bin/memveil report examples/ordinary-dma-synthetic
+./bin/memveil report examples/real-capture
 ```
 
 The first is a [recording of an ordinary VM](examples/lifecycle-copy/README.md).
 Two samples in a row show 0 bytes of the bounce pool in use, and between them
 the kernel made 190 copies through it: a sample shows one moment, not what
-happened between two. The second is a **synthetic** DMA trace, in which one of
-three mappings fails.
+happened between two. The second is a
+[recording of 30 disk requests](examples/real-capture/README.md).
 
 ### Record other sources
 

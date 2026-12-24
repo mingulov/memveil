@@ -87,7 +87,7 @@ fn replay(s: &Session, evidence: Verification, rows: &[Event]) -> CopyReadout {
 }
 
 #[test]
-fn recorded_copy_rows_supply_directional_descriptions_not_deltas() {
+fn recorded_copy_rows_supply_directional_descriptions() {
     let s = parse_session(include_bytes!("../../examples/lifecycle-copy/session.json")).unwrap();
     let mut r = CopyReplay::new(&s);
     for line in include_bytes!("../../examples/lifecycle-copy/events.ndjson").split(|b| *b == b'\n')
@@ -107,7 +107,6 @@ fn recorded_copy_rows_supply_directional_descriptions_not_deltas() {
         })
     );
     assert_eq!(out.capture.refusal, Some(CopyRefusal::WindowUnverified));
-    assert_eq!(out.readiness_to_completion.retained, None);
 }
 
 #[test]
@@ -117,11 +116,10 @@ fn unsupported_ordinary_source_is_unavailable_not_zero() {
     let out = replay(&s, OK, &[]);
     assert_eq!(out.capture.retained, None);
     assert_eq!(out.capture.refusal, Some(CopyRefusal::SourceUnavailable));
-    assert_eq!(out.post_completion.retained, None);
 }
 
 #[test]
-fn only_certain_timestamp_intervals_enter_workload_phases() {
+fn every_row_of_the_capture_window_is_counted() {
     let rows = [
         copy(31, "bounce_to_original", 800),
         copy(20, "original_to_bounce", 9),
@@ -134,50 +132,10 @@ fn only_certain_timestamp_intervals_enter_workload_phases() {
     let r = replay(&capture(), OK, &rows);
     assert_eq!(r.capture.retained.unwrap().original_to_bounce_bytes, 1619);
     assert_eq!(r.capture.retained.unwrap().bounce_to_original_bytes, 823);
-    assert_eq!(
-        r.readiness_to_completion
-            .retained
-            .unwrap()
-            .original_to_bounce_bytes,
-        700
-    );
-    assert_eq!(
-        r.post_completion.retained.unwrap().original_to_bounce_bytes,
-        900
-    );
-    assert_eq!(
-        r.post_completion.retained.unwrap().bounce_to_original_bytes,
-        800
-    );
-    let ambiguous = r.boundary_ambiguous.unwrap();
-    assert_eq!(ambiguous.original_to_bounce_bytes, 9);
-    assert_eq!(ambiguous.bounce_to_original_bytes, 11);
-    assert_eq!(
-        r.post_completion.refusal,
-        Some(CopyRefusal::CompletionBoundaryAmbiguous)
-    );
 }
 
 #[test]
-fn unverified_marker_does_not_partition_observations() {
-    let r = replay(
-        &capture(),
-        Verification {
-            metadata: false,
-            ..OK
-        },
-        &[copy(12, "original_to_bounce", 17)],
-    );
-    assert_eq!(r.capture.retained.unwrap().original_to_bounce_bytes, 17);
-    assert_eq!(r.readiness_to_completion.retained, None);
-    assert_eq!(
-        r.post_completion.refusal,
-        Some(CopyRefusal::WindowUnverified)
-    );
-}
-
-#[test]
-fn explicit_detail_gap_blocks_comparison_not_retained_facts() {
+fn explicit_detail_gap_unqualifies_without_dropping_facts() {
     let mut g = Event {
         kind: "gap".into(),
         session_id: "controlled-copy".into(),
@@ -186,97 +144,15 @@ fn explicit_detail_gap_blocks_comparison_not_retained_facts() {
     };
     g.gap.channel = "detail".into();
     let out = replay(&capture(), OK, &[copy(12, "original_to_bounce", 1024), g]);
-    assert_eq!(
-        out.readiness_to_completion
-            .retained
-            .unwrap()
-            .original_to_bounce_bytes,
-        1024
-    );
-    assert_eq!(
-        out.readiness_to_completion.refusal,
-        Some(CopyRefusal::CoverageIncomplete)
-    );
+    assert_eq!(out.capture.retained.unwrap().original_to_bounce_bytes, 1024);
     assert_eq!(out.capture.refusal, Some(CopyRefusal::CoverageIncomplete));
-}
-
-#[test]
-fn missing_follow_up_is_not_a_zero_full_window() {
-    let mut s = capture();
-    s.workload_boundary.as_mut().unwrap().active_end_ns = 42;
-    let r = replay(
-        &s,
-        OK,
-        &[
-            copy(41, "original_to_bounce", 20),
-            copy(43, "bounce_to_original", 22),
-        ],
-    );
-    assert_eq!(
-        r.post_completion.retained.unwrap().original_to_bounce_bytes,
-        20
-    );
-    assert_eq!(
-        r.post_completion.retained.unwrap().bounce_to_original_bytes,
-        0
-    );
-    assert_eq!(r.post_completion.bounds_ns, Some((30, 42)));
-    assert_eq!(
-        r.post_completion.refusal,
-        Some(CopyRefusal::FollowUpIncomplete)
-    );
-}
-
-#[test]
-fn denominator_ratio_has_no_rounding() {
-    let rows = DirectionalCopies {
-        original_to_bounce_bytes: 9_007_199_254_740_993,
-        ..DirectionalCopies::default()
-    };
-    assert_eq!(
-        rows.outbound_per_declared_mib(NonZeroU64::new(3_145_728).unwrap()),
-        Some((9_444_732_965_739_291_475_968, 3_145_728))
-    );
-}
-
-#[test]
-fn source_and_aligned_windows_gate_numeric_comparison() {
-    let a = capture();
-    let candidate = copy(31, "original_to_bounce", 4096);
-    let read = replay(&a, OK, std::slice::from_ref(&candidate));
-    assert_eq!(
-        read.compare_eligibility(&read, Phase::PostCompletion),
-        Ok(())
-    );
-
-    let mut b = capture();
-    b.workload_boundary.as_mut().unwrap().requested_follow_up_ns = 19;
-    let shortened = replay(&b, OK, std::slice::from_ref(&candidate));
-    assert_eq!(
-        read.compare_eligibility(&shortened, Phase::PostCompletion),
-        Err(CopyRefusal::WindowMismatch)
-    );
-
-    b.workload_boundary = a.workload_boundary;
-    b.cap_copy_bytes.profile_id = "different-copy-profile".into();
-    let mut reprofiled = candidate.clone();
-    reprofiled.source_profile_id = "different-copy-profile".into();
-    let changed = replay(&b, OK, &[reprofiled]);
-    assert_eq!(
-        read.compare_eligibility(&changed, Phase::PostCompletion),
-        Err(CopyRefusal::SourceMismatch)
-    );
 }
 
 #[test]
 fn qualified_zero_and_missing_source_are_distinct() {
     let out = replay(&capture(), OK, &[]);
     assert_eq!(out.capture.retained, Some(DirectionalCopies::default()));
-    assert_eq!(
-        out.post_completion.retained,
-        Some(DirectionalCopies::default())
-    );
-    assert_eq!(out.post_completion.refusal, None);
+    assert_eq!(out.capture.refusal, None);
 }
 
 #[test]
@@ -305,14 +181,7 @@ fn older_v4_copy_metadata_cannot_qualify_the_descriptive_rows() {
     s.copy_capability_binding = false;
     let r = replay(&s, OK, &[copy(31, "original_to_bounce", 4096)]);
     assert_eq!(r.capture.retained.unwrap().original_to_bounce_bytes, 4096);
-    assert_eq!(
-        r.post_completion.retained.unwrap().original_to_bounce_bytes,
-        4096
-    );
-    assert_eq!(
-        r.post_completion.refusal,
-        Some(CopyRefusal::CapabilityUnbound)
-    );
+    assert_eq!(r.capture.refusal, Some(CopyRefusal::CapabilityUnbound));
 }
 
 #[test]
@@ -405,9 +274,6 @@ fn bound_native_copy_supports_only_retained_observations() {
     let bound = read(&s);
     assert!(bound.positive_capture_bound);
     assert!(bound.capture.refusal.is_some());
-    assert!(bound.readiness_to_completion.refusal.is_some());
-    assert!(bound.post_completion.retained.is_none());
-    assert!(bound.compare_eligibility(&bound, Phase::Capture).is_err());
     assert!(!replay(&s, OK, &[]).positive_capture_bound);
     assert!(
         !replay(

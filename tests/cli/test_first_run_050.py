@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 from support.program import PROGRAM
 
 BIN = PROGRAM
-EX = ROOT / 'examples'
-CAPTURE = EX / 'ordinary-dma-synthetic'
+FIXTURES = ROOT / 'tests' / 'fixtures'
+CAPTURE = FIXTURES / 'ordinary-dma-synthetic'
 
 
 def assess(capture=CAPTURE, *args):
@@ -55,7 +55,7 @@ class FirstRunAcceptance(unittest.TestCase):
     def test_copy_lower_bound_survives_unrelated_loss_without_fabricating_zero(self):
         rows = {}
         for name in ('baseline', 'partial', 'mismatch', 'zero'):
-            capture = EX / 'copy-profile-050' / name
+            capture = FIXTURES / 'copy-recordings' / name
             proc = assess(capture, '--format', 'json')
             self.assertEqual(proc.returncode, 0, (name, proc.stderr))
             rows[name] = {q['question']: q for q in json.loads(proc.stdout)['questions']}
@@ -70,7 +70,7 @@ class FirstRunAcceptance(unittest.TestCase):
         self.assertNotIn('retained-copy-bytes', rows['zero'][key]['observations'])
 
     def test_strict_coverage_exit_is_preserved(self):
-        capture = EX / 'copy-profile-050' / 'partial'
+        capture = FIXTURES / 'copy-recordings' / 'partial'
         plain = subprocess.run([BIN, 'report', '--strict', '--format', 'json', str(capture)],
                                capture_output=True, text=True, check=False)
         summary = assess(capture, '--strict', '--format', 'json')

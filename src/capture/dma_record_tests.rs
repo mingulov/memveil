@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Native fixture recordings for the synthetic ordinary-I/O example.
-//! No real kernel source, privilege, or packaged executable can run this builder.
+//! What the recorder writes for DMA and virtio queue records, with scripted
+//! kernel sources: no real kernel source and no privilege.
 
 use super::script::{
     ScriptClock, ScriptKernel, ScriptSignal, attempt_payload, batch_poll, cuts, snap_ok, stats_ok,
@@ -191,14 +191,7 @@ fn native_virtio_zero_retained_distinguishes_settled_and_unqualified_windows() {
     use crate::model::exposure::VIRTIO_HOOK_MIX_SCOPE;
 
     let scratch = TestDir::create("memveil-virtio-zero-retained").expect("scratch");
-    let staging =
-        std::env::var_os("MEMVEIL_VIRTIO_ZERO_RETAINED_STAGE").map(std::path::PathBuf::from);
-    let parent = staging
-        .as_deref()
-        .unwrap_or_else(|| Path::new(scratch.as_str()));
-    if staging.is_some() {
-        fs::create_dir(parent).expect("new staging directory");
-    }
+    let parent = Path::new(scratch.as_str());
     for (name, uses, overrides, proved) in [
         ("settled", &[][..], &[][..], true),
         (
@@ -255,13 +248,7 @@ fn native_virtio_retained_extrema_do_not_encode_interior_hook_times() {
     use crate::model::exposure::VIRTIO_HOOK_MIX_SCOPE;
 
     let scratch = TestDir::create("memveil-virtio-retained-extrema").expect("scratch");
-    let staging = std::env::var_os("MEMVEIL_VIRTIO_EXTREMA_STAGE").map(std::path::PathBuf::from);
-    let parent = staging
-        .as_deref()
-        .unwrap_or_else(|| Path::new(scratch.as_str()));
-    if staging.is_some() {
-        fs::create_dir(parent).expect("new staging directory");
-    }
+    let parent = Path::new(scratch.as_str());
     let mut previous = None;
     for (name, times, expected) in [
         (
@@ -326,14 +313,7 @@ fn native_virtio_positive_partial_source_channels() {
     use crate::model::exposure::{DETAIL, TERMINAL, VIRTIO_HOOK_MIX_SCOPE};
 
     let scratch = TestDir::create("memveil-virtio-partial-quality").expect("scratch");
-    let staging =
-        std::env::var_os("MEMVEIL_VIRTIO_PARTIAL_QUALITY_STAGE").map(std::path::PathBuf::from);
-    let parent = staging
-        .as_deref()
-        .unwrap_or_else(|| Path::new(scratch.as_str()));
-    if staging.is_some() {
-        fs::create_dir(parent).expect("new staging directory");
-    }
+    let parent = Path::new(scratch.as_str());
     for (name, override_count, terminal) in [
         (
             "detail-only",
@@ -389,13 +369,7 @@ fn native_virtio_hook_mix_discriminates_equal_retained_totals() {
     use memveil_ebpf_common::MV_DMA_USE_NOTIFY;
 
     let scratch = TestDir::create("memveil-virtio-hook-mix").expect("scratch");
-    let staging = std::env::var_os("MEMVEIL_VIRTIO_HOOK_MIX_STAGE").map(std::path::PathBuf::from);
-    let parent = staging
-        .as_deref()
-        .unwrap_or_else(|| Path::new(scratch.as_str()));
-    if staging.is_some() {
-        fs::create_dir(parent).expect("new staging directory");
-    }
+    let parent = Path::new(scratch.as_str());
     let mut windows = Vec::new();
     let mut seals = Vec::new();
     for (name, sites, expected) in [
@@ -465,13 +439,7 @@ fn page_coherent_dma_captures_page_and_alloc_without_unselected_records() {
     use crate::model::exposure::{AGGREGATE, BASELINE, DETAIL};
 
     let scratch = TestDir::create("memveil-page-coherent").expect("scratch");
-    let staging = std::env::var_os("MEMVEIL_PAGE_DMA_FIXTURE_STAGE").map(std::path::PathBuf::from);
-    let base_path = staging
-        .as_deref()
-        .unwrap_or_else(|| Path::new(scratch.as_str()));
-    if staging.is_some() {
-        fs::create_dir(base_path).expect("new staging directory");
-    }
+    let base_path = Path::new(scratch.as_str());
     for foreign in [false, true] {
         let output = base_path.join(if foreign {
             "unexpected-records"
@@ -572,16 +540,9 @@ fn page_coherent_dma_captures_page_and_alloc_without_unselected_records() {
 }
 
 #[test]
-fn native_ordinary_examples() {
-    let scratch = TestDir::create("memveil-ordinary-examples").expect("scratch");
-    let staging = std::env::var_os("MEMVEIL_ORDINARY_FIXTURE_STAGE").map(std::path::PathBuf::from);
-    let target = staging
-        .as_deref()
-        .unwrap_or_else(|| Path::new(scratch.as_str()));
-    if staging.is_some() {
-        // Explicit refresh always writes a new directory, never a checked-in fixture in place.
-        fs::create_dir(target).expect("new staging directory");
-    }
+fn the_dma_fixture_is_what_the_recorder_writes() {
+    let scratch = TestDir::create("memveil-dma-fixture").expect("scratch");
+    let target = Path::new(scratch.as_str());
     let name = DMA;
     let generated = target.join(name);
     make_dma(&generated);
@@ -617,14 +578,13 @@ fn native_ordinary_examples() {
     for (direction, expected_count) in expected {
         assert_eq!(count(direction), expected_count, "wrong {direction} count");
     }
-    if staging.is_none() {
-        let checked = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("examples")
-            .join(name);
-        let (stored, _) = sealed(&checked);
-        assert_eq!(stored.session_id, session.session_id);
-        let fresh_events = fs::read_to_string(generated.join("events.ndjson")).unwrap();
-        let saved_events = fs::read_to_string(checked.join("events.ndjson")).unwrap();
-        assert_eq!(fresh_events, saved_events);
-    }
+    // The fixture that other tests read is what this recorder writes.
+    let checked = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let (stored, _) = sealed(&checked);
+    assert_eq!(stored.session_id, session.session_id);
+    let fresh_events = fs::read_to_string(generated.join("events.ndjson")).unwrap();
+    let saved_events = fs::read_to_string(checked.join("events.ndjson")).unwrap();
+    assert_eq!(fresh_events, saved_events);
 }

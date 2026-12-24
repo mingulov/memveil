@@ -93,7 +93,7 @@ Follow [First run on an unfamiliar guest](first-run.md)
 for a useful local report. This does not require a reference, provider connection or guest attestation.
 
 The [offline tour](observations-quick-tour.md) walks through real copy
-activity, a synthetic comparison and a limit on the JSON report.
+activity and a limit on the JSON report.
 To start with the smallest example, replay the attempt-only capture.
 
 ```sh
@@ -117,6 +117,6 @@ one, the profiles inside the executable are used. Tracing needs root and a
 kernel that passes the live checks, and some experimental capabilities need a
 profile made for the machine. See `docs/support.md` and `docs/quickstart.md`. Use
 `--profiles-dir DIR` to select another profile tree.
-Offline `version`, `report`, `top`, and `compare` need no kernel profile.
+Offline `version`, `report`, and `top` need no kernel profile.
 On ordinary Linux the hookless `mapping-inventory,exposure-context`
 capabilities can also run without root. These sources can be partial.

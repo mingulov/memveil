@@ -56,18 +56,12 @@ ALLOWED_FLAGS = {
     "--long-lived-after", "--max-events-bytes", "--max-line-bytes",
     "--max-session-bytes", "--object", "--output", "--profile",
     "--profiles-dir", "--strict",
-    # Existing public selectors: profile/object for a packaged hook, exact
-    # source/metric/role/context names and replay presentation.
-    "--bins", "--compare-at", "--metric",
-    "--left-epoch", "--left-role", "--left-workload", "--right-epoch",
-    "--right-role", "--right-workload", "--no-wait",
-    "--pool-windows", "--refresh-range", "--show-samples",
-    # 0.5 opt-in controls. No arbitrary commands, capture paths or payload:
-    # observe-after is bounded guest time via a checked local pipe; profile
-    # context is caller-declared.
+    # Existing public selectors: profile/object for a packaged hook and
+    # replay presentation.
+    "--bins", "--compare-at", "--no-wait", "--pool-windows", "--refresh-range",
+    # observe-after is bounded guest time via a checked local pipe.
     # --assessment renders scoped observations from the existing checked report.
-    "--assessment", "--completed-bytes", "--context", "--epoch", "--explain",
-    "--input-class", "--observe-after-ms", "--vary", "--workload",
+    "--assessment", "--observe-after-ms",
     # How long `shared` records after its command ended. The command itself
     # comes after `--` and reaches no capture.
     "--after",

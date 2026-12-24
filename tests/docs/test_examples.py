@@ -118,7 +118,7 @@ def check_jq_limits():
         print("skip jq-limits: no jq")
         return
     copy, count = lines
-    synthetic = os.path.join(ROOT, "examples", "ordinary-dma-synthetic")
+    synthetic = os.path.join(ROOT, "tests", "fixtures", "ordinary-dma-synthetic")
     # (name, line, recording, limit on the page, limit, exit)
     for name, line, capture, shown, limit, expected in (
             ("copy-within", copy, EXAMPLE3, "1048576", "688128", 0),
