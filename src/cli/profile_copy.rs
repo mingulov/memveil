@@ -6,6 +6,7 @@ use crate::analysis::profile_copy::{
 use crate::capture::reader::{default_limits, read_capture_with_digest_os};
 use crate::cli::compare::DeclaredWork;
 use crate::cli::profile::context::{ContextCheck, Labels};
+use crate::model::validate::COMMITMENT_MISSING;
 use std::ffi::OsStr;
 use std::fmt::Write;
 use std::num::NonZeroU64;
@@ -24,10 +25,14 @@ pub(crate) struct CopyPair {
     pub candidate: CopySide,
 }
 
-fn read_side(path: &str, labels: &mut Labels) -> Result<CopySide, &'static str> {
+fn read_side(path: &str, labels: &mut Labels) -> Result<CopySide, String> {
     let (mut reader, session_digest) =
-        read_capture_with_digest_os(OsStr::new(path), default_limits())
-            .map_err(|_| "invalid profile replay capture")?;
+        read_capture_with_digest_os(OsStr::new(path), default_limits()).map_err(|err| {
+            if err.message.ends_with(COMMITMENT_MISSING) {
+                return err.message;
+            }
+            "invalid profile replay capture".to_string()
+        })?;
     let mut replay = CopyReplay::new(&reader.session);
     while reader
         .has_more()
@@ -58,10 +63,12 @@ impl CopyPair {
         reference: &str,
         candidate: &str,
         context: &mut ContextCheck,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Self, String> {
         Ok(Self {
-            reference: read_side(reference, &mut context.reference)?,
-            candidate: read_side(candidate, &mut context.candidate)?,
+            reference: read_side(reference, &mut context.reference)
+                .map_err(|err| format!("reference: {err}"))?,
+            candidate: read_side(candidate, &mut context.candidate)
+                .map_err(|err| format!("candidate: {err}"))?,
         })
     }
 

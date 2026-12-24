@@ -2524,16 +2524,18 @@ mod tests {
                 });
                 done.send(w.finalize(&line(0x7B, 10))).expect("send");
             });
-            let Ok(outcome) = result.recv_timeout(std::time::Duration::from_secs(10)) else {
+            let received = result.recv_timeout(std::time::Duration::from_secs(10));
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = received {
                 // Release the blocked open, so that other fault tests can arm.
                 let _ = std::fs::OpenOptions::new()
                     .write(true)
                     .custom_flags(libc::O_NONBLOCK)
                     .open(target.join("session.json"));
                 panic!("finalize blocked on the swapped session");
-            };
+            }
+            // First, so that a panic there shows its own message.
             finalizer.join().expect("finalizer");
-            let outcome = outcome.expect("finalize runs");
+            let outcome = received.expect("one result").expect("finalize runs");
             assert_eq!(outcome.status, "unfinalized", "{prepared}");
             assert_eq!(
                 outcome.message, "session replaced after rename",

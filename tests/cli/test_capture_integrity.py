@@ -30,6 +30,34 @@ def report(path, *args):
                           text=True, capture_output=True)
 
 
+class RefusalTests(unittest.TestCase):
+    def test_every_command_says_why_a_changed_recording_is_refused(self):
+        said = ('session.json: the metadata commitment is missing: '
+                'the file was changed, or MemVeil did not write it')
+        whole = FIXTURES / 'sealed-complete'
+        doc = json.loads((whole / 'session.json').read_text())
+        del doc['capture']['commitment']
+        work = ('--workload', 'w', '--epoch', '1')
+        with tempfile.TemporaryDirectory(prefix='memveil-unsealed-') as tmp:
+            bare, reference = Path(tmp) / 'bare', Path(tmp) / 'reference'
+            bare.mkdir()
+            shutil.copy(whole / 'events.ndjson', bare)
+            (bare / 'session.json').write_text(json.dumps(doc))
+            save = [BIN, 'profile', 'save', whole, '--output', reference, *work]
+            subprocess.run(save, check=True, capture_output=True)
+            for args in (
+                    ('report', bare), ('top', bare), ('activity', bare),
+                    ('compare', whole, bare, '--left-role', 'a', '--right-role', 'b',
+                     '--left-workload', 'w', '--right-workload', 'w',
+                     '--left-epoch', '1', '--right-epoch', '2', '--metric', 'x'),
+                    ('profile', 'save', bare, '--output', Path(tmp) / 'new', *work),
+                    ('profile', 'compare', reference, bare, *work)):
+                with self.subTest(args=args[:2]):
+                    proc = subprocess.run([BIN, *args], text=True, capture_output=True)
+                    self.assertEqual((proc.returncode, proc.stdout), (2, ''))
+                    self.assertIn(said, proc.stderr)
+
+
 class IntegrityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

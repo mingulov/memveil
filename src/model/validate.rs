@@ -75,15 +75,18 @@ pub const COMMITMENT_MISSING: &str =
 pub const KEY_MISSING: &str = "missing: the file was changed, or MemVeil did not write it";
 
 impl ValidationError {
-    /// The plain sentence where a user needs no field name, else the full form.
+    /// The plain sentence of a refusal that needs no field name.
+    pub fn plain(&self) -> Option<String> {
+        match self.message.as_str() {
+            KEY_MISSING => Some(format!("{} is {KEY_MISSING}", self.what)),
+            RECORDED_EARLIER | COMMITMENT_MISSING => Some(self.message.clone()),
+            _ => None,
+        }
+    }
+
+    /// The plain sentence where there is one, else the full form.
     pub fn told(&self) -> String {
-        if self.message == KEY_MISSING {
-            return format!("{} is {KEY_MISSING}", self.what);
-        }
-        if [RECORDED_EARLIER, COMMITMENT_MISSING].contains(&self.message.as_str()) {
-            return self.message.clone();
-        }
-        self.to_string()
+        self.plain().unwrap_or_else(|| self.to_string())
     }
 }
 

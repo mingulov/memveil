@@ -1915,6 +1915,15 @@ def test_parse_detail_loss_accepts_liveness_unverified():
             "; %s liveness unverified (100 vs 100)" % equation
 
 
+def test_parse_detail_loss_accepts_missing_copies():
+    note = "; copies missing, loss unknown (map->copy)"
+    live = "; attempt->map liveness unverified (10 vs 0)"
+    parsed = km.parse_detail_loss(_loss_text() + live + note)
+    assert parsed["liveness_suffix"] == live
+    with pytest.raises(ValueError):
+        km.parse_detail_loss(_loss_text() + note + live)
+
+
 def test_parse_detail_loss_accepts_copy_needs_lifecycle():
     parsed = km.parse_detail_loss(_loss_text() + _SUFFIX_COPY_NLC)
     assert parsed["total"] == 0

@@ -169,6 +169,16 @@
   and the closed-scope and lifecycle-boundary policies are gone: their rules
   could not match or judge a real recording. `examples/policies/` holds three
   that can.
+- `compare`, `profile save` and `profile compare` name the missing metadata
+  commitment with the same sentence as `report`.
+- The recorded text of the mapping source counts the records of the bounce
+  buffer hooks only, without those of `dma-paths`.
+- The detail reason says `copies missing` when another rule is named first and
+  missing copies are why no loss count is given.
+- `record` and `doctor` say what to change when a named profile does not take the
+  request, and `record --capability conversion-observe` prints its refusal code.
+- The advice for a policy of another version starts with the version.
+- The profile schema has `runtime_binding`, which shipped profiles use.
 
 ## 0.6.0 - What the host can read, on one screen
 

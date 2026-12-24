@@ -167,6 +167,9 @@ as the reason, usually with a `fix:` line:
   probes and that tracing is not off (`kernel.ftrace_enabled=0`
   silences the attempt channel), then record again. If it stays,
   these hooks do not fire together on this kernel.
+- `copies missing, loss unknown (map->copy)` after another rule:
+  mappings lack copies too, and nothing explains them. So the
+  number of lost records is not known.
 - `copy liveness unverified: lifecycle not captured` in
   detail quality: copies were recorded without mappings, so
   nothing can check them. Record mappings too

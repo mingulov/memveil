@@ -111,6 +111,7 @@ use crate::platform::signal::{LiveSignalSource, SignalOut};
 /// The coverage reason of a scan that had not ended at a checkpoint.
 const UNENDED_REASON: &str = "channel-not-recorded";
 /// The evidence line beside that reason.
+const COPIES_MISSING_LABEL: &str = "; copies missing, loss unknown (map->copy)";
 const UNENDED_SCAN: &str = "the scan had not ended when this checkpoint was written";
 
 /// Clean finalized exit.
@@ -931,6 +932,8 @@ pub struct Collector {
     persisted_bounced_bytes: u64,
     bounced_overflowed: bool,
     persisted_unmap: u64,
+    /// The map and unmap lines of DMA calls among them.
+    persisted_dma: u64,
     persisted_copy: u64,
     persisted_sync: u64,
     persisted_sum: u64,
@@ -1315,6 +1318,7 @@ impl Collector {
             persisted_bounced_bytes: 0,
             bounced_overflowed: false,
             persisted_unmap: 0,
+            persisted_dma: 0,
             persisted_copy: 0,
             persisted_sync: 0,
             persisted_sum: 0,
@@ -4259,8 +4263,10 @@ impl Collector {
                 // channel's.
                 if kind == "map_result" {
                     self.persisted_map += 1;
+                    self.persisted_dma += 1;
                 } else if kind == "unmap" {
                     self.persisted_unmap += 1;
+                    self.persisted_dma += 1;
                 }
                 if *ts > self.max_persisted_ts {
                     self.max_persisted_ts = *ts;
@@ -5583,6 +5589,11 @@ impl Collector {
             // Internal accounting failure cannot authorize a final session.
             self.result_state = "unfinalizable".to_string();
         }
+    }
+
+    /// Map and unmap lines of the bounce buffer hooks, without those of DMA calls.
+    fn persisted_bounce_maps(&self) -> u64 {
+        (self.persisted_map + self.persisted_unmap).saturating_sub(self.persisted_dma)
     }
 
     /// Append one encoded event; "" persisted, else closed/error.
@@ -8687,7 +8698,7 @@ impl Collector {
                 reason: format!(
                     "capture {}, {} map_result/unmap events persisted; admitted under {}; v2 wire reports opaque mapping generations when observed",
                     self.result_state,
-                    format_u64(self.persisted_map + self.persisted_unmap),
+                    format_u64(self.persisted_bounce_maps()),
                     self.cfg.profile_id,
                 ),
                 has_profile_id: true,
@@ -8841,7 +8852,7 @@ impl Collector {
         if self.cfg.has_lifecycle {
             scope += &format!(
                 " + {} map_result/unmap",
-                format_u64(self.persisted_map + self.persisted_unmap),
+                format_u64(self.persisted_bounce_maps()),
             );
         }
         if self.cfg.has_copy {
@@ -8992,6 +9003,14 @@ impl Collector {
             out.q_detail.status = "partial".to_string();
             out.q_detail.reason += "; ";
             out.q_detail.reason += LIFECYCLE_LOWER_BOUND_LABEL;
+        }
+        if verdict.copies_missing && verdict.equation != "map->copy" {
+            // Another rule is named above; say why no loss count holds.
+            // Grammar: kernel_matrix._DETAIL_SUFFIX_RE.
+            let with = out.q_detail.reason.clone() + COPIES_MISSING_LABEL;
+            if with.chars().count() <= DETAIL_REASON_MAX_CHARS {
+                out.q_detail.reason = with;
+            }
         }
         if out.q_detail.reason.chars().count() > DETAIL_REASON_MAX_CHARS {
             // Absurd loss magnitudes can overflow the schema
@@ -10080,7 +10099,8 @@ impl Collector {
 
     /// The window of a selected source without a stored scan.
     ///
-    /// Only a checkpoint gets here: both close paths store a scan.
+    /// Both close paths store a scan, so this is a checkpoint. That is not
+    /// checked: a missing scan must leave a row, never a gap.
     /// Journal-only runs never scan and claim nothing.
     fn unended_ctx(&self, cell: &str) -> Option<CoverageCtx> {
         (!cell.is_empty() && !self.cfg.journal_only && self.end_ns >= self.attach_ns).then(|| {
@@ -14591,6 +14611,7 @@ mod tests {
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
+        collector.assembling_checkpoint = true;
         let session = collector.assemble().expect("assemble");
         assert!(session.has_exposure);
         assert_eq!(session.exposure.sources.len(), 1);
@@ -14687,6 +14708,7 @@ mod tests {
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
+        collector.assembling_checkpoint = true;
         let session = collector.assemble().expect("assemble");
         assert!(session.has_exposure);
         assert_eq!(session.exposure.sources.len(), 1);
@@ -21265,6 +21287,88 @@ mod tests {
             assert!(c.session.contains(want), "{want}: {}", c.session);
         }
         assert!(!c.session.contains("hooks silent"));
+    }
+
+    #[test]
+    fn collector_names_missing_copies_beside_another_rule() {
+        // 20 attempts and 10 maps without a copy: two rules fail, and
+        // the first one named does not explain the unknown loss.
+        use super::script::{
+            LiveOpts, attempt_payload, live_attach, live_clock_values, run_live_case,
+        };
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let vals = live_clock_values(1000000000, true, true);
+        let attach = live_attach(&vals, true, true);
+        let mut payloads: Vec<Vec<u8>> = (0..20)
+            .map(|i| attempt_payload(i, attach + i * 10000000, 4096, "virtio0"))
+            .collect();
+        payloads.extend((0..10).map(|i| lc_raw(1, 1, 1, i, attach + i * 10000000, 4096, 9500 + i)));
+        let opts = LiveOpts {
+            duration_s: 3600,
+            ..LiveOpts::default()
+        };
+        let c = run_live_case(
+            tmp.as_str(),
+            payloads,
+            vals,
+            cut(20, 81920, 20, 81920),
+            cut(10, 40960, 10, 40960),
+            10,
+            zero_cut(),
+            0,
+            &opts,
+        );
+        assert_eq!(c.exit_code, 0);
+        for want in [
+            "; hooks silent: attempt->map (20 > 10)",
+            "; copies missing, loss unknown (map->copy)",
+            "\"detail\":{\"status\":\"partial\",\"loss_count\":null,",
+        ] {
+            assert!(c.session.contains(want), "{want}: {}", c.session);
+        }
+    }
+
+    #[test]
+    fn bounce_map_counts_leave_out_dma_records() {
+        use super::script::ScriptWriter;
+        use crate::capture::dma_ledger::{DM_OP_MAP, OpCompletion};
+        use crate::capture::live::WriterSource;
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let path = format!("{}/cap", tmp.as_str());
+        let mut cfg = base_config(&path, 1 << 20);
+        cfg.has_lifecycle = true;
+        cfg.has_dma = true;
+        cfg.dma_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 900;
+        collector.session_id = "cap-100-4242".to_string();
+        collector.persisted_map = 3;
+        collector.persisted_unmap = 2;
+        collector.dma_data.ops.push(OpCompletion {
+            epoch: 1,
+            token: 7,
+            dev_token: 1,
+            kind: DM_OP_MAP,
+            size_bytes: Ok(4096),
+            dir: 1,
+            nents: 0,
+            direct: false,
+            entry_ns: 200,
+            exit_ns: 300,
+            result: 0,
+            seq: 1,
+            ordinal: 1,
+        });
+        let mut writer = ScriptWriter::new();
+        assert!(writer.create(&path, 1 << 20).ok);
+        collector.resolve_emit_dma(&mut writer);
+        assert_eq!(collector.persisted_map, 4, "the DMA record is written");
+        let session = collector.assemble().expect("assemble");
+        let said = &session.cap_mapping_lifecycle.reason;
+        assert!(said.contains(", 5 map_result/unmap events"), "{said}");
+        let scope = &session.q_detail.scope;
+        assert!(scope.contains(" + 5 map_result/unmap"), "{scope}");
     }
 
     #[test]

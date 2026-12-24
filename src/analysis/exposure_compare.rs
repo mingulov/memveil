@@ -719,8 +719,12 @@ pub(crate) fn extract_side_from_open_files(
     }
     let session_text =
         String::from_utf8(session_bytes).map_err(|_| "session.json is not UTF-8".to_string())?;
-    let session = crate::model::session::parse_session(session_text.as_bytes())
-        .map_err(|err| format!("session {}: {}", err.what, err.message))?;
+    let session = crate::model::session::parse_session(session_text.as_bytes()).map_err(|err| {
+        match err.plain() {
+            Some(plain) => format!("session.json: {plain}"),
+            None => format!("session {}: {}", err.what, err.message),
+        }
+    })?;
     let lines = LiteralEventLines::new(
         std::io::BufReader::with_capacity(DEFAULT_MAX_LINE_BYTES, input),
         DEFAULT_MAX_LINE_BYTES,
