@@ -18,7 +18,8 @@ memveil record: code: tracefs-denied
 memveil record: fix: run as root: ...
 ```
 
-Look up a `code:` in [the code table](#codes). Refusals without a code:
+Look up a `code:` in [the code table](#codes). The common refusals without a
+code:
 
 | stderr | Meaning | Fix |
 |---|---|---|

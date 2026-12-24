@@ -42,12 +42,12 @@ says nothing about a confidential guest.
 
 ## The three sources without hooks
 
-`census`, `mapping-inventory` and `exposure-context` hook nothing. They were
-tested less than the shared total of `memveil shared`. Each writes a session of
-version 0.3.2.
+`census`, `mapping-inventory` and `exposure-context` hook nothing. Each writes a
+session of version 0.3.2. `mapping-inventory` and `exposure-context` were tested
+less than the shared total of `memveil shared`.
 
-**`census`** reads the files of the bounce pool and the kernel's event counts.
-It also walks the page tables of the direct map at the start and at the end and
+**`census`** reads the files of the bounce pool. When the same recording also
+has attempts, mappings or copies, it adds their counts. It also walks the page tables of the direct map at the start and at the end and
 counts the bytes of each class of memory. The walk needs BPF, a readable
 kallsyms and 4- or 5-level paging; when a part is missing, only that part is
 lost.
