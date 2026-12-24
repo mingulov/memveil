@@ -11,20 +11,22 @@ bytes; no frozen fixture is edited.
 Twelve deterministic mutation operators exercise byte flips, truncation, line
 drop/swap, duplicate keys, integer spelling/range, UTF-8, NUL, missing members,
 and deep nesting. One case in five mutates metadata. Normal and strict modes
-are sampled; checkpoint cases explicitly request recovery. Every accepted
-report is checked against the shipped JSON schema, literal integrity metadata,
-quality/exit invariants, and the independent validator's arithmetic. That
-validator independently recomputes attempts; other metric families retain its
-structural/source checks and their dedicated product test oracles.
+are sampled; checkpoint cases explicitly request recovery. `report_oracle.py`
+checks every accepted report: its form against the shipped JSON schema, the
+integrity against the recording, its quality and exit code, and the attempts
+against its own count.
 
-Each run first requires valid finalized and checkpoint reports. The required
-smoke/campaign gates also run mutations of real reports proving the oracle
+`test_fuzz.py` runs 200 seeds; CI runs it with the other Python tests. Each run
+first needs right reports of unchanged recordings, so refusing every input
+cannot pass. `test_oracle.py` changes real reports and proves that the oracle
 rejects empty JSON, false arithmetic, integrity, schema, identity, provenance,
-and completeness claims. Refusing every input cannot pass the positive controls.
+and completeness claims.
 
-Receipts under `build/fuzz-*.json` bind the executable, seed file hashes, seed
-range, timeout, elapsed time, outcomes, and family sampling. Failed inputs and
-the oracle reason remain under `build/fuzz-regressions/`. CI retains those
-receipts on every outcome. These are sampling records, not parser branch
-coverage. No coverage instrumentation is wired into this lane;
-its coverage status is explicitly NOT_MEASURED. No percentage is invented.
+For more seeds:
+
+    python3 tests/fuzz/run.py --seeds 5000 --start 200
+
+A failed input and the oracle's reason stay under `build/fuzz-regressions/`, or
+where `--regress` says; `--receipt FILE` keeps the hashes of the program and
+the seeds, the seed range and the outcomes. The seeds are samples, not a
+measure of how much of the parser they reach.
