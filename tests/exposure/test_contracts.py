@@ -9,7 +9,9 @@ the sealed event lines, an unsealed snapshot can never
 satisfy a rule, duplicate evidence and mixed epochs are
 rejected, and a snapshot without terminal evidence stays
 partial. The Rust modules implement the same contract;
-this file is their independent oracle.
+this file is their independent oracle. It reads one block at a
+time: the product parses the whole session first, so it can refuse
+a malformed one earlier and with other words.
 """
 
 import bisect
@@ -1128,12 +1130,13 @@ def seal_verified(snapshot):
     if "commitment" not in capture \
             and session.get("schema_version") != "0.2.0":
         raise ValueError("the metadata commitment is missing")
+    if contract == LEGACY_CONTRACT and "exposure" in session:
+        raise ValueError("exposure requires schema 0.3.2")
     if not window_ok:
         return False
     # Pass 3: coverage and content fail false. Each source maps to
-    # its (profile, window) rows; rows with a missing, malformed,
-    # or reversed window keep their profile claim but bind no
-    # timestamp, degrading to profile-only matching like Rust.
+    # its (profile, window) rows; a row without an ordered window
+    # binds nothing. The product refuses the session of such a row.
     exposure = session.get("exposure")
     coverage = {}
     if isinstance(exposure, dict) \
@@ -1148,9 +1151,7 @@ def seal_verified(snapshot):
             if not isinstance(source, str) \
                     or not isinstance(profile, str):
                 continue
-            rows = coverage.setdefault(source, [])
             row_window = entry.get("window")
-            span = None
             if isinstance(row_window, dict):
                 try:
                     wstart = check_u64(row_window["start_ns"],
@@ -1160,21 +1161,16 @@ def seal_verified(snapshot):
                 except (AssertionError, KeyError, TypeError):
                     wstart = wend = None
                 if wstart is not None and wstart <= wend:
-                    span = (wstart, wend)
-            rows.append((profile, span))
+                    coverage.setdefault(source, []).append(
+                        (profile, (wstart, wend)))
     # Per-profile merged spans precompute once per snapshot:
     # binding binary-searches instead of rescanning rows per
-    # fact, like the Rust index. Windowless fallbacks hash
-    # claimed profiles per source for the same reason.
+    # fact, like the Rust index.
     windowed = {}
-    claimed = {}
     for source, rows in coverage.items():
-        claimed[source] = set(
-            profile for (profile, _) in rows if profile is not None)
         by_profile = {}
         for (profile, span) in rows:
-            if span is not None:
-                by_profile.setdefault(profile, []).append(span)
+            by_profile.setdefault(profile, []).append(span)
         merged = {}
         for profile, spans in by_profile.items():
             spans.sort()
@@ -1227,8 +1223,8 @@ def seal_verified(snapshot):
                     return False
                 if not start <= first <= last < end:
                     return False
-            rows = coverage.get(data.get("source_id"))
-            if rows is None:
+            by_profile = windowed.get(data.get("source_id"))
+            if by_profile is None:
                 # An unlisted source binds nothing: like Rust, a
                 # fact must not smuggle a second profile past
                 # run-context derivation.
@@ -1236,16 +1232,11 @@ def seal_verified(snapshot):
             source = event.get("source")
             got = source.get("profile_id") \
                 if isinstance(source, dict) else None
-            by_profile = windowed[data.get("source_id")]
-            if by_profile:
-                hit = False
-                if got in by_profile:
-                    starts, spans = by_profile[got]
-                    at = bisect.bisect_right(starts, stamp) - 1
-                    hit = at >= 0 and stamp < spans[at][1]
-                if not hit:
-                    return False
-            elif got not in claimed[data.get("source_id")]:
+            if got not in by_profile:
+                return False
+            starts, spans = by_profile[got]
+            at = bisect.bisect_right(starts, stamp) - 1
+            if at < 0 or stamp >= spans[at][1]:
                 return False
         elif not non_fact_fields_valid(event, contract, devices):
             return False
@@ -1731,8 +1722,8 @@ def _detail_gaps_clear(lines, start, end):
 def require_exposure_version(session):
     """Refuse non-exposure sessions like the Rust version gate.
 
-    A legacy session carrying an exposure section is not an
-    exposure capture, however its own seal verifies.
+    A workload session (0.3.4) can carry exposure rows and a good
+    seal, but a policy does not read it.
     """
     if session.get("schema_version") not in (EXPOSURE_SESSION_VERSION,
                                              COMBINED_SESSION_VERSION):
@@ -2347,11 +2338,8 @@ def test_coverage_binding_needs_profile_and_window():
     windowless = json.loads(json.dumps(load("sealed_snapshot.json")))
     row = windowless["session"]["exposure"]["sources"][0]
     del row["window"]
-    assert seal_verified(windowless), \
-        "windowless rows degrade to profile-only binding"
-    row["profile_id"] = "other-profile"
     assert not seal_verified(windowless), \
-        "windowless rows still check the profile"
+        "a row without a window binds nothing"
 
 
 def test_seal_failures_dominate_in_rust_order():
@@ -3424,9 +3412,7 @@ def test_legacy_session_refuses_verdict_with_shape_error():
 
 def test_verdict_guards_precede_settled_and_vacuous_checks():
     # Refusal order mirrors Rust: malformed scope inputs raise
-    # even on an unsettled capture or an empty required scope,
-    # and a legacy version refuses even with an exposure
-    # section present.
+    # even on an unsettled capture or an empty required scope.
     snapshot = json.loads(json.dumps(load("sealed_unfinalized_stream.json")))
     rows = snapshot["session"]["exposure"]["sources"]
     assert len(rows) == 1
@@ -3437,27 +3423,24 @@ def test_verdict_guards_precede_settled_and_vacuous_checks():
         snapshot_verdict(snapshot, ["sharing-census"])
     with pytest.raises(ValueError, match="status"):
         rule_satisfied(snapshot, [])
+
+
+def test_ordinary_session_with_exposure_and_malformed_objects_refuse():
+    # An ordinary session with an exposure section is no session: the
+    # product refuses it at the seal, and so does this oracle.
     legacy = load("sealed_legacy_exposure.json")
-    assert seal_verified(legacy), "legacy seal verifies its lines"
+    for check in (seal_verified,
+                  lambda s: rule_satisfied(s, ["sharing-census"]),
+                  lambda s: snapshot_verdict(s, ["sharing-census"])):
+        with pytest.raises(ValueError, match="requires schema 0.3.2"):
+            check(legacy)
+    # The version check behind the seal is for a workload session. The
+    # Rust twin runs the program on one:
+    # report_policy_refuses_a_workload_recording_by_its_version.
     with pytest.raises(ValueError, match="exposure session version"):
-        rule_satisfied(legacy, ["sharing-census"])
-    with pytest.raises(ValueError, match="exposure session version"):
-        snapshot_verdict(legacy, ["sharing-census"])
-
-
-def test_version_gate_precedes_record_content_on_both_sides():
-    # Refusal order is seal, shapes, version, content: a legacy
-    # bundle with malformed objects raises at the version gate
-    # (mirrors the Rust bundle test twin), while
-    # the same malformed objects on a current bundle raise at
-    # the objects read instead of satisfying.
-    legacy = json.loads(json.dumps(load("sealed_legacy_exposure.json")))
-    assert seal_verified(legacy), "legacy seal verifies its lines"
-    legacy["session"]["exposure"]["objects"] = [5]
-    with pytest.raises(ValueError, match="exposure session version"):
-        rule_satisfied(legacy, ["sharing-census"])
-    with pytest.raises(ValueError, match="exposure session version"):
-        snapshot_verdict(legacy, ["sharing-census"])
+        require_exposure_version({"schema_version": "0.3.4"})
+    # Malformed objects raise at the objects read instead of
+    # satisfying.
     current = json.loads(json.dumps(load("sealed_snapshot.json")))
     assert seal_verified(current), "control seals"
     current["session"]["exposure"]["objects"] = [5]
@@ -3706,12 +3689,12 @@ def test_verdict_path_enforces_bundle_admission():
         snapshot_verdict(shapeless, ["sharing-census"])
 
 
-def test_admission_ignores_id_less_rows_like_rust():
+def test_admission_ignores_id_less_rows():
     # Rows without a string source id never reach run
-    # context on either side (mirrors the Rust twin): an
-    # id-less row carrying a second platform changes
-    # nothing, while an id-less only row leaves no
-    # platform to attest and refuses.
+    # context here: an id-less row carrying a second
+    # platform changes nothing, while an id-less only row
+    # leaves no platform to attest and refuses. The product
+    # refuses both sessions (rows_without_a_source_id_refuse).
     control = load("sealed_empty_stream.json")
     extra = json.loads(json.dumps(control))
     extra["session"]["exposure"]["sources"].append(
@@ -4513,8 +4496,8 @@ def test_invalid_source_metadata_cannot_satisfy():
                                 "end_ns": "1000000000"}
         else:
             source["capability"] = "host-interfaces"
-        assert seal_verified(tainted), \
-            "%s keeps the byte seal" % case
+        assert seal_verified(tainted) == (case != "reversed-window"), \
+            "%s: only a row without an ordered window unbinds its facts" % case
         assert not rule_satisfied(tainted, required), \
             "%s never satisfies" % case
         assert snapshot_verdict(tainted, required) == "inconclusive"
@@ -4525,8 +4508,8 @@ def test_invalid_source_metadata_cannot_satisfy():
     denied["window"] = {"start_ns": "2000000000",
                         "end_ns": "1000000000"}
     tainted["session"]["exposure"]["sources"][0] = denied
-    assert seal_verified(tainted)
-    assert snapshot_verdict(tainted, required) == "incomplete", \
+    assert not seal_verified(tainted)
+    assert snapshot_verdict(tainted, required) == "inconclusive", \
         "invalid metadata never supplies usability"
 
 

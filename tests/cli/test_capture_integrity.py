@@ -161,7 +161,7 @@ class IntegrityTests(unittest.TestCase):
 
     def test_unsealed_session_refuses_in_every_mode(self):
         original = json.loads((FIXTURES / 'sealed-complete/session.json').read_text())
-        changed = 'the metadata commitment is missing, the file was changed after it was recorded'
+        changed = 'the metadata commitment is missing: the file was changed, or MemVeil did not write it'
         with tempfile.TemporaryDirectory(prefix='memveil-unsealed-') as tmp:
             path = Path(tmp)
             shutil.copy(FIXTURES / 'sealed-complete/events.ndjson', path)

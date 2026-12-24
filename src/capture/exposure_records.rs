@@ -2332,19 +2332,11 @@ fn line_session(fields: &[(String, JsonValue)]) -> Option<String> {
     }
 }
 
-/// One source's coverage claims, indexed for binding: every
-/// claimed profile for profile-only fallback, plus merged
-/// disjoint spans per profile for timed binding.
+/// Merged disjoint spans by source, then by claimed profile.
 ///
-/// Rows with a missing, malformed, or reversed window claim
-/// their profile but bind no timestamp. Row validity itself
-/// stays with the usability reader; the seal only binds lines
-/// to claims. Spans merge once per snapshot so per-fact
-/// binding binary-searches instead of rescanning rows.
-struct SourceClaims {
-    profiles: HashSet<String>,
-    spans: HashMap<String, Vec<(u64, u64)>>,
-}
+/// Spans merge once per snapshot so per-fact binding
+/// binary-searches instead of rescanning rows.
+type CoverageIndex = HashMap<String, HashMap<String, Vec<(u64, u64)>>>;
 
 /// True when sorted disjoint spans cover one instant.
 fn span_hits(spans: &[(u64, u64)], ts: u64) -> bool {
@@ -2352,13 +2344,13 @@ fn span_hits(spans: &[(u64, u64)], ts: u64) -> bool {
     idx > 0 && ts < spans[idx - 1].1
 }
 
-/// Coverage claims indexed once per snapshot: each source maps to
-/// its pre-split claims.
+/// Coverage claims indexed once per snapshot.
 ///
-/// Only rows with a string profile index; sources with no rows
-/// at all stay unindexed and their lines skip binding.
-fn coverage_index(session: &[(String, JsonValue)]) -> HashMap<String, SourceClaims> {
-    let mut index: HashMap<String, SourceClaims> = HashMap::new();
+/// This runs before the session is parsed. A row without a source, a
+/// profile or an ordered window binds nothing here, and the parser
+/// then refuses its session.
+fn coverage_index(session: &[(String, JsonValue)]) -> CoverageIndex {
+    let mut index = CoverageIndex::new();
     let Some(JsonValue::Object(exposure)) = find_field(session, "exposure") else {
         return index;
     };
@@ -2391,21 +2383,13 @@ fn coverage_index(session: &[(String, JsonValue)]) -> HashMap<String, SourceClai
             }
             _ => None,
         };
-        let claims = index.entry(source.clone()).or_insert_with(|| SourceClaims {
-            profiles: HashSet::new(),
-            spans: HashMap::new(),
-        });
-        claims.profiles.insert(profile.clone());
-        if let Some((from, to)) = window {
-            claims
-                .spans
-                .entry(profile.clone())
-                .or_default()
-                .push((from, to));
+        if let Some(span) = window {
+            let profiles = index.entry(source.clone()).or_default();
+            profiles.entry(profile.clone()).or_default().push(span);
         }
     }
-    for claims in index.values_mut() {
-        for spans in claims.spans.values_mut() {
+    for profiles in index.values_mut() {
+        for spans in profiles.values_mut() {
             spans.sort();
             let mut merged: Vec<(u64, u64)> = Vec::with_capacity(spans.len());
             for (from, to) in spans.drain(..) {
@@ -2811,29 +2795,13 @@ fn verify_session_lines(
                                     // nothing: an unlisted source
                                     // must not smuggle a second
                                     // profile past run-context
-                                    // derivation. When no row
-                                    // states an ordered window,
-                                    // binding degrades to the
-                                    // claimed profile alone, so
-                                    // malformed rows stay the
-                                    // usability reader's verdict
-                                    // instead of failing the seal.
-                                    let bound = match coverage.get(view.key.source_id.as_str()) {
-                                        None => false,
-                                        Some(claims) => match (view.ts, view.profile) {
-                                            (Some(ts), Some(profile))
-                                                if !claims.spans.is_empty() =>
-                                            {
-                                                match claims.spans.get(&profile) {
-                                                    Some(spans) => span_hits(spans, ts),
-                                                    None => false,
-                                                }
-                                            }
-                                            (_, Some(profile)) if claims.spans.is_empty() => {
-                                                claims.profiles.contains(&profile)
-                                            }
-                                            _ => false,
-                                        },
+                                    // derivation.
+                                    let spans = view.profile.as_ref().and_then(|profile| {
+                                        coverage.get(view.key.source_id.as_str())?.get(profile)
+                                    });
+                                    let bound = match (view.ts, spans) {
+                                        (Some(ts), Some(spans)) => span_hits(spans, ts),
+                                        _ => false,
                                     };
                                     if bounded && bound {
                                         fact_keys.push(view.key);
@@ -2917,16 +2885,7 @@ fn verify_session_lines(
             return Err(SealError::new("commitment", "commitment mismatch"));
         }
     }
-    // The model integrity parser admits the ten legacy kinds
-    // plus the optional exposure-fact extension key; a
-    // non-exposure seal census naming exposure_fact matches
-    // no contract and fails closed, like any census gap.
-    let stray_fact_key = contract != Some(SealContract::Exposure)
-        && seal
-            .kinds
-            .iter()
-            .any(|(name, _)| name == EXPOSURE_FACT_KIND);
-    if !lines_ok || stray_fact_key {
+    if !lines_ok {
         return Ok(SealReport {
             verified: false,
             bytes: seal.bytes,
@@ -3792,8 +3751,8 @@ pub fn snapshot_bundle_data(text: &str) -> Result<BundleData, SealError> {
     };
     let shaped = scope_inputs_shaped(top)?;
     // The version gate sits between session/scope shapes and
-    // record content: a legacy bundle refuses here whatever
-    // its facts and objects carry, matching the oracle order
+    // record content: a workload session (0.3.4) with exposure rows
+    // verifies and refuses only here, matching the oracle order
     // (seal, shapes, version, content). Combined sessions pass:
     // their journal block binds the journal-bound source.
     let admitted = is_exposure_version(&shaped.inputs.session_version)
@@ -5589,10 +5548,14 @@ mod tests {
         let report = verify_committed(&cover(&pair)).expect("parses");
         assert!(!report.verified, "profile must match the covering row");
         // A row with no window or a reversed one is no session at all.
-        verify_committed(&cover(
+        let refused = verify_committed(&cover(
             r#"{"source_id":"sharing-census","profile_id":"synthetic-census-1","window":null}"#,
         ))
         .expect_err("windowless row");
+        assert_eq!(
+            (refused.what.as_str(), refused.message.as_str()),
+            ("exposure.sources", "expected byte 123")
+        );
         let refused = verify_committed(&cover(&row(
             "synthetic-census-1",
             "2000000000",
@@ -6123,7 +6086,11 @@ mod tests {
         let missing =
             snapshot.replacen("\"schema_version\":\"0.1.7\"", "\"schema_version\":null", 1);
         assert_ne!(missing, snapshot);
-        verify_committed(&missing).expect_err("missing contract");
+        let refused = verify_committed(&missing).expect_err("missing contract");
+        assert_eq!(
+            (refused.what.as_str(), refused.message.as_str()),
+            ("session", "expected byte 34")
+        );
         // An exposure fact verifies nowhere under a legacy contract.
         let fact = fact_line(0, default_fact_data("inventory", "guest_monotonic_active"));
         let snapshot =

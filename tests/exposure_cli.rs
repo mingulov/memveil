@@ -2456,6 +2456,27 @@ fn report_policy_strict_healthy_conforms_exit0() {
     );
 }
 
+// A workload recording has exposure rows and a good seal, but a policy
+// reads only the exposure session versions.
+#[test]
+fn report_policy_refuses_a_workload_recording_by_its_version() {
+    let policy = Path::new("examples/exposure/healthy-sharing/policy.json");
+    for name in ["mixed-short", "mixed-baseline"] {
+        let dir = Path::new("tests/fixtures/regions/copy-model-050").join(name);
+        let out = run_report(&[dir.to_string_lossy().into_owned()]);
+        assert_eq!(out.status.code(), Some(0), "{name} reads without a policy");
+        let out = run_report(&report_policy_args(&dir, policy, &[]));
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        assert!(out.stdout.is_empty(), "{name}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "memveil report: cannot evaluate policy: snapshot version: snapshot session \
+             version \"0.3.4\" is not the exposure session version\n",
+            "{name}"
+        );
+    }
+}
+
 // Strict missing-coverage control pins exit 4
 // `inconclusive`, never conforms.
 #[test]

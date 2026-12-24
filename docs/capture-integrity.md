@@ -56,8 +56,8 @@ baseline samples used for absence, the window bounds,
 the detail channel, the baseline cut, the session id, the
 schema version, and the event digest itself (chaining
 event bytes to metadata). Any committed-metadata change with fixed
-event bytes fails verification. A file that lost its commitment
-was changed after it was recorded and is refused.
+event bytes fails verification. A file without one was changed, or
+MemVeil did not write it, and is refused.
 Journal-only 0.2.0 carries no commitment, and its
 reports say `absent`.
 Exposure evaluation binds replayed records to the
@@ -121,7 +121,7 @@ The following table applies to implemented report behavior.
 | --- | --- | --- | --- |
 | Valid finalized, complete evidence | 0 | 0 | Integrity alone does not prove completeness |
 | Valid finalized, partial evidence | 0 | 4 | Preserve each quality channel and partial verdict |
-| Final session without an integrity record, or without the commitment that its version needs | 2 | 2 | Nothing to verify, or the file was changed |
+| Final session without an integrity record, or without the commitment that its version needs | 2 | 2 | Nothing to verify, or the file was changed or not written by MemVeil |
 | Altered finalized, with or without the partial flag | 2 | 2 | No checkpoint fallback |
 | No final session, valid checkpoint, no partial flag | 2 | 2 | Explain recovery command and verified prefix size |
 | No final session, valid checkpoint, `--allow-partial` | 4 | 4 | Only the verified checkpoint prefix contributes metrics |
