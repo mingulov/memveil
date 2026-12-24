@@ -218,7 +218,7 @@ fn advice(why: &str, session: &Session) -> &'static str {
         "platform-not-supported" if session.env_detection == "unverified" => {
             next_step(why, session)
         }
-        "encryption-not-known" => next_step(why, session),
+        "no-memory-encryption" | "encryption-not-known" => next_step(why, session),
         "platform-not-supported" => {
             "Supported only on an AMD SEV-SNP guest that is not on Hyper-V."
         }

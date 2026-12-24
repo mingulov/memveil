@@ -19,7 +19,7 @@ use super::scan::{
     Scanner, expect_colon, object_is_empty, object_next, parse_id_field, parse_nullable_id,
     parse_nullable_int, parse_nullable_u64, parse_u64_field,
 };
-use super::validate::{RECORDED_EARLIER, ValidationError, check_bounded_text, checked_add};
+use super::validate::{RECORDED_BY_060, ValidationError, check_bounded_text, checked_add};
 
 /// Ordinary event-line schema version.
 pub const EVENT_SCHEMA_VERSION: &str = "0.1.2";
@@ -204,6 +204,15 @@ pub struct PoolSample {
     pub hiwater_bytes: u64,
     /// Absence reason enum; empty unless reported.
     pub reason: String,
+}
+
+impl PoolSample {
+    /// The recorded peak, if it can be one: a kernel that does not track it
+    /// shows 0, and 0.6.0 recorded that as a peak.
+    pub fn usable_hiwater(&self) -> Option<u64> {
+        let below_use = self.has_used && self.hiwater_bytes < self.used_bytes;
+        (self.has_hiwater && self.hiwater_bytes > 0 && !below_use).then_some(self.hiwater_bytes)
+    }
 }
 
 /// One producer-attested loss window.
@@ -1683,7 +1692,7 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
                 }
                 let v = scan.parse_string("event")?;
                 if v == EARLIER_EVENT_VERSION {
-                    return Err(ValidationError::new("schema_version", RECORDED_EARLIER));
+                    return Err(ValidationError::new("schema_version", RECORDED_BY_060));
                 }
                 if v != EVENT_SCHEMA_VERSION
                     && v != JOURNAL_SCHEMA_VERSION
@@ -1958,7 +1967,7 @@ mod tests {
         let earlier = line.replace("0.1.2", "0.1.1");
         assert_eq!(
             err_of(&earlier),
-            ("schema_version".to_string(), RECORDED_EARLIER.to_string())
+            ("schema_version".to_string(), RECORDED_BY_060.to_string())
         );
         // A 0.2.0 line of a legacy kind parses with the journal mode
         // flag set and no journal payload.

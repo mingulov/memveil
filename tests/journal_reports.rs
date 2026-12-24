@@ -1567,7 +1567,7 @@ assert doc["journal"]["journal"]["requests"] == "2"
 assert doc["journal"]["journal"]["failures"] == "1"
 def total(name):
     rows = [m for m in doc["ordinary"]["metrics"]
-            if m["name"] == name and "device_id" not in m.get("scope", {})]
+            if m["name"] == name and not m["dimensions"]["device_id"]]
     return sorted({m["value"] for m in rows})
 assert total("bounce_attempts") == ["3"], total("bounce_attempts")
 assert total("copy_original_to_bounce_bytes") == ["4096"], total("copy_original_to_bounce_bytes")

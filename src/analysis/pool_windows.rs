@@ -183,7 +183,7 @@ impl PoolWindows {
         let sample = Sample {
             timestamp: ev.ts_ns,
             gauges,
-            hiwater: (supported_bytes && p.has_hiwater).then_some(p.hiwater_bytes),
+            hiwater: p.usable_hiwater().filter(|_| supported_bytes),
         };
 
         // This is the first opportunity to assign copies newer than the

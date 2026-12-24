@@ -16,10 +16,7 @@
 //! Poll batches carry raw payload bytes: the ring yields items
 //! directly, so there is no bridge frame header to decode.
 //!
-//! Post-release follow-up: split the scripted test harness out
-//! of this module. The file mirrors the Mojo source 1:1 today,
-//! which keeps the port reviewable; the split must preserve
-//! behavior and the scripted matrix exactly.
+//! The scripted test harness is in this module too.
 
 use super::block_facts::BlockReading;
 use super::budget::{BudgetLoader, BudgetVerdict, enter_loader};

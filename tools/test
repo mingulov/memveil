@@ -600,7 +600,7 @@ d = json.load(open(sys.argv[1]))
 ev = d.get("environment", {}).get("evidence", [])
 want = {
     "kernel.release": "7.0.0-test",
-    "bridge.sha256": "ab" * 32,
+    "object.sha256": "ab" * 32,
     "output.fs": "tmpfs",
 }
 got = {e["source"]: e["interpretation"] for e in ev

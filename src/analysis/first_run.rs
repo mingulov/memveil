@@ -179,6 +179,15 @@ pub(super) fn count(sample: &BaselineSample, key: &str) -> Option<u64> {
         .map(|(_, n)| *n)
 }
 
+/// Whether the recorder read the cipher of every dm-crypt disk. MemVeil 0.6.0 did not:
+/// it counted every dm-crypt disk as `block-crypt`.
+pub(crate) fn cipher_was_read(sample: &BaselineSample) -> bool {
+    matches!(count(sample, "block-crypt"), None | Some(0))
+        || ["block-null-cipher", "block-cipher-unread"]
+            .iter()
+            .all(|key| count(sample, key).is_some())
+}
+
 type Sample<'a> = Result<(&'a CoverageSource, &'a BaselineSample), &'static str>;
 
 fn with_sample(row: &mut AssessmentRow, sample: (&CoverageSource, &BaselineSample)) {
@@ -348,9 +357,18 @@ fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
     let get = |key| count(pair.1, key).unwrap_or(0);
     let (plain, crypt, unknown) = (get("block-plain"), get("block-crypt"), get("block-unknown"));
     let (null, unread) = (get("block-null-cipher"), get("block-cipher-unread"));
+    let cipher_was_read = cipher_was_read(pair.1);
+    let (crypt, unread) = if cipher_was_read {
+        (crypt, unread)
+    } else {
+        (0, crypt + unread)
+    };
     r.add("no-dm-crypt", plain);
-    r.add(NULL_CIPHER, null);
-    r.add("dm-crypt", crypt);
+    // Not read is not zero.
+    if cipher_was_read {
+        r.add(NULL_CIPHER, null);
+        r.add("dm-crypt", crypt);
+    }
     r.add(CIPHER_NOT_READ, unread);
     r.add("unknown", unknown);
     for (key, shown) in [
@@ -369,7 +387,12 @@ fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
     let kinds = facts
         .filter(|f| f.source_id == "egress-controls" && f.caller_class == BLOCK_SCANNER)
         .map(|f| f.kind.as_str());
-    let devices: Vec<BlockDevice> = kinds.clone().filter_map(block_device).collect();
+    let mut devices: Vec<BlockDevice> = kinds.clone().filter_map(block_device).collect();
+    for device in devices.iter_mut().filter(|_| !cipher_was_read) {
+        if device.protection == "dm-crypt" {
+            device.protection = CIPHER_NOT_READ;
+        }
+    }
     r.served = kinds.filter_map(served_mount).collect();
     let named = (devices.len() + r.served.len()) as u64;
     let served = get("served-host") + get("served-network");
@@ -398,6 +421,9 @@ fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
     }
     r
 }
+
+/// The kernel hides what the recorder asked for from other users.
+pub(crate) const NEEDS_ROOT: &str = "needs-root";
 
 fn mapping(input: Sample<'_>, mmio: bool) -> AssessmentRow {
     let (question, keys) = if mmio {
@@ -439,6 +465,11 @@ fn mapping(input: Sample<'_>, mmio: bool) -> AssessmentRow {
         Some(unqualified),
     ] = keys.map(|k| count(pair.1, k))
     else {
+        if pair.0.reason == "access-denied" {
+            r.next_check =
+                "Needs root: without it the kernel hides the addresses. Record again with sudo.";
+            return r.unknown(NEEDS_ROOT);
+        }
         return r.unknown("extent-breakdown-unavailable");
     };
     if measured

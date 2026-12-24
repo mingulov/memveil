@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The block `CHANGED SINCE LAST`: what changed, never whether that is good.
 use crate::analysis::changes::{Change, Changes, PartChange};
-use crate::analysis::shared_total::identified_snp;
+use crate::analysis::shared_total::{Machine, identified_snp, machine};
 use crate::model::session::Session;
 use crate::render::{
     escape_text,
-    shared::{Fact, Machine, machine, words},
+    shared::{Fact, words},
 };
 
 /// Most entries of one part in the text.
@@ -92,7 +92,7 @@ pub(crate) fn block(changes: &Changes, old: &Session, new: &Session) -> String {
     let mut out = format!("{TITLE}\n");
     let nothing_shared = match machine(new) {
         Machine::Other => None,
-        Machine::NotVirtual => Some("not a virtual machine"),
+        Machine::NoHypervisor => Some("no hypervisor is reported"),
         Machine::OrdinaryVm | Machine::Ordinary => Some("no memory encryption"),
     };
     for line in lines(changes) {

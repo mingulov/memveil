@@ -160,7 +160,13 @@ fn snp() -> Pair {
     egress.address_namespace = "not_applicable".into();
     let mut maps = source("mapping-inventory-scan", "mapping-inventory", 5 * S, 38 * S);
     maps.subject_id = "guest-kernel-memory-management".into();
-    let counts = [("block-plain", 2), ("block-crypt", 1), ("block-unknown", 0)];
+    let counts = [
+        ("block-plain", 2),
+        ("block-crypt", 1),
+        ("block-null-cipher", 0),
+        ("block-cipher-unread", 0),
+        ("block-unknown", 0),
+    ];
     let blocks = sample(&egress, block_facts::SAMPLE_ID, (6 * S, 6 * S), &counts);
     let counts = [
         ("mmio-entries", 8),
@@ -403,7 +409,7 @@ fn non_snp_guest_withholds_the_total() {
     let screen = show(&ordinary());
     let total = fact(&screen, "shared-at-end");
     assert_eq!(total.status, Status::Unknown);
-    assert_eq!(total.reason, "platform-not-supported");
+    assert_eq!(total.reason, "no-memory-encryption");
     assert!(
         total
             .values
@@ -418,7 +424,7 @@ fn non_snp_guest_withholds_the_total() {
         "page-table-check",
         "given-back-late",
     ] {
-        assert_eq!(fact(&screen, id).reason, "platform-not-supported", "{id}");
+        assert_eq!(fact(&screen, id).reason, "no-memory-encryption", "{id}");
     }
     assert_eq!(
         value(fact(&screen, "guest"), "platform"),
@@ -474,14 +480,22 @@ It trusts the guest kernel. It is not attestation and not a verdict.
         for word in LEFT_OUT {
             assert!(!page.contains(word), "{word}: {page}");
         }
-        // The facts and --strict do not depend on the hypervisor.
+        // The facts and --strict do not depend on the hypervisor, only the
+        // sentence does.
         assert!(has_unknown(&screen));
-        assert_eq!(json(&screen), json(&show(&ordinary())));
+        let other = show(&ordinary());
+        let facts = |screen: &Screen| -> Vec<_> {
+            let lines = screen.lines.iter();
+            lines.map(|f| (f.id, f.status, f.reason.clone())).collect()
+        };
+        assert_eq!(facts(&screen), facts(&other));
+        assert!(json(&screen).contains("the host can read all memory of this VM"));
+        assert!(json(&other).contains("all of it, if this is a virtual machine: "));
     }
 }
 
 #[test]
-fn a_machine_without_a_hypervisor_is_not_called_a_guest() {
+fn a_machine_without_a_hypervisor_gets_one_answer() {
     let mut pair = machine_on("none");
     pair.0.exposure_facts.extend([
         disk("served-data-host-9p"),
@@ -498,25 +512,21 @@ fn a_machine_without_a_hypervisor_is_not_called_a_guest() {
     assert_eq!(
         page,
         "\
-Memory shared with a host                     not a virtual machine, kernel 7.0.0-1021-aws
+Memory shared with a host                     no hypervisor is reported, kernel 7.0.0-1021-aws
 
-SHARED WITH THE HOST  nothing to show: no hypervisor is reported, so there is no host
+SHARED WITH THE HOST  unknown: no hypervisor is reported. On real hardware there is no host; a VM can hide its hypervisor, and then the host can read all memory that is not encrypted
 
-DISKS                 2 not encrypted by dm-crypt
+DISKS                 2 not encrypted by dm-crypt: a host, if there is one, can read their blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
   dm-crypt            data on dm-0 (xfs)
 NOT DISKS             1 shared folder: data (9p)
                       1 over the network: data (nfs4), encryption not known
 DEVICE MEMORY         8 ranges listed, outside RAM
 
-It trusts the kernel of this machine. It is not attestation and not a verdict.
+This shows what the host CAN read. It cannot show what the host DID read.
+It trusts the guest kernel. It is not attestation and not a verdict.
 "
     );
-    // Nobody is the host, below the line that says so.
-    let below = page.split_once("there is no host\n").unwrap().1;
-    for word in ["host", "guest"] {
-        assert!(!below.contains(word), "{word}: {below}");
-    }
     for word in LEFT_OUT {
         assert!(!page.contains(word), "{word}: {page}");
     }
@@ -728,25 +738,66 @@ fn a_guest_with_the_sev_flag_alone_gets_the_long_screen() {
     }
 }
 
-/// JSON makes the same choice of limits and notes as the text.
+/// A VM can hide its hypervisor: in no state does that read as good news.
 #[test]
-fn json_names_no_host_where_there_is_none() {
-    for marked in [Some(0), None, Some(900_000)] {
-        let screen = show(&edited(machine_on("none"), |s| set_marks(s, marked)));
-        assert_eq!(screen.machine, Machine::NotVirtual);
-        let line = json(&screen);
-        let limits = format!("\"limits\":[{}]}}\n", escape_json(LIMIT_WITHOUT_HOST));
-        assert!(line.ends_with(&limits), "{line}");
-        assert!(line.contains(&escape_json(NO_HOST)), "{line}");
-        let platform = value(fact(&screen, "guest"), "platform");
-        assert_eq!(platform, "not a virtual machine");
-        assert!(!line.contains("ordinary"), "{line}");
-        for word in ["the host can", "the guest", "this guest", "the host CAN"] {
-            assert!(!line.contains(word), "{word}: {line}");
+fn a_missing_hypervisor_is_never_good_news() {
+    let answer = "unknown: no hypervisor is reported. On real hardware there is no host; a VM can hide its hypervisor, and then the host can read all memory that is not encrypted";
+    for cpu in NOT_INTEL.into_iter().chain(["GenuineIntel-6", ""]) {
+        for marked in [Some(0), None, Some(900_000)] {
+            let screen = show(&edited(vm(cpu, marked), |s| {
+                s.exposure.guest_facts.as_mut().unwrap().hypervisor = "none".into();
+            }));
+            let what = format!("{cpu} {marked:?}");
+            let (page, line) = (text(&screen), json(&screen));
+            assert!(has_unknown(&screen), "{what}");
+            assert_eq!(fact(&screen, "shared-at-end").status, Status::Unknown);
+            for said in [&page, &line] {
+                for word in [
+                    "so there is no host",
+                    "nothing to show",
+                    "not a virtual",
+                    "ordinary",
+                ] {
+                    assert!(!said.contains(word), "{word}: {said}");
+                }
+                assert!(LIMITS.iter().all(|limit| said.contains(limit)), "{said}");
+            }
+            let platform = value(fact(&screen, "guest"), "platform");
+            if marked == Some(900_000) {
+                // Marked pages say more than the flag.
+                assert_eq!(screen.machine, Machine::Other, "{what}");
+                assert_eq!(platform, "memory encryption is active, type not known");
+                assert!(page.contains("SHARED AT THE END     unknown: "), "{page}");
+                continue;
+            }
+            assert_eq!(screen.machine, Machine::NoHypervisor, "{what}");
+            assert_eq!(platform, "no hypervisor is reported");
+            assert_eq!(
+                self::line(&page, "SHARED WITH"),
+                format!("SHARED WITH THE HOST  {answer}")
+            );
+            let note = value(fact(&screen, "shared-at-end"), "note");
+            assert_eq!(note, answer, "{what}");
         }
     }
-    let line = json(&show(&machine_on("kvm")));
-    assert!(line.contains(&escape_json(LIMITS[0])) && line.contains(ALL_OF_IT));
+    // Without root the page tables were not read, and they could tell.
+    let hidden = edited(vm("AuthenticAMD-25", None), |s| {
+        s.exposure.guest_facts.as_mut().unwrap().hypervisor = "none".into();
+    });
+    assert!(root_helps(&hidden.1));
+    let mut screen = show(&hidden);
+    screen
+        .lines
+        .push(Fact::unknown("root", "root-can-show-more", ""));
+    let page = text(&screen);
+    let both = format!("{answer}\nRoot can show more: sudo memveil shared\n");
+    assert!(page.contains(&both), "{page}");
+    // A type that was not identified stays that.
+    let screen = show(&edited(sev_flag(None), |s| {
+        s.exposure.guest_facts.as_mut().unwrap().hypervisor = "none".into();
+    }));
+    assert_eq!(screen.machine, Machine::Other);
+    assert!(text(&screen).contains("unknown: the guest type was not identified"));
 }
 
 #[test]
@@ -766,7 +817,7 @@ fn a_comparison_leaves_out_what_the_one_answer_covers() {
         assert!(block.contains("  sharing        unknown  not compared: "));
         for id in ["changed-shared-total", "changed-sharers"] {
             let fact = facts.iter().find(|f| f.id == id).unwrap();
-            assert_eq!(fact.reason, "platform-not-supported");
+            assert_eq!(fact.reason, "no-memory-encryption");
         }
     }
     let (block, _) = of(&vm("AuthenticAMD-25", None));
@@ -1705,7 +1756,7 @@ fn json_and_text_carry_the_same_facts() {
                 fact.id, fact.reason
             );
             assert!(json.contains(&start), "{start}: {json}");
-            let sharing = ["platform-not-supported", "encryption-not-known"];
+            let sharing = ["no-memory-encryption", "encryption-not-known"];
             let left_out = one_answer && sharing.contains(&&*fact.reason);
             if fact.status == Status::Unknown && !left_out {
                 assert!(text.contains(value(fact, "why")), "{fact:?}: {text}");
@@ -1772,6 +1823,7 @@ fn every_reason_of_a_comparison_has_words() {
     let mut codes = INCOMPLETE_REASONS.to_vec();
     codes.extend([
         "platform-not-supported",
+        "no-memory-encryption",
         "encryption-not-known",
         "guest-type-not-identified",
         "cpu-family-not-recorded",

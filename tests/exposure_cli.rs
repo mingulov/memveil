@@ -1682,7 +1682,7 @@ fn report_since_says_why_sharing_is_not_compared() {
     let strict = std::ffi::OsStr::new("--strict");
     for (hypervisor, why) in [
         ("kvm", "no memory encryption"),
-        ("none", "not a virtual machine"),
+        ("none", "no hypervisor is reported"),
     ] {
         let old = on(&format!("since-old-{hypervisor}"), hypervisor);
         let new = on(&format!("since-new-{hypervisor}"), hypervisor);

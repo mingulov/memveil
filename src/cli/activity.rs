@@ -34,10 +34,11 @@ impl<'a> View<'a> {
             capture: c,
             attempt: ran(&c.session.cap_bounce_attempts.status, a.total.attempts),
             copy: ran(&c.session.cap_copy_bytes.status, a.total.copies),
-            map: ran(
-                &c.session.cap_mapping_lifecycle.status,
-                a.total.maps_ok + a.total.maps_failed,
-            ),
+            map: !a.only_other_maps()
+                && ran(
+                    &c.session.cap_mapping_lifecycle.status,
+                    a.total.maps_ok + a.total.maps_failed,
+                ),
         }
     }
     fn integrity(&self) -> &'static str {
@@ -224,6 +225,9 @@ impl<'a> View<'a> {
         out.push_str("Counts are retained records, not hardware totals. A zero is no retained observation in this bin; - means the source was not measured. Gap markers do not locate the events that were missed. Peak ties select the earliest bin.\n");
         if a.map_level() == Some(MappingLevel::DmaApi) {
             out.push_str("Maps are DMA API mappings, not bounce allocations.\n");
+        }
+        if a.only_other_maps() {
+            out.push_str("Only DMA API mappings were recorded, no bounce allocations.\n");
         }
         if let Some(pool) = pool {
             pool_view::write_text(&mut out, pool, s.window_start_ns, self.copy);

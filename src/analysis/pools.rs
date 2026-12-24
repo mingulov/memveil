@@ -209,11 +209,11 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
                 st.has_used = true;
                 st.used = ev.pool.used_bytes;
             }
-            if ev.pool.has_hiwater {
+            if let Some(peak) = ev.pool.usable_hiwater() {
                 st.has_hiwater = true;
-                st.hiwater = ev.pool.hiwater_bytes;
+                st.hiwater = peak;
                 st.untracked = false;
-            } else if ev.pool.reason == "untracked" {
+            } else if ev.pool.has_hiwater || ev.pool.reason == "untracked" {
                 st.untracked = true;
             }
             let mut usable_cap = false;
@@ -631,6 +631,29 @@ mod tests {
         assert_eq!(find(&rows, "pool_used_bytes", "p1").value, 100);
         let streak = find(&rows, "pool_pressure_samples", "p1");
         assert_eq!(streak.coverage, "complete_for_scope");
+    }
+
+    /// 0.6.0 recorded the 0 of a kernel that does not track the peak.
+    #[test]
+    fn a_recorded_peak_that_cannot_be_one_is_not_measured() {
+        for (used, peak, want) in [
+            (8192, 0, None),
+            (0, 0, None),
+            (8192, 4096, None),
+            (8192, 8192, Some(8192)),
+        ] {
+            let mut t: PoolTracker = PoolTracker::new();
+            let mut ev = sample("p1", true, used, true, 65536, "bytes", 1);
+            ev.pool.has_hiwater = true;
+            ev.pool.hiwater_bytes = peak;
+            t.consume(&ev);
+            let rows = t.metrics("window [0,2000)", false);
+            let h = find(&rows, "pool_hiwater_bytes", "p1");
+            assert_eq!(h.has_value.then_some(h.value), want, "{used} {peak}");
+            if want.is_none() {
+                assert_eq!(h.notes, "Not measured: the kernel gives no usable peak.");
+            }
+        }
     }
 
     #[test]

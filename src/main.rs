@@ -60,6 +60,8 @@ fn stdout_failed() -> ! {
 enum Dispatch {
     /// Print usage to stderr; exit 2.
     InvalidUsage,
+    /// Name the word that is no command, then the same; exit 2.
+    UnknownCommand { name: String },
     /// Print usage to stdout; exit 0.
     Help,
     /// Print one verb's usage to stdout; exit 0.
@@ -117,8 +119,11 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
         None => return Dispatch::InvalidUsage,
         Some(word) => word,
     };
+    let unknown = || Dispatch::UnknownCommand {
+        name: verb_os.to_string_lossy().into_owned(),
+    };
     let verb = match verb_os.to_str() {
-        None => return Dispatch::InvalidUsage,
+        None => return unknown(),
         Some(word) => word,
     };
     if verb == "help" || verb == "--help" || verb == "-h" {
@@ -164,7 +169,7 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
     }
     match verb {
         "record" | "top" => {}
-        _ => return Dispatch::InvalidUsage,
+        _ => return unknown(),
     }
     // Mojo's per-verb entry scans every word for --help/-h before
     // parsing, with a byte-wise comparison an undecodable sibling
@@ -207,6 +212,13 @@ fn main() -> ExitCode {
         Dispatch::InvalidUsage => {
             // Fixed compile-time text: the trusted writer keeps its
             // slashes, so no-args/bogus stderr equals --help stdout.
+            let _ = write_stderr_trusted(&top_usage());
+            ExitCode::from(EXIT_INVALID as u8)
+        }
+        Dispatch::UnknownCommand { name } => {
+            let name = name.replace(char::is_control, "\u{fffd}");
+            // The name can be a path of the user: not the trusted writer.
+            let _ = write_stderr(&format!("memveil: unknown command: {name}\n"));
             let _ = write_stderr_trusted(&top_usage());
             ExitCode::from(EXIT_INVALID as u8)
         }
@@ -315,6 +327,10 @@ mod tests {
         matches!(dispatch(raw), Dispatch::InvalidUsage)
     }
 
+    fn is_unknown(raw: &[OsString]) -> bool {
+        matches!(dispatch(raw), Dispatch::UnknownCommand { .. })
+    }
+
     #[test]
     fn top_usage_survives_trusted_writer_byte_exact() {
         // The InvalidUsage arm routes usage through the trusted
@@ -343,17 +359,17 @@ mod tests {
     #[test]
     fn empty_and_unknown_verbs_are_invalid_usage() {
         assert!(is_invalid(&[]));
-        assert!(is_invalid(&os(&[b"bogus-verb"])));
-        assert!(is_invalid(&os(&[b"bogus-verb", b"\xff"])));
+        assert!(is_unknown(&os(&[b"bogus-verb"])));
+        assert!(is_unknown(&os(&[b"bogus-verb", b"\xff"])));
     }
 
     #[test]
     fn undecodable_verb_falls_through_to_usage() {
         // Mojo compares argv byte-wise: a verb that matches nothing
         // prints usage and exits 2 instead of panicking.
-        assert!(is_invalid(&os(&[b"\xff"])));
-        assert!(is_invalid(&os(&[b"rep\xffrt"])));
-        assert!(is_invalid(&os(&[b"\xff", b"report"])));
+        assert!(is_unknown(&os(&[b"\xff"])));
+        assert!(is_unknown(&os(&[b"rep\xffrt"])));
+        assert!(is_unknown(&os(&[b"\xff", b"report"])));
     }
 
     #[test]
@@ -410,8 +426,8 @@ mod tests {
         assert!(is_manifest(&os(&[b"--embedded-manifest", b"extra"])));
         assert!(is_manifest(&os(&[b"--embedded-manifest", b"\xff"])));
         assert!(!top_usage().contains("embedded-manifest"));
-        assert!(is_invalid(&os(&[b"--embedded-manifes"])));
-        assert!(is_invalid(&os(&[b"--embedded-manifestx"])));
+        assert!(is_unknown(&os(&[b"--embedded-manifes"])));
+        assert!(is_unknown(&os(&[b"--embedded-manifestx"])));
     }
 
     #[test]

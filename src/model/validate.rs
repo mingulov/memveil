@@ -66,6 +66,10 @@ impl ValidationError {
 /// Why a recording in an older format is refused.
 pub const RECORDED_EARLIER: &str = "recorded by an earlier MemVeil, record it again";
 
+/// The same for the formats that MemVeil 0.6.0 reads.
+pub const RECORDED_BY_060: &str =
+    "recorded by an earlier MemVeil, record it again or read it with MemVeil 0.6.0";
+
 /// Why a file without its metadata commitment is refused: the writer
 /// always seals one.
 pub const COMMITMENT_MISSING: &str =
@@ -79,7 +83,7 @@ impl ValidationError {
     pub fn plain(&self) -> Option<String> {
         match self.message.as_str() {
             KEY_MISSING => Some(format!("{} is {KEY_MISSING}", self.what)),
-            RECORDED_EARLIER | COMMITMENT_MISSING => Some(self.message.clone()),
+            RECORDED_BY_060 | RECORDED_EARLIER | COMMITMENT_MISSING => Some(self.message.clone()),
             _ => None,
         }
     }

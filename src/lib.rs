@@ -2,8 +2,7 @@
 //! Shows what memory a Linux guest shares with its host, and traces its I/O.
 //!
 //! Wire types, the Aya loader, and the CLI surface live in this crate.
-//! The engine version string stays byte-identical with the
-//! Mojo implementation so packaged artifacts keep matching drift guards.
+//! The tests of the packages compare the engine version string with theirs.
 //!
 //! Panic policy: fallible production paths return errors and
 //! error-handling paths never panic; `expect` appears only

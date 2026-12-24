@@ -170,6 +170,30 @@ fn remove_one_counter_or_move_the_pair_out_of_window_never_creates_zero() {
 }
 
 #[test]
+fn device_memory_that_the_kernel_hides_needs_root() {
+    let (mut rep, mut session) = site();
+    let source = &mut session.exposure.sources[1];
+    source.reason = "access-denied".into();
+    let sample = session.exposure.samples.iter_mut();
+    let sample = sample.filter(|s| s.source_id == "mapping-inventory-scan");
+    for sample in sample {
+        sample.counts.retain(|(key, _)| !key.contains("-extents-"));
+    }
+    rep.exposure = session.exposure.clone();
+    let mmio = row(&project(&rep, &session), "mmio-extents").clone();
+    assert_eq!((mmio.outcome, mmio.reason), ("unknown", "needs-root"));
+    assert!(mmio.next_check.starts_with("Needs root: "));
+    // Another failure is not a matter of rights.
+    session.exposure.sources[1].reason = "source-error".into();
+    rep.exposure = session.exposure.clone();
+    let rows = project(&rep, &session);
+    assert_eq!(
+        row(&rows, "mmio-extents").reason,
+        "extent-breakdown-unavailable"
+    );
+}
+
+#[test]
 fn redacted_mmio_retains_labels_but_not_extent_or_access_claim() {
     let (rep, session) = site();
     let rows = project(&rep, &session);
@@ -255,11 +279,20 @@ fn aggregate_loss_is_not_a_measured_quiet_pair() {
 }
 
 fn with_block(facts: &[&str], counts: &[(&str, u64)]) -> AssessmentRow {
+    with_block_of(facts, counts, true)
+}
+
+fn with_block_of(facts: &[&str], counts: &[(&str, u64)], cipher_read: bool) -> AssessmentRow {
     let (mut rep, mut session) = site();
     let mut sample = session.exposure.samples[0].clone();
     sample.sample_id = "block-stack-count".into();
     sample.end_time = sample.start_time;
     sample.counts = counts.iter().map(|(k, n)| ((*k).into(), *n)).collect();
+    for key in ["block-null-cipher", "block-cipher-unread"] {
+        if cipher_read && !counts.iter().any(|(k, _)| *k == key) {
+            sample.counts.push((key.into(), 0));
+        }
+    }
     session.exposure.samples.push(sample);
     rep.exposure = session.exposure.clone();
     for kind in facts {
@@ -328,6 +361,35 @@ fn block_row_names_every_open_and_unknown_path() {
             .iter()
             .all(|(k, n)| *k != "not-named" && *n == 1)
     );
+}
+
+/// MemVeil 0.6.0 wrote these six counts and did not look at the cipher.
+#[test]
+fn block_row_of_an_older_recording_claims_no_cipher() {
+    let old = |plain, crypt| {
+        with_block_of(
+            &["block-root-crypt-ext4-dm-0", "block-swap-crypt-swap-dm-1"],
+            &[
+                ("block-plain", plain),
+                ("block-crypt", crypt),
+                ("block-unknown", 0),
+                ("block-file-backed", 0),
+                ("block-not-listed", 0),
+                ("block-tables-unread", 0),
+            ],
+            false,
+        )
+    };
+    let r = old(0, 2);
+    assert_eq!(r.reason, "dm-crypt-with-a-cipher-not-read");
+    assert_eq!(
+        r.observations,
+        [("no-dm-crypt", 0), (CIPHER_NOT_READ, 2), ("unknown", 0)]
+    );
+    let devices = r.devices.expect("named");
+    assert_eq!(devices.len(), 2);
+    assert!(devices.iter().all(|d| d.protection == CIPHER_NOT_READ));
+    assert_eq!(old(1, 2).reason, "block-path-without-dm-crypt");
 }
 
 #[test]

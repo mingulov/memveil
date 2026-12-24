@@ -31,8 +31,8 @@ use super::scan::{
 };
 use super::sharing::{Sharing, parse_sharing};
 use super::validate::{
-    COMMITMENT_MISSING, KEY_MISSING, RECORDED_EARLIER, ValidationError, check_bounded_text,
-    check_opaque_id, checked_add,
+    COMMITMENT_MISSING, KEY_MISSING, RECORDED_BY_060, RECORDED_EARLIER, ValidationError,
+    check_bounded_text, check_opaque_id, checked_add,
 };
 use super::workload::{COPY_BINDING_VERSION, WorkloadBoundary, parse_workload_boundary};
 
@@ -69,6 +69,9 @@ pub const MAX_OBJECT_STATE_EVIDENCE: usize = 4096;
 const EARLIER_SESSION_VERSIONS: [&str; 9] = [
     "0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.3.0", "0.3.1",
 ];
+
+/// The ordinary version of 0.5.0 and 0.6.0.
+const READ_BY_060: &str = "0.1.6";
 
 /// Every accepted session schema version, journal included: the
 /// single table behind version admission. Adding a version extends
@@ -2609,7 +2612,9 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 }
                 let v = scan.parse_string("session")?;
                 if !ACCEPTED_SESSION_VERSIONS.contains(&v.as_str()) {
-                    let why = if EARLIER_SESSION_VERSIONS.contains(&v.as_str()) {
+                    let why = if v == READ_BY_060 {
+                        RECORDED_BY_060
+                    } else if EARLIER_SESSION_VERSIONS.contains(&v.as_str()) {
                         RECORDED_EARLIER
                     } else {
                         "unsupported version"
@@ -3222,7 +3227,7 @@ mod tests {
         assert_eq!(s.evidence[0].item_type, "provenance");
         assert_eq!(s.evidence[0].source, "kernel.release");
         assert_eq!(s.evidence[0].interpretation, "7.0.0-test");
-        assert_eq!(s.evidence[1].source, "bridge.sha256");
+        assert_eq!(s.evidence[1].source, "object.sha256");
     }
 
     #[test]
@@ -3247,7 +3252,17 @@ mod tests {
             ACCEPTED_SESSION_VERSIONS,
             ["0.1.7", "0.3.2", "0.3.3", "0.3.4", "0.2.0"]
         );
-        let earlier = EARLIER_SESSION_VERSIONS.map(|version| (version, RECORDED_EARLIER));
+        let earlier = EARLIER_SESSION_VERSIONS.map(|version| {
+            let read = version == "0.1.6";
+            (
+                version,
+                if read {
+                    RECORDED_BY_060
+                } else {
+                    RECORDED_EARLIER
+                },
+            )
+        });
         let unknown =
             ["0.1.8", "0.3.5", "1.0.0", "1.0.1"].map(|version| (version, "unsupported version"));
         for (bad, why) in earlier.into_iter().chain(unknown) {

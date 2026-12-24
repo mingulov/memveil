@@ -81,19 +81,22 @@ DISKS                 2 not encrypted by dm-crypt: the host can read their block
 DEVICE MEMORY         8 ranges listed, outside RAM
 ```
 
-A machine that is no VM has no host. There the same line says
+Real hardware has no host, but a VM can hide its hypervisor, and a recording
+cannot tell the two apart. If no hypervisor is reported, the same line says
 
 ```text
-SHARED WITH THE HOST  nothing to show: no hypervisor is reported, so there is no host
+SHARED WITH THE HOST  unknown: no hypervisor is reported. On real hardware there is no host; a VM can hide its hypervisor, and then the host can read all memory that is not encrypted
 ```
 
-and `DISKS` only says what dm-crypt does not encrypt. `shared folder` in `NOT
-DISKS` is a filesystem that a host usually serves, such as 9p. If the hypervisor
-could not be named, the line says `if this is a virtual machine`.
+`shared folder` in `NOT DISKS` is then a filesystem that a host usually serves,
+such as 9p. Pages that carry the encryption mark say more than the missing name:
+then the screen says that memory encryption is active. If the hypervisor could
+not be named, the line says `if this is a virtual machine`.
 
 This screen needs a kernel that reports no memory encryption, with nothing that
 contradicts it, and no isolation that Hyper-V states. `--format json` still has
-every line about sharing as `unknown` with its reason, so `--strict` exits 4.
+every line about sharing as `unknown`, with the reason `no-memory-encryption` and
+the sentence above as its `note`, so `--strict` exits 4.
 `CHANGED SINCE LAST` has one line for the total and the sharers there; JSON keeps
 both.
 
@@ -360,9 +363,9 @@ itself is killed with SIGKILL, the recording stops, but the command runs on.
 
 ## Without root
 
-Two sources need no root: the disks and the device memory. Only the cipher of
-dm-crypt does: without root such a disk is `cipher not read`. The screen shows
-both. On an SEV-SNP guest it also says
+Only the disks need no root, except for the cipher of dm-crypt: without root such
+a disk is `cipher not read`. `DEVICE MEMORY` is `unknown: needs root`, because
+the kernel hides the addresses. On an SEV-SNP guest the screen also says
 `The shared total needs root: sudo memveil shared`. The guest type is not
 identified without root there, but it can be seen that `/dev/sev-guest` exists and
 that only root can read it.

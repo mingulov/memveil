@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! How much memory the guest shares with the host, from its page tables.
 use super::first_run::{count, sealed};
+use super::mappings::PrivatePools;
 use crate::capture::direct_map::{
     TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_NAMESPACE, TRAVERSAL_PHASE, TRAVERSAL_SCOPE,
     TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID, TRAVERSAL_UNIT, coverage_for,
@@ -222,9 +223,76 @@ fn swept(session: &Session) -> bool {
         .any(|s| s.source_id == TRAVERSAL_SOURCE_ID && mapped(s))
 }
 
+pub(crate) fn on_hyperv(session: &Session) -> bool {
+    let sources = &session.exposure.sources;
+    sources.iter().any(|s| s.platform_cell == "hyper-v")
+}
+
+/// What can be said about a machine without memory encryption.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Machine {
+    /// Memory encryption that is there, stated or in doubt.
+    #[default]
+    Other,
+    OrdinaryVm,
+    /// The CPU names no hypervisor. A VM can hide it.
+    NoHypervisor,
+    /// No encryption, and the hypervisor was not named.
+    Ordinary,
+}
+
+pub(crate) fn machine(session: &Session) -> Machine {
+    let encryption = match encryption(session) {
+        // Marked pages say more than a flag that is not there.
+        None | Some(Encryption::On) => return Machine::Other,
+        Some(encryption) => encryption,
+    };
+    if on_hyperv(session) || hypervisor_states_isolation(session) {
+        return Machine::Other;
+    }
+    let facts = session.exposure.guest_facts.as_ref();
+    match facts.map_or("", |facts| &facts.hypervisor) {
+        "none" => Machine::NoHypervisor,
+        _ if encryption != Encryption::Off => Machine::Other,
+        "" => Machine::Ordinary,
+        _ => Machine::OrdinaryVm,
+    }
+}
+
+/// Whether a copy that is marked as in a private pool can be in one.
+pub(crate) fn private_pools(session: &Session) -> PrivatePools {
+    // A paravisor can encrypt memory without a word from the kernel.
+    if on_hyperv(session) || hypervisor_states_isolation(session) {
+        return PrivatePools::Possible;
+    }
+    match encryption(session) {
+        Some(Encryption::On) => PrivatePools::Possible,
+        Some(Encryption::Off) => PrivatePools::Impossible,
+        None if session.env_detection == "kernel_reported" => PrivatePools::Possible,
+        _ => PrivatePools::NotKnown,
+    }
+}
+
+/// What the host can read of a machine without memory encryption.
+pub(crate) fn one_answer(machine: Machine) -> Option<&'static str> {
+    match machine {
+        Machine::Other => None,
+        Machine::OrdinaryVm => {
+            Some("all of it: without memory encryption the host can read all memory of this VM")
+        }
+        Machine::NoHypervisor => Some(
+            "unknown: no hypervisor is reported. On real hardware there is no host; a VM can hide its hypervisor, and then the host can read all memory that is not encrypted",
+        ),
+        Machine::Ordinary => Some(
+            "all of it, if this is a virtual machine: without memory encryption its host can read all memory",
+        ),
+    }
+}
+
 /// Why a guest that is not [`identified_snp`] gets no answer about sharing.
 pub(crate) fn not_supported(session: &Session) -> &'static str {
     match encryption(session) {
+        Some(Encryption::Off) if machine(session) != Machine::Other => "no-memory-encryption",
         Some(Encryption::NotKnown | Encryption::CpuNotRecorded) => "encryption-not-known",
         _ => "platform-not-supported",
     }
@@ -331,6 +399,11 @@ pub(crate) fn hypervisor_states_isolation(session: &Session) -> bool {
 
 /// What to do about a refusal, from what the recording holds.
 pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
+    if matches!(why, "no-memory-encryption" | "encryption-not-known")
+        && let Some(answer) = one_answer(machine(session))
+    {
+        return answer;
+    }
     match why {
         "platform-not-supported"
             if session.env_detection == "unverified" && hypervisor_states_isolation(session) =>

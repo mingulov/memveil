@@ -82,8 +82,8 @@ fn usage_paths_exit_invalid() {
     );
     assert_eq!(
         String::from_utf8_lossy(&bogus.stderr),
-        usage,
-        "unknown verb must print the same usage text"
+        format!("memveil: unknown command: bogus-verb\n{usage}"),
+        "unknown verb must be named before the same usage text"
     );
 }
 

@@ -2045,7 +2045,7 @@ fn a_bare_metal_host_shares_no_place_with_a_host() {
     assert!(classes(&host).is_empty());
     assert_eq!(
         host.gap_evidence,
-        ["direct-map-close: no shared memory by place: this is not a virtual machine"]
+        ["direct-map-close: no shared memory by place: no hypervisor is reported"]
     );
     let sev = capture("hypervisor sev sev_es");
     assert_eq!(classes(&sev)[0].1, ONE_POOL.shared);

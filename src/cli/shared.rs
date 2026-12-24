@@ -15,7 +15,8 @@ use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INCOMPLETE, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL,
-    sanitize_diagnostic, write_capture_location, write_stderr,
+    refusal_stderr_lines, sanitize_diagnostic, write_capture_location, write_stderr,
+    write_stderr_trusted,
 };
 use crate::cli::since::{self, Loaded};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
@@ -215,24 +216,46 @@ fn stamp(seconds: u64) -> String {
 
 /// Refuse at once what the recorder would refuse too. It checks again when
 /// it creates the directory, without following links.
-fn check_output(output: &str) -> Result<(), String> {
+/// Why nothing is recorded, as `record` says it: reason, code and fix.
+struct Refusal {
+    why: &'static str,
+    code: &'static str,
+    fix: &'static str,
+}
+
+fn check_output(output: &str) -> Result<(), Refusal> {
     let path = Path::new(output);
     if std::fs::symlink_metadata(path).is_ok() {
-        return Err("the output already exists; name a new directory with --output".to_string());
+        return Err(Refusal {
+            why: "the output already exists",
+            code: "output-exists",
+            fix: "name a new directory with --output",
+        });
     }
     let above = match path.parent() {
         Some(above) if above != Path::new("") => above,
         _ => Path::new("."),
     };
     if !above.is_dir() {
-        return Err("cannot create the output: the directory above it does not exist".to_string());
+        return Err(Refusal {
+            why: "cannot create the output: the directory above it does not exist",
+            code: "output-parent-missing",
+            fix: "create that directory, or name another one with --output",
+        });
     }
-    let name =
-        CString::new(above.as_os_str().as_bytes()).map_err(|_| "the output has a zero byte")?;
+    let name = CString::new(above.as_os_str().as_bytes()).map_err(|_| Refusal {
+        why: "the output has a zero byte",
+        code: "output-denied",
+        fix: "name another directory with --output",
+    })?;
     let needs = libc::W_OK | libc::X_OK;
     // SAFETY: a terminated path; asks with the rights that create it later.
     if unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), needs, libc::AT_EACCESS) } != 0 {
-        return Err("cannot create the output: cannot write to the directory above it".to_string());
+        return Err(Refusal {
+            why: "cannot create the output: cannot write to the directory above it",
+            code: "output-denied",
+            fix: "name a directory that you can write to with --output",
+        });
     }
     Ok(())
 }
@@ -623,8 +646,11 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
         let now = now.map_or(0, |since| since.as_secs());
         options.output = format!("./memveil-shared-{}", stamp(now));
     }
-    if let Err(why) = check_output(&options.output) {
-        return refused(&why, EXIT_REFUSAL);
+    if let Err(Refusal { why, code, fix }) = check_output(&options.output) {
+        for line in refusal_stderr_lines("shared", why, code, fix) {
+            let _ = write_stderr_trusted(&line);
+        }
+        return EXIT_REFUSAL;
     }
     let earlier = match earlier(&options.since) {
         Ok(earlier) => earlier,
@@ -1042,7 +1068,9 @@ mod tests {
         assert!(!named(false, &plain));
         for (cpu, hypervisor, helps) in [
             ("AuthenticAMD-25", "kvm", true),
-            ("AuthenticAMD-25", "none", false),
+            // A VM can hide its hypervisor.
+            ("AuthenticAMD-25", "none", true),
+            ("GenuineIntel-6", "none", false),
             ("GenuineIntel-6", "kvm", false),
             // A vendor that is not one of the known ones.
             ("", "kvm", true),

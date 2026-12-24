@@ -143,7 +143,8 @@ these reasons and no number:
 | Reason | Meaning |
 |---|---|
 | `capture-or-metadata-unverified` | The capture is not finished or its integrity data does not verify. |
-| `platform-not-supported` | The recording did not identify an SEV-SNP guest. TDX, Hyper-V, ordinary and unidentified guests are not supported here yet. |
+| `no-memory-encryption` | The kernel reports no memory encryption. The next check says what the host can read: all memory of an ordinary VM. |
+| `platform-not-supported` | The recording did not identify an SEV-SNP guest. TDX, Hyper-V and unidentified guests are not supported here yet. |
 | `encryption-not-known` | The kernel reports no memory encryption, but on this CPU a guest with plain SEV or SEV-ES can look the same, and the page tables were not read. Record with `sudo` and `census`, on a kernel that lists its page-table symbols. A killed recording does not name the CPU; record again. |
 | `census-not-recorded` | The recording did not select `census`. |
 | `sweep-incomplete` | The closing sweep is missing, has gaps, or its counts do not add up. An earlier sweep is never used instead. |

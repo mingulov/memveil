@@ -13,8 +13,9 @@ own numbers. These versions are read and written:
 | Doctor | None (output only) | 0.1.1 |
 
 Every other version is refused with exit 2. For a recording of an earlier
-MemVeil the message is `recorded by an earlier MemVeil, record it again`;
-MemVeil 0.6.0 is the last release that reads session 0.1.6 and event 0.1.1.
+MemVeil the message is `recorded by an earlier MemVeil, record it again`.
+MemVeil 0.6.0 is the last release that reads session 0.1.6 and event 0.1.1;
+for these the message ends with `or read it with MemVeil 0.6.0`.
 
 The runtime constants and the schema pins in `tests/provenance/test_provenance.py` define the implemented set.
 Every line must have the version that its session writes. In a session with both
