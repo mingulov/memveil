@@ -22,6 +22,7 @@ for any machine or kernel.
 | 0.6.0 | local VM | CentOS Stream 9 and Rocky Linux 9 | 5.14 | 2026-12-21 | attempts, lifecycle and copies are recorded |
 | 0.6.0 | Hyper-V, ordinary VM | Ubuntu 26.04 | 7.0.0-48-generic | 2026-12-21 | all probe programs load there; how the guest is identified |
 | 0.6.0 and 0.6.1 | local VM, on every change | mainline kernels | 6.0, 6.12, 7.2 | since 2026-12-21 | the kernel accepts every probe program; nothing is recorded |
+| 0.6.1 in development | local VM, on every change | mainline kernels | 6.12, 7.4 | since 2026-12-24 | the numbers of a report equal the kernel's own counters |
 | 0.6.1 in development | local VM | mainline kernels | 7.2.6, 7.3.0, 7.3.11, 7.4.0 | 2026-12-24 | attempts, mappings, copies and syncs are recorded: [equal, or declared as lost](#linux-73-and-74) |
 | 0.6.1 in development | local VM | CentOS Stream 9 | 5.14.0-775.el9 | 2026-12-23 | which disks are reported as encrypted |
 | 0.6.1 in development | local VM | Rocky Linux 9 | 5.14.0-741.37.1.el9_9 | 2026-12-23 | which disks are reported as encrypted |
@@ -370,15 +371,16 @@ the skip was counted (`attempt.loss_check`). Counts are exact only when it was;
 otherwise they are a lower bound and the quality rows say so. Mainline counts
 these skips from 6.7.
 
-A newer kernel is checked the same way, and passing the checks is not a claim
-that MemVeil was tested on it. A positive `stop.open_mappings` count can mean that the
+The ceiling is the newest kernel that was tested, not a limit in the program. A
+newer kernel is checked the same way, and passing the checks is not a claim that
+MemVeil was tested on it. A positive `stop.open_mappings` count can mean that the
 kernel never released those mappings; see [kernel issues](kernel-issues.md).
 
 ### Linux 7.3 and 7.4
 
 Tested on 2026-12-24 with a development build of 0.6.1, in a local VM with the
-bounce pool forced on. An independent `bpftrace` program counted the same calls,
-and the bytes were compared with the disk's own counters. The kernels are the
+bounce pool forced on. An independent `bpftrace` program counted the same calls;
+in every run the bytes agreed with the disk's own counters. The kernels are the
 mainline builds named in `tests/vm/kernels.lock.json`.
 
 | Kernel | Runs passed | Attempts, unmaps, copies, syncs | Mapping records missing |
