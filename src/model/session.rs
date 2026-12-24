@@ -6,11 +6,12 @@
 //! array item caps, and no unknown or duplicated keys. Every session is
 //! sealed: it carries event integrity metadata, and all but journal-only
 //! 0.2.0 carry a metadata commitment. Each one splits its correlation
-//! quality into relations and counts its checkpoint failures. Structural parsing verifies
-//! neither against the event file. The exposure versions require the exposure
-//! block with coverage, objects, and baseline samples. The observation
-//! window must satisfy start <= end; an empty window is valid and simply
-//! matches no event. Device IDs must be unique within the catalog.
+//! quality into relations and counts its checkpoint failures. Structural
+//! parsing verifies neither against the event file. The exposure versions
+//! require the exposure block with coverage, objects, and baseline samples.
+//! The observation window must satisfy start <= end; an empty window is
+//! valid and simply matches no event. Device IDs must be unique within the
+//! catalog.
 
 use super::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExpectedBoundary, ExposureObject, Quality,

@@ -3335,6 +3335,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn live_view_keeps_mappings_after_a_failed_map() {
+        let mut s = live_template("attempt-trace,mapping-lifecycle,copy-actual");
+        s.window_start_ns = 100;
+        let mut a = Analyzer::new(s);
+        a.consume(&sink_attempt("op1", 0, 100)).expect("consume");
+        a.consume(&refresh_map("op1", "m1", 150, 1))
+            .expect("consume");
+        // The recorder writes a full pool as a failure without a pair.
+        let mut failed = refresh_map("op2", "", 160, 2);
+        failed.source_correlation = "unpaired".to_string();
+        failed.map_result.success = false;
+        failed.map_result.has_mapping_id = false;
+        failed.map_result.has_mapped_bytes = false;
+        failed.map_result.mapped_bytes = 0;
+        a.consume(&failed).expect("consume");
+        // Every later refresh, not only the first.
+        for (now, age) in [(200, 50), (300, 150)] {
+            let rep = a.snapshot(now, false).expect("snapshot");
+            for (name, want) in [
+                ("live_observed_allocation_bytes", 4096),
+                ("open_mappings", 1),
+                ("peak_live_observed_allocation_bytes", 4096),
+                ("oldest_open_mapping_age_ns", age),
+                ("failed_allocations", 1),
+            ] {
+                let row = refresh_find(&rep.metrics, name);
+                assert!(row.has_value, "{name}");
+                assert_eq!(row.value, want, "{name}");
+                assert_eq!(row.coverage, "partial", "{name}");
+            }
+        }
+    }
+
     fn live_prefix_report() -> Report {
         let mut s = live_template("");
         s.window_start_ns = 100;

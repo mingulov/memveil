@@ -113,9 +113,9 @@ aggregate rollup and a `relations` object that splits it into the
 `mapping_release`, `copy_attribution`, and `sync_attribution` classes. Every
 session has both, and counts its checkpoint failures in
 `stop.checkpoint_failures`. When a recording also has other sources, the
-report on its conversion journal has no relations. The device catalog preserves resolvable
-device labels and driver information behind session-local IDs. Reports copy
-that catalog; each metric has `dimensions.device_id` and
+report on its conversion journal has no relations. The device catalog
+preserves resolvable device labels and driver information behind session-local
+IDs. Reports copy that catalog; each metric has `dimensions.device_id` and
 `dimensions.pool_id` for machine-readable grouping. Null dimensions mean the
 metric's explicitly described global/non-device scope. Unresolved devices
 retain their token and an explicit identity status.

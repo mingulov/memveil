@@ -575,7 +575,8 @@ impl CaptureReader {
     /// creation/release pairing, and deferred copy/sync references agree
     /// with the schema validator: unmap needs a prior live creation unless
     /// the mapping-release class is partial or unavailable, in which case
-    /// the id is remembered; a repeat release refuses as released twice and a later creation as duplicate.
+    /// the id is remembered; a repeat release refuses as released twice
+    /// and a later creation as duplicate.
     /// Copy/sync references resolve when the stream ends so forward
     /// references stay valid.
     fn check_identities(&mut self, ev: &Event, lineno: usize) -> Result<(), ReadError> {
