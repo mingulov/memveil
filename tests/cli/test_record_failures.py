@@ -5,9 +5,8 @@
 Drives the built binary: an abruptly-ended capture (events
 without a session) exits 2 without forging metadata; replay
 never mutates the capture tree; 100 denied-record plus replay
-cycles leave no residue with stable exits; SIGINT/SIGTERM
-mid-spawn never hang or litter; and a refusal explains
-itself on fd 2 even when /dev/stderr is rebound elsewhere.
+cycles leave no residue with stable exits; and SIGINT/SIGTERM
+mid-spawn never hang or litter.
 """
 
 import hashlib

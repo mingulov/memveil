@@ -8,11 +8,15 @@ records; the module logs and the kernel's own trace histograms say what
 is right (tests/vm/numbers_check.py). More recordings follow: one that
 gets more traffic than it can store, where the loss it names must be
 exact; one with a mapping older than itself and a mapping that fails; one
-of `memveil top`; one that is stopped while its reader does not read, and
-one that is killed, both in the middle of traffic. Then the guest looks
-like an SEV-SNP guest, a module shares pages, and `memveil shared` must
-give the module's numbers. At the end the guest takes away what a
-recording needs, and the program must refuse. Rows come from
+with copies that the kernel cuts short and a mapping that is open at its
+end; one of `memveil top`, which must also give the kernel's numbers of the
+bounce buffer; one that is stopped while its reader does not read, and
+one that is killed, both in the middle of traffic. Twenty more end by a
+stop, a kill or a full disk and must leave no BPF program or map. Then the
+guest looks like an SEV-SNP guest, a module shares pages, and `memveil
+shared` must give the module's numbers. At the end the guest takes away
+what a recording needs: `record` must refuse, and `doctor` must name the
+same reason, with and without --load-check. Rows come from
 tests/vm/kernels.lock.json and need pinned header packages there. Needs
 vng, qemu, make, dpkg-deb and gcc of the kernel's major version, or a
 gcc that knows its options.
@@ -53,8 +57,8 @@ MODULES = ("memveil_dma_oracle", "memveil_sg_oracle",
 # counted; a busy machine is slow. A program that hangs is ended at the
 # second limit, so that it fails; at the third nobody could judge it.
 WINDOW = {True: 15, False: 60}
-PROGRAM_LIMIT = {True: 180, False: 600}
-BOOT_TIMEOUT = {True: 300, False: 800}
+PROGRAM_LIMIT = {True: 400, False: 1200}
+BOOT_TIMEOUT = {True: 540, False: 1400}
 VERSION_TEXT = re.compile(r'^CONFIG_CC_VERSION_TEXT="\S*?(gcc-\d+) ', re.M)
 
 

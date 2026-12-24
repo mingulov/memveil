@@ -251,9 +251,11 @@ detail unreadable: ...` without a copy channel).
 ## What the records mean
 
 - Clamps: a clamped copy sets the clamped flag; requested and
-  effective bytes stay distinct fields.
+  effective bytes stay distinct fields. A recording keeps the
+  effective bytes only, not the flag.
 - Early returns: invalid-slot bounces emit effective 0 with the
-  early-zero flag, never silence.
+  early-zero flag, never silence. A recording has a copy of 0
+  bytes.
 - Skip-sync: unmaps with attrs bit 5 set the skip-sync flag; the
   release fact is still emitted.
 - Nested calls: every hook firing emits its own record; nested

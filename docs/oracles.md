@@ -9,10 +9,13 @@ A passing check proves only what its row says. All of them run in CI, except
 | Claim | Compared with | Check |
 |---|---|---|
 | Counts, sizes and lifetimes of a live recording and of `top` are right, on Linux 6.12 and 7.4 | the logs of two test modules and the kernel's own trace histograms | `tools/vm-numbers` |
+| A copy that the kernel cuts short counts with the bytes that were copied; a mapping without an unmap is open at the end | the module, which reads its own bounce slot | `tools/vm-numbers` |
+| Size and use of the bounce buffer | the kernel's own numbers in debugfs | `tools/vm-numbers` |
 | Records that could not be stored are declared as lost | the kernel's count of all of them | `tools/vm-numbers` |
 | A recording stopped in the middle of traffic is whole; a killed one gives only what was saved | the same | `tools/vm-numbers` |
 | Memory shared with the host, who shared it and what was given back | the ledger of a module that shares its own pages | `tools/vm-numbers`, `tools/vm-sweep --witness` |
-| `record` refuses where it cannot work, and says why | a guest that takes these things away | `tools/vm-numbers` |
+| `record` refuses where it cannot work, and says why; `doctor` says the same | a guest that takes these things away | `tools/vm-numbers` |
+| No BPF program, map or link stays after a recording that was stopped, killed or ran out of disk space | the kernel's list of them | `tools/vm-numbers` |
 | Every probe loads, on kernels from Linux 5.14 to 7.4 | the kernel's verifier | `tools/vm-probe-load` |
 | Attaching, sharing calls and hash checks that need root | the running kernel | `tools/vm-root-tests` |
 | A report says what its recording says: events, attempts, bytes, seal | a second count of `events.ndjson` | `tests/cli/test_reports.py`, `tests/cli/test_large_recording.py`, `tests/schemas` |

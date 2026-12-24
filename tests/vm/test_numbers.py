@@ -210,6 +210,7 @@ def _edge_events():
             _event("bounce_attempt", "swiotlb:swiotlb_bounced",
                    requested_bytes=size),
             _event("map_result", slot, mapped_bytes=size, success=True),
+            _event("copy", direction="original_to_bounce", bytes=size),
             _event("map_result", call, success=not result,
                    mapped_bytes=None if result else size),
             _event("exposure_fact", "dma:paths", kind="dma-operation",
@@ -234,17 +235,89 @@ def _ended(name):
             "metrics": [_row("bounce_attempts", "10")]})}
 
 
+def _doctor(name, verdict, codes):
+    """What `doctor` says, without and with --load-check."""
+    files = {}
+    for way in ("passive", "load"):
+        said = codes
+        if way == "passive":
+            said = [nc.PASSIVE_CODES.get(code, code) for code in codes]
+        ready = verdict == "ready"
+        files["doctor-%s-%s.json" % (name, way)] = json.dumps({
+            "verdict": "ready-load-unchecked" if ready and way == "passive"
+                       else verdict,
+            "capabilities": [{"id": source, "reason_code": code}
+                             for source, code in zip(nc.SOURCES, said)]})
+        files["doctor-%s-%s.json.exit" % (name, way)] = (
+            "0\n" if ready else "3\n")
+    return files
+
+
 def _refused():
     files = {}
-    for name, code in nc.REASONS.items():
+    for name in nc.READY:
+        files.update(_doctor(name, "ready", ["available"] * 3))
+    for name, (code, first, rest) in nc.REASONS.items():
         files["refused-%s.txt.err" % name] = (
             "memveil record: why\nmemveil record: code: %s\n" % code)
         files["refused-%s.txt.exit" % name] = "3\n"
         files["refused-%s.left" % name] = "False\n"
+        files.update(_doctor(name, "unavailable", [first, rest, rest]))
     return files
 
 
-SCREEN = "summary: attempts 7\n  bounce_attempts = 7 count [observed]\n"
+KEPT = """\
+mv-oracle: script complete ops=9
+mv-oracle: op=0 attempt requested=1024 forced=0
+mv-oracle: op=0 outcome=success mapping=0 mapped=1024
+mv-oracle: op=0 mapping=0 sync dir=1 len=4096 for=device
+mv-oracle: op=0 mapping=0 witness copy=clamped copied=4096 verified=1024 pre=1024 post=1024
+mv-oracle: script complete ops=1
+mv-oracle: op=0 attempt requested=2048 forced=0
+mv-oracle: op=0 outcome=success mapping=0 mapped=2048
+mv-oracle: op=0 mapping=0 sync dir=1 len=2048 for=device stale=1
+mv-oracle: op=0 mapping=0 witness copy=early copied=2048 verified=0 stale=2048
+mv-oracle: script complete ops=1
+mv-oracle: op=0 attempt requested=512 forced=0
+mv-oracle: op=0 outcome=success mapping=0 mapped=512
+mv-oracle: op=0 mapping=0 sync dir=1 len=512 for=device
+mv-oracle: op=1 attempt requested=4096 forced=0
+mv-oracle: op=1 outcome=success mapping=1 mapped=4096
+mv-oracle: op=1 mapping=1 sync dir=2 len=4096 for=device
+mv-oracle: op=1 mapping=1 held-open
+mv-oracle: script complete ops=2
+"""
+
+
+def _kept_events():
+    """What fits KEPT: the copies in the order of the log."""
+    sync = "fentry:__swiotlb_sync_single_for_device"
+    out = []
+    for i, size in enumerate(("1024", "2048", "512", "4096")):
+        out += [_event("map_result", nc.SLOT_MAP, mapped_bytes=size,
+                       mapping_id="gen-%d" % i),
+                _event("copy", direction="original_to_bounce", bytes=size)]
+        if size != "4096":
+            out += [_event("unmap", mapping_id="gen-%d" % i)]
+    out += [_event("sync_request", sync, length=size)
+            for size in ("4096", "2048", "512", "4096")]
+    return out + [_event("copy", direction="original_to_bounce", bytes=size)
+                  for size in ("1024", "0", "512")]
+
+
+def _cycles():
+    empty = {"pins": [], "programs": [3], "maps": [], "links": []}
+    ends = [[kind, code, ""] for kind, code in nc.CYCLE_ENDS.items()]
+    return json.dumps({"before": empty, "after": empty, "during": [9] * 3,
+                       "ends": ends})
+
+
+SCREEN = """\
+summary: attempts 7
+  bounce_attempts = 7 count [observed]
+  pool_used_bytes{pool=swiotlb-default} = 4096 bytes [observed]
+  pool_capacity_bytes{pool=swiotlb-default} = 67108864 bytes [observed]
+"""
 
 
 def _lines(events):
@@ -303,6 +376,7 @@ def run(tmp_path):
         "overload.txt.exit": "0\n",
         "overload.hist": _attempts(),
         "overload.stored": "2000\n",
+        "overload.memory": "52000\n",
         "overload.txt": "  detail: partial loss=53\n",
         "overload.json": json.dumps({
             "quality": {"detail": {"status": "partial", "loss_count": "53"}},
@@ -324,8 +398,20 @@ def run(tmp_path):
         "top.txt": "--- refresh 1 ---\nshort\n--- refresh 2 ---\n" + SCREEN,
         "top.txt.exit": "0\n",
         "top.count": "7\n",
+        "top.pool": "32768 2 3\n",
         "top-report.txt": SCREEN,
         "top-report.txt.exit": "0\n",
+        "kept.log.exit": "0\n",
+        "kept.json.exit": "0\n",
+        "kept.in-time": "True\n",
+        "kept.dmesg": KEPT,
+        "kept-events.ndjson": _lines(_kept_events()),
+        "kept-session.json": json.dumps({"stop": {"open_mappings": "1"}}),
+        "kept.json": json.dumps({"metrics": [
+            _row("copy_original_to_bounce_bytes", "9216"),
+            *(_row(name, None) for name in nc.WITHHELD)]}),
+        "cycles.json": _cycles(),
+        "full-disk.json.exit": "0\n",
         **_ended("stopped"), **_ended("killed"), **_refused(),
     }
     (tmp_path / "capture").mkdir()
@@ -661,6 +747,12 @@ def test_an_overload_that_hides_its_loss_fails(run):
     assert _one(run) == ("overload, text report", "loss=53", "not there")
 
 
+def test_a_recorder_that_needs_too_much_memory_fails(run):
+    for size in ("262145", "0"):
+        (run / "overload.memory").write_text(size + "\n")
+        assert _one(run).channel.startswith("overload")
+
+
 def test_an_overload_that_lost_nothing_is_no_overload(run):
     (run / "overload.stored").write_text("%d\n" % HITS)
     assert ("overload", "fewer records than the %d of the kernel" % HITS,
@@ -746,10 +838,88 @@ def test_a_number_for_an_older_mapping_fails(run, name):
 
 @pytest.mark.parametrize("name,text", [
     ("top.txt", "--- refresh 2 ---\n" + SCREEN + "more\n"),
-    ("top.count", "8\n"), ("top.txt.exit", "1\n")])
-def test_a_wrong_last_screen_of_top_fails(run, name, text):
+    ("top.count", "8\n"), ("top.txt.exit", "1\n"),
+    ("top.pool", "32769 2 2\n"), ("top.pool", "32768 0 2\n"),
+    ("top.pool", "32768 3 4\n"), ("top.pool", "32768 1 1\n")])
+def test_a_wrong_screen_of_top_fails(run, name, text):
     (run / name).write_text(text)
     assert _one(run).channel.startswith("top")
+
+
+def _kept(run, change):
+    events = _kept_events()
+    change(events)
+    (run / "kept-events.ndjson").write_text(_lines(events))
+    return [(f.channel, f.expected, f.recorded) for f in nc.check(run)]
+
+
+@pytest.mark.parametrize("right,asked", [("1024", "4096"), ("0", "2048")])
+def test_a_short_copy_shown_with_the_size_asked_for_fails(run, right, asked):
+    def change(events):
+        copies = [e["data"] for e in events[-3:] if e["data"]["bytes"] == right]
+        copies[0]["bytes"] = asked
+    fails = _kept(run, change)
+    assert [f[0] for f in fails] == ["kept, bytes of copies to the device"]
+    assert int(asked) in fails[0][2] and fails[0][1] != fails[0][2]
+
+
+@pytest.mark.parametrize("gone", range(len(_kept_events())))
+def test_each_record_around_the_kept_mapping_is_needed(run, gone):
+    fails = _kept(run, lambda events: events.pop(gone))
+    assert fails and all(f[0].startswith("kept, ") for f in fails)
+
+
+def test_a_wrong_number_of_open_mappings_fails(run):
+    (run / "kept-session.json").write_text(
+        json.dumps({"stop": {"open_mappings": "0"}}))
+    assert _one(run) == ("kept, open mappings of the session", "1", "0")
+
+
+def test_a_module_that_made_no_short_copy_is_no_check(run):
+    (run / "kept.dmesg").write_text(KEPT.replace("copy=clamped", "copy=map"))
+    assert _one(run).channel == "DMA module log"
+    (run / "kept.dmesg").write_text(KEPT.replace("held-open", "gone"))
+    assert _one(run).channel == "DMA module log"
+
+
+@pytest.mark.parametrize("name", ["programs", "maps", "links", "pins"])
+def test_what_a_recording_leaves_in_the_kernel_fails(run, name):
+    facts = json.loads(_cycles())
+    facts["after"] = {**facts["after"], name: [3, 71]}
+    (run / "cycles.json").write_text(json.dumps(facts))
+    assert _one(run).channel == "cycles, BPF %s left behind" % name
+
+
+def test_cycles_that_loaded_nothing_are_no_check(run):
+    _change(run, "cycles.json", during=[9, 1, 9])
+    assert _one(run).channel == "cycles"
+    _change(run, "cycles.json", during=[9, 9])
+    assert _one(run).channel == "cycles"
+
+
+@pytest.mark.parametrize("kind", nc.CYCLE_ENDS)
+def test_a_wrong_exit_code_of_a_cycle_fails(run, kind):
+    ends = [[k, "71" if k == kind else code, "why"]
+            for k, code in nc.CYCLE_ENDS.items()]
+    _change(run, "cycles.json", ends=ends)
+    assert _one(run) == ("cycles, exit code after " + kind,
+                         nc.CYCLE_ENDS[kind], "71: why")
+
+
+@pytest.mark.parametrize("way", ["passive", "load"])
+@pytest.mark.parametrize("name", [*nc.READY, *nc.REASONS])
+def test_a_wrong_answer_of_doctor_fails(run, name, way):
+    path = run / ("doctor-%s-%s.json" % (name, way))
+    right = json.loads(path.read_text())
+    code = Path(str(path) + ".exit")
+    code.write_text("0\n" if name in nc.REASONS else "3\n")
+    assert _one(run).channel == "doctor, %s, %s" % (name, way)
+    code.write_text("3\n" if name in nc.REASONS else "0\n")
+    path.write_text(json.dumps({**right, "verdict": "other"}))
+    assert _one(run).channel == "doctor, %s, %s" % (name, way)
+    right["capabilities"][2]["reason_code"] = "other"
+    path.write_text(json.dumps(right))
+    assert _one(run).channel == "doctor, %s, %s" % (name, way)
 
 
 @pytest.mark.parametrize("reason", nc.REASONS)

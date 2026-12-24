@@ -9,12 +9,15 @@ goes to the export directory and the host compares them. A step that
 fails is named in failed.txt.
 
 More recordings follow: one of mappings made before it and of one that
-fails, one of `top`, one that is stopped and one that is killed in the middle of
-traffic, one that gets more traffic than it can store, and one in a guest that looks
+fails, one with a mapping that stays and with copies that the kernel cuts
+short, one of `top`, one that is stopped and one that is killed in the middle
+of traffic, one that gets more traffic than it can store, twenty that end in
+each way to see what stays in the kernel, and one in a guest that looks
 like one with memory encryption while a module shares and returns pages:
 see pretend_encryption(). Last come the reasons to refuse.
 """
 
+import ctypes
 import json
 import os
 import re
@@ -35,6 +38,7 @@ HISTS = {
     "copies": (TRACE / "events" / EVENT, "hist:keys=dir:vals=len"),
 }
 CHANNELS = "attempt-trace,mapping-lifecycle,copy-actual,dma-paths"
+THREE = "attempt-trace,mapping-lifecycle,copy-actual"
 OPS = 64
 # Rounds of the burst; each maps 2177 bounce slots.
 BURST = 100
@@ -42,6 +46,9 @@ BURST = 100
 DMA_POOLS = {"pool_size_dma": 12288, "pool_size_kernel": 8192}
 # Rounds of the traffic that a recording is stopped in.
 ROUNDS = 1000
+# Recordings that are started and ended to see what they leave.
+CYCLES = 20
+POOL = Path("/sys/kernel/debug/swiotlb")
 WITNESS = "memveil_shared_witness"
 WITNESS_FILES = Path("/sys/module", WITNESS, "parameters")
 # Shared before the recording; the recording sees only returns of it.
@@ -89,6 +96,16 @@ def skipped_runs(pid):
         fields = dict(line.split(":", 1) for line in text.splitlines())
         found[int(fields["prog_id"])] = int(fields["recursion_misses"])
     return "".join("%d %d\n" % row for row in sorted(found.items()))
+
+
+def peak_memory(pid):
+    """The most memory that the process had, in KiB; None once it ended."""
+    try:
+        text = Path("/proc/%d/status" % pid).read_text()
+    except OSError:
+        return None
+    found = re.search(r"^VmHWM:\s+(\d+) kB", text, re.M)
+    return int(found[1]) if found else None
 
 
 def load(module, *params):
@@ -216,6 +233,11 @@ def measure_overload(program, module, out, end):
                  "mv_sg_oracle_rounds=%d" % BURST)
         finally:
             proc.send_signal(signal.SIGCONT)
+        memory = 0
+        while proc.poll() is None and time.monotonic() < end:
+            memory = peak_memory(proc.pid) or memory
+            time.sleep(0.1)
+        Path(out, "overload.memory").write_text("%d\n" % memory)
         code = ended(proc, end)
         Path(out, "overload.hist").write_text((event / "hist").read_text())
     Path(log + ".exit").write_text(code)
@@ -275,10 +297,55 @@ def measure_edges(program, module, out, end):
                        check=True)
 
 
-def measure_top(program, module, out, end):
-    """Watch traffic live; the last screen must be the report."""
+def measure_kept(program, module, out, end):
+    """Record short copies, and a mapping that outlives the recording.
+
+    Scenario 3 asks for 4096 bytes of a mapping of 1024, scenario 4 for a
+    copy after the unmap. The script then keeps its last mapping.
+    """
+    log = os.path.join(out, "kept.log")
+    capture = "/tmp/numbers/kept"
+    with open(log, "w") as sink:
+        proc = subprocess.Popen(
+            [program, "record", "--output", capture, "--duration", "4",
+             "--capability", THREE],
+            stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
+        ready = wait_ready(proc, log, end)
+        if ready:
+            for scenario in (3, 4):
+                load(module, "mv_oracle_arm=1", "mv_oracle_witness=1",
+                     "mv_oracle_scenario=%d" % scenario)
+            subprocess.run(["insmod", module, "mv_oracle_arm=1"], check=True,
+                           stdin=subprocess.DEVNULL)
+            Path(out, "kept.in-time").write_text("%s\n" % (proc.poll() is None))
+        Path(log + ".exit").write_text(ended(proc, end))
+    if ready:
+        # The kernel shows the last line of the module only after this.
+        subprocess.run(["rmmod", Path(module).stem], check=True)
+        with open(os.path.join(out, "kept.dmesg"), "w") as sink:
+            subprocess.run(["dmesg"], stdin=subprocess.DEVNULL, stdout=sink,
+                           check=True)
+    run([program, "report", "--format", "json", capture],
+        os.path.join(out, "kept.json"), end)
+    for name in ("events.ndjson", "session.json"):
+        shutil.copy(os.path.join(capture, name),
+                    os.path.join(out, "kept-" + name))
+
+
+def pool_slots(name):
+    return int((POOL / name).read_text())
+
+
+def measure_top(program, module, keeper, out, end):
+    """Watch traffic live; the last screen must be the report.
+
+    Another module keeps a mapping, so that the pool is in use.
+    """
     log = os.path.join(out, "top.txt")
     event, trigger = HISTS["attempts"]
+    subprocess.run(["insmod", keeper, "mv_oracle_arm=1"], check=True,
+                   stdin=subprocess.DEVNULL)
+    used = []
     with open(log, "w") as sink, open(log + ".err", "w") as err:
         proc = subprocess.Popen(
             [program, "top", "--output", "/tmp/numbers/top", "--duration",
@@ -289,7 +356,15 @@ def measure_top(program, module, out, end):
                 handle.write(trigger + ":clear\n")
             load(module, "mv_sg_oracle_arm=1")
             Path(out, "top.count").write_text("%d\n" % count(event))
+            # The last sample is taken between the first and last of these.
+            while proc.poll() is None and time.monotonic() < end:
+                used.append(pool_slots("io_tlb_used"))
+                time.sleep(0.05)
         Path(log + ".exit").write_text(ended(proc, end))
+    used.append(pool_slots("io_tlb_used"))
+    Path(out, "top.pool").write_text("%d %d %d\n" % (
+        pool_slots("io_tlb_nslabs"), min(used), max(used)))
+    subprocess.run(["rmmod", Path(keeper).stem], check=True)
     run([program, "report", "/tmp/numbers/top"],
         os.path.join(out, "top-report.txt"), end)
 
@@ -357,22 +432,118 @@ def measure_stop(program, module, out, end, kill):
          str(capture)], os.path.join(out, name + "-report.json"), end)
 
 
+def in_kernel():
+    """The ids of all BPF programs, maps and links, and what is pinned."""
+    call = ctypes.CDLL(None, use_errno=True).syscall
+    found = {"pins": os.listdir("/sys/fs/bpf")}
+    # BPF_{PROG,MAP,LINK}_GET_NEXT_ID; bpf is system call 321.
+    for name, command in (("programs", 11), ("maps", 12), ("links", 31)):
+        attr = (ctypes.c_uint32 * 3)()
+        found[name] = []
+        while call(321, command, ctypes.byref(attr), 12) == 0:
+            found[name].append(attr[1])
+            attr[0] = attr[1]
+        if ctypes.get_errno() != 2:
+            raise RuntimeError("cannot list BPF %s: errno %d"
+                               % (name, ctypes.get_errno()))
+    return found
+
+
+def measure_cycles(program, module, out, end):
+    """Start and end many recordings; nothing of them may stay.
+
+    In turn: a stop, a kill, a stop during the start, and a full disk.
+    """
+    disk = Path("/tmp/numbers/disk")
+    disk.mkdir()
+    facts = {"before": in_kernel(), "during": [], "ends": []}
+    for cycle in range(CYCLES):
+        kind = ("stop", "kill", "early", "full")[cycle % 4]
+        log = "/tmp/numbers/cycle-%d.log" % cycle
+        capture = "/tmp/numbers/cycle-%d" % cycle
+        if kind == "full":
+            subprocess.run(["mount", "-t", "tmpfs", "-o", "size=40m",
+                            "tmpfs", str(disk)], check=True)
+            capture = str(disk / "capture")
+        with open(log, "w") as sink:
+            proc = subprocess.Popen(
+                [program, "record", "--output", capture, "--duration", "600",
+                 "--capability", THREE],
+                stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
+        if kind == "early":
+            time.sleep(0.5 * (cycle // 4 + 1))
+        elif wait_ready(proc, log, end):
+            facts["during"].append(len(in_kernel()["programs"]))
+        if kind == "full":
+            try:
+                with open(disk / "rest", "wb", buffering=0) as rest:
+                    while True:
+                        rest.write(bytes(1 << 20))
+            except OSError:
+                pass
+            load(module, "mv_sg_oracle_arm=1")
+        elif kind == "kill":
+            proc.kill()
+        else:
+            proc.send_signal(signal.SIGINT)
+        facts["ends"].append([kind, ended(proc, end).strip(),
+                              Path(log).read_text()[-400:]])
+        if kind == "full":
+            run([program, "report", "--format", "json", capture],
+                os.path.join(out, "full-disk.json"), end)
+            subprocess.run(["umount", str(disk)], check=True)
+    # The kernel frees them a little after the program ends.
+    limit = min(end, time.monotonic() + 30)
+    while in_kernel() != facts["before"] and time.monotonic() < limit:
+        time.sleep(0.1)
+    facts["after"] = in_kernel()
+    Path(out, "cycles.json").write_text(json.dumps(facts))
+
+
+# Another real user with root's rights, and the other way round.
+AS_ROOT = ("setpriv", "--ruid", "65534", "--euid", "0", "--clear-groups")
+NOT_ROOT = ("setpriv", "--ruid", "0", "--euid", "65534", "--clear-groups")
+# A user who has only the rights that a recording needs.
+RIGHTS = ("setpriv", "--reuid", "65534", "--clear-groups", "--inh-caps",
+          "+bpf,+perfmon,+dac_read_search,+syslog", "--ambient-caps",
+          "+bpf,+perfmon,+dac_read_search,+syslog")
+
+
 def refusals(program, out, end):
     """Take away what a recording needs, one after the other."""
-    # Without privileges root cannot read other users' directories.
-    program = shutil.copy(program, "/tmp/numbers/program")
+    # Another user cannot read other directories.
+    program = shutil.copy(program, "/tmp/memveil-program")
+    # An error must go to fd 2, wherever this name points.
+    os.unlink("/dev/stderr")
+    os.symlink("/tmp/not-stderr", "/dev/stderr")
+
+    def ask(name, *before):
+        for way, more in (("passive", ()), ("load", ("--load-check",))):
+            run([*before, program, "doctor", "--json", *more,
+                 "--capability", THREE],
+                os.path.join(out, "doctor-%s-%s.json" % (name, way)), end)
 
     def refuse(name, *before):
-        capture = "/tmp/numbers/refused-" + name
+        ask(name, *before)
+        capture = "/tmp/refused-" + name
         run([*before, program, "record", "--output", capture, "--duration",
-             "1", "--capability",
-             "attempt-trace,mapping-lifecycle,copy-actual"],
+             "1", "--capability", THREE],
             os.path.join(out, "refused-%s.txt" % name), end)
         Path(out, "refused-%s.left" % name).write_text(
             "%s\n" % os.path.exists(capture))
 
+    ask("ready")
+    ask("ready-other-user", *AS_ROOT)
+    ask("ready-rights-only", *RIGHTS)
+    refuse("not-root", *NOT_ROOT)
     refuse("no-privilege", "setpriv", "--bounding-set", "-all",
            "--inh-caps", "-all")
+    # The kernel shows tracefs below debugfs too.
+    for path in (TRACE, "/sys/kernel/debug"):
+        subprocess.run(["umount", "-R", "-l", str(path)], check=True)
+    refuse("no-tracefs")
+    subprocess.run(["mount", "-t", "tracefs", "tracefs", str(TRACE)],
+                   check=True)
     for name, path, text in (
             ("no-ftrace", "/proc/sys/kernel/ftrace_enabled", "0\n"),
             ("no-types", "/sys/kernel/btf/vmlinux", "")):
@@ -477,13 +648,19 @@ def measure(argv):
     measure_edges(program, os.path.join(modules, "memveil_dma_oracle.ko"),
                   out, end)
     step("edges done")
+    measure_kept(program, os.path.join(modules, "memveil_dma_oracle.ko"),
+                 out, end)
+    step("kept done")
     measure_top(program, os.path.join(modules, "memveil_sg_oracle.ko"),
-                out, end)
+                os.path.join(modules, "memveil_dma_oracle.ko"), out, end)
     step("top done")
     for kill in (False, True):
         measure_stop(program, os.path.join(modules, "memveil_sg_oracle.ko"),
                      out, end, kill)
         step("killed" if kill else "stopped")
+    measure_cycles(program, os.path.join(modules, "memveil_sg_oracle.ko"),
+                   out, end)
+    step("cycles done")
     measure_shared(program, os.path.join(modules, WITNESS + ".ko"), out, end)
     step("sharing done")
     refusals(program, out, end)
