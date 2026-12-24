@@ -97,6 +97,7 @@
     "tests/perf/test_compare.py",
     "tests/perf/test_overhead.py",
     "tests/perf/test_paced_reads.py",
+    "tests/schemas/test_validator_lists.py",
     "tests/vm/test_battery.py",
     "tests/vm/test_bpf_race_pins.py",
     "tests/vm/test_bundle.py",
