@@ -100,7 +100,7 @@ impl MappingLevel {
 }
 
 /// Prefix of a row note when only DMA API calls were recorded.
-const DMA_API_NOTE: &str = "DMA API mappings, not bounce allocations. ";
+pub(crate) const DMA_API_NOTE: &str = "DMA API mappings, not bounce allocations. ";
 
 /// What the session says about the private-pool marker of its copies.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -2205,7 +2205,11 @@ impl<
             let unseen = |dev| (dev, (DeviceCopy::default(), false));
             devices.extend(self.attempt_devices.iter().map(unseen));
         }
-        devices.extend(self.devices.iter().map(|(dev, acc)| (dev, (acc.clone(), true))));
+        devices.extend(
+            self.devices
+                .iter()
+                .map(|(dev, acc)| (dev, (acc.clone(), true))),
+        );
         devices
     }
 

@@ -29,6 +29,8 @@ pub struct Metric {
     pub has_value: bool,
     /// Numeric value; zero unless `has_value`.
     pub value: u64,
+    /// The value is known to be too low; the notes say why.
+    pub at_least: bool,
     /// Value unit label.
     pub unit: String,
     /// Measurement class label.
@@ -65,6 +67,7 @@ impl Default for Metric {
             name: String::new(),
             has_value: false,
             value: 0,
+            at_least: false,
             unit: String::new(),
             measurement: "unavailable".to_string(),
             coverage: "unavailable".to_string(),

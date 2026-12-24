@@ -518,6 +518,7 @@ mod tests {
                     name: kind.clone(),
                     has_value: true,
                     value: *seq,
+                    at_least: false,
                     unit: format!("ts={ts}"),
                     measurement: String::new(),
                     coverage: String::new(),

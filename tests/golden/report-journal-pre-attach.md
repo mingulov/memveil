@@ -5,7 +5,7 @@
 - synthetic: yes
 - engine: memveil-0.6.1-dev
 - integrity: verified (verified bytes=0, events=0); literal capture bytes match SHA-256; no authenticity claim; commitment=absent
-- verdict: partial_unknown_loss (loss >=0.00%, 0 delivered)
+- verdict: partial_unknown_loss (loss not known, 0 delivered)
 - window: [1000000000,2500000000)
 - duration: 1.500000000 s (1500000000 ns)
 - environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0

@@ -170,3 +170,18 @@ fn ordinary_sampling_timing_uses_observation_not_record_envelope_stamps() {
         "{text}"
     );
 }
+
+#[test]
+fn lost_records_make_the_counts_a_lower_bound() {
+    const LOST: &str = "tests/fixtures/reader/f8-detail-producer-loss";
+    let text = String::from_utf8(run(LOST, &["--bins", "1"]).stdout).unwrap();
+    assert!(text.contains(" (9 records known to be lost), "), "{text}");
+    let line = "\nThe attempts are at least so many; 9 records were lost.\n";
+    assert!(text.contains(line), "{text}");
+    let json = String::from_utf8(run(LOST, &["--format", "json"]).stdout).unwrap();
+    assert!(json.contains(r#""at_least":["attempts"]"#), "{json}");
+    let whole = run("examples/lifecycle-copy", &["--format", "json"]);
+    let json = String::from_utf8(whole.stdout).unwrap();
+    let want = r#""end_reason":"duration","at_least":[]"#;
+    assert!(json.contains(want), "{json}");
+}

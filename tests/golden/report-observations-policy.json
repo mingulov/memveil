@@ -4,6 +4,7 @@
   "session_id": "attempts-3-session",
   "synthetic": true,
   "engine_version": "memveil-0.6.1-dev",
+  "end_reason": "duration",
   "environment": {
     "mode": "unknown",
     "detection": "unverified",

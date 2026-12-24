@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use crate::analysis::engine::Analyzer;
+use crate::capture::reader::{default_limits, read_capture};
+use crate::model::session::EvidenceItem;
+use crate::render::json::render_json;
+use crate::render::markdown::render_markdown;
+use crate::render::text::{render_compact, render_text};
+
+const BOUNCE: &str = "tests/fixtures/lifecycle/mapping-levels";
+const DMA_ONLY: &str = "examples/ordinary-dma-synthetic";
+
+/// The report of a fixture whose session was changed first.
+fn report(fixture: &str, change: impl Fn(&mut Session)) -> Report {
+    let path = format!("{}/{fixture}", env!("CARGO_MANIFEST_DIR"));
+    let mut capture = read_capture(&path, false, default_limits()).unwrap();
+    let mut events = Vec::new();
+    while capture.has_more().unwrap() {
+        events.push(capture.next_event().unwrap());
+    }
+    // Changed after its seal was checked.
+    change(&mut capture.session);
+    let mut analyzer = Analyzer::new(capture.session.clone());
+    for event in &events {
+        analyzer.consume(event).unwrap();
+    }
+    analyzer
+        .finish(capture.session.window_end_ns, false)
+        .unwrap()
+}
+
+fn note(session: &mut Session, source: &str, value: &str) {
+    session.evidence.push(EvidenceItem {
+        item_type: "provenance".to_string(),
+        source: source.to_string(),
+        interpretation: value.to_string(),
+    });
+}
+
+/// A live recording whose counters all say that nothing was skipped.
+fn live(session: &mut Session) {
+    session.synthetic = false;
+    session.capture_mode = "live".to_string();
+    for name in ["map_result", "map_enter", "map_outer", "unmap", "release"] {
+        note(session, &format!("lifecycle.mv_{name}_misses"), "0");
+    }
+    for name in [
+        "mv_bounce_misses",
+        "mv_sync_device_misses",
+        "mv_sync_cpu_misses",
+        "deferred",
+        "recovered",
+    ] {
+        note(session, &format!("copy.{name}"), "0");
+    }
+}
+
+fn set(session: &mut Session, source: &str, value: &str) {
+    let row = session.evidence.iter_mut().find(|row| row.source == source);
+    row.unwrap().interpretation = value.to_string();
+}
+
+fn row<'a>(rep: &'a Report, name: &str) -> &'a Metric {
+    let mut rows = rep.metrics.iter();
+    rows.find(|m| m.name == name && !m.has_device_id).unwrap()
+}
+
+#[test]
+fn a_recording_without_gaps_keeps_its_rows() {
+    let as_is = report(BOUNCE, |_| {});
+    let counted = report(BOUNCE, live);
+    let valued = |rep: &Report| -> Vec<Metric> {
+        let rows = rep.metrics.iter().filter(|m| m.has_value);
+        rows.cloned().collect()
+    };
+    assert_eq!(valued(&as_is), valued(&counted));
+    assert!(counted.metrics.iter().all(|m| !m.at_least));
+}
+
+#[test]
+fn skipped_map_probes_make_the_maps_a_lower_bound() {
+    for (skipped, why) in [
+        ("3887", "missed 3887 map calls"),
+        ("broken", "not known how many map"),
+    ] {
+        let rep = report(BOUNCE, |s| {
+            live(s);
+            set(s, "lifecycle.mv_map_result_misses", skipped);
+        });
+        for name in ["successful_allocations", "mapped_bytes_total"] {
+            let m = row(&rep, name);
+            assert!(m.has_value && m.at_least && m.notes.contains(why), "{m:?}");
+            assert_eq!(m.confidence, "medium");
+            let text = render_text(&rep, "");
+            assert!(
+                text.contains(&format!("{name} = at least {} ", m.value)),
+                "{text}"
+            );
+            let json = render_json(&rep, "");
+            assert!(json.contains(why), "{json}");
+            let markdown = render_markdown(&rep, "");
+            assert!(markdown.contains(&format!("| at least {} |", m.value)));
+        }
+        let failed = row(&rep, "failed_allocations");
+        assert!(
+            !failed.has_value && failed.notes.contains(why),
+            "{failed:?}"
+        );
+        assert!(!row(&rep, "bounce_attempts").at_least);
+        assert!(!row(&rep, "copy_original_to_bounce_bytes").at_least);
+    }
+}
+
+/// The counters that a live recording must have can be missing.
+#[test]
+fn a_live_recording_without_its_counters_is_a_lower_bound() {
+    let rep = report(BOUNCE, |s| {
+        live(s);
+        s.evidence.clear();
+    });
+    for name in [
+        "successful_allocations",
+        "copy_original_to_bounce_bytes",
+        "sync_requests",
+    ] {
+        assert!(row(&rep, name).at_least, "{name}");
+    }
+}
+
+#[test]
+fn each_probe_marks_its_own_rows() {
+    let rows = |source: &str, value: &str| {
+        let rep = report(BOUNCE, |s| {
+            live(s);
+            set(s, source, value);
+        });
+        let low = |name| row(&rep, name).at_least;
+        [
+            low("bounce_attempts"),
+            low("successful_allocations"),
+            low("copy_original_to_bounce_bytes"),
+            low("sync_requests"),
+            !row(&rep, "failed_allocations").has_value,
+            !row(&rep, "open_mappings").has_value,
+        ]
+    };
+    let none = rows("copy.deferred", "0");
+    let with = |at: usize| {
+        let mut want = none;
+        want[at] = true;
+        want
+    };
+    assert_eq!(rows("copy.mv_bounce_misses", "5"), with(2));
+    assert_eq!(
+        rows("copy.recovered", "5"),
+        with(2),
+        "the counters disagree"
+    );
+    assert_eq!(rows("copy.mv_sync_cpu_misses", "5"), with(3));
+    assert_eq!(rows("lifecycle.mv_map_outer_misses", "5"), with(4));
+    assert_eq!(rows("lifecycle.mv_unmap_misses", "5"), with(5));
+}
+
+/// 5 skipped copies of which the exit probe recorded 5: nothing is missing.
+#[test]
+fn a_recovered_copy_is_not_missing() {
+    let rep = report(BOUNCE, |s| {
+        live(s);
+        set(s, "copy.mv_bounce_misses", "5");
+        set(s, "copy.recovered", "5");
+    });
+    assert!(!row(&rep, "copy_original_to_bounce_bytes").at_least);
+}
+
+#[test]
+fn records_lost_for_another_reason_touch_every_count() {
+    let rep = report(BOUNCE, |s| {
+        live(s);
+        set(s, "lifecycle.mv_map_result_misses", "10");
+        s.q_detail.status = "partial".to_string();
+        s.q_detail.has_loss_count = true;
+        s.q_detail.loss_count = 14;
+        s.q_detail.reason = crate::model::report::LIFECYCLE_LOWER_BOUND_LABEL.to_string();
+    });
+    let attempts = row(&rep, "bounce_attempts");
+    assert!(
+        attempts.at_least && attempts.notes.contains("4 records were lost"),
+        "{attempts:?}"
+    );
+    let text = render_text(&rep, "");
+    assert!(text.starts_with("summary: attempts at least "), "{text}");
+    assert!(text.contains("(loss at least "), "{text}");
+    assert!(!text.contains("0.00%"), "{text}");
+}
+
+#[test]
+fn the_report_says_why_the_recording_ended_early() {
+    for (reason, words) in [
+        (
+            "size_limit",
+            "stopped early: the size limit of the recording was reached after ",
+        ),
+        ("signal", "stopped by a signal after "),
+        ("error", "stopped early by an error after "),
+        ("duration", ""),
+    ] {
+        let rep = report(BOUNCE, |s| s.end_reason = reason.to_string());
+        for page in [render_text(&rep, ""), render_compact(&rep)] {
+            assert_eq!(page.starts_with("stopped"), !words.is_empty(), "{page}");
+            assert!(page.starts_with(words), "{page}");
+        }
+        assert_eq!(
+            render_markdown(&rep, "").contains("\n- stopped"),
+            !words.is_empty()
+        );
+        let json = render_json(&rep, "");
+        assert!(
+            json.contains(&format!("\"end_reason\": \"{reason}\"")),
+            "{json}"
+        );
+    }
+}
+
+#[test]
+fn a_sample_of_the_dma_records_is_named() {
+    let sampled = |change: &dyn Fn(&mut Session)| {
+        let rep = report(DMA_ONLY, |s| change(s));
+        let maps = row(&rep, "successful_allocations").clone();
+        (rep, maps)
+    };
+    let totals =
+        "results=70000 direct_phys_results=0 emitted=147574 ring_drops=0 not_retained=82038";
+    let (rep, maps) = sampled(&|s| set(s, DMA_TOTALS, totals));
+    let words = "sample: 65536 of 147574 records";
+    assert!(maps.at_least && maps.notes.contains(words), "{maps:?}");
+    assert!(row(&rep, "failed_allocations").at_least, "one is on record");
+    let text = render_text(&rep, "");
+    assert!(text.contains(&format!("DMA records: {words}\n")), "{text}");
+    let all = "DMA calls: 70000 map/alloc results in the whole recording, counted in the kernel\n";
+    assert!(text.contains(all), "{text}");
+
+    let (_, maps) = sampled(&|s| {
+        s.evidence.retain(|row| row.source != DMA_TOTALS);
+        note(s, DMA, "invalid=7");
+    });
+    assert!(
+        maps.notes.contains("7 DMA records were not kept"),
+        "{maps:?}"
+    );
+    let whole = "results=1 direct_phys_results=0 emitted=1 ring_drops=0 not_retained=0";
+    let (_, maps) = sampled(&|s| set(s, DMA_TOTALS, whole));
+    assert!(!maps.at_least, "{maps:?}");
+}
+
+/// A busy guest leaves no totals: then the numbers of the recording decide.
+#[test]
+fn a_sample_is_known_without_the_totals() {
+    let session = |invalid: &str| {
+        let mut s = Session::default();
+        note(&mut s, DMA, invalid);
+        note(&mut s, DMA, "dropped_out_of_window=3526");
+        s
+    };
+    let sample = |s: &Session, operations| Gaps::of(s, 0, operations, true).dma_sample();
+    let full = session("invalid=82038");
+    let words = Some("sample: 65536 of 147574 records".to_string());
+    assert_eq!(sample(&full, 62010), words);
+    assert_eq!(sample(&full, 62009), None);
+    assert_eq!(sample(&session("invalid=0"), 62010), None);
+}
+
+/// Loss that only the gap records of the stream state counts too.
+#[test]
+fn a_gap_in_the_stream_touches_the_attempts() {
+    let rep = report("tests/fixtures/reader/detail-gap", |_| {});
+    let m = row(&rep, "bounce_attempts");
+    assert!(
+        m.at_least && m.notes.contains("2 records were lost"),
+        "{m:?}"
+    );
+}

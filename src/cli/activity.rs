@@ -2,10 +2,12 @@
 //! Offline workload phase view. Outputs only after the native reader reaches
 //! checked EOF; a half-read or corrupt sealed capture cannot print early peaks.
 use crate::analysis::activity::{Activity, Bin, Family, MAX_BINS};
+use crate::analysis::gaps::{Gaps, stopped_early};
 use crate::analysis::mappings::MappingLevel;
 use crate::analysis::pool_windows::{PoolWindows, WindowReport};
 use crate::capture::reader::{CaptureReader, default_limits, read_capture_os};
 use crate::cli::report::{EXIT_INTERNAL, EXIT_INVALID, write_stderr};
+use crate::model::report::known_detail_loss;
 use crate::platform::stdout::write_stdout;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -25,20 +27,44 @@ struct View<'a> {
     attempt: bool,
     copy: bool,
     map: bool,
+    /// False where a 0 for failed maps would prove nothing.
+    failures: bool,
+    /// What is known to be too low, and why.
+    low: Vec<(&'static str, String)>,
 }
 impl<'a> View<'a> {
     fn new(a: &'a Activity, c: &'a CaptureReader) -> Self {
         let ran = |status: &str, n: u64| n > 0 || matches!(status, "verified" | "partial");
+        let copy = ran(&c.session.cap_copy_bytes.status, a.total.copies);
+        let map = !a.only_other_maps()
+            && ran(
+                &c.session.cap_mapping_lifecycle.status,
+                a.total.maps_ok + a.total.maps_failed,
+            );
+        let attempt = ran(&c.session.cap_bounce_attempts.status, a.total.attempts);
+        let dma = a.map_level() == Some(MappingLevel::DmaApi);
+        let gaps = Gaps::of(
+            &c.session,
+            known_detail_loss(&c.session),
+            a.dma_operations,
+            true,
+        );
+        let low = [
+            ("attempts", gaps.of_attempts().filter(|_| attempt)),
+            ("copies", gaps.of_copies().filter(|_| copy)),
+            ("maps", gaps.of_maps(dma).filter(|_| map)),
+        ];
         Self {
             activity: a,
             capture: c,
-            attempt: ran(&c.session.cap_bounce_attempts.status, a.total.attempts),
-            copy: ran(&c.session.cap_copy_bytes.status, a.total.copies),
-            map: !a.only_other_maps()
-                && ran(
-                    &c.session.cap_mapping_lifecycle.status,
-                    a.total.maps_ok + a.total.maps_failed,
-                ),
+            attempt,
+            copy,
+            map,
+            failures: map && (a.total.maps_failed > 0 || gaps.of_failures(dma).is_none()),
+            low: low
+                .into_iter()
+                .filter_map(|(what, why)| Some((what, why?)))
+                .collect(),
         }
     }
     fn integrity(&self) -> &'static str {
@@ -72,7 +98,7 @@ impl<'a> View<'a> {
             bytes(b.inbound, self.copy),
             count(b.copies, self.copy),
             count(b.maps_ok, self.map),
-            count(b.maps_failed, self.map),
+            count(b.maps_failed, self.failures),
             b.gap_markers
         )
     }
@@ -101,7 +127,7 @@ impl<'a> View<'a> {
         };
         let overlaps = a.detail_gap_overlap();
         let mut out = format!(
-            "{{\"format\":\"activity-v1\",\"basis\":\"retained-events\",\"synthetic\":{},\"integrity\":\"{}\",\"commitment_verified\":{},\"finalized\":{},\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":{},\"map_level\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
+            "{{\"format\":\"activity-v1\",\"basis\":\"retained-events\",\"synthetic\":{},\"integrity\":\"{}\",\"commitment_verified\":{},\"finalized\":{},\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"end_reason\":{},\"at_least\":[{}],\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":{},\"map_level\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
             s.synthetic,
             self.integrity(),
             self.capture.commitment_verified,
@@ -109,6 +135,16 @@ impl<'a> View<'a> {
             d.status,
             loss,
             s.q_terminal.status,
+            if s.has_end_reason {
+                format!("\"{}\"", s.end_reason)
+            } else {
+                "null".into()
+            },
+            self.low
+                .iter()
+                .map(|(what, _)| format!("\"{what}\""))
+                .collect::<Vec<_>>()
+                .join(","),
             opt(a.peak(|b| u128::from(b.attempts))),
             opt(a.peak(|b| b.inbound + b.outbound)),
             active,
@@ -155,13 +191,23 @@ impl<'a> View<'a> {
         let a = self.activity;
         let s = &self.capture.session;
         let mut out = format!(
-            "Recorded activity: {} equal time bins; {}{}; detail {}, terminal {}.\n",
+            "Recorded activity: {} equal time bins; {}{}; detail {}{}, terminal {}.\n",
             a.bins.len(),
             self.integrity(),
             if s.synthetic { ", synthetic" } else { "" },
             s.q_detail.status,
+            match known_detail_loss(s) {
+                0 => String::new(),
+                n => format!(" ({n} records known to be lost)"),
+            },
             s.q_terminal.status
         );
+        if let Some(end) = stopped_early(s) {
+            writeln!(out, "End of the recording: {end}.").unwrap();
+        }
+        for (what, why) in &self.low {
+            writeln!(out, "The {what} are at least so many; {why}.").unwrap();
+        }
         if let Some(i) = a.peak(|b| u128::from(b.attempts)) {
             writeln!(
                 out,
@@ -216,7 +262,7 @@ impl<'a> View<'a> {
                 value(b.outbound, self.copy),
                 value(b.inbound, self.copy),
                 value(b.maps_ok.into(), self.map),
-                value(b.maps_failed.into(), self.map),
+                value(b.maps_failed.into(), self.failures),
                 b.gap_markers,
                 overlaps[i]
             )
@@ -226,6 +272,11 @@ impl<'a> View<'a> {
             "the source was not measured, or only DMA API mappings were recorded and no bounce allocations"
         } else {
             "the source was not measured"
+        };
+        let unmeasured = if self.map && !self.failures {
+            format!("{unmeasured}; no failed map is on record, but some calls are missing")
+        } else {
+            unmeasured.to_string()
         };
         writeln!(out, "Counts are retained records, not hardware totals. A zero is no retained observation in this bin; - means {unmeasured}. Gap markers do not locate the events that were missed. Peak ties select the earliest bin.").unwrap();
         if a.map_level() == Some(MappingLevel::DmaApi) {

@@ -9,7 +9,7 @@
 //! unknown callers are never leak findings.
 
 use crate::model::metric::Finding;
-use crate::model::report::incomplete_finding_severity;
+use crate::model::report::{Verdict, incomplete_finding_severity};
 use crate::model::session::Session;
 
 /// Scope carried by every journal finding.
@@ -42,8 +42,7 @@ pub fn journal_findings(
     failed_refs: &[String],
     failures: u64,
     session: &Session,
-    verdict_name: &str,
-    loss_ratio_bps: i64,
+    verdict: &Verdict,
 ) -> (Vec<Finding>, bool) {
     let wants_incomplete = session.finalized && session.q_detail.status != "complete_for_scope";
     let failure_budget = if wants_incomplete {
@@ -80,7 +79,7 @@ pub fn journal_findings(
         }
         out.push(Finding {
             code: "CAPTURE_INCOMPLETE".to_string(),
-            severity: incomplete_finding_severity(verdict_name, loss_ratio_bps),
+            severity: incomplete_finding_severity(verdict),
             explanation: expl,
             evidence_refs: vec!["channel:detail".to_string()],
             scope: JOURNAL_FINDING_SCOPE.to_string(),

@@ -15,7 +15,7 @@ use crate::analysis::journal_regions::JournalRegions;
 use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_SHARE};
 use crate::model::exposure::{DETAIL, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN};
 use crate::model::metric::Metric;
-use crate::model::report::Report;
+use crate::model::report::{Report, Verdict};
 use crate::model::session::Channel;
 use crate::model::validate::format_u64;
 
@@ -440,21 +440,36 @@ pub fn attestation_text(value: &str) -> String {
     format!("{} (recorded, not verified by memveil)", escape_text(value))
 }
 
+/// The loss in words: exact, at least so much, or not known.
+fn loss_text(verdict: &Verdict) -> String {
+    let small = verdict.loss_ratio_bps == 0 && verdict.known_lost > 0;
+    let share = bps_percent(verdict.loss_ratio_bps);
+    if !verdict.ratio_known() {
+        "loss not known".to_string()
+    } else if verdict.name == "partial_unknown_loss" {
+        if small {
+            format!("loss at least {} of the records", verdict.known_lost)
+        } else {
+            format!("loss at least {share}")
+        }
+    } else if small {
+        "loss below 0.01%".to_string()
+    } else {
+        format!("loss {share}")
+    }
+}
+
 /// One-line verdict header, no trailing newline.
 ///
-/// Unknown verdicts carry a lower-bound marker: the ratio bounds
-/// known loss from below and never claims a total.
+/// A 0 is printed only when it is known that nothing was lost.
 pub fn verdict_line(rep: &Report) -> String {
     if rep.verdict.name.is_empty() {
         return "verdict: unavailable (not computed)".to_string();
     }
     let mut out = String::from("verdict: ");
     out.push_str(&rep.verdict.name);
-    out.push_str(" (loss ");
-    if rep.verdict.name == "partial_unknown_loss" {
-        out.push_str(">=");
-    }
-    out.push_str(&bps_percent(rep.verdict.loss_ratio_bps));
+    out.push_str(" (");
+    out.push_str(&loss_text(&rep.verdict));
     out.push_str(", ");
     out.push_str(&format_u64(rep.detail_delivered));
     out.push_str(" delivered)");
@@ -476,8 +491,18 @@ fn global_metric_value(rep: &Report, name: &str) -> Option<u64> {
 
 fn global_metric_text(rep: &Report, name: &str) -> String {
     match global_metric_value(rep, name) {
-        Some(v) => format_u64(v),
+        Some(v) => format!("{}{}", low(rep, name, ""), format_u64(v)),
         None => "withheld".to_string(),
+    }
+}
+
+/// `at least ` for a row that is known to be too low.
+fn low(rep: &Report, name: &str, device_id: &str) -> &'static str {
+    let is_low = |m: &Metric| m.at_least && m.name == name && m.device_id == device_id;
+    if rep.metrics.iter().any(is_low) {
+        "at least "
+    } else {
+        ""
     }
 }
 
@@ -982,6 +1007,15 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
                 _ => {}
             }
         }
+        // The report keeps a bounded number of observations.
+        let label = if rep.exposure_facts_withheld > 0 {
+            format!(
+                "{label}, only the {} observations that this report keeps",
+                rep.exposure_facts.len()
+            )
+        } else {
+            label.to_string()
+        };
         if operations == 0 && releases == 0 {
             lines.push(format!("{label}: no outer results retained"));
         } else if !full {
@@ -999,6 +1033,16 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
                 count(releases, "unmap/free observation"),
                 count(paths[0], "linked bounce"), paths[1], paths[2],
             ));
+        }
+        // The numbers of a made example can contradict each other.
+        if let Some(all) = rep.dma_results.filter(|all| *all >= operations) {
+            lines.push(format!(
+                "DMA calls: {} in the whole recording, counted in the kernel",
+                count(all, "map/alloc result")
+            ));
+        }
+        if let Some(sample) = &rep.dma_sample {
+            lines.push(format!("DMA records: {sample}"));
         }
         if unsized_operations > 0 {
             lines.push(format!(
@@ -1120,6 +1164,11 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
     lines
 }
 
+/// Why the recording is shorter than it was to be, if it is.
+fn stopped_line(rep: &Report) -> Option<String> {
+    (!rep.stopped_early.is_empty()).then(|| rep.stopped_early.clone())
+}
+
 /// Plain summary answering bouncing, how much, and which device,
 /// with source-specific sections when ordinary exposure data exists.
 ///
@@ -1140,7 +1189,7 @@ pub fn summary_lines<E: Fn(&str) -> String>(
     let attempts = global_metric_text(rep, "bounce_attempts");
     let attempts_known = global_metric_value(rep, "bounce_attempts").is_some();
     let bytes = match global_metric_value(rep, "requested_bounce_bytes") {
-        Some(n) => human_bytes(n),
+        Some(n) => low(rep, "requested_bounce_bytes", "").to_string() + &human_bytes(n),
         None => "withheld".to_string(),
     };
     // A source nobody selected has no count to withhold.
@@ -1153,6 +1202,7 @@ pub fn summary_lines<E: Fn(&str) -> String>(
         .then(|| human_seconds(rep.window_end_ns - rep.window_start_ns));
     let invalid = "invalid recorded window";
     let mut lines = Vec::new();
+    lines.extend(stopped_line(rep));
     lines.push(match (unrecorded, window) {
         (true, Some(window)) => format!("summary: window {window}"),
         (true, None) => format!("summary: window unavailable: {invalid}"),
@@ -1178,9 +1228,11 @@ pub fn summary_lines<E: Fn(&str) -> String>(
                 &d.device_id,
             ));
             parts.push(format!(
-                "{} ({}): attempts {a}, requested bytes {b}",
+                "{} ({}): attempts {}{a}, requested bytes {}{b}",
                 esc(&d.device_id),
-                esc(&d.name)
+                esc(&d.name),
+                low(rep, "bounce_attempts", &d.device_id),
+                low(rep, "requested_bounce_bytes", &d.device_id)
             ));
         }
         if parts.is_empty() {
@@ -1194,8 +1246,10 @@ pub fn summary_lines<E: Fn(&str) -> String>(
     let copies_known = to_bounce.is_some() || to_original.is_some();
     if copies_known {
         lines.push(format!(
-            "summary copies: original-to-bounce {}, bounce-to-original {}",
+            "summary copies: original-to-bounce {}{}, bounce-to-original {}{}",
+            low(rep, "copy_original_to_bounce_bytes", ""),
             fmt_bytes(to_bounce),
+            low(rep, "copy_bounce_to_original_bytes", ""),
             fmt_bytes(to_original)
         ));
     }
@@ -1277,7 +1331,12 @@ pub fn summary_lines<E: Fn(&str) -> String>(
 
 /// Render the per-refresh summary: verdict plus headlines.
 pub fn render_compact(rep: &Report) -> String {
-    let mut out = verdict_line(rep);
+    let mut out = String::new();
+    if let Some(line) = stopped_line(rep) {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.push_str(&verdict_line(rep));
     out.push('\n');
     out.push_str(&integrity_line(rep));
     out.push('\n');
@@ -1471,6 +1530,7 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
         ));
         out.push_str(" = ");
         if m.has_value {
+            out.push_str(if m.at_least { "at least " } else { "" });
             out.push_str(&format_u64(m.value));
         } else {
             out.push_str("unavailable");
@@ -1581,7 +1641,7 @@ pub(super) fn journal_open_time(
 /// The scope line always states what the numbers do and do not prove:
 /// counted requests never prove state changed or bytes were shared.
 pub fn journal_summary_lines(rep: &Report, summary: &JournalSummary) -> Vec<String> {
-    let mut lines = Vec::new();
+    let mut lines = Vec::from_iter(stopped_line(rep));
     if rep.window_end_ns < rep.window_start_ns {
         lines.push(format!(
             "summary: conversion journal {} requests ({} successes, {} failures), {} unmatched exits (window unavailable: invalid recorded window)",
@@ -1804,7 +1864,12 @@ pub fn render_journal_text(
 
 /// Render the per-refresh journal summary: verdict plus headlines.
 pub fn render_journal_compact(rep: &Report, summary: &JournalSummary) -> String {
-    let mut out = verdict_line(rep);
+    let mut out = String::new();
+    if let Some(line) = stopped_line(rep) {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.push_str(&verdict_line(rep));
     out.push('\n');
     out.push_str(&integrity_line(rep));
     out.push('\n');
@@ -2008,7 +2073,7 @@ mod tests {
         ] {
             assert!(
                 out.contains(
-                    "DMA paths: 3 retained map/alloc results (2 successful, 1 failed, 0 unknown), 1 unmap/free observation"
+                    "DMA paths, only the 12 observations that this report keeps: 3 retained map/alloc results (2 successful, 1 failed, 0 unknown), 1 unmap/free observation"
                 ),
                 "{out}"
             );
@@ -2657,12 +2722,12 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(
             verdict_line(&rep),
-            "verdict: partial_unknown_loss (loss >=0.00%, 3 delivered)"
+            "verdict: partial_unknown_loss (loss not known, 3 delivered)"
         );
         let gap = analyze_fixture("tests/fixtures/reader/detail-gap");
         assert_eq!(
             verdict_line(&gap),
-            "verdict: partial_unknown_loss (loss >=50.00%, 2 delivered)"
+            "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)"
         );
         let done = analyze_fixture("tests/fixtures/reader/complete-stop");
         assert_eq!(
@@ -2678,7 +2743,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         let doc = render_text(&rep, "");
         assert!(doc.starts_with(
-            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nmemveil report "
+            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nmemveil report "
         ));
     }
 
@@ -2687,7 +2752,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\n"
+            "verdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\n"
         );
     }
 
@@ -2843,7 +2908,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/detail-gap");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss >=50.00%, 2 delivered)\nintegrity: verified (verified bytes=1182, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 2  requested bytes: 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
+            "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)\nintegrity: verified (verified bytes=1182, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: at least 2  requested bytes: at least 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
         );
     }
 

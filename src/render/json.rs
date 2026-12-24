@@ -134,6 +134,23 @@ fn correlation_json(rep: &Report, level: usize) -> String {
     out
 }
 
+/// The ratio, or null when nothing is known: a 0 would pass every limit.
+fn loss_ratio(rep: &Report) -> String {
+    if rep.verdict.ratio_known() {
+        format!("\"{}\"", rep.verdict.loss_ratio_bps)
+    } else {
+        "null".to_string()
+    }
+}
+
+fn text_or_null(text: &str) -> String {
+    if text.is_empty() {
+        "null".to_string()
+    } else {
+        escape_json(text)
+    }
+}
+
 /// Render observations on the 0.4 line; keep legacy ordinary and policy-only formats.
 pub fn render_json(rep: &Report, device_filter: &str) -> String {
     let filt = resolve_device_filter(&rep.devices, device_filter);
@@ -179,6 +196,10 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
     out.push_str(&format!(
         "  \"engine_version\": {},\n",
         escape_json(&rep.engine_version)
+    ));
+    out.push_str(&format!(
+        "  \"end_reason\": {},\n",
+        text_or_null(&rep.end_reason)
     ));
     out.push_str("  \"environment\": {\n");
     out.push_str(&format!("    \"mode\": {},\n", escape_json(&rep.env.mode)));
@@ -285,10 +306,7 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         "    \"name\": {},\n",
         escape_json(&rep.verdict.name)
     ));
-    out.push_str(&format!(
-        "    \"loss_ratio_bps\": \"{}\",\n",
-        format_u64(u64::try_from(rep.verdict.loss_ratio_bps).expect("loss_ratio_bps non-negative"))
-    ));
+    out.push_str(&format!("    \"loss_ratio_bps\": {},\n", loss_ratio(rep)));
     out.push_str(&format!(
         "    \"delivered\": \"{}\"\n",
         format_u64(rep.detail_delivered)
@@ -488,6 +506,10 @@ pub fn render_journal_json(rep: &Report, summary: &JournalSummary, device_filter
         "  \"engine_version\": {},\n",
         escape_json(&rep.engine_version)
     ));
+    out.push_str(&format!(
+        "  \"end_reason\": {},\n",
+        text_or_null(&rep.end_reason)
+    ));
     out.push_str("  \"environment\": {\n");
     out.push_str(&format!("    \"mode\": {},\n", escape_json(&rep.env.mode)));
     out.push_str(&format!(
@@ -574,10 +596,7 @@ pub fn render_journal_json(rep: &Report, summary: &JournalSummary, device_filter
         "    \"name\": {},\n",
         escape_json(&rep.verdict.name)
     ));
-    out.push_str(&format!(
-        "    \"loss_ratio_bps\": \"{}\",\n",
-        format_u64(u64::try_from(rep.verdict.loss_ratio_bps).expect("loss_ratio_bps non-negative"))
-    ));
+    out.push_str(&format!("    \"loss_ratio_bps\": {},\n", loss_ratio(rep)));
     out.push_str(&format!(
         "    \"delivered\": \"{}\"\n",
         format_u64(rep.detail_delivered)
@@ -833,7 +852,7 @@ mod tests {
         let doc = render_json(&rep, "");
         assert!(doc.contains("\"verdict\": {"));
         assert!(doc.contains("\"name\": \"partial_unknown_loss\""));
-        assert!(doc.contains("\"loss_ratio_bps\": \"0\""));
+        assert!(doc.contains("\"loss_ratio_bps\": null"));
         assert!(doc.contains("\"delivered\": \"3\""));
     }
 

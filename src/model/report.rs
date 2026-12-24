@@ -82,6 +82,14 @@ pub struct Report {
     pub window_start_ns: u64,
     /// Observation window end in nanoseconds.
     pub window_end_ns: u64,
+    /// Why the recording ended; empty when not recorded or not reached.
+    pub end_reason: String,
+    /// The same in words, when it did not run to its end.
+    pub stopped_early: String,
+    /// DMA map and allocation results, counted in the kernel.
+    pub dma_results: Option<u64>,
+    /// Set when the DMA records are a sample.
+    pub dma_sample: Option<String>,
     /// Echoed session environment.
     pub env: ReportEnv,
     /// Echoed device catalog.
@@ -170,6 +178,10 @@ impl Default for Report {
             engine_version: ENGINE_VERSION.to_string(),
             window_start_ns: 0,
             window_end_ns: 0,
+            end_reason: String::new(),
+            stopped_early: String::new(),
+            dma_results: None,
+            dma_sample: None,
             env: ReportEnv::default(),
             devices: Vec::new(),
             caps: Vec::new(),
@@ -218,12 +230,21 @@ pub struct Verdict {
     pub name: String,
     /// Known-loss ratio in basis points, truncated.
     pub loss_ratio_bps: i64,
+    /// Records known to be lost, whether or not more can be.
+    pub known_lost: u128,
+}
+
+impl Verdict {
+    /// Whether the ratio says anything: a 0 without any known loss does not.
+    pub fn ratio_known(&self) -> bool {
+        self.name != "partial_unknown_loss" || self.known_lost > 0
+    }
 }
 
 /// Assemble a verdict from counters agreement plus loss legs.
 ///
-/// Only legs flagged known feed the ratio; unknown legs keep their
-/// counts out of the numerator. Complete needs agreed counters,
+/// A leg that is not known still feeds the ratio with what it does
+/// know, a lower bound. Complete needs agreed counters,
 /// every leg known, zero known loss, and no partial leg: a partial
 /// leg with bounded loss (gap markers claiming zero, quiescence-only
 /// spillover verified) stays partial_known_loss, never complete.
@@ -254,14 +275,23 @@ pub const LIFECYCLE_LOWER_BOUND_LABEL: &str = "lifecycle loss counts are a lower
 
 /// True when the session's detail loss is a lower bound.
 ///
-/// A lower bound is not a known loss: record and replay both
-/// void the detail leg through this one predicate, so their
-/// verdicts agree on intact captures.
+/// A lower bound feeds the ratio and leaves the loss unknown. Record
+/// and replay both ask this one predicate, so their verdicts agree
+/// on intact captures.
 pub fn detail_loss_is_lower_bound(session: &Session) -> bool {
     session
         .q_detail
         .reason
         .contains(LIFECYCLE_LOWER_BOUND_LABEL)
+}
+
+/// Detail records that the session knows to be lost, exact or not.
+pub fn known_detail_loss(session: &Session) -> u64 {
+    if session.q_detail.has_loss_count {
+        session.q_detail.loss_count
+    } else {
+        0
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -276,13 +306,7 @@ pub fn verdict_for_counts(
     delivered: u64,
 ) -> Verdict {
     // Deviation: Mojo traps when loss legs sum past u64::MAX; Rust accumulates exactly in u128.
-    let mut known_lost = 0u128;
-    if detail_loss_known {
-        known_lost += detail_lost as u128;
-    }
-    if terminal_loss_known {
-        known_lost += terminal_lost as u128;
-    }
+    let known_lost = detail_lost as u128 + terminal_lost as u128;
     let all_known = detail_loss_known && terminal_loss_known;
     let any_partial = detail_partial || terminal_partial;
     let name = if counters_agree && all_known && known_lost == 0 && !any_partial {
@@ -295,6 +319,7 @@ pub fn verdict_for_counts(
     Verdict {
         name: name.to_string(),
         loss_ratio_bps: loss_ratio_bps(known_lost, delivered),
+        known_lost,
     }
 }
 
@@ -313,7 +338,7 @@ pub fn verdict_for_session(session: &Session, delivered: u64) -> Verdict {
     verdict_for_counts(
         true,
         detail_known,
-        session.q_detail.loss_count,
+        known_detail_loss(session),
         session.q_detail.status != "complete_for_scope",
         term.0,
         term.1,
@@ -329,8 +354,8 @@ pub fn verdict_for_session(session: &Session, delivered: u64) -> Verdict {
 /// (partial channels, nothing missing). Unknown loss, real
 /// loss, and complete-with-correlation-caveats stay warning:
 /// attribution gaps are not bounded by the detail verdict.
-pub fn incomplete_finding_severity(verdict_name: &str, loss_ratio_bps: i64) -> String {
-    if verdict_name == "partial_known_loss" && loss_ratio_bps == 0 {
+pub fn incomplete_finding_severity(verdict: &Verdict) -> String {
+    if verdict.name == "partial_known_loss" && verdict.known_lost == 0 {
         return "informational".to_string();
     }
     "warning".to_string()
@@ -548,6 +573,16 @@ mod tests {
         let v = counts(true, false, 0, true, false, true, 0, 100);
         assert_eq!(v.name, "partial_unknown_loss");
         assert_eq!(v.loss_ratio_bps, 0);
+    }
+
+    #[test]
+    fn a_lower_bound_of_the_loss_counts() {
+        let v = counts(true, false, 926, true, false, true, 0, 172);
+        assert_eq!(v.name, "partial_unknown_loss");
+        assert_eq!(v.loss_ratio_bps, 8433);
+        assert!(v.ratio_known());
+        assert!(!counts(true, false, 0, true, false, true, 0, 172).ratio_known());
+        assert!(counts(true, true, 0, true, false, true, 0, 172).ratio_known());
     }
 
     #[test]
@@ -839,20 +874,21 @@ mod tests {
 
     #[test]
     fn severity_matrix() {
-        assert_eq!(
-            incomplete_finding_severity("partial_known_loss", 0),
-            "informational"
-        );
-        assert_eq!(
-            incomplete_finding_severity("partial_known_loss", 500),
-            "warning"
-        );
-        assert_eq!(
-            incomplete_finding_severity("partial_unknown_loss", 0),
-            "warning"
-        );
-        assert_eq!(incomplete_finding_severity("complete", 0), "warning");
-        assert_eq!(incomplete_finding_severity("", 0), "warning");
+        for (name, known_lost, want) in [
+            ("partial_known_loss", 0, "informational"),
+            // One in a million rounds to 0 and is still a loss.
+            ("partial_known_loss", 1, "warning"),
+            ("partial_unknown_loss", 0, "warning"),
+            ("complete", 0, "warning"),
+            ("", 0, "warning"),
+        ] {
+            let verdict = Verdict {
+                name: name.to_string(),
+                loss_ratio_bps: 0,
+                known_lost,
+            };
+            assert_eq!(incomplete_finding_severity(&verdict), want, "{name}");
+        }
     }
 
     #[test]

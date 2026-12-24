@@ -151,6 +151,8 @@ pub struct Activity {
     pub level: Option<MappingLevel>,
     saw_map: bool,
     other_maps: bool,
+    /// DMA calls among the events.
+    pub dma_operations: u64,
 }
 
 impl Activity {
@@ -172,6 +174,7 @@ impl Activity {
             level: None,
             saw_map: false,
             other_maps: false,
+            dma_operations: 0,
         })
     }
     /// Absolute start of the recorded window, used to display relative points.
@@ -198,6 +201,9 @@ impl Activity {
             .then(|| (u128::from(t) * self.bins.len() as u128 / u128::from(self.duration)) as usize)
     }
     pub fn observe(&mut self, event: &Event) {
+        if event.kind == "exposure_fact" && event.fact.kind == "dma-operation" {
+            self.dma_operations += 1;
+        }
         let Some(i) = self.bin_at_ns(event.ts_ns) else {
             return;
         };

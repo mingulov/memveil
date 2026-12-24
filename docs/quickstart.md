@@ -130,6 +130,19 @@ rides in the `verdict:` header line (`examples/lifecycle-copy` exits
 quiet). Exit 4 appears only under `--strict`,
 which demands a `complete` verdict; exit 2 is invalid input.
 
+The report says what is missing:
+
+- The `verdict:` line has the loss: exact (`loss 1.80%`), a lower bound
+  (`loss at least 84.33%`), or `loss not known`. In JSON `loss_ratio_bps` is the
+  same number in hundredths of a percent; the verdict name tells whether it is a
+  lower bound. It is `null` when nothing is known, so that a script with a limit
+  does not take that for "no loss".
+- The first line says when the recording ended early, for example at its size
+  limit. JSON has `end_reason` for every recording that states one.
+- `at least` before a number means that some calls or records are missing. The
+  notes of the row say how many. In JSON the notes begin with `At least;`, and
+  the confidence is `medium`. A 0 that proves nothing is `unavailable`.
+
 Empty is not unavailable: an idle capture reports
 `bounce_attempts = 0` with complete detail quality, while rows
 without their event source render `unavailable` with a reason.

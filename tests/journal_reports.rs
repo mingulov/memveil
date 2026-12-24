@@ -148,7 +148,7 @@ if lossy:
     assert gen["quality"]["detail"]["loss_count"] is None, "no loss figure"
 assert gen["verdict"] == ora["verdict"], "verdict"
 delivered = int(ora["journal"]["requests"]) + int(ora["journal"]["unmatched_exits"])
-assert gen["verdict"] == {"name": "partial_unknown_loss", "loss_ratio_bps": "0", "delivered": str(delivered)}, "verdict value"
+assert gen["verdict"] == {"name": "partial_unknown_loss", "loss_ratio_bps": None, "delivered": str(delivered)}, "verdict value"
 assert gen["metrics"] == [] == ora["metrics"], "no ordinary metrics"
 assert gen["findings"] == ora["findings"], "findings"
 for item in ora["limitations"]:
@@ -1509,7 +1509,7 @@ fn journal_verdict_counts_delivered_records() {
             );
         } else {
             assert!(
-                body.contains("(loss >=33.33%, 2 delivered)"),
+                body.contains("(loss at least 33.33%, 2 delivered)"),
                 "{verb}: {body}"
             );
         }
@@ -1541,7 +1541,7 @@ fn report_reads_journal_plus_every_ordinary_source() {
         body(&["--format", "json"]),
     ];
     for wanted in [
-        "verdict: partial_unknown_loss (loss >=0.00%, 2 delivered)",
+        "verdict: partial_unknown_loss (loss not known, 2 delivered)",
         "summary: conversion journal 2 requests (1 successes, 1 failures)",
         "summary: attempts 3, requested bytes 16 KiB (16384 bytes)",
         "summary copies: original-to-bounce 4 KiB (4096 bytes)",
@@ -1683,15 +1683,15 @@ fn mixed_journal_loss_comes_from_its_own_counters() {
         (
             "unobserved",
             &[],
-            "verdict: partial_unknown_loss (loss >=0.00%, 2 delivered)",
-            "0",
+            "verdict: partial_unknown_loss (loss not known, 2 delivered)",
+            "null",
             "detail: partial loss=unknown",
             "",
         ),
         (
             "dropped",
             &[DROPPED],
-            "verdict: partial_unknown_loss (loss >=77.77%, 2 delivered)",
+            "verdict: partial_unknown_loss (loss at least 77.77%, 2 delivered)",
             "7777",
             "detail: partial loss=unknown",
             "ring_drops=7",
@@ -1742,7 +1742,7 @@ import json, sys
 doc = json.loads(sys.argv[1])
 ratio, counters, known = sys.argv[2], sys.argv[3], sys.argv[4] == "observed"
 journal = doc["journal"]
-assert journal["verdict"]["loss_ratio_bps"] == ratio, journal["verdict"]
+assert journal["verdict"]["loss_ratio_bps"] == (None if ratio == "null" else ratio), journal["verdict"]
 detail = journal["quality"]["detail"]
 assert detail["loss_count"] == ("0" if known else None), detail
 want = [dict(zip(("counter", "count"), counters.split("=")))] if counters else None
@@ -1828,7 +1828,7 @@ fn journal_only_dropped_records_are_shown() {
             assert_schema_valid(&generated);
         } else {
             assert!(
-                body.contains("(loss >=77.77%, 2 delivered)"),
+                body.contains("(loss at least 77.77%, 2 delivered)"),
                 "{verb}: {body}"
             );
             let line = if verb == "markdown" {
@@ -1885,10 +1885,12 @@ fn journal_top_refreshes_claim_no_loss_floor() {
                 .lines()
                 .filter(|l| l.starts_with("verdict: "))
                 .collect();
-            let want: Vec<String> = [("0.00", 2), ("0.00", 4), ("0.00", 5), (last, 6)]
+            let whole = format!("at least {last}%");
+            let unknown = "not known";
+            let want: Vec<String> = [(unknown, 2), (unknown, 4), (unknown, 5), (&*whole, 6)]
                 .iter()
-                .map(|(pct, n)| {
-                    format!("verdict: partial_unknown_loss (loss >={pct}%, {n} delivered)")
+                .map(|(loss, n)| {
+                    format!("verdict: partial_unknown_loss (loss {loss}, {n} delivered)")
                 })
                 .collect();
             assert_eq!(verdicts, want, "{tag} {extra:?}: {text}");

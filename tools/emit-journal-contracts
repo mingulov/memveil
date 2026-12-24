@@ -270,7 +270,7 @@ def main():
             emit(folder / 'report.json', dict(
                 schema_version='0.2.0', session_id=s['session_id'], synthetic=True, engine_version='contract-fixture',
                 environment=s['environment'], device_catalog=s['device_catalog'], quality=quality,
-                verdict=dict(name='partial_unknown_loss', loss_ratio_bps='0', delivered=str(count)), metrics=[], findings=findings,
+                verdict=dict(name='partial_unknown_loss', loss_ratio_bps=None, delivered=str(count)), metrics=[], findings=findings,
                 limitations=['Synthetic request/results only; no persistent region identity, baseline or global closure.',
                              'Boot and pre-attach conversions are excluded.', 'MMIO conversions are excluded.',
                              'Kexec and accept paths are excluded.', 'Unobserved conversion paths are excluded.'],
