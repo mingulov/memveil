@@ -1752,7 +1752,8 @@ suite_docs() {
 }
 
 suite_examples() {
-    python3 "$ROOT/tests/docs/test_examples.py"
+    python3 "$ROOT/tests/docs/test_examples.py" || return 1
+    python3 -m pytest "$ROOT/tests/schemas/test_example_recordings.py" -q
 }
 
 fast_cargo() {
