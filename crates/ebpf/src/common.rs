@@ -20,9 +20,10 @@
 //!
 //! Two rules for every program here, or a newer compiler makes code that
 //! the kernels refuse:
-//! - a loop has a constant limit; a shorter count is a `break` inside it,
-//! - a function that is not inlined returns at most 8 bytes; more goes
-//!   through a pointer argument.
+//! - a loop has a constant limit; a shorter count is a `break` inside it.
+//!   Else the verifier says "invalid read from stack".
+//! - a function without `#[inline(always)]` returns at most 8 bytes; more
+//!   goes through a pointer argument. Else it says "R2 !read_ok".
 
 use core::ffi::c_void;
 

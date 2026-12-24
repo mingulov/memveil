@@ -41,7 +41,10 @@ use std::{
 /// a direct cargo invocation with the pinned nightly.
 ///
 /// From nightly-2026-11-14 on, the same source gives the same file only when
-/// the compiler works with one thread: `-Zthreads=1` below.
+/// the compiler works with one thread: `-Zthreads=1` below. If a nightly
+/// refuses that flag, use `-Zunstable-options --jobs-frontend=1`. When the
+/// stable compiler uses several threads by default, the main build needs the
+/// same.
 const BPF_TOOLCHAIN: &str = "nightly-2026-05-20";
 
 /// (channel, `DEP_MEMVEIL_EBPF_<CH>_PATH` suffix): one BPF object per

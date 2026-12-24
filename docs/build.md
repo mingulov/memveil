@@ -11,7 +11,10 @@ the eBPF child build), `Cargo.lock` plus
 `cargo build --locked` refuses any drift from the locks.
 
 Move the nightly only when a crate or a kernel forces you,
-and then to the oldest one that is new enough.
+and then to the oldest one that is new enough. After the
+move run `tools/vm-probe-load`. If a kernel refuses a
+program, see the two rules at the head of
+`crates/ebpf/src/common.rs`.
 
 If your environment forces `RUSTUP_TOOLCHAIN`, unset it
 first so the repository pins win (`env -u

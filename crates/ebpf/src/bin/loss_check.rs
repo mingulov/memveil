@@ -31,6 +31,7 @@ const NESTED: u32 = 5;
 #[map]
 static MV_LOSS_STATE: Array<u64> = Array::with_max_entries(6, 0);
 
+#[inline(always)]
 fn slot(index: u32) -> Option<*mut u64> {
     MV_LOSS_STATE.get_ptr_mut(index)
 }
