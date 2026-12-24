@@ -1,0 +1,266 @@
+{
+ "schema_version": "0.3.2",
+ "session_id": "mapping-levels-synthetic",
+ "boot_id": "00000000-0000-0000-0000-000000000000",
+ "synthetic": true,
+ "product": {
+  "name": "memveil",
+  "version": "memveil-0.6.1-dev"
+ },
+ "environment": {
+  "mode": "none",
+  "detection": "kernel_reported",
+  "attestation": "not_performed",
+  "evidence": []
+ },
+ "capture": {
+  "mode": "synthetic",
+  "window": {
+   "start_ns": "6696424709",
+   "end_ns": "15457910601",
+   "baseline_start_ns": "6540819586"
+  },
+  "filters": {},
+  "finalized": true,
+  "end_reason": "duration",
+  "integrity": {
+   "algorithm": "sha256",
+   "events_bytes": "23775",
+   "line_count": "51",
+   "first_seq": "0",
+   "last_seq": "50",
+   "events_sha256": "fc5fd25b81c342f8af0198f31956ca808d6a8d80e7dd71aa0efc18705b2a554f",
+   "kinds": {
+    "bounce_attempt": "6",
+    "map_result": "9",
+    "unmap": "9",
+    "copy": "8",
+    "sync_request": "9",
+    "transition_result": "0",
+    "pool_sample": "0",
+    "gap": "0",
+    "marker": "0",
+    "counter_snapshot": "4",
+    "exposure_fact": "6"
+   }
+  },
+  "commitment": {
+   "version": "3",
+   "algorithm": "sha256",
+   "sealed_sha256": "8dc00445bee0f29d907f6cdedada2a17ea5acf4ee308c1e947f7dd6534d538f5"
+  }
+ },
+ "device_catalog": {
+  "devices": [
+   {
+    "device_id": "d000001",
+    "name": "unresolved",
+    "driver": null,
+    "identity_status": "unresolved"
+   },
+   {
+    "device_id": "d000002",
+    "name": "unresolved",
+    "driver": null,
+    "identity_status": "unresolved"
+   }
+  ]
+ },
+ "baseline": {
+  "complete": false,
+  "region_observations": []
+ },
+ "capabilities": {
+  "bounce_attempts": {
+   "status": "partial",
+   "reason": "cut from a real recording, 6 attempts",
+   "hooks": [
+    "swiotlb:swiotlb_bounced"
+   ],
+   "profile_id": "linux-7.0.14-x86-dma-ordinary"
+  },
+  "mapping_lifecycle": {
+   "status": "partial",
+   "reason": "cut from a real recording, 18 map_result/unmap events",
+   "hooks": [
+    "fexit:swiotlb_tbl_map_single",
+    "fentry:swiotlb_map",
+    "fexit:swiotlb_map",
+    "fentry:__swiotlb_tbl_unmap_single",
+    "fentry:swiotlb_release_slots"
+   ],
+   "profile_id": "linux-7.0.14-x86-dma-ordinary"
+  },
+  "copy_bytes": {
+   "status": "partial",
+   "reason": "cut from a real recording, 8 copy events",
+   "hooks": [
+    "fentry:swiotlb_bounce"
+   ],
+   "profile_id": "linux-7.0.14-x86-dma-ordinary"
+  },
+  "sync_requests": {
+   "status": "partial",
+   "reason": "cut from a real recording, 9 sync_request events",
+   "hooks": [
+    "fentry:__swiotlb_sync_single_for_device",
+    "fentry:__swiotlb_sync_single_for_cpu"
+   ],
+   "profile_id": "linux-7.0.14-x86-dma-ordinary"
+  },
+  "conversion_results": {
+   "status": "unavailable",
+   "reason": "No conversion source in this capture.",
+   "hooks": []
+  },
+  "region_state": {
+   "status": "unavailable",
+   "reason": "No region source in this capture.",
+   "hooks": []
+  },
+  "pool_stats": {
+   "status": "unavailable",
+   "reason": "No pool source in this capture.",
+   "hooks": []
+  },
+  "task_context": {
+   "status": "unavailable",
+   "reason": "No task context source in this capture.",
+   "hooks": []
+  }
+ },
+ "quality": {
+  "detail": {
+   "status": "complete_for_scope",
+   "loss_count": "0",
+   "scope": "synthetic cut",
+   "reason": "all kept",
+   "evidence_refs": []
+  },
+  "aggregate": {
+   "status": "complete_for_scope",
+   "loss_count": "0",
+   "scope": "counter snapshots (attempt channel) attached [6940793038,15200905127)",
+   "reason": "counter snapshots present (valid cut, identity holds, coverage valid)",
+   "evidence_refs": []
+  },
+  "correlation": {
+   "status": "partial",
+   "loss_count": null,
+   "scope": "correlated lifecycle events",
+   "reason": "mapping_release partial (release of unknown mapping)",
+   "evidence_refs": [
+    "capture:seq=42",
+    "capture:seq=44",
+    "capture:seq=46"
+   ],
+   "relations": {
+    "mapping_release": {
+     "status": "partial",
+     "loss_count": null,
+     "scope": "mapping and release pairing",
+     "reason": "release of unknown mapping",
+     "evidence_refs": [
+      "capture:seq=42",
+      "capture:seq=44",
+      "capture:seq=46"
+     ]
+    },
+    "copy_attribution": {
+     "status": "complete_for_scope",
+     "loss_count": "0",
+     "scope": "copy attribution",
+     "reason": "all copy attribution relationships paired",
+     "evidence_refs": []
+    },
+    "sync_attribution": {
+     "status": "complete_for_scope",
+     "loss_count": "0",
+     "scope": "sync attribution",
+     "reason": "all sync attribution relationships paired",
+     "evidence_refs": []
+    }
+   }
+  },
+  "baseline": {
+   "status": "not_applicable",
+   "loss_count": null,
+   "scope": "attempt metrics",
+   "reason": "Attempt metrics need no baseline.",
+   "evidence_refs": []
+  },
+  "terminal": {
+   "status": "complete_for_scope",
+   "loss_count": "0",
+   "scope": "synthetic cut",
+   "reason": "all kept",
+   "evidence_refs": []
+  }
+ },
+ "stop": {
+  "checkpoint_failures": "0",
+  "outcome": "partial",
+  "reason": "quiescence unproven",
+  "budget_ms": "5000",
+  "elapsed_ms": "108",
+  "admission_closed": true,
+  "quiescence_observed": false,
+  "writers_settled": "0",
+  "in_flight_at_close": "0",
+  "late_submits_drained": "0",
+  "drained_records": "0",
+  "drain_completed": true,
+  "submit_after_drain": false,
+  "busy_at_drain": false,
+  "counters_valid": true,
+  "open_mappings": "0"
+ },
+ "verdict": {
+  "name": "partial_unknown_loss",
+  "loss_ratio_bps": "0",
+  "delivered": "41"
+ },
+ "exposure": {
+  "sources": [
+   {
+    "source_id": "dma-virtio-paths",
+    "capability": "dma-paths",
+    "profile_id": "linux-7.0.14-x86-dma-ordinary",
+    "subject_id": "guest-driver-virtio",
+    "platform_cell": "ordinary-linux",
+    "address_namespace": "guest_physical",
+    "phase": "observed",
+    "status": "partial",
+    "reason": "channel-not-recorded",
+    "window": {
+     "start_ns": "8828874717",
+     "end_ns": "14832279888"
+    },
+    "quality": {
+     "detail": {
+      "status": "partial",
+      "loss_count": null
+     },
+     "aggregate": {
+      "status": "partial",
+      "loss_count": null
+     },
+     "identity": {
+      "status": "complete_for_scope",
+      "loss_count": "0"
+     },
+     "baseline": {
+      "status": "complete_for_scope",
+      "loss_count": "0"
+     },
+     "terminal": {
+      "status": "complete_for_scope",
+      "loss_count": "0"
+     }
+    }
+   }
+  ],
+  "objects": [],
+  "baseline_samples": []
+ }
+}

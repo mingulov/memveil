@@ -47,6 +47,20 @@
   `profile compare` no longer prints state residence lines or the
   `state_residence` key. `memveil shared -- COMMAND` says what was not given
   back on a real guest.
+- **Mapping totals count each mapping once.** With `dma-paths` and
+  `mapping-lifecycle` in one recording, `successful_allocations`,
+  `mapped_bytes_total` and the maps of `activity` counted the DMA API call and
+  the bounce allocation inside it. They now count bounce allocations only, and
+  the report says how many DMA records are not added. The live and peak rows no
+  longer lose their value because of a DMA release. With `dma-paths` alone the
+  numbers are the same, and the text says that they are DMA API mappings.
+- **An unknown share of a device is not 0.** The rows of one device said
+  `Attributed copies on this device` with 0 or with a part of the bytes when the
+  recording did not link every copy to a device. Such copy and mapping rows now
+  have no value and say why. The totals of all devices are unchanged.
+- Since when: the double count is in 0.4.0 to 0.6.0, the zero of a device in
+  0.1.0 to 0.6.0. The fault was in the report, not in the recording: `report` of
+  this version counts a `dma-paths` recording of 0.6.0 right.
 - `dma-paths` shows the right size for a scatter/gather operation. Before, a
   list of more than 64 entries was cut without a word, and a chained list
   got a wrong size. A size that the probe cannot read whole is now unknown,

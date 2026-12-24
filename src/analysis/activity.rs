@@ -4,6 +4,7 @@
 //! Split the recorded capture window, not the span between first and last
 //! events: idle-looking edges stay visible. No wall clock, correlation by
 //! timestamp, addresses, payloads, per-device identity or event retention.
+use super::mappings::MappingLevel;
 use crate::model::event::Event;
 
 pub const MAX_BINS: usize = 128;
@@ -109,7 +110,7 @@ impl Bin {
             Family::ExecutedCopy => self.outbound + self.inbound,
         }
     }
-    fn add(&mut self, e: &Event) {
+    fn add(&mut self, e: &Event, level: Option<MappingLevel>) {
         match e.kind.as_str() {
             "bounce_attempt" => {
                 self.attempts += 1;
@@ -124,7 +125,7 @@ impl Bin {
                     _ => {}
                 }
             }
-            "map_result" => {
+            "map_result" if level == Some(MappingLevel::of(e)) => {
                 if e.map_result.success {
                     self.maps_ok += 1
                 } else {
@@ -146,6 +147,8 @@ pub struct Activity {
     copy_cells: Vec<TimeCells>,
     detail_gap_edges: Vec<i64>,
     pub unlocated_detail_gaps: u64,
+    /// Level of the counted mapping results; the first one decides if unset.
+    pub level: Option<MappingLevel>,
 }
 
 impl Activity {
@@ -164,6 +167,7 @@ impl Activity {
             copy_cells: vec![TimeCells::default(); n],
             detail_gap_edges: vec![0; n + 1],
             unlocated_detail_gaps: 0,
+            level: None,
         })
     }
     /// Absolute start of the recorded window, used to display relative points.
@@ -186,8 +190,11 @@ impl Activity {
             return;
         };
         let t = event.ts_ns - self.start;
-        self.bins[i].add(event);
-        self.total.add(event);
+        if event.kind == "map_result" {
+            self.level.get_or_insert(MappingLevel::of(event));
+        }
+        self.bins[i].add(event, self.level);
+        self.total.add(event, self.level);
         match event.kind.as_str() {
             "bounce_attempt" => self.attempt_cells[i].observe(t, 1),
             "copy" => self.copy_cells[i].observe(t, u128::from(event.copy.bytes)),
