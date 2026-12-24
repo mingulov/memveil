@@ -10,7 +10,6 @@ pub mod fingerprint;
 pub mod identity;
 pub mod integrity;
 pub mod metric;
-pub mod policy;
 pub mod report;
 pub(crate) mod scan;
 pub mod session;

@@ -41,8 +41,7 @@ do not depend on the guest type. The capture records its platform as
 `unverified` and the assessment says so. A denied device is never treated as
 proof of SNP or TDX. To identify the platform, or to use a source that needs
 it, run the same commands with `sudo`; the refusal of such a source says this.
-An `unverified` capture cannot satisfy a policy that names a platform and
-cannot be compared with another capture.
+An `unverified` capture cannot be compared with another capture.
 
 Look at the question, evidence, guest-clock bounds and next check, not just
 the exit code. For example, two valid counter readings with no increase
@@ -60,19 +59,9 @@ inventory of an ordinary guest says nothing about a confidential one. The seal
 of a recording shows that its files belong together, not that anybody outside
 the guest has checked the guest or the host.
 
-Absent a policy, exit 0 means the descriptive report rendered. To see the
-difference between a witnessed contradiction and an unanswerable rule,
-use this **synthetic** offline example:
-
-```sh
-./bin/memveil report --assessment --strict --policy examples/policies/dma-queue-demo.json examples/ordinary-dma-synthetic
-```
-
-The recorded queue use contradicts `no-queue-use`; the peer-permission rule
-remains inconclusive. The command exits 5. On a partial capture, ordinary
-`--strict` can exit 4. A single observed event cannot satisfy an unrelated
-rule. Choose your own rule and scope; a long-lived resource is not a
-violation just because it is long-lived.
+Exit 0 means the descriptive report rendered. On a partial capture,
+`--strict` exits 4. To hold a recording to a number of your own, see
+[a limit on the JSON report](observations-quick-tour.md#set-a-limit-on-the-json-report).
 
 ## How much memory is shared with the host?
 

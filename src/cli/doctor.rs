@@ -821,7 +821,7 @@ fn apply_lifetimes_preflight(decision: ScanDecision, root: &str, caps: &[String]
     }
 }
 
-/// the lifetimes preflight, and before any loader call.
+/// DMA preflight: after the lifetimes preflight, before any loader call.
 /// Selections without dma, and decisions that already
 /// refused, pass through untouched.
 fn apply_dma_preflight(decision: ScanDecision, root: &str, caps: &[String]) -> ScanDecision {

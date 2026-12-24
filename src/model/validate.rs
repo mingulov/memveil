@@ -74,12 +74,18 @@ pub const RECORDED_BY_060: &str =
 pub const COMMITMENT_MISSING: &str =
     "the metadata commitment is missing: the file was changed, or MemVeil did not write it";
 
+/// The field name of a refusal for a source that is gone.
+pub const REMOVED_SOURCE: &str = "removed source";
+
 /// Why a file without a key that every recording has is refused.
 pub const KEY_MISSING: &str = "missing: the file was changed, or MemVeil did not write it";
 
 impl ValidationError {
     /// The plain sentence of a refusal that needs no field name.
     pub fn plain(&self) -> Option<String> {
+        if self.what == REMOVED_SOURCE {
+            return Some(self.message.clone());
+        }
         match self.message.as_str() {
             KEY_MISSING => Some(format!("{} is {KEY_MISSING}", self.what)),
             RECORDED_BY_060 | RECORDED_EARLIER | COMMITMENT_MISSING => Some(self.message.clone()),

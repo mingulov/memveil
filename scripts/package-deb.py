@@ -16,9 +16,8 @@ code resolves with zero flags or environment::
                                     is a packaging error
     usr/share/memveil/profiles/     manifest plus shipped profiles
     usr/share/memveil/docs/         the full manuals tree plus the worked
-                                    examples (docs/examples/real-capture,
-                                    docs/examples/lifecycle-copy
-                                    and docs/examples/policies)
+                                    examples (docs/examples/real-capture
+                                    and docs/examples/lifecycle-copy)
     usr/share/doc/memveil/          copyright stub plus every license and
                                     notice text the bundle redistributes,
                                     plus the generated changelog.Debian.gz

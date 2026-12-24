@@ -15,8 +15,6 @@ pub mod kernelgate;
 pub mod live_hooks;
 pub mod narrow;
 pub mod outcome;
-#[allow(dead_code)] // tests reach parts of it that the program does not
-pub mod policy_reader;
 pub mod prechecks;
 pub mod preflight;
 pub mod profiles;
@@ -24,6 +22,7 @@ pub mod reader;
 pub mod runtime;
 pub mod signal;
 pub mod stdout;
+pub mod strict_json;
 pub mod tracefs;
 
 #[cfg(test)]

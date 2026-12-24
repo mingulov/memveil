@@ -2,7 +2,7 @@
 //! Bounded operator labels for a controlled comparison. These declarations
 //! never substitute for the native source, quality or window checks.
 use crate::model::exposure::is_opaque_id;
-use crate::platform::policy_reader::Json;
+use crate::platform::strict_json::Json;
 use std::collections::BTreeMap;
 
 const KEYS: [&str; 7] = [

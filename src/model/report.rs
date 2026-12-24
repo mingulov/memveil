@@ -7,16 +7,13 @@
 //! The terminal-loss leg and quiescence predicate live here with
 //! the record verdict they feed.
 
-use super::exposure::{ExposureFact, PolicyResult};
+use super::exposure::ExposureFact;
 use super::metric::{Finding, Metric};
 use super::session::{Channel, DeviceEntry, EvidenceItem, Session, SessionExposure, StopState};
 use crate::ENGINE_VERSION;
 
 /// Report schema version stamped on every JSON document.
 pub const REPORT_SCHEMA_VERSION: &str = "0.1.4";
-/// Exposure report schema version stamped on JSON documents
-/// that carry evaluated policy results.
-pub const POLICY_REPORT_SCHEMA_VERSION: &str = "0.3.0";
 /// Exposure summaries with measured values and coverage.
 pub const OBSERVATION_REPORT_SCHEMA_VERSION: &str = "0.4.0";
 
@@ -142,12 +139,6 @@ pub struct Report {
     pub observed_swap_snapshot_witnesses: Vec<bool>,
     /// Fact records withheld past the report budget.
     pub exposure_facts_withheld: usize,
-    /// True when a policy evaluation ran for this report.
-    pub has_policy_results: bool,
-    /// Per-rule outcomes, sorted by rule id; empty unless evaluated.
-    pub policy_results: Vec<PolicyResult>,
-    /// Worst-of aggregate outcome; empty unless evaluated.
-    pub policy_overall: String,
 }
 
 impl Default for Report {
@@ -192,9 +183,6 @@ impl Default for Report {
             exposure_facts: Vec::new(),
             observed_swap_snapshot_witnesses: Vec::new(),
             exposure_facts_withheld: 0,
-            has_policy_results: false,
-            policy_results: Vec::new(),
-            policy_overall: String::new(),
         }
     }
 }

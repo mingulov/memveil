@@ -198,3 +198,60 @@ fn inert_ordinary_fixtures_are_reproducible_and_verified() {
         assert!(reader.integrity_verified && reader.commitment_verified);
     }
 }
+
+#[test]
+fn lines_carry_the_version_of_their_session() {
+    let ordinary = "\"bounce_attempt\"";
+    for (name, own, other, why) in [
+        (
+            "exposure-030",
+            "0.3.0",
+            "0.1.2",
+            "event/session schema mode mismatch",
+        ),
+        (
+            "sealed-complete",
+            "0.1.2",
+            "0.3.0",
+            "exposure line without exposure session",
+        ),
+    ] {
+        let from = Path::new("tests/fixtures/reader").join(name);
+        let events = std::fs::read_to_string(from.join("events.ndjson")).expect("events");
+        for version in [own, other] {
+            let lines: Vec<String> = events
+                .lines()
+                .map(|line| match line.contains(ordinary) {
+                    true => line.replacen(own, version, 1),
+                    false => line.to_string(),
+                })
+                .collect();
+            assert_eq!(
+                lines.join("\n") == events.trim_end(),
+                version == own,
+                "{name}"
+            );
+            let dir = std::env::temp_dir().join(format!(
+                "memveil-line-version-{name}-{version}-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&dir).expect("directory");
+            std::fs::copy(from.join("session.json"), dir.join("session.json")).expect("session");
+            std::fs::write(dir.join("events.ndjson"), lines.join("\n") + "\n").expect("events");
+            let mut reader =
+                read_capture(dir.to_str().expect("utf8"), false, default_limits()).expect("opens");
+            let mut read = Ok(());
+            while read.is_ok() && reader.has_more().unwrap_or(false) {
+                read = reader.next_event().map(|_| ());
+            }
+            std::fs::remove_dir_all(&dir).expect("removed");
+            match read {
+                Ok(()) => assert_eq!(version, own, "{name}"),
+                Err(err) => {
+                    assert_eq!(version, other, "{name}: {}", err.message);
+                    assert!(err.message.contains(why), "{name}: {}", err.message);
+                }
+            }
+        }
+    }
+}

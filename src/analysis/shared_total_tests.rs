@@ -308,7 +308,7 @@ fn assessment_opens_with_the_total() {
     assert_eq!(row.time_ns, Some((90, 98)));
     assert_eq!(row.profile.as_deref(), Some("fixture-1"));
 
-    let text = render(&rep, &session, &rows, false, false);
+    let text = render(&rep, &session, &rows, false);
     assert!(
         text.contains("257.7 MiB of 3.85 GiB mapped RAM (6.5%) at the end of the recording"),
         "{text}"
@@ -317,7 +317,7 @@ fn assessment_opens_with_the_total() {
     assert!(NOT_COUNTED.contains("not the host's page state"));
     assert!(NOT_COUNTED.contains("the kernel image's decrypted section"));
     assert!(text.contains(NOT_COUNTED), "{text}");
-    let json = render(&rep, &session, &rows, true, false);
+    let json = render(&rep, &session, &rows, true);
     assert!(json.contains(NOT_COUNTED), "{json}");
     assert!(json.contains("\"shared-bytes\":\"270180352\",\"mapped-bytes\":\"4133892096\""));
 }
@@ -329,7 +329,7 @@ fn refused_total_has_a_reason_and_no_number() {
     assert_eq!(rows[0].outcome, "unknown");
     assert_eq!(rows[0].reason, "sweep-incomplete");
     assert!(rows[0].observations.is_empty());
-    let text = render(&rep, &session, &rows, false, false);
+    let text = render(&rep, &session, &rows, false);
     assert!(text.contains("reason: sweep-incomplete"), "{text}");
     assert!(!text.contains("mapped RAM"), "{text}");
 }
@@ -599,8 +599,8 @@ fn census_declaration_is_the_closing_sweep() {
     let declared = |edit: Edit| {
         let (rep, session) = edited(edit);
         let rows = project(&rep, &session);
-        let text = render(&rep, &session, &rows, false, false);
-        let json = render(&rep, &session, &rows, true, false);
+        let text = render(&rep, &session, &rows, false);
+        let json = render(&rep, &session, &rows, true);
         let from = |all: &str, key: &str, end: char| {
             let rest = all.split_once(key).unwrap().1;
             rest.split(end).next().unwrap().trim().to_string()
@@ -646,7 +646,7 @@ fn unit_is_chosen_after_rounding() {
             1_009_251 - 262_136,
         )
     });
-    let text = render(&rep, &session, &project(&rep, &session), false, false);
+    let text = render(&rep, &session, &project(&rep, &session), false);
     assert!(text.contains("1.00 GiB of 3.85 GiB"), "{text}");
 }
 
@@ -654,7 +654,7 @@ fn unit_is_chosen_after_rounding() {
 fn rounding_never_turns_a_share_into_none_or_all() {
     let text = |marked| {
         let (rep, session) = edited(|e| set(&mut e.samples[1], "direct-enc-marked-slots", marked));
-        render(&rep, &session, &project(&rep, &session), false, false)
+        render(&rep, &session, &project(&rep, &session), false)
     };
     assert!(text(1_009_251).contains("0 KiB of 3.85 GiB mapped RAM (0.0%)"));
     assert!(text(1_009_250).contains("4 KiB of 3.85 GiB mapped RAM (<0.1%)"));
@@ -678,7 +678,7 @@ const REAL: [(&str, u64); 3] = [
 
 /// The lines under the first row that name a part.
 fn part_lines((rep, session): &Pair) -> Vec<String> {
-    let text = render(rep, session, &project(rep, session), false, false);
+    let text = render(rep, session, &project(rep, session), false);
     let row = text.split_once("shared-with-host: ").unwrap().1;
     row.lines()
         .skip(1)
@@ -764,7 +764,7 @@ fn no_split(pair: &Pair) -> &'static str {
         !named("I/O") && !named("DMA") && !named("other"),
         "{parts:?}"
     );
-    let json = render(&pair.0, &pair.1, &project(&pair.0, &pair.1), true, false);
+    let json = render(&pair.0, &pair.1, &project(&pair.0, &pair.1), true);
     assert!(json.contains(&format!("\"no_split\":\"{why}\"")), "{json}");
     assert!(!json.contains("bounce-pool-bytes") && !json.contains("other-bytes"));
     why

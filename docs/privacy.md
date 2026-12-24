@@ -9,7 +9,7 @@ free-form payload channel.
 **Metadata is not anonymous.** PCI device scopes, queue indices,
 profile names and the capture's boot identity can also distinguish a machine
 or workload. The JSON `observations` summary groups facts rather than exporting
-raw handles, but the complete report (including policy evidence IDs) and the raw
+raw handles, but the complete report and the raw
 capture are not anonymized. Check both before sharing them.
 
 ## Persisted per bounce attempt

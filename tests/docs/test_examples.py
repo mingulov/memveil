@@ -11,6 +11,8 @@ its documentation drifts from the product.
 
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 
@@ -103,6 +105,36 @@ def check_three_channel():
     check("3ch-top-count", "bounce_attempts = 168" in proc.stdout)
 
 
+def jq_lines():
+    with open(os.path.join(ROOT, "docs", "observations-quick-tour.md")) as page:
+        return [line.strip() for line in page if "| jq -e '" in line]
+
+
+def check_jq_limits():
+    """The two limit lines of the page, run as written but for the paths."""
+    lines = jq_lines()
+    check("jq-two-lines", len(lines) == 2, repr(lines))
+    if not shutil.which("jq"):
+        print("skip jq-limits: no jq")
+        return
+    copy, count = lines
+    synthetic = os.path.join(ROOT, "examples", "ordinary-dma-synthetic")
+    # (name, line, recording, limit on the page, limit, exit)
+    for name, line, capture, shown, limit, expected in (
+            ("copy-within", copy, EXAMPLE3, "1048576", "688128", 0),
+            ("copy-over", copy, EXAMPLE3, "1048576", "688127", 1),
+            ("copy-unrecorded", copy, EXAMPLE, "1048576", "1048576", 1),
+            ("count-within", count, synthetic, "<= 9'", "<= 9'", 0),
+            ("count-over", count, synthetic, "<= 9'", "<= 8'", 1),
+            ("count-unrecorded", count, EXAMPLE3, "<= 9'", "<= 9'", 1)):
+        command = line.replace("./bin/memveil", shlex.quote(BIN)).replace(
+            "DIR", shlex.quote(capture)).replace(shown, limit)
+        proc = subprocess.run(["sh", "-c", command], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True)
+        check("jq-" + name, proc.returncode == expected,
+              "exit %d: %s" % (proc.returncode, proc.stderr.strip()))
+
+
 def main():
     readme = open(os.path.join(EXAMPLE, "README.md")).read()
     check("readme-states-exit", "exit 0" in readme)
@@ -146,6 +178,7 @@ def main():
           and "| 30 |" in proc.stdout)
 
     check_three_channel()
+    check_jq_limits()
 
     print("examples: all checks passed")
     return 0

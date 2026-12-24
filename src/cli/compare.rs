@@ -22,12 +22,9 @@
 //!
 //! Exit precedence: invalid input (2) beats missing
 //! collection (3), missing beats recovery and refused
-//! requested metrics (4), those partial shapes beat a
-//! strict proved violation (5), the violation beats
+//! requested metrics (4), those partial shapes beat
 //! strict incomplete evidence (4), and an ordinary valid
-//! report stays 0 with its policy field shown
-//! independently. Recovery stays partial regardless of
-//! policy flags.
+//! report stays 0.
 //!
 //! It takes no live input and performs no I/O; closed
 //! vocabularies import from the model contract, which is
@@ -41,11 +38,11 @@ use crate::analysis::exposure_compare::{
 };
 use crate::cli::report::{sanitize_diagnostic, write_stderr};
 use crate::model::exposure::{
-    COMPATIBILITIES, DEFAULT_CAPABILITY, ORDINARY_CAPABILITIES, POLICY_MAX_ID_LEN, is_id,
+    COMPATIBILITIES, DEFAULT_CAPABILITY, ORDINARY_CAPABILITIES, SHORT_ID_LEN, is_id,
     is_ordinary_capability, split_capability_items,
 };
-use crate::platform::policy_reader::parse_decimal_u64;
 use crate::platform::stdout::write_stdout;
+use crate::platform::strict_json::parse_decimal_u64;
 use std::os::unix::ffi::OsStrExt;
 
 /// Clean exit: the stage accepted its input.
@@ -56,8 +53,6 @@ pub const EXIT_INVALID: i64 = 2;
 pub const EXIT_REFUSAL: i64 = 3;
 /// Partial run: recovery, refused metrics, or incomplete strict evidence.
 pub const EXIT_PARTIAL: i64 = 4;
-/// Finalized strict proved policy violation.
-pub const EXIT_POLICY_VIOLATION: i64 = 5;
 /// Internal failure: rendering or output broke on accepted input.
 pub const EXIT_INTERNAL: i64 = 1;
 
@@ -94,7 +89,7 @@ pub struct SelectionOutcome {
 
 /// Flags feeding the exit table: input validity, collection
 /// availability, recovery state, compare-row refusal, and
-/// the strict/policy/evidence combination.
+/// the strict/evidence combination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOutcome {
     /// False when any input failed validation.
@@ -107,8 +102,6 @@ pub struct RunOutcome {
     pub refused_metrics: bool,
     /// True under the strict flag.
     pub strict: bool,
-    /// True for a proved policy violation on finalized input.
-    pub policy_violation_proved: bool,
     /// False when required strict evidence is incomplete.
     pub evidence_complete: bool,
 }
@@ -124,7 +117,7 @@ pub struct MetricVerdict {
 
 /// One compare request: both captures' validity, collection
 /// and recovery state, the requested rows, and the
-/// strict/policy/evidence combination.
+/// strict/evidence combination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompareRequest {
     /// False when the left capture failed validation.
@@ -139,8 +132,6 @@ pub struct CompareRequest {
     pub rows: Vec<MetricVerdict>,
     /// True under the strict flag.
     pub strict: bool,
-    /// True for a proved policy violation on finalized input.
-    pub policy_violation_proved: bool,
     /// False when required strict evidence is incomplete.
     pub evidence_complete: bool,
 }
@@ -218,8 +209,7 @@ pub fn resolve_cli_selection(request: &SelectionRequest) -> SelectionOutcome {
 ///
 /// Precedence: invalid input (2), missing collection (3),
 /// recovered capture (4), refused requested metrics (4),
-/// strict proved violation (5), strict incomplete evidence
-/// (4), else 0. No other mapping exists.
+/// strict incomplete evidence (4), else 0. No other mapping exists.
 pub fn exit_for_outcome(outcome: &RunOutcome) -> i64 {
     if !outcome.inputs_valid {
         return EXIT_INVALID;
@@ -232,9 +222,6 @@ pub fn exit_for_outcome(outcome: &RunOutcome) -> i64 {
     }
     if outcome.refused_metrics {
         return EXIT_PARTIAL;
-    }
-    if outcome.strict && outcome.policy_violation_proved {
-        return EXIT_POLICY_VIOLATION;
     }
     if outcome.strict && !outcome.evidence_complete {
         return EXIT_PARTIAL;
@@ -288,7 +275,6 @@ pub fn resolve_compare(request: &CompareRequest) -> CompareOutcome {
         recovered: request.recovered,
         refused_metrics: refused,
         strict: request.strict,
-        policy_violation_proved: request.policy_violation_proved,
         evidence_complete: request.evidence_complete,
     };
     CompareOutcome {
@@ -362,7 +348,7 @@ struct CompareArgs {
 /// True for a bounded ASCII label without controls: the workload shape.
 fn is_workload_label(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= POLICY_MAX_ID_LEN
+        && value.len() <= SHORT_ID_LEN
         && value.is_ascii()
         && !value.bytes().any(|byte| byte.is_ascii_control())
 }
@@ -991,7 +977,6 @@ pub(crate) fn run_compare_bound(
         collection_missing: false,
         recovered: false,
         strict: false,
-        policy_violation_proved: false,
         evidence_complete: true,
     });
     if outcome.exit == EXIT_INVALID {
@@ -1137,7 +1122,6 @@ mod tests {
             collection_missing: false,
             recovered: false,
             strict: false,
-            policy_violation_proved: false,
             evidence_complete: true,
         };
         assert_eq!(resolve_compare(&req).exit, EXIT_PARTIAL);

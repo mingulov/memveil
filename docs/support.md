@@ -63,7 +63,7 @@ MemVeil is the guest reporting on itself. It assumes an honest guest kernel that
 may have bugs. These limits apply to every result:
 
 - A hostile kernel can feed consistent data to every hook and counter, so a
-  capture can look clean and pass every policy. No tool inside the guest can
+  capture can look clean and stay under every limit. No tool inside the guest can
   detect that. Sealing a capture shows that it was not changed later, not that
   the kernel told the truth.
 - Host reads of memory that is already shared leave no trace in the guest.
@@ -85,7 +85,7 @@ source that was not fully seen reads `partial`.
 | Shared and copy counts (`census`) | `record --capability census`: the byte counts of the bounce pool, and a walk of the direct map at the start and the end (needs BPF, a readable kallsyms and 4- or 5-level paging; each part degrades by itself). When the same recording also has `attempt-trace`, `mapping-lifecycle` or `copy-actual`, it adds their counts. Alone it hooks nothing and records no attempts | Point samples: they never prove that something was absent during the recording. Unknown classes are left out, never zero. `compare` refuses values from different windows, profiles or cut scans |
 | Mappable memory (`mapping-inventory`) | `record --capability mapping-inventory`: one record for each MMIO or DAX entry of `/proc/iomem` whose label matches a kernel keyword, and PCI and DAX counts. No hook and no BTF | Labels that match no keyword are out of scope and not counted. A scan never proves that something was absent |
 | Ways out of the guest (`exposure-context`) | `record --capability exposure-context`: swap, dump, hibernation and module settings at the start, once a second and at the end, without hooks and without BTF. One reading at the start also lists mounted filesystems and swap areas with their dm-crypt state, without mount paths | A read that is denied stays unknown. Network channels, NICs and devices have no source and show as gaps. Missed ticks show as gaps |
-| Object lifetimes (experimental) | `record --capability object-lifetimes`: the life of each shared range. On SEV-SNP the running kernel is checked. TDX and Hyper-V need a named profile; ordinary guests refuse. | A join that is ambiguous stays unlinked.  Not tested on TDX or Hyper-V |
+| Object lifetimes (experimental) | `record --capability object-lifetimes`: the life of each shared range. On SEV-SNP the running kernel is checked. TDX and Hyper-V need a named profile; ordinary guests refuse | A join that is ambiguous stays unlinked. Not tested on TDX or Hyper-V |
 | DMA paths (candidate) | `record --capability dma-paths`: one line for each virtio queue seen, and a record for each map and allocation. Where the kernel has `dma_map_phys` and `dma_unmap_phys`, direct driver calls count too. Needs virtio built into the kernel; where virtio is a module, `--profile linux-x86-64-dma-page-coherent` records the page mappings and coherent allocations of drivers without virtio queues and scatter/gather lists. Cannot be combined with `object-lifetimes` | DMA functions without a hook (such as `dma_map_sgtable` and `dma_iova_link`) are named by `doctor` and in the capture, and the source is then `partial`. At most 65,536 records are kept; past that the map and unmap records are an even sample, and every number computed from them says `sample: 65536 of N records` and is a lower bound. Exact totals exist only where the recording has them: the kernel's count of map and allocation results, in the line `DMA calls:`. It is missing when the kernel skipped a probe on a busy guest. A scatter/gather size is the sum of the whole list, up to 2,560 entries, or unknown. Tested on ordinary guests only |
 | Shared memory and who shared it | `memveil shared`, or `record --capability census,object-lifetimes`, on an SEV-SNP guest that is not on Hyper-V. See [what the host can read](shared.md) | The guest's own page tables and calls, not the host's view |
 | Activity over time | `activity`, from a saved capture | `--pool-windows` shows copies between pool samples without saying which device or pool |
@@ -475,9 +475,8 @@ A finalized capture does not by itself provide complete terminal evidence.
   2 usage error; 1 runtime/output error or unfinalizable capture.
 - `report`: 0 successfully rendered valid report, including partial evidence;
   4 under `--strict` unless complete; 2 invalid input or usage;
-  1 internal/render/output failure. With `--policy`, a proved
-  violation under `--strict` exits 5, incomplete strict evidence
-  exits 4, and recovery exits 4 in both modes. With `--since`: 0 the block was
+  1 internal/render/output failure. Recovery of an unfinalized capture
+  exits 4 in both modes. With `--since`: 0 the block was
   printed; 4 under `--strict` when a part is unknown or not compared; 2 when a
   recording is unusable or the two cannot be compared.
 - `compare`: 0 exact comparison rows; 4 refused rows with typed

@@ -69,31 +69,6 @@ def verify_synthetic_replays(cli, root, schema_version):
     require("1 linked bounce, 2 no matched bounce with coverage" in dma_text
             and "2 retained generations, 1 use window, 3 observed use-hook calls" in dma_text,
             "DMA/virtio summary lost the bounce link or queue-use distinction")
-    policy = json.loads(cli("report", "--format", "json", "--strict", "--policy",
-                            examples / "policies/dma-queue-demo.json", examples / dma,
-                            expected=(5,)).stdout)
-    outcomes = policy["policy_results"]
-    require(len(outcomes) == 2 and {row["rule_id"]: row["result"] for row in outcomes} == {
-        "no-queue-use": "violates",
-        "device-peer-permitted": "inconclusive",
-    } and all("dmq-1-1-use" in row["evidence_ids"] for row in outcomes),
-            "sealed DMA policy lost the proved violation or overstated the inconclusive rule")
-
-    first = json.loads(cli("report", "--assessment", "--format", "json", "--strict",
-                           "--policy", examples / "policies/dma-queue-demo.json", examples / dma,
-                           expected=(5,)).stdout)
-    require(first["kind"] == "first-run-assessment" and not first["capture"]["attestation_used"]
-            and {r["rule_id"]: r["result"] for r in first["policy"]["rules"]} ==
-                {r["rule_id"]: r["result"] for r in outcomes},
-            "first-run view changed existing scoped policy decisions")
-    copies = examples / "copy-profile-050"
-    cap = json.loads(cli("report", copies / "changed", "--assessment", "--policy",
-                         copies / "policy.json", "--format", "json", "--strict",
-                         expected=(5,)).stdout)["policy"]
-    require(cap["overall"] == "violates"
-            and all(n in cap["rules"][0]["reason"] for n in ("8192", "4096")),
-            "shipped byte cap did not identify retained overage")
-
     comparison = examples / "observations-compare"
     for case, rc, compatibility, reason, delta in (
         ("changed", 0, "compatible", "compatible", 4096),
@@ -170,12 +145,10 @@ def verify(bundle, image):
                       "--left-workload", "example", "--right-workload", "example", "--left-epoch", "0",
                       "--right-epoch", "0", "--format", "json", expected=(2,))
         require(not compare.stdout and "no-requested-metrics" in compare.stderr, "compare accepted a capture without its metrics")
-        policy = cli("report", "--policy", root / "examples/policies/config-deviation.json", capture, expected=(2,))
-        require(not policy.stdout and "snapshot exposure" in policy.stderr, "policy accepted a capture without exposure evidence")
         verify_synthetic_replays(cli, root, version)
     print(f"{image or 'local'}: {digest}; {len(files)} embedded objects; doctor={doctor['verdict']}; "
-          "report=30 attempts; top=168 attempts and 688128 copy bytes; compare/policy refuse input without evidence; "
-          "sealed DMA, TDX, native policy and changed/quiet/missing controls verified")
+          "report=30 attempts; top=168 attempts and 688128 copy bytes; compare refuses input without evidence; "
+          "sealed DMA and changed/quiet/missing controls verified")
 
 
 def verify_hookless(bundle):
@@ -216,33 +189,16 @@ def verify_hookless(bundle):
         require(assessed.returncode == 0, "hookless single-run assessment failed")
         first = json.loads(assessed.stdout)
         questions = {q["question"]: q for q in first["questions"]}
-        require(first["capture"]["integrity"] == "verified" and first["policy"] is None
+        require(first["capture"]["integrity"] == "verified"
                 and not first["capture"]["attestation_used"]
                 and questions["host-access"]["outcome"] == "unknown"
                 and questions["cpu-copy-original-to-bounce"]["outcome"] == "unknown",
-                "a first-use report claimed a policy, host access, attestation or unrecorded copy")
+                "a first-use report claimed host access, attestation or unrecorded copy")
         eligible = sum(q["outcome"] in ("observed", "measured-zero") for q in questions.values())
         print(f"hookless first use: {eligible}/{len(questions)} descriptive questions witnessed; "
               "no reference or attestation, unrecorded copy and host access remain unknown")
-        authored = bundle / "examples/policies/incomplete-observation.json"
-        policy = run("report", "--format", "json", "--policy", authored, capture)
-        if policy.returncode == 2:
-            category = next((name for needle, name in (
-                (b"snapshot unverified:", "snapshot-unverified"),
-                (b"snapshot exposure:", "snapshot-exposure"),
-                (b"invalid policy:", "invalid-policy"),
-                (b"platform mismatch:", "platform-mismatch"),
-            ) if needle in policy.stderr), "other")
-            raise ValueError(f"hookless policy: unexpected refusal category {category}")
-        require(policy.returncode == 0, f"hookless policy: unexpected exit {policy.returncode}")
-        # The placeholder profile is not a wildcard, and real runner data
-        # must not be repinned to make the policy pass.
-        outcomes = {r["result"] for r in json.loads(policy.stdout)["policy_results"]}
-        require(bool(outcomes) and outcomes <= {"unavailable", "inconclusive"},
-                "an unbound example policy must not become a finding")
-        result = ",".join(sorted(outcomes))
         print(f"hookless record: finalized, integrity verified; {len(sources)} source rows, "
-              f"{events} events, {samples} baseline samples; policy={result}")
+              f"{events} events, {samples} baseline samples")
 
 
 def main():

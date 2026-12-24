@@ -25,5 +25,5 @@ def dev_tarball():
         if haystack.is_dir() else []
     assert found, \
         "no dev bundle tarball: run cargo test --locked " \
-        "--test package_tarball first"
+        "-p memveil-package-tests first"
     return found[-1]

@@ -26,7 +26,7 @@ These are the commands of CI. The Python tests start
 `python3-pytest`, `python3-jsonschema`, `python3-yaml`,
 `strace` and a C compiler. The ones under
 `tests/package` need the bundle that
-`cargo test --locked --test package_tarball` leaves in
+`cargo test --locked -p memveil-package-tests` leaves in
 `target/package-test`. A test that cannot run fails: no test is
 skipped. See [build](docs/build.md) for the tools and
 why `RUSTC` is pinned.

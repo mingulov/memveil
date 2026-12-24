@@ -73,31 +73,28 @@ This **synthetic** pair gives a +4,096-byte delta. Use `reference` on
 both sides for exact zero, or `missing` on the right for unavailable
 and exit 4. Workload and epoch are your assertions, not measurements.
 
-## Evaluate a policy
+## Set a limit on the JSON report
 
-Suppose a virtio queue should remain unused during a test. Replay a
-**synthetic** trace against two rules for the same queue.
+`memveil report --format json` prints one document, and `jq -e` turns a
+limit on it into an exit status: 0 within the limit, 1 over it or not
+answerable. Put your recording in place of `DIR` and choose your own number.
+
+At most 1 MiB copied into the bounce pool, for the whole guest:
 
 ```sh
-./bin/memveil report --format json --strict \
-  --policy examples/policies/dma-queue-demo.json examples/ordinary-dma-synthetic
+./bin/memveil report --format json DIR | jq -e '[.metrics[] | select(.name == "copy_original_to_bounce_bytes" and .dimensions.device_id == null) | .value] | length == 1 and .[0] != null and (.[0] | tonumber) <= 1048576'
 ```
 
-**Exit 5 is expected.** Inspect `policy_results`. The observed queue use
-violates `no-queue-use`. The second rule, `device-peer-permitted`, allows
-that device. It stays `inconclusive` because the trace cannot account for
-possible missing events. A single observed event can contradict a rule
-even when the same trace cannot establish compliance with another.
+At most 9 retained records of one source, here `dma-virtio-paths`:
 
-The other policies in `examples/policies/README.md` are for a recording of your
-own; write its profile into a copy first. No recording of this version is
-complete enough for `conforms`. Non-strict exit 0 means the evaluation ran,
-not that the policy passed. Strict incomplete evidence returns 4; a proved
-violation returns 5.
-When a source has another profile than the policy names, a rule over that
-source is `inconclusive`, or `unavailable` if a required source is missing as
-well. For a required source this holds for every rule. Never substitute a
-different profile just to get a verdict about a real capture.
+```sh
+./bin/memveil report --format json DIR | jq -e '.observations as $o | any($o.sources[]?; .source_id == "dma-virtio-paths" and .status == "available") and ([$o.fact_counts[] | select(.source_id == "dma-virtio-paths") | .retained | tonumber] | add // 0) <= 9'
+```
+
+Both numbers count what the recording retained. Exit 1 over the limit
+stands. Exit 0 says no more than that: when the report's verdict is
+`partial`, work that was not recorded can be above the limit. The pipe
+hides the exit status of `memveil` itself.
 
 ## Collect on an authorized ordinary guest
 
@@ -123,7 +120,7 @@ MEMVEIL="$PWD/bin/memveil" MEMVEIL_PROFILES_DIR="$PWD/profiles" \
 The helper deliberately creates two **separate** windows, first idle,
 then a bounded file write on your chosen scratch filesystem. Check
 `workload-window.json` for timing containment; it does not attribute I/O
-or prove coverage. A policy or comparison may still be unable
+or prove coverage. A comparison may still be unable
 to bind a verified, complete scope. A passive source check is not a
 guarantee that recording will pass its clock or finalization checks.
 Read the per-source reasons; do not turn an unavailable channel into zero.
@@ -131,4 +128,4 @@ Read the per-source reasons; do not turn an unavailable channel into zero.
 For DMA and virtio, see the [ordinary I/O guide](ordinary-io.md).
 An observed queue generation differs from a use window and a use-hook call. A result from an
 ordinary guest says nothing about a confidential one. Consult the [support table](support.md)
-before attempting a live object-lifetime or guest-interface source.
+before attempting a live object-lifetime source.

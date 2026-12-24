@@ -82,19 +82,26 @@ Public build/test suites work from a standalone clone
 using only this repository. No Python test is skipped:
 what cannot run fails.
 
-The tests that install the DEB and the RPM on the machine,
-run the program as root and remove it again are ignored tests.
-Run them on a machine that can be thrown away, as CI does:
+The tests of the archive, the DEB and the RPM are a crate of
+their own, `memveil-package-tests`. They take the static program
+from `target/`; without one they build it as a release does. They
+pack the last commit, so commit first and then build again:
 
-    cargo test --locked --test package_deb -- --ignored
-    cargo test --locked --test package_rpm -- --ignored
+    python3 tests/package/build_program.py target
+    cargo test --locked -p memveil-package-tests
 
-They fail without `dpkg`, `rpm` or passwordless `sudo`. The
-same journey in a Fedora container always runs and needs
-docker; `-- --skip rpm_fedora_journey` leaves it out.
+One test installs the DEB on the machine, runs the program as
+root and removes it again, so it is ignored. Run it on a machine
+that can be thrown away, as CI does:
+
+    cargo test --locked -p memveil-package-tests -- --ignored
+
+It fails without `dpkg` or passwordless `sudo`. The RPM goes
+through the same in a Fedora container. That test always runs
+and needs docker; `-- --skip rpm_fedora_journey` leaves it out.
 
 The full `cargo test --workspace` suite needs a git
-checkout: the `package_*` tests clone and stage
+checkout: the tests of the packages clone and stage
 through git, so they fail on a git-free source export
 while `cargo build --release --locked --offline` and
 every suite without a VM pass there. Run the full suite from

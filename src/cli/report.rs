@@ -7,36 +7,22 @@
 //!
 //! Exit codes are exact: 0 means a valid finalized report was rendered,
 //! 4 means checkpoint recovery or incomplete evidence under --strict,
-//! 5 means a proved policy violation under --policy --strict,
 //! and 2 means invalid input or usage. A rendering
 //! failure on an accepted report is an internal error and exits 1.
 //! An oversized render exits 2 via report_failed, mirroring invalid input.
 
-use super::source_quality;
-pub use super::source_quality::SourceQualityRequest;
-use super::virtio_hook_mix::{Replay as VirtioHookMixReplay, VIRTIO_HOOK_MIX_FORMAT};
 use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
-use crate::analysis::exposure_policy::{
-    EvalInput, Evaluation, evaluate, evaluate_copy, strict_exit,
-};
-use crate::analysis::lifetime_timing::LifetimeTiming;
 use crate::analysis::profile_copy::{CopyReadout, CopyReplay, Verification};
-use crate::capture::exposure_records::snapshot_json;
 use crate::capture::reader::{
     CaptureReader, DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
     ReaderLimits, read_capture, read_capture_os, read_remedy,
 };
 use crate::cli::durations::parse_duration_ns_with_millis;
 use crate::model::exposure::{ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
-use crate::model::policy::{CopyPolicy, validate_policy};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
-use crate::platform::policy_reader::{ReportPolicy, read_report_policy};
 use crate::platform::profiles::profiles_present;
 use crate::platform::stdout::write_stdout;
-use crate::render::conversion_timing::{
-    CONVERSION_TIMING_FORMAT, render as render_conversion_timing,
-};
 use crate::render::render::render;
 use crate::render::text::escape_text;
 use std::ffi::{OsStr, OsString};
@@ -52,8 +38,6 @@ pub use crate::capture::collector::EXIT_INVALID;
 pub use crate::capture::collector::EXIT_OK;
 /// Checkpoint recovery, or incomplete evidence under --strict.
 pub use crate::capture::collector::EXIT_PARTIAL as EXIT_INCOMPLETE;
-/// Proved policy violation under --policy --strict.
-pub const EXIT_POLICY_VIOLATION: i64 = 5;
 /// Refusal: collection, qualification, or minting cannot start.
 pub use crate::capture::collector::EXIT_REFUSAL;
 /// Largest report body ever printed (16 MiB).
@@ -102,7 +86,7 @@ pub fn check_rendered_size(text: &str, limit: usize) -> Result<(), CliError> {
 /// Parsed report arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportOptions {
-    /// Output format: text, json, markdown, or a scoped experimental view.
+    /// Output format: text, json or markdown.
     pub format: String,
     /// Recover a verified checkpoint prefix.
     pub allow_partial: bool,
@@ -116,10 +100,6 @@ pub struct ReportOptions {
     pub long_lived_after_ns: u64,
     /// Capture directory to read.
     pub dir: String,
-    /// Authored policy file to evaluate; `None` skips evaluation.
-    pub policy: Option<String>,
-    /// Independent explicit source quality request.
-    pub source_quality: Option<SourceQualityRequest>,
     /// Per-record byte cap.
     pub max_line_bytes: usize,
     /// Session-file byte cap.
@@ -138,8 +118,6 @@ impl Default for ReportOptions {
             has_long_lived_after: false,
             long_lived_after_ns: 0,
             dir: String::new(),
-            policy: None,
-            source_quality: None,
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
             max_session_bytes: DEFAULT_MAX_SESSION_BYTES,
             max_events_bytes: DEFAULT_MAX_EVENTS_BYTES,
@@ -167,11 +145,10 @@ pub fn final_capture_summary(text: &str, path: &str, capture_exit: i64) -> i64 {
 /// Usage text for the report verb.
 pub fn report_usage() -> String {
     concat!(
-        "usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix|source-quality] [--allow-partial]\n",
-        "       [--strict] [--assessment] [--policy FILE] [--long-lived-after DURATION]\n",
+        "usage: memveil report [--format text|json|markdown] [--allow-partial]\n",
+        "       [--strict] [--assessment] [--long-lived-after DURATION]\n",
         "       [--max-line-bytes N] [--max-session-bytes N]\n",
-        "       [--max-events-bytes N]\n",
-        "       [--source ID] [--source-profile PROFILE] [--require-channels CHANNELS] DIR\n",
+        "       [--max-events-bytes N] DIR\n",
         "       memveil report --since OLD NEW [--strict]\n",
         "\n",
         "Explain one capture: the common case is memveil report DIR\n",
@@ -179,31 +156,17 @@ pub fn report_usage() -> String {
         "to metrics, and print one report on stdout. Diagnostics go to\n",
         "stderr. Counts always cover the whole capture window.\n",
         "\n",
-        "  --format NAME     text (default), json, markdown, conversion-timing, virtio-hook-mix, or source-quality.\n",
-        "                    conversion-timing is experimental JSON for retained\n",
-        "                    object-lifetimes callback intervals.\n",
-        "                    virtio-hook-mix reports retained queue hook types.\n",
-        "                    source-quality is experimental JSON for a verified source.\n",
-        "  --source ID       exact registered source id for source-quality.\n",
-        "  --source-profile PROFILE\n",
-        "                    optional exact profile id for source-quality.\n",
-        "  --require-channels CHANNELS\n",
-        "                    required comma-separated quality channels for source-quality.\n",
-        "                    Names: detail,aggregate,identity,baseline,terminal.\n",
+        "  --format NAME     text (default), json, or markdown.\n",
         "  --allow-partial   recover a verified checkpoint prefix.\n",
         "  --strict          exit 4 unless the report verdict is\n",
-        "                    complete. Object-lifetime timing also needs\n",
-        "                    a finalized capture with verified session commitment.\n",
+        "                    complete.\n",
         "  --assessment      summarize guest-visible observations, gaps and next checks\n",
-        "                    (text/json; optional authored --policy, unchanged exits).\n",
+        "                    (text/json; unchanged exits).\n",
         "  --since OLD NEW   say what changed between two recordings of one guest:\n",
         "                    platform, kernel, configuration, shared total, sharers.\n",
         "                    Only --strict can be added: exit 4 when a part, or\n",
         "                    something in it, could not be compared. Recordings of\n",
         "                    different guests are refused with exit 2.\n",
-        "  --policy FILE     evaluate one authored policy file\n",
-        "                    against the capture and show the\n",
-        "                    per-rule results.\n",
         "  --long-lived-after DURATION\n",
         "                    enable the informational long-lived\n",
         "                    finding past this open age, plus count\n",
@@ -222,14 +185,8 @@ pub fn report_usage() -> String {
         "\n",
         "Exit 0 for a rendered report (completeness rides in the\n",
         "verdict field), 4 under --strict unless the verdict is\n",
-        "complete, and 4 for checkpoint recovery. With --policy,\n",
-        "a proved strict violation exits 5, incomplete strict\n",
-        "evidence exits 4, and a non-strict run shows the policy\n",
-        "result with exit 0. Invalid input or\n",
+        "complete, and 4 for checkpoint recovery. Invalid input or\n",
         "usage exits 2; corrupt final captures are never recovered.\n",
-        "source-quality independently exits 0 when requested channels\n",
-        "qualify, or 4 when withheld. It does not use --strict, --policy,\n",
-        "--allow-partial or --long-lived-after.\n",
         "\n",
         support_line!(),
         "\n",
@@ -721,22 +678,10 @@ const REPORT_VALUE_FLAGS: &[&str] = &[
     "--max-line-bytes",
     "--max-session-bytes",
     "--max-events-bytes",
-    "--policy",
-    "--source",
-    "--source-profile",
-    "--require-channels",
 ];
 
 fn report_format_supported(format: &str) -> bool {
-    matches!(
-        format,
-        "text"
-            | "json"
-            | "markdown"
-            | CONVERSION_TIMING_FORMAT
-            | VIRTIO_HOOK_MIX_FORMAT
-            | source_quality::FORMAT
-    )
+    matches!(format, "text" | "json" | "markdown")
 }
 
 fn validate_report_view(opts: &ReportOptions) -> Result<(), CliError> {
@@ -749,30 +694,7 @@ fn validate_report_view(opts: &ReportOptions) -> Result<(), CliError> {
                     .into(),
         });
     }
-    let message = if opts.format == source_quality::FORMAT {
-        if opts.source_quality.is_none() {
-            Some("source-quality requires --source and --require-channels")
-        } else if opts.strict
-            || opts.allow_partial
-            || opts.policy.is_some()
-            || opts.has_long_lived_after
-        {
-            Some(
-                "source-quality cannot be combined with --strict, --allow-partial, --policy or --long-lived-after",
-            )
-        } else {
-            None
-        }
-    } else if opts.source_quality.is_some() {
-        Some("source quality options require --format source-quality")
-    } else {
-        None
-    };
-    message.map_or(Ok(()), |message| {
-        Err(CliError {
-            message: message.into(),
-        })
-    })
+    Ok(())
 }
 
 /// Parse report arguments without the leading verb.
@@ -780,7 +702,6 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
     let expanded = expand_flag_eq(args, REPORT_VALUE_FLAGS);
     let args = &expanded;
     let mut opts = ReportOptions::default();
-    let mut source_quality = source_quality::Arguments::default();
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_str();
@@ -847,22 +768,6 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
             }
             opts.max_events_bytes = parse_limit(&args[i + 1], "--max-events-bytes", 4294967296)?;
             i += 2;
-        } else if tok == "--policy" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--policy needs a value".to_string(),
-                });
-            }
-            opts.policy = Some(args[i + 1].clone());
-            i += 2;
-        } else if source_quality::FLAGS.contains(&tok) {
-            let value = args.get(i + 1).ok_or_else(|| CliError {
-                message: format!("{tok} needs a value"),
-            })?;
-            source_quality
-                .set(tok, value)
-                .map_err(|message| CliError { message })?;
-            i += 2;
         } else if is_option(tok) {
             return Err(CliError {
                 message: format!("unknown option: {tok}"),
@@ -882,9 +787,6 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
             message: "missing capture directory".to_string(),
         });
     }
-    opts.source_quality = source_quality
-        .finish(&opts.format)
-        .map_err(|message| CliError { message })?;
     validate_report_view(&opts)?;
     Ok(opts)
 }
@@ -925,15 +827,10 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
         b"--max-line-bytes",
         b"--max-session-bytes",
         b"--max-events-bytes",
-        b"--policy",
-        b"--source",
-        b"--source-profile",
-        b"--require-channels",
     ];
     let expanded = expand_flag_eq_os(args, FLAGS);
     let args = &expanded;
     let mut opts = ReportOptions::default();
-    let mut source_quality = source_quality::Arguments::default();
     let mut dir_os = OsString::new();
     let mut i = 0;
     while i < args.len() {
@@ -1019,33 +916,6 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
                 Err(e) => return Err(OsParseFail::Message(e)),
             }
             i += 2;
-        } else if tok == b"--policy" {
-            if i + 1 >= args.len() {
-                return Err(OsParseFail::Message(CliError {
-                    message: "--policy needs a value".to_string(),
-                }));
-            }
-            let Some(path) = args[i + 1].to_str() else {
-                // Policy read errors echo the path.
-                return Err(OsParseFail::Silent);
-            };
-            opts.policy = Some(path.to_string());
-            i += 2;
-        } else if let Some(flag) = source_quality::FLAGS
-            .iter()
-            .copied()
-            .find(|f| f.as_bytes() == tok)
-        {
-            let value = args.get(i + 1).ok_or_else(|| {
-                OsParseFail::Message(CliError {
-                    message: format!("{flag} needs a value"),
-                })
-            })?;
-            let value = value.to_str().ok_or(OsParseFail::Silent)?;
-            source_quality
-                .set(flag, value)
-                .map_err(|message| OsParseFail::Message(CliError { message }))?;
-            i += 2;
         } else if tok.first() == Some(&0x2d) {
             match args[i].to_str() {
                 Some(text) => {
@@ -1074,9 +944,6 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
             message: "missing capture directory".to_string(),
         }));
     }
-    opts.source_quality = source_quality
-        .finish(&opts.format)
-        .map_err(|message| OsParseFail::Message(CliError { message }))?;
     validate_report_view(&opts).map_err(OsParseFail::Message)?;
     Ok(ReportArgsOs { opts, dir_os })
 }
@@ -1144,30 +1011,6 @@ pub fn exit_for_report(rep: &Report, strict: bool) -> i64 {
     EXIT_INCOMPLETE
 }
 
-/// Map a policy report to the process exit code.
-///
-/// Recovery stays partial in both modes: a recovered capture
-/// with a finding exits 4 whether or not --strict passed. A
-/// non-strict run otherwise exits 0 with the policy result
-/// shown, never routed through the strict table. Under
-/// --strict a proved violation exits 5 and incomplete
-/// required evidence exits 4; only a complete verdict beside
-/// conforms or an explicitly permitted deviates_known keeps 0.
-pub fn exit_for_policy_report(rep: &Report, strict: bool, overall: &str, recovered: bool) -> i64 {
-    if recovered {
-        return EXIT_INCOMPLETE;
-    }
-    if !strict {
-        return EXIT_OK;
-    }
-    match strict_exit(overall) {
-        5 => EXIT_POLICY_VIOLATION,
-        4 => EXIT_INCOMPLETE,
-        2 => EXIT_INVALID,
-        _ => exit_for_report(rep, true),
-    }
-}
-
 /// Render a finish-path failure as `AnalysisError(message=...)`.
 pub(crate) fn analysis_error_text(message: &str) -> String {
     format!("AnalysisError(message={message})")
@@ -1176,27 +1019,6 @@ pub(crate) fn analysis_error_text(message: &str) -> String {
 fn report_failed(prefix: &str, detail: &str) -> i64 {
     let line = format!("{prefix}{}\n", sanitize_diagnostic(detail));
     match write_stderr(&line) {
-        Ok(()) => EXIT_INVALID,
-        Err(_) => EXIT_INTERNAL,
-    }
-}
-
-/// Policy refusal, with what to write when the form is not the
-/// current one.
-fn report_policy_failed(detail: &str) -> i64 {
-    let failed = report_failed("memveil report: ", detail);
-    // Fixed texts: the page keeps its directory.
-    let fix = if detail.starts_with("invalid policy: bad-version: schema_version ") {
-        "memveil report: fix: write that version, and give each source its profile in applies_to.source_profiles; see docs/exposure-policy.md\n"
-    } else if detail.starts_with("invalid policy: single-profile: ") {
-        "memveil report: fix: give each source its profile in applies_to.source_profiles; see docs/exposure-policy.md\n"
-    } else {
-        return failed;
-    };
-    if failed != EXIT_INVALID {
-        return failed;
-    }
-    match write_stderr_trusted(fix) {
         Ok(()) => EXIT_INVALID,
         Err(_) => EXIT_INTERNAL,
     }
@@ -1247,60 +1069,11 @@ pub fn run_report(args: &[String]) -> i64 {
     run_report_parsed(&opts, None)
 }
 
-/// A typed timing window uses declared exposure-source metadata as
-/// well as event rows. Strict completion needs both verified layers;
-/// an event-only seal is still useful for non-strict retained replay.
-fn committed_timing_window(reader: &CaptureReader) -> bool {
-    reader.session.finalized
-        && !reader.checkpoint_prefix
-        && !reader.partial
-        && reader.integrity_verified
-        && reader.commitment_verified
-}
-
-enum PreparedPolicy {
-    Exposure(Evaluation),
-    Copy(CopyPolicy),
-}
-
-/// Finish the single replay at checked EOF before attaching a copy verdict.
-/// The assessment and the authored rule see precisely the same readout.
-fn finish_policy(
-    reader: &CaptureReader,
-    rep: &mut Report,
-    policy: Option<PreparedPolicy>,
-    copy: Option<CopyReplay>,
-) -> Result<Option<CopyReadout>, String> {
-    let copy = copy.map(|replay| {
-        replay.finish(
-            &reader.session,
-            Verification {
-                events: reader.integrity_verified,
-                metadata: reader.commitment_verified,
-                recovered: reader.checkpoint_prefix || reader.partial,
-            },
-        )
-    });
-    let outcome = match policy {
-        Some(PreparedPolicy::Exposure(outcome)) => outcome,
-        Some(PreparedPolicy::Copy(rule)) => {
-            let input = copy.as_ref().ok_or("missing copy replay")?;
-            evaluate_copy(&rule, input).map_err(|err| err.message)?
-        }
-        None => return Ok(copy),
-    };
-    rep.has_policy_results = true;
-    rep.policy_results = outcome.results;
-    rep.policy_overall = outcome.overall;
-    Ok(copy)
-}
-
 fn render_assessment(
     rep: &Report,
     reader: &CaptureReader,
     opts: &ReportOptions,
     copy: Option<CopyReadout>,
-    copy_policy: bool,
 ) -> String {
     let mut rows = crate::analysis::first_run::project(rep, &reader.session);
     rows.extend(crate::analysis::first_run::project_copy(
@@ -1308,123 +1081,7 @@ fn render_assessment(
         &reader.session,
         copy.as_ref(),
     ));
-    crate::render::assessment::render(
-        rep,
-        &reader.session,
-        &rows,
-        opts.format == "json",
-        copy_policy,
-    )
-}
-
-/// Bound the policy's second read as well as the standard capture reader.
-/// For an open checkpoint only the committed prefix belongs to the input:
-/// even a single probe of the suffix would read outside that evidence.
-fn read_policy_part(
-    input: impl std::io::Read,
-    name: &str,
-    limit: usize,
-    prefix: Option<u64>,
-) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
-    let limit = limit as u64;
-    let too_large = || format!("cannot read capture: {name} too large");
-    if prefix.is_some_and(|n| n > limit) {
-        return Err(too_large());
-    }
-    // A final file needs one extra byte to distinguish "exactly the limit"
-    // from "too large". A checkpoint never needs to examine a suffix.
-    let bound = prefix.unwrap_or_else(|| limit.saturating_add(1));
-    let mut bytes = Vec::new();
-    input
-        .take(bound)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("cannot read capture: {name}: {e}"))?;
-    if bytes.len() as u64 > limit {
-        return Err(too_large());
-    }
-    if prefix.is_some_and(|n| bytes.len() as u64 != n) {
-        return Err("cannot read capture: checkpoint prefix exceeds events file".to_string());
-    }
-    Ok(bytes)
-}
-
-/// Prepare the authored policy against the opened capture. Copy rules
-/// defer evaluation to the ordinary replay beside the assessment.
-///
-/// The snapshot re-reads the shipping files (checkpoint.json
-/// in recovery, else session.json) plus the verified event
-/// prefix, so evaluation binds exactly the bytes the seal
-/// commits; a recovered capture evaluates its prefix, never
-/// the unverified tail. Any refusal carries its exit-2
-/// detail.
-fn prepare_policy(
-    reader: &CaptureReader,
-    dir: &std::path::Path,
-    policy_path: &str,
-    limits: ReaderLimits,
-    same_session: bool,
-) -> Result<PreparedPolicy, String> {
-    let policy = read_report_policy(std::path::Path::new(policy_path)).map_err(|err| {
-        if err.code == "io-error" {
-            err.message.clone()
-        } else {
-            format!("invalid policy: {}: {}", err.code, err.message)
-        }
-    })?;
-    let policy = match policy {
-        ReportPolicy::Copy(rule) => {
-            return Ok(PreparedPolicy::Copy(rule));
-        }
-        ReportPolicy::Exposure(policy) => policy,
-    };
-    validate_policy(&policy)
-        .map_err(|err| format!("invalid policy: {}: {}", err.code, err.message))?;
-    let session_name = if reader.checkpoint_prefix {
-        "checkpoint.json"
-    } else {
-        "session.json"
-    };
-    let open = |name: &str| {
-        std::fs::File::open(dir.join(name))
-            .map_err(|err| format!("cannot read capture: {name}: {err}"))
-    };
-    let session_bytes = read_policy_part(
-        open(session_name)?,
-        session_name,
-        limits.max_session_bytes,
-        None,
-    )?;
-    // The assessment combines facts from two established readers. Reject
-    // a replaced capture instead of pairing a policy result with different
-    // source/time metadata. Both readers independently check the event seal.
-    if same_session
-        && crate::model::session::parse_session(&session_bytes)
-            .ok()
-            .as_ref()
-            != Some(&reader.session)
-    {
-        return Err("capture session changed during assessment".into());
-    }
-    let prefix = reader
-        .checkpoint_prefix
-        .then_some(reader.session.integrity.events_bytes);
-    let events_bytes = read_policy_part(
-        open("events.ndjson")?,
-        "events.ndjson",
-        limits.max_events_bytes,
-        prefix,
-    )?;
-    let session_text =
-        std::str::from_utf8(&session_bytes).map_err(|_| format!("{session_name} is not UTF-8"))?;
-    let events_text =
-        std::str::from_utf8(&events_bytes).map_err(|_| "events.ndjson is not UTF-8".to_string())?;
-    let snapshot = snapshot_json(session_text, events_text);
-    let input = EvalInput::from_snapshot(&snapshot, policy.subject_scope.clone())
-        .map_err(|err| format!("cannot evaluate policy: {}", err.message))?;
-    evaluate(&policy, &input)
-        .map(PreparedPolicy::Exposure)
-        .map_err(|err| format!("cannot evaluate policy: {}", err.message))
+    crate::render::assessment::render(rep, &reader.session, &rows, opts.format == "json")
 }
 
 /// Run the report pipeline over parsed options; return the exit code.
@@ -1434,21 +1091,6 @@ fn prepare_policy(
 fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
     if let Err(err) = validate_report_view(opts) {
         return report_failed("memveil report: ", &err.message);
-    }
-    if opts.format == CONVERSION_TIMING_FORMAT
-        && (opts.policy.is_some() || opts.has_long_lived_after)
-    {
-        return report_failed(
-            "memveil report: ",
-            "conversion-timing cannot be combined with --policy or --long-lived-after",
-        );
-    }
-    if opts.format == VIRTIO_HOOK_MIX_FORMAT && (opts.policy.is_some() || opts.has_long_lived_after)
-    {
-        return report_failed(
-            "memveil report: ",
-            "virtio-hook-mix cannot be combined with --policy or --long-lived-after",
-        );
     }
     let limits = ReaderLimits {
         max_session_bytes: opts.max_session_bytes,
@@ -1463,93 +1105,12 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         Ok(reader) => reader,
         Err(e) => return report_read_failed(&e.message),
     };
-    if let Some(request) = opts.source_quality.as_ref() {
-        loop {
-            match reader.has_more() {
-                Ok(false) => break,
-                Ok(true) => {}
-                Err(err) => return report_read_failed(&err.message),
-            }
-            if let Err(err) = reader.next_event() {
-                return report_read_failed(&err.message);
-            }
-        }
-        let (text, met) = source_quality::render(
-            request,
-            &reader.session,
-            reader.session.finalized
-                && !reader.checkpoint_prefix
-                && !reader.partial
-                && reader.integrity_verified
-                && reader.commitment_verified,
-        );
-        if write_stdout(&text).is_err() {
-            let _ = write_stderr("memveil report: cannot write stdout\n");
-            return EXIT_INTERNAL;
-        }
-        return if met { EXIT_OK } else { EXIT_INCOMPLETE };
-    }
-    if opts.format == VIRTIO_HOOK_MIX_FORMAT {
-        let mut replay = VirtioHookMixReplay::new(&reader.session);
-        loop {
-            match reader.has_more() {
-                Ok(false) => break,
-                Ok(true) => {}
-                Err(err) => return report_read_failed(&err.message),
-            }
-            match reader.next_event() {
-                Ok(ev) => replay.observe(&ev),
-                Err(err) => return report_read_failed(&err.message),
-            }
-        }
-        let (text, incomplete) = replay.render(
-            reader.session.finalized
-                && !reader.checkpoint_prefix
-                && !reader.partial
-                && reader.integrity_verified
-                && reader.commitment_verified,
-            reader.session.synthetic,
-        );
-        if write_stdout(&text).is_err() {
-            let _ = write_stderr("memveil report: cannot write stdout\n");
-            return EXIT_INTERNAL;
-        }
-        return if reader.checkpoint_prefix || (opts.strict && incomplete) {
-            EXIT_INCOMPLETE
-        } else {
-            EXIT_OK
-        };
-    }
-    let mut exposure_timing = if opts.format == CONVERSION_TIMING_FORMAT {
-        LifetimeTiming::new(&reader.session.exposure.sources).map(Box::new)
-    } else {
-        None
-    };
-    if opts.format == CONVERSION_TIMING_FORMAT && exposure_timing.is_none() {
-        return report_failed(
-            "memveil report: ",
-            "conversion-timing requires an object-lifetimes source",
-        );
-    }
-    let dir_path: &std::path::Path = match dir_os {
-        Some(raw) => std::path::Path::new(raw),
-        None => std::path::Path::new(&opts.dir),
-    };
-    let policy = match opts.policy.as_deref() {
-        None => None,
-        Some(path) => match prepare_policy(&reader, dir_path, path, limits, opts.assessment) {
-            Ok(outcome) => Some(outcome),
-            Err(detail) => return report_policy_failed(&detail),
-        },
-    };
     let mut analyzer = Analyzer::with_lifetime_threshold(
         reader.session.clone(),
         opts.has_long_lived_after
             .then_some(opts.long_lived_after_ns),
     );
-    let copy_policy = matches!(policy, Some(PreparedPolicy::Copy(_)));
-    let mut copy_replay =
-        (opts.assessment || copy_policy).then(|| CopyReplay::new(&reader.session));
+    let mut copy_replay = opts.assessment.then(|| CopyReplay::new(&reader.session));
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
@@ -1571,9 +1132,6 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         }
         if let Err(e) = analyzer.consume(&ev) {
             return report_failed("memveil report: cannot reduce capture: ", &e.message);
-        }
-        if let Some(timing) = &mut exposure_timing {
-            timing.observe(&ev);
         }
     }
     let mut rep = match analyzer.finish(reader.session.window_end_ns, reader.partial) {
@@ -1611,18 +1169,18 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         opts.has_long_lived_after,
         opts.long_lived_after_ns,
     );
-    let assessment_copy = match finish_policy(&reader, &mut rep, policy, copy_replay) {
-        Ok(copy) => copy,
-        Err(detail) => return report_failed("memveil report: cannot evaluate policy: ", &detail),
-    };
-    let mut conversion_incomplete = false;
     let text = if opts.assessment {
-        render_assessment(&rep, &reader, opts, assessment_copy, copy_policy)
-    } else if let Some(timing) = exposure_timing.as_ref() {
-        let (text, incomplete) =
-            render_conversion_timing(&rep, timing, &reader.session.exposure.objects);
-        conversion_incomplete = incomplete;
-        text
+        let copy = copy_replay.map(|replay| {
+            replay.finish(
+                &reader.session,
+                Verification {
+                    events: reader.integrity_verified,
+                    metadata: reader.commitment_verified,
+                    recovered: reader.checkpoint_prefix || reader.partial,
+                },
+            )
+        });
+        render_assessment(&rep, &reader, opts, copy)
     } else {
         match render(&rep, &opts.format, "") {
             Ok(text) => text,
@@ -1647,96 +1205,21 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
     if reader.checkpoint_prefix {
         return EXIT_INCOMPLETE;
     }
-    if exposure_timing.is_some() {
-        return if opts.strict && (conversion_incomplete || !committed_timing_window(&reader)) {
-            EXIT_INCOMPLETE
-        } else {
-            EXIT_OK
-        };
-    }
-    if rep.has_policy_results {
-        exit_for_policy_report(
-            &rep,
-            opts.strict,
-            &rep.policy_overall,
-            reader.checkpoint_prefix,
-        )
-    } else {
-        exit_for_report(&rep, opts.strict)
-    }
+    exit_for_report(&rep, opts.strict)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_POLICY_VIOLATION, MAX_RENDERED_BYTES,
-        ReportOptions, check_rendered_size, exit_for_policy_report, exit_for_report,
-        neutralize_controls, parse_report_args, refusal_stderr_lines, report_failed, report_usage,
-        sanitize_diagnostic, scrub_paths,
+        EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, MAX_RENDERED_BYTES, ReportOptions,
+        check_rendered_size, exit_for_report, neutralize_controls, parse_report_args,
+        refusal_stderr_lines, report_failed, report_usage, sanitize_diagnostic, scrub_paths,
     };
     use crate::model::report::Report;
     use std::os::unix::ffi::OsStrExt;
 
-    #[test]
-    fn typed_timing_window_rejects_an_intact_event_seal_without_session_commitment() {
-        use super::{CaptureReader, committed_timing_window, read_capture};
-        use crate::capture::reader::default_limits;
-
-        fn finish(file: &str, allow_partial: bool) -> CaptureReader {
-            let mut reader = read_capture(file, allow_partial, default_limits()).unwrap();
-            while reader.has_more().unwrap() {
-                reader.next_event().unwrap();
-            }
-            reader
-        }
-
-        let verified = finish("examples/real-capture", false);
-        assert!(committed_timing_window(&verified));
-        let open = finish("tests/fixtures/reader/open-checkpoint", true);
-        assert!(open.checkpoint_prefix);
-        assert!(!committed_timing_window(&open));
-    }
-
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
-    }
-
-    #[test]
-    fn policy_prefix_never_reads_beyond_the_verified_cut() {
-        use std::io::Cursor;
-        let mut input = Cursor::new(b"ok\ntail");
-        assert_eq!(
-            super::read_policy_part(&mut input, "events.ndjson", 3, Some(3)).unwrap(),
-            b"ok\n"
-        );
-        assert_eq!(input.position(), 3);
-        let mut empty = Cursor::new(b"tail");
-        assert!(
-            super::read_policy_part(&mut empty, "events.ndjson", 0, Some(0))
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(empty.position(), 0);
-        let mut short = Cursor::new(b"ok");
-        assert!(
-            super::read_policy_part(&mut short, "events.ndjson", 5, Some(3))
-                .unwrap_err()
-                .contains("exceeds events file")
-        );
-        let mut oversized = Cursor::new(b"ordinary");
-        assert!(
-            super::read_policy_part(&mut oversized, "session.json", 3, None)
-                .unwrap_err()
-                .contains("too large")
-        );
-        assert_eq!(oversized.position(), 4);
-        let mut over_limit = Cursor::new(b"ordinary");
-        assert!(
-            super::read_policy_part(&mut over_limit, "events.ndjson", 2, Some(3))
-                .unwrap_err()
-                .contains("too large")
-        );
-        assert_eq!(over_limit.position(), 0);
     }
 
     #[test]
@@ -1746,7 +1229,6 @@ mod tests {
         assert!(!opts.allow_partial);
         assert!(!opts.strict);
         assert!(!opts.has_long_lived_after);
-        assert_eq!(opts.policy, None);
         assert_eq!(opts.dir, "capdir");
         assert_eq!(opts.max_line_bytes, 65536);
         assert_eq!(opts.max_session_bytes, 16777216);
@@ -2258,84 +1740,6 @@ mod tests {
     }
 
     #[test]
-    fn policy_exit_matrix() {
-        // Recovery precedes everything, in both modes.
-        let mut complete = Report::default();
-        complete.verdict.name = "complete".to_string();
-        for strict in [false, true] {
-            for overall in [
-                "conforms",
-                "deviates_known",
-                "violates",
-                "inconclusive",
-                "unavailable",
-            ] {
-                assert_eq!(
-                    exit_for_policy_report(&complete, strict, overall, true),
-                    EXIT_INCOMPLETE,
-                    "recovered strict={strict} {overall}"
-                );
-            }
-        }
-        // Non-strict shows the result with exit 0, never
-        // routed through the strict table.
-        for overall in [
-            "conforms",
-            "deviates_known",
-            "violates",
-            "inconclusive",
-            "unavailable",
-        ] {
-            assert_eq!(
-                exit_for_policy_report(&complete, false, overall, false),
-                EXIT_OK,
-                "non-strict {overall}"
-            );
-        }
-        // Strict violation proves out at 5 on a complete
-        // verdict; incomplete evidence stays 4.
-        assert_eq!(
-            exit_for_policy_report(&complete, true, "violates", false),
-            EXIT_POLICY_VIOLATION
-        );
-        assert_eq!(
-            exit_for_policy_report(&complete, true, "inconclusive", false),
-            EXIT_INCOMPLETE
-        );
-        assert_eq!(
-            exit_for_policy_report(&complete, true, "unavailable", false),
-            EXIT_INCOMPLETE
-        );
-        // Conforms and permitted deviation keep 0 only beside
-        // a complete verdict; a partial verdict stays 4.
-        let mut partial = Report::default();
-        partial.verdict.name = "partial_unknown_loss".to_string();
-        for overall in ["conforms", "deviates_known"] {
-            assert_eq!(
-                exit_for_policy_report(&complete, true, overall, false),
-                EXIT_OK,
-                "strict clean {overall}"
-            );
-            assert_eq!(
-                exit_for_policy_report(&partial, true, overall, false),
-                EXIT_INCOMPLETE,
-                "strict partial {overall}"
-            );
-        }
-        // A violation outranks a partial verdict; an unknown
-        // outcome refuses rather than guessing.
-        assert_eq!(
-            exit_for_policy_report(&partial, true, "violates", false),
-            EXIT_POLICY_VIOLATION
-        );
-        assert_eq!(
-            exit_for_policy_report(&complete, true, "bogus", false),
-            EXIT_INVALID
-        );
-        assert_eq!(EXIT_POLICY_VIOLATION, 5);
-    }
-
-    #[test]
     fn rendered_size_limit() {
         check_rendered_size("tiny", 100).expect("tiny passes");
         check_rendered_size("exact", 5).expect("at-limit passes");
@@ -2556,14 +1960,11 @@ mod tests {
     #[test]
     fn report_usage_shape() {
         let text = report_usage();
-        assert!(text.starts_with(
-            "usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix|source-quality]"
-        ));
+        assert!(text.starts_with("usage: memveil report [--format text|json|markdown]"));
         assert!(text.contains("--long-lived-after DURATION"));
-        assert!(text.contains("--policy FILE"));
         assert!(text.contains("at most 4294967296"));
         assert!(text.contains("Exit 0 for a rendered report"));
-        assert!(text.contains("a proved strict violation exits 5"));
+        assert!(!text.contains("exits 5"));
         assert!(text.contains("Example:"));
         assert!(text.ends_with(
             "fingerprints. See\nhttps://github.com/mingulov/memveil/blob/main/docs/support.md\n"
@@ -2571,21 +1972,12 @@ mod tests {
     }
 
     #[test]
-    fn assessment_accepts_policy_and_rejects_competing_views() {
-        let words = args(&[
-            "--assessment",
-            "--format",
-            "json",
-            "--strict",
-            "--policy",
-            "rules.json",
-            "capture",
-        ]);
+    fn assessment_rejects_competing_views() {
+        let words = args(&["--assessment", "--format", "json", "--strict", "capture"]);
         let parsed = parse_report_args(&words).unwrap();
         assert!(parsed.assessment);
         assert_eq!(parsed.format, "json");
         assert!(parsed.strict);
-        assert_eq!(parsed.policy.as_deref(), Some("rules.json"));
         let mut raw = words
             .iter()
             .map(std::ffi::OsString::from)
@@ -2605,17 +1997,20 @@ mod tests {
     }
 
     #[test]
-    fn policy_flag_parses() {
-        let opts =
-            parse_report_args(&args(&["--policy", "pol.json", "capdir"])).expect("policy parses");
-        assert_eq!(opts.policy, Some("pol.json".to_string()));
-        assert_eq!(opts.dir, "capdir");
-        let opts =
-            parse_report_args(&args(&["capdir", "--policy=pol.json"])).expect("equals parses");
-        assert_eq!(opts.policy, Some("pol.json".to_string()));
-        let err = parse_report_args(&args(&["--policy"])).expect_err("value needed");
-        assert_eq!(err.message, "--policy needs a value");
-        let err = parse_report_args(&args(&["--policy", "capdir"])).expect_err("dir still needed");
-        assert_eq!(err.message, "missing capture directory");
+    fn removed_views_are_refused() {
+        for flag in [
+            "--policy",
+            "--source",
+            "--source-profile",
+            "--require-channels",
+        ] {
+            let err = parse_report_args(&args(&[flag, "x", "d"])).expect_err("option is gone");
+            assert_eq!(err.message, format!("unknown option: {flag}"));
+        }
+        for fmt in ["conversion-timing", "virtio-hook-mix", "source-quality"] {
+            let err =
+                parse_report_args(&args(&["--format", fmt, "d"])).expect_err("format is gone");
+            assert_eq!(err.message, format!("unknown format: {fmt}"));
+        }
     }
 }

@@ -28,8 +28,8 @@ use super::scan::{
 };
 use super::sharing::{Sharing, parse_sharing};
 use super::validate::{
-    COMMITMENT_MISSING, KEY_MISSING, RECORDED_BY_060, RECORDED_EARLIER, ValidationError,
-    check_bounded_text, check_opaque_id,
+    COMMITMENT_MISSING, KEY_MISSING, RECORDED_BY_060, RECORDED_EARLIER, REMOVED_SOURCE,
+    ValidationError, check_bounded_text, check_opaque_id,
 };
 use super::workload::{COPY_BINDING_VERSION, WorkloadBoundary, parse_workload_boundary};
 
@@ -2353,8 +2353,98 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
     Ok((out, has_checkpoint_failures))
 }
 
+/// Sources that are gone, and how a refusal names them.
+const REMOVED_SOURCES: [(&str, &str); 5] = [
+    ("heap-dmabuf-objects", "source shared-buffers"),
+    ("ghcb-exceptions", "source host-interfaces"),
+    ("tdx-conversions", "source host-interfaces"),
+    ("tdx-ve-metadata", "source host-interfaces"),
+    ("vmbus-channels", "source host-interfaces"),
+];
+
+/// The version and the removed source of a session, as far as it reads.
+#[derive(Default)]
+struct RemovedSource {
+    version: String,
+    source: Option<&'static str>,
+}
+
+impl RemovedSource {
+    /// Read the object at `at`: the session, its product, its exposure or a source.
+    fn read(&mut self, scan: &mut Scanner, at: &str) -> Result<(), ValidationError> {
+        scan.begin_object(at)?;
+        let mut more = !object_is_empty(scan, at)?;
+        while more {
+            scan.skip_ws();
+            let key = scan.parse_string(at)?;
+            expect_colon(scan, at)?;
+            match (at, key.as_str()) {
+                ("session", "journal") if scan.peek(at)? == b'{' => {
+                    self.source = Some("conversion journal");
+                    scan.skip_value(at)?;
+                }
+                ("session", "product" | "exposure") => self.read(scan, &key)?,
+                ("product", "version") => self.version = scan.parse_string(at)?,
+                ("exposure", "sources") => {
+                    scan.begin_array(at)?;
+                    let mut more = !array_is_empty(scan, at)?;
+                    while more {
+                        self.read(scan, "source")?;
+                        more = array_next(scan, at)?;
+                    }
+                    scan.end_array(at)?;
+                }
+                ("source", "source_id") => {
+                    let id = scan.parse_string(at)?;
+                    let gone = REMOVED_SOURCES.iter().find(|(old, _)| *old == id);
+                    self.source = self.source.or(gone.map(|(_, name)| *name));
+                }
+                _ => scan.skip_value(at)?,
+            }
+            more = object_next(scan, at)?;
+        }
+        scan.end_object(at)
+    }
+
+    /// Why this session is refused, when a removed source is in it.
+    fn refusal(&self) -> Option<ValidationError> {
+        let source = self.source?;
+        let version = self.version.trim_start_matches("memveil-");
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b".+-".contains(&b);
+        let known = (1..=64).contains(&version.len())
+            && version.starts_with(|c: char| c.is_ascii_digit())
+            && version.bytes().all(plain);
+        let (by, with) = if known {
+            (format!("MemVeil {version}"), format!("MemVeil {version}"))
+        } else {
+            (
+                "an earlier MemVeil".into(),
+                "the MemVeil that made it".into(),
+            )
+        };
+        Some(ValidationError::new(
+            REMOVED_SOURCE,
+            format!(
+                "recorded by {by} with the {source}, \
+                 which this version no longer has: read it with {with}"
+            ),
+        ))
+    }
+}
+
 /// Parse and validate one session.json document.
 pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
+    parse_known_session(data).map_err(|error| {
+        let mut removed = RemovedSource::default();
+        let mut scan = Scanner::new(data);
+        scan.skip_ws();
+        // A file that ends early still names what came before.
+        let _ = removed.read(&mut scan, "session");
+        removed.refusal().unwrap_or(error)
+    })
+}
+
+fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
     let mut scan = Scanner::new(data);
     scan.skip_ws();
     scan.begin_object("session")?;

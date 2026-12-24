@@ -439,7 +439,7 @@
         "baseline_samples"
       ],
       "additionalProperties": false,
-      "description": "Recorded exposure records sharing the durable capture protocol. Absence claims additionally need a sealed, settled snapshot; see the exposure policy contract.",
+      "description": "Recorded exposure records sharing the durable capture protocol. Absence claims additionally need a sealed, settled snapshot.",
       "properties": {
         "sources": {
           "type": "array",

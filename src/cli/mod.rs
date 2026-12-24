@@ -16,8 +16,6 @@ pub mod record;
 pub mod report;
 pub mod shared;
 pub(crate) mod since;
-mod source_quality;
 pub mod top;
-mod virtio_hook_mix;
 
 pub mod activity;

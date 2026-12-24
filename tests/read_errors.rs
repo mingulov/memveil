@@ -2,8 +2,7 @@
 //! Capture-open failures print cause plus remedy and exit 2.
 //!
 //! Table over verbs and bad inputs: a missing path, a regular
-//! file, an empty directory, a foreign-owned directory (via
-//! an LD_PRELOAD owner shim, unprivileged), and staged captures
+//! file, an empty directory, a directory of root, and staged captures
 //! with an unreadable member (session, events, checkpoint)
 //! each refuse with a cause line naming the problem and a fix
 //! line naming the remedy. Failures without a remedy keep
@@ -11,7 +10,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_memveil"))
@@ -19,31 +17,6 @@ fn bin() -> PathBuf {
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-/// The owner shim, compiled once per test process.
-///
-/// A pid-suffixed scratch dir keeps parallel test processes
-/// from racing one another on the output file.
-fn owner_shim() -> &'static Path {
-    static SHIM: OnceLock<PathBuf> = OnceLock::new();
-    SHIM.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("mv-fakeeuid-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("shim scratch dir");
-        let src = repo_root().join("tests/shim/fakeeuid.c");
-        let out = dir.join("fakeeuid.so");
-        let status = Command::new("cc")
-            .arg("-shared")
-            .arg("-fPIC")
-            .arg("-O1")
-            .arg("-o")
-            .arg(&out)
-            .arg(&src)
-            .status()
-            .expect("run cc for the owner shim");
-        assert!(status.success(), "cc builds the owner shim");
-        out
-    })
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -60,7 +33,7 @@ struct Case {
     missing: bool,
     /// Write a regular file instead of a directory.
     file: bool,
-    /// Run under the foreign-owner shim.
+    /// Name the root directory, which belongs to somebody else.
     foreign_owner: bool,
     /// Stage a capture and chmod this member 000 (None: no staging).
     unreadable_member: Option<&'static str>,
@@ -184,18 +157,19 @@ fn open_failures_print_cause_and_fix() {
                 let file = dir.join("plain-file");
                 std::fs::write(&file, b"not a capture\n").expect("write file");
                 file.to_string_lossy().into_owned()
+            } else if case.foreign_owner {
+                "/".to_string()
             } else {
                 if let Some(member) = case.unreadable_member {
                     stage_unreadable(&dir, member, case.recovery);
                 }
                 dir.to_string_lossy().into_owned()
             };
-            let mut cmd = Command::new(bin());
-            cmd.arg(verb).arg(&target);
-            if case.foreign_owner {
-                cmd.env("LD_PRELOAD", owner_shim());
-            }
-            let out = cmd.output().expect("run memveil");
+            let out = Command::new(bin())
+                .arg(verb)
+                .arg(&target)
+                .output()
+                .expect("run memveil");
             assert_eq!(out.status.code(), Some(2), "{} {verb}: exit", case.name);
             assert!(out.stdout.is_empty(), "{} {verb}: stdout silent", case.name);
             let want = format!(
@@ -232,36 +206,5 @@ fn unremedied_failures_stay_single_line() {
             "{verb}: one line"
         );
         assert!(!err.contains("fix: "), "{verb}: no remedy");
-    }
-}
-
-/// Only a cut recording of somebody else is refused for its owner.
-#[test]
-fn the_owner_is_named_only_for_a_recording() {
-    let not_one = "not a memveil capture: expected session.json/events.ndjson";
-    let owner = "capture directory not owned by reader";
-    for (member, cause) in [
-        (None, not_one),
-        (Some("session.json"), not_one),
-        (Some("checkpoint.json"), owner),
-    ] {
-        let dir = scratch("owner-order");
-        if let Some(member) = member {
-            let session = repo_root().join("tests/fixtures/attempts/session.json");
-            std::fs::copy(session, dir.join(member)).expect("copy member");
-        }
-        for verb in ["report", "top"] {
-            let out = Command::new(bin())
-                .arg(verb)
-                .arg(&dir)
-                .env("LD_PRELOAD", owner_shim())
-                .output()
-                .expect("run memveil");
-            assert_eq!(out.status.code(), Some(2), "{verb} {member:?}");
-            let err = String::from_utf8_lossy(&out.stderr);
-            let first = format!("memveil {verb}: cannot read capture: {cause}\n");
-            assert!(err.starts_with(&first), "{member:?}: {err}");
-            assert!(err.contains("fix: ") && !err.contains("chown"), "{err}");
-        }
     }
 }

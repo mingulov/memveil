@@ -9,13 +9,15 @@ own numbers. These versions are read and written:
 | Session | 0.1.7, 0.3.2, 0.3.4 | 0.1.7 (ordinary), 0.3.2 (exposure), 0.3.4 (opt-in workload boundary) |
 | Event | 0.1.2, 0.3.0 | 0.1.2 (lines of an ordinary session), 0.3.0 (lines of an exposure session, and every exposure fact) |
 | Profile | 0.1.3 | Authored profile documents |
-| Report | None (output only) | 0.1.4 (ordinary), 0.3.0 (policy only), 0.4.0 (exposure observations, optionally with policy) |
+| Report | None (output only) | 0.1.4 (ordinary), 0.4.0 (exposure observations) |
 | Doctor | None (output only) | 0.1.1 |
 
 Every other version is refused with exit 2. For a recording of an earlier
 MemVeil the message is `recorded by an earlier MemVeil, record it again`.
 MemVeil 0.6.0 is the last release that reads session 0.1.6 and event 0.1.1;
 for these the message ends with `or read it with MemVeil 0.6.0`.
+A recording with a source that is gone (`conversion-journal`, `shared-buffers`,
+`host-interfaces`) is refused with the version that made it, which can read it.
 
 The other way round, 0.6.0 may refuse any recording of 0.6.1, also where it
 accepts the version number. It then says `commitment mismatch`, or does not know
@@ -74,13 +76,9 @@ returns 4. A checkpoint carries `capture.checkpoint_generation`.
 ## Versions by use
 
 - A report is 0.4.0 when it carries
-  exposure observations, 0.3.0 when only a policy evaluated (see
-  [exposure policy](exposure-policy.md)), and 0.1.4 otherwise.
+  exposure observations, and 0.1.4 otherwise.
 - Exposure captures write session 0.3.2 or 0.3.4 and event
   0.3.0.
-- The [policy reader](exposure-policy.md) accepts exposure policy
-  0.2.0. Policy 0.3.0 specifies a directional copy cap
-  over a whole capture.
 
 No schema number may be reused. The schema file of a dropped version
 is removed with its reader.

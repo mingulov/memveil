@@ -188,6 +188,8 @@ pub struct RecoveryFiles {
     directory_ids: [u64; 7],
     events_ids: [u64; 7],
     checkpoint_ids: [u64; 7],
+    /// Only files of this user are read: a cut recording can still change.
+    reader: u64,
 }
 
 impl RecoveryFiles {
@@ -201,6 +203,8 @@ impl RecoveryFiles {
             directory_ids: [0; 7],
             events_ids: [0; 7],
             checkpoint_ids: [0; 7],
+            // SAFETY: pure id query.
+            reader: u64::from(unsafe { libc::geteuid() }),
         }
     }
 
@@ -244,9 +248,7 @@ impl RecoveryFiles {
                         "{name}: not a singly linked regular file"
                     )));
                 }
-                // SAFETY: pure id query.
-                let euid = unsafe { libc::geteuid() as u64 };
-                if ids[4] != euid {
+                if ids[4] != self.reader {
                     close_fd(fd);
                     return Err(CaptureError::new(format!("{name}: not owned by reader")));
                 }
@@ -284,9 +286,7 @@ impl RecoveryFiles {
             ));
         }
         self.directory_ids = file_stat(self.directory)?;
-        // SAFETY: pure id query.
-        let euid = unsafe { libc::geteuid() as u64 };
-        if self.directory_ids[4] != euid {
+        if self.directory_ids[4] != self.reader {
             // Any directory can be named here, so say first that it is none.
             if self.has_no_checkpoint() {
                 return Err(CaptureError::new(
@@ -443,6 +443,32 @@ mod tests {
         let mut files = RecoveryFiles::new();
         files.open_os(tmp.as_str().as_ref()).expect("capture opens");
         files
+    }
+
+    /// Only a cut recording of somebody else is refused for its owner.
+    #[test]
+    fn the_owner_is_named_only_for_a_recording() {
+        let tmp = capture_dir();
+        let refused = || {
+            let mut files = RecoveryFiles::new();
+            files.reader += 1;
+            files
+                .open_os(tmp.as_str().as_ref())
+                .expect_err("refused")
+                .to_string()
+        };
+        assert_eq!(refused(), "capture directory not owned by reader");
+        std::fs::remove_file(tmp.path().join("checkpoint.json")).expect("removed");
+        assert_eq!(
+            refused(),
+            "checkpoint.json: cannot open regular capture file"
+        );
+        // The same rule for one file of somebody else.
+        let whole = capture_dir();
+        let mut files = open_capture(&whole);
+        files.reader += 1;
+        let err = files.open_regular("events.ndjson").expect_err("refused");
+        assert_eq!(err.to_string(), "events.ndjson: not owned by reader");
     }
 
     #[test]

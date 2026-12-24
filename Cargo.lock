@@ -131,7 +131,6 @@ dependencies = [
  "libc",
  "memveil",
  "memveil-ebpf-common",
- "memveil-release-entry",
  "memveil-remap-flags",
  "miniz_oxide",
 ]
@@ -139,6 +138,13 @@ dependencies = [
 [[package]]
 name = "memveil-ebpf-common"
 version = "0.0.0"
+
+[[package]]
+name = "memveil-package-tests"
+version = "0.0.0"
+dependencies = [
+ "memveil-release-entry",
+]
 
 [[package]]
 name = "memveil-release-entry"

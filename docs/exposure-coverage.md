@@ -118,8 +118,8 @@ capability records there is unproven.
 ## Fail, partial and not-applicable rules
 
 A denied channel, quiet stream, lost final event or
-clock mismatch makes the affected required rule
-inconclusive, never conforming. A platform
+clock mismatch leaves the affected scope incomplete,
+never counted as complete. A platform
 not-applicable decision needs a catalog reason; denied
 access, unknown topology, an unimplemented adapter or
 mere absence of events cannot be relabeled
@@ -131,9 +131,9 @@ converted to zero.
 ## Records, bounds and versions
 
 Exposure records (`CoverageSource`, `ExposureFact`,
-`ExposureObject`, `BaselineSample`, `PolicyResult`,
+`ExposureObject`, `BaselineSample`,
 `ComparisonResult`) share the durable capture protocol:
-no unsealed sidecar can supply policy evidence, and
+no unsealed sidecar can supply evidence, and
 quality stays independent per detail, aggregate,
 identity, baseline and terminal channel. Scans stay
 bounded: 65,536 live objects, 262,144 reference edges,
@@ -201,25 +201,17 @@ would tell which page was read last. Pages of a large leaf that an end of the
 span cuts count as `direct-4k-slots`, so the classes
 always add up to the visited pages.
 
-Policy evaluation binds records to the snapshot's own
-capture id and requires a sealed stream, a settled
-capture (complete terminal with known-zero loss plus
-finalization), unanimous platform and profile rows, and
-the exposure session version. The seal is unkeyed
-consistency over the event
-stream, not authenticity: session objects, terminal
-status and loss counts, coverage rows, the session detail
-channel, and the finalization bit come from
-the session block the digest does not cover, so
-evaluation consistency-checks them without
-authenticating them against a rewriter.
+The seal is unkeyed consistency over the event stream,
+not authenticity: session objects, terminal status and
+loss counts, coverage rows, the session detail channel,
+and the finalization bit come from the session block the
+digest does not cover, so readers consistency-check them
+without authenticating them against a rewriter.
 
-Report 0.3.0 is produced when a policy evaluated and
-there are no exposure observations (report 0.4.0 carries
-those, with or without policy_results); it never embeds
-the records themselves. Exposure captures emit session
-0.3.2 (0.3.4 with a workload boundary) and 0.3.0 exposure fact lines. An
-authored policy file is version 0.2.0. See
+Exposure captures emit session 0.3.2 (0.3.4 with a
+workload boundary) and 0.3.0 exposure fact lines. Their
+JSON report is 0.4.0 and never embeds the records
+themselves. See
 [format compatibility](format-compatibility.md).
 
 ## Capture comparison compatibility
@@ -340,11 +332,9 @@ channels alone refuses it.
 Stage exits follow one precedence, earliest first:
 invalid input (2), missing collection (3), recovered
 capture (4), refused requested metrics (4), strict
-proved violation (5), strict incomplete evidence (4),
-else 0. Recovery stays partial regardless of policy
-flags; a comparison with refused requested metrics is
-partial for the same reason. A non-strict valid report
-stays 0 with its policy field shown independently.
+incomplete evidence (4), else 0. A comparison with
+refused requested metrics is partial like a recovered
+capture.
 `compare` refuses malformed requests; per-metric reasons
 stay attached to their metrics, and no summary claims
 the pair is healthy.
@@ -362,9 +352,3 @@ Refusal reasons:
 | `no-requested-metrics` | A comparison with no requested rows |
 | `duplicate-metric` | A comparison naming one metric twice |
 | `unknown-compatibility` | A comparison row with an unknown verdict label |
-
-## Worked examples
-
-The policies under `examples/policies/` show how a policy names a source and
-what result it gives when that source is not in the capture; see
-`examples/policies/README.md`.

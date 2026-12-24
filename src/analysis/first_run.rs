@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! First-run questions over the already checked native report. These rows
-//! neither run policy nor turn local consistency into producer authenticity.
+//! do not turn local consistency into producer authenticity.
 use super::profile_copy::{CopyReadout, CopyRefusal};
 use super::shared_total::{NOT_COUNTED, NOT_COUNTED_ELSEWHERE, next_step, shared_total};
 use super::sharing;
@@ -588,7 +588,7 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
 }
 
 /// Select scoped observations from the existing report; no prior run or
-/// attestation is required, and policy results are not read here.
+/// attestation is required.
 pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
     let egress = sample(rep, session, "egress-controls", "context-resample-count");
     let inventory = sample(

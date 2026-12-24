@@ -10090,15 +10090,11 @@ mod tests {
         detail_loss_total, detail_reason_known, detail_reason_unknown, detection_for, env_mode_for,
         identity_estimate, op_limited, stable_cut, submit_valid,
     };
-    use crate::analysis::exposure_policy::{EvalInput, evaluate};
-    use crate::capture::exposure_records::{
-        snapshot_json, snapshot_scope_inputs, verify_sealed_snapshot,
-    };
+    use crate::capture::exposure_records::{snapshot_json, verify_sealed_snapshot};
     use crate::capture::live::WriterSource;
     use crate::model::exposure::{DETAIL, TERMINAL};
     use crate::model::session::{Session, parse_session};
     use crate::platform::outcome::OpOut;
-    use crate::platform::policy_reader::parse_policy_text;
     use crate::platform::test_support::TestDir;
 
     fn stop_session(cap: &str) -> Session {
@@ -13945,6 +13941,177 @@ mod tests {
         let end = collector.poll_loop(&mut kernel, &mut clock, &mut signal, &mut writer);
         assert_eq!(end, "closed");
         assert_eq!(collector.stop_reason, "signal");
+    }
+
+    type Order = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// A source that notes its calls in an order shared with the ready line.
+    struct Noted<T>(T, &'static str, Order);
+
+    impl<T> Noted<T> {
+        fn note(&self, what: &str) {
+            self.2.borrow_mut().push(format!("{}:{what}", self.1));
+        }
+    }
+
+    macro_rules! noted_source {
+        ($module:ident, $source:ident, $fixture:ident, $poll:ident, $counters:ident) => {
+            impl crate::capture::$module::$source for Noted<crate::capture::$module::$fixture> {
+                fn prepare(&mut self, control: &[u8]) -> OpOut {
+                    self.0.prepare(control)
+                }
+                fn attach(&mut self) -> OpOut {
+                    self.note("attach");
+                    self.0.attach()
+                }
+                fn control(&mut self, value: &[u8]) -> OpOut {
+                    self.note("control");
+                    self.0.control(value)
+                }
+                fn poll(&mut self, timeout_ms: i64) -> crate::capture::$module::$poll {
+                    self.0.poll(timeout_ms)
+                }
+                fn counters(&mut self) -> crate::capture::$module::$counters {
+                    self.0.counters()
+                }
+                fn detach(&mut self) -> OpOut {
+                    self.note("detach");
+                    self.0.detach()
+                }
+                fn close(&mut self) -> OpOut {
+                    self.0.close()
+                }
+            }
+        };
+    }
+    noted_source!(
+        lifetimes,
+        LifetimesKernel,
+        FixtureLifetimes,
+        LifetimesPoll,
+        LifetimesCounters
+    );
+    noted_source!(dma, DmaKernel, FixtureDma, DmaPoll, DmaCounters);
+
+    /// Notes each write of the ready line.
+    struct NotedReady(Order);
+
+    impl std::io::Write for NotedReady {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().push("ready".to_string());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Record attempts, lifetimes and DMA for a second; the order of calls.
+    fn run_three_sources(
+        writer: &mut ScriptWriter,
+    ) -> (super::RunResult, Vec<String>, ScriptKernel) {
+        use crate::capture::dma::{DMA_NATIVE_COUNTERS, FixtureDma};
+        use crate::capture::lifetimes::{
+            FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_EMITTED,
+        };
+        use memveil_ebpf_common::{Lifetime, MV_LT_DIR_SHARE, MV_LT_LIVE};
+        let tmp = TestDir::create("memveil-three-sources").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/cap", tmp.as_str()), 1 << 27);
+        cfg.duration_s = 1;
+        cfg.has_lifetimes = true;
+        cfg.lifetimes_cell = "sev-snp".to_string();
+        cfg.lifetimes_profile = "matrix-lifetimes".to_string();
+        cfg.has_dma = true;
+        cfg.dma_cell = "sev-snp".to_string();
+        cfg.dma_profile = "matrix-dma".to_string();
+        let order = Order::default();
+        let mut kernel = ScriptKernel::new();
+        let gate = order.clone();
+        kernel.on_gate = Some(Box::new(move || {
+            gate.borrow_mut().push("kernel:gate".to_string());
+        }));
+        zeros(&mut kernel, 5, 4);
+        kernel.add_poll(timeout_poll(), 2000);
+        // One share, so that closing this source writes a line.
+        let share = Lifetime {
+            transition: MV_LT_LIVE,
+            dir: MV_LT_DIR_SHARE,
+            entry_ns: 200_000_000,
+            exit_ns: 200_000_100,
+            token: 7,
+            generation: 1,
+            pages: 3,
+            start_page: 0x47000,
+            seq: 0,
+            epoch: 0,
+            result: 0,
+            stack: 0,
+        };
+        let mut counters = vec![0; LIFETIMES_NATIVE_COUNTERS];
+        counters[LT_CNT_EMITTED] = 1;
+        let mut lifetimes = Noted(
+            FixtureLifetimes::new_relative(vec![share], counters),
+            "lifetimes",
+            order.clone(),
+        );
+        let mut dma = Noted(
+            FixtureDma::new(Vec::new(), vec![0; DMA_NATIVE_COUNTERS]),
+            "dma",
+            order.clone(),
+        );
+        let mut clock = ScriptClock::new();
+        clock.add(1_000_000_000);
+        clock.step = 100_000_000;
+        let mut collector = Collector::new(cfg);
+        collector.set_ready_out(Box::new(NotedReady(order.clone())));
+        let result = collector.run_with(
+            &mut kernel,
+            &mut lifetimes,
+            &mut dma,
+            &mut clock,
+            &mut ScriptSignal::new(),
+            writer,
+        );
+        let order = order.borrow().clone();
+        (result, order, kernel)
+    }
+
+    #[test]
+    fn ready_comes_after_every_selected_source() {
+        let (result, order, _) = run_three_sources(&mut ScriptWriter::new());
+        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+        let at = |what: &str| order.iter().position(|call| call == what);
+        let ready = at("ready").expect("a ready line");
+        assert!(at("kernel:gate") < Some(ready), "{order:?}");
+        for source in ["lifetimes", "dma"] {
+            let attach = at(&format!("{source}:attach")).expect("attached");
+            let open = order[attach..ready.max(attach)]
+                .iter()
+                .any(|call| *call == format!("{source}:control"));
+            assert!(open, "{source} attached and opened before ready: {order:?}");
+        }
+    }
+
+    #[test]
+    fn a_write_error_at_the_end_still_detaches_every_source() {
+        // The first line is the share, written before the attempt probes close.
+        let mut writer = ScriptWriter::new();
+        writer.append_faults.push(AppendFault {
+            at: 1,
+            kind: "fatal".to_string(),
+        });
+        let (result, order, kernel) = run_three_sources(&mut writer);
+        assert_eq!(result.exit_code, 1, "{}", result.diagnostic);
+        assert_eq!(result.outcome, "unfinalizable");
+        assert_eq!(writer.discards, 1);
+        assert!(
+            kernel.calls.iter().any(|c| c == "detach"),
+            "{:?}",
+            kernel.calls
+        );
+        for source in ["lifetimes:detach", "dma:detach"] {
+            assert!(order.iter().any(|call| call == source), "{order:?}");
+        }
     }
 
     #[test]
@@ -20525,8 +20692,7 @@ mod tests {
         );
     }
 
-    /// S4: hookless capture never settles, read back through the
-    /// scope-inputs path the policy consumes.
+    /// S4: a hookless capture never settles.
     ///
     /// PIN: exposure-only runs attach no attempt transport, so
     /// the terminal leg stays partial with unknown loss however
@@ -20536,11 +20702,9 @@ mod tests {
         let mut run = QRun::base("s4-hookless");
         run.has_attempt = false;
         run.census = true;
-        let (_tmp, _s, events, session_text) = run.run();
-        let snapshot = snapshot_json(&session_text, &events);
-        let inputs = snapshot_scope_inputs(&snapshot).expect("scope inputs shape");
-        assert_eq!(inputs.terminal_status, "partial");
-        assert_eq!(inputs.terminal_loss, None);
+        let (_tmp, s, _events, _session_text) = run.run();
+        assert_eq!(s.q_terminal.status, "partial");
+        assert!(!s.q_terminal.has_loss_count);
     }
 
     /// S6: the checkpoint regrade clears an assembled terminal
@@ -20597,9 +20761,8 @@ mod tests {
         }
     }
 
-    /// S8: a settled scope with nonzero detail loss never
-    /// conforms on absence, while an observed violation in the
-    /// twin still violates.
+    /// S8: a settled scope with nonzero detail loss keeps a
+    /// sub-window mapping row.
     ///
     /// The settled scope is scripted from a collection-deadline
     /// (duration latch) run with a clean close drain and a
@@ -20611,10 +20774,10 @@ mod tests {
     /// Bind the untouched session and events from the writer. Rewriting
     /// timestamps or recomputing the seal would hide coverage-window errors.
     #[test]
-    fn terminal_zero_with_positive_detail_loss_blocks_absence() {
+    fn terminal_zero_with_positive_detail_loss_keeps_a_sub_window_row() {
         let mut run = QRun::base("s8-map");
         run.mapping = true;
-        let (_tmp, s, events, session_text) = run.run();
+        let (_tmp, s, events, _session_text) = run.run();
         // Session detail loss is exactly counted and nonzero.
         assert!(s.q_detail.has_loss_count);
         let loss = s.q_detail.loss_count;
@@ -20636,7 +20799,6 @@ mod tests {
             .iter()
             .find(|source| source.source_id == "mapping-inventory-scan")
             .expect("mapping row assembles");
-        let profile = row.profile_id.clone();
         let span_start = row.window_start_ns;
         let span_end = row.window_end_ns;
         assert!(
@@ -20658,126 +20820,31 @@ mod tests {
             actual.iter().all(|line| line.contains(&stamp)),
             "close stamp belongs to its half-open source row"
         );
-        let snapshot = snapshot_json(&session_text, &events);
-        let input =
-            EvalInput::from_snapshot(&snapshot, "s8-scope".to_string()).expect("sealed bytes bind");
-        // Absence arm: a rule matching no fact stays
-        // inconclusive on the incomplete detail, never conforms.
-        let absence_text = format!(
-            r#"{{
-  "schema": "policy",
-  "schema_version": "0.2.0",
-  "policy_id": "s8-absence",
-  "subject_scope": "s8-scope",
-  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"mapping-inventory-scan": "{profile}"}}}},
-  "required_sources": ["mapping-inventory-scan"],
-  "clock": "guest_monotonic_active",
-  "role_bindings": {{}},
-  "rules": [
-    {{
-      "rule_id": "no-unexpected-request",
-      "selector": {{"capability": "mapping-inventory", "semantics": "request"}},
-      "permitted": "allowlisted-only",
-      "limit": {{"window": "capture", "max": "0"}},
-      "obligation": null
-    }}
-  ],
-  "exceptions": []
-}}"#
-        );
-        let absence = parse_policy_text(&absence_text).expect("parse");
-        let out = evaluate(&absence, &input).expect("evaluate");
-        assert_eq!(out.results.len(), 1);
-        assert_eq!(out.results[0].result, "inconclusive");
-        // Violation twin: the observed inventory facts violate
-        // the same bound under the matching semantics.
-        let twin_text =
-            absence_text.replace("\"semantics\": \"request\"", "\"semantics\": \"inventory\"");
-        let twin = parse_policy_text(&twin_text).expect("parse");
-        let out = evaluate(&twin, &input).expect("evaluate");
-        assert_eq!(out.results.len(), 1);
-        assert_eq!(out.results[0].result, "violates");
     }
 
     /// S22: attempt-only end to end over shipping formats.
     ///
-    /// The scripted run's session and event files splice into a
-    /// snapshot whose scope inputs read settled; the absence gate
-    /// then opens only where detail also completes per fixture
-    /// rows. Scripted fidelity of "a real complete capture must
-    /// reach settled"; guest fidelity is the route recapture.
+    /// Scripted fidelity of "a real complete capture must reach
+    /// settled"; guest fidelity is the route recapture. Census
+    /// rows give the session an exposure block without
+    /// disturbing the attempt-stream proof.
     #[test]
     fn scripted_complete_capture_reaches_settled() {
-        // Arm A (scripted): settled scope inputs over shipping
-        // formats. Census rows give the session an exposure
-        // block for the shapes path without disturbing the
-        // attempt-stream proof.
         let mut script = QRun::base("s22-e2e");
         script.census = true;
-        let (_tmp, _s, events, session_text) = script.run();
+        let (_tmp, s, events, session_text) = script.run();
         let snapshot = snapshot_json(&session_text, &events);
-        let inputs = snapshot_scope_inputs(&snapshot).expect("scope inputs shape");
+        let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
+        assert!(seal.verified(), "settled scope");
+        assert_eq!(s.q_terminal.status, "complete_for_scope", "settled scope");
         assert_eq!(
-            inputs.terminal_status, "complete_for_scope",
+            s.q_terminal
+                .has_loss_count
+                .then_some(s.q_terminal.loss_count),
+            Some(0),
             "settled scope"
         );
-        assert_eq!(inputs.terminal_loss, Some(0), "settled scope");
-        assert!(inputs.finalized, "settled scope");
-        // Arm B (fixture rows): detail completion follows the
-        // row fold, complete row versus denied row.
-        const SEALED: &str =
-            include_str!("../../tests/exposure/fixtures/contracts/sealed_snapshot.json");
-        const DENIED: &str =
-            include_str!("../../tests/exposure/fixtures/contracts/sealed_detail_denied.json");
-        let inputs = snapshot_scope_inputs(SEALED).expect("sealed shapes");
-        let (_, census) = inputs
-            .sources
-            .iter()
-            .find(|(id, _)| id == "sharing-census")
-            .expect("census row");
-        assert!(census.detail_complete, "complete row proves detail");
-        assert_eq!(inputs.platforms.len(), 1);
-        let platform = inputs.platforms[0].clone();
-        let profile = match inputs.source_profiles.as_slice() {
-            [(source, Some(pin))] if source == "sharing-census" => pin.clone(),
-            other => panic!("one bound census source: {other:?}"),
-        };
-        let inputs = snapshot_scope_inputs(DENIED).expect("denied shapes");
-        let (_, census) = inputs
-            .sources
-            .iter()
-            .find(|(id, _)| id == "sharing-census")
-            .expect("census row");
-        assert!(!census.detail_complete, "denied row proves nothing");
-        // Arm C: the gate opens where detail completes.
-        let input =
-            EvalInput::from_snapshot(SEALED, "s22-scope".to_string()).expect("sealed binds");
-        let text = format!(
-            r#"{{
-  "schema": "policy",
-  "schema_version": "0.2.0",
-  "policy_id": "s22-absence",
-  "subject_scope": "s22-scope",
-  "applies_to": {{"platform": "{platform}", "source_profiles": {{"sharing-census": "{profile}"}}}},
-  "required_sources": ["sharing-census"],
-  "clock": "guest_monotonic_active",
-  "role_bindings": {{}},
-  "rules": [
-    {{
-      "rule_id": "no-unexpected-request",
-      "selector": {{"capability": "census", "source_id": "sharing-census", "semantics": "request"}},
-      "permitted": "allowlisted-only",
-      "limit": {{"window": "capture", "max": "0"}},
-      "obligation": null
-    }}
-  ],
-  "exceptions": []
-}}"#
-        );
-        let policy = parse_policy_text(&text).expect("parse");
-        let out = evaluate(&policy, &input).expect("evaluate");
-        assert_eq!(out.results.len(), 1);
-        assert_eq!(out.results[0].result, "conforms");
+        assert!(s.finalized, "settled scope");
     }
 
     /// Exposure line stamps bind scripted bundles to evaluation.
@@ -20785,9 +20852,8 @@ mod tests {
     /// RED: the writer emits non-fact lines at the legacy
     /// envelope stamp while the exposure contract requires the
     /// exposure stamp on every line, so a scripted exposure
-    /// bundle reads unverified and evaluation inputs refuse to
-    /// bind it. The writer fix stamps the exposure line version
-    /// on every event line of an exposure run; the legacy
+    /// bundle reads unverified. The writer fix stamps the exposure
+    /// line version on every event line of an exposure run; the legacy
     /// control below proves runs without an exposure selection
     /// keep their stamps and their bindings byte-identically.
     #[test]
@@ -20807,15 +20873,10 @@ mod tests {
         let snapshot = snapshot_json(&session_text, &events);
         let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
         assert!(seal.verified(), "exposure bundle verifies");
-        let inputs = snapshot_scope_inputs(&snapshot).expect("scope inputs shape");
-        assert_eq!(inputs.terminal_status, "complete_for_scope");
-        assert_eq!(inputs.terminal_loss, Some(0));
-        assert!(inputs.finalized);
-        EvalInput::from_snapshot(&snapshot, "seal-lines-scope".to_string())
-            .expect("exposure bundle binds");
+        assert_eq!(session.q_terminal.status, "complete_for_scope");
+        assert!(session.finalized);
         // Legacy control: a run with no exposure selection keeps
-        // legacy stamps, still verifies under the legacy contract,
-        // and still refuses evaluation at the shapes gate.
+        // legacy stamps and still verifies under the legacy contract.
         let plain = QRun::base("seal-lines-plain");
         let (_tmp, session, events, session_text) = plain.run();
         assert!(!session.has_exposure, "plain run carries no exposure");
@@ -20828,12 +20889,6 @@ mod tests {
         let snapshot = snapshot_json(&session_text, &events);
         let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
         assert!(seal.verified(), "legacy bundle still verifies");
-        let err = EvalInput::from_snapshot(&snapshot, "seal-lines-plain".to_string())
-            .expect_err("legacy bundle still refuses to bind");
-        assert_eq!(
-            err.message, "snapshot exposure: expected object",
-            "refusal stays at the shapes gate, before evaluation"
-        );
     }
 
     /// Exposure stamp selection predicts the assembled session.

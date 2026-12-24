@@ -449,7 +449,7 @@ Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   shared        show what memory the host can read, on one screen
   doctor        check which observations are available (passive by default)
   record        capture selected guest activity (root for eBPF tracing)
-  report        inspect a capture or evaluate a policy offline
+  report        inspect a capture offline
   compare       compare compatible measurements across two captures
   profile       save and compare a local workload reference
   activity      find bounce and copy bursts, including between pool samples
@@ -472,7 +472,7 @@ Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   shared        show what memory the host can read, on one screen
   doctor        check which observations are available (passive by default)
   record        capture selected guest activity (root for eBPF tracing)
-  report        inspect a capture or evaluate a policy offline
+  report        inspect a capture offline
   compare       compare compatible measurements across two captures
   profile       save and compare a local workload reference
   activity      find bounce and copy bursts, including between pool samples
@@ -627,11 +627,10 @@ evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
-    const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown|conversion-timing|virtio-hook-mix|source-quality] [--allow-partial]
-       [--strict] [--assessment] [--policy FILE] [--long-lived-after DURATION]
+    const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown] [--allow-partial]
+       [--strict] [--assessment] [--long-lived-after DURATION]
        [--max-line-bytes N] [--max-session-bytes N]
-       [--max-events-bytes N]
-       [--source ID] [--source-profile PROFILE] [--require-channels CHANNELS] DIR
+       [--max-events-bytes N] DIR
        memveil report --since OLD NEW [--strict]
 
 Explain one capture: the common case is memveil report DIR
@@ -639,31 +638,17 @@ Explain one capture: the common case is memveil report DIR
 to metrics, and print one report on stdout. Diagnostics go to
 stderr. Counts always cover the whole capture window.
 
-  --format NAME     text (default), json, markdown, conversion-timing, virtio-hook-mix, or source-quality.
-                    conversion-timing is experimental JSON for retained
-                    object-lifetimes callback intervals.
-                    virtio-hook-mix reports retained queue hook types.
-                    source-quality is experimental JSON for a verified source.
-  --source ID       exact registered source id for source-quality.
-  --source-profile PROFILE
-                    optional exact profile id for source-quality.
-  --require-channels CHANNELS
-                    required comma-separated quality channels for source-quality.
-                    Names: detail,aggregate,identity,baseline,terminal.
+  --format NAME     text (default), json, or markdown.
   --allow-partial   recover a verified checkpoint prefix.
   --strict          exit 4 unless the report verdict is
-                    complete. Object-lifetime timing also needs
-                    a finalized capture with verified session commitment.
+                    complete.
   --assessment      summarize guest-visible observations, gaps and next checks
-                    (text/json; optional authored --policy, unchanged exits).
+                    (text/json; unchanged exits).
   --since OLD NEW   say what changed between two recordings of one guest:
                     platform, kernel, configuration, shared total, sharers.
                     Only --strict can be added: exit 4 when a part, or
                     something in it, could not be compared. Recordings of
                     different guests are refused with exit 2.
-  --policy FILE     evaluate one authored policy file
-                    against the capture and show the
-                    per-rule results.
   --long-lived-after DURATION
                     enable the informational long-lived
                     finding past this open age, plus count
@@ -682,14 +667,8 @@ Example:
 
 Exit 0 for a rendered report (completeness rides in the
 verdict field), 4 under --strict unless the verdict is
-complete, and 4 for checkpoint recovery. With --policy,
-a proved strict violation exits 5, incomplete strict
-evidence exits 4, and a non-strict run shows the policy
-result with exit 0. Invalid input or
+complete, and 4 for checkpoint recovery. Invalid input or
 usage exits 2; corrupt final captures are never recovered.
-source-quality independently exits 0 when requested channels
-qualify, or 4 when withheld. It does not use --strict, --policy,
---allow-partial or --long-lived-after.
 
 Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
 MemVeil performs no attestation and cannot observe host reads.

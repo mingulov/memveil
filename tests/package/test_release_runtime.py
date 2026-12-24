@@ -14,8 +14,8 @@ both staged and live scopings.
 
 Environment: MV_VALID_EMPTY (optional, defaults to the
 in-repo fixture). The behavioral tests use the newest tarball
-the packaging suites built (run the cargo package_tarball
-suite first); a missing tarball fails closed with the remedy.
+the packaging suites built (run cargo test -p
+memveil-package-tests first); a missing tarball fails closed with the remedy.
 """
 
 import hashlib

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Release-profile and doc-generator gates.
+//! Doc-generator gates.
 //!
-//! The release binary builds, reports its version, and ships
-//! stripped; `scripts/gen-man.py` embeds the exact `--help`
+//! `scripts/gen-man.py` embeds the exact `--help`
 //! bytes deterministically; `scripts/gen-completions.py`
 //! renders static completions cross-pinned against the live CLI
 //! surface; `scripts/gen-docs.py` stages both for packaging.
@@ -16,7 +15,6 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 
 const FROZEN_VERBS: [&str; 10] = [
     "shared", "record", "report", "compare", "profile", "activity", "top", "doctor", "help",
@@ -74,11 +72,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
             "--max-events-bytes",
             "--max-line-bytes",
             "--max-session-bytes",
-            "--policy",
-            "--require-channels",
             "--since",
-            "--source",
-            "--source-profile",
             "--strict",
             "-h",
         ],
@@ -172,17 +166,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
 ];
 const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 5] = [
     ("shared", &["text", "json"]),
-    (
-        "report",
-        &[
-            "text",
-            "json",
-            "markdown",
-            "conversion-timing",
-            "virtio-hook-mix",
-            "source-quality",
-        ],
-    ),
+    ("report", &["text", "json", "markdown"]),
     ("compare", &["text", "json"]),
     ("profile", &["text", "json"]),
     ("activity", &["text", "json"]),
@@ -228,55 +212,6 @@ fn run(bin: &Path, args: &[&str]) -> Output {
         .unwrap_or_else(|err| panic!("cannot run {}: {err}", bin.display()))
 }
 
-/// The release binary, built once per test process.
-///
-/// The build remaps build-machine paths out of the output
-/// (home first, checkout last under /build-root, the same
-/// pair the BPF build script and the packager apply), so the
-/// binary this suite leaves behind stays shippable: the
-/// packaging suites reuse the release binary as-is, and a
-/// bare rebuild here would dirty the bytes they package.
-/// Starts from the flag set Cargo itself would use: the
-/// encoded spelling when set, else RUSTFLAGS when set (a
-/// set-but-empty channel still shadows the rest), else the
-/// config layer carried forward so this export shadows
-/// nothing. The remap pair lands exactly once at the end and
-/// leaves through the encoded channel alone. A missing or
-/// empty HOME contributes no remap.
-fn release_bin() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let cargo = std::env::var_os("CARGO").expect("CARGO is set by cargo");
-        let root = manifest_dir();
-        let mut env =
-            memveil_remap_flags::process_env().unwrap_or_else(|err| panic!("remap flags: {err}"));
-        memveil_remap_flags::remap_build_paths(&mut env, &root)
-            .unwrap_or_else(|err| panic!("remap flags: {err}"));
-        let encoded = env
-            .get("CARGO_ENCODED_RUSTFLAGS")
-            .expect("remap exports the encoded channel");
-        let status = Command::new(cargo)
-            .arg("build")
-            .arg("--release")
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .env("CARGO_ENCODED_RUSTFLAGS", encoded)
-            .env_remove("RUSTFLAGS")
-            .current_dir(&root)
-            .status()
-            .expect("run cargo build --release");
-        assert!(status.success(), "cargo build --release failed");
-        let debug_bin = PathBuf::from(env!("CARGO_BIN_EXE_memveil"));
-        let target = debug_bin
-            .parent()
-            .and_then(Path::parent)
-            .expect("target dir above debug binary");
-        let bin = target.join("release").join("memveil");
-        assert!(bin.is_file(), "release binary missing: {}", bin.display());
-        bin
-    })
-    .clone()
-}
-
 fn run_help(bin: &Path, verb: &str) -> String {
     let mut args = Vec::new();
     if !verb.is_empty() {
@@ -289,6 +224,10 @@ fn run_help(bin: &Path, verb: &str) -> String {
     let text = String::from_utf8(out.stdout).expect("--help is UTF-8");
     assert!(!text.trim().is_empty(), "{verb:?} --help prints");
     text
+}
+
+fn bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_memveil"))
 }
 
 /// The version string as the binary itself reports it.
@@ -432,8 +371,8 @@ fn on_path(tool: &str) -> bool {
 }
 
 #[test]
-fn release_binary_builds_reports_version_and_is_stripped() {
-    let bin = release_bin();
+fn both_spellings_print_the_package_version() {
+    let bin = bin();
     let dash = run(&bin, &["--version"]);
     assert_eq!(dash.status.code(), Some(0), "--version exits");
     let verb = run(&bin, &["version"]);
@@ -445,26 +384,11 @@ fn release_binary_builds_reports_version_and_is_stripped() {
         format!("memveil-{}\n", env!("CARGO_PKG_VERSION")),
         "version carries the package version"
     );
-    let bin_arg = bin.to_str().expect("release path is UTF-8");
-    let file = run(Path::new("file"), &[bin_arg]);
-    assert_eq!(file.status.code(), Some(0), "file runs");
-    let info = String::from_utf8(file.stdout).expect("file output is UTF-8");
-    assert!(
-        info.contains("stripped") && !info.contains("not stripped"),
-        "release binary is stripped: {info}"
-    );
-    let ldd = run(Path::new("ldd"), &[bin_arg]);
-    assert_eq!(ldd.status.code(), Some(0), "ldd runs");
-    let libs = String::from_utf8(ldd.stdout).expect("ldd output is UTF-8");
-    assert!(
-        !libs.contains("not found"),
-        "release closure resolves: {libs}"
-    );
 }
 
 #[test]
 fn frozen_verbs_match_top_help() {
-    let bin = release_bin();
+    let bin = bin();
     let top_help = run_help(&bin, "");
     let live = usage_verbs(&top_help);
     let frozen: BTreeSet<String> = FROZEN_VERBS.iter().map(ToString::to_string).collect();
@@ -507,7 +431,7 @@ fn frozen_flags_match_verb_help() {
     // short_help_flag_works_live, while the equality below pins
     // the spelled-out remainder; the explicit non-membership
     // fails loudly if a verb body ever names it.
-    let bin = release_bin();
+    let bin = bin();
     for (verb, _) in FROZEN_FLAGS {
         let live = long_flags(&run_help(&bin, verb));
         assert!(
@@ -527,7 +451,7 @@ fn frozen_flags_match_verb_help() {
 
 #[test]
 fn short_help_flag_works_live() {
-    let bin = release_bin();
+    let bin = bin();
     let top = run(&bin, &["-h"]);
     assert_eq!(top.status.code(), Some(0), "top -h exits");
     for (verb, _) in FROZEN_FLAGS {
@@ -538,7 +462,7 @@ fn short_help_flag_works_live() {
 
 #[test]
 fn frozen_value_arity_matches_synopsis() {
-    let bin = release_bin();
+    let bin = bin();
     let novalue: BTreeSet<&str> = FROZEN_NOVALUE_FLAGS.into_iter().collect();
     for (verb, _) in FROZEN_FLAGS {
         let (takes_value, bare) = synopsis_arity(&run_help(&bin, verb), verb);
@@ -563,7 +487,7 @@ fn frozen_value_arity_matches_synopsis() {
 
 #[test]
 fn frozen_format_values_match_synopsis() {
-    let bin = release_bin();
+    let bin = bin();
     for (verb, flags) in FROZEN_FLAGS {
         let has_format = FROZEN_FORMAT_VALUES.iter().any(|(name, _)| *name == verb);
         assert_eq!(
@@ -585,7 +509,7 @@ fn format_guard_catches_extra_value() {
     // naming the verb, the flag, and the extra value.
     let live = format_values_from_synopsis(concat!(
         "usage: memveil report [--format ",
-        "text|json|markdown|conversion-timing|virtio-hook-mix|source-quality|xml] DIR"
+        "text|json|markdown|xml] DIR"
     ));
     assert_eq!(
         live,
@@ -593,9 +517,6 @@ fn format_guard_catches_extra_value() {
             "text".to_string(),
             "json".to_string(),
             "markdown".to_string(),
-            "conversion-timing".to_string(),
-            "virtio-hook-mix".to_string(),
-            "source-quality".to_string(),
             "xml".to_string(),
         ])
     );
@@ -708,7 +629,7 @@ fn gen_man(script: &Path, bin: &Path, out: &Path) {
 
 #[test]
 fn gen_man_embeds_current_help() {
-    let bin = release_bin();
+    let bin = bin();
     let script = scripts_dir().join("gen-man.py");
     let dir = tmp_dir("man");
     let out = dir.join("man");
@@ -761,7 +682,7 @@ fn gen_man_embeds_current_help() {
 
 #[test]
 fn gen_man_deterministic() {
-    let bin = release_bin();
+    let bin = bin();
     let script = scripts_dir().join("gen-man.py");
     let dir = tmp_dir("det");
     let first = dir.join("a");
@@ -999,7 +920,7 @@ fn staged_files(root: &Path) -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn gen_docs_driver_stages_man_and_completions() {
-    let bin = release_bin();
+    let bin = bin();
     let driver = scripts_dir().join("gen-docs.py");
     assert!(driver.is_file(), "missing {}", driver.display());
     let dir = tmp_dir("docs");
@@ -1023,19 +944,6 @@ fn gen_docs_driver_stages_man_and_completions() {
         staged_files(&staged),
         staged_files(&expect),
         "driver stages generator output"
-    );
-    // The default binary is the release tree beside the sources.
-    let defaulted = dir.join("defaulted");
-    let status = Command::new(&driver)
-        .arg("--out")
-        .arg(&defaulted)
-        .status()
-        .expect("gen-docs with defaults runs");
-    assert!(status.success(), "gen-docs defaults exit");
-    assert_eq!(
-        staged_files(&defaulted),
-        staged_files(&expect),
-        "default binary stages identically"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

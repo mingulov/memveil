@@ -3,7 +3,7 @@
 //!
 //! These are the frozen record types every exposure capability shares:
 //! coverage sources, exposure facts, exposure objects, baseline samples,
-//! policy results and comparison results. Field lists follow the frozen
+//! and comparison results. Field lists follow the frozen
 //! exposure catalog; closed vocabularies are checked here, while labels
 //! whose vocabularies freeze with adapter admission (kinds, directions,
 //! caller classes, scopes, object states, counter names, null reasons)
@@ -15,9 +15,6 @@
 
 /// Event contract version carrying exposure records.
 pub const EXPOSURE_EVENT_VERSION: &str = "0.3.0";
-/// Standalone authored-policy contract version.
-pub const EXPOSURE_POLICY_VERSION: &str = "0.2.0";
-
 /// True for the session version carrying exposure records.
 pub fn is_exposure_version(version: &str) -> bool {
     version == super::session::SESSION_SCHEMA_VERSION_EXPOSURE
@@ -30,35 +27,10 @@ pub const MAX_VISITED: u64 = 1 << 32;
 /// Returned records per scan: same largest-scan bound as
 /// [`MAX_VISITED`].
 pub const MAX_RETURNED: u64 = 1 << 32;
-/// Policy file size cap in bytes.
-pub const POLICY_MAX_BYTES: usize = 1_048_576;
-/// Rules per policy file.
-pub const POLICY_MAX_RULES: usize = 1024;
-/// Required sources per policy file.
-pub const POLICY_MAX_SOURCES: usize = 1024;
-/// Logical-role bindings per policy file.
-pub const POLICY_MAX_ROLE_BINDINGS: usize = 1024;
-/// Exceptions per rule.
-pub const POLICY_MAX_EXCEPTIONS_PER_RULE: usize = 64;
-/// Admitted labels per exception.
-pub const POLICY_MAX_EXCEPTION_VALUES: usize = 64;
-/// Policy identifier length cap in ASCII characters.
-pub const POLICY_MAX_ID_LEN: usize = 64;
+/// Short identifier length cap in ASCII characters.
+pub const SHORT_ID_LEN: usize = 64;
 /// Opaque identifier length cap in characters.
 pub const MAX_ID_LEN: usize = 128;
-/// Policy-result reason length cap in bytes.
-///
-/// [`is_bounded_text`] counts bytes, not characters: a 1024-byte
-/// reason may hold fewer than 1024 characters. Report schemas
-/// cannot express a byte bound (`maxLength` counts characters),
-/// so the schema stays necessary-but-insufficient and this bound
-/// decides.
-pub const POLICY_REASON_MAX_BYTES: usize = 1024;
-/// Policy-result array length cap, mirroring the report schema's
-/// `maxItems: 4096` on evidence, missing-source, and exception
-/// lists.
-pub const POLICY_RESULT_MAX_ITEMS: usize = 4096;
-
 /// Detail channel index into [`Quality`].
 pub const DETAIL: usize = 0;
 /// Aggregate channel index into [`Quality`].
@@ -86,14 +58,6 @@ pub const SOURCE_STATUSES: [&str; 5] = [
     "unavailable",
     "not_applicable",
     "disabled",
-];
-/// Frozen policy results.
-pub const POLICY_RESULTS: [&str; 5] = [
-    "conforms",
-    "deviates_known",
-    "violates",
-    "inconclusive",
-    "unavailable",
 ];
 /// Frozen comparison outcomes.
 pub const COMPATIBILITIES: [&str; 3] = ["compatible", "incompatible", "unavailable"];
@@ -176,19 +140,6 @@ pub const PLANNED_CAPABILITIES: [&str; 5] = [
 /// Default selection when the capability list is absent.
 #[allow(dead_code)] // of the comparison of two recordings
 pub const DEFAULT_CAPABILITY: &str = CAP_ATTEMPT_TRACE;
-/// Every catalog capability: ordinary and exposure.
-/// Selector matching spans both families; closed exposure
-/// validation uses [`PLANNED_CAPABILITIES`] instead.
-pub const ALL_CAPABILITIES: [&str; 8] = [
-    CAP_ATTEMPT_TRACE,
-    CAP_MAPPING_LIFECYCLE,
-    CAP_COPY_ACTUAL,
-    CAP_CENSUS,
-    CAP_OBJECT_LIFETIMES,
-    CAP_DMA_PATHS,
-    CAP_MAPPING_INVENTORY,
-    CAP_EXPOSURE_CONTEXT,
-];
 /// Each catalog source with its owning capability.
 pub const SOURCE_CAPABILITIES: [(&str, &str); 6] = [
     ("sharing-census", CAP_CENSUS),
@@ -205,19 +156,6 @@ pub fn source_capability(source_id: &str) -> Option<&'static str> {
         .iter()
         .find(|(source, _)| *source == source_id)
         .map(|(_, capability)| *capability)
-}
-
-/// Catalog sources owned by one capability, in catalog order.
-///
-/// A capability selector resolves to these sources: a rule naming a
-/// capability with none of them required or usable is unresolved,
-/// never a vacuous match.
-pub fn capability_sources(capability: &str) -> Vec<&'static str> {
-    SOURCE_CAPABILITIES
-        .iter()
-        .filter(|(_, owned)| *owned == capability)
-        .map(|(source, _)| *source)
-        .collect()
 }
 
 /// Planned exposure source identifiers.
@@ -251,17 +189,6 @@ pub const BLOCK_SCANNER: &str = "block-scanner";
 pub const BOUNDARY_TYPES: [&str; 1] = ["revert_boundary"];
 /// Record quality statuses.
 pub const QUALITY_STATUSES: [&str; 3] = ["complete_for_scope", "partial", "unavailable"];
-/// Channel status vocabulary including not-applicable.
-///
-/// Evidence channels validate against [`QUALITY_STATUSES`] (a
-/// not-applicable channel carries no evidence); terminal
-/// readings accept the full four and settle only on complete.
-pub const CHANNEL_STATUSES: [&str; 4] = [
-    "complete_for_scope",
-    "partial",
-    "unavailable",
-    "not_applicable",
-];
 /// Frozen envelope measurement labels.
 pub const MEASUREMENTS: [&str; 3] = ["observed", "derived", "estimated"];
 /// Frozen envelope correlation labels.
@@ -317,11 +244,6 @@ pub fn split_capability_items(want: &str) -> Result<Vec<String>, CapShapeError> 
         items.push(item.to_string());
     }
     Ok(items)
-}
-
-/// True for a planned exposure source identifier.
-pub fn is_exposure_source(value: &str) -> bool {
-    is_one_of(value, &EXPOSURE_SOURCES)
 }
 
 /// True for the hookless scanners whose meaning does not depend on
@@ -386,11 +308,10 @@ fn is_id_rest(byte: u8) -> bool {
 }
 
 /// True for a bounded printable identifier: 1..=64 ASCII
-/// identifier bytes. The policy reader and the model gate
-/// share this; neither re-implements it.
+/// identifier bytes.
 pub fn is_id(text: &str) -> bool {
     !text.is_empty()
-        && text.len() <= POLICY_MAX_ID_LEN
+        && text.len() <= SHORT_ID_LEN
         && text.bytes().all(|b| (0x21..=0x7E).contains(&b))
 }
 
@@ -402,44 +323,6 @@ pub fn is_opaque_id(value: &str) -> bool {
         return false;
     }
     raw[1..].iter().all(|byte| is_id_rest(*byte))
-}
-
-/// Longest applied-exception reference: two [`POLICY_MAX_ID_LEN`]
-/// halves joined by one colon.
-pub const EXCEPTION_REF_MAX_LEN: usize = 2 * POLICY_MAX_ID_LEN + 1;
-
-/// True for an applied-exception reference: `rule:exception` with
-/// exactly one colon joining two colon-free opaque identifiers of
-/// at most [`POLICY_MAX_ID_LEN`] bytes each. The evaluator emits
-/// this shape; the reader refuses non-opaque rule and exception
-/// ids so an accepted policy can never produce a reference that
-/// fails here.
-pub fn is_exception_ref(value: &str) -> bool {
-    let raw = value.as_bytes();
-    if raw.is_empty() || raw.len() > EXCEPTION_REF_MAX_LEN {
-        return false;
-    }
-    let mut parts = value.split(':');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(rule), Some(exc), None) => {
-            !rule.is_empty()
-                && !exc.is_empty()
-                && rule.len() <= POLICY_MAX_ID_LEN
-                && exc.len() <= POLICY_MAX_ID_LEN
-                && is_opaque_id(rule)
-                && is_opaque_id(exc)
-        }
-        _ => false,
-    }
-}
-
-/// True for bounded human-readable text: no ASCII control characters,
-/// length within `1..=limit`.
-pub fn is_bounded_text(value: &str, limit: usize) -> bool {
-    if value.is_empty() || value.len() > limit {
-        return false;
-    }
-    !value.bytes().any(|byte| byte.is_ascii_control())
 }
 
 fn check_id(field: &str, value: &str) -> Result<(), ExposureError> {
@@ -991,96 +874,6 @@ impl BaselineSample {
     }
 }
 
-/// One authored-rule evaluation outcome.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PolicyResult {
-    /// Stable authored rule identifier.
-    pub rule_id: String,
-    /// Scope the rule was evaluated against.
-    pub scope_id: String,
-    /// Frozen policy result.
-    pub result: String,
-    /// Evidence supporting this result.
-    pub evidence_ids: Vec<String>,
-    /// Required sources without usable evidence (absent from
-    /// the capture, or present but unusable).
-    pub missing_sources: Vec<String>,
-    /// Sources the rule reasons over that lack complete detail
-    /// evidence (present but lossy, never absent).
-    pub detail_gaps: Vec<String>,
-    /// Bounded exceptions that applied, each a `rule:exception`
-    /// reference ([`is_exception_ref`]).
-    pub exceptions_applied: Vec<String>,
-    /// Clock domain of the temporal evaluation.
-    pub clock_domain: String,
-    /// Human-readable rule and outcome explanation.
-    pub reason: String,
-}
-
-impl PolicyResult {
-    /// A valid conforming rule evaluation.
-    #[cfg(feature = "test-door")]
-    pub fn example() -> Self {
-        Self {
-            rule_id: "no-unexpected-queue".to_string(),
-            scope_id: "virtio-queues".to_string(),
-            result: "conforms".to_string(),
-            evidence_ids: vec!["ev-1".to_string()],
-            missing_sources: Vec::new(),
-            detail_gaps: Vec::new(),
-            exceptions_applied: Vec::new(),
-            clock_domain: "guest_monotonic_active".to_string(),
-            reason: "No unexpected queue appeared; next check the queue ledger.".to_string(),
-        }
-    }
-
-    /// Check frozen fields closed and identifiers bounded.
-    pub fn validate(&self) -> Result<(), ExposureError> {
-        if !is_opaque_id(&self.rule_id) || self.rule_id.len() > POLICY_MAX_ID_LEN {
-            return Err(ExposureError::new("rule_id", "invalid identifier"));
-        }
-        check_id("scope_id", &self.scope_id)?;
-        check_closed("result", &self.result, &POLICY_RESULTS)?;
-        if self.evidence_ids.len() > POLICY_RESULT_MAX_ITEMS {
-            return Err(ExposureError::new("evidence_ids", "too many handles"));
-        }
-        for handle in &self.evidence_ids {
-            check_id("evidence_ids", handle)?;
-        }
-        if self.missing_sources.len() > POLICY_RESULT_MAX_ITEMS {
-            return Err(ExposureError::new("missing_sources", "too many sources"));
-        }
-        for source in &self.missing_sources {
-            check_closed("missing_sources", source, &EXPOSURE_SOURCES)?;
-        }
-        if self.detail_gaps.len() > POLICY_RESULT_MAX_ITEMS {
-            return Err(ExposureError::new("detail_gaps", "too many sources"));
-        }
-        for source in &self.detail_gaps {
-            check_closed("detail_gaps", source, &EXPOSURE_SOURCES)?;
-        }
-        if self.exceptions_applied.len() > POLICY_RESULT_MAX_ITEMS {
-            return Err(ExposureError::new(
-                "exceptions_applied",
-                "too many references",
-            ));
-        }
-        for handle in &self.exceptions_applied {
-            if !is_exception_ref(handle) {
-                return Err(ExposureError::new(
-                    "exceptions_applied",
-                    "invalid reference",
-                ));
-            }
-        }
-        check_closed("clock_domain", &self.clock_domain, &CLOCK_DOMAINS)?;
-        if !is_bounded_text(&self.reason, POLICY_REASON_MAX_BYTES) {
-            return Err(ExposureError::new("reason", "invalid text"));
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,18 +885,9 @@ mod tests {
         assert!(!is_exposure_version("0.3.3"));
         assert!(!is_exposure_version("0.1.7"));
         assert_eq!(EXPOSURE_EVENT_VERSION, "0.3.0");
-        assert_eq!(EXPOSURE_POLICY_VERSION, "0.2.0");
         assert_eq!(MAX_VISITED, 4_294_967_296);
         assert_eq!(MAX_RETURNED, 4_294_967_296);
-        assert_eq!(POLICY_MAX_BYTES, 1_048_576);
-        assert_eq!(POLICY_MAX_RULES, 1024);
-        assert_eq!(POLICY_MAX_SOURCES, 1024);
-        assert_eq!(POLICY_MAX_ROLE_BINDINGS, 1024);
-        assert_eq!(POLICY_MAX_EXCEPTIONS_PER_RULE, 64);
-        assert_eq!(POLICY_MAX_EXCEPTION_VALUES, 64);
-        assert_eq!(POLICY_MAX_ID_LEN, 64);
-        assert_eq!(POLICY_REASON_MAX_BYTES, 1024);
-        assert_eq!(POLICY_RESULT_MAX_ITEMS, 4096);
+        assert_eq!(SHORT_ID_LEN, 64);
         assert_eq!(
             CHANNELS,
             ["detail", "aggregate", "identity", "baseline", "terminal"]
@@ -1115,37 +899,11 @@ mod tests {
     }
 
     #[test]
-    fn exception_refs_join_two_opaque_ids() {
-        assert!(is_exception_ref("no-unexpected-queue:admitted-device-path"));
-        assert!(is_exception_ref("a:b"));
-        assert!(!is_exception_ref("no-colon"));
-        assert!(!is_exception_ref("a:b:c"));
-        assert!(!is_exception_ref(":b"));
-        assert!(!is_exception_ref("a:"));
-        assert!(!is_exception_ref(":"));
-        assert!(!is_exception_ref(""));
-        assert!(!is_exception_ref("a b:c"));
-        let long = "a".repeat(65);
-        assert!(!is_exception_ref(&format!("{long}:b")));
-        assert!(!is_exception_ref(&format!("a:{long}")));
-        let max = "a".repeat(64);
-        assert!(is_exception_ref(&format!("{max}:{max}")));
-        assert_eq!(EXCEPTION_REF_MAX_LEN, 129);
-        let mut result = PolicyResult::example();
-        result.exceptions_applied = vec!["rule-1:exc-9".to_string()];
-        assert!(result.validate().is_ok());
-        result.exceptions_applied = vec!["rule-1".to_string()];
-        assert!(result.validate().is_err());
-        result.exceptions_applied = vec!["rule-1:exc-9:extra".to_string()];
-        assert!(result.validate().is_err());
-    }
-
-    #[test]
     fn frozen_vocabularies_pin_closed_lists() {
         for value in EXPOSURE_SOURCES {
-            assert!(is_exposure_source(value));
+            assert!(source_capability(value).is_some());
         }
-        assert!(!is_exposure_source("conversion-results"));
+        assert!(source_capability("conversion-results").is_none());
         for value in MEASUREMENTS {
             assert!(is_measurement(value));
         }
@@ -1166,15 +924,15 @@ mod tests {
 
     #[test]
     fn capability_families_partition_all() {
-        // The two families partition every catalog id.
-        for id in ALL_CAPABILITIES {
+        // The two families never share an id.
+        for id in ORDINARY_CAPABILITIES
+            .iter()
+            .chain(PLANNED_CAPABILITIES.iter())
+        {
             let kinds = [is_ordinary_capability(id), is_planned_capability(id)];
             assert_eq!(kinds.iter().filter(|kind| **kind).count(), 1, "id {id}");
         }
         assert!(ORDINARY_CAPABILITIES.contains(&DEFAULT_CAPABILITY));
-        let mut all: Vec<&str> = ORDINARY_CAPABILITIES.to_vec();
-        all.extend(PLANNED_CAPABILITIES.iter());
-        assert_eq!(ALL_CAPABILITIES.to_vec(), all);
     }
 
     #[test]
@@ -1215,7 +973,7 @@ mod tests {
         // The frozen catalog is the documented source for
         // capability ids; the model lists must match it by
         // kind, in order, with the frozen statuses.
-        use crate::platform::policy_reader::{Json, parse_json};
+        use crate::platform::strict_json::{Json, parse_json};
         let catalog = include_str!("../../profiles/exposure/catalog.json");
         let parsed = parse_json(catalog).expect("catalog parses");
         let Json::Obj(top) = parsed else {
@@ -1287,20 +1045,6 @@ mod tests {
         assert!(!is_opaque_id(".lead"));
         assert!(!is_opaque_id("has space"));
         assert!(!is_opaque_id(&"a".repeat(129)));
-        assert!(is_bounded_text("next: check the ledger.", 1024));
-        assert!(!is_bounded_text("", 1024));
-        assert!(!is_bounded_text("has\nnewline", 1024));
-        // The bound counts bytes: 512 two-byte characters fit
-        // 1024 bytes exactly, 513 exceed it even though both are
-        // under 1024 characters (the schema's maxLength counts
-        // characters, so the schema cannot express this bound).
-        assert!(is_bounded_text(&"é".repeat(512), 1024));
-        assert!(!is_bounded_text(&"é".repeat(513), 1024));
-        let wide = PolicyResult {
-            reason: "é".repeat(513),
-            ..PolicyResult::example()
-        };
-        assert!(wide.validate().is_err());
     }
 
     #[test]
@@ -1356,7 +1100,7 @@ mod tests {
         assert_eq!(example.reason, "adapter-unimplemented");
         example.validate().unwrap();
         for (source, capability) in SOURCE_CAPABILITIES {
-            assert!(is_exposure_source(source));
+            assert!(EXPOSURE_SOURCES.contains(&source));
             assert!(PLANNED_CAPABILITIES.contains(&capability));
             assert_eq!(source_capability(source), Some(capability));
             let mut owned = CoverageSource::example();
@@ -1365,21 +1109,6 @@ mod tests {
             owned.validate().unwrap();
         }
         assert_eq!(source_capability("unknown-source"), None);
-        assert_eq!(
-            capability_sources("census"),
-            ["sharing-census", "direct-map-census"]
-        );
-        assert!(capability_sources("unknown-capability").is_empty());
-        let oversized = PolicyResult {
-            evidence_ids: vec!["ev-1".to_string(); POLICY_RESULT_MAX_ITEMS + 1],
-            ..PolicyResult::example()
-        };
-        assert!(oversized.validate().is_err());
-        let bounded = PolicyResult {
-            evidence_ids: vec!["ev-1".to_string(); POLICY_RESULT_MAX_ITEMS],
-            ..PolicyResult::example()
-        };
-        bounded.validate().unwrap();
         let mut mixed = CoverageSource::example();
         mixed.capability = "dma-paths".to_string();
         assert!(mixed.validate().is_err());
@@ -1395,24 +1124,6 @@ mod tests {
             assert_eq!(channel.loss, None);
         }
         example.validate().unwrap();
-    }
-
-    #[test]
-    fn missing_sources_name_catalog_entries() {
-        let mut result = PolicyResult::example();
-        result.missing_sources = vec!["sharing-census".to_string()];
-        result.validate().unwrap();
-        result.missing_sources = vec!["unknown-source".to_string()];
-        assert!(result.validate().is_err());
-    }
-
-    #[test]
-    fn detail_gaps_name_catalog_entries() {
-        let mut result = PolicyResult::example();
-        result.detail_gaps = vec!["dma-virtio-paths".to_string()];
-        result.validate().unwrap();
-        result.detail_gaps = vec!["unknown-source".to_string()];
-        assert!(result.validate().is_err());
     }
 
     #[test]

@@ -8,20 +8,14 @@
 pub mod attempts;
 pub(crate) mod changes;
 pub mod diagnostics;
-pub(crate) mod distribution;
 pub mod engine;
 #[allow(dead_code)] // tests reach parts of it that the program does not
 pub mod exposure_compare;
 pub mod exposure_context;
 pub mod exposure_mappings;
-#[allow(dead_code)] // tests reach parts of it that the program does not
-pub mod exposure_policy;
-#[allow(dead_code)] // tests reach parts of it that the program does not
-pub mod exposure_quality;
 pub(crate) mod exposure_timeline;
 pub(crate) mod first_run;
 pub(crate) mod gaps;
-pub(crate) mod lifetime_timing;
 pub mod mappings;
 pub mod metrics;
 pub(crate) mod pool_windows;

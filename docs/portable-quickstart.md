@@ -93,7 +93,7 @@ Follow [First run on an unfamiliar guest](first-run.md)
 for a useful local report. This does not require a reference, provider connection or guest attestation.
 
 The [offline tour](observations-quick-tour.md) walks through real copy
-activity, a synthetic memory conversion failure and a policy check.
+activity, a synthetic comparison and a limit on the JSON report.
 To start with the smallest example, replay the attempt-only capture.
 
 ```sh
@@ -109,8 +109,6 @@ Show a compact replay of the lifecycle and copy example:
 The first report replays a real attempt-only capture and shows
 30 attempts with zero recorded detail loss and verified integrity. A replay says
 nothing about whether this machine can record.
-The policies in `examples/policies` can be checked against a capture that holds
-what they ask for; a missing input is not a pass.
 
 The bundled `bpf/` files are for inspection. MemVeil loads its own embedded
 objects without them. The reference profile directory is located relative to

@@ -60,7 +60,7 @@ BuildRequires: python3
 MemVeil helps investigate which I/O paths a Linux guest uses to
 share memory, how long mappings last and how much data the CPU
 copies through SWIOTLB bounce buffers. Record metadata with eBPF,
-replay captures offline and check observations against a policy.
+replay captures offline.
 
 Start with: sudo memveil shared. It shows what memory the host can
 read. The total needs an AMD SEV-SNP guest that is not on Hyper-V.

@@ -282,7 +282,7 @@ VERSION_TOML = (
      ("package", "version")),
     ("Cargo.toml",
      ("dev-dependencies", "memveil", "version")),
-    ("Cargo.toml",
+    ("crates/package-tests/Cargo.toml",
      ("dev-dependencies", "memveil-release-entry", "version")),
     ("Cargo.toml",
      ("dev-dependencies", "memveil-remap-flags", "version")),

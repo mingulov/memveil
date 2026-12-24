@@ -481,31 +481,11 @@ fn cross_cpu_rewound_sequence_releases_through_replay() {
         String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
         "replay verifies"
     );
-    let latency = std::process::Command::new(bin())
-        .args(["report", "--strict", "--format", "conversion-timing"])
-        .arg(&out)
-        .output()
-        .expect("run conversion timing report");
-    assert_eq!(latency.status.code(), Some(0), "{:?}", latency.stderr);
-    let body = String::from_utf8_lossy(&latency.stdout);
-    assert!(body.contains("\"kind\":\"conversion-timing\""));
-    assert!(body.contains("\"object_lifetimes\":"));
-    assert!(body.contains("\"min_ns\":\"50\",\"max_ns\":\"50\""));
-    assert!(body.contains("\"min_ns\":\"40\",\"max_ns\":\"40\""));
-    assert!(body.contains("\"unknown_entry\":\"0\""));
-    assert!(
-        body.contains(r#""paired_callback_gap":{"status":"retained-scope","samples":"1""#),
-        "retained pair stays qualified under the lifetime source profile: {body}"
-    );
-    assert!(body.contains(
-        r#""boundary":"share-return-to-restore-entry","gap_ns":{"min_ns":"10","max_ns":"10""#
-    ));
-    assert!(!body.contains("lt-7"));
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
 #[test]
-fn verified_single_callbacks_report_distances_to_source_boundaries_through_replay() {
+fn verified_single_callbacks_keep_their_places_in_the_source_window() {
     let early_share = Lifetime {
         transition: MV_LT_CREATED,
         dir: MV_LT_DIR_SHARE,
@@ -571,26 +551,10 @@ fn verified_single_callbacks_report_distances_to_source_boundaries_through_repla
         .map(|ev| ev.fact)
         .collect();
     assert_eq!(facts.len(), 4);
-    // These are elapsed positions in the declared source window. No
-    // unobserved callback position or wrapper length enters the oracle.
+    // Elapsed positions in the declared source window.
     let early = source.window_end_ns - facts[0].observed_end;
     let late = source.window_end_ns - facts[1].observed_end;
-    let leading = facts[2].observed_start - source.window_start_ns;
     assert_eq!(early - late, 200);
-    let replay = std::process::Command::new(bin())
-        .args(["report", "--strict", "--format", "conversion-timing"])
-        .arg(&out)
-        .output()
-        .unwrap();
-    assert_eq!(replay.status.code(), Some(0), "{:?}", replay.stderr);
-    let body = String::from_utf8_lossy(&replay.stdout);
-    let (_, gap) = body.split_once(r#""paired_callback_gap":"#).unwrap();
-    assert!(gap.contains(
-        r#""status":"retained-scope","samples":"0","missing_share":"1","missing_restore":"3""#
-    ));
-    assert!(gap.contains(&format!(
-        r#""unpaired_boundary_distances_ns":{{"source_start_to_restore_entry":{{"samples":"1","min_ns":"{leading}","max_ns":"{leading}"}},"share_return_to_source_end":{{"samples":"2","min_ns":"{late}","max_ns":"{early}"}}}}"#
-    )), "must measure only eligible positions inside the source window: {gap}");
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
@@ -645,19 +609,6 @@ fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
     assert!(
         String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
         "replay verifies"
-    );
-    let latency = std::process::Command::new(bin())
-        .args(["report", "--format", "conversion-timing"])
-        .arg(&out)
-        .output()
-        .expect("run conversion timing report");
-    assert_eq!(latency.status.code(), Some(0), "{:?}", latency.stderr);
-    let body = String::from_utf8_lossy(&latency.stdout);
-    let gap = body.split_once(r#""paired_callback_gap":"#).unwrap().1;
-    assert!(gap.contains(r#""status":"retained-scope","samples":"0""#));
-    assert!(gap.contains(r#""ambiguous":"1""#));
-    assert!(
-        gap.contains(r#""share_return_to_source_end":{"samples":"0","min_ns":null,"max_ns":null}"#)
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
@@ -752,18 +703,6 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
             && !rows[1].contains("[0,")),
         "both reports must keep the known pair of boundaries but label the unknown entry: {rows:?}"
     );
-    let latency = std::process::Command::new(bin())
-        .args(["report", "--format", "conversion-timing"])
-        .arg(&out)
-        .output()
-        .expect("run conversion timing report");
-    assert_eq!(latency.status.code(), Some(0), "{:?}", latency.stderr);
-    let body = String::from_utf8_lossy(&latency.stdout);
-    assert!(body.contains("\"kind\":\"conversion-timing\""));
-    assert!(body.contains("\"object_lifetimes\":"));
-    assert!(body.contains("\"min_ns\":\"50\",\"max_ns\":\"50\""));
-    assert!(body.contains("\"unknown_entry\":\"1\""));
-    assert!(!body.contains("\"min_ns\":\"200\""));
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
@@ -2931,7 +2870,6 @@ fn planted_page_number_never_leaves_memory() {
             &["text"][..],
             &["json"],
             &["markdown"],
-            &["conversion-timing"],
             &["text", "--assessment"],
             &["json", "--assessment"],
         ] {
@@ -2949,7 +2887,7 @@ fn planted_page_number_never_leaves_memory() {
             }
         }
     }
-    assert_eq!(read, 6);
+    assert_eq!(read, 5);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
