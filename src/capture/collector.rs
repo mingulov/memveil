@@ -15709,10 +15709,12 @@ mod tests {
                 ],
             ),
         ];
-        // The readiness checkpoint has no line yet, a later one has.
-        for ((selected, version, sources), lines) in
-            cases.into_iter().flat_map(|case| [(case, 0u64), (case, 1)])
-        {
+        // The readiness checkpoint has no line yet, a later one has. The
+        // third form also has a fact of the first source.
+        for ((selected, version, sources), lines) in cases.into_iter().flat_map(|case| {
+            let most = if case.2.is_empty() { 1 } else { 2 };
+            (0..=most).map(move |lines| (case, lines as u64))
+        }) {
             let what = format!("{selected}, {lines} lines");
             let tmp = TestDir::create("memveil-killed").expect("mkdtemp");
             let path = format!("{}/cap", tmp.as_str());
@@ -15782,12 +15784,21 @@ mod tests {
             }
             let mut writer = ScriptWriter::new();
             assert!(writer.create(&path, 1 << 20).ok);
-            if lines == 1 {
+            if lines > 0 {
                 let mut clock = ScriptClock::new();
                 clock.add(500);
                 let (sample, ts) = collector.sample_pool_now(&mut clock);
                 let line = collector.pool_sample_event(&sample, ts).expect("line");
                 assert_eq!(collector.persist_pool_mid(&mut writer, line, ts), "");
+            }
+            if lines == 2 {
+                let mut fact = crate::model::exposure::ExposureFact::example("ev-1", sources[0], 1);
+                (fact.observed_start, fact.observed_end) = (500, 600);
+                let line = collector.fact_event(&fact, 600, "context:snapshot", "snapshot");
+                let line = line.expect("fact line");
+                assert!(writer.append(&line).ok, "{what}");
+                collector.account_line(&line, "exposure_fact");
+                collector.max_persisted_ts = 600;
             }
             assert_eq!(collector.checkpoint(&mut writer, 1000), "", "{what}");
 
@@ -15820,6 +15831,8 @@ mod tests {
             let session = parse_session(&saved).expect("parses");
             let label = crate::model::encode::session_schema_version(&session);
             assert_eq!(label, version, "{what}");
+            // Only a finished recording has compared the calls.
+            assert_eq!(session.exposure.sharing, None, "{what}");
             let rows = &session.exposure.sources;
             let ids: Vec<&str> = rows.iter().map(|row| row.source_id.as_str()).collect();
             assert_eq!(ids, sources, "{what}");

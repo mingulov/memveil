@@ -79,6 +79,13 @@ def fail(msg):
     sys.exit(1)
 
 
+def shipped_profiles(km, binary):
+    try:
+        return km.shipped_profiles(binary)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        fail("shipped profiles unreadable: %r" % exc)
+
+
 def sh(args, **kw):
     return subprocess.run(args, capture_output=True, text=True, **kw)
 
@@ -263,7 +270,7 @@ def record_artifacts(km, out, mv, mode, tools):
                                  "sha256": km.sha_file(mv)},
          "dpkg_version": dpkg_version, "bpf": bpf,
          "bpf_paths": paths,
-         "profiles": km.shipped_profiles(mv),
+         "profiles": shipped_profiles(km, mv),
          "bpftrace": first_line(bpftrace),
          "bpftool": first_line(bpftool),
          "bpftrace_path": tools["bpftrace"],

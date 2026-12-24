@@ -988,6 +988,15 @@ mod tests {
         let snp = || open("gate/cc-snp-denied-node");
         assert_eq!(detect_environment(&snp()).guest.tech, "unknown");
         assert_eq!(root_line(&snp()).as_deref(), total);
+        // As on AWS: the kernel shows the level, the CPU no SEV flag.
+        let mut level = open("gate/cc-snp-vmpl");
+        level.denied.push("/dev/sev-guest".into());
+        assert_eq!(root_line(&level).as_deref(), total);
+        // An identified guest needs no other evidence of this run.
+        let mut screen = Screen::default();
+        let snp_known = known("sev_snp", "kernel_reported");
+        add_run(&mut screen, None, User::Other, &snp_known);
+        assert!(text(&screen).contains("The shared total needs root: sudo memveil shared"));
         // A closed directory does not show whether the node is there.
         let mut closed = snp();
         closed.denied = vec!["/dev".into(), "/dev/sev-guest".into()];

@@ -6248,6 +6248,17 @@ mod tests {
             assert_eq!(cap.status, "unavailable");
             assert_eq!(cap.reason_code, "no-bpf-privilege");
         }
+        // Root settles that, also under a profile that covers the request.
+        let mut named = opts.clone();
+        named.capabilities = "attempt-trace".to_string();
+        named.profile = drep.profile_id.clone();
+        named.has_profile = true;
+        let drep = assess_doctor(&named);
+        assert!(drep.has_profile && !drep.profile_lacks);
+        assert_eq!(drep.caps[0].reason_code, "no-bpf-privilege");
+        let text = render_doctor_text2(&drep);
+        let next = text.lines().last().unwrap_or_default();
+        assert!(next.starts_with("next: sudo ") && next.ends_with(" shared"));
         let mopts = doctor2_opts(
             gate_fixture("memcg-v1"),
             profiles_dir.clone(),

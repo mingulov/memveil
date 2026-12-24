@@ -3732,6 +3732,46 @@ mod tests {
         assert_eq!(r.message, "type t: 2 definitions disagree");
     }
 
+    /// BTF of two structs `t` with a 32-bit member `m` at these bit offsets.
+    fn two_structs(offsets: [u32; 2]) -> Vec<u8> {
+        let mut types: Vec<u32> = vec![5, 1 << 24, 4, 32];
+        for at in offsets {
+            // STRUCT t with one member: name, type 1, bit offset.
+            types.extend([1, 4 << 24 | 1, 8, 3, 1, at]);
+        }
+        let types: Vec<u8> = types.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let strings = b"\0t\0m\0int\0";
+        let mut blob = vec![0x9F, 0xEB, 1, 0];
+        for word in [24, 0, types.len(), types.len(), strings.len()] {
+            blob.extend_from_slice(&(word as u32).to_le_bytes());
+        }
+        blob.extend(types);
+        blob.extend_from_slice(strings);
+        blob
+    }
+
+    #[test]
+    fn a_member_with_two_places_is_refused() {
+        use super::{MemberNeed, OffsetRefusal, resolve_member};
+        let need = MemberNeed {
+            aggregate: "t",
+            member: "m",
+            bits: 32,
+        };
+        let get = |offsets| resolve_member(&two_structs(offsets), "probe", &need, |_| true);
+        assert_eq!(get([32, 32]), Ok(4));
+        assert_eq!(
+            get([0, 32]),
+            Err(OffsetRefusal {
+                unknown: false,
+                reason: "probe offsets unavailable: t.m ambiguous".to_string(),
+            })
+        );
+        let raw = resolve_btf_member(&two_structs([0, 32]), "t", "m");
+        assert!(raw.ambiguous && !raw.ok);
+        assert_eq!(raw.message, "struct t: 2 definitions disagree on m");
+    }
+
     #[test]
     fn embedded_copy_bytes_stay_fail_closed() {
         // Retarget seam: whatever the embedded copy ELF holds

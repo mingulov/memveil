@@ -26,9 +26,8 @@ use crate::model::exposure::{
     is_correlation, is_exposure_version, is_measurement, is_opaque_id,
 };
 use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
-use crate::model::journal::JOURNAL_SCHEMA_VERSION;
 use crate::model::session::{
-    SESSION_SCHEMA_VERSION_WORKLOAD, is_sealed_snapshot_version, parse_session,
+    SESSION_SCHEMA_VERSION_WORKLOAD, has_commitment, is_sealed_snapshot_version, parse_session,
 };
 use crate::model::validate::COMMITMENT_MISSING;
 use crate::platform::hash::{Sha256, sha256_hex};
@@ -51,9 +50,8 @@ enum SealContract {
     Exposure,
 }
 
-// Session versions selecting the ordinary line contract are owned by
-// the session model (is_sealed_snapshot_version), not repeated here.
-/// Exposure line version: the only version under the exposure contract.
+/// The line version of every event in a session with exposure sources.
+/// All other lines this verifier takes have `EVENT_SCHEMA_VERSION`.
 const EXPOSURE_LINE_VERSION: &str = "0.3.0";
 
 /// Schema length bounds for the three free source strings.
@@ -2871,7 +2869,7 @@ fn verify_session_lines(
     // invalid input, never a fallback to v1 trust. A journal-only
     // session has none and no line contract: it never verifies here.
     if find_field(capture, "commitment").is_none() {
-        if sealed_str(session, "schema_version") != Some(JOURNAL_SCHEMA_VERSION) {
+        if sealed_str(session, "schema_version").is_none_or(has_commitment) {
             return Err(SealError::new("commitment", COMMITMENT_MISSING));
         }
     } else {
@@ -6881,20 +6879,26 @@ mod tests {
     }
 
     #[test]
-    fn seal_gates_copy_extras_on_line_version() {
-        let extras = FieldValue::Object(vec![
-            ("operation_id", FieldValue::Text("op-1")),
-            ("mapping_id", FieldValue::Text("m-1")),
-            ("direction", FieldValue::Text("original_to_bounce")),
-            ("bytes", FieldValue::UInt(512)),
-            ("pool_private", FieldValue::Bool(true)),
-            ("offset_past_allocation", FieldValue::Bool(true)),
-        ]);
-        for (version, expect) in [("0.1.1", false), ("0.1.2", true)] {
-            let line = versioned_line(0, version, "copy", probe_source(), extras.clone(), None);
+    fn seal_takes_only_the_known_copy_extras_and_the_current_line_version() {
+        let copy = |extra: &'static str| {
+            FieldValue::Object(vec![
+                ("operation_id", FieldValue::Text("op-1")),
+                ("mapping_id", FieldValue::Text("m-1")),
+                ("direction", FieldValue::Text("original_to_bounce")),
+                ("bytes", FieldValue::UInt(512)),
+                ("pool_private", FieldValue::Bool(true)),
+                (extra, FieldValue::Bool(true)),
+            ])
+        };
+        for (version, extra, expect) in [
+            (EVENT_SCHEMA_VERSION, "offset_past_allocation", true),
+            (EVENT_SCHEMA_VERSION, "offset_past_everything", false),
+            ("0.1.1", "offset_past_allocation", false),
+        ] {
+            let line = versioned_line(0, version, "copy", probe_source(), copy(extra), None);
             let snapshot = sealed_legacy_snapshot(std::slice::from_ref(&line), &[("copy", 1)]);
             let report = verify_committed(&snapshot).expect("probe parses");
-            assert_eq!(report.verified, expect, "copy extras under {version}");
+            assert_eq!(report.verified, expect, "{extra} under {version}");
         }
     }
 

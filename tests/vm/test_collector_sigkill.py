@@ -15,7 +15,7 @@ the result is then PARTIAL (exit 4) and names the cases not run.
 Unarmed (default): runs the offline self-test, which drives the exact
 guest flow against a mock collector and mock report, plus negative
 controls proving each verdict can fail. No VM, product binary, or
-privilege needed.
+privilege needed. The gate itself did not run, so this exits 77 (skip).
 """
 import argparse
 import copy
@@ -940,8 +940,13 @@ class SigkillSelfTests(unittest.TestCase):
 
 def main():
     if os.environ.get(ARMED_VAR) != '1':
-        unittest.main(argv=[sys.argv[0]] + sys.argv[1:], verbosity=2)
-        return 0
+        result = unittest.main(argv=[sys.argv[0]] + sys.argv[1:],
+                               verbosity=2, exit=False).result
+        if not result.wasSuccessful():
+            return 1
+        print('collector-sigkill: SKIP: only the self-test ran; '
+              'the gate needs %s=1 and guest inputs' % ARMED_VAR)
+        return 77
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('binary', 'object', 'profile', 'out'):
         parser.add_argument('--' + name, type=Path, required=True)

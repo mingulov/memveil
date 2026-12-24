@@ -3952,7 +3952,8 @@ fn usable_source_without_a_matching_profile_blocks() {
 /// with no record, an admitted record or an object that conforms.
 #[test]
 fn absent_source_never_passes_any_rule_kind() {
-    let kinds: [(&[(&str, &str)], bool); 8] = [
+    let kinds: [(&[(&str, &str)], bool); 9] = [
+        (&[("clock_domain", CLOCK)], false),
         (&[("source_id", "sharing-census")], false),
         (&[("capability", "census")], false),
         (
@@ -3969,6 +3970,17 @@ fn absent_source_never_passes_any_rule_kind() {
         ),
     ];
     for (selector, obligation) in kinds {
+        // The same rule passes once that source is here too.
+        let mut policy = rule_policy(selector, obligation);
+        bind_all(&mut policy);
+        let rows = EXPOSURE_SOURCES.map(|source| (source, true, true));
+        let input = EvalInput {
+            scope: scope_bundle_detail(true, true, &rows),
+            facts: vec![],
+            objects: vec![object("tok-1", "released")],
+        };
+        let out = evaluate(&policy, &input).expect("evaluate");
+        assert_eq!(only(&out.results).result, "conforms", "{selector:?}");
         // Every other source is complete and bound, so the absent
         // one is the only thing between the rule and a pass.
         for row in [false, true] {

@@ -3178,9 +3178,23 @@ mod tests {
 
     #[test]
     fn unreadable_start_count_leaves_no_base() {
-        let mut slot = ChannelSlot::new();
+        let mut kernel = AyaKernel::new(
+            elf_fixture("ok.o"),
+            "mv_attempts",
+            "mv_swiotlb_attempt",
+            "swiotlb",
+            "swiotlb_bounced",
+        );
+        assert!(kernel.open_session().ok);
+        let slot = &mut kernel.ch0;
+        // Open, so that the read reaches the program, which is not there.
         slot.progs = vec![1 << 30];
         slot.progs_known = true;
+        assert_eq!(
+            slot.raw_names_misses(),
+            Err(prog_info(1 << 30).message),
+            "the read must fail at the program"
+        );
         slot.base_misses = Some(vec![0]);
         slot.read_base_misses();
         assert_eq!(slot.base_misses, None);
@@ -3188,6 +3202,7 @@ mod tests {
             misses_since(&[3], slot.base_misses.as_deref()),
             Err("no miss counts from the start".to_string())
         );
+        let _ = kernel.close();
     }
 
     #[test]
