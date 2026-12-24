@@ -154,6 +154,19 @@ def test_archive_headers_are_pinned(tmp_path, headers, why):
         km.parse_lock(str(path))
 
 
+@pytest.mark.parametrize("reason", ["", None, 5])
+def test_kept_because_needs_a_reason(tmp_path, reason):
+    path = tmp_path / "kernels.lock.json"
+    entry = _lock_entry()
+    entry["source"]["kept_because"] = "last release of a finished series"
+    path.write_text(json.dumps(_lock_doc([entry])))
+    km.parse_lock(str(path))
+    entry["source"]["kept_because"] = reason
+    path.write_text(json.dumps(_lock_doc([entry])))
+    with pytest.raises(km.LockError, match="bad kept_because"):
+        km.parse_lock(str(path))
+
+
 def test_parse_rejects_bad_schema(tmp_path):
     doc = _lock_doc()
     doc["schema"] = "memveil-kernel-matrix/1"
@@ -714,6 +727,64 @@ def test_lock_has_every_matrix_row():
         "7.0.14-lockdown", "7.1", "7.2", "7.3.0",
         "7.3.0-nodyn", "7.3", "7.4", "debian13",
     }
+
+
+def _archive_drops(kernels):
+    """Archive rows that the archive will delete, without a reason.
+
+    It keeps x.y.0, the multiples of 5 and the last ten of a
+    series; x.y.0 is tagged vX.Y.
+    """
+    out = []
+    for row in kernels:
+        source = row["source"]
+        if source["kind"] != "archive" or "kept_because" in source:
+            continue
+        parts = source["vng_version"].split(".")
+        if "-rc" in parts[-1] or (len(parts) == 3 and int(parts[2]) % 5):
+            out.append(row["id"])
+    return out
+
+
+def test_archive_rows_stay_in_the_archive():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "kernels.lock.json")
+    doc = km.parse_lock(path)
+    assert _archive_drops(doc["kernels"]) == [], (
+        "the archive will delete these: take x.y.0 or a multiple of 5, "
+        "or say why in kept_because (see the note of the lock)")
+    assert "multiples of 5" in doc["note"]
+
+
+@pytest.mark.parametrize("tag,drops", [
+    ("v6.12", False), ("v6.12.120", False), ("v7.5.5", False),
+    ("v6.12.114", True), ("v6.18.58", True), ("v7.5-rc3", True),
+])
+def test_a_version_that_will_be_deleted_is_found(tag, drops):
+    row = {"id": "x", "source": {"kind": "archive", "vng_version": tag}}
+    assert _archive_drops([row]) == (["x"] if drops else [])
+    row["source"]["kept_because"] = "last release of a finished series"
+    assert _archive_drops([row]) == []
+
+
+def test_ci_uses_only_kernels_that_stay():
+    """A living series drops its kernels: CI must not need one."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    with open(os.path.join(root, ".github", "workflows",
+                           "rust.yml")) as handle:
+        runs = re.findall(r"tools/vm-probe-load (.*)", handle.read())
+    assert runs
+    ids = {word for run in runs for word in run.split()
+           if re.fullmatch(r"\d+\.\d+(\.\d+)?", word)}
+    assert ids
+    ids |= set(_load_tool("vm-numbers").DEFAULT_ROWS)
+    with open(os.path.join(root, "tests", "vm",
+                           "kernels.lock.json")) as handle:
+        rows = {row["id"]: row for row in json.load(handle)["kernels"]}
+    for ident in sorted(ids):
+        reason = rows[ident]["source"].get("kept_because")
+        assert reason is None or "finished series" in reason, ident
 
 
 def test_released_7_3_and_7_4_are_archive_rows():
