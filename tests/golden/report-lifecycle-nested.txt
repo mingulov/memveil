@@ -5,7 +5,7 @@ summary pool: used unavailable of unavailable capacity
 summary scope: proves bounce attempts were counted and executed copies were observed; does not prove DMA success
 verdict: partial_unknown_loss (loss not known, 6 delivered)
 integrity: verified (verified bytes=2364, events=6); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
-memveil report lifecycle-nested-session (synthetic, engine memveil-0.6.1)
+memveil report lifecycle-nested-session (synthetic, engine memveil-0.7.0-dev)
 window: [1000000000,2500000000)
 duration: 1.500000000 s (1500000000 ns)
 environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0

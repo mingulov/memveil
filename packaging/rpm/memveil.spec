@@ -11,7 +11,7 @@
 #
 #   scripts/package-tarball.py --build --out dist
 #   scripts/package-rpm.py --work build/rpm --out dist \
-#       --bundle "$PWD/dist/memveil-0.6.1"
+#       --bundle "$PWD/dist/memveil-0.7.0-dev"
 #
 # The Version tag tracks the engine version printed by
 # `memveil version` (bump together; the package gate fails
@@ -39,7 +39,7 @@ AutoReq: no
 %global __os_install_post %{nil}
 
 Name: memveil
-Version: 0.6.1
+Version: 0.7.0~dev
 # Pinned across hosts: only the build-host header (the
 # packager defines _buildhost to build.invalid). Release
 # keeps the distro %{?dist} expansion, so the same source
@@ -247,6 +247,9 @@ EOF
 /usr/share/zsh/vendor-completions/_memveil
 
 %changelog
+* Thu Dec 24 2026 MemVeil contributors <noreply@github.com> - 0.7.0~dev-1
+- Start 0.7.0 development.
+
 * Thu Dec 24 2026 MemVeil contributors <noreply@github.com> - 0.6.1-1
 - Release 0.6.1: corrected numbers and disk answers, old formats and commands removed.
 

@@ -4,7 +4,7 @@ summary pool: used unavailable of unavailable capacity
 summary scope: proves nothing (attempts uncounted); does not prove bouncing occurred, bytes moved, or DMA ran
 verdict: partial_unknown_loss (loss not known, 0 delivered)
 integrity: verified (verified bytes=0, events=0); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
-memveil report synthetic-census-directmap-pair (synthetic, engine memveil-0.6.1)
+memveil report synthetic-census-directmap-pair (synthetic, engine memveil-0.7.0-dev)
 window: [10000000,20000000)
 duration: 0.010000000 s (10000000 ns)
 environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0

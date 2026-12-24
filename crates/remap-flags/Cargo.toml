@@ -1,6 +1,6 @@
 [package]
 name = "memveil-remap-flags"
-version = "0.6.1"
+version = "0.7.0-dev"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"

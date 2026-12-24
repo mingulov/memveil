@@ -110,7 +110,7 @@ contributor toolchain from [build](build.md) plus
 
     python3 scripts/package-tarball.py --build --out dist
     python3 scripts/package-rpm.py --work build/rpm --out dist \
-        --bundle "$PWD/dist/memveil-0.6.1"
+        --bundle "$PWD/dist/memveil-0.7.0-dev"
 
 
 The last line names the `.rpm` in `dist/` (the release may
