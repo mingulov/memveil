@@ -379,8 +379,9 @@ these skips from 6.7.
 
 The ceiling is the newest kernel that was tested, not a limit in the program. A
 newer kernel is checked the same way, and passing the checks is not a claim that
-MemVeil was tested on it. A positive `open_mappings` in a report can mean that the
-kernel never released those mappings; see [kernel issues](kernel-issues.md).
+MemVeil was tested on it. A positive `stop.open_mappings` in the session can mean
+that the kernel never released those mappings; see
+[kernel issues](kernel-issues.md).
 
 ### Linux 7.3 and 7.4
 

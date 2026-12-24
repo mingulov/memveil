@@ -159,7 +159,8 @@
     "drained_records": "3",
     "drain_completed": true,
     "busy_at_drain": false,
-    "counters_valid": true
+    "counters_valid": true,
+    "open_mappings": "0"
   },
   "verdict": {
     "name": "complete",

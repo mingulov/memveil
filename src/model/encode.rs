@@ -1290,6 +1290,9 @@ fn put_stop(buf: &mut Vec<u8>, st: &StopState) -> Result<(), EncodeError> {
     sep(buf);
     put_key(buf, "counters_valid")?;
     put_bool(buf, st.counters_valid);
+    sep(buf);
+    put_key(buf, "open_mappings")?;
+    put_qu64(buf, st.open_mappings);
     buf.push(b'}');
     Ok(())
 }
@@ -2798,6 +2801,7 @@ mod tests {
             "\"drain_completed\"",
             "\"busy_at_drain\"",
             "\"counters_valid\"",
+            "\"open_mappings\"",
         ];
         let mut sat = 0;
         for key in stop_order {

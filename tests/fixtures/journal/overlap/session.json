@@ -153,7 +153,8 @@
     "quiescence_observed": false,
     "drained_records": "0",
     "busy_at_drain": false,
-    "counters_valid": false
+    "counters_valid": false,
+    "open_mappings": "0"
   },
   "journal": {
     "profile_id": "linux-7.0.14-x86-journal-provisional",

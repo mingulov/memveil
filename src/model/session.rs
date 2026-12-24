@@ -218,6 +218,8 @@ pub struct StopState {
     pub busy_at_drain: bool,
     /// True when counters were sampled.
     pub counters_valid: bool,
+    /// Successful maps without an unmap, of one level.
+    pub open_mappings: u64,
     /// Checkpoint failures.
     pub checkpoint_failures: u64,
 }
@@ -2246,6 +2248,7 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
     let mut has_quiesced = false;
     let mut has_drained = false;
     let mut has_busy = false;
+    let mut has_open = false;
     let mut has_counters = false;
     if !object_is_empty(scan, "stop")? {
         loop {
@@ -2333,6 +2336,12 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
                 }
                 out.checkpoint_failures = parse_u64_field(scan, "stop.checkpoint_failures")?;
                 has_checkpoint_failures = true;
+            } else if key == "open_mappings" {
+                if has_open {
+                    return Err(ValidationError::new("stop.open_mappings", "duplicate"));
+                }
+                out.open_mappings = parse_u64_field(scan, "stop.open_mappings")?;
+                has_open = true;
             } else {
                 return Err(ValidationError::new("stop", "unknown stop field"));
             }
@@ -2351,6 +2360,7 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
         || !has_drained
         || !has_busy
         || !has_counters
+        || !has_open
     {
         return Err(ValidationError::new("stop", "missing field"));
     }
