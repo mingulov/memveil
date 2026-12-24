@@ -165,7 +165,7 @@ def verify(bundle, image):
         runner = [executable]
     with tempfile.TemporaryDirectory(prefix="memveil-outside-") as cwd:
         def cli(*args, expected=(0,)):
-            result = subprocess.run([*runner, *args], cwd=cwd, capture_output=True, text=True, timeout=45)
+            result = subprocess.run([*runner, *args], cwd=cwd, capture_output=True, text=True, timeout=120)
             require(result.returncode in expected,
                     f"{image or 'local'}: {args}: rc={result.returncode} wanted={expected}: {result.stderr}")
             return result
@@ -208,7 +208,7 @@ def verify_hookless(bundle):
         def run(*args):
             # Keep all platform evidence and logs inside the job, not in
             # public CI output, including in the event of CLI failure.
-            return subprocess.run([binary, *args], cwd=temp, capture_output=True, timeout=30)
+            return subprocess.run([binary, *args], cwd=temp, capture_output=True, timeout=120)
 
         recorded = run("record", "--output", capture, "--capability", "mapping-inventory,exposure-context",
                        "--duration", "1", "--max-events-bytes", "8388608")

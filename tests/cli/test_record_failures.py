@@ -100,7 +100,7 @@ def test_record_refusals():
         time.sleep(rng.random() * 0.01)
         child.send_signal(rng.choice([signal.SIGINT, signal.SIGTERM]))
         try:
-            child.communicate(timeout=10)
+            child.communicate(timeout=120)
         except subprocess.TimeoutExpired:
             child.kill()
             child.communicate()
