@@ -6,7 +6,9 @@
 # (tests/pytest-ci-selection.json), the privacy suite
 # (tools/test privacy), and the probe-load lane:
 # every probe program through the kernel verifier, as root
-# on the throwaway runner and in VMs of pinned kernels.
+# on the throwaway runner and in VMs of pinned kernels,
+# and the numbers lane: the packaged program records known
+# traffic in VMs and its numbers must equal the kernel's.
 # Safe for pull requests: root stays on the runner.
 #
 # Toolchain pins, matching the tree: Rust 1.100.0 plus
@@ -349,5 +351,65 @@ jobs:
         with:
           name: probe-load-logs
           path: probe-load-logs/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # The packaged program records known traffic; its numbers must equal
+  # those of two test modules and of the kernel's own histograms.
+  numbers:
+    if: github.event.action != 'closed'
+    needs: rust-test
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          # Newer kernels ask for gcc-16; the image has gcc-15.
+          sudo apt-get install -y --no-install-recommends \
+            gcc-16 libelf1t64 make qemu-system-x86 virtme-ng \
+            python3-argcomplete python3-requests python3-venv
+          # The same pinned vng as in probe-load.
+          python3 -m venv --system-site-packages /tmp/vng
+          echo "virtme-ng==1.42 --hash=sha256:99589f1f5d74249038fe3c52aad9d3c33cb82a2d9617997511d4489fc709a707" \
+            > /tmp/vng-req.txt
+          /tmp/vng/bin/pip install --no-deps --require-hashes -r /tmp/vng-req.txt
+          test "$(PATH=/tmp/vng/bin:$PATH command -v virtme-run)" = /tmp/vng/bin/virtme-run
+          # vng boots guests through KVM.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          ls -l /dev/kvm || echo "no /dev/kvm: guests run emulated"
+      - name: Download the packaged program
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: memveil-packages
+          path: packages
+      - name: Compare recorded numbers with the kernel's
+        run: |
+          set -euo pipefail
+          mapfile -t FOUND < <(find packages -name 'memveil-*-linux-x86_64-musl.tar.gz')
+          test "${#FOUND[@]}" -eq 1
+          mkdir program
+          tar -xzf "${FOUND[0]}" -C program --strip-components=1
+          program/bin/memveil version
+          ACCEL=
+          if [ ! -w /dev/kvm ]; then ACCEL=--no-kvm; fi
+          # vng starts virtme-run from PATH: keep the pinned one first.
+          export PATH=/tmp/vng/bin:$PATH
+          tools/vm-numbers $ACCEL --program program/bin/memveil --log-dir numbers-logs
+      - name: Upload guest files
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: numbers-logs
+          path: numbers-logs/
           if-no-files-found: warn
           retention-days: 7

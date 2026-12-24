@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Record known traffic with the finished program and check its numbers.
+
+Boots pinned kernels with virtme-ng and swiotlb=force. In each guest the
+two DMA test modules make mappings of known size while the program
+records; the module logs and the kernel's own trace histograms say what
+is right (tests/vm/numbers_check.py). Rows come from
+tests/vm/kernels.lock.json and need pinned header packages there. Needs
+vng, qemu, make, dpkg-deb and gcc of the kernel's major version, or a
+gcc that knows its options.
+
+Exit 0 when every number is right, 1 on any failure, 2 on bad usage.
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests" / "vm"))
+
+import kernel_matrix as km
+import numbers_check
+
+# The newest pinned kernel is named only here.
+NEWEST_ROW = "7.3-rc3"
+DEFAULT_ROWS = ("6.12", NEWEST_ROW)
+PROGRAM = ROOT / "target/x86_64-unknown-linux-musl/release/memveil"
+MODULES = ("memveil_dma_oracle", "memveil_sg_oracle")
+# Seconds of the recording and of the whole guest. The program needs part
+# of the window to write what it has counted; a busy machine is slow.
+WINDOW = {True: 15, False: 60}
+BOOT_TIMEOUT = {True: 300, False: 480}
+VERSION_TEXT = re.compile(r'^CONFIG_CC_VERSION_TEXT="\S*?(gcc-\d+) ', re.M)
+
+
+def tool(name):
+    """Load another script of this directory as a module."""
+    loader = SourceFileLoader(name.replace("-", "_"),
+                              str(ROOT / "tools" / name))
+    module = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def kernel_compiler(tree):
+    """The kernel's own gcc if it is here, else the default one."""
+    found = VERSION_TEXT.search(Path(tree, ".config").read_text())
+    return found[1] if found and shutil.which(found[1]) else "gcc"
+
+
+def build_modules(row, work, log):
+    """Build both test modules for one row; return their directory."""
+    packages = row["source"].get("headers")
+    if not packages:
+        raise RuntimeError("row %s has no pinned header packages" % row["id"])
+    fetch = tool("kernel-fetch")
+    debs = Path(km.kcache_base(str(Path.home())), "_debs")
+    debs.mkdir(parents=True, exist_ok=True)
+    for package in packages:
+        deb = str(debs / (package["sha256"] + ".deb"))
+        fetch.fetch_package(package["url"], package["sha256"], deb)
+        subprocess.run(["dpkg-deb", "-x", deb, work], check=True)
+    tree = Path(work, "usr/src", "linux-headers-" + row["release"])
+    out = Path(work, "modules")
+    out.mkdir()
+    for name in MODULES:
+        shutil.copy(ROOT / "tests/kernel" / (name + ".c"), out)
+    Path(out, "Kbuild").write_text(
+        "obj-m := %s\n" % " ".join(m + ".o" for m in MODULES))
+    compiler = kernel_compiler(tree)
+    proc = subprocess.run(
+        ["make", "-C", str(tree), "M=" + str(out), "CC=" + compiler,
+         "modules"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True)
+    Path(log, "modules.log").write_text(proc.stdout)
+    if proc.returncode != 0:
+        raise RuntimeError("modules do not build with %s: %s" % (
+            compiler, " / ".join(line for line in proc.stdout.splitlines()
+                                 if "error" in line.lower())[:400]))
+    return out
+
+
+def boot(vng, kernel, program, modules, out, kvm):
+    """Run the guest half; its files say what happened."""
+    cmd = [vng, "-r", kernel, "--disable-microvm", "--memory", "2G",
+           "--cpus", "2", "--user", "root", "--append", "swiotlb=force",
+           "--rwdir=/tmp/export=%s" % out]
+    cmd += [] if kvm else ["--disable-kvm"]
+    cmd += ["--", "python3 %s %s %s /tmp/export %d" % (
+        ROOT / "tests/vm/numbers_guest.py", program, modules, WINDOW[kvm])]
+    with open(Path(out, "vng.log"), "w") as log:
+        try:
+            code = subprocess.run(cmd, cwd=ROOT, stdin=subprocess.DEVNULL,
+                                  stdout=log, stderr=subprocess.STDOUT,
+                                  timeout=BOOT_TIMEOUT[kvm]).returncode
+        except subprocess.TimeoutExpired:
+            return "guest timed out after %d s" % BOOT_TIMEOUT[kvm]
+    return "guest exited %d" % code if code else None
+
+
+def run_row(row, args, program, out):
+    """Failures of one kernel."""
+    try:
+        kernel = tool("vm-probe-load").ensure_row(args.vng, row)
+        with tempfile.TemporaryDirectory(prefix="memveil-numbers-") as work:
+            modules = build_modules(row, work, out)
+            why = boot(args.vng, kernel, program, modules, out,
+                       not args.no_kvm)
+    except (RuntimeError, km.HostError, OSError,
+            subprocess.SubprocessError) as exc:
+        return [numbers_check.Failure("guest", "a run", exc)]
+    fails = numbers_check.check(out)
+    if why:
+        fails.insert(0, numbers_check.Failure("guest", "exit 0", why))
+    return fails
+
+
+def report(label, fails, seconds):
+    """Print one line for each failure, or one for the kernel."""
+    for f in fails:
+        print("FAIL %s %s: expected %s, recorded %s" % (
+            label, f.channel, f.expected, f.recorded))
+    if not fails:
+        print("PASS %s: every number is right (%d s)" % (label, seconds))
+    sys.stdout.flush()
+    return not fails
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(
+        description="Check recorded numbers on pinned kernels.")
+    ap.add_argument("rows", nargs="*",
+                    help="lock row ids (default: %s)" % " ".join(DEFAULT_ROWS))
+    ap.add_argument("--program", default=str(PROGRAM),
+                    help="static program to check (default: %(default)s)")
+    ap.add_argument("--vng", default="vng", help="virtme-ng launcher")
+    ap.add_argument("--no-kvm", action="store_true",
+                    help="emulate the guests (no /dev/kvm; slower)")
+    ap.add_argument("--log-dir", help="keep each guest's files here")
+    args = ap.parse_args(argv)
+    program = os.path.abspath(args.program)
+    if not os.access(program, os.X_OK) or os.path.isdir(program):
+        ap.error("no program to run at %s: build the static one first"
+                 % program)
+    rows = tool("vm-probe-load").lock_rows(args.rows or DEFAULT_ROWS)
+    logs = os.path.abspath(args.log_dir or tempfile.mkdtemp(
+        prefix="memveil-numbers-logs-"))
+    failed = 0
+    for row in rows:
+        out = os.path.join(logs, row["id"])
+        # An older run's files must not count for this one.
+        os.makedirs(logs, exist_ok=True)
+        try:
+            os.mkdir(out)
+        except FileExistsError:
+            ap.error("%s exists: use another --log-dir" % out)
+        start = time.monotonic()
+        fails = run_row(row, args, program, out)
+        failed += not report(row["id"], fails, time.monotonic() - start)
+    print("vm-numbers: %d kernel(s), %d failed; files in %s"
+          % (len(rows), failed, logs))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

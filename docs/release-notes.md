@@ -56,6 +56,8 @@
   totals are the same, and the text says that they are DMA API mappings. The
   JSON of `activity` has the new field `map_level`: `bounce`, `dma-api`, or
   `null` when no mapping result is recorded.
+- **CI checks the numbers.** On two kernels the packaged program records traffic
+  of known size, and its totals and list sizes must equal the kernel's own.
 - **An unknown share of a device is not 0.** The rows of one device said
   `Attributed copies on this device` with 0 or with a part of the bytes when the
   recording did not link every copy to a device. The same held for the mapping

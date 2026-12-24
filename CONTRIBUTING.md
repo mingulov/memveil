@@ -47,6 +47,14 @@ CI runs it on 6.0, 6.12 and 7.2 and on the
 runner's own kernel. A parse-only test cannot see
 what the verifier refuses.
 
+A change to a probe, to the collector or to a report
+total also needs `tools/vm-numbers`: in two pinned
+kernels the static program records mappings of known
+size, and its numbers must equal the logs of two test
+modules and the kernel's own trace histograms. It needs
+the tools of `tools/vm-probe-load` and a C compiler. CI
+runs it with the packaged program.
+
 A change to the direct-map sweep also needs
 `tools/vm-sweep`: it runs a live sweep in a guest,
 with `--pool` in one that has an I/O bounce pool to
