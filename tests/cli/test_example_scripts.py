@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The scripts under examples/ordinary-observations run with the real program."""
+import copy
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 
@@ -33,6 +35,39 @@ def test_two_windows_and_a_write_in_the_second(tmp_path):
     # A second run does not write over the first.
     again = start('bash', SCRIPTS / 'run.sh', out, **env)
     assert again.returncode == 2 and 'Refusing to overwrite' in again.stderr
+    window_refusals(out)
+
+
+def window_refusals(out):
+    """check-window.py refuses other times and another or a changed recording."""
+    session = json.loads((out / 'io/session.json').read_text())
+    report = json.loads((out / 'io.report.json').read_text())
+    begin, end = (int(session['capture']['window'][key])
+                  for key in ('start_ns', 'end_ns'))
+
+    def verdict(before, after, session=session, report=report):
+        (out / 'io/session.json').write_text(json.dumps(session))
+        (out / 'io.report.json').write_text(json.dumps(report))
+        done = start(sys.executable, SCRIPTS / 'check-window.py', out,
+                     before, after, 4)
+        said = json.loads(done.stdout)
+        assert (done.returncode == 0) == (said['status'] == 'contained')
+        return said.get('reason')
+
+    limit = begin + 4 * 10**9
+    assert limit < end
+    assert verdict(begin, limit - 1) is None
+    assert verdict(begin, limit) == 'outside-requested-window'
+    assert verdict(begin - 1, limit - 1) == 'outside-capture-window'
+    assert verdict(begin, end) == 'outside-capture-window'
+    stopped = copy.deepcopy(session)
+    stopped['capture']['end_reason'] = 'signal'
+    assert verdict(begin, limit - 1, stopped) == 'unexpected-end-reason'
+    unsealed = copy.deepcopy(report)
+    unsealed['integrity']['commitment'] = 'absent'
+    for changed in unsealed, {**report, 'session_id': 'another'}:
+        assert verdict(begin, limit - 1, report=changed) == (
+            'unverified-active-window')
 
 
 def test_a_refused_recording_leaves_no_window(tmp_path):
@@ -55,3 +90,49 @@ def test_two_owner_states_around_one_snapshot(tmp_path):
     low, high = result['native_snapshot']['sweep_from_attach_ns']
     assert 0 <= low <= high < result['native_snapshot']['recorded_window_ns']
     assert not list(tmp_path.iterdir())
+
+
+def test_a_snapshot_that_does_not_fit_is_refused(tmp_path):
+    """One real recording is right; each change of what belongs to it is not."""
+    script = runpy.run_path(str(SCRIPTS / 'snapshot-control.py'))
+    confirm, seen = script['confirm'], []
+    script['run'].__globals__['confirm'] = lambda *args: seen.extend(args)
+    script['run'](Path(PROGRAM), None, tmp_path, 3)
+    confirm(*seen)
+
+    def refused(change):
+        args = copy.deepcopy(seen)
+        change(*args)
+        try:
+            confirm(*args)
+        except ValueError:
+            return True
+        return False
+
+    def sweep(session):
+        return next(row for row in session['exposure']['baseline_samples']
+                    if row['sample_id'] == 'mapping-sweep-count')
+
+    def shown(report):
+        return next(row for row in report['observations']['samples']
+                    if row['source_id'] == script['SOURCE'])
+
+    changes = {
+        'unsealed': lambda s, r, *_: r['integrity'].update(commitment='absent'),
+        'stopped': lambda s, r, *_: s['capture'].update(end_reason='signal'),
+        'another run': lambda s, r, *_: r.update(session_id='another'),
+        'two samples': lambda s, r, *_: s['exposure'][
+            'baseline_samples'].append(dict(sweep(s))),
+        'another count': lambda s, r, *_: shown(r)['counts'].update(
+            {next(k for k in script['COUNTS'] if k in shown(r)['counts']):
+             '4242'}),
+        'another time': lambda s, r, *_: shown(r).update(
+            end_ns=str(int(shown(r)['end_ns']) + 1)),
+        'a phase is missing': lambda s, r, ready, phases, *_: phases.pop(0),
+        'the mark stayed': lambda s, r, ready, phases, *_: phases.__setitem__(
+            2, (*phases[2][:3], (True, True))),
+        'closed after the snapshot': lambda s, r, ready, phases, *_:
+            phases.__setitem__(2, (*phases[2][:2],
+                                   int(shown(r)['start_ns']), phases[2][3]))}
+    assert [name for name, change in changes.items() if not refused(change)
+            ] == []

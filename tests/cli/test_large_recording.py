@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -57,7 +58,9 @@ def report(path, *flags):
 def test_600000_records_need_no_more_memory_than_the_limit(tmp_path):
     path, count = tmp_path / "large", 600000
     write(path, count, size)
+    start = time.monotonic()
     code, out, err, memory = report(path)
+    assert time.monotonic() - start <= 60
     assert code == 0, err
     assert "bounce_attempts = %d count" % count in out
     assert "requested_bounce_bytes = %d bytes" % (
@@ -67,6 +70,54 @@ def test_600000_records_need_no_more_memory_than_the_limit(tmp_path):
     code, out, err, memory = report(path, "--max-events-bytes", "134217728")
     assert (code, out) == (2, "") and "integrity" not in err and err
     assert memory <= 200000
+
+
+# So many open mappings are followed at once (docs/resource-limits.md).
+FOLLOWED = 65536
+
+
+@pytest.mark.parametrize("count", [FOLLOWED, FOLLOWED + 4])
+def test_open_mappings_are_followed_up_to_the_limit(tmp_path, count):
+    source = ROOT / "tests/fixtures/lifecycle/open-at-end"
+    session = json.loads((source / "session.json").read_text())
+    first = json.loads((source / "events.ndjson").read_text().splitlines()[1])
+    left = count // 4
+
+    def mapping(event, number):
+        """All of them are open at once; then all but each fourth end."""
+        event.update(first, seq=event["seq"], ts_ns=event["ts_ns"])
+        if number < count:
+            event["data"] = dict(
+                first["data"], operation_id="op-%d" % number,
+                mapping_id="map-%d" % number,
+                mapped_bytes=str(SIZES[number % 4]))
+        else:
+            number -= count
+            event.update(kind="unmap", data={
+                "mapping_id": "map-%d" % (number // 3 * 4 + number % 3),
+                "wire_generation": None, "wire_identity": None})
+
+    path = tmp_path / "open"
+    write(path, count + 3 * left, mapping, session)
+    start = time.monotonic()
+    code, out, err, memory = report(path, "--format", "json")
+    assert time.monotonic() - start <= 60
+    assert memory <= 256 * 1024
+    assert code == 0, err
+    doc = json.loads(out)
+    got = {m["name"]: m["value"] for m in doc["metrics"]
+           if not any(m["dimensions"].values())}
+    want = {"open_mappings": str(left),
+            "live_observed_allocation_bytes": str(left * SIZES[3]),
+            "peak_live_observed_allocation_bytes": str(left * sum(SIZES))}
+    if count > FOLLOWED:
+        assert ("Bounded tables refused 4 lifecycle records; affected totals "
+                "degrade.") in doc["limitations"]
+        want = dict.fromkeys(want)
+    else:
+        want["completed_lifetime_count"] = str(count - left)
+    want["successful_allocations"] = str(count)
+    assert {name: got[name] for name in want} == want
 
 
 def test_a_large_session_file_is_refused_unread(tmp_path):
