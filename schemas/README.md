@@ -29,8 +29,9 @@ reader. Families version independently of the product and BPF wire version.
 | Doctor | 0.1.1 | None (output only) |
 | Policy | 0.3.0 (copy cap), 0.2.0 (exposure policy) | None |
 
-Never reuse a schema number. Every session carries the integrity record
-described in [capture integrity](../docs/capture-integrity.md). Session 0.3.4 covers explicitly requested
+Never reuse a schema number. Every session carries the integrity record and,
+except for 0.2.0, the metadata commitment described in
+[capture integrity](../docs/capture-integrity.md). Session 0.3.4 covers explicitly requested
 workload boundaries and requires a version-4 metadata commitment; it does not
 change event records.
 Session/event/report 0.2.0 are the conversion journal line. Session 0.3.2 and

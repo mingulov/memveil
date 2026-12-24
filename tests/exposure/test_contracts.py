@@ -1124,6 +1124,10 @@ def seal_verified(snapshot):
         integrity_self_consistent(integrity)
     except (AssertionError, KeyError, TypeError) as err:
         raise ValueError("malformed integrity: %s" % err)
+    # Presence only: the digest is the product's to recompute.
+    if "commitment" not in capture \
+            and session.get("schema_version") != "0.2.0":
+        raise ValueError("the metadata commitment is missing")
     if not window_ok:
         return False
     # Pass 3: coverage and content fail false. Each source maps to

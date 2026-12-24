@@ -28,8 +28,10 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+sys.path.insert(1, str(Path(__file__).resolve().parents[1] / "support"))
 import peer_oracle
 from peer_oracle import OracleError
+from seal import commit
 
 REPO = Path(__file__).resolve().parent.parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures" \
@@ -892,7 +894,7 @@ def c9_fixture_session(events_text, start=10000000000,
     channel = {"status": "complete_for_scope",
                "loss_count": "0", "scope": "synthetic",
                "reason": "synthetic"}
-    return {
+    doc = {
         "schema_version": "0.1.7", "session_id": session,
         "synthetic": True,
         "product": {"name": "memveil", "version": "0.1.1"},
@@ -943,6 +945,8 @@ def c9_fixture_session(events_text, start=10000000000,
                  "counters_valid": True,
                  "open_mappings": "0"},
     }
+    assert commit(doc)
+    return doc
 
 
 def write_c9_fixture(tmp_path, session="synth-peer-1"):

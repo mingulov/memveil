@@ -265,11 +265,10 @@ fn incomplete_first_sweep_does_not_matter() {
 
 #[test]
 fn unsealed_capture_withholds() {
-    let edits: [fn(&mut Report, &mut Session); 6] = [
+    let edits: [fn(&mut Report, &mut Session); 5] = [
         |r, _| r.integrity_status = "unverified".into(),
         |r, _| r.commitment_status = "absent".into(),
         |_, s| s.finalized = false,
-        |_, s| s.has_commitment = false,
         |r, _| r.session_id = "other".into(),
         |r, _| set(&mut r.exposure.samples[1], "direct-enc-marked-slots", 1),
     ];

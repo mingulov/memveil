@@ -349,6 +349,7 @@ fn page_activity_persists_only_comparable_kernel_view_intervals() {
     let (coverage, sample) = build_coverage(&scan, &ctx);
     let mut session = base_session();
     session.has_integrity = true;
+    session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {
         sources: vec![coverage],
@@ -429,6 +430,7 @@ fn missing_source_provenance_survives_coverage_counts() {
     }
     let mut session = base_session();
     session.has_integrity = true;
+    session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {
         sources: vec![coverage],
@@ -1302,6 +1304,7 @@ fn coverage_sample_persists_gap_accounting() {
     }
     let mut session = base_session();
     session.has_integrity = true;
+    session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {
         sources: vec![coverage],
@@ -1529,6 +1532,7 @@ fn scan_skipped_swap_tick_persists_boundaries_for_that_control() {
     }
     let mut session = base_session();
     session.has_integrity = true;
+    session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {
         sources: vec![coverage],
@@ -1606,6 +1610,7 @@ fn all_unknown_resample_mints_nothing_usable() {
     let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
     let mut session = base_session();
     session.has_integrity = true;
+    session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {
         sources: vec![coverage],
@@ -1650,6 +1655,7 @@ fn gap_boundaries_round_trip_at_the_replay_limit() {
     assert_eq!(sample.counts.len(), 4095);
     let mut session = base_session();
     session.has_integrity = true;
+    session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {
         sources: vec![coverage],

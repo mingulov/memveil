@@ -11,10 +11,12 @@ use memveil::capture::exposure_records::{
     snapshot_facts, snapshot_objects, snapshot_scope_inputs, snapshot_source_evidence,
     snapshot_terminal_status, verify_sealed_snapshot,
 };
+use memveil::model::encode::canonical_commitment;
 use memveil::model::exposure::{
     BaselineSample, CLOCK_DOMAINS, ComparisonResult, CoverageSource, ExposureFact, ExposureObject,
     PolicyResult, SEMANTICS, is_exposure_version,
 };
+use memveil::model::session::parse_session;
 use memveil::platform::hash::sha256_hex;
 
 const SEALED: &str = include_str!("exposure/fixtures/contracts/sealed_snapshot.json");
@@ -178,55 +180,6 @@ fn replace_string_value(text: &mut String, key: &str, value: &str) {
     text.replace_range(start..end, value);
 }
 
-/// Strip the metadata commitment object from snapshot bytes, if
-/// present, dropping one adjacent comma with it.
-fn strip_commitment_object(snapshot: &str) -> String {
-    let key = "\"commitment\"";
-    let Some(at) = snapshot.find(key) else {
-        return snapshot.to_string();
-    };
-    let bytes = snapshot.as_bytes();
-    let open = snapshot[at..].find('{').expect("commitment open") + at;
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escape = false;
-    let mut end = open;
-    for (i, byte) in bytes.iter().enumerate().skip(open) {
-        if in_string {
-            if escape {
-                escape = false;
-            } else if *byte == b'\\' {
-                escape = true;
-            } else if *byte == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = i + 1;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    assert!(depth == 0 && end > open, "balanced commitment object");
-    let before = snapshot[..at].trim_end();
-    let (cut_start, cut_end) = if before.ends_with(',') {
-        (before.len() - 1, end)
-    } else {
-        let after = snapshot[end..].trim_start();
-        assert!(after.starts_with(','), "trailing comma");
-        (at, end + (snapshot[end..].len() - after.len()) + 1)
-    };
-    format!("{}{}", &snapshot[..cut_start], &snapshot[cut_end..])
-}
-
 /// Decoded line 0 of the sealed control.
 fn control_line0() -> String {
     let spans = entry_spans(SEALED);
@@ -239,26 +192,29 @@ fn control_line0() -> String {
 ///
 /// Mirrors the oracle's `resealed_line0`: the digest and byte count
 /// follow the new bytes, so only the line's own content can fail.
-/// The metadata commitment strips: these cases pin the event-seal
-/// path, and a stale commitment would refuse before the line
-/// content is judged.
+/// The metadata commitment recomputes too: a stale one would
+/// refuse before the line content is judged.
 fn resealed_line0(line: &str) -> String {
-    let stripped = strip_commitment_object(SEALED);
-    let spans = entry_spans(&stripped);
+    let spans = entry_spans(SEALED);
     assert_eq!(spans.len(), 3, "control carries three lines");
     let mut entries: Vec<String> = spans
         .iter()
-        .map(|(start, end)| decode_entry(&stripped[start + 1..end - 1]))
+        .map(|(start, end)| decode_entry(&SEALED[start + 1..end - 1]))
         .collect();
     entries[0] = line.to_string();
     let raw: String = entries.concat();
-    let mut out = stripped;
+    let mut out = SEALED.to_string();
     out.replace_range(
         spans[0].0..spans[0].1,
         &format!("\"{}\"", encode_entry(line)),
     );
     replace_string_value(&mut out, "events_bytes", &raw.len().to_string());
     replace_string_value(&mut out, "events_sha256", &sha256_hex(raw.as_bytes()));
+    let open = out.find("\"session\":").expect("session") + "\"session\":".len();
+    let end = out.find(",\n  \"event_lines\"").expect("session ends");
+    let session = parse_session(&out.as_bytes()[open..end]).expect("session parses");
+    let sealed = canonical_commitment(&session).expect("canonical");
+    replace_string_value(&mut out, "sealed_sha256", &sha256_hex(sealed.as_bytes()));
     out
 }
 
@@ -553,20 +509,26 @@ fn duplicate_coverage_sources_refused_deterministically() {
 
 #[test]
 fn available_source_without_quality_cannot_satisfy() {
-    let report = verify_sealed_snapshot(AVAILABLE_NO_QUALITY).expect("tainted parses");
-    assert!(report.verified(), "session shape stays outside the seal");
-    let outcome = seal_verdict(AVAILABLE_NO_QUALITY);
-    assert_eq!(outcome, RuleOutcome::Inconclusive);
-    assert_ne!(outcome, RuleOutcome::Satisfied);
+    let err = verify_sealed_snapshot(AVAILABLE_NO_QUALITY).expect_err("no such session");
+    assert_eq!(
+        (err.what.as_str(), err.message.as_str()),
+        ("exposure.sources", "missing field")
+    );
+    let evidence =
+        snapshot_source_evidence(AVAILABLE_NO_QUALITY, "sharing-census").expect("source reads");
+    assert!(evidence.present && !evidence.quality_usable);
 }
 
 #[test]
-fn partial_bogus_quality_is_incomplete() {
-    let report = verify_sealed_snapshot(PARTIAL_BOGUS_QUALITY).expect("tainted parses");
-    assert!(report.verified(), "bogus quality still seals");
-    let outcome = seal_verdict(PARTIAL_BOGUS_QUALITY);
-    assert_eq!(outcome, RuleOutcome::Incomplete);
-    assert_ne!(outcome, RuleOutcome::Satisfied);
+fn partial_bogus_quality_is_refused() {
+    let err = verify_sealed_snapshot(PARTIAL_BOGUS_QUALITY).expect_err("no such session");
+    assert_eq!(
+        (err.what.as_str(), err.message.as_str()),
+        ("exposure.sources", "unknown quality field")
+    );
+    let evidence =
+        snapshot_source_evidence(PARTIAL_BOGUS_QUALITY, "sharing-census").expect("source reads");
+    assert!(evidence.present && !evidence.quality_usable);
 }
 
 #[test]
@@ -600,12 +562,23 @@ fn unknown_coverage_fields_cannot_satisfy() {
     let control = verify_sealed_snapshot(SEALED).expect("positive control seals");
     assert!(control.verified());
     assert_eq!(seal_verdict(SEALED), RuleOutcome::Satisfied);
-    for (name, snapshot) in [
-        ("extra row field", COVERAGE_EXTRA_FIELD),
-        ("extra window field", COVERAGE_EXTRA_WINDOW_FIELD),
+    for (name, snapshot, why) in [
+        (
+            "extra row field",
+            COVERAGE_EXTRA_FIELD,
+            "unknown coverage field",
+        ),
+        (
+            "extra window field",
+            COVERAGE_EXTRA_WINDOW_FIELD,
+            "unknown window field",
+        ),
     ] {
-        let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
-        assert!(report.verified(), "{name} keeps the byte seal");
+        let err = verify_sealed_snapshot(snapshot).expect_err("no such session");
+        assert_eq!(
+            (err.what.as_str(), err.message.as_str()),
+            ("exposure.sources", why)
+        );
         let evidence =
             snapshot_source_evidence(snapshot, "sharing-census").expect("snapshot carries sources");
         assert!(evidence.present, "{name} source stays present");
@@ -614,9 +587,6 @@ fn unknown_coverage_fields_cannot_satisfy() {
             !evidence.quality_usable,
             "{name} unknown key never supplies usability"
         );
-        let outcome = seal_verdict(snapshot);
-        assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
-        assert_ne!(outcome, RuleOutcome::Satisfied, "{name} never satisfies");
     }
 }
 
@@ -677,12 +647,13 @@ fn unfinalized_stream_seals_but_carries_open_capture() {
 
 #[test]
 fn ordinary_session_with_exposure_section_is_not_exposure() {
-    // The ordinary seal verifies its own (empty) lines, but the
-    // session version refuses exposure treatment: an ordinary
-    // session carrying a fabricated exposure section is not an
-    // exposure capture.
-    let report = verify_sealed_snapshot(ORDINARY_EXPOSURE).expect("ordinary parses");
-    assert!(report.verified(), "ordinary seal verifies its lines");
+    // An ordinary session carrying a fabricated exposure section is
+    // no session at all, and its version refuses exposure treatment.
+    let err = verify_sealed_snapshot(ORDINARY_EXPOSURE).expect_err("no such session");
+    assert_eq!(
+        (err.what.as_str(), err.message.as_str()),
+        ("exposure", "requires schema 0.3.2")
+    );
     let inputs = snapshot_scope_inputs(ORDINARY_EXPOSURE).expect("batch reads legacy rows");
     assert_eq!(inputs.session_version, "0.1.7");
     assert!(!is_exposure_version(&inputs.session_version));

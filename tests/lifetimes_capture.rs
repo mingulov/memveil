@@ -8,11 +8,10 @@
 //! commitment and one resolved identity line; tampering any
 //! committed field with fixed event bytes fails
 //! verification for ordinary and mixed captures alike,
-//! while legacy v1-only documents keep replaying.
+//! and a document without the commitment is refused.
 //! Lifetimes-only scripted runs pin the capture-wide
 //! ordinal identity and chronology order across CPUs.
 
-use memveil::analysis::exposure_policy::{EvalInput, evaluate};
 use memveil::capture::collector::{
     ClockSource, Collector, CollectorConfig, GeomOut, KernelSource, MAP_TYPE_ARRAY,
     MAP_TYPE_RINGBUF, MissOut, PollOut, SignalSource, SnapOut, StatsOut,
@@ -28,11 +27,11 @@ use memveil::model::encode::{canonical_commitment, encode_session};
 use memveil::model::event::parse_event;
 use memveil::model::exposure::TERMINAL;
 use memveil::model::session::{Session, parse_session};
+use memveil::model::validate::COMMITMENT_MISSING;
 use memveil::platform::clock::MonoClock;
 use memveil::platform::hash::sha256_hex;
 use memveil::platform::narrow::MV_OFFSETS_TABLE_LEN;
 use memveil::platform::outcome::OpOut;
-use memveil::platform::policy_reader::parse_policy_text;
 use memveil::platform::signal::SignalOut;
 use memveil_ebpf_common::{
     Lifetime, MV_CP_FLAG_KNOWN, MV_CP_FLAG_TO_DEVICE, MV_CP_KIND_COPY, MV_CP_LEN, MV_CP_MAGIC,
@@ -1838,251 +1837,20 @@ fn commitment_v3_binds_baseline_cut() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
-/// Sealed contracts control: the base for the uncommitted
-/// specimen.
-const S18_SEALED: &str = include_str!("exposure/fixtures/contracts/sealed_snapshot.json");
-
-/// Absence rule over the specimen's covered source with a
-/// semantics no specimen fact carries.
-const S18_ABSENCE_POLICY: &str = r#"{
-  "schema": "policy",
-  "schema_version": "0.2.0",
-  "policy_id": "b8s1-s18",
-  "subject_scope": "b8s1-s18",
-  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1"}},
-  "required_sources": ["sharing-census"],
-  "clock": "guest_monotonic_active",
-  "role_bindings": {},
-  "rules": [
-    {
-      "rule_id": "no-unexpected-request",
-      "selector": {"capability": "census", "source_id": "sharing-census", "semantics": "request"},
-      "permitted": "allowlisted-only",
-      "limit": {"window": "capture", "max": "0"},
-      "obligation": null
-    }
-  ],
-  "exceptions": []
-}"#;
-
-/// Byte span of the session object inside snapshot bytes.
-fn b8s1_session_span(snapshot: &str) -> (usize, usize) {
-    let key = "\"session\"";
-    let at = snapshot.find(key).expect("session key");
-    let open = snapshot[at..].find('{').expect("session open") + at;
-    let bytes = snapshot.as_bytes();
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escape = false;
-    let mut end = open;
-    for (i, byte) in bytes.iter().enumerate().skip(open) {
-        if in_string {
-            if escape {
-                escape = false;
-            } else if *byte == b'\\' {
-                escape = true;
-            } else if *byte == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = i + 1;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    assert!(depth == 0 && end > open, "balanced session object");
-    (open, end)
-}
-
-/// Strip the commitment object from session JSON, if present.
-fn b8s1_strip_commitment(session_text: &str) -> String {
-    let key = "\"commitment\"";
-    let Some(at) = session_text.find(key) else {
-        return session_text.to_string();
-    };
-    let bytes = session_text.as_bytes();
-    let open = session_text[at..].find('{').expect("commitment open") + at;
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escape = false;
-    let mut end = open;
-    for (i, byte) in bytes.iter().enumerate().skip(open) {
-        if in_string {
-            if escape {
-                escape = false;
-            } else if *byte == b'\\' {
-                escape = true;
-            } else if *byte == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = i + 1;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    assert!(depth == 0 && end > open, "balanced commitment object");
-    // Drop one adjacent comma: the preceding comma when the
-    // commitment is not the first key, else the following one.
-    let before = session_text[..at].trim_end();
-    let (cut_start, cut_end) = if before.ends_with(',') {
-        (before.len() - 1, end)
-    } else {
-        let after = session_text[end..].trim_start();
-        assert!(after.starts_with(','), "trailing comma");
-        (at, end + (session_text[end..].len() - after.len()) + 1)
-    };
-    format!("{}{}", &session_text[..cut_start], &session_text[cut_end..])
-}
-
-/// Decode one snapshot event line (JSON string escapes) to
-/// its literal bytes.
-fn b8s1_unescape(line: &str) -> String {
-    let mut out = String::new();
-    let mut chars = line.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            out.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('\\') => out.push('\\'),
-            Some('"') => out.push('"'),
-            Some('u') => {
-                let hex: String = chars.by_ref().take(4).collect();
-                let code = u32::from_str_radix(&hex, 16).expect("unicode escape");
-                out.push(char::from_u32(code).expect("scalar value"));
-            }
-            Some(other) => panic!("bad escape \\{other}"),
-            None => panic!("trailing backslash"),
-        }
-    }
-    out
-}
-
-/// Literal event stream bytes of a snapshot: the unescaped
-/// event lines concatenated.
-fn b8s1_event_bytes(snapshot: &str) -> Vec<u8> {
-    let key = "\"event_lines\"";
-    let at = snapshot.find(key).expect("event lines key");
-    let open = snapshot[at..].find('[').expect("lines open") + at;
-    let bytes = snapshot.as_bytes();
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escape = false;
-    let mut end = open;
-    for (i, byte) in bytes.iter().enumerate().skip(open) {
-        if in_string {
-            if escape {
-                escape = false;
-            } else if *byte == b'\\' {
-                escape = true;
-            } else if *byte == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'[' => depth += 1,
-            b']' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = i + 1;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    assert!(depth == 0 && end > open, "balanced lines array");
-    let mut literal = String::new();
-    let mut count = 0usize;
-    for line in snapshot[open..end].lines() {
-        let trimmed = line.trim();
-        if trimmed == "[" || trimmed == "]" {
-            continue;
-        }
-        let content = trimmed
-            .trim_start_matches('"')
-            .trim_end_matches("\",")
-            .trim_end_matches('"');
-        literal.push_str(&b8s1_unescape(content));
-        count += 1;
-    }
-    assert_eq!(count, 3, "three sealed lines");
-    literal.into_bytes()
-}
-
 #[test]
-fn uncommitted_capture_replays_but_proves_no_absence() {
-    // A capture without a metadata commitment still replays
-    // through report, while policy absence stays inconclusive.
-    // The specimen is made at run time; no fixture bytes are
-    // committed for it.
-    let (open, end) = b8s1_session_span(S18_SEALED);
-    let stripped = b8s1_strip_commitment(&S18_SEALED[open..end]);
-    let (open, end) = b8s1_session_span(S18_SEALED);
-    let snapshot = format!("{}{}{}", &S18_SEALED[..open], stripped, &S18_SEALED[end..]);
-    // The seal chain runs through the same functions the
-    // reader dispatch uses: the event digest recomputes over
-    // the literal stream bytes.
-    let (open, end) = b8s1_session_span(&snapshot);
-    let session = parse_session(&snapshot.as_bytes()[open..end]).expect("stripped parses");
-    let events = b8s1_event_bytes(&snapshot);
-    assert_eq!(
-        sha256_hex(&events),
-        session.integrity.events_sha256,
-        "event digest recomputes"
-    );
-    // Report arm (pin): replay verifies the events and reports
-    // the missing commitment.
-    let dir = std::env::temp_dir().join(format!("memveil-b8s1-s18-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let out = dir.join("cap");
-    std::fs::create_dir_all(&out).expect("scratch dir");
-    std::fs::write(out.join("session.json"), &snapshot[open..end]).expect("session writes");
-    std::fs::write(out.join("events.ndjson"), &events).expect("events write");
+fn a_capture_that_lost_its_commitment_shows_nothing() {
+    let out = run_mixed_capture("no-commitment");
+    let path = out.join("session.json");
+    let text = std::fs::read_to_string(&path).expect("session reads");
+    let start = text.find(",\"commitment\":{").expect("commitment");
+    let end = start + text[start..].find('}').expect("closes") + 1;
+    std::fs::write(&path, format!("{}{}", &text[..start], &text[end..])).expect("writes");
     let report = report_text(&out);
-    assert_eq!(
-        report.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&report.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=absent"),
-        "replay reports no commitment"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-    // Policy arm: absence stays inconclusive.
-    let input =
-        EvalInput::from_snapshot(&snapshot, "b8s1-s18".to_string()).expect("specimen binds");
-    let policy = parse_policy_text(S18_ABSENCE_POLICY).expect("parse");
-    let out = evaluate(&policy, &input).expect("evaluates");
-    assert_eq!(out.results.len(), 1, "one rule result");
-    assert_eq!(out.results[0].result, "inconclusive");
+    assert_eq!(report.status.code(), Some(2));
+    assert!(report.stdout.is_empty());
+    let why = String::from_utf8_lossy(&report.stderr);
+    assert!(why.contains(COMMITMENT_MISSING), "{why}");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
 #[test]

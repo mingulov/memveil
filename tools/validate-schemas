@@ -506,11 +506,11 @@ def check_session(obj):
         check_text(product["build"], 128, "product.build", allow_empty=True)
     check_environment(obj["environment"], "environment")
     capture = obj["capture"]
-    check_keys(capture, ("mode", "window", "filters", "finalized", "integrity"),
-               ("end_reason", "commitment", "checkpoint_generation"), "capture")
+    check_keys(capture, ("mode", "window", "filters", "finalized", "integrity",
+                         "commitment"),
+               ("end_reason", "checkpoint_generation"), "capture")
     check_integrity(capture["integrity"])
-    if "commitment" in capture:
-        check_commitment(capture["commitment"])
+    check_commitment(capture["commitment"])
     check_enum(capture["mode"], ("live", "synthetic"), "capture.mode")
     window = capture["window"]
     check_keys(window, ("start_ns", "end_ns"), ("baseline_start_ns",),
@@ -600,7 +600,6 @@ def check_session(obj):
     return {"id": session_id, "synthetic": obj["synthetic"],
             "start": start, "end": end,
             "integrity": capture["integrity"],
-            "commitment": capture.get("commitment"),
             "window_baseline": window_baseline,
             "devices": devices,
             "quality": obj["quality"],
@@ -1137,7 +1136,7 @@ def compare_report_obj(obj, session, summary):
     expected = {"status": "verified",
                 "verified_bytes": sealed["events_bytes"],
                 "verified_events": sealed["line_count"],
-                "commitment": "verified" if session.get("commitment") else "absent"}
+                "commitment": "verified"}
     if integrity != expected:
         fail("integrity-mismatch", "report integrity differs from verified capture")
     if obj["session_id"] != session["id"]:

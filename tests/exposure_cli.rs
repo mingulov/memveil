@@ -685,8 +685,9 @@ use memveil::model::encode::{canonical_commitment, encode_session};
 use memveil::model::exposure::{BaselineSample, CoverageSource, example_quality};
 use memveil::model::integrity::INTEGRITY_KINDS;
 use memveil::model::session::{Session, parse_session};
+use memveil::model::validate::COMMITMENT_MISSING;
 use memveil::platform::hash::sha256_hex;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const LIVE_A_SESSION: &str = include_str!("fixtures/reader/exposure-030-live-a/session.json");
@@ -1299,17 +1300,16 @@ fn compare_readouts_keep_literal_observations_without_promoting_refused_delta() 
 }
 
 #[test]
-fn compare_readouts_withhold_unbound_uncommitted_and_missing_values() {
+fn compare_readouts_withhold_unbound_and_missing_values() {
     use memveil::platform::policy_reader::Json;
     let control = mint_compare_capture("readout-control", true, true, |s| add_mapping_state(s, 7));
-    for (name, commitment, reason) in [
-        ("uncommitted", false, "session-uncommitted"),
-        ("ambiguous-source", true, "source-window-unbound"),
-        ("duplicate-sample", true, "sample-ambiguous"),
-        ("missing", true, "metric-missing"),
-        ("unavailable-source", true, "source-unavailable"),
+    for (name, reason) in [
+        ("ambiguous-source", "source-window-unbound"),
+        ("duplicate-sample", "sample-ambiguous"),
+        ("missing", "metric-missing"),
+        ("unavailable-source", "source-unavailable"),
     ] {
-        let other = mint_compare_capture(&format!("readout-{name}"), false, commitment, |s| {
+        let other = mint_compare_capture(&format!("readout-{name}"), false, true, |s| {
             if name == "missing" {
                 return;
             }
@@ -1586,10 +1586,6 @@ fn self_compare_of_live_census_is_zero_not_unavailable() {
         assert_eq!(out.status.code(), Some(0), "{text}");
         assert!(text.contains(delta), "{text}");
     }
-    // Without a metadata seal nothing is closed.
-    let bare = mint_compare_capture("sweep-c", false, false, |s| add_page_table_sweeps(s, 900));
-    let out = run_compare(&compare_args(&old, &bare, &["--metric", CLOSE_SLOTS]));
-    assert_eq!(out.status.code(), Some(4));
 }
 
 #[test]
@@ -1729,6 +1725,7 @@ fn report_since_refuses_what_it_cannot_compare() {
     let bare = mint_compare_capture("refuse-b", false, false, |_| ());
     let other = mint_compare_capture("refuse-c", false, true, |s| s.env_mode = "tdx".into());
     let nowhere = old.join("nothing");
+    let journal = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journal/success");
     let (old, bare) = (old.as_os_str(), bare.as_os_str());
     let word = std::ffi::OsStr::new;
     let since = word("--since");
@@ -1743,7 +1740,11 @@ fn report_since_refuses_what_it_cannot_compare() {
         ),
         (vec![since, nowhere.as_os_str(), old], "earlier capture"),
         (vec![since, old, nowhere.as_os_str()], "later capture"),
-        (vec![since, bare, old], "no verified metadata seal"),
+        (vec![since, bare, old], COMMITMENT_MISSING),
+        (
+            vec![since, journal.as_os_str(), old],
+            "no verified metadata seal",
+        ),
         (
             vec![since, old, other.as_os_str()],
             "different confidential modes",
@@ -1755,12 +1756,11 @@ fn report_since_refuses_what_it_cannot_compare() {
     }
 }
 
-// W7: unsettled, event-sealed-only, and point-sample absence
-// requests stay refused with exit 4 and no numeric delta.
-//
-// RED: no compare verb exists.
+// W7: unsettled and point-sample absence requests stay refused
+// with exit 4 and no numeric delta; a side without its commitment
+// is no input at all.
 #[test]
-fn compare_cli_unsettled_or_legacy_refuses_requested_metrics() {
+fn compare_cli_unsettled_or_unsealed_refuses_requested_metrics() {
     let settled = mint_compare_capture("w7-settled", true, true, |session| {
         set_used_bytes(session, 100);
     });
@@ -1779,27 +1779,16 @@ fn compare_cli_unsettled_or_legacy_refuses_requested_metrics() {
         !stdout.contains("compatible"),
         "no delta-bearing row: {stdout}"
     );
-    // Event-sealed-only side: settled but uncommitted.
-    let legacy = mint_compare_capture("w7-legacy", true, false, |session| {
+    // A side without its commitment is refused in either order.
+    let bare = mint_compare_capture("w7-bare", true, false, |session| {
         set_used_bytes(session, 250);
     });
-    let out = run_compare(&compare_args(&settled, &legacy, &[]));
-    assert_eq!(out.status.code(), Some(4));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("session-uncommitted"),
-        "event-only seal: {stdout}"
-    );
-    assert!(
-        !stdout.contains("compatible"),
-        "no delta-bearing row: {stdout}"
-    );
-    // A missing session binding outranks settlement in either order; neither
-    // side can turn retained numbers into an established comparison.
-    for (a, b) in [(&legacy, &unsettled), (&unsettled, &legacy)] {
+    for (a, b) in [(&bare, &unsettled), (&settled, &bare)] {
         let out = run_compare(&compare_args(a, b, &["--metric", "pool-used-bytes"]));
-        assert_eq!(out.status.code(), Some(4));
-        assert!(String::from_utf8_lossy(&out.stdout).contains("session-uncommitted"));
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(COMMITMENT_MISSING), "{stderr}");
     }
     // Requested metric absent from point-sample inputs: the
     // inputs never fabricate it.

@@ -66,10 +66,15 @@ impl ValidationError {
 /// Why a recording in an older format is refused.
 pub const RECORDED_EARLIER: &str = "recorded by an earlier MemVeil, record it again";
 
+/// Why a recording without its metadata commitment is refused: the
+/// writer always seals one.
+pub const COMMITMENT_MISSING: &str =
+    "the metadata commitment is missing, the file was changed after it was recorded";
+
 impl ValidationError {
-    /// The plain sentence for an older recording, else the full form.
+    /// The plain sentence where a user needs no field name, else the full form.
     pub fn told(&self) -> String {
-        if self.message == RECORDED_EARLIER {
+        if [RECORDED_EARLIER, COMMITMENT_MISSING].contains(&self.message.as_str()) {
             return self.message.clone();
         }
         self.to_string()

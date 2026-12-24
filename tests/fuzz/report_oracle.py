@@ -324,6 +324,9 @@ def commitment_status(session):
             'workload commitment version')
     require(marked or 'copy_capability_binding' not in session.get('capture', {}),
             'copy capability binding requires workload v4')
+    # Only a journal-only session has no commitment.
+    require((sealed is None) == (session.get('schema_version') == '0.2.0'),
+            'commitment presence')
     if sealed is None:
         return 'absent'
     require(sealed.get('version') in ('3', '4'), 'commitment version')

@@ -27,7 +27,7 @@ import tempfile
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
 sys.path.insert(0, TESTS)
-from support.seal import KINDS
+from support.seal import KINDS, commit
 
 SEED_DIRS = [
     os.path.join("tests", "fixtures", "attempts"),
@@ -96,13 +96,13 @@ def reseal(session, data):
         except (ValueError, KeyError, TypeError, RecursionError):
             kind = None
         kinds[kind if isinstance(kind, str) and kind in kinds else "marker"] += 1
-    doc["capture"].pop("commitment", None)
     doc["capture"]["integrity"].update(
         events_bytes=str(len(data)), line_count=str(len(lines)),
         first_seq="0" if lines else None,
         last_seq=str(len(lines) - 1) if lines else None,
         events_sha256=hashlib.sha256(data).hexdigest(),
         kinds={kind: str(count) for kind, count in kinds.items()})
+    commit(doc)
     return json.dumps(doc).encode()
 
 
@@ -140,7 +140,6 @@ def checkpoint(path):
     source = Path(path) / 'session.json'
     doc = json.loads(source.read_bytes())
     doc['capture'].update(finalized=False, end_reason='checkpoint', checkpoint_generation='1')
-    doc['capture'].pop('commitment', None)
     doc['stop'].update(outcome='partial', reason='checkpoint: measurement window remains open')
     for key in ('admission_closed', 'quiescence_observed', 'drain_completed', 'counters_valid'):
         doc['stop'][key] = False
@@ -149,6 +148,7 @@ def checkpoint(path):
             channel.update(status='partial', reason='checkpoint: measurement window remains open')
     if 'verdict' in doc:
         doc['verdict']['name'] = 'partial_unknown_loss'
+    commit(doc)
     (Path(path) / 'checkpoint.json').write_text(json.dumps(doc))
     source.unlink()
 

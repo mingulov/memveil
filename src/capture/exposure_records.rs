@@ -25,13 +25,12 @@ use crate::model::exposure::{
     ExposureObject, Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_combined_version,
     is_correlation, is_exposure_version, is_measurement, is_opaque_id,
 };
-use crate::model::integrity::{
-    COMMITMENT_VERSION, EMPTY_SHA256, INTEGRITY_KINDS, WORKLOAD_COMMITMENT_VERSION,
-    integrity_kind_index,
-};
+use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
+use crate::model::journal::JOURNAL_SCHEMA_VERSION;
 use crate::model::session::{
     SESSION_SCHEMA_VERSION_WORKLOAD, is_sealed_snapshot_version, parse_session,
 };
+use crate::model::validate::COMMITMENT_MISSING;
 use crate::platform::hash::{Sha256, sha256_hex};
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -2280,15 +2279,10 @@ fn non_fact_shape_valid(
 /// verified report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SealReport {
-    /// True only when the committed seal matches the literal bytes
+    /// True only when the committed seal matches the literal bytes,
+    /// the metadata commitment recomputes over the parsed session,
     /// and the sealed evidence holds containment.
     verified: bool,
-    /// True only when a version-3 metadata commitment recomputes
-    /// over the parsed session. Event-sealed-only snapshots
-    /// (journal-only, or without a commitment)
-    /// replay for reading and presence but never prove
-    /// window-wide absence.
-    commitment_verified: bool,
     /// Committed stream bytes; zero when unsealed.
     bytes: u64,
     /// Committed line count; zero when unsealed.
@@ -2296,15 +2290,10 @@ pub struct SealReport {
 }
 
 impl SealReport {
-    /// True only when the committed seal matches the literal bytes.
+    /// True only when the committed seal matches the literal bytes
+    /// and the metadata commitment recomputes.
     pub fn verified(&self) -> bool {
         self.verified
-    }
-
-    /// True only when a version-3 metadata commitment recomputes
-    /// over the parsed session.
-    pub fn commitment_verified(&self) -> bool {
-        self.commitment_verified
     }
 
     /// Committed stream bytes; zero when unsealed.
@@ -2715,7 +2704,6 @@ fn verify_session_lines(
 ) -> Result<SealReport, SealError> {
     let unsealed = SealReport {
         verified: false,
-        commitment_verified: false,
         bytes: 0,
         lines: 0,
     };
@@ -2909,37 +2897,26 @@ fn verify_session_lines(
     let seal_text =
         String::from_utf8(rendered).map_err(|_| SealError::new("integrity", "invalid text"))?;
     let seal = parse_integrity_seal(&seal_text)?;
-    // The metadata commitment seam: a present commitment
-    // recomputes through the one canonical function over the
-    // typed-parsed session. A present commitment that does
-    // not recompute, or whose version or algorithm is
-    // unsupported, is invalid input, never a fallback to v1
-    // trust; only a recomputed v3 or opted-in v4 commitment
-    // verifies. Captures without a commitment keep
-    // event-sealed-only replay. A workload capture never does.
-    let workload = sealed_str(session, "schema_version") == Some(SESSION_SCHEMA_VERSION_WORKLOAD);
-    let commitment_verified = match find_field(capture, "commitment") {
-        None if workload => return Err(SealError::new("commitment", "workload capture needs v4")),
-        None => false,
-        Some(_) => {
-            let mut rendered = Vec::new();
-            render_json_object(session, &mut rendered);
-            let typed =
-                parse_session(&rendered).map_err(|err| SealError::new(err.what, err.message))?;
-            if !typed.has_commitment {
-                return Err(SealError::new("commitment", "commitment unparsed"));
-            }
-            let canonical = canonical_commitment(&typed)
-                .map_err(|err| SealError::new(err.what, err.message))?;
-            if sha256_hex(canonical.as_bytes()) != typed.commitment.sealed_sha256 {
-                return Err(SealError::new("commitment", "commitment mismatch"));
-            }
-            matches!(
-                typed.commitment.version.as_str(),
-                COMMITMENT_VERSION | WORKLOAD_COMMITMENT_VERSION
-            )
+    // The metadata commitment recomputes through the one canonical
+    // function over the typed-parsed session. A missing one, one that
+    // does not recompute, or an unsupported version or algorithm is
+    // invalid input, never a fallback to v1 trust. A journal-only
+    // session has none and no line contract: it never verifies here.
+    if find_field(capture, "commitment").is_none() {
+        if sealed_str(session, "schema_version") != Some(JOURNAL_SCHEMA_VERSION) {
+            return Err(SealError::new("commitment", COMMITMENT_MISSING));
         }
-    };
+    } else {
+        let mut rendered = Vec::new();
+        render_json_object(session, &mut rendered);
+        let typed =
+            parse_session(&rendered).map_err(|err| SealError::new(err.what, err.message))?;
+        let canonical =
+            canonical_commitment(&typed).map_err(|err| SealError::new(err.what, err.message))?;
+        if sha256_hex(canonical.as_bytes()) != typed.commitment.sealed_sha256 {
+            return Err(SealError::new("commitment", "commitment mismatch"));
+        }
+    }
     // The model integrity parser admits the ten legacy kinds
     // plus the optional exposure-fact extension key; a
     // non-exposure seal census naming exposure_fact matches
@@ -2952,7 +2929,6 @@ fn verify_session_lines(
     if !lines_ok || stray_fact_key {
         return Ok(SealReport {
             verified: false,
-            commitment_verified: false,
             bytes: seal.bytes,
             lines: seal.lines,
         });
@@ -2968,7 +2944,6 @@ fn verify_session_lines(
     if !contained_ok || check_evidence_keys(&borrowed).is_err() {
         return Ok(SealReport {
             verified: false,
-            commitment_verified: false,
             bytes: seal.bytes,
             lines: seal.lines,
         });
@@ -2986,7 +2961,6 @@ fn verify_session_lines(
         && seal_hash.copy_finish() == seal.digest;
     Ok(SealReport {
         verified,
-        commitment_verified: verified && commitment_verified,
         bytes: seal.bytes,
         lines: seal.lines,
     })
@@ -5101,6 +5075,71 @@ mod tests {
         )
     }
 
+    /// Verify a probe snapshot after its short session got every
+    /// required block and a commitment over the result.
+    ///
+    /// The probes state only what their check needs. A probe that the
+    /// session parser refuses keeps a digest of zeros and is refused.
+    fn verify_committed(snapshot: &str) -> Result<SealReport, SealError> {
+        const WHOLE: &str =
+            include_str!("../../tests/exposure/fixtures/contracts/sealed_snapshot.json");
+        fn object(value: JsonValue) -> Vec<(String, JsonValue)> {
+            match value {
+                JsonValue::Object(fields) => fields,
+                other => panic!("not an object: {other:?}"),
+            }
+        }
+        /// Lay the probe over the whole session, block by block.
+        fn lay(whole: &mut Vec<(String, JsonValue)>, probe: Vec<(String, JsonValue)>) {
+            for (key, value) in probe {
+                match (whole.iter_mut().find(|(seen, _)| *seen == key), value) {
+                    // Each probe row is laid over the first whole row.
+                    (Some((name, JsonValue::Array(under))), JsonValue::Array(over))
+                        if name == "sources" =>
+                    {
+                        let row = object(under.first().expect("row").clone());
+                        let rows = over.into_iter().map(|probe| {
+                            let mut row = row.clone();
+                            lay(&mut row, object(probe));
+                            JsonValue::Object(row)
+                        });
+                        *under = rows.collect();
+                    }
+                    (Some((name, JsonValue::Object(under))), JsonValue::Object(over))
+                        if name != "integrity" =>
+                    {
+                        lay(under, over)
+                    }
+                    (Some((_, slot)), value) => *slot = value,
+                    (None, value) => whole.push((key, value)),
+                }
+            }
+        }
+        let take = |fields: Vec<(String, JsonValue)>, name: &str| {
+            let mut found = fields.into_iter().filter(|(key, _)| key == name);
+            found.next().expect("snapshot member").1
+        };
+        let mut session = object(take(object(parse_value(WHOLE).unwrap()), "session"));
+        let probe = object(parse_value(snapshot).expect("probe parses"));
+        lay(&mut session, object(take(probe.clone(), "session")));
+        if sealed_str(&session, "schema_version") == Some("0.1.7") {
+            session.retain(|(key, _)| key != "exposure");
+        }
+        let mut text = Vec::new();
+        render_json_object(&session, &mut text);
+        let mut text = String::from_utf8(text).expect("utf8");
+        let at = text.find("\"sealed_sha256\":\"").expect("commitment") + 17;
+        let digest = match parse_session(text.as_bytes()) {
+            Ok(typed) => sha256_hex(canonical_commitment(&typed).unwrap().as_bytes()),
+            Err(_) => "0".repeat(64),
+        };
+        text.replace_range(at..at + 64, &digest);
+        let mut lines = Vec::new();
+        render_json_value(&take(probe, "event_lines"), &mut lines);
+        let lines = String::from_utf8(lines).expect("utf8");
+        verify_sealed_snapshot(&format!("{{\"session\":{text},\"event_lines\":{lines}}}"))
+    }
+
     /// Escape literal lines into snapshot string entries.
     fn escape_entries(lines: &[String]) -> (String, Vec<String>) {
         let literal: String = lines.iter().map(|line| format!("{line}\n")).collect();
@@ -5265,7 +5304,7 @@ mod tests {
         let session = include_str!("../../examples/ordinary-dma-synthetic/session.json");
         let events = include_str!("../../examples/ordinary-dma-synthetic/events.ndjson");
         let reference = |lines: &str| verify_sealed_snapshot(&snapshot_json(session, lines));
-        assert!(reference(events).unwrap().commitment_verified());
+        assert!(reference(events).unwrap().verified());
         let mut reordered: Vec<&str> = events.split_inclusive('\n').collect();
         reordered.swap(0, 1);
         for input in [
@@ -5326,7 +5365,7 @@ mod tests {
             sha256_hex(canonical_commitment(&session).unwrap().as_bytes());
         let sealed = encode_session(&session).unwrap();
         let verified = verify(&sealed).unwrap();
-        assert!(verified.verified() && verified.commitment_verified());
+        assert!(verified.verified());
         assert_eq!(verified.lines(), events.lines().count() as u64);
 
         // Same records and a syntactically valid but changed marker are
@@ -5339,9 +5378,10 @@ mod tests {
         session.workload_boundary = None;
         session.commitment.version = "3".into();
         session.has_commitment = false;
-        let uncommitted = verify(&encode_session(&session).unwrap()).unwrap();
-        assert!(uncommitted.verified());
-        assert!(!uncommitted.commitment_verified());
+        assert_eq!(
+            verify(&encode_session(&session).unwrap()),
+            Err(SealError::new("commitment", COMMITMENT_MISSING))
+        );
     }
 
     #[test]
@@ -5373,10 +5413,10 @@ mod tests {
     #[test]
     fn seal_refuses_unknown_fact_enums() {
         let bad_semantics = sealed_fact_snapshot("guess", "guest_monotonic_active");
-        let report = verify_sealed_snapshot(&bad_semantics).expect("tainted parses");
+        let report = verify_committed(&bad_semantics).expect("tainted parses");
         assert!(!report.verified, "unknown semantics cannot verify");
         let bad_clock = sealed_fact_snapshot("inventory", "wall_clock");
-        let report = verify_sealed_snapshot(&bad_clock).expect("tainted parses");
+        let report = verify_committed(&bad_clock).expect("tainted parses");
         assert!(!report.verified, "unknown clock domain cannot verify");
     }
 
@@ -5394,7 +5434,7 @@ mod tests {
         );
         let line = fact_line(0, data);
         let snapshot = sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0);
-        let report = verify_sealed_snapshot(&snapshot).expect("parses");
+        let report = verify_committed(&snapshot).expect("parses");
         assert!(
             !report.verified,
             "observation past capture end cannot verify"
@@ -5419,12 +5459,12 @@ mod tests {
             let line = fact_line(0, data);
             sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0)
         };
-        let report = verify_sealed_snapshot(&cased(4_000_000_000)).expect("parses");
+        let report = verify_committed(&cased(4_000_000_000)).expect("parses");
         assert!(
             !report.verified,
             "interval ending exactly at capture end cannot verify"
         );
-        let report = verify_sealed_snapshot(&cased(3_999_999_999)).expect("parses");
+        let report = verify_committed(&cased(3_999_999_999)).expect("parses");
         assert!(report.verified, "interval inside the window verifies");
     }
 
@@ -5445,7 +5485,7 @@ mod tests {
         );
         let line = fact_line(0, data);
         let snapshot = sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0);
-        let report = verify_sealed_snapshot(&snapshot).expect("parses");
+        let report = verify_committed(&snapshot).expect("parses");
         assert!(report.verified, "cross-clock facts skip window containment");
     }
 
@@ -5461,7 +5501,7 @@ mod tests {
         );
         let snapshot =
             sealed_legacy_snapshot(std::slice::from_ref(&line), &[("bounce_attempt", 1)]);
-        let report = verify_sealed_snapshot(&snapshot).expect("parses");
+        let report = verify_committed(&snapshot).expect("parses");
         assert!(report.verified, "catalog device verifies");
         // The digest covers the lines, not the session: swapping
         // the catalog entry keeps the bytes committed while
@@ -5472,7 +5512,7 @@ mod tests {
             1,
         );
         assert_ne!(unlisted, snapshot);
-        let report = verify_sealed_snapshot(&unlisted).expect("parses");
+        let report = verify_committed(&unlisted).expect("parses");
         assert!(
             !report.verified,
             "bounce naming an unlisted device cannot verify"
@@ -5497,8 +5537,8 @@ mod tests {
             1,
         );
         assert_ne!(tainted, snapshot);
-        let report = verify_sealed_snapshot(&tainted).expect("parses");
-        assert!(!report.verified, "legacy census cannot name exposure facts");
+        let refused = verify_committed(&tainted).expect_err("legacy census names exposure facts");
+        assert_eq!(refused.what, "capture.integrity.kinds");
     }
 
     #[test]
@@ -5513,23 +5553,22 @@ mod tests {
         };
         // The fact line records at 1.1s under synthetic-census-1: a
         // row vouching that profile over [1s, 4s) binds it.
-        let report = verify_sealed_snapshot(&cover(&row(
+        let report = verify_committed(&cover(&row(
             "synthetic-census-1",
             "1000000000",
             "4000000000",
         )))
         .expect("parses");
         assert!(report.verified, "matching coverage verifies");
-        let report =
-            verify_sealed_snapshot(&cover(&row("other-profile", "1000000000", "4000000000")))
-                .expect("parses");
+        let report = verify_committed(&cover(&row("other-profile", "1000000000", "4000000000")))
+            .expect("parses");
         assert!(
             !report.verified,
             "line profile must match its coverage claim"
         );
         // Same profile, disjoint window: the line's timestamp must
         // fall in the row's window, not just its profile set.
-        let report = verify_sealed_snapshot(&cover(&row(
+        let report = verify_committed(&cover(&row(
             "synthetic-census-1",
             "2000000000",
             "4000000000",
@@ -5547,30 +5586,20 @@ mod tests {
             row("other-profile", "1000000000", "2000000000"),
             row("synthetic-census-1", "2000000000", "4000000000"),
         );
-        let report = verify_sealed_snapshot(&cover(&pair)).expect("parses");
+        let report = verify_committed(&cover(&pair)).expect("parses");
         assert!(!report.verified, "profile must match the covering row");
-        // A windowless row degrades to the claimed profile
-        // alone: row shape stays the usability reader's verdict,
-        // not the seal's.
-        let report = verify_sealed_snapshot(&cover(
-            r#"{"source_id":"sharing-census","profile_id":"synthetic-census-1"}"#,
+        // A row with no window or a reversed one is no session at all.
+        verify_committed(&cover(
+            r#"{"source_id":"sharing-census","profile_id":"synthetic-census-1","window":null}"#,
         ))
-        .expect("parses");
-        assert!(report.verified, "windowless claims keep profile binding");
-        let report = verify_sealed_snapshot(&cover(
-            r#"{"source_id":"sharing-census","profile_id":"other-profile"}"#,
-        ))
-        .expect("parses");
-        assert!(!report.verified, "windowless claims still check profile");
-        // A reversed window degrades the same way: the byte seal
-        // holds while the verdict fails the row closed.
-        let report = verify_sealed_snapshot(&cover(&row(
+        .expect_err("windowless row");
+        let refused = verify_committed(&cover(&row(
             "synthetic-census-1",
             "2000000000",
             "1000000000",
         )))
-        .expect("parses");
-        assert!(report.verified, "reversed windows keep the byte seal");
+        .expect_err("reversed window");
+        assert_eq!(refused.what, "exposure.sources.window");
     }
 
     #[test]
@@ -5603,13 +5632,13 @@ mod tests {
             )
         };
         let snap = sealed_kind_snapshot(std::slice::from_ref(&counter), &[("counter_snapshot", 1)]);
-        let report = verify_sealed_snapshot(&with_cut(snap)).expect("parses");
+        let report = verify_committed(&with_cut(snap)).expect("parses");
         assert!(report.verified, "counter at baseline cut verifies");
         let snap = sealed_kind_snapshot(std::slice::from_ref(&marker), &[("marker", 1)]);
-        let report = verify_sealed_snapshot(&with_cut(snap)).expect("parses");
+        let report = verify_committed(&with_cut(snap)).expect("parses");
         assert!(!report.verified, "marker below start cannot verify");
         let snap = sealed_kind_snapshot(std::slice::from_ref(&counter), &[("counter_snapshot", 1)]);
-        let report = verify_sealed_snapshot(&snap).expect("parses");
+        let report = verify_committed(&snap).expect("parses");
         assert!(!report.verified, "counter below start needs the cut");
     }
 
@@ -5624,7 +5653,7 @@ mod tests {
         // Commit a marker count so the kind sum holds; the
         // line itself keeps its unknown kind.
         let snapshot = sealed_lines_snapshot(std::slice::from_ref(&strange), 0, 1);
-        let report = verify_sealed_snapshot(&snapshot).expect("parses");
+        let report = verify_committed(&snapshot).expect("parses");
         assert!(
             !report.verified,
             "unknown kinds fail content, never framing"
@@ -5647,7 +5676,7 @@ mod tests {
         ] {
             let shifted = line.replacen("1100000000", stamp, 1);
             let snapshot = sealed_lines_snapshot(std::slice::from_ref(&shifted), 1, 0);
-            let report = verify_sealed_snapshot(&snapshot).expect("parses");
+            let report = verify_committed(&snapshot).expect("parses");
             assert_eq!(report.verified, want, "{why}");
         }
     }
@@ -5664,7 +5693,7 @@ mod tests {
         let snapshot = format!(
             r#"{{"session":{{"schema_version":"0.3.2","session_id":"empty-1","capture":{{"window":{{"start_ns":"100","end_ns":"100"}},"integrity":{{"algorithm":"sha256","events_bytes":"0","line_count":"0","first_seq":null,"last_seq":null,"events_sha256":"{EMPTY_SHA256}","kinds":{{{kinds}}}}}}}}},"event_lines":[]}}"#,
         );
-        let report = verify_sealed_snapshot(&snapshot).expect("parses");
+        let report = verify_committed(&snapshot).expect("parses");
         assert!(report.verified, "empty sealed stream must verify");
     }
 
@@ -5723,12 +5752,12 @@ mod tests {
     fn seal_accepts_every_frozen_fact_enum() {
         for semantics in SEMANTICS {
             let snapshot = sealed_fact_snapshot(semantics, "guest_monotonic_active");
-            let report = verify_sealed_snapshot(&snapshot).expect("control parses");
+            let report = verify_committed(&snapshot).expect("control parses");
             assert!(report.verified, "frozen semantics {semantics} must verify");
         }
         for clock in CLOCK_DOMAINS {
             let snapshot = sealed_fact_snapshot("inventory", clock);
-            let report = verify_sealed_snapshot(&snapshot).expect("control parses");
+            let report = verify_committed(&snapshot).expect("control parses");
             assert!(report.verified, "frozen clock domain {clock} must verify");
         }
     }
@@ -5748,7 +5777,7 @@ mod tests {
             ("evidence id", break_evidence_id as fn(&mut FactData)),
         ] {
             let snapshot = sealed_mutated_fact(mutate);
-            let report = verify_sealed_snapshot(&snapshot).expect("tainted parses");
+            let report = verify_committed(&snapshot).expect("tainted parses");
             assert!(!report.verified, "{name} cannot verify");
         }
     }
@@ -5760,7 +5789,7 @@ mod tests {
             set_field(&mut data, "peer_class", FieldValue::Text(peer));
             let line = fact_line(0, data);
             let snapshot = sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0);
-            let report = verify_sealed_snapshot(&snapshot).expect("control parses");
+            let report = verify_committed(&snapshot).expect("control parses");
             assert!(report.verified, "frozen peer class {peer} must verify");
         }
         for source in EXPOSURE_SOURCES {
@@ -5768,7 +5797,7 @@ mod tests {
             set_field(&mut data, "source_id", FieldValue::Text(source));
             let line = fact_line(0, data);
             let snapshot = sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0);
-            let report = verify_sealed_snapshot(&snapshot).expect("control parses");
+            let report = verify_committed(&snapshot).expect("control parses");
             // Probe rows cover the probe source only: rowless
             // catalog sources fail binding, like the oracle.
             if source == PROBE_SOURCE_ID {
@@ -5785,7 +5814,7 @@ mod tests {
             set_field(&mut data, "quality", quality_with_status("detail", status));
             let line = fact_line(0, data);
             let snapshot = sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0);
-            let report = verify_sealed_snapshot(&snapshot).expect("control parses");
+            let report = verify_committed(&snapshot).expect("control parses");
             assert!(report.verified, "quality status {status} must verify");
         }
     }
@@ -5798,7 +5827,7 @@ mod tests {
             marker_line(1, Some(marker)),
         ];
         let report =
-            verify_sealed_snapshot(&sealed_lines_snapshot(&control, 1, 1)).expect("control parses");
+            verify_committed(&sealed_lines_snapshot(&control, 1, 1)).expect("control parses");
         assert!(report.verified, "valid marker must verify");
 
         let overlong = "x".repeat(257);
@@ -5830,8 +5859,8 @@ mod tests {
                 fact_line(0, default_fact_data("inventory", "guest_monotonic_active")),
                 marker_line(1, payload),
             ];
-            let report = verify_sealed_snapshot(&sealed_lines_snapshot(&lines, 1, 1))
-                .expect("tainted parses");
+            let report =
+                verify_committed(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
             assert!(!report.verified, "marker with {name} cannot verify");
         }
     }
@@ -5856,7 +5885,7 @@ mod tests {
             ("native", empty_native_reason as fn(&mut FactData)),
         ] {
             let snapshot = sealed_mutated_fact(mutate);
-            let report = verify_sealed_snapshot(&snapshot).expect("tainted parses");
+            let report = verify_committed(&snapshot).expect("tainted parses");
             assert!(
                 !report.verified,
                 "explicit empty {name} reason cannot verify"
@@ -5864,16 +5893,15 @@ mod tests {
         }
         // Absent reasons still verify: presence, not emptiness, is the gate.
         let bare = sealed_fact_snapshot("inventory", "guest_monotonic_active");
-        let report = verify_sealed_snapshot(&bare).expect("control parses");
+        let report = verify_committed(&bare).expect("control parses");
         assert!(report.verified, "absent reasons must verify");
         // A present null with a typed reason still verifies.
         let mut data = default_fact_data("inventory", "guest_monotonic_active");
         set_field(&mut data, "native_result", FieldValue::Null);
         data.push(("native_result_reason", FieldValue::Text("withheld")));
         let line = fact_line(0, data);
-        let report =
-            verify_sealed_snapshot(&sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0))
-                .expect("control parses");
+        let report = verify_committed(&sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0))
+            .expect("control parses");
         assert!(report.verified, "null with a typed reason must verify");
     }
 
@@ -5891,7 +5919,7 @@ mod tests {
                 probe_source_with(measurement, correlation),
             );
             let report =
-                verify_sealed_snapshot(&sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0))
+                verify_committed(&sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0))
                     .expect("tainted parses");
             assert!(
                 !report.verified,
@@ -5908,7 +5936,7 @@ mod tests {
                 )])),
             );
             let report =
-                verify_sealed_snapshot(&sealed_lines_snapshot(std::slice::from_ref(&marker), 0, 1))
+                verify_committed(&sealed_lines_snapshot(std::slice::from_ref(&marker), 0, 1))
                     .expect("tainted parses");
             assert!(
                 !report.verified,
@@ -5926,12 +5954,9 @@ mod tests {
                     default_fact_data("inventory", "guest_monotonic_active"),
                     probe_source_with(measurement, correlation),
                 );
-                let report = verify_sealed_snapshot(&sealed_lines_snapshot(
-                    std::slice::from_ref(&line),
-                    1,
-                    0,
-                ))
-                .expect("control parses");
+                let report =
+                    verify_committed(&sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0))
+                        .expect("control parses");
                 assert!(
                     report.verified,
                     "frozen labels {measurement}/{correlation} must verify"
@@ -5949,7 +5974,7 @@ mod tests {
             legacy_line(1, "marker", None, probe_source(), Some(marker.clone())),
         ];
         let report =
-            verify_sealed_snapshot(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
+            verify_committed(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
         assert!(!report.verified, "marker without ts_ns cannot verify");
         // A non-canonical timestamp refuses.
         let mistimed = legacy_line(
@@ -5965,7 +5990,7 @@ mod tests {
             mistimed,
         ];
         let report =
-            verify_sealed_snapshot(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
+            verify_committed(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
         assert!(
             !report.verified,
             "marker with non-canonical ts_ns cannot verify"
@@ -5984,7 +6009,7 @@ mod tests {
             ),
         ];
         let report =
-            verify_sealed_snapshot(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
+            verify_committed(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
         assert!(
             !report.verified,
             "marker with a foreign version cannot verify"
@@ -6004,7 +6029,7 @@ mod tests {
             ),
         ];
         let report =
-            verify_sealed_snapshot(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
+            verify_committed(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
         assert!(!report.verified, "unknown kind cannot verify");
     }
 
@@ -6014,8 +6039,8 @@ mod tests {
             fact_line(0, default_fact_data("inventory", "guest_monotonic_active")),
             bounce_line(1, bounce_payload()),
         ];
-        let report = verify_sealed_snapshot(&sealed_counted_snapshot(&control, 1, 0, 1))
-            .expect("control parses");
+        let report =
+            verify_committed(&sealed_counted_snapshot(&control, 1, 0, 1)).expect("control parses");
         assert!(report.verified, "valid bounce attempt must verify");
 
         let empty = FieldValue::Object(vec![]);
@@ -6054,7 +6079,7 @@ mod tests {
                 fact_line(0, default_fact_data("inventory", "guest_monotonic_active")),
                 bounce_line(1, payload),
             ];
-            let report = verify_sealed_snapshot(&sealed_counted_snapshot(&lines, 1, 0, 1))
+            let report = verify_committed(&sealed_counted_snapshot(&lines, 1, 0, 1))
                 .expect("tainted parses");
             assert!(!report.verified, "bounce with {name} cannot verify");
         }
@@ -6083,7 +6108,7 @@ mod tests {
             ),
         ];
         let snapshot = sealed_legacy_snapshot(&lines, &[("bounce_attempt", 2)]);
-        let report = verify_sealed_snapshot(&snapshot).expect("legacy parses");
+        let report = verify_committed(&snapshot).expect("legacy parses");
         assert!(report.verified, "valid legacy lines must verify");
         // An unknown session contract refuses even with valid lines.
         let forged = snapshot.replacen(
@@ -6092,13 +6117,13 @@ mod tests {
             1,
         );
         assert_ne!(forged, snapshot);
-        let report = verify_sealed_snapshot(&forged).expect("forged parses");
-        assert!(!report.verified, "unknown contract cannot verify");
+        let refused = verify_committed(&forged).expect_err("unknown contract");
+        assert_eq!(refused.what, "schema_version");
         // A missing session contract refuses.
-        let missing = snapshot.replacen("\"schema_version\":\"0.1.7\",", "", 1);
+        let missing =
+            snapshot.replacen("\"schema_version\":\"0.1.7\"", "\"schema_version\":null", 1);
         assert_ne!(missing, snapshot);
-        let report = verify_sealed_snapshot(&missing).expect("missing parses");
-        assert!(!report.verified, "missing contract cannot verify");
+        verify_committed(&missing).expect_err("missing contract");
         // An exposure fact verifies nowhere under a legacy contract.
         let fact = fact_line(0, default_fact_data("inventory", "guest_monotonic_active"));
         let snapshot =
@@ -6109,8 +6134,8 @@ mod tests {
             1,
         );
         assert_ne!(legacy, snapshot);
-        let report = verify_sealed_snapshot(&legacy).expect("tainted parses");
-        assert!(!report.verified, "fact under legacy contract cannot verify");
+        let refused = verify_committed(&legacy).expect_err("fact under legacy contract");
+        assert_eq!(refused.what, "capture.integrity.kinds");
         // A 0.3.0 line verifies nowhere under a legacy contract.
         let marker = versioned_line(
             0,
@@ -6120,14 +6145,8 @@ mod tests {
             FieldValue::Object(vec![("text", FieldValue::Text("x"))]),
             None,
         );
-        let snapshot = sealed_kind_snapshot(std::slice::from_ref(&marker), &[("marker", 1)]);
-        let legacy = snapshot.replacen(
-            "\"schema_version\":\"0.3.2\"",
-            "\"schema_version\":\"0.1.7\"",
-            1,
-        );
-        assert_ne!(legacy, snapshot);
-        let report = verify_sealed_snapshot(&legacy).expect("tainted parses");
+        let legacy = sealed_legacy_snapshot(std::slice::from_ref(&marker), &[("marker", 1)]);
+        let report = verify_committed(&legacy).expect("tainted parses");
         assert!(
             !report.verified,
             "0.3.0 line under legacy contract cannot verify"
@@ -6152,12 +6171,12 @@ mod tests {
         for (kind, payload) in cases {
             let line = versioned_line(0, "0.3.0", kind, probe_source(), payload, None);
             let snapshot = sealed_kind_snapshot(std::slice::from_ref(&line), &[(kind, 1)]);
-            let report = verify_sealed_snapshot(&snapshot).expect("control parses");
+            let report = verify_committed(&snapshot).expect("control parses");
             assert!(report.verified, "valid {kind} must verify");
             let bogus = FieldValue::Object(vec![("bogus", FieldValue::Text("x"))]);
             let line = versioned_line(0, "0.3.0", kind, probe_source(), bogus, None);
             let snapshot = sealed_kind_snapshot(std::slice::from_ref(&line), &[(kind, 1)]);
-            let report = verify_sealed_snapshot(&snapshot).expect("tainted parses");
+            let report = verify_committed(&snapshot).expect("tainted parses");
             assert!(!report.verified, "bogus {kind} cannot verify");
         }
     }
@@ -6174,7 +6193,7 @@ mod tests {
                 let line = versioned_line(0, "0.3.0", kind, probe_source(), payload, None)
                     .replacen("\"return_code\":0", &format!("\"return_code\":{bound}"), 1);
                 let snapshot = sealed_kind_snapshot(std::slice::from_ref(&line), &[(kind, 1)]);
-                let report = verify_sealed_snapshot(&snapshot).expect("control parses");
+                let report = verify_committed(&snapshot).expect("control parses");
                 assert!(report.verified, "{kind} return_code {bound} must verify");
             }
             for overflow in ["9223372036854775808", "-9223372036854775809"] {
@@ -6190,7 +6209,7 @@ mod tests {
                         1,
                     );
                 let snapshot = sealed_kind_snapshot(std::slice::from_ref(&line), &[(kind, 1)]);
-                let report = verify_sealed_snapshot(&snapshot).expect("tainted parses");
+                let report = verify_committed(&snapshot).expect("tainted parses");
                 assert!(
                     !report.verified,
                     "{kind} return_code {overflow} cannot verify"
@@ -6234,7 +6253,7 @@ mod tests {
             ("identical twins", format!("{available},{available}")),
         ] {
             let snapshot = snapshot_with_sources(&sources);
-            let report = verify_sealed_snapshot(&snapshot).expect("tainted parses");
+            let report = verify_committed(&snapshot).expect("tainted parses");
             assert!(!report.verified, "{label} duplicate sources cannot verify");
         }
         // One differing key leaf is disjoint coverage, not a
@@ -6243,12 +6262,15 @@ mod tests {
             available.replace("\"guest-direct-map\"", "\"guest-kernel-memory-management\""),
             available.replace("\"pre_attach\"", "\"observed\""),
             available.replace("\"end_ns\":\"4000000000\"", "\"end_ns\":\"5000000000\""),
-            available.replace("\"sharing-census\"", "\"egress-controls\""),
+            available.replace(
+                "\"sharing-census\"",
+                "\"egress-controls\",\"capability\":\"exposure-context\"",
+            ),
         ];
         for (index, other) in splits.iter().enumerate() {
             assert_ne!(other, &available);
             let snapshot = snapshot_with_sources(&format!("{available},{other}"));
-            let report = verify_sealed_snapshot(&snapshot).expect("control parses");
+            let report = verify_committed(&snapshot).expect("control parses");
             assert!(report.verified, "split coverage {index} must verify");
         }
     }
@@ -6886,7 +6908,7 @@ mod tests {
         for (name, kind, payload, source, expect) in rows {
             let line = versioned_line(0, "0.3.0", kind, source, payload, None);
             let snapshot = sealed_kind_snapshot(std::slice::from_ref(&line), &[(kind, 1)]);
-            let report = verify_sealed_snapshot(&snapshot).expect("probe parses");
+            let report = verify_committed(&snapshot).expect("probe parses");
             assert_eq!(report.verified, expect, "{name}");
         }
     }
@@ -6904,7 +6926,7 @@ mod tests {
         for (version, expect) in [("0.1.1", false), ("0.1.2", true)] {
             let line = versioned_line(0, version, "copy", probe_source(), extras.clone(), None);
             let snapshot = sealed_legacy_snapshot(std::slice::from_ref(&line), &[("copy", 1)]);
-            let report = verify_sealed_snapshot(&snapshot).expect("probe parses");
+            let report = verify_committed(&snapshot).expect("probe parses");
             assert_eq!(report.verified, expect, "copy extras under {version}");
         }
     }
@@ -6978,7 +7000,7 @@ mod tests {
             } else {
                 default_coverage_rows()
             };
-            let report = verify_sealed_snapshot(&sealed_lines_snapshot_with_rows(
+            let report = verify_committed(&sealed_lines_snapshot_with_rows(
                 std::slice::from_ref(&line),
                 1,
                 0,
@@ -6994,7 +7016,7 @@ mod tests {
                 FieldValue::Object(vec![("text", FieldValue::Text("census sealed"))]),
                 None,
             );
-            let report = verify_sealed_snapshot(&sealed_kind_snapshot(
+            let report = verify_committed(&sealed_kind_snapshot(
                 std::slice::from_ref(&marker),
                 &[("marker", 1)],
             ))
@@ -7020,7 +7042,7 @@ mod tests {
             );
             let snapshot =
                 sealed_legacy_snapshot(std::slice::from_ref(&line), &[("bounce_attempt", 1)]);
-            let report = verify_sealed_snapshot(&snapshot).expect("probe parses");
+            let report = verify_committed(&snapshot).expect("probe parses");
             assert_eq!(report.verified, expect);
         }
     }

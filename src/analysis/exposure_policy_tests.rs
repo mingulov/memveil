@@ -20,6 +20,7 @@ use crate::model::encode::canonical_commitment;
 use crate::model::exposure::{DETAIL, EXPOSURE_SOURCES, ExposureObject, PolicyResult};
 use crate::model::report::{quiescence_only_spillover, terminal_loss_leg};
 use crate::model::session::{StopState, parse_session};
+use crate::model::validate::COMMITMENT_MISSING;
 use crate::platform::hash::sha256_hex;
 use crate::platform::policy_reader::{
     Json, parse_decimal_u64, parse_json, parse_policy_text, read_policy_file,
@@ -520,83 +521,14 @@ fn anchor_once(haystack: &str, needle: &str) {
     );
 }
 
-/// Inject a commitment object as the capture block's first key.
-fn inject_commitment(session_text: &str, version: &str, digest: &str) -> String {
-    let anchor = "\"capture\": {";
-    anchor_once(session_text, anchor);
-    assert!(
-        !session_text.contains("\"commitment\""),
-        "no commitment to overwrite"
-    );
-    session_text.replacen(
-        anchor,
-        &format!(
-            "\"capture\": {{\"commitment\": {{\"version\": \"{version}\", \"algorithm\": \"sha256\", \"sealed_sha256\": \"{digest}\"}}, "
-        ),
-        1,
-    )
-}
-
-/// Strip the commitment object from snapshot bytes, if present.
-fn strip_commitment(snapshot: &str) -> String {
-    let key = "\"commitment\"";
-    let Some(at) = snapshot.find(key) else {
-        return snapshot.to_string();
-    };
-    let bytes = snapshot.as_bytes();
-    let open = snapshot[at..].find('{').expect("commitment open") + at;
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escape = false;
-    let mut end = open;
-    for (i, byte) in bytes.iter().enumerate().skip(open) {
-        if in_string {
-            if escape {
-                escape = false;
-            } else if *byte == b'\\' {
-                escape = true;
-            } else if *byte == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = i + 1;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    assert!(depth == 0 && end > open, "balanced commitment object");
-    // Drop one adjacent comma: the preceding comma when the
-    // commitment is not the first key, else the following one.
-    let before = snapshot[..at].trim_end();
-    let (cut_start, cut_end) = if before.ends_with(',') {
-        (before.len() - 1, end)
-    } else {
-        let after = snapshot[end..].trim_start();
-        assert!(after.starts_with(','), "trailing comma");
-        (at, end + (snapshot[end..].len() - after.len()) + 1)
-    };
-    format!("{}{}", &snapshot[..cut_start], &snapshot[cut_end..])
-}
-
-/// Seal session JSON with a commitment through the product
-/// encoder. Any carried commitment strips first.
+/// Seal session JSON through the product encoder: only the digest
+/// of the commitment that it carries changes.
 fn mint_sealed(session_text: &str) -> String {
-    let stripped = strip_commitment(session_text);
-    let session_text = stripped.as_str();
-    let mut session = parse_session(session_text.as_bytes()).expect("mint session parses");
-    session.commitment.version = "3".to_string();
+    let session = parse_session(session_text.as_bytes()).expect("mint session parses");
     let bytes = canonical_commitment(&session).expect("commitment encodes");
-    let digest = sha256_hex(bytes.as_bytes());
-    inject_commitment(session_text, "3", &digest)
+    let sealed = &session.commitment.sealed_sha256;
+    anchor_once(session_text, sealed);
+    session_text.replacen(sealed, &sha256_hex(bytes.as_bytes()), 1)
 }
 
 /// Seal snapshot bytes: mint over the session, keep the lines.
@@ -789,9 +721,9 @@ fn policy_tamper_terminal_never_upgrades() {
 /// S15: rebinding a coverage profile (row plus lines, seal bytes
 /// recomputed) never upgrades toward conforms.
 ///
-/// The consistent rebind fools the event seal alone (the
-/// stripped twin binds on both sides of the cutover), so only
-/// the commitment catches it. Kills source-rebinding mutants.
+/// The consistent rebind fools the event seal alone (it binds
+/// once the metadata is sealed again), so only the commitment
+/// catches it. Kills source-rebinding mutants.
 #[test]
 fn policy_tamper_coverage_profile_never_upgrades() {
     let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
@@ -831,9 +763,10 @@ fn policy_tamper_coverage_profile_never_upgrades() {
         1,
     );
     // Premise: the consistent rebind fools the event seal alone.
-    let stripped = strip_commitment(&tampered);
-    EvalInput::from_snapshot(&stripped, "b8s1-tamper".to_string())
-        .expect("stripped rebind binds through the event seal");
+    EvalInput::from_snapshot(&mint_snapshot(&tampered), "b8s1-tamper".to_string())
+        .expect("the rebind binds under a fresh commitment");
+    EvalInput::from_snapshot(&tampered, "b8s1-tamper".to_string())
+        .expect_err("the old commitment refuses the rebind");
     let control_policy = census_absence_policy("synthetic-census-1");
     let tampered_policy = census_absence_policy("synthetic-census-2");
     assert_no_upgrade(
@@ -900,36 +833,24 @@ fn policy_tamper_window_never_upgrades() {
     );
 }
 
-/// S17: a commitment-stripped v1 snapshot never settles
-/// absence, while presence verdicts stay intact.
+/// S17: a snapshot without its commitment binds nothing.
 ///
-/// The stripped control verifies as v1; an empty-match rule
-/// and a within-limit covered rule read inconclusive, never
-/// conforms; an observed unexpected fact still violates.
-/// Kills strip-to-conforms mutants.
+/// Every such recording was written with one, so a missing block
+/// means that the file was changed: neither an absence nor a
+/// presence verdict comes from it.
 #[test]
-fn legacy_v1_only_absence_inconclusive_violation_intact() {
-    let stripped = strip_commitment(SEALED_SNAPSHOT);
-    let report = verify_sealed_snapshot(&stripped).expect("stripped verifies as v1");
-    assert!(report.verified());
-    let input =
-        EvalInput::from_snapshot(&stripped, "b8s1-tamper".to_string()).expect("stripped binds");
-    assert!(input.scope.settled, "stripped control settles today");
-    // Empty-match absence rule: inconclusive, never conforms.
-    let absence = census_absence_policy("synthetic-census-1");
-    let absence_out = evaluate(&absence, &input).expect("absence evaluates");
-    assert_eq!(only(&absence_out.results).result, "inconclusive");
-    // Observed unexpected facts still violate.
-    let unexpected = census_policy("synthetic-census-1", "inventory", 0);
-    let unexpected_out = evaluate(&unexpected, &input).expect("unexpected evaluates");
-    assert_eq!(only(&unexpected_out.results).result, "violates");
-    // Covered facts within limit: inconclusive, never
-    // conforms and never deviating to another label. The
-    // fixture carries twin inventory facts, so the limit is
-    // two.
-    let covered = census_policy("synthetic-census-1", "inventory", 2);
-    let covered_out = evaluate(&covered, &input).expect("covered evaluates");
-    assert_eq!(only(&covered_out.results).result, "inconclusive");
+fn a_snapshot_without_a_commitment_is_refused() {
+    let anchor = "\"commitment\": {";
+    anchor_once(SEALED_SNAPSHOT, anchor);
+    let at = SEALED_SNAPSHOT.find(anchor).expect("commitment");
+    let end = at + SEALED_SNAPSHOT[at..].find("},").expect("closes") + 2;
+    let bare = format!("{}{}", &SEALED_SNAPSHOT[..at], &SEALED_SNAPSHOT[end..]);
+    let refused = verify_sealed_snapshot(&bare).expect_err("no commitment");
+    assert_eq!(
+        (refused.what.as_str(), refused.message.as_str()),
+        ("commitment", COMMITMENT_MISSING)
+    );
+    EvalInput::from_snapshot(&bare, "b8s1-tamper".to_string()).expect_err("nothing binds");
 }
 
 /// S19: a wrong commitment digest, or an unsupported
@@ -966,23 +887,19 @@ fn commitment_mismatch_refuses_policy_binding() {
         .expect_err("unsupported version refuses");
 }
 
-/// S20: the sealed control reports commitment-verified, its
-/// unsealed twin reports neither bit, and an unsealed input
-/// never satisfies the rule gate.
+/// S20: the sealed control verifies, its unsealed twin does
+/// not, and an unsealed input never satisfies the rule gate.
 ///
-/// The sealed arm is runtime-minted v3 over the stripped
-/// fixture (the committed fixture re-mint carries the same v3
-/// bytes); the gate arm pins Satisfied-requires-commitment for
-/// future wiring.
+/// Minting the committed fixture again gives the same bytes; the
+/// gate arm pins Satisfied-requires-seal for future wiring.
 #[test]
 fn sealed_control_fixture_commitment_verified() {
     let control = mint_snapshot(SEALED_SNAPSHOT);
+    assert_eq!(control, SEALED_SNAPSHOT);
     let report = verify_sealed_snapshot(&control).expect("minted control verifies");
     assert!(report.verified());
-    assert!(report.commitment_verified());
     let unsealed = verify_sealed_snapshot(UNSEALED_SNAPSHOT).expect("unsealed parses");
     assert!(!unsealed.verified());
-    assert!(!unsealed.commitment_verified());
     // Gate arm: an unsealed input never satisfies, even with
     // a complete known-zero finalized terminal and full
     // coverage.
@@ -1053,7 +970,6 @@ fn obligation_absence_requires_commitment_verified() {
     let control = mint_snapshot(SEALED_SNAPSHOT);
     let report = verify_sealed_snapshot(&control).expect("settled specimen verifies");
     assert!(report.verified());
-    assert!(report.commitment_verified());
     // Conforms shape (white-box): a past-status object with
     // a within-limit miss on a sealed, settled scope.
     let policy = obligation_policy(SOURCE, "queue", "created", None, 1);

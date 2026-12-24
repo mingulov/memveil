@@ -16,6 +16,11 @@
       "evidence": []
     },
     "capture": {
+      "commitment": {
+        "version": "3",
+        "algorithm": "sha256",
+        "sealed_sha256": "d89c134b59c9aaf26e63e6b0e0bcab30318c4a6e0f803f4090e715aae074ed5b"
+      },
       "mode": "synthetic",
       "window": {
         "start_ns": "1000000000",

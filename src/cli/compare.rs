@@ -665,9 +665,6 @@ fn explanation(row: &Comparison) -> (&'static str, &'static str) {
         "profile-mismatch" | "source-meaning-change" => {
             "Check the changed profile or source meaning; preserve the old reference and establish a new baseline if incompatible."
         }
-        "session-uncommitted" => {
-            "Use finalized captures with verified integrity; a local digest proves consistency, not authenticity."
-        }
         "terminal-unsettled" => {
             "Restore terminal coverage and record a finalized capture before comparing this metric."
         }

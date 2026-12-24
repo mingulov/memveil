@@ -5,7 +5,7 @@
 //! required fields, version membership, enum membership, string lengths,
 //! array item caps, and no unknown or duplicated keys. Every session is
 //! sealed: it carries event integrity metadata, and all but journal-only
-//! 0.2.0 may carry a metadata commitment. Structural parsing verifies
+//! 0.2.0 carry a metadata commitment. Structural parsing verifies
 //! neither against the event file. The exposure versions require the exposure
 //! block with coverage, objects, and baseline samples. The observation
 //! window must satisfy start <= end; an empty window is valid and simply
@@ -29,7 +29,8 @@ use super::scan::{
 };
 use super::sharing::{Sharing, parse_sharing};
 use super::validate::{
-    RECORDED_EARLIER, ValidationError, check_bounded_text, check_opaque_id, checked_add,
+    COMMITMENT_MISSING, RECORDED_EARLIER, ValidationError, check_bounded_text, check_opaque_id,
+    checked_add,
 };
 use super::workload::{COPY_BINDING_VERSION, WorkloadBoundary, parse_workload_boundary};
 
@@ -2752,9 +2753,26 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             "contradicts capture mode",
         ));
     }
+    if !out.has_integrity {
+        return Err(ValidationError::new("capture.integrity", "missing"));
+    }
+    // Journal-only captures chain through event integrity alone.
+    let journal_only = out_version == JOURNAL_SCHEMA_VERSION;
+    if out.has_commitment && journal_only {
+        return Err(ValidationError::new(
+            "capture.commitment",
+            "not part of schema 0.2.0",
+        ));
+    }
+    if !out.has_commitment && !journal_only {
+        return Err(ValidationError::new(
+            "capture.commitment",
+            COMMITMENT_MISSING,
+        ));
+    }
     let marked = out_version == SESSION_SCHEMA_VERSION_WORKLOAD;
     if marked != out.workload_boundary.is_some()
-        || marked != (out.has_commitment && out.commitment.version == WORKLOAD_COMMITMENT_VERSION)
+        || marked != (out.commitment.version == WORKLOAD_COMMITMENT_VERSION)
     {
         return Err(ValidationError::new(
             "workload_boundary",
@@ -2768,7 +2786,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         ));
     }
     if let Some(boundary) = &out.workload_boundary {
-        if !out.finalized || !out.has_integrity {
+        if !out.finalized {
             return Err(ValidationError::new(
                 "workload_boundary",
                 "requires a finalized sealed capture",
@@ -2800,7 +2818,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             ));
         }
     } else {
-        if (out_version == JOURNAL_SCHEMA_VERSION) != out.has_journal {
+        if journal_only != out.has_journal {
             return Err(ValidationError::new("journal", "requires schema 0.2.0"));
         }
         if (out_version == SESSION_SCHEMA_VERSION_EXPOSURE) != out.has_exposure {
@@ -2821,16 +2839,6 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 "observation/capture cut mismatch",
             ));
         }
-    }
-    if !out.has_integrity {
-        return Err(ValidationError::new("capture.integrity", "missing"));
-    }
-    // Journal-only captures chain through event integrity alone.
-    if out.has_commitment && out_version == JOURNAL_SCHEMA_VERSION {
-        return Err(ValidationError::new(
-            "capture.commitment",
-            "not part of schema 0.2.0",
-        ));
     }
     if out.filter_matched_key && out_version != SESSION_SCHEMA_VERSION && !marked {
         return Err(ValidationError::new(
@@ -3241,7 +3249,11 @@ mod tests {
         }
         // A 0.2.0 session without a journal block passes the version
         // gate and refuses at the journal gate instead.
-        let mutated = EV012.replacen(
+        let start = EV012.find("\"commitment\": {").expect("commitment");
+        let end = start + EV012[start..].find('}').expect("closed") + 1;
+        let (head, tail) = (EV012[..start].trim_end(), &EV012[end..]);
+        let bare = format!("{}{tail}", head.strip_suffix(',').expect("comma"));
+        let mutated = bare.replacen(
             "\"schema_version\": \"0.1.7\"",
             "\"schema_version\": \"0.2.0\"",
             1,

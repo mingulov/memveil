@@ -5282,10 +5282,9 @@ impl Collector {
             snapshot.has_verdict = false;
             // The commitment seals last: it binds the final
             // checkpoint stop, quality, and coverage above.
-            // Journal-content-only and integrity-less
-            // sessions keep v1-only bytes.
+            // Journal-content-only sessions keep v1-only bytes.
             let journal_content_only = snapshot.has_journal && !snapshot.has_exposure;
-            if snapshot.has_integrity && !journal_content_only {
+            if !journal_content_only {
                 let canonical = match canonical_commitment(&snapshot) {
                     Ok(canonical) => canonical,
                     Err(_) => {
@@ -13576,11 +13575,7 @@ mod tests {
 
             let side = extract_side_with_readouts(&output, "synthetic-dax-only", 0, true)
                 .expect("independent committed readout");
-            assert_eq!(
-                side.unavailable_reason,
-                Some("terminal-unsettled"),
-                "{case}"
-            );
+            assert!(!side.usable, "{case}");
             let readout =
                 side.retained_readout("mapping-inventory-scan/mapping-sweep-count/dax-devices");
             if let Some(count) = expected {
@@ -14232,6 +14227,7 @@ mod tests {
         let mut session = c.assemble().expect("close");
         session.has_integrity = true;
         session.integrity = c.committed_stream.snapshot();
+        session.has_commitment = true;
         let text = crate::model::encode::encode_session(&session).expect("encodes");
         let back = parse_session(text.as_bytes()).expect("parses");
         let sharing = back.exposure.sharing.expect("stored");
@@ -15532,35 +15528,37 @@ mod tests {
     }
 
     #[test]
-    fn a_killed_recording_recovers_with_each_exposure_source() {
+    fn a_checkpoint_of_every_kind_recovers() {
         // A line before the checkpoint has the version of the session
-        // that the checkpoint names, or the reader refuses both.
+        // that the checkpoint names, and every kind but the journal-only
+        // one is sealed, or the reader refuses the recording.
         use crate::capture::host::{HostReadiness, HostRuntimeEvidence};
         use crate::capture::journal_capture::JournalCapture;
         use crate::capture::reader::{default_limits, read_capture};
+        use std::os::fd::AsRawFd;
         let cell = || "ordinary-linux".to_string();
-        let cases: [(&str, &[&str]); 11] = [
-            ("census", &["sharing-census"]),
-            ("mapping", &["mapping-inventory-scan"]),
-            ("context", &["egress-controls"]),
-            (
-                "mapping context",
-                &["mapping-inventory-scan", "egress-controls"],
-            ),
-            (
-                "attempt mapping context",
-                &["mapping-inventory-scan", "egress-controls"],
-            ),
-            (
-                "journal mapping context",
-                &["mapping-inventory-scan", "egress-controls"],
-            ),
-            ("lifetimes", &["object-lineage"]),
-            ("dma", &["dma-virtio-paths"]),
-            ("buffers", &["heap-dmabuf-objects"]),
-            ("attempt", &[]),
+        let mapping_context: &[&str] = &["mapping-inventory-scan", "egress-controls"];
+        let cases: [(&str, &str, &[&str]); 17] = [
+            ("census", "0.3.2", &["sharing-census"]),
+            ("mapping", "0.3.2", &["mapping-inventory-scan"]),
+            ("context", "0.3.2", &["egress-controls"]),
+            ("mapping context", "0.3.2", mapping_context),
+            ("attempt mapping context", "0.3.2", mapping_context),
+            ("journal mapping context", "0.3.3", mapping_context),
+            ("lifetimes", "0.3.2", &["object-lineage"]),
+            ("journal lifetimes", "0.3.3", &["object-lineage"]),
+            ("dma", "0.3.2", &["dma-virtio-paths"]),
+            ("buffers", "0.3.2", &["heap-dmabuf-objects"]),
+            ("attempt", "0.1.7", &[]),
+            ("attempt filter", "0.1.7", &[]),
+            // The workload boundary is written only at the end.
+            ("attempt workload", "0.1.7", &[]),
+            ("lifetimes workload", "0.3.2", &["object-lineage"]),
+            ("journal", "0.2.0", &[]),
+            ("attempt journal", "0.2.0", &[]),
             (
                 "host",
+                "0.3.2",
                 &[
                     "ghcb-exceptions",
                     "tdx-conversions",
@@ -15569,13 +15567,22 @@ mod tests {
                 ],
             ),
         ];
-        for (selected, sources) in cases {
+        // The readiness checkpoint has no line yet, a later one has.
+        for ((selected, version, sources), lines) in
+            cases.into_iter().flat_map(|case| [(case, 0u64), (case, 1)])
+        {
+            let what = format!("{selected}, {lines} lines");
             let tmp = TestDir::create("memveil-killed").expect("mkdtemp");
             let path = format!("{}/cap", tmp.as_str());
             let mut cfg = base_config(&path, 1 << 20);
             let has = |word: &str| selected.split(' ').any(|part| part == word);
             cfg.has_attempt = has("attempt");
             cfg.has_journal = has("journal");
+            cfg.journal_only = selected == "journal";
+            if has("filter") {
+                cfg.has_device_filter = true;
+                cfg.device_filter = "virtio0".to_string();
+            }
             for (word, slot) in [
                 ("census", &mut cfg.census_cell),
                 ("mapping", &mut cfg.mapping_cell),
@@ -15625,31 +15632,55 @@ mod tests {
                     format_offsets: Vec::new(),
                 });
             }
+            let (receipts, _sender) = std::io::pipe().expect("pipe");
+            if has("workload") {
+                let fd = format!("/proc/self/fd/{}", receipts.as_raw_fd());
+                let tracker = crate::capture::workload::WorkloadTracker::open(&fd, 10);
+                collector.set_workload(Some(tracker.expect("tracker")));
+            }
             let mut writer = ScriptWriter::new();
             assert!(writer.create(&path, 1 << 20).ok);
-            let mut clock = ScriptClock::new();
-            clock.add(500);
-            let (sample, ts) = collector.sample_pool_now(&mut clock);
-            let line = collector.pool_sample_event(&sample, ts).expect("line");
-            assert_eq!(collector.persist_pool_mid(&mut writer, line, ts), "");
-            assert_eq!(collector.checkpoint(&mut writer, 1000), "", "{selected}");
+            if lines == 1 {
+                let mut clock = ScriptClock::new();
+                clock.add(500);
+                let (sample, ts) = collector.sample_pool_now(&mut clock);
+                let line = collector.pool_sample_event(&sample, ts).expect("line");
+                assert_eq!(collector.persist_pool_mid(&mut writer, line, ts), "");
+            }
+            assert_eq!(collector.checkpoint(&mut writer, 1000), "", "{what}");
 
-            // The dead process holds no lock.
+            // The dead process holds no lock and left half a line.
             let saved = writer.last_checkpoint.clone();
             drop(writer);
-            let mut reader = read_capture(&path, true, default_limits()).expect("recovers");
-            let mut lines = 0;
+            let events = std::path::Path::new(&path).join("events.ndjson");
+            let mut raw = std::fs::read(&events).expect("events");
+            raw.extend_from_slice(b"{\"schema_version\":");
+            std::fs::write(&events, raw).expect("cut");
+            let refused = read_capture(&path, false, default_limits()).unwrap_err();
+            assert!(
+                refused.message.contains("use --allow-partial to recover"),
+                "{what}: {}",
+                refused.message
+            );
+            let mut reader = read_capture(&path, true, default_limits())
+                .unwrap_or_else(|e| panic!("{what}: {}", e.message));
+            let mut read = 0;
             while reader.has_more().expect("more") {
                 if let Err(e) = reader.next_event() {
-                    panic!("{selected}: {}", e.message);
+                    panic!("{what}: {}", e.message);
                 }
-                lines += 1;
+                read += 1;
             }
-            assert_eq!(lines, 1, "{selected}");
+            assert_eq!(read, lines, "{what}");
+            assert!(reader.checkpoint_prefix && reader.integrity_verified);
+            assert_eq!(reader.unverified_bytes, 18, "{what}");
+            assert_eq!(reader.commitment_verified, version != "0.2.0", "{what}");
             let session = parse_session(&saved).expect("parses");
+            let label = crate::model::encode::session_schema_version(&session);
+            assert_eq!(label, version, "{what}");
             let rows = &session.exposure.sources;
             let ids: Vec<&str> = rows.iter().map(|row| row.source_id.as_str()).collect();
-            assert_eq!(ids, sources, "{selected}");
+            assert_eq!(ids, sources, "{what}");
             for row in rows {
                 if !["mapping-inventory-scan", "egress-controls"].contains(&row.source_id.as_str())
                 {
@@ -16199,6 +16230,7 @@ mod tests {
         let mut session = collector.assemble().expect("assemble");
         session.has_integrity = true;
         session.integrity = collector.committed_stream.snapshot();
+        session.has_commitment = true;
         let encoded = encode_session(&session).expect("encode");
         let replay = parse_session(encoded.as_bytes()).expect("gap-heavy session replays");
         assert!(replay.evidence.len() <= 64);
@@ -21451,10 +21483,9 @@ mod tests {
         // New captures seal a versioned metadata commitment
         // beside the event integrity; legacy bytes predate it.
         assert!(c.session.contains(r#""commitment":{"version":"3""#));
-        let commitment_stripped = strip_commitment(&c.session);
         // This scripted run has no checkpoint failures; prove that new field
         // before removing only its exact encoding for the legacy comparison.
-        let legacy = without_zero_checkpoint_failures(&commitment_stripped);
+        let legacy = strip_commitment(&without_zero_checkpoint_failures(&c.session));
         let legacy = legacy.replace(GOLDEN_INTEGRITY, "");
         let legacy = legacy.replace(
             r#""schema_version":"0.1.7","#,
@@ -23203,7 +23234,6 @@ mod tests {
         let snapshot = snapshot_json(&session_text, &events);
         let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
         assert!(seal.verified(), "exposure bundle verifies");
-        assert!(seal.commitment_verified(), "v3 commitment recomputes");
         let inputs = snapshot_scope_inputs(&snapshot).expect("scope inputs shape");
         assert_eq!(inputs.terminal_status, "complete_for_scope");
         assert_eq!(inputs.terminal_loss, Some(0));
