@@ -1,15 +1,15 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Authored policy examples
 
-Three small policies show the shape
-defined in the authored sharing policy manual
-(`docs/exposure-policy.md`):
-a closed scope with one bounded exception, a queue
-lifetime boundary, and an independently authored
-configuration rule. Each file carries its own
-prerequisites and expected findings; the offline
-evaluation of the same shapes is pinned by the golden
-cases under `tests/exposure/fixtures/policy/`.
+Three small policies show the format that `docs/exposure-policy.md` explains:
+a closed scope with one exception, a rule about released queues, and a
+configuration rule. Each file says what it needs and what it can find. They name
+the profile `synthetic-offline`, which no shipped capture has: put the profile of
+each source of your capture there. Test cases for the same rules are under
+`tests/exposure/fixtures/policy/` in the source tree.
+
+The `request` records that `closed-scope.json` selects are not made by a
+`dma-paths` recording today, so on a real recording it matches nothing.
 
 ## closed-scope.json
 
@@ -22,7 +22,7 @@ except requests from the named device peer.
   violation; a request from the admitted device peer is a
   known deviation; an empty finalized capture with
   complete sources conforms.
-- golden cases: `case-conforms`, `case-deviates`,
+- test cases: `case-conforms`, `case-deviates`,
   `case-violates-loss`, `case-inconclusive-peer`,
   `case-unavailable`.
 
@@ -36,7 +36,7 @@ requires every selected queue to reach `released`.
 - expected findings: a queue still live at a finalized
   capture is a violation; released queues conform; an
   unfinalized capture is inconclusive, never teardown.
-- golden case: `case-boundary-ok`.
+- test case: `case-boundary-ok`.
 
 ## config-deviation.json
 
@@ -50,7 +50,7 @@ constraints.
 - expected findings: an unexpected configuration state
   record is a violation; the constraints never widen from
   observation.
-- golden case: `case-config-deviation`.
+- test case: `case-config-deviation`.
 
 ## dma-queue-demo.json: apply a real rule to a synthetic native capture
 

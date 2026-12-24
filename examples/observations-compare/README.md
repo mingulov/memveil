@@ -5,7 +5,7 @@ These three small captures are **fully synthetic**. Their device, workload, time
 
 Each input has a `sharing-census` sample for the `guest-view` scope, with a matching observation window. The authored reference says `pool-used-bytes=0`, the changed input says `4096`, and the missing input intentionally has no value for that metric. Workload and epoch are caller assertions, not claims proved by a capture. The unkeyed integrity checks bind local bytes for this demonstration, not authenticity.
 
-From the extracted bundle or the repository root, using the candidate `memveil` executable:
+From the extracted bundle or the repository root, with `memveil` on `PATH`:
 
 ```sh
 EX=examples/observations-compare
