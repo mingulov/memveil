@@ -9,12 +9,22 @@ Recording:
 
 - The check for tracefs uses the rights that the program has, not those of the
   real user: capabilities without root are enough.
+- `record` and `top` start once. Before, they started themselves a second time to
+  block the stop signals.
+- `stop.open_mappings` counts one level: bounce allocations when their channel ran,
+  else DMA calls.
 
 Removed:
 
 - The example scripts in `examples/ordinary-storage-io/`.
 - The targets for replay rate and recording overhead in `docs/performance.md`:
   nothing measured them.
+- Fields, metrics and words that no recorder wrote or that had one possible value.
+  The [release notes](docs/release-notes.md) list them.
+- For contributors: `tools/test`, `tools/kernel-matrix`, `tools/emit-elf-fixtures`,
+  `emit-btf-fixtures`, `emit-scan-fixtures`, `emit-journal-contracts`,
+  `probe-inventory` and the AddressSanitizer lane. `CONTRIBUTING.md` has the
+  commands that CI runs.
 
 Inside:
 

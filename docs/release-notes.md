@@ -8,9 +8,17 @@ Not released yet.
 - A user who is not root but has the needed capabilities (`CAP_BPF`,
   `CAP_PERFMON`, `CAP_DAC_READ_SEARCH`, `CAP_SYSLOG`) is no longer refused with
   `tracefs-denied`.
+- `stop.open_mappings` in `session.json` counts one level: bounce allocations when
+  their channel ran, else DMA calls. Before, unmaps of both were taken from the
+  bounce maps.
 
 | Gone | Use instead |
 | --- | --- |
+| In reports: `region_state`, `task_context`, `known_shared_region_bytes`, `known_private_region_bytes`, `unknown_region_bytes` | Nothing: no recorder wrote the data for them. [`memveil shared`](shared.md) shows what is shared |
+| In ordinary reports: `conversion_requests`, `conversion_failures`, the finding `CONVERSION_FAILED` | Only a conversion journal has the data |
+| `attestation` in `session.json` and the JSON report, `attestation_declared` in the first-run JSON | Nothing: the value was always the same. Text and Markdown reports still say that MemVeil performs no attestation |
+| In `session.json`: `baseline.region_observations`, `capabilities.region_state`, `capabilities.task_context`, and in `stop` `writers_settled`, `in_flight_at_close`, `late_submits_drained`, `submit_after_drain`; the event `marker` | Nothing: each had one possible value |
+| `--capability conversion-observe` | Nothing: it never recorded anything. The name is unknown now (exit 2) |
 | The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](ordinary-io.md#virtio-and-swiotlb) |
 | The targets for replay rate and recording overhead in [performance](performance.md) | Nothing: no job measured them. A report of 600,000 attempts in at most 60 seconds and 256 MiB is still tested |
 
