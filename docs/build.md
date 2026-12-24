@@ -51,15 +51,12 @@ RUSTUP_TOOLCHAIN cargo ...`).
 | `crates/ebpf-common/` | Shared eBPF-side decode tables |
 | `scripts/` | `package-tarball.py`, `package-deb.py`, `package-rpm.py`, `gen-man.py`, `gen-completions.py`, `gen-docs.py` |
 | `packaging/` | deb templates, rpm spec, and the static runtime's licence texts |
-| `tools/test <suite>` | Harness suite runner; `--help` lists suites |
-| `tools/validate-schemas` | Independent check of attempt captures (Python standard library); its optional workload mode uses the built program and `jsonschema` |
+| `tools/vm-*` | Checks in virtual machines; see `CONTRIBUTING.md` |
 | `bpf/include/memveil_events.h` | Shared wire-contract header for the C oracles |
 | `schemas/`, `profiles/` | Capture and report formats, and kernel profiles |
-| `tests/` | Rust integration suites, harness suites, fixtures, and native oracles |
+| `tests/` | Rust and Python tests, fixtures, and test kernel modules |
 
-For current exposure captures, use the native replay reader and the installed
-schemas, not the ordinary-capture validator. See the [independent oracle
-scope](oracles.md).
+What each check compares is in [how the numbers are checked](oracles.md).
 
 Build, test, package, and document generation:
 
@@ -68,9 +65,7 @@ export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"  # one rustc for nested
 env -u RUSTUP_TOOLCHAIN cargo build --release --locked
 env -u RUSTUP_TOOLCHAIN cargo test --workspace --locked --no-fail-fast
 cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
-./tools/test fast                # build + Rust tests + offline suites
-./tools/test --help              # list harness suites
-./tools/test reports             # one harness suite
+python3 -m pytest tests
 python3 scripts/package-tarball.py --out dist
 python3 scripts/gen-docs.py --out /tmp/docs --build
 ```
@@ -82,18 +77,10 @@ shim, which can mix compiler versions and fail the build
 with `E0514`. Pointing `RUSTC` at the pinned toolchain's
 `rustc` keeps every build on one compiler; the eBPF child
 build still selects its own pinned nightly.
-`./tools/test fast` sets this pin itself, builds in-tree
-(an exported `CARGO_TARGET_DIR` elsewhere breaks profile
-lookup beside the binary, so the suite ignores it), and
-runs the full workspace tests plus the offline suites
-(schemas, reports, privacy, reader-adversarial, docs) in
-one invocation. `./tools/test fast-full` adds the
-examples suite, whose fixed real-time replay costs about
-two minutes.
 
 Public build/test suites work from a standalone clone
-using only this repository. A skipped privileged test is
-reported as skipped, never as success evidence.
+using only this repository. No Python test is skipped:
+what cannot run fails.
 
 The tests that install the DEB and the RPM on the machine,
 run the program as root and remove it again run only with
@@ -114,10 +101,6 @@ a throwaway VM with virtme-ng, makes disks with and without
 a real cipher inside it, and compares what `memveil shared`
 says with the text found on the disks below. It needs the
 release build, `vng`, `/dev/kvm`, `cryptsetup` and `dmsetup`.
-
-See [committed fixtures and the VM runner
-preflight](fixture-generation.md) for the complete
-isolated-runner preflight.
 
 ## Compiler settings
 

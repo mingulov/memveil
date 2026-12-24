@@ -6,7 +6,7 @@ Replays a fixture capture under a scrubbed environment
 (PATH-only, foreign cwd): output is byte-identical to the
 normal run, and a strace audit (shared with the packaging
 lane) proves no network, BPF, BTF, tracefs, or checkout
-access. Exits nonzero on the first failure.
+access.
 """
 
 import os
@@ -20,7 +20,9 @@ REPO = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(REPO, "tests", "package"))
 from cleanroom import audit_trace  # noqa: E402
 
-BIN = os.path.join(REPO, "build", "memveil")
+from support.program import PROGRAM
+
+BIN = PROGRAM
 CAP = os.path.join(REPO, "tests", "fixtures", "attempts")
 
 
@@ -32,10 +34,6 @@ def check(name, cond, detail=""):
 
 
 def main():
-    if not os.path.isfile(BIN):
-        print("FAIL offline-environment: missing %s (run cargo build --release first)"
-              % BIN)
-        sys.exit(1)
     if not shutil.which("strace"):
         print("FAIL offline-environment: strace is required")
         sys.exit(1)
@@ -85,5 +83,5 @@ def main():
     check("trace-clean", scoped == [], "; ".join(scoped[:5]))
 
 
-if __name__ == "__main__":
-    main()
+def test_a_report_needs_nothing_live():
+    assert not main()

@@ -8965,17 +8965,13 @@ impl Collector {
             // idle-context, unassigned-cleanup and contention
             // fallbacks suppress cleanups without any counter,
             // so the true loss meets or exceeds the count and
-            // detail never claims complete here. The text is pinned
-            // by the matrix grammar
-            // (kernel_matrix.CONCEAL_LABEL); change both
-            // together.
+            // detail never claims complete here.
             out.q_detail.status = "partial".to_string();
             out.q_detail.reason += "; ";
             out.q_detail.reason += LIFECYCLE_LOWER_BOUND_LABEL;
         }
         if verdict.copies_missing && verdict.equation != "map->copy" {
             // Another rule is named above; say why no loss count holds.
-            // Grammar: kernel_matrix._DETAIL_SUFFIX_RE.
             let with = out.q_detail.reason.clone() + COPIES_MISSING_LABEL;
             if with.chars().count() <= DETAIL_REASON_MAX_CHARS {
                 out.q_detail.reason = with;

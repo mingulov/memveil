@@ -7,28 +7,23 @@ symlinks, traversal spellings, absolute paths, file-parents,
 and read-only parents. Every case must refuse (exit 2 or 3)
 while the scratch tree - including a sentinel file - stays
 byte-identical: refusal happens before any filesystem
-mutation. Exits nonzero on the first failure.
+mutation.
 """
 
 import hashlib
 import os
 import subprocess
-import sys
 import tempfile
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
-sys.path.insert(0, os.path.join(REPO, "tests", "cli"))
-from memveil_bin import resolve_memveil_bin
-BIN = resolve_memveil_bin()
+from support.program import PROGRAM
+BIN = PROGRAM
 ELF = os.path.join(REPO, "tests", "fixtures", "elf", "ok.o")
 
 
 def check(name, cond, detail=""):
-    if not cond:
-        print("FAIL %s %s" % (name, detail))
-        sys.exit(1)
-    print("ok %s" % name)
+    assert cond, "%s %s" % (name, detail)
 
 
 def snapshot(root):
@@ -49,11 +44,7 @@ def snapshot(root):
     return out
 
 
-def main():
-    if not os.path.isfile(BIN):
-        print("FAIL output-paths: missing %s (run cargo build --release first)"
-              % BIN)
-        sys.exit(1)
+def test_a_bad_output_path_changes_nothing():
     tmp = tempfile.mkdtemp(prefix="mvpaths")
     os.mkdir(os.path.join(tmp, "existing"))
     with open(os.path.join(tmp, "afile"), "w") as fh:
@@ -86,7 +77,3 @@ def main():
     check("tree-identical", before == after)
     with open(os.path.join(tmp, "sentinel")) as fh:
         check("sentinel", fh.read() == "sentinel-data\n")
-
-
-if __name__ == "__main__":
-    main()

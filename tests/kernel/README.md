@@ -5,10 +5,8 @@
 `memveil_dma_oracle.c` (GPL-2.0-only, like all kernel-side sources)
 drives a scripted sequence of DMA map, sync, and unmap calls
 against a synthetic platform device and logs every raw call to
-the kernel log with an `mv-oracle:` prefix. The VM harness
-replays that log into the independent oracle ledger
-(`tests/vm/oracle_ledger.py`) and compares it against MemVeil
-reports over the same window.
+the kernel log with an `mv-oracle:` prefix. `tools/vm-numbers`
+loads it in a guest and compares this log with MemVeil's report.
 
 Safety rules:
 
@@ -18,9 +16,7 @@ Safety rules:
 - It never imports MemVeil code and never applies reducer
   math. Ground truth only.
 - Build with `make -C tests/kernel`; the makefile never
-  installs or loads. Loading happens only inside the
-  disposable VM gate, after the lifecycle probes it validates
-  against are qualified.
+  installs or loads. Load it only in a disposable guest.
 
 The scripted traffic covers four operations (512, 1024, 2048,
 4096 bytes): clean map/unmap cycles, a double sync, and one
@@ -40,7 +36,6 @@ Build only, without installing or loading:
 ```sh
 make -C /path/to/guest/kernel/build M="$PWD/tests/kernel" memveil_region_oracle.ko
 python3 tests/kernel/test_region_oracle.py
-python3 -m unittest discover -s tests/confidential -p 'test_owned*.py'
 ```
 
 The offline test compiles the actual module against a native-operation
@@ -94,63 +89,8 @@ The full-range failure policy follows the kernel's
 Each real guest still needs source review of its selected conversion and
 restore semantics. Successful calls on ordinary Linux may be no-ops.
 
-## Ordinary disposable-guest transport
-
-After an independent safety review, boot an owned ordinary guest with
-matching module bytes, readable BTF and the bpftrace version pinned in
-`tests/vm/kernels.lock.json`. Inside that guest:
-
-```sh
-MEMVEIL_OWNED_REGION_GUEST=1 python3 tests/confidential/owned_region.py \
-  --module tests/kernel/memveil_region_oracle.ko \
-  --output /owned-export/region-transport --pages 3 --cycles 3 --retain-seconds 1 \
-  --tracer /usr/bin/bpftrace
-```
-
-Measure the tracer path on the guest first (`command -v bpftrace`,
-then `readlink -f` to canonicalize) and substitute it for
-`/usr/bin/bpftrace` above. The runner requires an absolute path to a
-regular file and refuses a missing, relative, or bare-name tracer
-before any collection.
-
-The output directory must not exist. The runner does not boot guests,
-change policy, install packages, read kernel logs or force module removal.
-It refuses an existing oracle module and confidential CPU capabilities.
-The arming variable expresses explicit disposable-guest authorization; it
-is not a detector of isolation and must never be set on a host.
-
-Each cycle runs a zero-retention control and a retained/revert case in
-separate loads with unique epochs. bpftrace starts the worker only after
-attachment and uses per-CPU `count()` at both native entries and successful
-returns, restricted to the worker process. Exactly one call per direction
-must agree with the independently read native ledger. Every worker must
-confirm ordinary unload and module disappearance. Tracer errors, missing
-or extra counts, loss records, native failures and unproved cleanup fail.
-Only parsed allowlisted metadata is retained; tracer diagnostics stay
-unpersisted. On interruption, inspect cleanup receipts and reboot the guest
-if cleanup is missing or unproved. Never replace cleanup uncertainty with PASS.
-
-The receipt records module/source/runner/BTF/tracer hashes and kernel release.
-The surrounding guest qualification must additionally bind the booted image,
-config and kernel source identities, matching headers and tool locks.
-A host-header build does not qualify the guest module. bpftrace shares the
-conversion hooks with collection, so agreement has a shared-hook blind spot.
-Transport PASS never proves a confidential transition or real guest admission.
-
-# Test-only exposure oracle module
-
-`memveil_exposure_oracle.c` is an independent native oracle for the
-exposure fixture ledgers: owned share/restore cycles, a persistent
-virtio-style queue, and quarantine accounting, each load carrying a
-unique nonzero epoch. It refuses to load without
-`mv_exposure_oracle_arm=1`, binds no real hardware, never reads or
-writes payloads, and never logs addresses or kernel internals. The
-product never consumes its ledger.
-
-A stub-harness suite (`test_exposure_oracle.py`) pins the
-failure-order semantics without a kernel: restore and exit-path
-conversions stay gated on proven region state. Real KDIR build, load
-and guest behavior need a lease and stay unproven until then.
+No check in this tree loads it. It is for a real confidential guest, where
+`record` with `conversion-journal` must see each call that the ledger has.
 
 # Test-only shared-memory witness module
 

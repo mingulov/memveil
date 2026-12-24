@@ -16,10 +16,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "tests", "cli"))
-from memveil_bin import resolve_memveil_bin
+from support.program import PROGRAM
 
-BIN = resolve_memveil_bin()
+BIN = PROGRAM
 EXAMPLE = os.path.join(ROOT, "examples", "real-capture")
 EXAMPLE3 = os.path.join(ROOT, "examples", "lifecycle-copy")
 
@@ -97,7 +96,7 @@ def check_three_channel():
           in proc.stdout and "| 688128 |" in proc.stdout)
 
     proc = subprocess.run(
-        [BIN, "top", "--interval", "60s", EXAMPLE3],
+        [BIN, "top", "--no-wait", "--interval", "60s", EXAMPLE3],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     check("3ch-top-exit", proc.returncode == 0,
           "exit %d: %s" % (proc.returncode, proc.stderr.strip()))
@@ -105,10 +104,6 @@ def check_three_channel():
 
 
 def main():
-    if not os.path.isfile(BIN):
-        print("FAIL examples: missing %s (run cargo build --release first)"
-              % BIN)
-        sys.exit(1)
     readme = open(os.path.join(EXAMPLE, "README.md")).read()
     check("readme-states-exit", "exit 0" in readme)
     check("readme-states-count", "bounce_attempts = 30" in readme)
@@ -157,5 +152,5 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+def test_the_examples():
+    assert not main()

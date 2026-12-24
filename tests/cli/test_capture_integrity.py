@@ -6,23 +6,18 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import runpy
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'tests'))
-from preload_env import preload_env
-sys.path.insert(0, str(ROOT / 'tests' / 'cli'))
-from memveil_bin import resolve_memveil_bin
+from support.program import PROGRAM
+from support import recording
 from support.seal import commit
 
 FIXTURES = ROOT / 'tests/fixtures/reader'
-BIN = Path(resolve_memveil_bin())
-VALIDATOR = runpy.run_path(str(ROOT / 'tools/validate-schemas'))
+BIN = Path(PROGRAM)
 
 
 def report(path, *args):
@@ -59,13 +54,6 @@ class RefusalTests(unittest.TestCase):
 
 
 class IntegrityTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        (ROOT / 'build/shim').mkdir(parents=True, exist_ok=True)
-        subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-shared', '-fPIC', str(ROOT / 'tests/cli/capture_faults.c'),
-                        '-o', str(ROOT / 'build/shim/capture_faults.so')], check=True)
-
     def test_finalized_special_files_refuse_before_reading(self):
         for fixture in ('sealed-complete', 'sealed-empty', 'complete-stop'):
             for name in ('session.json', 'events.ndjson'):
@@ -90,40 +78,22 @@ class IntegrityTests(unittest.TestCase):
                                 self.assertEqual(proc.stdout, b'')
                                 self.assertTrue(proc.stderr)
 
-    @unittest.skip('Rust reader never calls fdopen (no C stdio), '
-                     'so the injected failure cannot fire; exit 0 with normal '
-                     'output is correct. Open-failure refusals stay covered by '
-                     'test_finalized_special_files_refuse_before_reading plus the '
-                     'native fault-injection harness (src/capture/writer.rs '
-                     'faults::FaultPlan pwrite/fsync/truncate/rename faults) and '
-                     'reader refusal tests in src/capture/reader.rs.')
-    def test_stream_creation_failure_is_reported_after_regular_open(self):
-        for verb in ('report', 'top'):
-            with self.subTest(verb=verb), tempfile.TemporaryDirectory() as tmp:
-                marker = Path(tmp) / 'reached'
-                env = dict(preload_env(BIN, ROOT / 'build/shim/capture_faults.so'),
-                           MEMVEIL_TEST_NO_BPF='1', MV_FAIL_FDOPEN_EVENTS='1', MV_FAULT_MARKER=str(marker))
-                proc = subprocess.run([str(BIN), verb, str(FIXTURES / 'sealed-complete')],
-                                      env=env, capture_output=True, timeout=3)
-                self.assertEqual(marker.read_text(), 'events-fdopen-failure')
-                self.assertEqual(proc.returncode, 2, proc.stderr)
-                self.assertEqual(proc.stdout, b'')
-                self.assertIn(b'cannot open stream', proc.stderr)
-
     def test_open_time_fifo_swap_reads_the_pinned_regular_descriptor(self):
+        shims = tempfile.TemporaryDirectory()
+        self.addCleanup(shims.cleanup)
+        shim = Path(shims.name, 'swap.so')
+        subprocess.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+                        str(ROOT / 'tests/cli/open_swap.c'), '-o', str(shim)], check=True)
         for verb in ('report', 'top'):
             for flags in ((), ('--allow-partial',), ('--strict',), ('--allow-partial', '--strict')):
                 with self.subTest(verb=verb, flags=flags), tempfile.TemporaryDirectory() as tmp:
                     path = Path(tmp)
                     for name in ('session.json', 'events.ndjson'):
                         shutil.copy(FIXTURES / 'sealed-complete' / name, path)
-                    marker = path / 'reached'
-                    env = dict(preload_env(BIN, ROOT / 'build/shim/capture_faults.so'),
-                               MEMVEIL_TEST_NO_BPF='1', MV_FINAL_OPEN_SWAP=str(path / 'events.ndjson'),
-                               MV_FAULT_MARKER=str(marker))
+                    env = dict(os.environ, LD_PRELOAD=str(shim),
+                               SWAP_AFTER_OPEN=str(path / 'events.ndjson'))
                     proc = subprocess.run([str(BIN), verb, *flags, str(path)], env=env,
                                           capture_output=True, timeout=3)
-                    self.assertEqual(marker.read_text(), 'events-open-swap')
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     self.assertTrue(proc.stdout)
                     self.assertTrue((path / 'events.ndjson').is_fifo())
@@ -149,7 +119,7 @@ class IntegrityTests(unittest.TestCase):
         for name, strict_exit in [('sealed-complete', 0), ('sealed-partial', 4),
                                   ('sealed-empty', 4)]:
             path = FIXTURES / name
-            session, summary = VALIDATOR['validate_capture'](path)
+            session, summary = recording.read_capture(path)
             raw = (path / 'events.ndjson').read_bytes()
             capture = json.loads((path / 'session.json').read_text())['capture']
             sealed = capture['integrity']
@@ -166,7 +136,7 @@ class IntegrityTests(unittest.TestCase):
                                 'status': 'verified', 'verified_bytes': str(len(raw)),
                                 'verified_events': sealed['line_count'],
                                 'commitment': 'verified'})
-                            VALIDATOR['compare_report_obj'](doc, session, summary)
+                            recording.compare(doc, session, summary)
                         else:
                             self.assertIn('integrity: verified', proc.stdout)
                             self.assertIn('no authenticity claim', proc.stdout)
@@ -174,7 +144,7 @@ class IntegrityTests(unittest.TestCase):
     def test_ordinary_fixtures_all_renderers(self):
         for name in ('counters-single', 'f2-dangling-split-copy-ok', 'complete-stop', 'ev012'):
             path = FIXTURES / name
-            session, summary = VALIDATOR['validate_capture'](path)
+            session, summary = recording.read_capture(path)
             for fmt in ('json', 'text', 'markdown'):
                 with self.subTest(name=name, fmt=fmt):
                     proc = report(path, '--format', fmt)
@@ -183,7 +153,7 @@ class IntegrityTests(unittest.TestCase):
                         doc = json.loads(proc.stdout)
                         strict = report(path, '--strict').returncode
                         self.assertEqual(strict, 0 if doc['verdict']['name'] == 'complete' else 4)
-                        VALIDATOR['compare_report_obj'](doc, session, summary)
+                        recording.compare(doc, session, summary)
                     else:
                         self.assertIn('integrity: verified', proc.stdout)
 
@@ -199,8 +169,8 @@ class IntegrityTests(unittest.TestCase):
                 for key in gone:
                     del doc['capture'][key]
                 (path / 'session.json').write_text(json.dumps(doc))
-                with self.assertRaises(VALIDATOR['Error']):
-                    VALIDATOR['validate_capture'](path)
+                with self.assertRaises(ValueError):
+                    recording.read_capture(path)
                 for flags in ((), ('--strict',), ('--allow-partial',)):
                     with self.subTest(gone=gone, flags=flags):
                         proc = report(path, *flags)
@@ -293,8 +263,8 @@ class IntegrityTests(unittest.TestCase):
                 (path / 'events.ndjson').write_bytes(events_bytes)
                 if name in edits:
                     self.assertEqual((path / 'session.json').read_bytes(), original)
-                with self.assertRaises(VALIDATOR['Error'], msg=name):
-                    VALIDATOR['validate_capture'](path)
+                with self.assertRaises(ValueError, msg=name):
+                    recording.read_capture(path)
                 for fmt in ('json', 'text', 'markdown'):
                     for flags in ((), ('--strict',), ('--allow-partial',),
                                   ('--strict', '--allow-partial')):
@@ -352,7 +322,7 @@ class IntegrityTests(unittest.TestCase):
 
     def test_report_integrity_oracle_rejects_false_claims(self):
         path = FIXTURES / 'complete-stop'
-        session, summary = VALIDATOR['validate_capture'](path)
+        session, summary = recording.read_capture(path)
         doc = json.loads(report(path, '--format', 'json').stdout)
         mutations = []
         for field, value in [('status', 'legacy_unverified'), ('verified_bytes', '1'),
@@ -365,8 +335,8 @@ class IntegrityTests(unittest.TestCase):
         mutations.append(altered)
         for index, altered in enumerate(mutations):
             with self.subTest(mutation=index):
-                with self.assertRaises(VALIDATOR['Error']):
-                    VALIDATOR['compare_report_obj'](altered, session, summary)
+                with self.assertRaises(ValueError):
+                    recording.compare(altered, session, summary)
 
 
 if __name__ == '__main__':

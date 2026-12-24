@@ -13,7 +13,7 @@ capture hand-back, never persisted or attested, plus the
 MEMVEIL_* test-child coordination namespace) and no /proc
 cmdline or environ file; and the CLI flag set exactly
 matches the frozen inventory (any new flag fails here until
-reviewed). Exits nonzero on the first violation.
+reviewed).
 """
 
 import glob
@@ -616,5 +616,5 @@ def main():
     check("no-proc-mem", not proc_hits, "; ".join(proc_hits[:5]))
 
 
-if __name__ == "__main__":
-    main()
+def test_no_channel_for_private_data():
+    assert not main()

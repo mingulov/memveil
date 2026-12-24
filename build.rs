@@ -240,10 +240,8 @@ fn main() {
     );
     // Debug paths baked into the shipped objects must not name the build
     // machine: remap the home directory first, then the checkout root
-    // last, so checkout paths land under /build-root. Same pair the
-    // offline fixtures are rebuilt with (see
-    // tests/vm/fixtures/aya/README.md); a missing or empty HOME
-    // contributes no remap.
+    // last, so checkout paths land under /build-root. A missing
+    // or empty HOME contributes no remap.
     let home = proc_env.get("HOME").map(String::as_str).unwrap_or("");
     memveil_remap_flags::append_remaps(&mut flags, home, &manifest_dir);
     cmd.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"));

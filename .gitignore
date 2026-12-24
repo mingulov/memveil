@@ -19,9 +19,6 @@ modules.order
 !tests/fixtures/narrow/*/*.o
 # CO-RE kind fixture, committed.
 !tests/fixtures/core/*.bpf.o
-# Toolchain BPF objects for the offline suites (rebuild per
-# tests/vm/fixtures/aya/README.md; debug paths remapped).
-!tests/vm/fixtures/aya/*.bpf.o
 # Direct eBPF-crate builds (the workspace build uses target/).
 crates/ebpf/target/
 # Journey fixture-prep outputs: records, stages, and

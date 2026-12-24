@@ -96,9 +96,8 @@ read that kernel's source. Copy a shipped profile, such as
 
 `census`, `mapping-inventory` and `exposure-context` attach no hook and
 need no entry. A source checkout has the format in
-`schemas/profile-v0.1.3.schema.json` and can check the shape:
-
-    ./tools/validate-schemas --check-profile my-host.json
+`schemas/profile-v0.1.3.schema.json`; any validator for JSON Schema
+2020-12 can check the shape.
 
 Then let the running kernel judge it:
 

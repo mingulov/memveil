@@ -34,15 +34,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from importlib.machinery import SourceFileLoader
-from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests" / "vm"))
 
-import kernel_matrix as km
 import numbers_check
+import vm_kernels as vk
 
 # The newest pinned kernel is named only here.
 NEWEST_ROW = "7.4"
@@ -60,15 +58,6 @@ BOOT_TIMEOUT = {True: 300, False: 800}
 VERSION_TEXT = re.compile(r'^CONFIG_CC_VERSION_TEXT="\S*?(gcc-\d+) ', re.M)
 
 
-def tool(name):
-    """Load another script of this directory as a module."""
-    loader = SourceFileLoader(name.replace("-", "_"),
-                              str(ROOT / "tools" / name))
-    module = module_from_spec(spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
-
-
 def kernel_compiler(tree):
     """The kernel's own gcc if it is here, else the default one."""
     found = VERSION_TEXT.search(Path(tree, ".config").read_text())
@@ -80,12 +69,9 @@ def build_modules(row, work, log):
     packages = row["source"].get("headers")
     if not packages:
         raise RuntimeError("row %s has no pinned header packages" % row["id"])
-    fetch = tool("kernel-fetch")
-    debs = Path(km.kcache_base(str(Path.home())), "_debs")
-    debs.mkdir(parents=True, exist_ok=True)
     for package in packages:
-        deb = str(debs / (package["sha256"] + ".deb"))
-        fetch.fetch_package(package["url"], package["sha256"], deb)
+        deb = str(vk.packages() / (package["sha256"] + ".deb"))
+        vk.fetch_package(package["url"], package["sha256"], deb)
         subprocess.run(["dpkg-deb", "-x", deb, work], check=True)
     tree = Path(work, "usr/src", "linux-headers-" + row["release"])
     out = Path(work, "modules")
@@ -164,12 +150,12 @@ def last_word(out):
 def run_row(row, args, program, out):
     """(failures of one kernel, why it was not checked or None)."""
     try:
-        kernel = tool("vm-probe-load").ensure_row(args.vng, row)
+        kernel = vk.ensure_row(args.vng, row)
         with tempfile.TemporaryDirectory(prefix="memveil-numbers-") as work:
             modules = build_modules(row, work, out)
             why = boot(args.vng, kernel, program, modules, out,
                        not args.no_kvm)
-    except (RuntimeError, km.HostError, OSError,
+    except (RuntimeError, vk.HostError, OSError,
             subprocess.SubprocessError) as exc:
         return [], str(exc)
     if not Path(out, "done.txt").exists():
@@ -205,7 +191,7 @@ def main(argv):
     if not os.access(program, os.X_OK) or os.path.isdir(program):
         ap.error("no program to run at %s: build the static one first"
                  % program)
-    rows = tool("vm-probe-load").lock_rows(args.rows or DEFAULT_ROWS)
+    rows = vk.lock_rows(args.rows or DEFAULT_ROWS)
     logs = os.path.abspath(args.log_dir or tempfile.mkdtemp(
         prefix="memveil-numbers-logs-"))
     failed = skipped = 0

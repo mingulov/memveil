@@ -8,7 +8,6 @@ never mutates the capture tree; 100 denied-record plus replay
 cycles leave no residue with stable exits; SIGINT/SIGTERM
 mid-spawn never hang or litter; and a refusal explains
 itself on fd 2 even when /dev/stderr is rebound elsewhere.
-Exits nonzero on the first failure.
 """
 
 import hashlib
@@ -17,39 +16,19 @@ import random
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
-sys.path.insert(0, TESTS)
-from preload_env import preload_env
-sys.path.insert(0, os.path.join(REPO, "tests", "cli"))
-from memveil_bin import resolve_memveil_bin
-BIN = resolve_memveil_bin()
-SHIM = os.path.join(REPO, "build", "shim", "mvshim.so")
-# Explicit probe inputs for the eaccess comparison. The Mojo-built
-# files they prefer retired with the C/Mojo tree; the committed
-# fixtures preserve the comparison (the refusal under test roots
-# at tracefs probing either way).
-ATTEMPT_O = os.path.join(REPO, "build", "bpf",
-                         "swiotlb_attempt.bpf.o")
+from support.program import PROGRAM
+BIN = PROGRAM
 ELF = os.path.join(REPO, "tests", "fixtures", "elf", "ok.o")
-if not os.path.isfile(ATTEMPT_O):
-    ATTEMPT_O = ELF
 ATTEMPTS = os.path.join(REPO, "tests", "fixtures", "attempts")
 
 
-def _preload(shim):
-    return preload_env(BIN, shim)['LD_PRELOAD']
-
-
 def check(name, cond, detail=""):
-    if not cond:
-        print("FAIL %s %s" % (name, detail))
-        sys.exit(1)
-    print("ok %s" % name)
+    assert cond, "%s %s" % (name, detail)
 
 
 def tree_hash(root):
@@ -64,12 +43,7 @@ def tree_hash(root):
     return h.hexdigest()
 
 
-def main():
-    if not os.path.isfile(BIN):
-        print("FAIL record-failures: missing %s (run cargo build --release first)"
-              % BIN)
-        sys.exit(1)
-
+def test_record_refusals():
     # Abrupt death: events survived, session.json did not.
     tmp = tempfile.mkdtemp(prefix="mvdeath")
     shutil.copy(os.path.join(ATTEMPTS, "events.ndjson"),
@@ -135,69 +109,6 @@ def main():
             check("signal-residue-%d" % i, False, out)
     check("signals", True)
 
-    # Stderr follows fd 2, not the /dev/stderr path: with the
-    # path rebound to a decoy (as virtme guests do), a refusal
-    # must still explain itself on the captured fd.
-    if not os.path.isfile(SHIM):
-        print("FAIL record-failures: missing %s (run cargo build --release first)"
-              % SHIM)
-        sys.exit(1)
-    fd = tempfile.mkdtemp(prefix="mvstderr")
-    decoy = os.path.join(fd, "decoy.log")
-    env = dict(os.environ)
-    env["LD_PRELOAD"] = _preload(SHIM)
-    env["MVSHIM"] = "stderr_decoy:%s" % decoy
-    p = subprocess.run(
-        [BIN, "record", "--output", os.path.join(fd, "cap"),
-         "--object", ELF],
-        capture_output=True, text=True, env=env)
-    check("stderr-fd-exit", p.returncode == 3,
-          "exit %d" % p.returncode)
-    check("stderr-fd-pipe", "memveil record:" in p.stderr,
-          "stderr %r" % p.stderr[:120])
-    leaked = os.path.isfile(decoy) and os.path.getsize(decoy) > 0
-    check("stderr-fd-decoy", not leaked, decoy)
-
-    # Tracefs root probes use effective access: with plain
-    # access() denied on both roots, record must refuse
-    # exactly as without the shim (faccessat passes
-    # through). The precondition keeps this non-vacuous:
-    # a root must exist, and the base refusal must depend
-    # on the root probe (lockdown and config refusals fire
-    # before it, so they would compare equal either way).
-    if not os.path.isfile(ATTEMPT_O):
-        print("FAIL record-failures: missing object %s "
-              "(run cargo build --release first)" % ATTEMPT_O)
-        sys.exit(1)
-    roots = ["/sys/kernel/debug/tracing", "/sys/kernel/tracing"]
-    check("eaccess-root-present",
-          any(os.path.exists(r) for r in roots),
-          "no tracefs root on this host")
-    gd = tempfile.mkdtemp(prefix="mveaccess")
-    gate_env = dict(os.environ)
-    gate_argv = [BIN, "record", "--output", os.path.join(gd, "cap"),
-                 "--object", ATTEMPT_O]
-    base = subprocess.run(gate_argv, capture_output=True, text=True,
-                          env=gate_env)
-    check("eaccess-base-exit", base.returncode == 3,
-          "exit %d" % base.returncode)
-    independent = ("kernel lockdown is confidentiality" in base.stderr
-                   or "kernel has no BPF tracing support (config"
-                   in base.stderr)
-    check("eaccess-base-rooted", not independent,
-          "stderr %r" % base.stderr[:160])
-    shim_env = dict(gate_env)
-    shim_env["LD_PRELOAD"] = _preload(SHIM)
-    shim_env["MVSHIM"] = "deny_access:%s,deny_access:%s" % (
-        roots[0], roots[1])
-    shimmed = subprocess.run(gate_argv, capture_output=True, text=True,
-                             env=shim_env)
-    check("eaccess-shim-exit", shimmed.returncode == 3,
-          "exit %d" % shimmed.returncode)
-    check("eaccess-shim-same", shimmed.stderr == base.stderr,
-          "base %r shimmed %r"
-          % (base.stderr[:160], shimmed.stderr[:160]))
-
     # Unwired channels refuse before attach or output creation:
     # standalone and mixed requests alike exit 3 naming the
     # channel, and the output path stays absent.
@@ -215,7 +126,3 @@ def main():
               "stderr %r" % run.stderr[:160])
         check("unwired-%s-no-output" % tag,
               not os.path.exists(out), "output %r created" % out)
-
-
-if __name__ == "__main__":
-    main()

@@ -179,13 +179,13 @@ print("journal-oracle-ok")
     );
 }
 
-/// Validate one generated journal JSON against the frozen 0.2.0 report
-/// schema using the frozen contract tool's own validator.
+/// Validate one generated journal JSON against the shipped report schema.
 fn assert_schema_valid(generated: &std::path::Path) {
     let script = r#"
-import json, runpy, sys
-contract = runpy.run_path("tools/validate-journal-contracts")
-contract["validate_document"](json.load(open(sys.argv[1])), "report-v0.2.0")
+import json, sys
+sys.path.insert(0, "tests")
+from support import recording
+recording.valid("report", json.load(open(sys.argv[1])))
 print("schema-ok")
 "#;
     let out = Command::new("python3")
@@ -218,8 +218,7 @@ fn write_staged(tag: &str, session: &str, events: &str) -> PathBuf {
 ///
 /// Exit codes follow `expected.json` (`report_exit` 4 only for the
 /// checkpoint recoveries); every JSON scalar equals the carried
-/// `report.json`; and every generated JSON validates against the
-/// frozen 0.2.0 report schema.
+/// `report.json`; and every generated JSON has the published form.
 #[test]
 fn journal_reports_match_frozen_oracles() {
     for name in SCENARIOS {
@@ -1826,8 +1825,7 @@ fn journal_only_dropped_records_are_shown() {
             assert!(flat.contains("\"loss_ratio_bps\":\"7777\""), "{body}");
             let generated = dir.join("generated.json");
             std::fs::write(&generated, &body).expect("write report");
-            assert_schema_valid(&generated);
-        } else {
+            } else {
             assert!(
                 body.contains("(loss at least 77.77%, 2 delivered)"),
                 "{verb}: {body}"

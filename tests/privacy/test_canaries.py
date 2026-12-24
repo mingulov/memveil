@@ -8,7 +8,7 @@ metadata-text channel) through report in all formats plus
 top. No output may carry a raw ESC/BEL/DEL byte or a raw
 control newline inside a rendered field; an event carrying
 process names is refused; opaque identities refuse canary
-punctuation at parse. Exits nonzero on the first failure.
+punctuation at parse.
 """
 
 import json
@@ -20,9 +20,8 @@ import tempfile
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
-sys.path.insert(0, os.path.join(REPO, "tests"))
-from support.dev_input import binary
-BIN = binary(os.path.join(REPO, "build", "memveil"))
+from support.program import PROGRAM
+BIN = PROGRAM
 CANARY = os.path.join(REPO, "tests", "fixtures", "reader", "privacy-canary")
 
 
@@ -38,10 +37,6 @@ def run(args):
 
 
 def main():
-    if not os.path.isfile(BIN):
-        print("FAIL canaries: missing %s (run cargo build --release first)" % BIN)
-        sys.exit(1)
-
     outputs = {}
     for fmt in ("text", "markdown", "json"):
         p = run(["report", "--format", fmt, CANARY])
@@ -123,5 +118,5 @@ def main():
     check("stderr-arg-silent", p.stdout == b"")
 
 
-if __name__ == "__main__":
-    main()
+def test_hostile_names_come_out_harmless():
+    assert not main()

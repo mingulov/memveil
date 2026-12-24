@@ -71,7 +71,7 @@ Do not collect or persist payloads, keys, PINs, content hashes, raw addresses, f
 
 ## Build, test, and evidence
 
-Use `cargo build --locked`, `cargo test --workspace --locked`, `tools/test <suite>`, and the `scripts/package-*.py` wrappers and their actual help. Compiler/dependency pins are in `rust-toolchain.toml`, `Cargo.lock`, `crates/ebpf/`, and `build.rs`; contributor prerequisites and commands are in [build](docs/build.md). Do not invent test commands: `cargo test` plus `tools/test` are the runners.
+Use `cargo build --locked`, `cargo test --workspace --locked`, `python3 -m pytest tests`, and the `scripts/package-*.py` wrappers and their actual help. Compiler/dependency pins are in `rust-toolchain.toml`, `Cargo.lock`, `crates/ebpf/`, and `build.rs`; contributor prerequisites and commands are in [build](docs/build.md). Do not invent test commands: `cargo test`, `pytest` and the `tools/vm-*` scripts are the runners.
 
 Choose verification that proves the changed behavior:
 

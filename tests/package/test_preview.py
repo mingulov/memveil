@@ -9,7 +9,6 @@ repeats the boundary negatives on this optimized binary;
 and audits user docs for absolute claims versus visible
 limitations. Bundle assembly stays in the package lane
 (which needs a clean tree); this lane qualifies behavior.
-Exits nonzero on the first failure.
 """
 
 import hashlib
@@ -19,7 +18,9 @@ import sys
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
-BIN = os.path.join(REPO, "build", "memveil")
+from support.program import PROGRAM
+
+BIN = PROGRAM
 READER = os.path.join(REPO, "tests", "fixtures", "reader")
 EMPTY = os.path.join(REPO, "tests", "package", "valid-empty")
 ATTEMPTS = os.path.join(REPO, "tests", "fixtures", "attempts")
@@ -49,10 +50,6 @@ def run(args, **kw):
 
 
 def main():
-    if not os.path.isfile(BIN):
-        print("FAIL preview-package: missing %s (run cargo build --release first)"
-              % BIN)
-        sys.exit(1)
     with open(BIN, "rb") as fh:
         digest = hashlib.sha256(fh.read()).hexdigest()
     print("preview: binary %s sha256 %.16s..." % (BIN, digest))
@@ -144,5 +141,5 @@ def main():
               phrase in support.lower())
 
 
-if __name__ == "__main__":
-    main()
+def test_the_built_program_and_the_claims_of_the_pages():
+    assert not main()

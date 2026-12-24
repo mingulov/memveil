@@ -1,3 +1,0 @@
-# Matrix RT row: fully preemptible kernel
-CONFIG_EXPERT=y
-CONFIG_PREEMPT_RT=y

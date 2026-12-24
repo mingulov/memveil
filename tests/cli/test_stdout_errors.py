@@ -5,27 +5,24 @@
 Drives the built memveil binary with stdout to /dev/full: every
 verb that renders to stdout must exit 1 with a stderr reason
 instead of reporting success for bytes nobody received. Also
-covers closed-stdout (EPIPE-style) delivery. Exits nonzero on
-the first failure.
+covers closed-stdout (EPIPE-style) delivery.
 """
 
+import fcntl
 import os
 import subprocess
-import sys
+import time
+from pathlib import Path
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
-sys.path.insert(0, os.path.join(REPO, "tests", "cli"))
-from memveil_bin import resolve_memveil_bin
-BIN = resolve_memveil_bin()
+from support.program import PROGRAM
+BIN = PROGRAM
 ATTEMPTS = os.path.join(REPO, "tests", "fixtures", "attempts")
 
 
 def check(name, cond, detail=""):
-    if not cond:
-        print("FAIL %s %s" % (name, detail))
-        sys.exit(1)
-    print("ok %s" % name)
+    assert cond, "%s %s" % (name, detail)
 
 
 def full(argv):
@@ -34,12 +31,7 @@ def full(argv):
                               stderr=subprocess.PIPE)
 
 
-def main():
-    if not os.path.isfile(BIN):
-        print("FAIL stdout-errors: missing %s (run cargo build --release first)"
-              % BIN)
-        sys.exit(1)
-
+def test_output_that_nobody_receives_is_an_error():
     p = full(["report", ATTEMPTS])
     check("report-full", p.returncode == 1, "exit %d" % p.returncode)
     check("report-full-stderr", p.stderr != b"")
@@ -72,5 +64,31 @@ def main():
           "exit %d" % child.returncode)
 
 
-if __name__ == "__main__":
-    main()
+def test_a_blocked_report_ends_when_its_reader_goes():
+    read_fd, write_fd = os.pipe2(os.O_NONBLOCK)
+    child = None
+    try:
+        while True:
+            try:
+                os.write(write_fd, b'x' * 4096)
+            except BlockingIOError:
+                break
+        fcntl.fcntl(write_fd, fcntl.F_SETFL, 0)
+        child = subprocess.Popen([BIN, 'report', '--format', 'json', ATTEMPTS],
+                                 stdout=write_fd, stderr=subprocess.PIPE)
+        deadline = time.monotonic() + 120
+        while 'pipe_write' not in Path('/proc/%d/wchan' % child.pid).read_text():
+            assert child.poll() is None and time.monotonic() < deadline
+            time.sleep(0.01)
+        os.close(read_fd)
+        read_fd = -1
+        _, err = child.communicate(timeout=120)
+        assert child.returncode == 1
+        assert b'cannot write stdout' in err
+    finally:
+        if read_fd >= 0:
+            os.close(read_fd)
+        os.close(write_fd)
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.communicate(timeout=120)

@@ -21,8 +21,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import kernel_matrix as km
 import numbers_check as nc
+import vm_kernels as vk
 
 
 def _tool():
@@ -849,16 +849,9 @@ def _main(tmp_path, monkeypatch, capsys, vng):
     program.write_text("")
     program.chmod(0o755)
 
-    class Load:
-        @staticmethod
-        def lock_rows(ids):
-            return [dict(ROW, id=i) for i in ids]
-
-        @staticmethod
-        def ensure_row(_vng, _row):
-            return "/no/kernel"
-
-    monkeypatch.setattr(vn, "tool", lambda name: Load)
+    monkeypatch.setattr(vn.vk, "lock_rows",
+                        lambda ids: [dict(ROW, id=i) for i in ids])
+    monkeypatch.setattr(vn.vk, "ensure_row", lambda _vng, _row: "/no/kernel")
     monkeypatch.setattr(vn, "build_modules", lambda row, work, out: work)
     code = vn.main(["--vng", str(launcher), "--program", str(program),
                     "--log-dir", str(tmp_path / "logs"), "6.12"])
@@ -957,10 +950,11 @@ def test_a_program_that_cannot_run_is_bad_usage(tmp_path):
 
 def test_a_kernel_that_cannot_be_prepared_is_not_checked(
         tmp_path, monkeypatch):
-    def refuse(name):
-        raise km.HostError("no network")
-    monkeypatch.setattr(vn, "tool", refuse)
-    assert vn.run_row(ROW, None, "/no/program", str(tmp_path)) == (
+    def refuse(_vng, _row):
+        raise vk.HostError("no network")
+    monkeypatch.setattr(vn.vk, "ensure_row", refuse)
+    args = type("Args", (), {"vng": "vng"})
+    assert vn.run_row(ROW, args, "/no/program", str(tmp_path)) == (
         [], "no network")
 
 
@@ -979,10 +973,8 @@ def test_a_failed_module_load_says_why(tmp_path, monkeypatch):
 
 
 def test_the_checked_rows_have_pinned_headers():
-    lock = km.parse_lock(str(ROOT / "tests/vm/kernels.lock.json"))
-    rows = {row["id"]: row for row in lock["kernels"]}
-    for ident in vn.DEFAULT_ROWS:
-        assert len(rows[ident]["source"]["headers"]) == 2, ident
+    for row in vk.lock_rows(vn.DEFAULT_ROWS):
+        assert len(row["source"]["headers"]) == 2, row["id"]
 
 
 def test_the_kernels_own_compiler_is_preferred(tmp_path, monkeypatch):

@@ -222,12 +222,7 @@ work=$(mktemp -d)
 ./bin/memveil top "$work/buffers-active"
 ```
 
-Use a system DMA heap and a workload which owns its buffers. The optional
-source-tree program `tests/vm/fixtures/b6_hold.c` supplies a two-holder
-control (`b6_hold w1`) and a buffer initially allocated before the window
-(`b6_hold wpre 10`; start it before the recorder and verify readiness
-before its delayed use). A VM test in the source tree also goes through an
-importer attachment. The packaged program needs none of them.
+Use a system DMA heap and a workload which owns its buffers.
 
 Compare confirmed allocations, successful mappings, importer maps and
 final releases. A first holder's close is not a last-reference release;

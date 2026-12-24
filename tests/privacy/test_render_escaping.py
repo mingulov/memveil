@@ -5,8 +5,7 @@
 Replays the escape and canary captures through every
 renderer: markdown tables stay rectangular within each
 block, text device lines stay one-per-device, JSON
-round-trips, and repeated runs are byte-identical. Exits
-nonzero on the first failure.
+round-trips, and repeated runs are byte-identical.
 """
 
 import json
@@ -16,7 +15,9 @@ import sys
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
-BIN = os.path.join(REPO, "build", "memveil")
+from support.program import PROGRAM
+
+BIN = PROGRAM
 READER = os.path.join(REPO, "tests", "fixtures", "reader")
 
 
@@ -51,10 +52,6 @@ def tables_rectangular(md):
 
 
 def main():
-    if not os.path.isfile(BIN):
-        print("FAIL render-escaping: missing %s (run cargo build --release first)"
-              % BIN)
-        sys.exit(1)
     for cap in ("escape", "privacy-canary"):
         path = os.path.join(READER, cap)
         p = run(["report", "--format", "markdown", path])
@@ -83,5 +80,5 @@ def main():
         check("%s-top-no-raw-esc" % cap, b"\x1b" not in p.stdout)
 
 
-if __name__ == "__main__":
-    main()
+def test_hostile_names_keep_the_structure():
+    assert not main()

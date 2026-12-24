@@ -8,8 +8,8 @@ import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tests/cli'))
-from memveil_bin import resolve_memveil_bin
-BIN=resolve_memveil_bin()
+from support.program import PROGRAM
+BIN=PROGRAM
 CASES=ROOT/'tests/fixtures/regions/copy-model-050'
 
 class MixedExposureCopy(unittest.TestCase):

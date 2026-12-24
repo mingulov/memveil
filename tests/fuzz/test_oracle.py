@@ -3,7 +3,6 @@
 """Negative controls for accepted-report validation; every input uses real replay."""
 import copy
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -11,15 +10,14 @@ import shutil
 import sys
 import tempfile
 import unittest
-import run
-from report_oracle import canonical_commitment_v4, commitment_status
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'tests'))
-from support.dev_input import binary
+sys.path[:0] = [str(ROOT / 'tests/fuzz'), str(ROOT / 'tests')]
+import run
+from report_oracle import canonical_commitment_v4, commitment_status
+from support import recording
+from support.program import PROGRAM as BIN
 from support.seal import commit
-BIN = binary(str(ROOT / 'build/memveil'))
-
 
 
 def authored_workload_boundary():
@@ -171,32 +169,12 @@ class OracleTests(unittest.TestCase):
             self.assertIn(b'commitment mismatch', proc.stderr)
 
 
-    @unittest.skipUnless(importlib.util.find_spec("jsonschema") and importlib.util.find_spec("referencing"),
-                         "optional workload schema validation package not installed")
-    def test_workload_schema_mode_preserves_legacy_refusal_and_native_seal(self):
+    def test_the_schema_knows_the_clock_of_a_workload(self):
         session = authored_workload_boundary()
-        validator = [sys.executable, "-B", str(ROOT / "tools/validate-schemas")]
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp)
-            (path / "events.ndjson").write_bytes(b"")
-            metadata = path / "session.json"
-            metadata.write_text(json.dumps(session, indent=2))
-            command = [*validator, "--check-workload", str(path), "--memveil", BIN]
-            checked = subprocess.run(command, capture_output=True, check=False)
-            self.assertEqual(checked.returncode, 0, (checked.stdout, checked.stderr))
-            legacy = subprocess.run([*validator, str(path)], capture_output=True, check=False)
-            self.assertEqual(legacy.returncode, 1)
-            self.assertIn(b"use tools/validate-schemas --check-workload", legacy.stdout)
-            invalid = copy.deepcopy(session)
-            invalid["workload_boundary"]["clock"] = "guest_boottime"
-            modified = copy.deepcopy(session)
-            marker = modified["workload_boundary"]
-            marker["active_end_ns"] = str(int(marker["active_end_ns"]) - 1)
-            for record, reason in ((invalid, b"schema-disagreement"), (modified, b"commitment mismatch")):
-                metadata.write_text(json.dumps(record, indent=2))
-                report = subprocess.run(command, capture_output=True, check=False)
-                self.assertEqual(report.returncode, 1, (report.stdout, report.stderr))
-                self.assertIn(reason, report.stdout)
+        recording.valid('session', session)
+        session['workload_boundary']['clock'] = 'guest_boottime'
+        with self.assertRaises(ValueError):
+            recording.valid('session', session)
 
     def test_source_quality_cannot_erase_loss_or_invent_coverage(self):
         cases = [

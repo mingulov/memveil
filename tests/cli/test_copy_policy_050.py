@@ -10,12 +10,11 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tests" / "cli"))
 sys.path.insert(0, str(ROOT / "tests" / "support"))
-from memveil_bin import resolve_memveil_bin
+from support.program import PROGRAM
 from seal import commit
 
-BIN = resolve_memveil_bin()
+BIN = PROGRAM
 EX = ROOT / "examples" / "copy-profile-050"
 POLICY = EX / "policy.json"
 RULE = json.loads(POLICY.read_text())
@@ -187,17 +186,7 @@ class CopyPolicy(unittest.TestCase):
         self.report(fixtures / "journal/success", 2)
         combined = fixtures / "reader/lifetimes-combined-040-a"
         self.assertEqual(self.report(combined, 4)["result"], "inconclusive")
-        export = ROOT / "tests/vm/fixtures/sigkill-armed-readiness"
-        recovered = self.tmp / "recovered"
-        recovered.mkdir()
-        # The guest export keeps its recorded bytes; only this copy moves
-        # to the version the reader accepts.
-        checkpoint = json.loads((export / "checkpoint.json").read_text())
-        checkpoint["schema_version"] = "0.1.7"
-        self.assertTrue(commit(checkpoint))
-        (recovered / "checkpoint.json").write_text(json.dumps(checkpoint))
-        (recovered / "events.ndjson").write_bytes((export / "prefix-events.ndjson").read_bytes())
-        self.assertEqual(self.report(recovered, 4, strict=False,
+        self.assertEqual(self.report(fixtures / "reader/open-checkpoint", 4, strict=False,
                                      extra=("--allow-partial",))["result"], "inconclusive")
 
 
