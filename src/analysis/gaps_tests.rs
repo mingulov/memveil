@@ -2,6 +2,7 @@
 use super::*;
 use crate::analysis::engine::Analyzer;
 use crate::capture::reader::{default_limits, read_capture};
+use crate::model::event::Event;
 use crate::model::session::EvidenceItem;
 use crate::render::json::render_json;
 use crate::render::markdown::render_markdown;
@@ -12,6 +13,15 @@ const DMA_ONLY: &str = "examples/ordinary-dma-synthetic";
 
 /// The report of a fixture whose session was changed first.
 fn report(fixture: &str, change: impl Fn(&mut Session)) -> Report {
+    report_of(fixture, change, |_| 1)
+}
+
+/// The same, with every event `times` over.
+fn report_of(
+    fixture: &str,
+    change: impl Fn(&mut Session),
+    times: impl Fn(&Event) -> usize,
+) -> Report {
     let path = format!("{}/{fixture}", env!("CARGO_MANIFEST_DIR"));
     let mut capture = read_capture(&path, false, default_limits()).unwrap();
     let mut events = Vec::new();
@@ -22,7 +32,9 @@ fn report(fixture: &str, change: impl Fn(&mut Session)) -> Report {
     change(&mut capture.session);
     let mut analyzer = Analyzer::new(capture.session.clone());
     for event in &events {
-        analyzer.consume(event).unwrap();
+        for _ in 0..times(event) {
+            analyzer.consume(event).unwrap();
+        }
     }
     analyzer
         .finish(capture.session.window_end_ns, false)
@@ -240,7 +252,6 @@ fn a_sample_of_the_dma_records_is_named() {
     assert!(text.contains(all), "{text}");
     // What the sample leaves out is lost to this report.
     assert_eq!(rep.verdict.known_lost, 82038);
-    assert!(rep.verdict.loss_ratio_bps > 9000, "{:?}", rep.verdict);
     assert!(!text.contains("loss not known"), "{text}");
 
     let (_, maps) = sampled(&|s| {
@@ -372,4 +383,34 @@ fn gaps_over_the_same_time_are_not_added() {
     assert_eq!(after(&[a.clone(), b.clone()]), (8, false));
     assert_eq!(after(&[a, b, gap(5, 15, Some(4))]), (8, true));
     assert_eq!(after(&[gap(0, 10, None)]), (0, true));
+}
+
+/// The share is of all DMA records, also of those that made no event.
+#[test]
+fn the_loss_of_a_sample_is_what_it_leaves_out() {
+    let ratio = |totals: &'static str, attempts: usize, lost: u64| {
+        let change = |s: &mut Session| {
+            set(s, DMA_TOTALS, totals);
+            if lost > 0 {
+                s.q_detail.status = "partial".to_string();
+                s.q_detail.has_loss_count = true;
+                s.q_detail.loss_count = lost;
+            }
+        };
+        let rep = report_of(DMA_ONLY, change, |event| match event.kind.as_str() {
+            "bounce_attempt" => attempts,
+            _ => 1,
+        });
+        rep.verdict.loss_ratio_bps
+    };
+    let share = |missing: i64, all: i64| missing * 10_000 / all;
+    let sample =
+        "results=70000 direct_phys_results=0 emitted=147574 ring_drops=0 not_retained=82038";
+    assert_eq!(ratio(sample, 0, 0), share(82_038, 147_574));
+    // Other sources add what they delivered and what they lost.
+    assert_eq!(ratio(sample, 10_000, 0), share(82_038, 157_574));
+    assert_eq!(ratio(sample, 10_000, 500), share(82_538, 158_074));
+    // `emitted` has no dropped records.
+    let dropped = "results=900 direct_phys_results=0 emitted=900 ring_drops=100 not_retained=0";
+    assert_eq!(ratio(dropped, 0, 0), share(100, 1000));
 }
