@@ -11,6 +11,10 @@ Recording:
   block the stop signals.
 - `stop.open_mappings` counts one level: bounce allocations when their channel ran,
   else DMA calls.
+- One function judges each source on the running kernel, for `record`, `top` and
+  `doctor`. No profile document is read for it.
+- `object-lifetimes` accepts identified guests on Hyper-V (not tested there), and
+  attempts need the id of the tracepoint.
 - The memory check of `doctor` counts the maps of the built-in programs.
 
 Files of a release:

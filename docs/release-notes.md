@@ -21,6 +21,12 @@ Not released yet.
   `/usr/share/memveil/schemas`, beside `docs`, with every schema.
 - `memveil.spdx.json` has an address for each crate (`pkg:cargo/NAME@VERSION`) that
   scanners understand, and names the compiler and the linker of the kernel programs.
+- The running kernel alone decides what can be recorded. `record`, `top` and
+  `doctor` ask in one place, so `doctor` gives the reason that `record` would give.
+- `object-lifetimes` also records in an SEV-SNP or TDX guest on Hyper-V. Before, it
+  was refused there. This was not tested on Hyper-V.
+- Attempts are refused when the tracepoint has no readable id. Before, `record`
+  made a recording that it called partial.
 
 | Gone | Use instead |
 | --- | --- |

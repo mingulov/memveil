@@ -31,92 +31,28 @@ fn tmp_output(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn standalone_lifetimes_refuses_own_code() {
-    // Without the packaged SNP document no profile binds the leg.
-    let outdir = tmp_output("standalone");
-    let outdir = outdir.to_string_lossy().into_owned();
-    let profiles = tmp_output("standalone-profiles");
-    std::fs::create_dir_all(&profiles).expect("profiles dir");
-    let mut manifest = String::new();
-    for name in std::fs::read_to_string("profiles/manifest.txt")
-        .expect("manifest")
-        .lines()
-        .filter(|name| *name != "linux-7.0.14-x86-lifetimes-snp.json")
-    {
-        std::fs::copy(Path::new("profiles").join(name), profiles.join(name)).expect("profile");
-        manifest += name;
-        manifest += "\n";
-    }
-    std::fs::write(profiles.join("manifest.txt"), manifest).expect("manifest");
-    let profiles = profiles.to_string_lossy().into_owned();
-    let out = run(
-        &bin(),
-        &[
-            "record",
-            "--output",
-            outdir.as_str(),
-            "--duration",
-            "1",
-            "--profiles-dir",
-            profiles.as_str(),
-            "--capability",
-            "object-lifetimes",
-        ],
-    );
-    assert_eq!(out.status.code(), Some(3));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("code: lifetimes_profile_not_admitted"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        !Path::new(&outdir).exists(),
-        "refusal must create no output"
-    );
-}
-
-#[test]
-fn live_top_forwards_the_profile_selector() {
-    // A guaranteed missing profile is an offline negative control:
-    // both verbs must reach profile discovery, never attach or
-    // create output. Using the default profile by accident yields
-    // a different fix, even though its exit code is also 3.
+fn record_and_top_refuse_alike_and_leave_nothing() {
+    // Whatever this host lacks, both verbs ask the same judge.
     let output = tmp_output("top-confidential");
-    let missing = output.join("missing.json");
     let output = output.to_str().expect("output path is UTF-8");
-    let missing = missing.to_str().expect("profile path is UTF-8");
+    let mut said = Vec::new();
     for verb in ["record", "top"] {
-        let option_eq = format!("--profile={missing}");
-        let mut args = vec![
-            verb,
-            "--profiles-dir",
-            "profiles",
-            "--output",
-            output,
-            "--duration",
-            "1",
-            "--capability",
-            "object-lifetimes",
-        ];
-        if verb == "top" {
-            args.push(&option_eq);
-        } else {
-            args.extend(["--profile", missing]);
-        }
-        let result = run(&bin(), &args);
+        let args = [verb, "--output", output, "--duration", "1"];
+        let result = run(
+            &bin(),
+            &[&args[..], &["--capability", "object-lifetimes"]].concat(),
+        );
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert_eq!(result.status.code(), Some(3), "{verb}: {stderr}");
         assert!(
-            stderr.contains(&format!("memveil {verb}: unknown --profile: missing.json")),
-            "{stderr}"
-        );
-        assert!(
-            stderr.contains("code: lifetimes_profile_not_admitted"),
+            stderr.contains("\nmemveil") && stderr.contains("fix: "),
             "{stderr}"
         );
         assert!(result.stdout.is_empty(), "{verb} produced stdout");
         assert!(!Path::new(output).exists(), "{verb} created output");
+        said.push(stderr.replace(&format!("memveil {verb}: "), ""));
     }
+    assert_eq!(said[0], said[1]);
 }
 
 #[test]

@@ -21,7 +21,6 @@ use crate::capture::reader::{
 use crate::cli::durations::parse_duration_ns_with_millis;
 use crate::model::exposure::{ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
-use crate::platform::profiles::profiles_present;
 use crate::platform::stdout::write_stdout;
 use crate::render::render::render;
 use crate::render::text::escape_text;
@@ -369,96 +368,6 @@ pub fn refusal_stderr_lines(verb: &str, diagnostic: &str, code: &str, fix: &str)
         ));
     }
     out
-}
-
-/// True when `<dir>/manifest.txt` is absent, not merely unreadable.
-///
-/// Only [`std::io::ErrorKind::NotFound`] counts: a present but
-/// malformed manifest, or a profiles path that is not a directory,
-/// keeps its loader diagnostic instead of this shape.
-pub fn profiles_manifest_missing(dir: &str) -> bool {
-    let probe = format!("{dir}/manifest.txt");
-    matches!(
-        std::fs::symlink_metadata(&probe),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound
-    )
-}
-
-/// Fix line when this user may not read the profiles directory or its
-/// manifest, else "".
-pub fn unreadable_profiles_fix(verb: &str, dir: &str) -> String {
-    use std::os::unix::fs::OpenOptionsExt;
-    // Nonblocking: the place may hold a pipe.
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(format!("{dir}/manifest.txt"));
-    match opened {
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => format!(
-            "memveil {verb}: fix: run with sudo, or make the profiles directory readable for this user\n"
-        ),
-        _ => String::new(),
-    }
-}
-
-/// Basename of a profiles dir for the lone-install diagnostic.
-///
-/// Directory components never reach stderr (explicit words and
-/// auto-resolved install paths alike); the basename still names
-/// which directory was searched, and the fixed `manifest.txt`
-/// leaf is not caller data. Falls back to the whole input only
-/// for empty or all-slash inputs, which carry no layout.
-fn profiles_dir_basename(dir: &str) -> &str {
-    dir.rsplit('/').find(|part| !part.is_empty()).unwrap_or(dir)
-}
-
-/// Missing-manifest stderr lines: diagnostic naming the searched manifest, fix.
-///
-/// Both lines carry the verb prefix and newline; the diagnostic
-/// names the searched directory by basename plus the fixed
-/// `manifest.txt` leaf. Fragments are escaped; write both lines
-/// through the trusted writer: neither carries directory
-/// components, so the basename and the fix command survive
-/// intact without leaking filesystem layout.
-pub fn no_profiles_lines(verb: &str, dir: &str) -> Vec<String> {
-    let fix = if dir.ends_with("/bin/../profiles") {
-        // Found from the program's own place, not named by the caller.
-        "restore the complete profiles directory, pass --profiles-dir DIR, or move the program out of bin/"
-    } else if profiles_present(dir) {
-        "restore the complete profiles directory, or pass --profiles-dir DIR"
-    } else {
-        "pass a complete profiles directory, or leave out --profiles-dir to use the default profiles"
-    };
-    vec![
-        format!(
-            "memveil {verb}: no profiles found: {}/manifest.txt does not exist\n",
-            sanitize_diagnostic(profiles_dir_basename(dir))
-        ),
-        format!("memveil {verb}: fix: {fix}\n"),
-    ]
-}
-
-/// Prefix of a refused profiles load.
-pub const PROFILES_LOAD_PREFIX: &str = "cannot load profiles: ";
-
-/// Report a refused profiles load: with the fix when the manifest is
-/// missing or this user may not read it, else `detail` alone.
-pub fn profiles_refused(verb: &str, dir: &str, detail: &str) -> i64 {
-    let wrote = if profiles_manifest_missing(dir) {
-        no_profiles_lines(verb, dir)
-            .iter()
-            .try_for_each(|line| write_stderr_trusted(line))
-    } else {
-        write_stderr(&format!(
-            "memveil {verb}: {}\n",
-            sanitize_diagnostic(detail)
-        ))
-        .and_then(|()| write_stderr_trusted(&unreadable_profiles_fix(verb, dir)))
-    };
-    match wrote {
-        Ok(()) => EXIT_REFUSAL,
-        Err(_) => EXIT_INTERNAL,
-    }
 }
 
 /// Raw write(2) on fd 2 with an EINTR retry loop.
@@ -1849,97 +1758,6 @@ mod tests {
         );
         let plain = refusal_stderr_lines("record", "budget 1 below 131072", "", "");
         assert_eq!(plain.len(), 1);
-    }
-
-    #[test]
-    fn no_profiles_lines_shape() {
-        // Byte-exact for both verbs: the searched directory by
-        // basename plus the fixed leaf, then the fix.
-        for verb in ["doctor", "record"] {
-            let lines = super::no_profiles_lines(verb, "/tmp/lone/../profiles");
-            assert_eq!(
-                lines,
-                vec![
-                    format!(
-                        "memveil {verb}: no profiles found: profiles/manifest.txt does not exist\n"
-                    ),
-                    format!(
-                        "memveil {verb}: fix: pass a complete profiles directory, or leave out \
-                         --profiles-dir to use the default profiles\n"
-                    ),
-                ]
-            );
-            // A directory that is there, but not complete.
-            assert_eq!(
-                super::no_profiles_lines(verb, "docs")[1],
-                format!(
-                    "memveil {verb}: fix: restore the complete profiles directory, \
-                     or pass --profiles-dir DIR\n"
-                )
-            );
-        }
-        // The place beside bin/ is not one the caller named.
-        assert_eq!(
-            super::no_profiles_lines("top", "/opt/x/bin/../profiles")[1],
-            "memveil top: fix: restore the complete profiles directory, pass --profiles-dir DIR, \
-             or move the program out of bin/\n"
-        );
-        // Directory components never survive, explicit or
-        // auto-resolved; a bare name passes through.
-        let lines = super::no_profiles_lines("doctor", "/a/very/long/path");
-        assert!(
-            lines[0].contains("no profiles found: path/manifest.txt does not exist"),
-            "{}",
-            lines[0]
-        );
-        let lines = super::no_profiles_lines("doctor", "profiles");
-        assert!(
-            lines[0].contains("no profiles found: profiles/manifest.txt does not exist"),
-            "{}",
-            lines[0]
-        );
-        // A hostile --profiles-dir value stays one escaped line.
-        let lines = super::no_profiles_lines("doctor", "/tmp/x\n/tmp/y");
-        assert_eq!(lines.len(), 2);
-        assert!(
-            lines[0].contains("no profiles found: y/manifest.txt does not exist"),
-            "{}",
-            lines[0]
-        );
-        assert_eq!(lines[0].matches('\n').count(), 1);
-        // A control byte in the basename itself escapes too.
-        let lines = super::no_profiles_lines("doctor", "/tmp/a\nb");
-        assert!(
-            lines[0].contains("no profiles found: a\\nb/manifest.txt does not exist"),
-            "{}",
-            lines[0]
-        );
-        assert_eq!(lines[0].matches('\n').count(), 1);
-    }
-
-    #[test]
-    fn profiles_manifest_missing_vectors() {
-        use crate::platform::test_support::TestDir;
-        // A nonexistent tree and a tree without a manifest count.
-        assert!(super::profiles_manifest_missing(
-            "/tmp/memveil-no-such-tree-xyz"
-        ));
-        let tmp = TestDir::create("memveil-prof-miss").expect("mkdtemp");
-        assert!(super::profiles_manifest_missing(tmp.as_str()));
-        // A present manifest does not count, trailing slash or not.
-        std::fs::write(tmp.path().join("manifest.txt"), "p.json\n").expect("manifest");
-        assert!(!super::profiles_manifest_missing(tmp.as_str()));
-        assert!(!super::profiles_manifest_missing(&format!(
-            "{}/",
-            tmp.as_str()
-        )));
-        // A profiles path that is not a directory keeps the loader
-        // diagnostic: probing under it fails, but nothing is missing.
-        let file = tmp.path().join("plain");
-        std::fs::write(&file, "x").expect("plain file");
-        assert!(!super::profiles_manifest_missing(
-            file.to_str().expect("utf-8")
-        ));
     }
 
     #[test]

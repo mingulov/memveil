@@ -1921,7 +1921,7 @@ pub fn frozen_sig_matches(sig: &BtfFuncSig, frozen: &str, function: &str) -> boo
 }
 
 /// True when a live signature equals one frozen spelling.
-fn sig_types_equal(sig: &BtfFuncSig, fs: &FrozenSig) -> bool {
+pub(crate) fn sig_types_equal(sig: &BtfFuncSig, fs: &FrozenSig) -> bool {
     if sig.ret != fs.ret {
         return false;
     }
@@ -1956,7 +1956,7 @@ fn frozen_types_equal(left: &FrozenSig, right: &FrozenSig) -> bool {
 ///
 /// Every phys_addr_t, size_t, and dma_addr_t parameter
 /// must resolve to 64 bits on the supported shape.
-fn sig_width_refusal(hook: &str, sig: &BtfFuncSig) -> String {
+pub(crate) fn sig_width_refusal(hook: &str, sig: &BtfFuncSig) -> String {
     for (i, p) in sig.params.iter().enumerate() {
         if (p == "phys_addr_t" || p == "size_t" || p == "dma_addr_t") && sig.widths[i] != 64 {
             let w = sig.widths[i];
@@ -1970,7 +1970,7 @@ fn sig_width_refusal(hook: &str, sig: &BtfFuncSig) -> String {
 }
 
 /// The end of every refusal of a function's shape.
-const CANNOT_RUN: &str = "so this source cannot run here";
+pub(crate) const CANNOT_RUN: &str = "so this source cannot run here";
 
 /// A live refusal under a profile that the user named: another profile may
 /// still fit this kernel.
@@ -2001,7 +2001,7 @@ pub struct LiveVerdict {
 }
 
 /// One refusal verdict: not ok, known, with the reason.
-fn live_refuse(reason: String) -> LiveVerdict {
+pub(crate) fn live_refuse(reason: String) -> LiveVerdict {
     LiveVerdict {
         ok: false,
         reason,
@@ -2012,7 +2012,7 @@ fn live_refuse(reason: String) -> LiveVerdict {
 }
 
 /// One unknown verdict: unreadable evidence, with the reason.
-fn live_unknown(reason: String) -> LiveVerdict {
+pub(crate) fn live_unknown(reason: String) -> LiveVerdict {
     LiveVerdict {
         ok: false,
         reason,
@@ -2023,7 +2023,7 @@ fn live_unknown(reason: String) -> LiveVerdict {
 }
 
 /// One coded refusal verdict: not ok, known, with the code.
-fn live_refuse_code(reason: String, code: &str) -> LiveVerdict {
+pub(crate) fn live_refuse_code(reason: String, code: &str) -> LiveVerdict {
     LiveVerdict {
         ok: false,
         reason,
@@ -2034,7 +2034,7 @@ fn live_refuse_code(reason: String, code: &str) -> LiveVerdict {
 }
 
 /// One coded unknown verdict: unreadable evidence, with the code.
-fn live_unknown_code(reason: String, code: &str) -> LiveVerdict {
+pub(crate) fn live_unknown_code(reason: String, code: &str) -> LiveVerdict {
     LiveVerdict {
         ok: false,
         reason,
@@ -2130,7 +2130,11 @@ fn kallsyms_symbol(field: &str) -> String {
 /// it keeps the BTF verdict with a missing code. For a
 /// virtio function the listing also shows whether the
 /// kernel image holds virtio at all.
-fn live_kallsyms_split(reader: &EvidenceReader, hook: &str, function: &str) -> LiveVerdict {
+pub(crate) fn live_kallsyms_split(
+    reader: &EvidenceReader,
+    hook: &str,
+    function: &str,
+) -> LiveVerdict {
     let is_virtio = |name: &str| name.starts_with("virtqueue_") || name.starts_with("vring_");
     let outside = |plain: String| {
         if is_virtio(function) {

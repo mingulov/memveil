@@ -4,6 +4,10 @@
 pub mod artifact_files;
 pub mod block_stack;
 pub mod btf;
+#[cfg_attr(
+    not(any(test, feature = "test-door")),
+    expect(dead_code, reason = "the documents are deleted next")
+)]
 pub mod built_in_profiles;
 pub mod capturefiles;
 pub mod clock;
@@ -14,10 +18,18 @@ pub mod hash;
 pub mod hooks;
 pub mod kernelgate;
 pub mod live_hooks;
+#[cfg_attr(
+    not(any(test, feature = "test-door")),
+    expect(dead_code, reason = "the documents are deleted next")
+)]
 pub mod narrow;
 pub mod outcome;
 pub mod prechecks;
 pub mod preflight;
+#[cfg_attr(
+    not(any(test, feature = "test-door")),
+    expect(dead_code, reason = "the documents are deleted next")
+)]
 pub mod profiles;
 pub mod reader;
 pub mod runtime;

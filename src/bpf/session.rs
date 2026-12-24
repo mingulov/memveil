@@ -827,21 +827,16 @@ impl Session {
     /// a closed or unloaded session. Loaded programs stay loaded
     /// until close, like attach's; a later attach skips the load per
     /// site. Privileged.
-    pub fn load_programs(&mut self) -> Result<(), SessionError> {
+    pub fn load_programs(&mut self, specs: &[AttachSpec]) -> Result<(), SessionError> {
         if self.closed {
             return Err(SessionError::NotOpen("session not open".to_owned()));
         }
         let channel = self.channel;
-        let specs = match channel {
-            Channel::Attempt => attempt_specs("", ""),
-            Channel::Lifecycle => lifecycle_specs(),
-            Channel::Copy => copy_specs(),
-        };
         let Some(bpf) = self.bpf.as_mut() else {
             return Err(SessionError::NotLoaded("session not loaded".to_owned()));
         };
         let mut kernel_btf: Option<Btf> = None;
-        for spec in &specs {
+        for spec in specs {
             let tag = format!("{channel} channel program `{}`", spec.program);
             if let Err(step) = load_one(bpf, &tag, spec, &mut kernel_btf, &mut self.loaded) {
                 return Err(match step {
@@ -1657,7 +1652,7 @@ mod tests {
         let bytes = std::fs::read(path).expect("read attempt ELF");
         let mut session = Session::open(&bytes, "mv_attempts").expect("open");
         let error = session
-            .load_programs()
+            .load_programs(&attempt_specs("", ""))
             .expect_err("unloaded program load must refuse");
         assert!(
             matches!(error, SessionError::NotLoaded(_)),
@@ -1665,7 +1660,7 @@ mod tests {
         );
         session.close().expect("close");
         let error = session
-            .load_programs()
+            .load_programs(&attempt_specs("", ""))
             .expect_err("closed program load must refuse");
         assert!(
             matches!(error, SessionError::NotOpen(_)),

@@ -756,30 +756,6 @@ pub fn stated_isolation(guest: &GuestInfo) -> Option<String> {
     Some(format!("{isolation} paravisor={paravisor}"))
 }
 
-/// True when the observed Hyper-V verdict binds one declared
-/// topology: `""` requires a proven-absent bus,
-/// `hyperv-paravisor` requires present plus a present
-/// paravisor, `hyperv-host` requires present plus an absent
-/// paravisor. Any conflict, any unread axis, and any other
-/// declared string refuse. Isolation itself is never judged
-/// here: the runtime-technology leg owns it. A paravisor nobody
-/// asserted is the hypervisor's unattested word and binds nothing.
-pub fn topology_matches(required_topology: &str, hyperv: &HypervInfo) -> bool {
-    if !hyperv.conflict.is_empty() {
-        return false;
-    }
-    match required_topology {
-        "" => hyperv.present == "absent",
-        "hyperv-paravisor" => {
-            hyperv.asserted && hyperv.present == "present" && hyperv.paravisor == "present"
-        }
-        "hyperv-host" => {
-            hyperv.asserted && hyperv.present == "present" && hyperv.paravisor == "absent"
-        }
-        _ => false,
-    }
-}
-
 /// All profile-independent doctor evidence for one reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentEvidence {
@@ -1702,7 +1678,6 @@ mod tests {
     use super::{
         CpuScan, FlagHits, GuestInfo, HypervInfo, P_SEV_DEVICE, cross_assertion_conflict,
         detect_environment, detect_hyperv, platform_cell_for_environment, platform_cell_for_guest,
-        topology_matches,
     };
     use crate::platform::reader::{
         EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceReader, open_evidence_reader,
@@ -2441,84 +2416,6 @@ mod tests {
             platform_cell_for_environment(&guest("snp", ""), &conflicted),
             None
         );
-    }
-
-    #[test]
-    fn topology_predicate_truth_table() {
-        // The shared topology predicate: "" needs a proven-absent
-        // bus; each Hyper-V value needs its exact triple; any
-        // conflict, unknown axis, or unknown declared string
-        // refuses.
-        let conflicted = HypervInfo {
-            present: "absent".to_string(),
-            conflict: "stale".to_string(),
-            ..HypervInfo::default()
-        };
-        for (required, hv, want) in [
-            ("", hyperv("absent", "unknown", "unknown", false), true),
-            ("", hyperv("present", "snp", "present", true), false),
-            ("", HypervInfo::default(), false),
-            ("", conflicted.clone(), false),
-            (
-                "hyperv-paravisor",
-                hyperv("present", "snp", "present", true),
-                true,
-            ),
-            (
-                "hyperv-paravisor",
-                hyperv("present", "tdx", "present", true),
-                true,
-            ),
-            (
-                "hyperv-paravisor",
-                hyperv("present", "snp", "absent", true),
-                false,
-            ),
-            (
-                "hyperv-paravisor",
-                hyperv("present", "snp", "unknown", false),
-                false,
-            ),
-            (
-                "hyperv-paravisor",
-                hyperv("absent", "unknown", "unknown", false),
-                false,
-            ),
-            (
-                "hyperv-host",
-                hyperv("present", "tdx", "absent", true),
-                true,
-            ),
-            (
-                "hyperv-host",
-                hyperv("present", "snp", "absent", true),
-                true,
-            ),
-            (
-                "hyperv-host",
-                hyperv("present", "tdx", "present", true),
-                false,
-            ),
-            (
-                "hyperv-host",
-                hyperv("present", "tdx", "unknown", false),
-                false,
-            ),
-            ("hyperv-host", HypervInfo::default(), false),
-            ("hyperv-host", conflicted.clone(), false),
-            (
-                "hyperv-vbs",
-                hyperv("present", "vbs", "present", true),
-                false,
-            ),
-            ("", hyperv("present", "vbs", "present", true), false),
-        ] {
-            assert_eq!(
-                topology_matches(required, &hv),
-                want,
-                "required {required:?}"
-            );
-        }
     }
 
     #[test]
@@ -3551,17 +3448,6 @@ mod tests {
     }
 
     #[test]
-    fn stated_isolation_binds_no_profile_topology() {
-        // A paravisor nobody asserted is the hypervisor's word only.
-        for (paravisor, required) in [("present", "hyperv-paravisor"), ("absent", "hyperv-host")] {
-            assert!(!topology_matches(
-                required,
-                &hyperv("present", "snp", paravisor, false)
-            ));
-        }
-    }
-
-    #[test]
     fn asserted_topology_meets_stated_isolation() {
         let read = |topology: &str| {
             let mut r = open_evidence_reader(&fx("hyperv-isolated-snp")).expect("fixture opens");
@@ -3572,10 +3458,8 @@ mod tests {
             read("hyperv-snp-paravisor"),
             hyperv("present", "snp", "present", true)
         );
-        // An assertion that leaves the paravisor open binds none.
         let open = read("hyperv-snp-unknown");
         assert_eq!(open, hyperv("present", "snp", "unknown", true));
-        assert!(!topology_matches("hyperv-paravisor", &open));
         for topology in ["hyperv-snp-host", "hyperv-tdx-paravisor", "hyperv-none"] {
             let verdict = read(topology);
             assert_eq!(verdict.present, "unknown", "{topology}");

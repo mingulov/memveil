@@ -139,10 +139,10 @@ fn the_table_names_every_program_of_its_objects() {
             .map(|hook| {
                 let section = match hook.kind {
                     AttachKind::Tracepoint => {
-                        format!("tracepoint/{}", hook.target.name.replace(':', "/"))
+                        format!("tracepoint/{}", hook.first().name.replace(':', "/"))
                     }
-                    AttachKind::FEntry => format!("fentry/{}", hook.target.name),
-                    AttachKind::FExit => format!("fexit/{}", hook.target.name),
+                    AttachKind::FEntry => format!("fentry/{}", hook.first().name),
+                    AttachKind::FExit => format!("fexit/{}", hook.first().name),
                 };
                 (hook.program.to_string(), section)
             })
@@ -182,14 +182,14 @@ fn declared_differently(btf: &[u8], function: &str) -> bool {
     let Some(hook) = [&ATTEMPT, &LIFECYCLE, &COPY, &LIFETIMES, &DMA]
         .into_iter()
         .flat_map(|source| source.hooks.iter().chain(source.optional))
-        .find(|hook| hook.target.name == function)
+        .find(|hook| hook.targets.iter().any(|t| t.name == function))
     else {
         return false;
     };
     let live = read_btf_func_sig(btf, function);
     live.ok
         && !hook
-            .target
+            .first()
             .signatures
             .iter()
             .any(|sig| frozen_sig_matches(&live, sig, function))

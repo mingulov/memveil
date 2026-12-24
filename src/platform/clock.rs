@@ -69,6 +69,25 @@ pub struct TimensOut {
     pub message: String,
 }
 
+/// Why event times would be wrong or unproven, and what to do; none when the
+/// clock is good.
+pub fn timens_problem(timens: &TimensOut) -> Option<(String, &'static str)> {
+    if !timens.ok {
+        Some((
+            format!("time namespace unverifiable: {}", timens.message),
+            "run memveil where all of /proc/self can be read, outside a sandbox or container that hides parts of /proc",
+        ))
+    } else if timens.offset {
+        Some((
+            "time namespace offset present: the clock of this process is shifted, so event times would be wrong"
+                .to_string(),
+            "run memveil outside the time namespace",
+        ))
+    } else {
+        None
+    }
+}
+
 /// Judge this process's clock offsets.
 ///
 /// A kernel without time namespaces has neither `/proc/self/ns/time` nor

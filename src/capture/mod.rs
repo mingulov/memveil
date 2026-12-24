@@ -12,6 +12,7 @@ pub mod dma_ledger;
 pub mod exposure_census;
 pub mod exposure_context_scan;
 pub(crate) mod guest_facts;
+pub(crate) mod judge;
 pub mod kernel;
 pub mod lifecycle;
 pub mod lifetime_resolver;

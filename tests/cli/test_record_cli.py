@@ -36,7 +36,6 @@ def refused(verb, path, args, code, reasons):
     (("--device", "d" * 257), 2, "--device must be 1..256 characters"),
     (("--max-events-bytes", 131071), 3, "below 131072"),
     (("--max-events-bytes", 4294967297), 3, "above 4294967296"),
-    (("--profile", "definitely-not-a-profile"), 3, "unknown --profile"),
     (("--capability", "attempt-trace,nope"), 2, "unknown capability: nope"),
     ((), 3, "code: tracefs-denied")], ids=str)
 def test_record_refuses_and_leaves_nothing(tmp_path, args, code, reason):

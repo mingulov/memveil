@@ -109,31 +109,6 @@ fn t31_top_raw_live_usage_equals_top_help() {
 // --- T3.2: missing profiles error ---
 
 #[test]
-fn t32_explicit_profiles_dir_scrubs_parents() {
-    // An explicit --profiles-dir also prints basename-only: the
-    // caller typed the full path, so echoing parents leaks
-    // layout for no diagnostic gain. Exit stays 3 with fix.
-    let dir = tmp_dir("explicit");
-    let deep = dir.join("r100-private").join("no-profiles");
-    std::fs::create_dir_all(&deep).expect("mkdir");
-    let deep_str = deep.to_str().expect("utf-8");
-    let out = run(&bin(), &["doctor", "--profiles-dir", deep_str]);
-    assert_eq!(out.status.code(), Some(3));
-    assert!(out.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
-        "memveil doctor: no profiles found: no-profiles/manifest.txt does not exist\n\
-         memveil doctor: fix: restore the complete profiles directory, \
-         or pass --profiles-dir DIR\n"
-    );
-    assert!(
-        !String::from_utf8_lossy(&out.stderr).contains("r100-private"),
-        "parent components leaked"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn t32_packaged_layout_unchanged() {
     let out = run(&bin(), &["doctor", "--profiles-dir", "profiles"]);
     assert!(out.status.code() == Some(0) || out.status.code() == Some(3));

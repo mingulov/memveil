@@ -21,11 +21,10 @@ use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::resolve_btf_member;
 use crate::platform::hooks;
-use crate::platform::live_hooks::check_live_hooks;
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
-use crate::platform::profiles::read_live_btf;
-use crate::platform::reader::{open_evidence_reader, read_host_file};
+use crate::platform::profiles::{LiveVerdict, live_refuse, live_unknown};
+use crate::platform::reader::read_host_file;
 use crate::platform::runtime::object;
 use aya::maps::{Array, HashMap, Map, MapData, RingBuf};
 use aya::programs::fentry::FEntryLinkId;
@@ -60,12 +59,6 @@ pub const LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND: &str = "lifetimes_runtime_tech
 /// Refusal code: the observed peer topology is not bound by
 /// the lifetimes profile.
 pub const LIFETIMES_PEER_TOPOLOGY_NOT_BOUND: &str = "lifetimes_peer_topology_not_bound";
-/// The one retained SNP lifetimes document: the only
-/// id-keyed default, so its bytes and every SNP decision
-/// stay untouched while other documents declare their own
-/// runtime binding.
-pub const LIFETIMES_RETAINED_SNP_ID: &str = "linux-7.0.14-x86-lifetimes-snp";
-
 /// Lifetimes control block length in bytes.
 pub const CONTROL_LEN: usize = 48;
 /// Ring poll sleep step while waiting for a record.
@@ -128,7 +121,8 @@ pub fn lifetimes_attach_specs() -> Vec<AttachSpec> {
 
 /// The optional program that names the caller of a share.
 fn name_spec() -> AttachSpec {
-    hooks::LIFETIMES.optional[0].spec()
+    let hook = &hooks::LIFETIMES.optional[0];
+    hook.at(hook.first())
 }
 
 /// Stands for a frame whose text was cut; no name looks like it.
@@ -195,39 +189,6 @@ pub fn encode_lifetimes_control(
     out[24..32].copy_from_slice(&(open as u64).to_le_bytes());
     out[32..40].copy_from_slice(&(observe as u64).to_le_bytes());
     out
-}
-
-/// True when the guest verdict binds the required runtime.
-///
-/// The required technology comes from the selected
-/// document's declaration; an empty requirement never
-/// binds. A contradicted verdict never binds.
-pub fn lifetimes_runtime_ok(
-    guest_tech: &str,
-    guest_conflict: &str,
-    required_technology: &str,
-) -> bool {
-    !required_technology.is_empty()
-        && guest_tech == required_technology
-        && guest_conflict.is_empty()
-}
-
-/// Required runtime binding of one lifetimes document: the
-/// (technology, topology) pair the runtime legs judge.
-///
-/// A document carrying the declaration yields its pair; the
-/// one retained SNP document without the key yields the SNP
-/// standalone pair; any other document without the key
-/// yields the empty pair, which refuses at the runtime leg.
-/// The declaration is never parsed from the profile id.
-pub fn lifetimes_required_binding(doc: &crate::platform::profiles::Profile) -> (String, String) {
-    if !doc.runtime_technology.is_empty() || !doc.runtime_topology.is_empty() {
-        return (doc.runtime_technology.clone(), doc.runtime_topology.clone());
-    }
-    if doc.profile_id == LIFETIMES_RETAINED_SNP_ID {
-        return ("snp".to_string(), String::new());
-    }
-    (String::new(), String::new())
 }
 
 /// One ring poll outcome.
@@ -442,22 +403,6 @@ struct NativeSession {
     stack_limit: StackLimit,
 }
 
-/// Passive preflight verdict: the layout and object checks
-/// admission runs before the runtime leg and any loader call.
-/// No load, no attach, no allocation — BTF bytes and an
-/// object parse only.
-pub struct PreflightVerdict {
-    /// True when the layout resolved and the object parses.
-    pub ok: bool,
-    /// True when the evidence was unreadable (unknown), as
-    /// opposed to resolved-and-wrong (refused).
-    pub unknown: bool,
-    /// Checked birth offset, carried into the loader on success.
-    pub birth_offset: u64,
-    /// Refusal diagnostic on failure.
-    pub reason: String,
-}
-
 /// Resolve the `task_struct.start_boottime` byte offset from
 /// caller-supplied BTF bytes: an unambiguous non-bitfield
 /// 64-bit member at a byte offset, or nothing.
@@ -515,82 +460,42 @@ fn check_lifetimes_object_geometry(elf: &[u8]) -> bool {
     true
 }
 
-/// Passive preflight under one evidence root: the embedded
-/// object must be present and parse at the frozen
-/// geometry, and `task_struct.start_boottime` must resolve
-/// from the root BTF. Admission refuses case (i) on any
-/// failure; the resolved offset carries into the loader.
-pub fn lifetimes_preflight(root: &str) -> PreflightVerdict {
-    let refused = |reason: String| PreflightVerdict {
-        ok: false,
-        unknown: false,
-        birth_offset: 0,
-        reason,
-    };
-    let unknown = |reason: String| PreflightVerdict {
-        ok: false,
-        unknown: true,
-        birth_offset: 0,
-        reason,
-    };
-    if let Err(reason) = check_live_hooks(root, hooks::LIFETIMES.hooks) {
-        return refused(format!("lifetimes hooks not usable: {reason}"));
-    }
-    let reader = match open_evidence_reader(root) {
-        Ok(reader) => reader,
-        Err(e) => return unknown(format!("lifetimes offsets unavailable: {e}")),
-    };
-    let mut btf = Vec::new();
-    let bread = read_live_btf(&reader, &mut btf);
-    if !bread.ok {
-        if bread.unknown {
-            return unknown(format!("lifetimes offsets unavailable: {}", bread.reason));
-        }
-        return refused(format!("lifetimes offsets unavailable: {}", bread.reason));
-    }
-    let resolved = resolve_btf_member(&btf, "task_struct", "start_boottime");
+/// The byte offset of `task_struct.start_boottime`, or why it is unusable.
+pub(crate) fn checked_birth_offset(btf: &[u8]) -> Result<u64, LiveVerdict> {
+    let resolved = resolve_btf_member(btf, "task_struct", "start_boottime");
     if !resolved.ok {
-        return unknown(format!(
+        return Err(live_unknown(format!(
             "lifetimes offsets unavailable: {}",
             resolved.message
-        ));
+        )));
     }
     if resolved.ambiguous {
-        return refused(
+        return Err(live_refuse(
             "lifetimes offsets unavailable: task_struct.start_boottime ambiguous".to_string(),
-        );
-    }
-    if resolved.bitfield {
-        return refused(
-            "lifetimes offsets unavailable: task_struct.start_boottime is a bitfield".to_string(),
-        );
-    }
-    if !resolved.found {
-        return refused(
-            "lifetimes offsets unavailable: task_struct.start_boottime not found".to_string(),
-        );
-    }
-    if resolved.bit_size != 64 || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0 {
-        return refused(format!(
-            "lifetimes offsets unavailable: task_struct.start_boottime size {}",
-            resolved.bit_size
         ));
     }
-    // The checks above leave only the usability rule:
-    // resolve_birth_offset enforces the same shared
-    // definition the probe enforces, so a present but
-    // unusable member refuses here before loading.
-    match resolve_birth_offset(&btf) {
-        Some(birth_offset) => PreflightVerdict {
-            ok: true,
-            unknown: false,
-            birth_offset,
-            reason: String::new(),
-        },
-        None => refused(
-            "lifetimes offsets unavailable: task_struct.start_boottime unusable".to_string(),
-        ),
+    if resolved.bitfield {
+        return Err(live_refuse(
+            "lifetimes offsets unavailable: task_struct.start_boottime is a bitfield".to_string(),
+        ));
     }
+    if !resolved.found {
+        return Err(live_refuse(
+            "lifetimes offsets unavailable: task_struct.start_boottime not found".to_string(),
+        ));
+    }
+    if resolved.bit_size != 64 || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0 {
+        return Err(live_refuse(format!(
+            "lifetimes offsets unavailable: task_struct.start_boottime size {}",
+            resolved.bit_size
+        )));
+    }
+    // What is left is the usability rule that the probe enforces too.
+    resolve_birth_offset(btf).ok_or_else(|| {
+        live_refuse(
+            "lifetimes offsets unavailable: task_struct.start_boottime unusable".to_string(),
+        )
+    })
 }
 
 /// Native lifetimes source: explicit ELF bytes plus one owned session.
@@ -604,7 +509,9 @@ pub struct NativeLifetimes {
     /// Object bytes to load at prepare.
     elf: Vec<u8>,
     /// Checked birth offset carried from admission preflight.
-    preflighted_offset: Option<u64>,
+    pub(crate) preflighted_offset: Option<u64>,
+    /// Where the programs attach, in order.
+    pub(crate) sites: Vec<AttachSpec>,
     /// Owned session while open.
     session: Option<NativeSession>,
 }
@@ -615,6 +522,7 @@ impl NativeLifetimes {
         Self {
             elf: Vec::new(),
             preflighted_offset: None,
+            sites: lifetimes_attach_specs(),
             session: None,
         }
     }
@@ -622,6 +530,11 @@ impl NativeLifetimes {
     /// Stage the object bytes.
     pub fn setup(&mut self, elf: Vec<u8>) {
         self.elf = elf;
+    }
+
+    /// Attach where the check of the kernel found the hooks.
+    pub fn set_sites(&mut self, sites: Vec<AttachSpec>) {
+        self.sites = sites;
     }
 
     /// Carry the admission-preflighted birth offset into the
@@ -748,7 +661,7 @@ impl LifetimesKernel for NativeLifetimes {
             Ok(btf) => btf,
             Err(_) => return refused("lifetimes attach failed"),
         };
-        for spec in lifetimes_attach_specs() {
+        for spec in self.sites.clone() {
             // The kernel runs the program attached last first: this one names
             // what the entry program after it retained. Refused, it costs the
             // names only.
@@ -1891,70 +1804,5 @@ mod tests {
         }
         assert_eq!(object.maps.len(), 11);
         assert!(object.btf.is_some(), "object keeps BTF");
-    }
-
-    #[test]
-    fn runtime_leg_requires_snp_without_conflict() {
-        assert!(lifetimes_runtime_ok("snp", "", "snp"));
-        assert!(!lifetimes_runtime_ok("ordinary", "", "snp"));
-        assert!(!lifetimes_runtime_ok("snp", "conflict", "snp"));
-        assert!(!lifetimes_runtime_ok("", "", "snp"));
-        assert!(!lifetimes_runtime_ok("snp", "", ""));
-    }
-
-    #[test]
-    fn runtime_leg_generalizes_per_required_technology() {
-        // The leg judges the required technology, never a
-        // hardcoded one: TDX evidence binds a TDX-required
-        // leg and refuses an SNP-required one, and the
-        // mirror holds for SNP evidence.
-        assert!(lifetimes_runtime_ok("tdx", "", "tdx"));
-        assert!(!lifetimes_runtime_ok("snp", "", "tdx"));
-        assert!(!lifetimes_runtime_ok("tdx", "", "snp"));
-        assert!(!lifetimes_runtime_ok("tdx", "conflict", "tdx"));
-    }
-
-    #[test]
-    fn required_binding_three_arms() {
-        // A declared document yields its pair; the retained
-        // SNP document without the key yields the SNP
-        // standalone pair; any other document without the
-        // key yields the empty pair, which refuses.
-        use crate::platform::profiles::Profile;
-        let declared = Profile {
-            profile_id: "linux-7.0.14-x86-lifetimes-tdx".to_string(),
-            runtime_technology: "tdx".to_string(),
-            ..Profile::default()
-        };
-        assert_eq!(
-            lifetimes_required_binding(&declared),
-            ("tdx".to_string(), String::new())
-        );
-        let paravisor = Profile {
-            profile_id: "linux-7.0.14-x86-lifetimes-hyperv-snp-paravisor".to_string(),
-            runtime_technology: "snp".to_string(),
-            runtime_topology: "hyperv-paravisor".to_string(),
-            ..Profile::default()
-        };
-        assert_eq!(
-            lifetimes_required_binding(&paravisor),
-            ("snp".to_string(), "hyperv-paravisor".to_string())
-        );
-        let retained = Profile {
-            profile_id: LIFETIMES_RETAINED_SNP_ID.to_string(),
-            ..Profile::default()
-        };
-        assert_eq!(
-            lifetimes_required_binding(&retained),
-            ("snp".to_string(), String::new())
-        );
-        let other = Profile {
-            profile_id: "linux-x86_64-7.0-reference".to_string(),
-            ..Profile::default()
-        };
-        assert_eq!(
-            lifetimes_required_binding(&other),
-            (String::new(), String::new())
-        );
     }
 }

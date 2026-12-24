@@ -20,43 +20,33 @@
 use crate::bpf::maps::{expected_maps, map_bytes, shared_identity_maps};
 use crate::bpf::{Channel, SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
 
-use crate::capture::dma::{DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight};
-use crate::capture::lifetimes::{
-    LIFETIMES_PROFILE_NOT_ADMITTED, lifetimes_preflight, lifetimes_required_binding,
-};
+use crate::capture::judge::{Evidence, judge_request};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
-    HOOKLESS_CAPS, OWN_CHOICE, ScanDecision, attempt_program_names, copy_program_names,
-    decide_record, lifecycle_program_names, lifetimes_pre_decision, lifetimes_runtime_decision,
+    attempt_program_names, copy_program_names, decision_text, lifecycle_program_names,
     parse_requested_caps,
 };
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
-    invalid_capability_message, no_profiles_lines, profiles_manifest_missing, sanitize_diagnostic,
-    unreadable_profiles_fix, write_stderr, write_stderr_trusted,
+    invalid_capability_message, sanitize_diagnostic, write_stderr,
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
     CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, UNVERIFIED_CELL,
     is_planned_capability,
 };
-use crate::platform::built_in_profiles;
+use crate::platform::clock::{TimensOut, check_timens, timens_problem};
 use crate::platform::evidence::{
-    EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, PreflightFacts, detect_environment,
+    EnvironmentEvidence, GuestInfo, KernelInfo, PreflightFacts, detect_environment,
     guest_source_unread, platform_cell_for_capability, stated_isolation, undefined_isolation,
     unknown_cell_reason, unknown_cell_remedy,
 };
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
-use crate::platform::narrow::{NarrowVerdict, check_identity_bindings};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
-use crate::platform::profiles::{
-    Profile, ProfileDecision, explicit_profile, load_profiles, named_profile, profiles_present,
-    select_attempt_hook, select_profile,
-};
 use crate::platform::reader::{
-    EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceError, EvidenceReader, bytes_to_text, file_state,
-    open_evidence_reader, read_evidence, readlink_self,
+    EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceReader, bytes_to_text, file_state, open_evidence_reader,
+    read_evidence,
 };
 use crate::platform::runtime::object;
 use crate::platform::stdout::write_stdout;
@@ -119,153 +109,6 @@ pub fn doctor_usage() -> String {
     .to_string()
 }
 
-/// The packaged profiles dir for a program path.
-///
-/// Layout contract: the executable lives one directory below the tree
-/// root (`<root>/bin/memveil`), with profiles at `<root>/profiles`. An
-/// executable installed at `/usr/bin` instead reads the FHS profiles
-/// dir. [`resolve_profiles_dir`] decides whether that place counts.
-///
-/// This is the canonical copy: record, top and doctor
-/// all resolve through it.
-pub fn default_profiles_dir(prog: &str) -> String {
-    let parts: Vec<&str> = prog.split('/').collect();
-    if parts.len() < 2 {
-        return "profiles".to_string();
-    }
-    let mut out = String::new();
-    for (i, part) in parts[..parts.len() - 1].iter().enumerate() {
-        if i != 0 {
-            out.push('/');
-        }
-        out.push_str(part);
-    }
-    if out.is_empty() {
-        out = "/".to_string();
-    }
-    if out == "/" {
-        return "/../profiles".to_string();
-    }
-    if out == "/usr/bin" {
-        return "/usr/share/memveil/profiles".to_string();
-    }
-    out + "/../profiles"
-}
-
-/// Locate the profiles from the kernel-resolved binary path.
-///
-/// The packaged directory when this is a packaged layout and something
-/// is there, else a cargo checkout's, else the set inside the program.
-///
-/// There is deliberately no argv[0] fallback: when /proc/self/exe cannot
-/// be resolved, guessing from argv[0] or the working directory could load
-/// a planted tree's profiles, so resolution failure is an explicit error
-/// instead.
-///
-/// Says on stderr when a directory was passed over.
-pub fn resolve_profiles_dir(verb: &str) -> Result<String, EvidenceError> {
-    let (dir, note) = resolve_profiles()?;
-    if !note.is_empty() {
-        let _ = write_stderr(&format!("memveil {verb}: {note}\n"));
-    }
-    Ok(dir)
-}
-
-/// [`resolve_profiles_dir`], with the note to show.
-fn resolve_profiles() -> Result<(String, String), EvidenceError> {
-    Ok(profiles_dir_for(&readlink_self()?))
-}
-
-/// The profiles dir for one resolved program path, and why a directory
-/// that is there was not used ("" when none was).
-///
-/// Only a program in a `bin` directory has a packaged one, and only if
-/// [`distrust`] has nothing against it: beside `/tmp/bin/memveil` it
-/// would be `/tmp/profiles`, which anyone can create.
-fn profiles_dir_for(exe: &str) -> (String, String) {
-    let mut places = cargo_checkout_places(exe);
-    if exe.rsplit('/').nth(1) == Some("bin") {
-        places.insert(0, default_profiles_dir(exe));
-    }
-    let mut note = String::new();
-    for dir in places {
-        if !profiles_present(&dir) {
-            continue;
-        }
-        let Some(reason) = distrust(exe, &dir) else {
-            return (dir, note);
-        };
-        note = format!("packaged profiles directory not used: {reason}");
-    }
-    (built_in_profiles::DIR.to_string(), note)
-}
-
-/// Why `dir` is not the program's own: it must belong to the program's
-/// owner or to root, and others must not write to it. A link counts with
-/// its own owner too.
-///
-/// A place that cannot be examined is not passed over: it is chosen, and
-/// then refuses.
-fn distrust(exe: &str, dir: &str) -> Option<&'static str> {
-    let program = std::fs::metadata(exe).ok().map(|meta| meta.uid());
-    let ours = |uid: u32| uid == 0 || Some(uid) == program;
-    let entry = std::fs::symlink_metadata(dir).ok()?;
-    if !ours(entry.uid()) {
-        return Some("another user owns it");
-    }
-    let target = std::fs::metadata(dir).ok()?;
-    if !ours(target.uid()) {
-        return Some("another user owns it");
-    }
-    (target.mode() & 0o002 != 0).then_some("others can write to it")
-}
-
-/// Profiles places for a cargo-built executable inside a checkout.
-///
-/// Cargo builds land at `<project>/target/{debug,release}/memveil`.
-/// When the executable path matches that shape, the places are
-/// `<project>/profiles` then `<project>/../profiles`. Both
-/// anchor at the kernel-resolved executable path, never at argv[0] or
-/// the working directory, so a planted cwd tree cannot hijack discovery.
-/// Empty for non-cargo layouts.
-fn cargo_checkout_places(exe: &str) -> Vec<String> {
-    let parts: Vec<&str> = exe.split('/').collect();
-    if parts.len() < 4 {
-        return Vec::new();
-    }
-    let tail = &parts[parts.len() - 3..];
-    if tail[0] != "target" || (tail[1] != "debug" && tail[1] != "release") {
-        return Vec::new();
-    }
-    let project = parts[..parts.len() - 3].join("/");
-    if project.is_empty() {
-        return Vec::new();
-    }
-    vec![
-        format!("{project}/profiles"),
-        format!("{project}/../profiles"),
-    ]
-}
-
-/// The document `--profile` names, as the report shows it.
-struct NamedDocument {
-    id: String,
-    status: String,
-    source: String,
-    sha256: String,
-}
-
-/// Read what `--profile` names; `None` when it is no profile.
-fn named_document(profiles: &[Profile], value: &str) -> Option<NamedDocument> {
-    let doc = named_profile(profiles, value).ok().flatten()?;
-    Some(NamedDocument {
-        id: doc.profile_id,
-        status: doc.status,
-        source: doc.origin,
-        sha256: doc.sha256,
-    })
-}
-
 /// Report one doctor failure on stderr; return EXIT_INVALID.
 fn doctor_failed(detail: &str) -> i64 {
     match write_stderr(&format!(
@@ -275,20 +118,6 @@ fn doctor_failed(detail: &str) -> i64 {
         Ok(()) => EXIT_INVALID,
         Err(_) => EXIT_INTERNAL,
     }
-}
-
-/// Report a missing profiles tree on stderr; return EXIT_UNAVAILABLE.
-///
-/// The missing-manifest shape: the searched directory by basename
-/// plus the fixed leaf and the fix, written
-/// trusted so the basename and fix survive intact.
-fn doctor_unavailable_profiles(dir: &str) -> i64 {
-    for line in no_profiles_lines("doctor", dir) {
-        if write_stderr_trusted(&line).is_err() {
-            return EXIT_INTERNAL;
-        }
-    }
-    EXIT_UNAVAILABLE
 }
 
 /// One judged capability: status, reason, code, evidence.
@@ -329,8 +158,6 @@ pub struct DoctorOptions {
     pub root: String,
     /// Profiles directory holding `manifest.txt`.
     pub profiles_dir: String,
-    /// Why a packaged profiles directory was not used, else "".
-    pub profiles_note: String,
     /// Render JSON instead of text.
     pub as_json: bool,
     /// Requested capability list.
@@ -349,7 +176,6 @@ impl Default for DoctorOptions {
         Self {
             root: String::new(),
             profiles_dir: String::new(),
-            profiles_note: String::new(),
             as_json: false,
             capabilities: "all".to_string(),
             profile: String::new(),
@@ -375,20 +201,6 @@ pub struct DoctorReport2 {
     pub kernel: KernelInfo,
     /// Guest-technology verdict.
     pub guest: GuestInfo,
-    /// True on a validated match.
-    pub matched: bool,
-    /// True when a profile covers the identity.
-    pub has_profile: bool,
-    /// Covering profile id.
-    pub profile_id: String,
-    /// Covering profile status.
-    pub profile_status: String,
-    /// Covering reason.
-    pub profile_reason: String,
-    /// Where the covering document came from: `built-in`, `directory` or `file`.
-    pub profile_source: String,
-    /// SHA-256 of the covering document.
-    pub profile_sha256: String,
     /// Path of the worked example in the package; "" when there is none.
     pub example: String,
     /// How a shell starts this program, when its name alone does not; else "".
@@ -405,8 +217,6 @@ pub struct DoctorReport2 {
     pub summary: String,
     /// True when the clock of this process refuses recording.
     pub clock_refused: bool,
-    /// True when the named profile does not support a requested capability.
-    pub profile_lacks: bool,
     /// `passive` or `load-check`.
     pub mode: String,
     /// Kernel gate BTF facts.
@@ -439,13 +249,6 @@ impl Default for DoctorReport2 {
                 asserted: false,
                 conflict: String::new(),
             },
-            matched: false,
-            has_profile: false,
-            profile_id: String::new(),
-            profile_status: String::new(),
-            profile_reason: String::new(),
-            profile_source: String::new(),
-            profile_sha256: String::new(),
             example: String::new(),
             program: String::new(),
             caps: Vec::new(),
@@ -454,7 +257,6 @@ impl Default for DoctorReport2 {
             verdict: "unavailable".to_string(),
             summary: String::new(),
             clock_refused: false,
-            profile_lacks: false,
             mode: "passive".to_string(),
             btf: BtfFacts {
                 state: String::new(),
@@ -540,14 +342,6 @@ fn swiotlb_pool_inactive(reader: &EvidenceReader) -> bool {
         Ok(raw) => ascii_is_zero(&raw),
         Err(_) => false,
     }
-}
-
-/// True for 'capability <cap> unsupported by <doc>', and for
-/// 'capability <cap> unsupported: <why>' when no doc declares it.
-fn is_unsupported_declaration(refusal: &str, cap: &str) -> bool {
-    refusal
-        .strip_prefix(&format!("capability {cap} unsupported"))
-        .is_some_and(|rest| rest.starts_with(" by ") || rest.starts_with(": "))
 }
 
 /// One evidence line for a non-pass pre-check.
@@ -683,120 +477,6 @@ fn doctor_verdict_name(
     }
 }
 
-/// Judge the lifetimes runtime leg after a successful
-/// whole-set decision, mirroring record: unbound SNP
-/// evidence demotes the verdict with case (ii). The document
-/// judged is the one the decision bound. Selections
-/// without lifetimes, and decisions that already refused,
-/// pass through untouched.
-fn apply_lifetimes_runtime(
-    decision: ScanDecision,
-    caps: &[String],
-    guest: &GuestInfo,
-    hyperv: &HypervInfo,
-) -> ScanDecision {
-    if !decision.ok {
-        return decision;
-    }
-    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
-        return decision;
-    }
-    let (technology, topology) = lifetimes_required_binding(&decision.profile);
-    match lifetimes_runtime_decision(guest, hyperv, &technology, &topology) {
-        Some(legs) => ScanDecision {
-            ok: false,
-            refusal: legs.diagnostic,
-            refusal_code: legs.code,
-            fix: legs.fix,
-            ..Default::default()
-        },
-        None => decision,
-    }
-}
-
-/// Judge the lifetimes layout/object preflight after a
-/// successful whole-set decision, mirroring record: the
-/// passive checks run after live binding clears and
-/// before the runtime leg. Selections without lifetimes,
-/// and decisions that already refused, pass through
-/// untouched.
-fn apply_lifetimes_preflight(decision: ScanDecision, root: &str, caps: &[String]) -> ScanDecision {
-    if !decision.ok {
-        return decision;
-    }
-    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
-        return decision;
-    }
-    let preflight = lifetimes_preflight(root);
-    if preflight.ok {
-        return decision;
-    }
-    ScanDecision {
-        ok: false,
-        refusal: preflight.reason,
-        refusal_code: LIFETIMES_PROFILE_NOT_ADMITTED.to_string(),
-        refusal_unknown: preflight.unknown,
-        ..Default::default()
-    }
-}
-
-/// DMA preflight: after the lifetimes preflight, before any loader call.
-/// Selections without dma, and decisions that already
-/// refused, pass through untouched.
-fn apply_dma_preflight(decision: ScanDecision, root: &str, caps: &[String]) -> ScanDecision {
-    if !decision.ok {
-        return decision;
-    }
-    if !caps.iter().any(|cap| cap == CAP_DMA_PATHS) {
-        return decision;
-    }
-    let preflight = dma_preflight(root, DmaScope::for_profile(&decision.profile.profile_id));
-    if preflight.ok {
-        return decision;
-    }
-    ScanDecision {
-        ok: false,
-        refusal: preflight.reason,
-        refusal_code: DMA_PROFILE_NOT_ADMITTED.to_string(),
-        refusal_unknown: preflight.unknown,
-        ..Default::default()
-    }
-}
-
-/// Whole-set decision: record's leg order and explicit profile selector.
-#[allow(clippy::too_many_arguments)]
-fn decide_doctor_whole(
-    root: &str,
-    kernel: &KernelInfo,
-    guest: &GuestInfo,
-    hyperv: &HypervInfo,
-    profiles: &[Profile],
-    want: &str,
-    profile: &str,
-    has_profile: bool,
-) -> ScanDecision {
-    let ask = parse_requested_caps(want);
-    // Lifetimes static legs first, then the full decision,
-    // then the runtime leg: the whole-set verdict matches
-    // record's leg order exactly.
-    if ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES)
-        && let Some(legs) =
-            lifetimes_pre_decision(&ask.caps, kernel, profiles, profile, has_profile)
-    {
-        return ScanDecision {
-            ok: false,
-            refusal: legs.diagnostic.clone(),
-            refusal_code: legs.code.clone(),
-            fix: legs.fix.clone(),
-            ..Default::default()
-        };
-    }
-    let decision = decide_record(root, kernel, profiles, profile, has_profile, want);
-    let decision = apply_lifetimes_preflight(decision, root, &ask.caps);
-    let decision = apply_dma_preflight(decision, root, &ask.caps);
-    apply_lifetimes_runtime(decision, &ask.caps, guest, hyperv)
-}
-
 /// Judge every requested capability through record admission.
 ///
 /// Passive: no BPF load, no attach. Each of the three
@@ -840,55 +520,6 @@ fn traversal_readiness_lines(reader: &EvidenceReader, lockdown_mode: &str) -> Ve
     }
 }
 
-/// The recorded identity of `profile` against `root`.
-fn identity_verdict(root: &str, release: &str, profile: &Profile) -> NarrowVerdict {
-    let source = &profile.identity.source;
-    let stop = |state: &str, key: &str| NarrowVerdict {
-        state: state.to_string(),
-        key: key.to_string(),
-    };
-    if release != source.revision {
-        return stop("mismatch", "revision");
-    }
-    let hook = select_attempt_hook(profile);
-    if !hook.ok {
-        return stop("uncheckable", "hook");
-    }
-    check_identity_bindings(root, release, &source.note, &hook.hook.format_path)
-}
-
-/// The profile to name without `--profile`: a validated one whose identity
-/// holds, else the first for this architecture. A validated status alone is
-/// no match, so the reason names what did not hold.
-fn default_profile(root: &str, kernel: &KernelInfo, profiles: &[Profile]) -> ProfileDecision {
-    let mut near = String::new();
-    for profile in profiles {
-        if profile.status != "validated" || profile.identity.arch != kernel.arch {
-            continue;
-        }
-        let verdict = identity_verdict(root, &kernel.release, profile);
-        if verdict.state == "bound" {
-            return select_profile(kernel, std::slice::from_ref(profile));
-        }
-        if near.is_empty() {
-            near = format!(
-                "{} identity {}: {}",
-                profile.profile_id, verdict.state, verdict.key
-            );
-        }
-    }
-    let mut out = select_profile(kernel, profiles);
-    if out.matched {
-        out.matched = false;
-        let id = &out.profile.profile_id;
-        let why = near.strip_prefix(id.as_str()).unwrap_or(&near);
-        out.reason = format!("profile {id} covers this identity but{why}");
-    } else if !near.is_empty() {
-        out.reason += &format!("; {near}");
-    }
-    out
-}
-
 /// Judge every requested capability and return the report.
 pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     let mut out = DoctorReport2::default();
@@ -912,45 +543,8 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         out.summary = format!("unavailable: {}", invalid_capability_message(&ask.err));
         return out;
     }
-    let profiles = match load_profiles(&opts.profiles_dir) {
-        Ok(profiles) => profiles,
-        Err(e) => {
-            out.summary = format!("unavailable: cannot load profiles: {e}");
-            return out;
-        }
-    };
-    let explicit = if opts.has_profile {
-        explicit_profile(&opts.profiles_dir, &profiles, &opts.profile)
-    } else {
-        String::new()
-    };
     out.example = std::env::current_exe().map_or_else(|_| String::new(), |exe| find_example(&exe));
     out.program = typed_program();
-    if opts.has_profile {
-        // Every row judges the named document, so the report names it too.
-        if let Some(named) = named_document(&profiles, &explicit) {
-            out.has_profile = true;
-            out.profile_reason = format!("profile {} named by --profile", named.id);
-            out.profile_id = named.id;
-            out.profile_status = named.status;
-            out.profile_source = named.source;
-            out.profile_sha256 = named.sha256;
-        } else {
-            out.profile_reason = "no readable profile for --profile".to_string();
-        }
-    } else {
-        // Only here: judging identities reads and hashes files.
-        let decision = default_profile(&opts.root, &env.kernel, &profiles);
-        out.matched = decision.matched;
-        out.has_profile = decision.has_profile;
-        if decision.has_profile {
-            out.profile_id = decision.profile.profile_id.clone();
-            out.profile_status = decision.profile.status.clone();
-            out.profile_source = decision.profile.origin.clone();
-            out.profile_sha256 = decision.profile.sha256.clone();
-        }
-        out.profile_reason = decision.reason.clone();
-    }
     out.requested.clone_from(&ask.caps);
     let gated = kernel_gate(&reader, &env.kernel.release, &ask.caps);
     out.btf = gated.btf.clone();
@@ -997,19 +591,34 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     if unp.state != "pass" && plines.len() < 64 {
         plines.push(clip_n(&precheck_line(&unp), 512));
     }
+    // The clock belongs to this process: a fixture is judged without it.
+    let live = out.origin == "live";
+    let timens = if live {
+        check_timens()
+    } else {
+        TimensOut {
+            ok: true,
+            offset: false,
+            message: String::new(),
+        }
+    };
+    let evidence = Evidence {
+        reader: &reader,
+        env: &env,
+        clock: &timens,
+    };
     // The verdict judges the requested set as one record admission;
     // per-capability rows are display only.
-    let whole_want = ask.caps.join(",");
-    let whole = decide_doctor_whole(
-        &opts.root,
-        &env.kernel,
-        &env.guest,
-        &env.hyperv,
-        &profiles,
-        &whole_want,
-        &explicit,
-        opts.has_profile,
-    );
+    let whole = judge_request(&ask.caps, &evidence);
+    // Record asks for the platform first, in this order.
+    let no_cell = [
+        CAP_CENSUS,
+        CAP_MAPPING_INVENTORY,
+        CAP_EXPOSURE_CONTEXT,
+        CAP_DMA_PATHS,
+    ]
+    .into_iter()
+    .find(|cap| wants(cap) && platform_cell_for_capability(cap, &env.guest, &env.hyperv).is_none());
     for cap in &ask.caps {
         let mut entry = DoctorCap {
             id: cap.clone(),
@@ -1021,7 +630,8 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         // judges every planned capability, so a Hyper-V
         // verdict maps while an unknown one still refuses.
         let cell = platform_cell_for_capability(cap, &env.guest, &env.hyperv);
-        if is_planned_capability(cap) && cell.is_none() {
+        // The judge speaks about the guest that lifetimes need.
+        if is_planned_capability(cap) && cell.is_none() && cap != CAP_OBJECT_LIFETIMES {
             entry.status = "unavailable".to_string();
             entry.reason = unknown_cell_reason(cap, &env.guest, &env.hyperv);
             entry.reason_code = "profile".to_string();
@@ -1037,161 +647,40 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             }
             entry.evidence.push(said);
         }
-        // Hookless caps check alone: pairing census,
-        // mapping, or context with the attempt channel
-        // would demand tracepoint interfaces the channel
-        // never uses.
-        let want = if cap == CAP_ATTEMPT_TRACE {
-            CAP_ATTEMPT_TRACE.to_string()
-        } else if cap == CAP_CENSUS {
-            CAP_CENSUS.to_string()
-        } else if cap == CAP_MAPPING_INVENTORY {
-            CAP_MAPPING_INVENTORY.to_string()
-        } else if cap == CAP_EXPOSURE_CONTEXT {
-            CAP_EXPOSURE_CONTEXT.to_string()
-        } else if cap == CAP_OBJECT_LIFETIMES {
-            CAP_OBJECT_LIFETIMES.to_string()
-        } else if cap == CAP_DMA_PATHS {
-            CAP_DMA_PATHS.to_string()
-        } else {
-            format!("attempt-trace,{cap}")
-        };
-        // Rows judge with the effective explicit selector,
-        // like the whole-set verdict and record: a passing
-        // explicit profile must not be vetoed by a refusing
-        // default. Load-check targets derive from these rows,
-        // so they follow the same selector.
-        if cap == CAP_OBJECT_LIFETIMES {
-            let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
-            if let Some(legs) =
-                lifetimes_pre_decision(&single, &env.kernel, &profiles, &explicit, opts.has_profile)
-            {
-                // The same static legs record reaches:
-                // binding (i) with its frozen code. The
-                // runtime leg judges after the row decision
-                // below, exactly like record.
-                entry.status = "unavailable".to_string();
-                entry.reason = clip_n(&legs.diagnostic, 512);
-                entry.reason_code = legs.code.clone();
-                entry.remedy = clip_n(&legs.fix, 512);
-                out.caps.push(entry);
-                continue;
-            }
+        // A channel beside the attempts is never recorded without them.
+        let mut want = vec![cap.clone()];
+        if matches!(cap.as_str(), CAP_MAPPING_LIFECYCLE | CAP_COPY_ACTUAL) {
+            want.insert(0, CAP_ATTEMPT_TRACE.to_string());
         }
-        // A hookless row of an admitted request is that request's
-        // decision: judged alone it could refuse what record admits.
-        let whole_admits = whole.ok && !whole.profile.profile_id.is_empty();
-        let pick = if whole_admits && HOOKLESS_CAPS.contains(&cap.as_str()) {
-            whole.clone()
-        } else {
-            decide_record(
-                &opts.root,
-                &env.kernel,
-                &profiles,
-                &explicit,
-                opts.has_profile,
-                &want,
-            )
-        };
-        if !pick.ok {
-            if is_unsupported_declaration(&pick.refusal, cap) {
-                entry.status = "unsupported".to_string();
-                entry.reason_code = "unsupported".to_string();
-            } else if pick.refusal_unknown {
-                entry.status = "unknown".to_string();
-                entry.reason_code = pick.refusal_code.clone();
-            } else {
-                entry.status = "unavailable".to_string();
-                entry.reason_code = pick.refusal_code.clone();
-            }
-            entry.reason = clip_n(&pick.refusal, 512);
-            if !pick.fix.is_empty() {
-                entry.remedy = clip_n(&pick.fix, 512);
-            } else if opts.has_profile && entry.status == "unsupported" {
-                entry.remedy = OWN_CHOICE.to_string();
-            } else {
-                entry.remedy = clip_n(&remedy_for(&entry.reason_code), 512);
-            }
-            out.caps.push(entry);
-            continue;
-        }
-        if cap == CAP_OBJECT_LIFETIMES {
-            // The layout/object preflight judges after
-            // live binding clears and before the runtime
-            // leg, exactly like record: any failure
-            // demotes the row with case (i).
-            let preflight = lifetimes_preflight(&opts.root);
-            if !preflight.ok {
-                if preflight.unknown {
-                    entry.status = "unknown".to_string();
+        let admitted = match judge_request(&want, &evidence) {
+            Ok(admitted) => admitted,
+            Err(no) => {
+                let status = if no.unknown { "unknown" } else { "unavailable" };
+                entry.status = status.to_string();
+                entry.reason = clip_n(&no.reason, 512);
+                entry.reason_code = if no.code.is_empty() {
+                    "profile".to_string()
                 } else {
-                    entry.status = "unavailable".to_string();
-                }
-                entry.reason = clip_n(&preflight.reason, 512);
-                entry.reason_code = LIFETIMES_PROFILE_NOT_ADMITTED.to_string();
-                entry.remedy = clip_n(&remedy_for(LIFETIMES_PROFILE_NOT_ADMITTED), 512);
+                    no.code
+                };
+                entry.remedy = clip_n(&no.fix, 512);
                 out.caps.push(entry);
                 continue;
             }
-        }
-        if cap == CAP_DMA_PATHS {
-            // The geometry/offset preflight judges after
-            // live binding clears, exactly like record:
-            // any failure demotes the row under the dma
-            // code.
-            let scope = DmaScope::for_profile(&pick.profile.profile_id);
-            let preflight = dma_preflight(&opts.root, scope);
-            if !preflight.ok {
-                if preflight.unknown {
-                    entry.status = "unknown".to_string();
-                } else {
-                    entry.status = "unavailable".to_string();
-                }
-                entry.reason = clip_n(&preflight.reason, 512);
-                entry.reason_code = DMA_PROFILE_NOT_ADMITTED.to_string();
-                entry.remedy = clip_n(&remedy_for(DMA_PROFILE_NOT_ADMITTED), 512);
-                out.caps.push(entry);
-                continue;
-            }
-        }
-        if cap == CAP_DMA_PATHS {
-            let scope = DmaScope::for_profile(&pick.profile.profile_id);
-            let gaps = dma_preflight(&opts.root, scope).unrecorded;
-            if !gaps.is_empty() {
-                entry.evidence.push(clip_n(
-                    &format!("kernel DMA paths not recorded: {}", gaps.join(", ")),
-                    512,
-                ));
-            }
-        }
-        if cap == CAP_DMA_PATHS
-            && DmaScope::for_profile(&pick.profile.profile_id) == DmaScope::PageCoherent
+        };
+        if let Some((_, ready)) = admitted
+            .iter()
+            .find(|(source, _)| source.capability == CAP_DMA_PATHS)
+            && !ready.unrecorded.is_empty()
         {
-            entry.evidence.push(
-                "page mapping and coherent allocation only; scatter-gather and virtio queues not selected"
-                    .to_string(),
-            );
+            entry.evidence.push(clip_n(
+                &format!(
+                    "kernel DMA paths not recorded: {}",
+                    ready.unrecorded.join(", ")
+                ),
+                512,
+            ));
         }
-        if cap == CAP_OBJECT_LIFETIMES {
-            let (technology, topology) = lifetimes_required_binding(&pick.profile);
-            if let Some(legs) =
-                lifetimes_runtime_decision(&env.guest, &env.hyperv, &technology, &topology)
-            {
-                // The runtime leg judges after live binding
-                // clears, exactly like record: unbound SNP
-                // evidence demotes the row with case (ii).
-                entry.status = "unavailable".to_string();
-                entry.reason = clip_n(&legs.diagnostic, 512);
-                entry.reason_code = legs.code.clone();
-                entry.remedy = clip_n(&legs.fix, 512);
-                out.caps.push(entry);
-                continue;
-            }
-        }
-        // The row names the profile record would write for the whole
-        // request, or the one that admits the row alone when the
-        // request as a whole refuses.
-        let named = if whole_admits { &whole } else { &pick };
         // These record guest files. Keep the BPF prechecks visible, but
         // apply them only to rows that cannot do without BPF: census
         // then records without the page tables.
@@ -1206,7 +695,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             entry.remedy = clip_n(&remedy_for(&fail_code), 512);
         } else {
             entry.status = "available-load-unchecked".to_string();
-            entry.reason = clip_n(&named.reason, 512);
+            entry.reason = decision_text(&admitted).to_string();
             entry.reason_code = "available".to_string();
             entry.remedy = String::new();
         }
@@ -1216,12 +705,6 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             }
         }
         if entry.id == CAP_CENSUS && entry.evidence.len() < 64 {
-            // Per-row profile attribution, never just the
-            // summary's first covering profile.
-            entry.evidence.push(format!(
-                "admitted under profile {} ({})",
-                named.profile.profile_id, named.kind
-            ));
             let traversal = if privc.state == "fail" {
                 out.notes.push(NO_PAGE_TABLES.to_string());
                 Vec::new()
@@ -1235,22 +718,6 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             }
         }
         out.caps.push(entry);
-    }
-    // The displayed profile follows the effective ordinary
-    // admission decision, like the rows and the verdict: a
-    // ready report names the profile that admitted the
-    // request (explicit or default), never a separate default
-    // match or none. Unavailable reports keep the document
-    // named by --profile, else the default
-    // match for diagnosis.
-    if whole.ok && !whole.profile.profile_id.is_empty() {
-        out.matched = whole.kind == "validated";
-        out.has_profile = true;
-        out.profile_id = whole.profile.profile_id.clone();
-        out.profile_status = whole.profile.status.clone();
-        out.profile_source = whole.profile.origin.clone();
-        out.profile_sha256 = whole.profile.sha256.clone();
-        out.profile_reason = whole.reason.clone();
     }
     if loading {
         out.mode = "load-check".to_string();
@@ -1356,21 +823,18 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             }
         }
     }
-    out.profile_lacks = opts.has_profile && out.caps.iter().any(|c| c.status == "unsupported");
     let names = out.requested.join(", ");
-    out.verdict = doctor_verdict_name(whole.ok, all_ok, loading, &ask.caps).to_string();
-    if !whole.ok {
-        out.summary = clip_n(&format!("unavailable: {}", whole.refusal), 1024);
+    out.verdict = doctor_verdict_name(whole.is_ok(), all_ok, loading, &ask.caps).to_string();
+    if let Some(cap) = no_cell {
+        let reason = unknown_cell_reason(cap, &env.guest, &env.hyperv);
+        out.summary = clip_n(&format!("unavailable: {reason}"), 1024);
+    } else if let Err(no) = &whole {
+        out.summary = clip_n(&format!("unavailable: {}", no.reason), 1024);
+        out.clock_refused = timens_problem(&timens).is_some_and(|(reason, _)| reason == no.reason);
     } else if out.verdict == "ready" {
         out.summary = format!("ready: {names} available");
-        if out.has_profile {
-            out.summary += &format!(" under {}", out.profile_id);
-        }
     } else if all_ok {
         out.summary = format!("ready (load not checked): {names} available");
-        if out.has_profile {
-            out.summary += &format!(" under {}", out.profile_id);
-        }
     } else {
         out.summary = clip_n(&format!("unavailable: {first_refusal}"), 1024);
     }
@@ -1387,9 +851,6 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     if unp.state == "pass" {
         out.notes.push(unp.reason.clone());
     }
-    if !opts.profiles_note.is_empty() {
-        out.notes.push(opts.profiles_note.clone());
-    }
     // At most 4 existing notes precede 7 fact notes, 6 branch
     // notes, and 1 truncation note: 18, two over the schema cap of 16.
     if !out.preflight.is_empty() {
@@ -1397,41 +858,10 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         out.notes
             .extend(fit_preflight_notes(preflight_notes(&out.preflight), room));
     }
-    // Record always checks this passive, host-local clock invariant before
-    // starting collection.  Keep fixture assessments independent of the
-    // machine running them, and preserve a more specific existing refusal.
-    if out.origin == "live" && (out.verdict == "ready" || out.verdict == "ready-load-unchecked") {
-        let timens = crate::platform::clock::check_timens();
-        if timens.ok && !timens.message.is_empty() && out.notes.len() < 16 {
-            out.notes.push(timens.message.clone());
-        }
-        apply_record_clock_preflight(&mut out, &timens);
+    if live && whole.is_ok() && !timens.message.is_empty() && out.notes.len() < 16 {
+        out.notes.push(timens.message.clone());
     }
     out
-}
-
-fn apply_record_clock_preflight(
-    out: &mut DoctorReport2,
-    timens: &crate::platform::clock::TimensOut,
-) {
-    if out.origin != "live" || (out.verdict != "ready" && out.verdict != "ready-load-unchecked") {
-        return;
-    }
-    let reason = if !timens.ok {
-        format!(
-            "time namespace unverifiable: {}; run memveil where all of /proc/self can be read",
-            timens.message
-        )
-    } else if timens.offset {
-        "time namespace offset present: event times would be wrong; run memveil outside \
-         the time namespace"
-            .to_string()
-    } else {
-        return;
-    };
-    out.verdict = "unavailable".to_string();
-    out.summary = format!("unavailable: {reason}");
-    out.clock_refused = true;
 }
 
 /// Most swap-branch notes per report; more collapse into one truncation note.
@@ -1575,27 +1005,10 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
     }
     out += &format!("    \"conflict\": {}\n", escape_json(&rep.guest.conflict));
     out += "  },\n";
-    out += "  \"profile\": {\n";
-    if rep.matched {
-        out += "    \"matched\": true,\n";
-    } else {
-        out += "    \"matched\": false,\n";
-    }
-    if rep.has_profile {
-        out += &format!("    \"profile_id\": {},\n", escape_json(&rep.profile_id));
-        out += &format!("    \"status\": {},\n", escape_json(&rep.profile_status));
-        out += &format!("    \"source\": {},\n", escape_json(&rep.profile_source));
-        out += &format!(
-            "    \"profile_sha256\": {},\n",
-            escape_json(&rep.profile_sha256)
-        );
-    } else {
-        out += "    \"profile_id\": null,\n";
-        out += "    \"status\": null,\n";
-        out += "    \"source\": null,\n";
-        out += "    \"profile_sha256\": null,\n";
-    }
-    out += &format!("    \"reason\": {}\n", escape_json(&rep.profile_reason));
+    // Nothing but the running kernel decides; the shape stays for now.
+    out += "  \"profile\": {\n    \"matched\": false,\n    \"profile_id\": null,\n";
+    out += "    \"status\": null,\n    \"source\": null,\n    \"profile_sha256\": null,\n";
+    out += "    \"reason\": \"checked on this running kernel\"\n";
     out += "  },\n";
     out += "  \"capabilities\": [";
     for (i, cap) in rep.caps.iter().enumerate() {
@@ -1852,7 +1265,7 @@ fn pasteable(path: &str) -> bool {
 /// The next command for an unavailable doctor report, if any.
 ///
 /// It is `shared`, by the name that starts this program. Recording is
-/// impossible when no profile covers the host, or when a capability
+/// impossible when a capability
 /// admission fails hard (tracefs, BTF, lockdown, memory): then the offline
 /// replay takes its place. An unknown row with root-collected evidence
 /// blocks the same way: elevation cannot reveal what root could not
@@ -1870,7 +1283,7 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
     } else {
         format!("next: memveil report {}\n", rep.example)
     };
-    if !rep.has_profile {
+    if rep.caps.is_empty() {
         return Some(replay);
     }
     // Admission failures surface per capability with their own
@@ -1885,11 +1298,6 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
     });
     if blocked {
         return Some(replay);
-    }
-    // `shared` records its own selection: it does not follow from a request
-    // that the named profile cannot serve.
-    if rep.profile_lacks {
-        return None;
     }
     let program = if rep.program.is_empty() {
         "memveil"
@@ -1956,21 +1364,6 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
     if !rep.guest.conflict.is_empty() {
         out += &format!("  conflict: {}\n", sanitize_diagnostic(&rep.guest.conflict));
     }
-    if rep.has_profile {
-        out += &format!(
-            "profile: {} ({})\n",
-            sanitize_diagnostic(&rep.profile_id),
-            sanitize_diagnostic(&rep.profile_status)
-        );
-        out += &format!("profile-source: {}\n", rep.profile_source);
-        out += &format!("profile-sha256: {}\n", rep.profile_sha256);
-    } else {
-        out += "profile: none\n";
-    }
-    out += &format!(
-        "profile-detail: {}\n",
-        sanitize_diagnostic(&rep.profile_reason)
-    );
     out += "capabilities:\n";
     for cap in &rep.caps {
         out += &format!(
@@ -2063,14 +1456,6 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     if let Err(e) = open_evidence_reader(&opts.root) {
         return doctor_failed(&format!("cannot open evidence: {e}"));
     }
-    if let Err(e) = load_profiles(&opts.profiles_dir) {
-        if profiles_manifest_missing(&opts.profiles_dir) {
-            return doctor_unavailable_profiles(&opts.profiles_dir);
-        }
-        let failed = doctor_failed(&format!("cannot load profiles: {e}"));
-        let fix = unreadable_profiles_fix("doctor", &opts.profiles_dir);
-        return write_stderr_trusted(&fix).map_or(EXIT_INTERNAL, |()| failed);
-    }
     let drep = assess_doctor(opts);
     let ready = drep.verdict == "ready" || drep.verdict == "ready-load-unchecked";
     let text = if opts.as_json {
@@ -2105,8 +1490,6 @@ pub fn run_doctor(args: &[String]) -> i64 {
     let args = &expanded;
     let mut as_json = false;
     let mut profiles_dir = String::new();
-    let mut profiles_note = String::new();
-    let mut has_profiles_dir = false;
     let mut capabilities = "all".to_string();
     let mut seen_capability = false;
     let mut profile = String::new();
@@ -2126,7 +1509,6 @@ pub fn run_doctor(args: &[String]) -> i64 {
                 return doctor_failed("--profiles-dir needs a value");
             }
             profiles_dir = args[i + 1].clone();
-            has_profiles_dir = true;
             i += 2;
         } else if tok == "--capability" {
             // A repeated flag refuses instead of silently
@@ -2157,18 +1539,9 @@ pub fn run_doctor(args: &[String]) -> i64 {
     if !ask.ok {
         return doctor_failed(&invalid_capability_message(&ask.err));
     }
-    if !has_profiles_dir {
-        match resolve_profiles() {
-            Ok(found) => (profiles_dir, profiles_note) = found,
-            Err(e) => {
-                return doctor_failed(&format!("cannot resolve profiles location: {}", e.message));
-            }
-        }
-    }
     run_doctor_opts(&DoctorOptions {
         root: String::new(),
         profiles_dir,
-        profiles_note,
         as_json,
         capabilities,
         profile,
@@ -2212,8 +1585,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     let args = &expanded;
     let mut as_json = false;
     let mut profiles_dir = String::new();
-    let mut profiles_note = String::new();
-    let mut has_profiles_dir = false;
     let mut capabilities = "all".to_string();
     let mut seen_capability = false;
     let mut profile = String::new();
@@ -2235,7 +1606,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
                 ));
             }
             profiles_dir = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
-            has_profiles_dir = true;
             i += 2;
         } else if tok == b"--capability" {
             // A repeated flag refuses instead of silently
@@ -2276,21 +1646,9 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     if !ask.ok {
         return Err(OsDoctorFail::Message(invalid_capability_message(&ask.err)));
     }
-    if !has_profiles_dir {
-        match resolve_profiles() {
-            Ok(found) => (profiles_dir, profiles_note) = found,
-            Err(e) => {
-                return Err(OsDoctorFail::Message(format!(
-                    "cannot resolve profiles location: {}",
-                    e.message
-                )));
-            }
-        }
-    }
     Ok(DoctorOptions {
         root: String::new(),
         profiles_dir,
-        profiles_note,
         as_json,
         capabilities,
         profile,
@@ -2335,16 +1693,14 @@ pub fn run_doctor_os(args: &[OsString]) -> i64 {
 mod tests {
     use super::{
         DoctorCap, DoctorOptions, DoctorReport2, EXIT_UNAVAILABLE, apply_copy_preflight,
-        apply_lifecycle_dma_verify, assess_doctor, built_in_profiles, cargo_checkout_places,
-        copy_preflight_for, default_profiles_dir, doctor_usage, precheck_demotes, profiles_dir_for,
-        render_doctor_json2, render_doctor_text2, resolve_profiles_dir, run_doctor,
-        run_doctor_opts,
+        apply_lifecycle_dma_verify, assess_doctor, copy_preflight_for, doctor_usage,
+        precheck_demotes, render_doctor_json2, render_doctor_text2, run_doctor, run_doctor_opts,
     };
-    use crate::capture::run::decide_record;
-    use crate::platform::evidence::detect_environment;
+    use crate::capture::judge::tests::kernel_like;
+
     use crate::platform::kernelgate::remedy_for;
     use crate::platform::profiles::load_profiles;
-    use crate::platform::reader::open_evidence_reader;
+
     use crate::platform::test_support::{TestDir, capabilities_fixture, gate_fixture, repo_root};
 
     fn args(words: &[&str]) -> Vec<String> {
@@ -2367,7 +1723,6 @@ mod tests {
         DoctorOptions {
             root,
             profiles_dir,
-            profiles_note: String::new(),
             as_json: false,
             capabilities: capabilities.to_string(),
             profile: String::new(),
@@ -2400,231 +1755,6 @@ mod tests {
         assert_eq!(drep.euid, 1001);
         assert!(drep.denied.is_empty());
         assert_eq!(drep.caps.len(), 3);
-        assert!(!drep.matched);
-        assert!(drep.has_profile);
-        assert_eq!(drep.profile_id, "linux-x86_64-7.0-reference");
-        assert_eq!(drep.profile_status, "reference-unvalidated");
-    }
-
-    #[test]
-    fn doctor2_build_ready() {
-        let drep = drep2_for("ready-validated", &fx("profiles-test"));
-        assert_eq!(drep.origin, "fixture");
-        assert_eq!(drep.verdict, "unavailable");
-        assert_eq!(
-            drep.summary,
-            "unavailable: capability mapping-lifecycle unsupported by test-validated"
-        );
-        assert!(drep.matched);
-        assert!(drep.has_profile);
-        assert_eq!(drep.profile_id, "test-validated");
-        assert_eq!(drep.profile_status, "validated");
-    }
-
-    /// Doctor for ready-validated with the shipped reference, then the
-    /// validated test profile after `edit`, or that profile alone.
-    fn drep2_validated(alone: bool, edit: impl Fn(String) -> String) -> super::DoctorReport2 {
-        let tmp = TestDir::create("memveil-doctor-valid").expect("scratch");
-        let read = |path: String| std::fs::read_to_string(path).expect("profile reads");
-        let name = "linux-x86_64-7.0-reference.json";
-        let text = read(format!("{}/{name}", profiles_dir()));
-        std::fs::write(tmp.path().join(name), text).expect("write");
-        let text = edit(read(fx("profiles-test/test-validated.json")));
-        std::fs::write(tmp.path().join("v.json"), text).expect("write");
-        let list = if alone {
-            "v.json\n".to_string()
-        } else {
-            format!("{name}\nv.json\n")
-        };
-        std::fs::write(tmp.path().join("manifest.txt"), list).expect("write");
-        drep2_for("ready-validated", tmp.as_str())
-    }
-
-    #[test]
-    fn doctor2_validated_status_alone_is_no_match() {
-        // The fixture has no kernel config, so nothing was compared.
-        let drep = drep2_for("ordinary-7.0", &fx("profiles-test"));
-        assert_eq!(drep.profile_id, "test-validated");
-        assert_eq!(drep.profile_status, "validated");
-        assert!(!drep.matched);
-        let want = "profile test-validated covers this identity but identity uncheckable: config";
-        assert_eq!(drep.profile_reason, want);
-        assert!(render_doctor_json2(&drep).contains(want));
-        assert!(render_doctor_text2(&drep).contains(want));
-    }
-
-    #[test]
-    fn doctor2_validated_mismatch_names_the_key() {
-        for (from, to, key) in [
-            ("7.0.0-34-generic", "7.0.0-35-generic", "revision"),
-            (
-                "note\": \"config=sha256:a5",
-                "note\": \"config=sha256:b5",
-                "config",
-            ),
-        ] {
-            let drep = drep2_validated(true, |text| {
-                assert!(text.contains(from), "{from}");
-                text.replace(from, to)
-            });
-            assert!(!drep.matched, "{key}");
-            assert_eq!(
-                drep.profile_reason,
-                format!("profile test-validated covers this identity but identity mismatch: {key}")
-            );
-        }
-    }
-
-    #[test]
-    fn doctor2_prefers_a_validated_profile_that_binds() {
-        // The reference is listed first.
-        let drep = drep2_validated(false, |text| text);
-        assert!(drep.matched);
-        assert_eq!(drep.profile_id, "test-validated");
-        assert_eq!(
-            drep.profile_reason,
-            "profile test-validated matched (validated)"
-        );
-    }
-
-    #[test]
-    fn doctor2_validated_binds_the_attempt_hook() {
-        // A tracepoint before the attempt hook does not stand in for it.
-        let decoy = r#""hooks": [
-    {
-      "name": "sched:sched_switch",
-      "kind": "tracepoint",
-      "id_path": "/sys/kernel/tracing/events/sched/sched_switch/id",
-      "format_path": "/sys/kernel/tracing/events/sched/sched_switch/format"
-    },"#;
-        let drep = drep2_validated(false, |text| text.replacen("\"hooks\": [", decoy, 1));
-        assert!(drep.matched, "{}", drep.profile_reason);
-        assert_eq!(drep.profile_id, "test-validated");
-    }
-
-    #[test]
-    fn doctor2_reference_names_the_validated_near_miss() {
-        let drep = drep2_validated(false, |text| {
-            text.replace("7.0.0-34-generic", "7.0.0-35-generic")
-        });
-        assert!(!drep.matched);
-        assert_eq!(drep.profile_id, "linux-x86_64-7.0-reference");
-        assert_eq!(
-            drep.profile_reason,
-            "profile linux-x86_64-7.0-reference covers this identity but is \
-             reference-unvalidated; test-validated identity mismatch: revision"
-        );
-    }
-
-    #[test]
-    fn doctor2_names_the_first_of_two_validated_near_misses() {
-        let tmp = TestDir::create("memveil-doctor-two").expect("scratch");
-        let read = |path: String| std::fs::read_to_string(path).expect("profile reads");
-        let name = "linux-x86_64-7.0-reference.json";
-        let reference = read(format!("{}/{name}", profiles_dir()));
-        std::fs::write(tmp.path().join(name), reference).expect("write");
-        let valid = read(fx("profiles-test/test-validated.json"));
-        // The first differs in the release, the second in its format hash.
-        let first = valid.replace("7.0.0-34-generic", "7.0.0-35-generic");
-        let second = valid
-            .replace("test-validated", "test-second")
-            .replace("format=sha256:17eb", "format=sha256:0000");
-        std::fs::write(tmp.path().join("v.json"), first).expect("write");
-        std::fs::write(tmp.path().join("w.json"), second).expect("write");
-        let report = |list: &str| {
-            std::fs::write(tmp.path().join("manifest.txt"), list).expect("write");
-            drep2_for("ready-validated", tmp.as_str())
-        };
-        let alone = report("v.json\nw.json\n");
-        assert!(!alone.matched);
-        assert_eq!(alone.profile_id, "test-validated");
-        assert_eq!(
-            alone.profile_reason,
-            "profile test-validated covers this identity but identity mismatch: revision"
-        );
-        let behind = report(&format!("{name}\nv.json\nw.json\n"));
-        assert_eq!(behind.profile_id, "linux-x86_64-7.0-reference");
-        assert_eq!(
-            behind.profile_reason,
-            "profile linux-x86_64-7.0-reference covers this identity but is \
-             reference-unvalidated; test-validated identity mismatch: revision"
-        );
-        // The second is really a near miss of its own.
-        let swapped = report("w.json\nv.json\n");
-        assert_eq!(
-            swapped.profile_reason,
-            "profile test-second covers this identity but identity mismatch: format"
-        );
-    }
-
-    #[test]
-    fn doctor2_does_not_blame_the_kernel_for_the_request() {
-        use super::DMA_PROFILE_NOT_ADMITTED;
-        // A profile of the user's that declares a path without all of its hooks.
-        let tmp = TestDir::create("memveil-doctor-wrong").expect("scratch");
-        let renamed = |id: &str| {
-            let text = std::fs::read_to_string(format!("{}/explicit/{id}.json", profiles_dir()))
-                .expect("profile reads");
-            let path = tmp.path().join(format!("mine-{id}.json"));
-            std::fs::write(&path, text.replace(id, "mine")).expect("write");
-            path.to_str().expect("utf-8").to_string()
-        };
-        let page = "linux-x86-64-dma-page-coherent";
-        let wrong_dma = renamed(page);
-        // Mixed requests with a limited profile, then wrong profiles: the
-        // kernel is not at fault in any of them.
-        for (caps, profile, id, code) in [
-            (
-                "dma-paths,mapping-lifecycle",
-                page,
-                "mapping-lifecycle",
-                DMA_PROFILE_NOT_ADMITTED,
-            ),
-            (
-                "dma-paths",
-                wrong_dma.as_str(),
-                "dma-paths",
-                DMA_PROFILE_NOT_ADMITTED,
-            ),
-        ] {
-            let mut opts = doctor2_opts(fx("ready-validated"), profiles_dir(), caps);
-            opts.profile = profile.to_string();
-            opts.has_profile = true;
-            let rep = assess_doctor(&opts);
-            let row = rep.caps.iter().find(|c| c.id == id).expect("row");
-            assert_eq!(row.reason_code, code, "{}", row.reason);
-            // A limited profile also says which request it takes.
-            let limited = format!(
-                "with this profile, ask only for {}; without --profile, memveil picks a profile itself",
-                caps.split(',').next().unwrap_or_default()
-            );
-            assert!(
-                if caps.contains(',') {
-                    row.remedy == limited
-                } else {
-                    row.remedy.contains(
-                        "the reason says why. Without --profile, memveil picks a profile itself",
-                    )
-                },
-                "{caps} {profile}: {} / {}",
-                row.reason,
-                row.remedy
-            );
-        }
-    }
-
-    #[test]
-    fn doctor2_suggests_no_other_command_for_a_profile_that_lacks_the_capability() {
-        let mut opts = doctor2_opts(fx("ready-validated"), profiles_dir(), "dma-paths");
-        opts.profile = "linux-x86_64-7.0-reference".to_string();
-        opts.has_profile = true;
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.verdict, "unavailable");
-        assert_eq!(rep.caps[0].status, "unsupported", "{}", rep.caps[0].reason);
-        // The same way out as `record`.
-        assert_eq!(rep.caps[0].remedy, super::OWN_CHOICE);
-        let text = render_doctor_text2(&rep);
-        assert!(!text.contains("next: "), "{text}");
     }
 
     #[test]
@@ -2673,12 +1803,11 @@ mod tests {
             "  },\n",
             "  \"profile\": {\n",
             "    \"matched\": false,\n",
-            "    \"profile_id\": \"linux-x86_64-7.0-reference\",\n",
-            "    \"status\": \"reference-unvalidated\",\n",
-            "    \"source\": \"directory\",\n",
-            "    \"profile_sha256\": \"512f1400856c7c04e33e23cf5628c28605889b8c994f09423d6d20a27e07d385\",\n",
-            "    \"reason\": \"profile linux-x86_64-7.0-reference covers",
-            " this identity but is reference-unvalidated\"\n",
+            "    \"profile_id\": null,\n",
+            "    \"status\": null,\n",
+            "    \"source\": null,\n",
+            "    \"profile_sha256\": null,\n",
+            "    \"reason\": \"checked on this running kernel\"\n",
             "  },\n",
             "  \"capabilities\": [{\"id\": \"attempt-trace\",",
             " \"status\": \"unavailable\",",
@@ -2709,18 +1838,6 @@ mod tests {
             "}\n",
         );
         assert_eq!(js, want);
-    }
-
-    #[test]
-    fn doctor2_json_narrow_test_near_miss() {
-        let drep = drep2_for("ordinary-7.0", &fx("profiles-narrow-test"));
-        let js = render_doctor_json2(&drep);
-        assert!(js.contains("\"schema_version\": \"0.1.1\""));
-        assert!(js.contains(
-            "profile linux-x86_64-7.0-reference covers this identity but is reference-unvalidated;\
-             \u{20}test-narrow-validated identity uncheckable: config"
-        ));
-        assert!(js.contains("\"verdict\": \"unavailable\""));
     }
 
     #[test]
@@ -2861,8 +1978,11 @@ mod tests {
 
         let mut rep = DoctorReport2 {
             verdict: "unavailable".to_string(),
-            has_profile: true,
             program: "./memveil".to_string(),
+            caps: vec![super::DoctorCap {
+                status: "available-load-unchecked".to_string(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         assert!(render_doctor_text2(&rep).ends_with("next: sudo ./memveil shared\n"));
@@ -2878,20 +1998,22 @@ mod tests {
         let mut rep = DoctorReport2 {
             verdict: "unavailable".to_string(),
             example: "/opt/memveil/examples/real-capture".to_string(),
+            caps: vec![super::DoctorCap {
+                status: "available-load-unchecked".to_string(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
-        rep.has_profile = true;
         let text = render_doctor_text2(&rep);
         assert_eq!(text.matches("next: ").count(), 1, "{text}");
         assert!(text.ends_with("next: sudo memveil shared\n"), "{text}");
-        rep.has_profile = false;
+        rep.caps.clear();
         let text = render_doctor_text2(&rep);
         assert!(
             text.ends_with("next: memveil report /opt/memveil/examples/real-capture\n"),
             "{text}"
         );
         rep.verdict = "ready".to_string();
-        rep.has_profile = true;
         let text = render_doctor_text2(&rep);
         assert!(!text.contains("next: "), "{text}");
         rep.verdict = "ready-load-unchecked".to_string();
@@ -2909,7 +2031,6 @@ mod tests {
             example: "/opt/memveil/examples/real-capture".to_string(),
             ..Default::default()
         };
-        rep.has_profile = true;
         rep.caps.push(DoctorCap {
             id: "attempt-trace".to_string(),
             status: "unavailable".to_string(),
@@ -2948,7 +2069,6 @@ mod tests {
         let mut rep = assess_doctor(&opts);
         rep.example = checkout_example();
         assert_eq!(rep.verdict, "unavailable");
-        assert!(rep.has_profile);
         assert_eq!(rep.euid, 0);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].status, "unknown");
@@ -2972,7 +2092,6 @@ mod tests {
             example: "/opt/memveil/examples/real-capture".to_string(),
             ..Default::default()
         };
-        rep.has_profile = true;
         rep.caps.push(DoctorCap {
             id: "attempt-trace".to_string(),
             status: "unknown".to_string(),
@@ -3002,7 +2121,6 @@ mod tests {
         let mut rep = assess_doctor(&opts);
         rep.example = checkout_example();
         assert_eq!(rep.verdict, "unavailable");
-        assert!(rep.has_profile);
         let text = render_doctor_text2(&rep);
         assert_eq!(text.matches("next: ").count(), 1, "{text}");
         assert!(
@@ -3198,23 +2316,6 @@ mod tests {
     }
 
     #[test]
-    fn doctor2_json_matched() {
-        let drep = drep2_for("ready-validated", &fx("profiles-test"));
-        let js = render_doctor_json2(&drep);
-        assert!(js.contains("\"verdict\": \"unavailable\""));
-        assert!(js.contains("\"matched\": true"));
-    }
-
-    #[test]
-    fn doctor2_json_null_profile() {
-        let drep = drep2_for("arch-mismatch", &profiles_dir());
-        let js = render_doctor_json2(&drep);
-        assert!(js.contains("\"profile_id\": null"));
-        assert!(js.contains("\"status\": null"));
-        assert!(js.contains("\"matched\": false"));
-    }
-
-    #[test]
     fn doctor2_json_escapes_hostile() {
         let drep = drep2_for("meta-release-hostile", &profiles_dir());
         let js = render_doctor_json2(&drep);
@@ -3238,7 +2339,7 @@ mod tests {
         let tx = render_doctor_text2(&drep);
         assert!(tx.contains("memveil doctor (passive, fixture evidence)"));
         assert!(tx.contains("guest: ordinary"));
-        assert!(tx.contains("profile: linux-x86_64-7.0-reference (reference-unvalidated)"));
+        assert!(!tx.contains("profile"));
         assert!(tx.contains("privilege: euid 1001"));
         assert!(tx.contains("verdict: unavailable"));
     }
@@ -3300,141 +2401,10 @@ mod tests {
     }
 
     #[test]
-    fn exit_bad_profiles() {
-        // A missing profiles tree is unavailable (3), matching
-        // record; only a present-but-malformed tree stays a usage
-        // error (2) with the loader diagnostic.
-        let code = run_doctor_with(&fx("ordinary-7.0"), "no-such-profiles", false);
-        assert_eq!(code, EXIT_UNAVAILABLE);
-        let tmp = TestDir::create("memveil-doctor-badman").expect("mkdtemp");
-        std::fs::write(tmp.path().join("manifest.txt"), "p.json\n\n").expect("manifest");
-        let bad = tmp.as_str().to_string();
-        let code = run_doctor_with(&fx("ordinary-7.0"), &bad, false);
-        assert_eq!(code, 2);
-    }
-
-    #[test]
     fn exit_unknown_capability_is_a_usage_error() {
         // Unknown ids are a usage error (exit 2).
         let bad = doctor2_opts(fx("ordinary-7.0"), profiles_dir(), "attempt-trace,nope");
         assert_eq!(run_doctor_opts(&bad), 2);
-    }
-
-    #[test]
-    fn doctor2_ordinary_whole_forwards_profile() {
-        // Record's ordinary
-        // decision always honors --profile, so the doctor
-        // whole-set verdict must refuse with it too.
-        let root = gate_fixture("base");
-        let profiles = repo("tests/fixtures/scan/profiles-live");
-        let mut opts = doctor2_opts(root.clone(), profiles.clone(), "attempt-trace");
-        opts.profile = "no-such-profile".to_string();
-        opts.has_profile = true;
-        let reader = open_evidence_reader(&root).expect("root opens");
-        let env = detect_environment(&reader);
-        let ps = load_profiles(&profiles).expect("profiles load");
-        let record = decide_record(
-            &root,
-            &env.kernel,
-            &ps,
-            &opts.profile,
-            opts.has_profile,
-            "attempt-trace",
-        );
-        assert!(!record.ok, "record refuses the unknown explicit id");
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.verdict, "unavailable");
-        assert!(
-            rep.summary.contains(&record.refusal),
-            "doctor matches record: {} vs {}",
-            rep.summary,
-            record.refusal
-        );
-        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
-    }
-
-    #[test]
-    fn doctor2_explicit_profile_passing_with_refusing_default() {
-        // The ordinary rows judge with the effective explicit
-        // selector, like the whole-set verdict and record: an
-        // explicit profile that passes must not be vetoed by a
-        // refusing default.
-        let tmp = TestDir::create("memveil-doctor-expass").expect("scratch");
-        // Profiles dir whose only listed profile cannot cover
-        // the fixture kernel (another architecture), so the
-        // default decision refuses...
-        let raw =
-            std::fs::read(repo("tests/fixtures/scan/profiles/valid.json")).expect("valid reads");
-        let mut text = String::from_utf8(raw).expect("utf-8");
-        text = text.replacen(
-            "\"profile_id\": \"scan-valid\"",
-            "\"profile_id\": \"scan-future\"",
-            1,
-        );
-        text = text.replacen("\"arch\": \"x86_64\"", "\"arch\": \"aarch64\"", 1);
-        assert!(text.contains("scan-future") && text.contains("\"aarch64\""));
-        write_tmp_bytes(&tmp.path().join("future.json"), text.as_bytes());
-        write_tmp_bytes(&tmp.path().join("manifest.txt"), b"future.json\n");
-        let pdir = tmp.as_str().to_string();
-        let root = repo("tests/fixtures/scan/ok");
-        let explicit = repo("tests/fixtures/scan/profiles/valid.json");
-        // Record oracle: the explicit path admits attempt-trace
-        // while the default refuses (nothing covers).
-        let reader = open_evidence_reader(&root).expect("root opens");
-        let env = detect_environment(&reader);
-        let ps = load_profiles(&pdir).expect("profiles load");
-        let admitted = decide_record(&root, &env.kernel, &ps, &explicit, true, "attempt-trace");
-        assert!(
-            admitted.ok,
-            "explicit path must admit: {}",
-            admitted.refusal
-        );
-        let refused = decide_record(&root, &env.kernel, &ps, "", false, "attempt-trace");
-        assert!(!refused.ok, "default must refuse");
-        // ...and doctor agrees on the row, the verdict, and
-        // the displayed profile: the ready report names the
-        // explicit profile that admitted the request, never
-        // the refusing default or none.
-        let mut opts = doctor2_opts(root, pdir, "attempt-trace");
-        opts.profile = explicit;
-        opts.has_profile = true;
-        let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps.len(), 1);
-        assert_eq!(
-            rep.caps[0].status, "available-load-unchecked",
-            "row uses the explicit selector: {}",
-            rep.caps[0].reason
-        );
-        assert_eq!(
-            rep.verdict, "ready-load-unchecked",
-            "default must not veto: {}",
-            rep.summary
-        );
-        assert!(
-            rep.has_profile,
-            "ready explicit report must carry a profile: {}",
-            rep.summary
-        );
-        assert_eq!(
-            rep.profile_id, "scan-valid",
-            "ready report names the admitting explicit profile"
-        );
-        assert!(
-            rep.summary.contains("under scan-valid"),
-            "summary names the admitting profile: {}",
-            rep.summary
-        );
-        let js = render_doctor_json2(&rep);
-        assert!(
-            js.contains("\"profile_id\": \"scan-valid\""),
-            "JSON names the admitting profile: {js}"
-        );
-        let text = render_doctor_text2(&rep);
-        assert!(
-            text.contains("profile: scan-valid (validated)"),
-            "text names the admitting profile: {text}"
-        );
-        assert_eq!(run_doctor_opts(&opts), 0);
     }
 
     #[test]
@@ -3515,19 +2485,6 @@ mod tests {
     }
 
     #[test]
-    fn exit_profiles_dir_bad_path() {
-        // A --profiles-dir without a manifest is unavailable (3),
-        // matching record.
-        assert_eq!(
-            run_doctor(&args(&[
-                "--profiles-dir",
-                "tests/fixtures/capabilities/nonexistent-xyz"
-            ])),
-            EXIT_UNAVAILABLE
-        );
-    }
-
-    #[test]
     fn exit_profiles_dir_flag_like_value() {
         // A value-position word never splits, even when it
         // spells another known flag inline: the whole word is
@@ -3546,51 +2503,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_shape() {
-        // The test binary has no profiles beside it.
-        let got = resolve_profiles_dir("doctor").expect("self exe resolves");
-        assert_eq!(got, built_in_profiles::DIR);
-    }
-
-    #[test]
-    fn profiles_dir_order() {
-        let tmp = TestDir::create("memveil-prof-order").expect("mkdtemp");
-        let root = tmp.as_str();
-        write_manifest(tmp.path());
-        for exe in ["bin/memveil", "co/target/release/memveil"] {
-            let exe = tmp.path().join(exe);
-            std::fs::create_dir_all(exe.parent().expect("dir")).expect("mkdir");
-            std::fs::write(exe, "").expect("write exe");
-        }
-        // Packaged first; a lone file never looks above its directory.
-        assert_eq!(
-            profiles_dir_for(&format!("{root}/bin/memveil")).0,
-            format!("{root}/bin/../profiles")
-        );
-        for lone in [
-            "any/memveil",
-            "memveil",
-            "none/bin/memveil",
-            "bin/x/memveil",
-        ] {
-            let got = profiles_dir_for(&format!("{root}/{lone}")).0;
-            assert_eq!(got, built_in_profiles::DIR, "{lone}");
-        }
-        // Broken in its packaged place is chosen, and then refuses.
-        std::fs::remove_file(tmp.path().join("profiles/manifest.txt")).expect("remove");
-        assert_eq!(
-            profiles_dir_for(&format!("{root}/bin/memveil")).0,
-            format!("{root}/bin/../profiles")
-        );
-        // A checkout with a broken directory does not try the next place.
-        std::fs::create_dir_all(tmp.path().join("co/profiles")).expect("mkdir");
-        assert_eq!(
-            profiles_dir_for(&format!("{root}/co/target/release/memveil")).0,
-            format!("{root}/co/profiles")
-        );
-    }
-
-    #[test]
     fn example_is_found_in_the_archive_and_in_a_package() {
         let tmp = TestDir::create("memveil-example").expect("mkdtemp");
         let root = std::fs::canonicalize(tmp.path()).expect("root");
@@ -3606,71 +2518,6 @@ mod tests {
     }
 
     #[test]
-    fn packaged_profiles_come_from_the_same_hands() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-        let tmp = TestDir::create("memveil-hands").expect("mkdtemp");
-        let exe = tmp.path().join("memveil");
-        std::fs::write(&exe, "").expect("write");
-        let dir = tmp.path().join("profiles");
-        std::fs::create_dir(&dir).expect("mkdir");
-        let text = |path: &std::path::Path| path.to_str().expect("utf-8").to_string();
-        let others = Some("others can write to it");
-        let another = Some("another user owns it");
-        for (mode, want) in [
-            (0o755, None),
-            (0o775, None),
-            (0o777, others),
-            (0o1777, others),
-        ] {
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
-            assert_eq!(super::distrust(&text(&exe), &text(&dir)), want, "{mode:o}");
-        }
-        let link = tmp.path().join("link");
-        symlink(&dir, &link).expect("link");
-        assert_eq!(super::distrust(&text(&exe), &text(&link)), others);
-        // Root may own it, another user may not.
-        assert_eq!(super::distrust(&text(&exe), "/usr"), None);
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } != 0 {
-            assert_eq!(super::distrust("/usr/bin/env", &text(tmp.path())), another);
-        }
-    }
-
-    #[test]
-    fn a_place_that_cannot_be_examined_is_chosen() {
-        let tmp = TestDir::create("memveil-unexamined").expect("mkdtemp");
-        let root = tmp.as_str();
-        // The parent is a file, so looking inside fails, but not with "not found".
-        std::fs::write(tmp.path().join("bin"), "").expect("write");
-        assert_eq!(
-            profiles_dir_for(&format!("{root}/bin/memveil")),
-            (format!("{root}/bin/../profiles"), String::new())
-        );
-        assert!(
-            crate::platform::profiles::load_profiles(&format!("{root}/bin/../profiles")).is_err()
-        );
-    }
-
-    #[test]
-    fn a_checkout_directory_others_can_write_is_named() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = TestDir::create("memveil-checkout-note").expect("mkdtemp");
-        write_manifest(tmp.path());
-        let exe = tmp.path().join("target/release/memveil");
-        std::fs::create_dir_all(exe.parent().expect("dir")).expect("mkdir");
-        std::fs::write(&exe, "").expect("write exe");
-        let dir = tmp.path().join("profiles");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).expect("chmod");
-        assert_eq!(
-            profiles_dir_for(exe.to_str().expect("utf-8")),
-            (
-                built_in_profiles::DIR.to_string(),
-                "packaged profiles directory not used: others can write to it".to_string()
-            )
-        );
-    }
-
-    #[test]
     fn next_line_names_the_example_only_where_it_exists() {
         let rep = DoctorReport2::default();
         let text = render_doctor_text2(&rep);
@@ -3683,111 +2530,15 @@ mod tests {
     }
 
     #[test]
-    fn profiles_dir_vectors() {
-        assert_eq!(default_profiles_dir("build/memveil"), "build/../profiles");
-        assert_eq!(
-            default_profiles_dir("/opt/mv/bin/memveil"),
-            "/opt/mv/bin/../profiles"
-        );
-        assert_eq!(
-            default_profiles_dir("/usr/bin/memveil"),
-            "/usr/share/memveil/profiles"
-        );
-        assert_eq!(default_profiles_dir("memveil"), "profiles");
-        assert_eq!(default_profiles_dir("/memveil"), "/../profiles");
-    }
-
-    /// The first checkout place where something is.
-    fn cargo_checkout_profiles(exe: &str) -> Option<String> {
-        let mut places = cargo_checkout_places(exe).into_iter();
-        places.find(|dir| crate::platform::profiles::profiles_present(dir))
-    }
-
-    fn write_manifest(dir: &std::path::Path) {
-        let profiles = dir.join("profiles");
-        std::fs::create_dir_all(&profiles).expect("mkdir profiles");
-        std::fs::write(profiles.join("manifest.txt"), "p.json\n").expect("write manifest");
-    }
-
-    #[test]
-    fn cargo_checkout_finds_project_profiles() {
-        let tmp = TestDir::create("memveil-cargo-prof").expect("mkdtemp");
-        let project = tmp.path().join("proj");
-        let exe = project.join("target/release/memveil");
-        std::fs::create_dir_all(exe.parent().expect("exe dir")).expect("mkdir exe dir");
-        std::fs::write(&exe, "").expect("write exe");
-        write_manifest(&project);
-        let got = cargo_checkout_profiles(exe.to_str().expect("utf-8")).expect("found");
-        assert_eq!(got, format!("{}/proj/profiles", tmp.as_str()));
-    }
-
-    #[test]
-    fn cargo_checkout_finds_parent_profiles() {
-        let tmp = TestDir::create("memveil-cargo-prof").expect("mkdtemp");
-        let project = tmp.path().join("root/nested");
-        let exe = project.join("target/debug/memveil");
-        std::fs::create_dir_all(exe.parent().expect("exe dir")).expect("mkdir exe dir");
-        std::fs::write(&exe, "").expect("write exe");
-        write_manifest(tmp.path().join("root").as_path());
-        let got = cargo_checkout_profiles(exe.to_str().expect("utf-8")).expect("found");
-        assert_eq!(got, format!("{}/root/nested/../profiles", tmp.as_str()));
-    }
-
-    #[test]
-    fn cargo_checkout_prefers_project_over_parent() {
-        let tmp = TestDir::create("memveil-cargo-prof").expect("mkdtemp");
-        let project = tmp.path().join("root/nested");
-        let exe = project.join("target/release/memveil");
-        std::fs::create_dir_all(exe.parent().expect("exe dir")).expect("mkdir exe dir");
-        std::fs::write(&exe, "").expect("write exe");
-        write_manifest(&project);
-        write_manifest(tmp.path().join("root").as_path());
-        let got = cargo_checkout_profiles(exe.to_str().expect("utf-8")).expect("found");
-        assert_eq!(got, format!("{}/root/nested/profiles", tmp.as_str()));
-    }
-
-    #[test]
-    fn cargo_checkout_rejects_non_cargo_layouts() {
-        assert_eq!(cargo_checkout_profiles("build/memveil"), None);
-        assert_eq!(cargo_checkout_profiles("/opt/mv/bin/memveil"), None);
-        assert_eq!(cargo_checkout_profiles("/usr/bin/memveil"), None);
-        assert_eq!(cargo_checkout_profiles("memveil"), None);
-        assert_eq!(
-            cargo_checkout_profiles("/root/target/deps/memveil-abc123"),
-            None
-        );
-    }
-
-    #[test]
-    fn cargo_checkout_rejects_empty_project() {
-        // A cargo-shaped path with no project prefix (/target/...)
-        // is not a checkout: refuse rather than probing /profiles.
-        assert_eq!(cargo_checkout_profiles("/target/release/memveil"), None);
-        assert_eq!(cargo_checkout_profiles("/target/debug/memveil"), None);
-    }
-
-    #[test]
-    fn cargo_checkout_miss_without_manifest() {
-        let tmp = TestDir::create("memveil-cargo-prof").expect("mkdtemp");
-        let project = tmp.path().join("proj");
-        let exe = project.join("target/release/memveil");
-        std::fs::create_dir_all(exe.parent().expect("exe dir")).expect("mkdir exe dir");
-        assert_eq!(cargo_checkout_profiles(exe.to_str().expect("utf-8")), None);
-    }
-
-    #[test]
     fn usage_shape() {
         assert!(doctor_usage().contains("doctor [--json]"));
         assert!(doctor_usage().contains("--load-check"));
     }
 
     #[test]
-    fn doctor2_validated_attempt() {
-        let opts = doctor2_opts(
-            repo("tests/fixtures/scan/ok"),
-            repo("tests/fixtures/scan/profiles"),
-            "attempt-trace",
-        );
+    fn doctor2_attempts_alone_are_ready() {
+        let kernel = kernel_like("base");
+        let opts = doctor2_opts(kernel.as_str().to_string(), String::new(), "attempt-trace");
         let drep = assess_doctor(&opts);
         assert_eq!(drep.verdict, "ready-load-unchecked");
         assert_eq!(drep.caps.len(), 1);
@@ -3798,7 +2549,8 @@ mod tests {
 
     #[test]
     fn doctor2_all_on_live38() {
-        let opts = live38_opts();
+        let kernel = kernel_like("base");
+        let opts = doctor2_opts(kernel.as_str().to_string(), String::new(), "all");
         let drep = assess_doctor(&opts);
         assert_eq!(drep.caps.len(), 3);
         for cap in &drep.caps {
@@ -3812,65 +2564,11 @@ mod tests {
         let js = render_doctor_json2(&drep);
         assert!(js.contains("\"mode\": \"passive\""));
         assert!(js.contains("\"lockdown\": {\"mode\": \"none\", \"src\": \"securityfs\"}"));
-        assert!(js.contains(
-            "\"btf\": {\"state\": \"present\", \"bytes\": \"1245\", \
-             \"config_btf\": \"unknown\", \"config_src\": \"proc\"}"
-        ));
+        assert!(js.contains("\"btf\": {\"state\": \"present\", "));
     }
 
-    #[test]
-    fn doctor2_agrees_with_record() {
-        let variants = [
-            "base",
-            "btf-absent-config",
-            "btf-absent-unknown",
-            "btf-denied",
-            "btf-not-visible",
-            "container-view",
-            "denied-all",
-            "events-denied",
-            "hook-absent",
-            "hook-clone",
-            "hook-nokallsyms",
-            "hook-not-in-btf",
-            "lockdown-conf",
-            "notracing-bpfevents",
-            "notracing-config",
-            "tracefs-gone",
-            "tracefs-hidden",
-            "tracefs-noevents",
-            "tracefs-unmounted",
-        ];
-        let profiles_dir = repo("tests/fixtures/scan/profiles-live");
-        for name in variants {
-            let root = gate_fixture(name);
-            let reader = open_evidence_reader(&root).expect("gate root opens");
-            let env = detect_environment(&reader);
-            let ps = load_profiles(&profiles_dir).expect("profiles load");
-            let decision = decide_record(&root, &env.kernel, &ps, "", false, "all");
-            let opts = doctor2_opts(root, profiles_dir.clone(), "all");
-            let drep = assess_doctor(&opts);
-            assert_eq!(
-                drep.verdict == "unavailable",
-                !decision.ok,
-                "variant {name}"
-            );
-            if !decision.ok {
-                assert_eq!(
-                    drep.summary,
-                    format!("unavailable: {}", decision.refusal),
-                    "variant {name}"
-                );
-            }
-        }
-    }
-
-    fn live_cap(fxname: &str, cap_id: &str) -> super::DoctorCap {
-        let opts = doctor2_opts(
-            gate_fixture(fxname),
-            repo("tests/fixtures/scan/profiles-live"),
-            "all",
-        );
+    fn live_cap(root: &str, cap_id: &str) -> super::DoctorCap {
+        let opts = doctor2_opts(root.to_string(), String::new(), "all");
         let drep = assess_doctor(&opts);
         drep.caps
             .into_iter()
@@ -3880,17 +2578,17 @@ mod tests {
 
     #[test]
     fn doctor2_live_btf_truncated_unknown() {
-        let lc = live_cap("btf-truncated", "mapping-lifecycle");
+        let lc = live_cap(&gate_fixture("btf-truncated"), "mapping-lifecycle");
         assert_eq!(lc.status, "unknown");
         assert_eq!(lc.reason_code, "btf-truncated");
         assert_eq!(lc.remedy, remedy_for("btf-truncated"));
-        let at = live_cap("btf-truncated", "attempt-trace");
+        let at = live_cap(&gate_fixture("btf-truncated"), "attempt-trace");
         assert_eq!(at.status, "available-load-unchecked");
     }
 
     #[test]
     fn doctor2_live_ftrace_disabled_fix() {
-        let lc = live_cap("ftrace-off", "mapping-lifecycle");
+        let lc = live_cap(kernel_like("ftrace-off").as_str(), "mapping-lifecycle");
         assert_eq!(lc.status, "unavailable");
         assert_eq!(lc.reason_code, "ftrace-disabled");
         assert_eq!(lc.remedy, remedy_for("ftrace-disabled"));
@@ -3898,7 +2596,12 @@ mod tests {
 
     #[test]
     fn doctor2_live_hook_ambiguous_code() {
-        let lc = live_cap("aff-dup", "mapping-lifecycle");
+        let kernel = kernel_like("base");
+        let list = "sys/kernel/tracing/available_filter_functions";
+        let list = kernel.path().join(list);
+        let once = std::fs::read_to_string(&list).expect("list");
+        std::fs::write(&list, once.repeat(2)).expect("twice");
+        let lc = live_cap(kernel.as_str(), "mapping-lifecycle");
         assert_eq!(lc.status, "unavailable");
         assert_eq!(lc.reason_code, "hook-ambiguous");
         assert_eq!(lc.remedy, remedy_for("hook-ambiguous"));
@@ -3906,70 +2609,10 @@ mod tests {
 
     #[test]
     fn doctor2_live_hook_absent_code() {
-        let lc = live_cap("hook-absent", "mapping-lifecycle");
+        let lc = live_cap(&gate_fixture("hook-absent"), "mapping-lifecycle");
         assert_eq!(lc.status, "unavailable");
         assert_eq!(lc.reason_code, "btf-hook-absent");
         assert_eq!(lc.remedy, remedy_for("btf-hook-absent"));
-    }
-
-    fn write_tmp_bytes(path: &std::path::Path, data: &[u8]) {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("tmp parent");
-        }
-        std::fs::write(path, data).expect("tmp write");
-    }
-
-    #[test]
-    fn doctor2_two_profile_verdict() {
-        let tmp = TestDir::create("memveil-doctor-c3").expect("scratch");
-        let raw = std::fs::read(repo("tests/fixtures/scan/profiles-live/live-ref.json"))
-            .expect("live ref");
-        let text = String::from_utf8(raw).expect("utf-8");
-        let base = text.replace(
-            "\"profile_id\": \"scan-live-ref\"",
-            "\"profile_id\": \"rv-a\"",
-        );
-        let rva = base.replace(
-            "\"id\": \"copy-actual\",\n      \"status\": \"candidate\"",
-            "\"id\": \"copy-actual\",\n      \"status\": \"unsupported\"",
-        );
-        let base_b = text.replace(
-            "\"profile_id\": \"scan-live-ref\"",
-            "\"profile_id\": \"rv-b\"",
-        );
-        let rvb = base_b.replace(
-            "\"id\": \"mapping-lifecycle\",\n      \"status\": \"candidate\"",
-            "\"id\": \"mapping-lifecycle\",\n      \"status\": \"unsupported\"",
-        );
-        assert!(rva.contains("\"status\": \"unsupported\""));
-        assert!(rvb.contains("\"status\": \"unsupported\""));
-        write_tmp_bytes(&tmp.path().join("rv-a.json"), rva.as_bytes());
-        write_tmp_bytes(&tmp.path().join("rv-b.json"), rvb.as_bytes());
-        write_tmp_bytes(&tmp.path().join("manifest.txt"), b"rv-a.json\nrv-b.json\n");
-        let pdir = tmp.as_str().to_string();
-        let root = gate_fixture("base");
-        let opts = doctor2_opts(root.clone(), pdir.clone(), "all");
-        let drep = assess_doctor(&opts);
-        assert_eq!(drep.verdict, "unavailable");
-        assert_eq!(
-            drep.summary,
-            "unavailable: capability mapping-lifecycle unsupported by rv-b"
-        );
-        for cap in &drep.caps {
-            assert_eq!(cap.status, "available-load-unchecked");
-        }
-        let reader = open_evidence_reader(&root).expect("root opens");
-        let env = detect_environment(&reader);
-        let whole = decide_record(
-            &root,
-            &env.kernel,
-            &load_profiles(&pdir).expect("tmp profiles"),
-            "",
-            false,
-            "attempt-trace,mapping-lifecycle,copy-actual",
-        );
-        assert!(!whole.ok);
-        assert_eq!(drep.summary, format!("unavailable: {}", whole.refusal));
     }
 
     #[test]
@@ -4019,48 +2662,83 @@ mod tests {
     }
 
     #[test]
-    fn doctor2_precheck_fail() {
-        let profiles_dir = repo("tests/fixtures/scan/profiles-live");
-        let opts = doctor2_opts(gate_fixture("caps-none"), profiles_dir.clone(), "all");
-        let drep = assess_doctor(&opts);
-        assert_eq!(drep.caps.len(), 3);
-        for cap in &drep.caps {
-            assert_eq!(cap.status, "unavailable");
-            assert_eq!(cap.reason_code, "no-bpf-privilege");
-        }
-        // Root settles that, also under a profile that covers the request.
-        let mut named = opts.clone();
-        named.capabilities = "attempt-trace".to_string();
-        named.profile = drep.profile_id.clone();
-        named.has_profile = true;
-        let drep = assess_doctor(&named);
-        assert!(drep.has_profile && !drep.profile_lacks);
-        assert_eq!(drep.caps[0].reason_code, "no-bpf-privilege");
-        let text = render_doctor_text2(&drep);
-        let next = text.lines().last().unwrap_or_default();
-        assert!(next.starts_with("next: sudo ") && next.ends_with(" shared"));
-        let mopts = doctor2_opts(gate_fixture("memcg-v1"), profiles_dir.clone(), "all");
-        let mdrep = assess_doctor(&mopts);
-        assert_eq!(mdrep.caps.len(), 3);
-        for cap in &mdrep.caps {
-            assert_eq!(cap.status, "available-load-unchecked");
-            assert!(cap.evidence.iter().any(|e| e.starts_with("memcg: unknown")));
-        }
-        let sopts = doctor2_opts(gate_fixture("memcg-small"), profiles_dir, "all");
-        let sdrep = assess_doctor(&sopts);
-        assert_eq!(sdrep.caps.len(), 3);
-        for cap in &sdrep.caps {
-            assert_eq!(cap.status, "available-load-unchecked");
-            assert!(cap.evidence.iter().any(|e| e.starts_with("memcg: unknown")));
-        }
-    }
-
-    #[test]
     fn precheck_demotes_passive_only() {
         assert!(precheck_demotes("no-bpf-privilege", false));
         assert!(!precheck_demotes("no-bpf-privilege", true));
         assert!(!precheck_demotes("", false));
         assert!(!precheck_demotes("", true));
+    }
+
+    #[test]
+    fn doctor_says_what_record_would_do() {
+        use crate::capture::run::{RecordOptions, run_collector_with};
+        let whole = kernel_like("base");
+        let no_id = kernel_like("base");
+        let id = "sys/kernel/tracing/events/swiotlb/swiotlb_bounced/id";
+        std::fs::remove_file(no_id.path().join(id)).expect("removed");
+        for (root, caps, why) in [
+            (no_id.as_str(), "all", "id absent"),
+            (whole.as_str(), "object-lifetimes", "needs an identified"),
+            (&fx("ordinary-7.0"), "dma-paths", "bad BTF header"),
+            (&gate_fixture("base"), "mapping-lifecycle", "layout: "),
+        ] {
+            let drep = assess_doctor(&doctor2_opts(root.to_string(), String::new(), caps));
+            let opts = RecordOptions {
+                output: "unused".to_string(),
+                capabilities: caps.to_string(),
+                ..Default::default()
+            };
+            let mut writer = crate::capture::live::LiveWriter::new();
+            let out = run_collector_with(root, opts, &mut writer);
+            assert_eq!(out.exit_code, crate::cli::report::EXIT_REFUSAL);
+            assert!(out.diagnostic.contains(why), "{caps}: {}", out.diagnostic);
+            assert_eq!(drep.summary, format!("unavailable: {}", out.diagnostic));
+            let row = drep.caps.last().expect("row");
+            assert_eq!((&row.reason, &row.remedy), (&out.diagnostic, &out.fix));
+        }
+    }
+
+    #[test]
+    fn a_refused_clock_refuses_every_row_and_names_no_next_step() {
+        let mut rep = DoctorReport2 {
+            verdict: "unavailable".to_string(),
+            clock_refused: true,
+            ..Default::default()
+        };
+        assert!(!render_doctor_text2(&rep).contains("next: "));
+        rep.clock_refused = false;
+        assert!(render_doctor_text2(&rep).contains("next: "));
+    }
+
+    #[test]
+    fn doctor2_precheck_fail() {
+        let like = |name: &str| {
+            let kernel = kernel_like(name);
+            let opts = doctor2_opts(kernel.as_str().to_string(), String::new(), "all");
+            assess_doctor(&opts)
+        };
+        let drep = like("caps-none");
+        assert_eq!(drep.caps.len(), 3);
+        for cap in &drep.caps {
+            assert_eq!(cap.status, "unavailable");
+            assert_eq!(cap.reason_code, "no-bpf-privilege");
+        }
+        // Root settles that.
+        let text = render_doctor_text2(&drep);
+        let next = text.lines().last().unwrap_or_default();
+        assert!(next.starts_with("next: sudo ") && next.ends_with(" shared"));
+        let mdrep = like("memcg-v1");
+        assert_eq!(mdrep.caps.len(), 3);
+        for cap in &mdrep.caps {
+            assert_eq!(cap.status, "available-load-unchecked");
+            assert!(cap.evidence.iter().any(|e| e.starts_with("memcg: unknown")));
+        }
+        let sdrep = like("memcg-small");
+        assert_eq!(sdrep.caps.len(), 3);
+        for cap in &sdrep.caps {
+            assert_eq!(cap.status, "available-load-unchecked");
+            assert!(cap.evidence.iter().any(|e| e.starts_with("memcg: unknown")));
+        }
     }
 
     #[test]
@@ -4120,39 +2798,6 @@ mod tests {
     }
 
     #[test]
-    fn doctor2_census_row_attributes_profile_and_traversal() {
-        // Per-row attribution: the census row names the
-        // profile that admitted it plus the traversal
-        // readiness. The fixture lacks traversal inputs, so
-        // readiness degrades honestly while the row stays
-        // usable (per-source degradation is display-only).
-        let ordinary = doctor2_opts(fx("ordinary-7.0"), profiles_dir(), "census");
-        let rep = assess_doctor(&ordinary);
-        assert_eq!(rep.caps.len(), 1);
-        let row = &rep.caps[0];
-        assert_ne!(row.status, "unsupported");
-        assert!(
-            row.evidence
-                .iter()
-                .any(|line| line.starts_with("admitted under profile ")
-                    && line.contains("linux-x86_64-7.0-reference")),
-            "profile attribution missing: {row:?}"
-        );
-        assert!(
-            row.evidence
-                .iter()
-                .any(|line| line.starts_with("traversal ")),
-            "traversal readiness missing: {row:?}"
-        );
-        assert!(
-            row.evidence
-                .iter()
-                .any(|line| line.contains("iomem absent")),
-            "absent iomem must read absent, never denied: {row:?}"
-        );
-    }
-
-    #[test]
     fn doctor2_census_traversal_ready_on_full_inputs() {
         // With iomem, 4-level paging, and resolvable symbols
         // the census row reports traversal readiness.
@@ -4193,71 +2838,6 @@ mod tests {
             "ready line missing: {:?}",
             rep.caps[0]
         );
-    }
-
-    #[test]
-    fn doctor_record_clock_preflight_matches_record_without_changing_capability_evidence() {
-        use crate::platform::clock::TimensOut;
-        let opts = doctor2_opts(
-            fx("ordinary-7.0-notracing"),
-            profiles_dir(),
-            "mapping-inventory",
-        );
-        let mut ready = assess_doctor(&opts);
-        assert_eq!(ready.verdict, "ready-load-unchecked");
-        ready.origin = "live".to_string();
-        let clean = TimensOut {
-            ok: true,
-            offset: false,
-            message: String::new(),
-        };
-        let absent = TimensOut {
-            ok: false,
-            offset: false,
-            message: "not available".to_string(),
-        };
-        let offset = TimensOut {
-            ok: true,
-            offset: true,
-            message: String::new(),
-        };
-        let mut result = ready.clone();
-        super::apply_record_clock_preflight(&mut result, &clean);
-        assert_eq!(result, ready);
-        for (clock, reason) in [
-            (
-                &absent,
-                "time namespace unverifiable: not available; run memveil where all of \
-                 /proc/self can be read",
-            ),
-            (
-                &offset,
-                "time namespace offset present: event times would be wrong; run memveil \
-                 outside the time namespace",
-            ),
-        ] {
-            let mut result = ready.clone();
-            super::apply_record_clock_preflight(&mut result, clock);
-            assert_eq!(result.verdict, "unavailable");
-            assert_eq!(result.summary, format!("unavailable: {reason}"));
-            assert_eq!(result.caps, ready.caps);
-            assert!(render_doctor_json2(&result).contains(reason));
-            let text = render_doctor_text2(&result);
-            assert!(text.contains(reason));
-            // The suggested command would refuse for the same clock.
-            assert!(!text.contains("next: "), "{text}");
-        }
-        let mut fixture = ready.clone();
-        fixture.origin = "fixture".to_string();
-        let before = fixture.clone();
-        super::apply_record_clock_preflight(&mut fixture, &absent);
-        assert_eq!(fixture, before);
-        let mut refused = ready;
-        refused.verdict = "unavailable".to_string();
-        refused.summary = "unavailable: unrelated refusal".to_string();
-        let before = refused.clone();
-        super::apply_record_clock_preflight(&mut refused, &absent);
-        assert_eq!(refused, before);
     }
 
     #[test]
