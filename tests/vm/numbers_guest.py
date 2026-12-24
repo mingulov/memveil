@@ -8,13 +8,16 @@ trace histograms count the same calls. It judges nothing: every file
 goes to the export directory and the host compares them. A step that
 fails is named in failed.txt.
 
-Two more recordings follow. One gets more traffic than it can store. For
-the other the guest looks like one with memory encryption, and a module
-shares and returns pages: see pretend_encryption().
+More recordings follow: one of mappings made before it and of one that
+fails, one of `top`, one that is stopped and one that is killed in the middle of
+traffic, one that gets more traffic than it can store, and one in a guest that looks
+like one with memory encryption while a module shares and returns pages:
+see pretend_encryption(). Last come the reasons to refuse.
 """
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -37,6 +40,8 @@ OPS = 64
 BURST = 100
 # Bytes; tests/vm/numbers_check.py has the sum in pages.
 DMA_POOLS = {"pool_size_dma": 12288, "pool_size_kernel": 8192}
+# Rounds of the traffic that a recording is stopped in.
+ROUNDS = 1000
 WITNESS = "memveil_shared_witness"
 WITNESS_FILES = Path("/sys/module", WITNESS, "parameters")
 # Shared before the recording; the recording sees only returns of it.
@@ -224,6 +229,161 @@ def measure_overload(program, module, out, end):
     Path(out, "overload.stored").write_text("%d\n" % stored)
 
 
+def count(event):
+    """The kernel's count of bounces since the last clear."""
+    return sum(int(hits) for hits in re.findall(
+        r"^\{.*hitcount: +(\d+)", (event / "hist").read_text(), re.M))
+
+
+def fill(pipe):
+    """Fill a pipe, through a file of its own that does not wait."""
+    fd = os.open("/proc/self/fd/%d" % pipe, os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        while True:
+            os.write(fd, b"\n" * 4096)
+    except BlockingIOError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def measure_edges(program, module, out, end):
+    """Record the end of an older mapping, and a mapping that fails.
+
+    The module keeps its last mapping until it is unloaded.
+    """
+    log = os.path.join(out, "edges.log")
+    capture = "/tmp/numbers/edges"
+    subprocess.run(["insmod", module, "mv_oracle_arm=1"], check=True,
+                   stdin=subprocess.DEVNULL)
+    with open(log, "w") as sink:
+        proc = subprocess.Popen(
+            [program, "record", "--output", capture, "--duration", "5",
+             "--capability", CHANNELS],
+            stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
+        if wait_ready(proc, log, end):
+            subprocess.run(["rmmod", Path(module).stem], check=True)
+            load(module, "mv_oracle_arm=1", "mv_oracle_fail_op=1")
+            Path(out, "edges.in-time").write_text(
+                "%s\n" % (proc.poll() is None))
+        Path(log + ".exit").write_text(ended(proc, end))
+    run([program, "report", "--format", "json", capture],
+        os.path.join(out, "edges.json"), end)
+    shutil.copy(capture + "/events.ndjson", os.path.join(out, "edges.ndjson"))
+    with open(os.path.join(out, "edges.dmesg"), "w") as sink:
+        subprocess.run(["dmesg"], stdin=subprocess.DEVNULL, stdout=sink,
+                       check=True)
+
+
+def measure_top(program, module, out, end):
+    """Watch traffic live; the last screen must be the report."""
+    log = os.path.join(out, "top.txt")
+    event, trigger = HISTS["attempts"]
+    with open(log, "w") as sink, open(log + ".err", "w") as err:
+        proc = subprocess.Popen(
+            [program, "top", "--output", "/tmp/numbers/top", "--duration",
+             "3", "--interval", "1s", "--capability", "attempt-trace"],
+            stdin=subprocess.DEVNULL, stdout=sink, stderr=err)
+        if wait_ready(proc, log, end):
+            with open(event / "trigger", "a") as handle:
+                handle.write(trigger + ":clear\n")
+            load(module, "mv_sg_oracle_arm=1")
+            Path(out, "top.count").write_text("%d\n" % count(event))
+        Path(log + ".exit").write_text(ended(proc, end))
+    run([program, "report", "/tmp/numbers/top"],
+        os.path.join(out, "top-report.txt"), end)
+
+
+def measure_stop(program, module, out, end, kill):
+    """End a recording while records arrive, with a signal or by a kill.
+
+    The stopped one also has a reader that does not read: its last line
+    waits, and the recording must be whole before that.
+    """
+    name = "killed" if kill else "stopped"
+    capture = Path("/tmp/numbers", name)
+    event, trigger = HISTS["attempts"]
+    reader, writer = os.pipe()
+    with open(os.path.join(out, name + ".err"), "w") as err:
+        proc = subprocess.Popen(
+            [program, "record", "--output", str(capture), "--duration", "600",
+             "--capability", "attempt-trace"],
+            stdin=subprocess.DEVNULL, stdout=writer, stderr=err)
+    said = b""
+    os.set_blocking(reader, False)
+    while (b"ready session=" not in said and proc.poll() is None
+           and time.monotonic() < end):
+        try:
+            said += os.read(reader, 4096)
+        except BlockingIOError:
+            time.sleep(0.05)
+    with open(event / "trigger", "a") as handle:
+        handle.write(trigger + ":clear\n")
+    traffic = subprocess.Popen(
+        ["insmod", module, "mv_sg_oracle_arm=1",
+         "mv_sg_oracle_rounds=%d" % ROUNDS], stdin=subprocess.DEVNULL)
+    events = capture / "events.ndjson"
+    while (time.monotonic() < end and proc.poll() is None
+           and events.stat().st_size < 1 << 20):
+        time.sleep(0.02)
+    facts = {"before": count(event)}
+    if kill:
+        proc.kill()
+    else:
+        fill(writer)
+        proc.send_signal(signal.SIGINT)
+        while (time.monotonic() < end and proc.poll() is None
+               and not (capture / "session.json").exists()):
+            time.sleep(0.02)
+        time.sleep(0.5)
+        facts["waits"] = proc.poll() is None
+        facts["whole"] = (capture / "session.json").exists()
+        os.set_blocking(reader, True)
+        os.close(writer)
+        while os.read(reader, 65536):
+            pass
+    facts["traffic"] = traffic.poll() is None
+    facts["exit"] = ended(proc, end).strip()
+    facts["after"] = count(event)
+    facts["pins"] = os.listdir("/sys/fs/bpf")
+    traffic.wait()
+    subprocess.run(["rmmod", Path(module).stem], check=True)
+    facts["stored"] = (events.read_bytes().count(b"\n")
+                       if events.exists() else 0)
+    Path(out, name + ".json").write_text(json.dumps(facts))
+    run([program, "report", str(capture)],
+        os.path.join(out, name + "-whole.txt"), end)
+    run([program, "report", "--format", "json", "--allow-partial",
+         str(capture)], os.path.join(out, name + "-report.json"), end)
+
+
+def refusals(program, out, end):
+    """Take away what a recording needs, one after the other."""
+    # Without privileges root cannot read other users' directories.
+    program = shutil.copy(program, "/tmp/numbers/program")
+
+    def refuse(name, *before):
+        capture = "/tmp/numbers/refused-" + name
+        run([*before, program, "record", "--output", capture, "--duration",
+             "1", "--capability",
+             "attempt-trace,mapping-lifecycle,copy-actual"],
+            os.path.join(out, "refused-%s.txt" % name), end)
+        Path(out, "refused-%s.left" % name).write_text(
+            "%s\n" % os.path.exists(capture))
+
+    refuse("no-privilege", "setpriv", "--bounding-set", "-all",
+           "--inh-caps", "-all")
+    for name, path, text in (
+            ("no-ftrace", "/proc/sys/kernel/ftrace_enabled", "0\n"),
+            ("no-types", "/sys/kernel/btf/vmlinux", "")):
+        replace_file(path, text)
+        refuse(name)
+        subprocess.run(["umount", path], check=True)
+    # Only a new start of the guest takes this back.
+    Path("/sys/kernel/security/lockdown").write_text("confidentiality\n")
+    refuse("lockdown")
+
+
 def main(argv):
     try:
         return measure(argv)
@@ -314,8 +474,20 @@ def measure(argv):
     measure_overload(program, os.path.join(modules, "memveil_sg_oracle.ko"),
                      out, end)
     step("overload done")
+    measure_edges(program, os.path.join(modules, "memveil_dma_oracle.ko"),
+                  out, end)
+    step("edges done")
+    measure_top(program, os.path.join(modules, "memveil_sg_oracle.ko"),
+                out, end)
+    step("top done")
+    for kill in (False, True):
+        measure_stop(program, os.path.join(modules, "memveil_sg_oracle.ko"),
+                     out, end, kill)
+        step("killed" if kill else "stopped")
     measure_shared(program, os.path.join(modules, WITNESS + ".ko"), out, end)
     step("sharing done")
+    refusals(program, out, end)
+    step("refusals done")
     # A killed recording may have left none.
     if (work / "capture").exists():
         shutil.copytree(work / "capture", os.path.join(out, "capture"))

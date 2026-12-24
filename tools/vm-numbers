@@ -5,10 +5,14 @@
 Boots pinned kernels with virtme-ng and swiotlb=force. In each guest the
 two DMA test modules make mappings of known size while the program
 records; the module logs and the kernel's own trace histograms say what
-is right (tests/vm/numbers_check.py). A second recording gets more
-traffic than it can store: what it says is lost must be exact. For a third
-one the guest looks like an SEV-SNP guest, a module shares pages, and
-`memveil shared` must give the module's numbers. Rows come from
+is right (tests/vm/numbers_check.py). More recordings follow: one that
+gets more traffic than it can store, where the loss it names must be
+exact; one with a mapping older than itself and a mapping that fails; one
+of `memveil top`; one that is stopped while its reader does not read, and
+one that is killed, both in the middle of traffic. Then the guest looks
+like an SEV-SNP guest, a module shares pages, and `memveil shared` must
+give the module's numbers. At the end the guest takes away what a
+recording needs, and the program must refuse. Rows come from
 tests/vm/kernels.lock.json and need pinned header packages there. Needs
 vng, qemu, make, dpkg-deb and gcc of the kernel's major version, or a
 gcc that knows its options.

@@ -75,7 +75,11 @@ size, and its numbers must equal the logs of two test
 modules and the kernel's own trace histograms. Then it
 gets more traffic than it can store: the stored records
 and those that the report calls lost must be all that
-the kernel counted. At last the guest looks like one
+the kernel counted. Further recordings hold a mapping
+older than they are and one that fails, run under
+`memveil top`, or end in the middle of traffic: stopped
+while nobody reads the output, and killed. After that
+the guest looks like one
 with SEV-SNP, a third module shares and returns pages,
 and the total, the caller, what was given back and what
 is still shared in `memveil shared` must equal the
@@ -99,7 +103,10 @@ Of `shared` it does not cover:
 - the return of a 2 MiB block
 - `--since` for anything but a total that grew
 
-It needs
+At the end
+the guest takes away privileges, ftrace, the kernel's
+types, and last goes into lockdown: each time `record`
+must refuse with that reason and leave nothing. It needs
 the tools of `tools/vm-probe-load` and a C compiler. CI
 runs it with the packaged program.
 Of a report it does not cover the pool rows and

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare three recordings with counters that are not MemVeil's.
+"""Compare the recordings with counters that are not MemVeil's.
 
 Reads the files that numbers_guest.py left. Expected values come from
 the logs of the three test modules and from the kernel's own trace
@@ -435,6 +435,133 @@ def overload(out):
     return fails
 
 
+SCRIPT_END = "mv-oracle: script complete"
+HELD = re.compile(r"mv-oracle: op=\d+ mapping=\d+ held-open")
+
+
+def edges(out):
+    """Failures of a mapping from before the recording, and of a failed one.
+
+    The first load of the module left one mapping, which ends in the
+    recording. In the second load one call fails after it got its slot: the
+    kernel gives that slot back by itself.
+    """
+    code = read(out, "edges.log.exit").strip()
+    if code != "0" or read(out, "edges.in-time").strip() != "True":
+        raise Missing("edges", "exit 0 after the traffic", code)
+    first, second = read(out, "edges.dmesg").split(SCRIPT_END)[-3:-1]
+    tried, mapped = DMA_TRY.findall(second), dict(DMA_OK.findall(second))
+    if len(HELD.findall(first)) != 1 or len(mapped) != len(tried) - 1:
+        raise Missing("DMA module log", "one mapping kept and one failed",
+                      "%d of %d mapped" % (len(mapped), len(tried)))
+    events = [json.loads(line) for line in
+              read(out, "edges.ndjson").splitlines()]
+    slots = len(tried), sum(int(size) for _, size in tried)
+    found = event_totals(events)
+    fails = []
+    for name, want in (
+            ("bounce_attempt events", slots), (BOUNCE_MAPS, slots),
+            ("unmap events, bounce slots", (slots[0] + 1, 0)),
+            ("unmap events, DMA calls", (len(mapped) + 1, 0))):
+        if found.get(name) != want:
+            fails.append(Failure("edges, " + name, want,
+                                 found.get(name, "missing")))
+    want = [op in mapped for op, _ in tried]
+    calls = {"dma-paths": [e["data"]["native_result"] == 0 for e in events
+                           if e["data"].get("kind") == "dma-operation"
+                           and e["data"]["direction"].startswith("map-")],
+             "map_result": [e["data"]["success"] for e in events
+                            if event_name(e) == "map_result events, DMA calls"]}
+    fails += [Failure("edges, success of each call, " + name, want, got)
+              for name, got in calls.items() if got != want]
+    rows = read_json(out, "edges.json")["metrics"]
+    # The old mapping has an end only: no lifetime, and nothing is open.
+    for name, want in (("completed_lifetime_count", slots[0]),
+                       *((name, None) for name in WITHHELD)):
+        value, text = cell(rows, name)
+        if value != want:
+            fails.append(Failure("edges, " + name, want or "no value", text))
+    return fails
+
+
+def watched(out):
+    """Failures of `memveil top` while traffic goes on."""
+    for step in ("top.txt", "top-report.txt"):
+        code = read(out, step + ".exit").strip()
+        if code != "0":
+            raise Missing("top", "exit 0 of " + step, code)
+    last = read(out, "top.txt").split("--- refresh ")[-1].partition("\n")[2]
+    report = read(out, "top-report.txt")
+    fails = []
+    if last != report:
+        fails.append(Failure("top", "the report as its last screen",
+                             "%d other characters" % len(last)))
+    hits = read(out, "top.count").strip()
+    if hits == "0" or "bounce_attempts = %s count" % hits not in report:
+        fails.append(Failure("top, bounce_attempts", hits, "another number"))
+    return fails
+
+
+def ends(out):
+    """Failures of the recordings that ended while records arrived."""
+    fails = []
+
+    def expect(what, want, got):
+        if got != want:
+            fails.append(Failure(what, want, got))
+
+    for name, code, whole, partial in (("stopped", "0", "0", "0"),
+                                       ("killed", "-9", "2", "4")):
+        facts = read_json(out, name + ".json")
+        if not facts["traffic"]:
+            raise Missing(name, "traffic until the end", "it ended first")
+        expect(name + ", exit code", code, facts["exit"])
+        expect(name + ", left in bpffs", [], facts["pins"])
+        expect(name + ", exit of report", whole,
+               read(out, name + "-whole.txt.exit").strip())
+        expect(name + ", exit of report --allow-partial", partial,
+               read(out, name + "-report.json.exit").strip())
+        report = read_json(out, name + "-report.json")
+        value, text = cell(report["metrics"], "bounce_attempts")
+        said = report["quality"]["detail"]["loss_count"]
+        if not value:
+            fails.append(Failure(name + ", bounce_attempts", "some", text))
+        elif name == "killed":
+            # What came after the last save is not known, and it says so.
+            expect("killed, lost records", None, said)
+            if value > facts["stored"]:
+                fails.append(Failure("killed, bounce_attempts", "at most %d"
+                                     % facts["stored"], value))
+        else:
+            expect("stopped, waits for its reader", True, facts["waits"])
+            expect("stopped, whole before its last line", True, facts["whole"])
+            if not (said and facts["before"] <= value + int(said)
+                    <= facts["after"]):
+                fails.append(Failure(
+                    "stopped, stored and lost", "%d to %d" % (
+                        facts["before"], facts["after"]),
+                    "%d and %s" % (value, said)))
+    return fails
+
+
+REASONS = {"no-privilege": "load-eperm", "no-ftrace": "ftrace-disabled",
+           "no-types": "btf-truncated", "lockdown": "lockdown-confidentiality"}
+
+
+def refused(out):
+    """Failures of the recordings that this kernel must refuse."""
+    fails = []
+    for name, code in REASONS.items():
+        said = re.findall(r"^memveil record: code: (.*)$",
+                          read(out, "refused-%s.txt.err" % name), re.M)
+        got = (read(out, "refused-%s.txt.exit" % name).strip(), said,
+               read(out, "refused-%s.left" % name).strip())
+        if got != ("3", [code], "False"):
+            fails.append(Failure("refused, " + name,
+                                 "exit 3, %s, no directory" % code, got))
+    return fails
+
+
 # Loading or unloading the probes changes a few mapped pages.
 MAPPED_NEAR = 8
 PAGE = 4096
@@ -637,6 +764,10 @@ def held(calls, ranges, value):
                     got)]
 
 
+# All but the first recording, which alone may be worth another run.
+PARTS = (overload, edges, watched, ends, sharing, refused)
+
+
 def kernel_skips(out):
     """How many map records are missing because the kernel skipped our probe.
 
@@ -651,7 +782,7 @@ def kernel_skips(out):
         counts = [int(line.split()[1])
                   for line in read(out, "misses.txt").splitlines()]
         if (skipped and skipped in counts and not compare(out, skipped)
-                and not overload(out) and not sharing(out)):
+                and not any(part(out) for part in PARTS)):
             return skipped
     except (Missing, KeyError, TypeError, ValueError, IndexError):
         pass
@@ -659,9 +790,9 @@ def kernel_skips(out):
 
 
 def check(out):
-    """All failures of the three recordings; a missing input is one."""
+    """All failures of all recordings; a missing input is one."""
     fails = []
-    for part in (compare, overload, sharing):
+    for part in (compare, *PARTS):
         try:
             fails += part(out)
         except Missing as exc:
