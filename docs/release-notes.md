@@ -5,14 +5,16 @@
 
 This version corrects answers of 0.6.0 that were wrong, removes old formats and
 commands, and was tested on the released Linux 7.3 and 7.4. Everyone who uses
-0.6.0 should update: it calls some disks encrypted that are not, and some totals
-in its reports are too high.
+0.6.0 should update: it calls some disks encrypted that are not, and some numbers
+in its reports are too high or too low.
 
 ### What you must do
 
 - **Look at your disks again:** run `sudo memveil shared`.
 - **Make ordinary recordings again,** or keep the 0.6.0 program to read the old
   ones. See [which recordings still open](#which-recordings-still-open).
+- **Save references again** that `memveil profile save` made from an ordinary
+  recording.
 - **Compare numbers that you noted** with the table
   [below](#numbers-that-were-wrong).
 - **Take removed commands and options out of scripts.** See
@@ -48,20 +50,26 @@ holds.
 | Copies and mappings of one device as 0 or too low, when not all were linked to a device (0.1.0 to 0.6.0) | New report: the row has no value and says why |
 | Sizes of scatter/gather operations in `dma-paths`: lists of more than 64 entries were cut, chained lists were wrong | Record again: the wrong size is in the recording |
 | Which disks are encrypted | Record again as root. A new report says only `cipher not read` |
-| A peak use of the bounce pool of 0 on Linux 7.3 and 7.4 | New report: it leaves the peak out as `untracked`. For the real peak, boot with `track_hiwater` in the `swiotlb=` option and record again |
+| A peak use of the bounce pool of 0 on Linux 7.3 and 7.4 | New report: it leaves the peak out as `untracked`, and `compare` does not use it. For the real peak, boot with `track_hiwater` in the `swiotlb=` option and record again |
 | `copy_private_pool_bytes` on an ordinary machine with Linux 7.3 or 7.4, which has no private pool | New report: the row has no value. The wrong mark stays in the old recording |
 | Sync attribution as complete although all syncs or unmaps were lost | New report: `partial`, and it names what is missing. To get the records, record again |
+| `loss >=0.00%` in the verdict, although the recorder knew of lost records | New report: for example `loss at least 84.33%`, or `loss not known`. When the recorder could not count its loss, all its numbers say `at least` |
+| `failed_allocations = 0`, and mapping, copy and sync numbers that were too low without a word, when the kernel had skipped probes (Linux 7.0 to 7.4) | New report: `at least` with the number of missing calls, and no value for failed allocations |
+| `dma-paths` numbers of a sample as if they were all: above 65,536 records only a sample is kept | New report: `at least`, and `sample: 65536 of N records`. The other records count as lost in the verdict |
 
 ### Which recordings still open
 
 - **Recordings of `memveil shared` still open,** and so do those of the
   conversion journal and of exposure sources, such as `dma-paths` or `census`.
-- **Ordinary recordings of 0.6.0 must be made again.** These hold only
+- **Ordinary recordings of 0.5.0 and 0.6.0 must be made again.** These hold only
   `attempt-trace`, `mapping-lifecycle` or `copy-actual`. `report` and `top` refuse
   them with exit 2, and `shared --since` before it records. 0.6.0 is the last
   version that reads them.
-- **0.6.0 cannot read ordinary recordings of 0.6.1.** It says `commitment
-  mismatch`, or names a value that it does not know.
+- **References that `profile save` made from such a recording** must be saved
+  again, from a new recording. `profile compare` refuses the old ones with exit 2
+  and `invalid profile replay capture`.
+- **0.6.0 may refuse any recording of 0.6.1,** for example with `commitment
+  mismatch`, or because it does not know a value. Read them with 0.6.1.
 - A recording without its integrity data is refused with exit 2 and a message
   that names what is missing. See [format compatibility](format-compatibility.md).
 
@@ -69,7 +77,7 @@ holds.
 
 | Gone | Use instead |
 | --- | --- |
-| `qualify`, `bind-profile` | Nothing: `record` checks the running kernel at every start. Files in `/var/lib/memveil/receipts` are not read; you can delete them |
+| `qualify`, `bind-profile` | Nothing: `record` checks the running kernel at every start. Files in `/var/lib/memveil/receipts` are not read; you can delete them. A profile file that `bind-profile` of 0.6.0 made still works with `--profile`. A recording with the grade `local-auto` is refused |
 | `profile residence`, `profile cleanup`, and the `state_residence` key of `profile compare` | `memveil shared -- COMMAND` says what was not given back |
 | `--bridge`, `LMB_NATIVE_LIB` | Nothing: the option only stored the hash of a file |
 | `top --compact` | Nothing: it did nothing |
@@ -85,13 +93,20 @@ holds.
 - A `sev` flag alone is no longer taken for an ordinary guest. On a CPU that is
   not from Intel, only root can tell the two apart.
 - A size that cannot be read whole is unknown, and so is a total with it.
+- The first line of a report says when the recording stopped early, for example at
+  its size limit.
 - A policy rule that is proved violated is now `violates`, and `--strict` exits
   5, also when another source gave no evidence. A profile that does not match
   makes its rules `inconclusive` and no longer refuses the whole report.
 
 **For scripts:** `length_bytes` and `mapped_bytes` in `events.ndjson` can be
 `null`, with a reason beside them. `activity` has the new JSON field `map_level`.
-`report --assessment` has the new reason `no-memory-encryption`. The
+`loss_ratio_bps` in a report is `null` when the loss is not known; it was 0. The
+JSON of the report, the assessment and `activity` has `end_reason`; `activity`
+also has `at_least`. `report --assessment` has the new reasons
+`no-memory-encryption` and `encryption-not-known`, and its
+`block-io-protection` has the new counts `null-cipher` and `cipher-not-read`. A
+count that is not known is left out, so `dm-crypt` can be missing. The
 `observer_context` block, and the evidence rows `bridge.sha256` and `bridge.abi`,
 are no longer written.
 
@@ -102,16 +117,17 @@ are no longer written.
   place.
 - A recording of `mapping-inventory` or `exposure-context` that was killed can be
   recovered with `report --allow-partial`.
-- A refusal names what is missing and what to do, and an unknown command is
-  named. `report` and `top` no longer advise to take over the ownership of a
-  directory that is no recording, such as `/etc`.
+- A refusal names what is missing and what to do, also when the disk is full
+  (`no-space`), and an unknown command is named. `report` and `top` no longer
+  advise to take over the ownership of a directory that is no recording, such as
+  `/etc`.
 
 ### What was tested
 
 - Linux 7.3 and 7.4 in local VMs, with a development build of 0.6.1. Attempts,
-  unmaps, copies and syncs were the same as an independent count. At most 0.2% of
-  the mapping records were missing, and exactly that number was reported as lost.
-  See [the runs](support.md#linux-73-and-74).
+  unmaps, copies and syncs were the same as an independent count. In these runs at
+  most 0.2% of the mapping records were missing, and exactly that number was
+  reported as lost. See [the runs](support.md#linux-73-and-74).
 - Every change is now checked on two kernels: the numbers of a report must equal
   the kernel's own counters.
 - 0.6.1 was not tested again on Hyper-V: the results there are of 0.6.0. The table
@@ -120,9 +136,25 @@ are no longer written.
 
 ### Known limits of 0.6.1
 
-The [limits of 0.6.0](#known-limits-of-060) still hold. The pages now name two
-more: memory that the kernel maps as shared with `memremap()` can be missing from
-the total, and unused parts of the bounce pool still hold old data.
+The [limits of 0.6.0](#known-limits-of-060) still hold. These are new on the list,
+not new in the program:
+
+- Memory that the kernel maps as shared with `memremap()` can be missing from the
+  total. Unused parts of the bounce pool still hold old data.
+- When many programs do I/O at once on Linux 7.0 to 7.4, the kernel skips the
+  probe for some mappings. In one test with six readers 11% were missing. The
+  report then says `at least` before these numbers, and how many calls are missing.
+- On some kernels, seen on 6.12, removing the probes takes time: half a minute
+  beside busy processes, more than a minute beside very long system calls. The
+  window of the recording is then longer than you asked, and numbers per second are
+  too low. With `dma-paths` or `object-lifetimes` the window was about twice as long
+  as asked on 7.4 too.
+- In a test with 2 CPUs and a RAM disk the recorder kept up with about 10,000
+  bounced requests a second. With a slower disk it can be far less. The report says
+  what was lost.
+- In a container with a tight memory limit, the kernel can end the recording, or
+  another program there because of it. Leave [enough memory](support.md#resource-defaults) free.
+- A recording cannot be written to NFS. Use a local directory for `--output`.
 
 ### Inside
 

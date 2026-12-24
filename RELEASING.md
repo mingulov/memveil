@@ -182,5 +182,6 @@ tests/package/install_matrix.sh dist/artifacts
 
 The install matrix needs `podman` or `docker` and pulls the images it lacks.
 Give it a second directory with the DEB and RPM of the previous release to
-check the upgrade and the removal too. The release workflow does not do that:
+check the upgrade and the removal too: `memveil version` must differ before and
+after the upgrade. The release workflow does not do that:
 a release must not depend on downloading an older one.

@@ -241,7 +241,7 @@ PUBLISHED_COPIES = (
     ("docs/install.md",
      r"memveil_(" + VERSION + r")-1_amd64\.deb"),
     ("docs/install.md",
-     r"# or memveil-(" + VERSION + r")-1\.x86_64\.rpm$"),
+     r"^`memveil-(" + VERSION + r")-1\.x86_64\.rpm`:$"),
     ("docs/install.md",
      r"/releases/download/v(" + VERSION + r")$"),
     ("docs/install.md",

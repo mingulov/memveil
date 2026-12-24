@@ -128,6 +128,7 @@ chmod +x "$file" &&
 sudo "./$file" shared
 ```
 
+It must print `OK`. If it prints `FAILED`, delete the file and download it again.
 `sha256sum` finds a broken download. It does not find a changed release, because
 the list comes from the same place. To see who built the file, use the GitHub CLI
 `gh`:

@@ -29,16 +29,18 @@ it never blocks the install.
 
 ## Download and check
 
-No account is needed. Set `file` to the package that you want:
+No account is needed. Set `file` to the package that you want. The RPM is
+`memveil-0.6.1-1.x86_64.rpm`:
 
 ```sh
-file=memveil_0.6.1-1_amd64.deb        # or memveil-0.6.1-1.x86_64.rpm
+file=memveil_0.6.1-1_amd64.deb
 url=https://github.com/mingulov/memveil/releases/download/v0.6.1
 curl -fsSLO "$url/$file" &&
 curl -fsSLO "$url/SHA256SUMS" &&
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
+It must print `OK`. If it prints `FAILED`, delete the file and download it again.
 `sha256sum` finds a broken download. It does not find a changed release, because
 the list comes from the same place.
 
