@@ -367,18 +367,18 @@ struct VbCtl {
 
 /// Open one firing: gate on the control block, count the
 /// event seen, stamp time, and take the transport sequence.
-/// `None` on a closed capture or sequence exhaustion (the
-/// overflow bit tells); no lineage state moves on `None`.
+/// 0 on a closed capture or sequence exhaustion (the
+/// overflow bit tells); no lineage state moves on 0.
 #[inline(never)]
-fn mv_begin() -> Option<VbCtl> {
+fn mv_begin_into(out: &mut VbCtl) -> u64 {
     let control = match MV_HT_CONTROL.get_ptr_mut(0) {
         Some(slot) => slot,
-        None => return None,
+        None => return 0,
     };
     let epoch = unsafe { (*control).epoch };
     let observe = unsafe { (*control).observe };
     if epoch == 0 || observe == 0 {
-        return None;
+        return 0;
     }
     mv_count(HT_VB_SEEN);
     let now = unsafe { bpf_ktime_get_ns() };
@@ -386,31 +386,46 @@ fn mv_begin() -> Option<VbCtl> {
         Some(slot) => slot,
         None => {
             mv_overflow(HT_VB_SEEN);
-            return None;
+            return 0;
         }
     };
     let seq = unsafe { *slot };
     if seq == u64::MAX {
         mv_overflow(HT_VB_SEEN);
-        return None;
+        return 0;
     }
     unsafe { *slot = seq + 1 };
-    Some(VbCtl { epoch, now, seq })
+    *out = VbCtl { epoch, now, seq };
+    1
 }
 
-/// Read one probed field offset out of its slot; `None`
+/// [`mv_begin_into`] as an `Option`.
+#[inline(always)]
+fn mv_begin() -> Option<VbCtl> {
+    let mut ctl = VbCtl {
+        epoch: 0,
+        now: 0,
+        seq: 0,
+    };
+    if mv_begin_into(&mut ctl) == 0 {
+        return None;
+    }
+    Some(ctl)
+}
+
+/// Read one probed field offset out of its slot; `u64::MAX`
 /// when the slot is missing or the offset is unusable.
 #[inline(never)]
-fn mv_slot(slot: u32) -> Option<u64> {
+fn mv_slot(slot: u32) -> u64 {
     match MV_HT_OFFS.get_ptr(slot) {
         Some(entry) => {
             let off = unsafe { *entry };
             if !mv_ht_vb_field_offset_usable(off) {
-                return None;
+                return u64::MAX;
             }
-            Some(off)
+            off
         }
-        None => None,
+        None => u64::MAX,
     }
 }
 
@@ -419,7 +434,7 @@ fn mv_slot(slot: u32) -> Option<u64> {
 /// context pointer: the verifier refuses an unbounded offset there.
 #[inline(always)]
 fn mv_read_raw<T>(ctx: &TracePointContext, slot: u32) -> Option<T> {
-    let off = core::hint::black_box(mv_slot(slot)?);
+    let off = core::hint::black_box(mv_slot(slot));
     if off > MV_HT_VB_FIELD_OFF_MAX {
         return None;
     }
@@ -450,10 +465,10 @@ struct VbJoin {
 
 /// Join one channel lineage: mint on first sight, mint the
 /// next generation on a re-sight after retire when `offer`,
-/// otherwise emit the retired identity as is. `None` on
+/// otherwise emit the retired identity as is. 0 on
 /// table or token exhaustion (counted inside).
 #[inline(never)]
-fn mv_channel_join(relid: u32, ctl: &VbCtl, offer: bool) -> Option<VbJoin> {
+fn mv_channel_join_into(relid: u32, ctl: &VbCtl, offer: bool, out: &mut VbJoin) -> u64 {
     let key = u64::from(relid);
     if let Some(row) = MV_HT_CHANNELS.get_ptr_mut(&key) {
         let token = unsafe { (*row).token };
@@ -461,14 +476,16 @@ fn mv_channel_join(relid: u32, ctl: &VbCtl, offer: bool) -> Option<VbJoin> {
         let last = unsafe { (*row).last_seq };
         if last != VB_RETIRED {
             unsafe { (*row).last_seq = ctl.seq };
-            return Some(VbJoin { token, generation });
+            *out = VbJoin { token, generation };
+            return 1;
         }
         if !offer {
-            return Some(VbJoin { token, generation });
+            *out = VbJoin { token, generation };
+            return 1;
         }
         if generation == u64::MAX {
             mv_count(HT_VB_CHANNEL_EXHAUSTION);
-            return None;
+            return 0;
         }
         unsafe {
             (*row).generation = generation + 1;
@@ -476,14 +493,15 @@ fn mv_channel_join(relid: u32, ctl: &VbCtl, offer: bool) -> Option<VbJoin> {
             (*row).last_seq = ctl.seq;
         }
         mv_count(HT_VB_ACTIVE);
-        return Some(VbJoin {
+        *out = VbJoin {
             token,
             generation: generation + 1,
-        });
+        };
+        return 1;
     }
     let token = mv_mint();
     if token == 0 {
-        return None;
+        return 0;
     }
     let fresh = HtLine {
         token,
@@ -498,25 +516,40 @@ fn mv_channel_join(relid: u32, ctl: &VbCtl, offer: bool) -> Option<VbJoin> {
         if let Some(row) = MV_HT_CHANNELS.get_ptr_mut(&key) {
             let token = unsafe { (*row).token };
             let generation = unsafe { (*row).generation };
-            return Some(VbJoin { token, generation });
+            *out = VbJoin { token, generation };
+            return 1;
         }
         mv_count(HT_VB_CHANNEL_EXHAUSTION);
-        return None;
+        return 0;
     }
     mv_count(HT_VB_ACTIVE);
-    Some(VbJoin {
+    *out = VbJoin {
         token,
         generation: 1,
-    })
+    };
+    1
+}
+
+/// [`mv_channel_join_into`] as an `Option`.
+#[inline(always)]
+fn mv_channel_join(relid: u32, ctl: &VbCtl, offer: bool) -> Option<VbJoin> {
+    let mut join = VbJoin {
+        token: 0,
+        generation: 0,
+    };
+    if mv_channel_join_into(relid, ctl, offer, &mut join) == 0 {
+        return None;
+    }
+    Some(join)
 }
 
 /// Retire one channel lineage: a live row retires, a
 /// retired row emits as is, and an unknown id mints its
 /// row already retired (no phantom live lineage survives
-/// a teardown its birth never preceded). `None` on table
+/// a teardown its birth never preceded). 0 on table
 /// or token exhaustion (counted inside).
 #[inline(never)]
-fn mv_channel_retire(relid: u32, ctl: &VbCtl) -> Option<VbJoin> {
+fn mv_channel_retire_into(relid: u32, ctl: &VbCtl, out: &mut VbJoin) -> u64 {
     let key = u64::from(relid);
     if let Some(row) = MV_HT_CHANNELS.get_ptr_mut(&key) {
         let token = unsafe { (*row).token };
@@ -525,11 +558,12 @@ fn mv_channel_retire(relid: u32, ctl: &VbCtl) -> Option<VbJoin> {
             unsafe { (*row).last_seq = VB_RETIRED };
             mv_release();
         }
-        return Some(VbJoin { token, generation });
+        *out = VbJoin { token, generation };
+        return 1;
     }
     let token = mv_mint();
     if token == 0 {
-        return None;
+        return 0;
     }
     let fresh = HtLine {
         token,
@@ -541,23 +575,38 @@ fn mv_channel_retire(relid: u32, ctl: &VbCtl) -> Option<VbJoin> {
         if let Some(row) = MV_HT_CHANNELS.get_ptr_mut(&key) {
             let token = unsafe { (*row).token };
             let generation = unsafe { (*row).generation };
-            return Some(VbJoin { token, generation });
+            *out = VbJoin { token, generation };
+            return 1;
         }
         mv_count(HT_VB_CHANNEL_EXHAUSTION);
-        return None;
+        return 0;
     }
-    Some(VbJoin {
+    *out = VbJoin {
         token,
         generation: 1,
-    })
+    };
+    1
+}
+
+/// [`mv_channel_retire_into`] as an `Option`.
+#[inline(always)]
+fn mv_channel_retire(relid: u32, ctl: &VbCtl) -> Option<VbJoin> {
+    let mut join = VbJoin {
+        token: 0,
+        generation: 0,
+    };
+    if mv_channel_retire_into(relid, ctl, &mut join) == 0 {
+        return None;
+    }
+    Some(join)
 }
 
 /// Join one GPADL lineage: mint on first sight, mint the
 /// next generation on a re-sight after retire when
 /// `establish`, otherwise emit the retired identity as is.
-/// `None` on table or token exhaustion (counted inside).
+/// 0 on table or token exhaustion (counted inside).
 #[inline(never)]
-fn mv_gpadl_join(handle: u32, ctl: &VbCtl, establish: bool) -> Option<VbJoin> {
+fn mv_gpadl_join_into(handle: u32, ctl: &VbCtl, establish: bool, out: &mut VbJoin) -> u64 {
     let key = u64::from(handle);
     if let Some(row) = MV_HT_GPADLS.get_ptr_mut(&key) {
         let token = unsafe { (*row).token };
@@ -565,14 +614,16 @@ fn mv_gpadl_join(handle: u32, ctl: &VbCtl, establish: bool) -> Option<VbJoin> {
         let last = unsafe { (*row).last_seq };
         if last != VB_RETIRED {
             unsafe { (*row).last_seq = ctl.seq };
-            return Some(VbJoin { token, generation });
+            *out = VbJoin { token, generation };
+            return 1;
         }
         if !establish {
-            return Some(VbJoin { token, generation });
+            *out = VbJoin { token, generation };
+            return 1;
         }
         if generation == u64::MAX {
             mv_count(HT_VB_GPADL_EXHAUSTION);
-            return None;
+            return 0;
         }
         unsafe {
             (*row).generation = generation + 1;
@@ -580,14 +631,15 @@ fn mv_gpadl_join(handle: u32, ctl: &VbCtl, establish: bool) -> Option<VbJoin> {
             (*row).last_seq = ctl.seq;
         }
         mv_count(HT_VB_ACTIVE);
-        return Some(VbJoin {
+        *out = VbJoin {
             token,
             generation: generation + 1,
-        });
+        };
+        return 1;
     }
     let token = mv_mint();
     if token == 0 {
-        return None;
+        return 0;
     }
     let fresh = HtLine {
         token,
@@ -602,24 +654,39 @@ fn mv_gpadl_join(handle: u32, ctl: &VbCtl, establish: bool) -> Option<VbJoin> {
         if let Some(row) = MV_HT_GPADLS.get_ptr_mut(&key) {
             let token = unsafe { (*row).token };
             let generation = unsafe { (*row).generation };
-            return Some(VbJoin { token, generation });
+            *out = VbJoin { token, generation };
+            return 1;
         }
         mv_count(HT_VB_GPADL_EXHAUSTION);
-        return None;
+        return 0;
     }
     mv_count(HT_VB_ACTIVE);
-    Some(VbJoin {
+    *out = VbJoin {
         token,
         generation: 1,
-    })
+    };
+    1
+}
+
+/// [`mv_gpadl_join_into`] as an `Option`.
+#[inline(always)]
+fn mv_gpadl_join(handle: u32, ctl: &VbCtl, establish: bool) -> Option<VbJoin> {
+    let mut join = VbJoin {
+        token: 0,
+        generation: 0,
+    };
+    if mv_gpadl_join_into(handle, ctl, establish, &mut join) == 0 {
+        return None;
+    }
+    Some(join)
 }
 
 /// Retire one GPADL lineage: a live row retires, a retired
 /// row emits as is, and an unknown id mints its row
-/// already retired. `None` on table or token exhaustion
+/// already retired. 0 on table or token exhaustion
 /// (counted inside).
 #[inline(never)]
-fn mv_gpadl_retire(handle: u32, ctl: &VbCtl) -> Option<VbJoin> {
+fn mv_gpadl_retire_into(handle: u32, ctl: &VbCtl, out: &mut VbJoin) -> u64 {
     let key = u64::from(handle);
     if let Some(row) = MV_HT_GPADLS.get_ptr_mut(&key) {
         let token = unsafe { (*row).token };
@@ -628,11 +695,12 @@ fn mv_gpadl_retire(handle: u32, ctl: &VbCtl) -> Option<VbJoin> {
             unsafe { (*row).last_seq = VB_RETIRED };
             mv_release();
         }
-        return Some(VbJoin { token, generation });
+        *out = VbJoin { token, generation };
+        return 1;
     }
     let token = mv_mint();
     if token == 0 {
-        return None;
+        return 0;
     }
     let fresh = HtLine {
         token,
@@ -644,15 +712,30 @@ fn mv_gpadl_retire(handle: u32, ctl: &VbCtl) -> Option<VbJoin> {
         if let Some(row) = MV_HT_GPADLS.get_ptr_mut(&key) {
             let token = unsafe { (*row).token };
             let generation = unsafe { (*row).generation };
-            return Some(VbJoin { token, generation });
+            *out = VbJoin { token, generation };
+            return 1;
         }
         mv_count(HT_VB_GPADL_EXHAUSTION);
-        return None;
+        return 0;
     }
-    Some(VbJoin {
+    *out = VbJoin {
         token,
         generation: 1,
-    })
+    };
+    1
+}
+
+/// [`mv_gpadl_retire_into`] as an `Option`.
+#[inline(always)]
+fn mv_gpadl_retire(handle: u32, ctl: &VbCtl) -> Option<VbJoin> {
+    let mut join = VbJoin {
+        token: 0,
+        generation: 0,
+    };
+    if mv_gpadl_retire_into(handle, ctl, &mut join) == 0 {
+        return None;
+    }
+    Some(join)
 }
 
 /// Little-endian field writers over the wire record.
