@@ -7,8 +7,7 @@
 //! Panic policy: fallible production paths return errors and
 //! error-handling paths never panic; `expect` appears only
 //! beside its stated invariant (a just-checked length, a
-//! by-construction state) or where Mojo traps on the same
-//! input. Tests use `expect` freely.
+//! by-construction state). Tests use `expect` freely.
 
 /// The support sentence as a literal, for `concat!` help texts.
 #[macro_export]

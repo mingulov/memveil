@@ -5,18 +5,14 @@
 //! `tests/package/test_rpm_journey.py` plus the `%files`/
 //! scriptlet/pinning assertions of `test_deb.py`'s spec section
 //! to run against the Rust-built .rpm and
-//! `packaging/rpm/memveil.spec`, adjusting only for the
-//! known deltas: one static program (no Requires at all), no
-//! conda texts or libbpf-mojo dirs, no Source1.
+//! `packaging/rpm/memveil.spec`: one static program (no
+//! Requires at all), no Source1.
 //! The install journeys run here: a native
 //! install/verify/run/uninstall smoke through the shared
 //! journey legs (serialized with the .deb journey via the
 //! install lock), plus a docker-gated Fedora container
 //! journey driven by the bridgeless
 //! `scripts/rpm-journey.sh` against the Rust-built .rpm.
-//! The Mojo container script (`tests/package/rpm_journey.sh`)
-//! keeps its bridge-load step for the Mojo-built .rpm and is
-//! not driven here.
 
 #[path = "package_helpers/mod.rs"]
 mod package_helpers;

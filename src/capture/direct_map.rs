@@ -1713,32 +1713,6 @@ fn run_chunk(bpf: &mut aya::Ebpf, input: &[u8; 64]) -> Result<u32, ()> {
         .map_err(|_| ())
 }
 
-/// Loader-event latch: set once the first sweep allocates.
-static DIRECT_MAP_MARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Emit the direct-map entry marker exactly once per flag,
-/// through the shared loader-entry wrapper: transient sweeps
-/// (baseline, then close) carry one per-process marker, and the
-/// once-latch keeps the wrapper's every-call emission to the
-/// first allocation.
-fn mark_direct_map_once(
-    marked: &std::sync::atomic::AtomicBool,
-    sink: &mut dyn std::io::Write,
-    diagnostic: bool,
-) {
-    if !diagnostic {
-        return;
-    }
-    if !marked.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        super::budget::enter_loader(
-            super::budget::BudgetLoader::DirectMap,
-            sink,
-            diagnostic,
-            || {},
-        );
-    }
-}
-
 impl TraversalBackend for NativeTraversal {
     fn sweep(&mut self, plan: &SweepPlan, stopped: &mut dyn FnMut() -> bool) -> TraversalOutcome {
         use aya::EbpfLoader;
@@ -1751,16 +1725,6 @@ impl TraversalBackend for NativeTraversal {
                 "direct-map-census: embedded object absent".to_string(),
             );
         };
-        // Once-per-process loader event at first allocation:
-        // sweeps load transiently (baseline, then close),
-        // but the fit timeline carries exactly one
-        // direct-map marker, positioned after the startup
-        // loaders' markers.
-        mark_direct_map_once(
-            &DIRECT_MAP_MARKED,
-            &mut std::io::stderr(),
-            super::budget::diagnostic_mode(),
-        );
         let mut bpf = match EbpfLoader::new().load(elf) {
             Ok(bpf) => bpf,
             Err(error) => {
@@ -2368,20 +2332,5 @@ mod tests {
                 "direct-map-baseline: gaps: 2 (chunk-read-failed, over-budget), up to 2048 GiB",
             ]
         );
-    }
-
-    #[test]
-    fn direct_map_marker_fires_once() {
-        use std::sync::atomic::AtomicBool;
-        let flag = AtomicBool::new(false);
-        let mut first: Vec<u8> = Vec::new();
-        super::mark_direct_map_once(&flag, &mut first, true);
-        assert_eq!(first, b"loader-enter id=direct-map\n");
-        let mut second: Vec<u8> = Vec::new();
-        super::mark_direct_map_once(&flag, &mut second, true);
-        assert!(second.is_empty());
-        let mut off: Vec<u8> = Vec::new();
-        super::mark_direct_map_once(&AtomicBool::new(false), &mut off, false);
-        assert!(off.is_empty());
     }
 }

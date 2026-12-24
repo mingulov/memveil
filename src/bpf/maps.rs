@@ -193,7 +193,7 @@ pub fn has_identity_maps(actual: &[MapSpec]) -> bool {
 /// ring is legitimate once admitted (the saturation `-test` objects
 /// carry 4096-byte rings), and record admission (upper bound) plus the
 /// collector gate (live size versus the admitted size) already own the
-/// exact size, mirroring Mojo, which has no load-time exact gate. The
+/// exact size. The
 /// frozen size stays as the load-time ceiling: no admitted object
 /// exceeds it, and a non-power-of-two declaration the loader rounds up
 /// to pow2 (aya `adjust_to_page_size`, mirroring libbpf; the kernel

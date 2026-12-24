@@ -690,7 +690,7 @@ pub(crate) fn parse_limit(text: &str, what: &str, cap: u64) -> Result<usize, Cli
 
 /// Byte-wise [`parse_limit`]: non-UTF-8 values fail exactly like
 /// ASCII garbage, because the decimal grammar never echoes its
-/// input (Mojo parses argv bytes the same way).
+/// input.
 pub(crate) fn parse_limit_bytes(raw: &[u8], what: &str, cap: u64) -> Result<usize, CliError> {
     if raw.is_empty() || raw.len() > 10 {
         return Err(CliError {
@@ -897,7 +897,7 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
 
 /// Raw parse failure: a printable usage error, or silence.
 ///
-/// `Silent` mirrors Mojo's escape-time raise: the diagnostic
+/// `Silent`: the diagnostic
 /// would embed non-UTF-8 bytes, so the run exits 1 printing
 /// nothing instead of lossy-decoding a misleading path.
 #[derive(Debug)]
@@ -1064,8 +1064,8 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
             }
         } else {
             // An empty positional leaves the directory empty, so
-            // a later word still claims it — exactly like Mojo's
-            // `opts.dir != ""` rule and the &str parser above.
+            // a later word still claims it, exactly like the &str
+            // parser above.
             if !dir_os.is_empty() {
                 return Err(OsParseFail::Message(CliError {
                     message: "too many arguments".to_string(),
@@ -1090,8 +1090,8 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
 /// Run the report verb over raw argv words; return the exit code.
 ///
 /// Byte-identical to [`run_report`] on UTF-8 input (which it
-/// delegates to); non-UTF-8 words follow Mojo's byte-wise
-/// argv handling instead of failing as usage.
+/// delegates to); non-UTF-8 words compare as bytes
+/// instead of failing as usage.
 pub fn run_report_os(args: &[OsString]) -> i64 {
     if args
         .iter()
@@ -1174,11 +1174,7 @@ pub fn exit_for_policy_report(rep: &Report, strict: bool, overall: &str, recover
     }
 }
 
-/// Render a finish-path failure the way the Mojo `String(e)` does.
-///
-/// The reducer raises a typed analysis error whose default
-/// rendering is `AnalysisError(message=...)`; the detail rides
-/// through unchanged.
+/// Render a finish-path failure as `AnalysisError(message=...)`.
 pub(crate) fn analysis_error_text(message: &str) -> String {
     format!("AnalysisError(message={message})")
 }
@@ -2320,7 +2316,7 @@ mod tests {
 
     #[test]
     fn report_os_echo_sites_silence_non_utf8() {
-        // Mojo raises escaping these values and exits 1 with no
+        // These values cannot be echoed: exit 1 with no
         // output; ASCII twins keep their exact messages.
         for words in [
             vec![b"--format".as_slice(), b"\xff".as_slice()],
@@ -2368,7 +2364,7 @@ mod tests {
     #[test]
     fn report_os_limits_parse_bytes() {
         // The decimal grammar never echoes, so non-UTF-8 fails
-        // exactly like ASCII garbage (live Mojo parity).
+        // exactly like ASCII garbage.
         for flag in [
             b"--max-line-bytes".as_slice(),
             b"--max-session-bytes".as_slice(),
@@ -2432,7 +2428,7 @@ mod tests {
 
     #[test]
     fn report_os_empty_positional_overwrites() {
-        // Mojo keys its positional rule on `dir != ""`, so an
+        // An
         // empty word never claims the directory: a later word
         // still takes it, and a lone empty word reads as missing.
         for words in [
@@ -2737,7 +2733,7 @@ mod tests {
     #[test]
     fn oversize_failure_exits_invalid() {
         // The oversized-render branch delegates to report_failed,
-        // so a body past the cap exits 2 with the Mojo stderr
+        // so a body past the cap exits 2 with a stderr
         // line. The descriptor write is process-global, so the
         // write runs in a re-executed child: the parent only
         // checks the child's exit status and captured stderr,

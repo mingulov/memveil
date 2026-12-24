@@ -952,9 +952,8 @@ fn gen_completions_bash_functional() {
         complete(&["memveil", "report", "--for"], 2),
         vec!["--format".to_string()]
     );
-    // The top --allow-partial token is the one genuine
-    // adaptation vs the Mojo completion sets; pin it through
-    // the live completion table, not just file tokens.
+    // Pin the top --allow-partial token through the live
+    // completion table, not just file tokens.
     assert_eq!(
         complete(&["memveil", "top", "--allow"], 2),
         vec!["--allow-partial".to_string()]

@@ -917,10 +917,8 @@ fn join_causes(items: &[String]) -> String {
     items.join("; ")
 }
 
-/// Rollup helpers: the session-owned aggregation rule from
-/// the Mojo model, inlined here. The offline analysis engine
-/// reuses these (`pub(crate)`) instead of re-porting the rule,
-/// so producer and analyzer rollups cannot drift apart.
+/// Rollup helpers, shared with the offline analysis so that the
+/// recorder and the reader add up in one way.
 ///
 /// Bound one per-class cause list to the 512-char channel limit.
 ///

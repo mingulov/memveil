@@ -5,9 +5,7 @@
 Walks every file under the root except VCS metadata, build
 outputs, environments, and tool caches, recording per-file
 kind, mode, size, identity hash, and filesystem timestamps.
-Standard library only. (The admitted-inputs subset walk
-retired at the cutover with its Mojo-layout consumers; the
-layout-agnostic tree walk is the only entry point.)
+Standard library only.
 
 The digest covers path/kind/mode/size/hash only, so it compares
 across checkouts. compare() additionally checks mtimes/ctimes, so

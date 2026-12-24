@@ -418,9 +418,7 @@ pub fn verifier_tail(log: &[u8], truncated: bool) -> Vec<String> {
 /// Aya structural failures (relocation, object parse)
 /// carry neither errno nor verifier text, so an empty
 /// replay errno cannot mean the replay loaded: only this
-/// status says so. (The Mojo bridge attaches a numeric
-/// code to every failure, which is why its empty-errno
-/// inference holds there and cannot hold here.)
+/// status says so.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ReplayStatus {
     /// The replay object and its programs loaded.
@@ -1403,8 +1401,7 @@ mod tests {
         // badmap.o opens (right sections) but declares mv_counts
         // with 7 entries: static refusal naming the table, no
         // replay, on every privilege.
-        let path = repo_root().join("tests/fixtures/elf/badmap.o");
-        let elf = std::fs::read(&path).expect("read badmap.o fixture");
+        let elf = crate::platform::test_support::elf_fixture("badmap.o");
         let target = LoadTarget {
             kind: "attempt".to_string(),
             elf,

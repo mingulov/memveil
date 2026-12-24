@@ -1,31 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Aggregate-budget guard: shared collector startup evaluates the
-//! map-set aggregate formula from declared geometry before any
-//! loader call, and refuses over budget with zero loader runs.
+//! Aggregate-budget guard: collector startup sums the map sizes the
+//! selected loaders declare and refuses over 1 GiB before any loader runs.
 //!
-//! Declared charges come from the frozen per-channel geometry
-//! (ringbuf at byte size; array and hash at max entries times
-//! key plus value; per-CPU values times the live possible-CPU
-//! count) against the 1 GiB ceiling. The guard emits one
-//! bounded structured diagnostic line on stderr, synchronously
-//! pre-load, only under the explicit diagnostic mode
-//! (`MEMVEIL_BUDGET_DIAG=1`); the mode controls only the added
-//! diagnostic. Each selected loader emits its own bounded entry
-//! marker on the same channel at first allocation through the
-//! shared [`enter_loader`] wrapper, so fit timelines order the
-//! guard line before one marker per selected loader, and
-//! over-budget timelines carry the guard-refusal record with
-//! zero markers. Unit tests drive the same calls over a
-//! recording sink (the counting seam).
-
-use std::io::Write;
+//! Charges are the frozen map geometry: ring buffers at byte size, arrays
+//! and hashes at entries times key plus value, per-CPU values times the
+//! possible CPU count.
 
 /// 1 GiB aggregate ceiling in bytes.
 pub const BUDGET_CEILING_BYTES: u64 = 1073741824;
-/// Diagnostic mode variable: exactly `1` enables.
-pub const BUDGET_DIAG_ENV: &str = "MEMVEIL_BUDGET_DIAG";
-/// Diagnostic mode value.
-pub const BUDGET_DIAG_ON: &str = "1";
 /// Refusal code for an over-budget selection.
 pub const AGGREGATE_OVER_BUDGET: &str = "aggregate-over-budget";
 
@@ -53,7 +35,7 @@ pub enum BudgetLoader {
 }
 
 impl BudgetLoader {
-    /// Canonical loader id for the diagnostic line and markers.
+    /// Canonical loader id.
     pub fn id(self) -> &'static str {
         match self {
             BudgetLoader::Ordinary => "ordinary",
@@ -115,7 +97,7 @@ impl BudgetLoader {
     }
 }
 
-/// Canonical loader order for diagnostics.
+/// Canonical loader order.
 pub const LOADER_ORDER: [BudgetLoader; 9] = [
     BudgetLoader::Ordinary,
     BudgetLoader::Journal,
@@ -163,63 +145,6 @@ pub fn evaluate_budget(selected: &[BudgetLoader], cpus: u64) -> BudgetVerdict {
         loaders,
         cpus,
     }
-}
-
-/// Render one guard diagnostic line (no trailing newline).
-pub fn guard_line(verdict: &BudgetVerdict) -> String {
-    let loaders = verdict
-        .loaders
-        .iter()
-        .map(|loader| loader.id())
-        .collect::<Vec<_>>()
-        .join(",");
-    format!(
-        "budget verdict={} total={} ceiling={} loaders={} cpus={}",
-        if verdict.fit { "fit" } else { "over-budget" },
-        verdict.total,
-        verdict.ceiling,
-        loaders,
-        verdict.cpus,
-    )
-}
-
-/// Render one loader entry marker (no trailing newline).
-pub fn loader_marker(loader: BudgetLoader) -> String {
-    format!("loader-enter id={}", loader.id())
-}
-
-/// Emit the guard line to one sink, with a trailing newline.
-pub fn emit_guard(sink: &mut dyn Write, verdict: &BudgetVerdict) {
-    let _ = writeln!(sink, "{}", guard_line(verdict));
-}
-
-/// Emit one loader entry marker to one sink, with a trailing newline.
-pub fn emit_marker(sink: &mut dyn Write, loader: BudgetLoader) {
-    let _ = writeln!(sink, "{}", loader_marker(loader));
-}
-
-/// Enter one loader through the shared wrapper: the entry
-/// marker first (diagnostic mode only), then the body. The
-/// shipped binary passes the real loader bodies; the
-/// test-only harness passes stubs; unit tests pass a
-/// recording sink with stub bodies (the counting seam).
-pub fn enter_loader<T>(
-    loader: BudgetLoader,
-    sink: &mut dyn Write,
-    diagnostic: bool,
-    body: impl FnOnce() -> T,
-) -> T {
-    if diagnostic {
-        emit_marker(sink, loader);
-    }
-    body()
-}
-
-/// True when the diagnostic mode is armed: the variable set to
-/// exactly `1`. Any other value, including empty and unset,
-/// is off.
-pub fn diagnostic_mode() -> bool {
-    std::env::var(BUDGET_DIAG_ENV).as_deref() == Ok(BUDGET_DIAG_ON)
 }
 
 /// Parse one `possible`/`online` CPU list (`0-3,8-11`) into a count.
@@ -350,31 +275,6 @@ mod tests {
         let verdict = evaluate_budget(&[], 8);
         assert!(verdict.fit);
         assert_eq!(verdict.total, 0);
-        assert_eq!(
-            guard_line(&verdict),
-            "budget verdict=fit total=0 ceiling=1073741824 loaders= cpus=8"
-        );
-    }
-
-    #[test]
-    fn guard_line_renders_exact_fields() {
-        let verdict = evaluate_budget(
-            &[
-                BudgetLoader::Ordinary,
-                BudgetLoader::Journal,
-                BudgetLoader::Lifetimes,
-            ],
-            2,
-        );
-        assert_eq!(
-            guard_line(&verdict),
-            "budget verdict=fit total=96581308 ceiling=1073741824 \
-             loaders=ordinary,journal,lifetimes cpus=2"
-        );
-        assert_eq!(
-            loader_marker(BudgetLoader::Journal),
-            "loader-enter id=journal"
-        );
     }
 
     #[test]
@@ -385,57 +285,6 @@ mod tests {
         assert_eq!(parse_cpu_list(""), None);
         assert_eq!(parse_cpu_list("7-0"), None);
         assert_eq!(parse_cpu_list("bogus"), None);
-    }
-
-    #[test]
-    fn seam_orders_guard_before_markers() {
-        // The counting seam on the same calls the binary
-        // uses: guard line first, then one marker per
-        // selected loader in canonical order.
-        let verdict = evaluate_budget(
-            &[
-                BudgetLoader::Lifetimes,
-                BudgetLoader::Ordinary,
-                BudgetLoader::Journal,
-            ],
-            2,
-        );
-        let mut sink: Vec<u8> = Vec::new();
-        emit_guard(&mut sink, &verdict);
-        let mut entered = Vec::new();
-        for loader in verdict.loaders.clone() {
-            enter_loader(loader, &mut sink, true, || {
-                entered.push(loader);
-            });
-        }
-        assert_eq!(
-            entered,
-            vec![
-                BudgetLoader::Ordinary,
-                BudgetLoader::Journal,
-                BudgetLoader::Lifetimes
-            ]
-        );
-        let text = String::from_utf8(sink).expect("utf-8 timeline");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 4);
-        assert!(lines[0].starts_with("budget verdict=fit"));
-        assert_eq!(lines[1], "loader-enter id=ordinary");
-        assert_eq!(lines[2], "loader-enter id=journal");
-        assert_eq!(lines[3], "loader-enter id=lifetimes");
-    }
-
-    #[test]
-    fn diagnostic_off_emits_nothing() {
-        let verdict = evaluate_budget(&[BudgetLoader::Ordinary], 2);
-        let mut sink: Vec<u8> = Vec::new();
-        let mut entered = false;
-        enter_loader(BudgetLoader::Ordinary, &mut sink, false, || {
-            entered = true;
-        });
-        assert!(entered);
-        assert!(sink.is_empty(), "mode off writes no bytes");
-        assert!(verdict.fit);
     }
 
     #[test]

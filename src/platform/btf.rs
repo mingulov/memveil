@@ -2903,15 +2903,11 @@ mod tests {
         read_btf_func_sig, read_btf_maps, read_btf_maps_ring, read_object_map_bytes,
         resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
     };
-    use crate::platform::test_support::repo_root;
+    use crate::platform::test_support::{elf_fixture as elf, repo_root};
 
     fn fixture(rel: &str) -> Vec<u8> {
         let path = repo_root().join(rel);
         std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
-    }
-
-    fn elf(name: &str) -> Vec<u8> {
-        fixture(&format!("tests/fixtures/elf/{name}"))
     }
 
     fn btf(name: &str) -> Vec<u8> {
@@ -3256,9 +3252,6 @@ mod tests {
 
     #[test]
     fn btf_copy_fallback_declared() {
-        // Retargeted: the Mojo test reads the built copy object
-        // out of build/bpf/; the Rust port reads the checked-in
-        // copy fixture, which carries the same mv_copy_fb shape.
         let raw = elf("cp-ok.o");
         let fb = read_btf_copy_fb(&raw);
         assert!(fb.ok);
@@ -3427,8 +3420,6 @@ mod tests {
 
     #[test]
     fn object_map_bytes() {
-        // Ported from the prechecks suite, which owns these
-        // assertions in Mojo: the byte bounds are btf reads.
         // 8388608 ring + 6*8 counts + 1*24 offsets.
         let ok_raw = elf("ok.o");
         let ok = read_object_map_bytes(&ok_raw);

@@ -1901,7 +1901,7 @@ mod tests {
     }
 
     #[test]
-    fn error_renders_like_mojo() {
+    fn error_names_the_type_code_and_message() {
         let err = EvidenceError {
             code: E_ABSENT,
             message: "/x: absent".to_string(),

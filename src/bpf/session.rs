@@ -1248,11 +1248,8 @@ pub(crate) enum LoadStepError {
 
 /// Split one loader error into its failure parts. Shared by object
 /// loads ([`Session::load`], where a BTF failure's Display carries
-/// the full verifier log) and program loads: Mojo renders no
-/// BTF-specific shape (object failures there are errno plus clipped
-/// message plus replay tail), so both use the program-load tail —
-/// and the clipped chain message below is that clipped message
-/// for failures that carry no errno.
+/// the full verifier log) and program loads: both keep the program-load
+/// tail, and failures without an errno keep the clipped chain message.
 fn load_failed(error: &(dyn std::error::Error + 'static)) -> LoadFailure {
     LoadFailure {
         errno: errno_from_chain(error),

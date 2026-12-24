@@ -1,8 +1,6 @@
 build/
 dist/
 target/
-# Legacy pre-cutover Pixi environment litter (no pixi manifest remains).
-.pixi/
 __pycache__/
 *.o
 *.bpf.o
@@ -12,16 +10,10 @@ Module.symvers
 *.mod.c
 *.cmd
 modules.order
-# Committed test fixtures (elf/ and core/ regenerate from their
-# emit tools once a pinned post-cutover C regen story lands;
-# narrow object.o files are static stubs).
+# Committed test fixtures.
 !tests/fixtures/elf/*.o
 !tests/fixtures/narrow/*/*.o
 # CO-RE kind fixture, committed.
 !tests/fixtures/core/*.bpf.o
 # Direct eBPF-crate builds (the workspace build uses target/).
 crates/ebpf/target/
-# Journey fixture-prep outputs: records, stages, and
-# publication scratch (tool-owned; excluded from
-# checkout identity and refused when tracked).
-/.candidate-prep/

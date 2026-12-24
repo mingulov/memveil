@@ -350,8 +350,7 @@ def verify_bundle(bundle):
 def installed_file_path(name):
     """Installed destination of one bundle member.
 
-    Port of the Mojo packager's mapping (and the reverse of
-    the .rpm spec's source()): binary, BPF
+    The reverse of the .rpm spec's source(): binary, BPF
     inspection copies, profiles, docs plus worked examples,
     and every license/notice text each have exactly one FHS
     destination. Anything else fails closed.
@@ -418,9 +417,7 @@ def _refuse_alias_chain(root, rel):
 def verify_installed(root, manifest, live=False):
     """Every staged copy must equal the verified bundle bytes.
 
-    Port of the Mojo packager's installed check (minus the
-    canonical-runtime entry comparison, which has no Rust
-    equivalent): each MANIFEST files[] entry maps to exactly
+    Each MANIFEST files[] entry maps to exactly
     one staged path whose bytes must match, and the mapped
     prefixes must hold nothing beyond the mapped copies
     plus the generated copyright/changelog. Symlinks

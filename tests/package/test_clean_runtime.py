@@ -26,13 +26,6 @@ suite first); a missing tarball fails closed with the remedy.
 
 Requires strace on PATH for the syscall audit; fails
 otherwise (the audit is the proof, not an optional extra).
-
-Dropped from the Mojo-era file, with reasons: the pixi
-library hiding fixture (no pixi toolchain on Rust main; the
-no-pixi test pins its absence instead), the missing-bridge
-denial (no bridge discovery in the Rust package), the
-shipped-manuals check (man pages ship in the FHS packages
-only, covered by the Rust suites).
 """
 
 import hashlib

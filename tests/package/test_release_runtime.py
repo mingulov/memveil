@@ -16,12 +16,6 @@ Environment: MV_VALID_EMPTY (optional, defaults to the
 in-repo fixture). The behavioral tests use the newest tarball
 the packaging suites built (run the cargo package_tarball
 suite first); a missing tarball fails closed with the remedy.
-
-Dropped from the Mojo-era file, with reasons: the replaced
-bridge refusal (the Rust package has no dlopen bridge), the
-runpath_abspaths unit (tools/package is gone, and the
-program is static), and the pixi-lock
-provenance cross-check (no pixi lock on Rust main).
 """
 
 import hashlib

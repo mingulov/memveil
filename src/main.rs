@@ -87,19 +87,18 @@ enum Dispatch {
 /// Classify raw argv words without panicking on non-UTF-8 bytes.
 ///
 /// Linux passes arbitrary bytes, and `std::env::args()` panics on
-/// undecodable words. The dispatcher compares byte-wise like the Mojo
-/// original: an undecodable verb matches nothing and falls through to
+/// undecodable words. The dispatcher compares bytes: an undecodable verb matches nothing and falls through to
 /// usage (exit 2), while `version` ignores trailing words before any
 /// further decoding, undecodable ones included. `help` routes a
 /// second word naming a verb to that verb's usage and otherwise
 /// prints the top-level text, ignoring the rest. `report`
-/// and `doctor` take raw words and handle undecodable bytes the way
-/// Mojo does (open the raw path, silence an unrenderable echo);
+/// and `doctor` take raw words and handle undecodable bytes
+/// (open the raw path, silence an unrenderable echo);
 /// `top` replays raw words the same way but keeps live
 /// collection on text. Every other subcommand takes text, so a
 /// consumed word that cannot decode is a normal usage error
 /// (exit 2), never a panic.
-/// One exception, matching Mojo's per-verb pre-parse scan: when
+/// One exception: when
 /// any word is `--help` or `-h`, help wins over undecodable
 /// siblings and the verb runs (it prints help and returns before
 /// consuming any word), so undecodable words decode lossily for
@@ -134,9 +133,8 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
         return Dispatch::Help;
     }
     // `version` ignores trailing arguments and always prints the
-    // engine version (parity with the Mojo dispatcher, which takes
-    // the same branch before argument parsing): extra words after
-    // `memveil --version` are accepted, not an error.
+    // engine version: extra words after `memveil --version` are
+    // accepted, not an error.
     if verb == "version" || verb == "--version" {
         return Dispatch::Version;
     }
@@ -161,10 +159,8 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
         "record" | "top" => {}
         _ => return unknown(),
     }
-    // Mojo's per-verb entry scans every word for --help/-h before
-    // parsing, with a byte-wise comparison an undecodable sibling
-    // never trips. Detect that here, before UTF-8 decoding, and
-    // forward lossily: the verb prints help and returns before
+    // --help wins over an undecodable sibling. Detect it before
+    // UTF-8 decoding and forward lossily: the verb prints help and returns before
     // consuming any word, so the lossy words are never used.
     let help_wins = raw[1..]
         .iter()
@@ -175,7 +171,7 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
             Some(text) => rest.push(text.to_string()),
             None if help_wins => rest.push(arg.to_string_lossy().into_owned()),
             None if verb == "top" => {
-                // Replay opens the raw directory like Mojo; a live
+                // Replay opens the raw directory; a live
                 // run keeps text words and stays a usage error.
                 return Dispatch::RunOs {
                     verb: verb.to_string(),
@@ -340,7 +336,7 @@ mod tests {
 
     #[test]
     fn undecodable_verb_falls_through_to_usage() {
-        // Mojo compares argv byte-wise: a verb that matches nothing
+        // Verbs compare as bytes: a verb that matches nothing
         // prints usage and exits 2 instead of panicking.
         assert!(is_unknown(&os(&[b"\xff"])));
         assert!(is_unknown(&os(&[b"rep\xffrt"])));
@@ -382,7 +378,7 @@ mod tests {
 
     #[test]
     fn version_ignores_trailing_words_before_decoding() {
-        // Parity with the Mojo dispatcher: words after `version`
+        // Words after `version`
         // are accepted, never decoded, so even non-UTF-8 bytes
         // print the engine version instead of panicking.
         for verb in [b"version".as_slice(), b"--version"] {
@@ -417,9 +413,7 @@ mod tests {
 
     #[test]
     fn help_wins_over_undecodable_siblings() {
-        // Mojo's per-verb entry scans every word for --help/-h
-        // before parsing with a byte-wise comparison, so an
-        // undecodable sibling never blocks help: both text
+        // An undecodable sibling never blocks help: both text
         // verbs forward and print help (exit 0) instead of
         // failing usage (exit 2). The flag keeps its bytes and
         // position does not matter.
@@ -446,7 +440,7 @@ mod tests {
 
     #[test]
     fn report_and_doctor_forward_raw_words() {
-        // Byte-wise verbs handle undecodable bytes the Mojo way,
+        // Byte-wise verbs handle undecodable bytes themselves,
         // so dispatch forwards raw words, undecodable ones included.
         for verb in [b"report".as_slice(), b"doctor"] {
             match dispatch(&os(&[verb, b"\xff", b"--flag"])) {
@@ -468,8 +462,8 @@ mod tests {
 
     #[test]
     fn top_forwards_raw_words_for_replay() {
-        // An undecodable top word replays through raw bytes like
-        // Mojo; all-UTF-8 words keep the text path (see below),
+        // An undecodable top word replays through raw bytes;
+        // all-UTF-8 words keep the text path (see below),
         // and --help still wins over undecodable siblings.
         for shape in [
             vec![b"top".as_slice(), b"\xff"],

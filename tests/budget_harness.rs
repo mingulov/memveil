@@ -5,8 +5,7 @@
 //! substituted charges and stub loader bodies (no BPF loads, so the
 //! rows run offline): over budget refuses with the guard-refusal
 //! record and zero loader markers; fit timelines order the guard
-//! line before one marker per selected loader. Fails to build until
-//! the harness target lands.
+//! line before one marker per selected loader.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -23,7 +22,6 @@ fn run(args: &[&str]) -> Output {
     Command::new(harness())
         .args(args)
         .current_dir(repo_root())
-        .env("MEMVEIL_BUDGET_DIAG", "1")
         .output()
         .expect("run harness")
 }
@@ -79,50 +77,6 @@ fn over_budget_refuses_without_loader_markers() {
         stderr.contains("code: aggregate-over-budget"),
         "stderr: {stderr}"
     );
-}
-
-#[test]
-fn diagnostic_mode_adds_only_its_lines() {
-    // Pinned pair: the mode controls only the added
-    // diagnostic. Same selection with the mode off behaves
-    // identically (exit, stdout) with silent stderr; with
-    // the mode on, stderr gains exactly the guard line and
-    // one marker per selected loader.
-    let args = ["--loaders", "ordinary,journal,lifetimes"];
-    let off = Command::new(harness())
-        .args(args)
-        .current_dir(repo_root())
-        .env_remove("MEMVEIL_BUDGET_DIAG")
-        .output()
-        .expect("run harness");
-    let on = Command::new(harness())
-        .args(args)
-        .current_dir(repo_root())
-        .env("MEMVEIL_BUDGET_DIAG", "1")
-        .output()
-        .expect("run harness");
-    assert_eq!(off.status.code(), Some(0));
-    assert_eq!(on.status.code(), Some(0));
-    assert_eq!(off.stdout, on.stdout);
-    assert!(String::from_utf8_lossy(&off.stderr).is_empty());
-    let on_stderr = String::from_utf8_lossy(&on.stderr).into_owned();
-    let lines: Vec<&str> = on_stderr.lines().collect();
-    assert_eq!(lines.len(), 4, "guard plus three markers");
-    assert!(lines[0].starts_with("budget verdict=fit"));
-    // Any other value, including empty, is off.
-    for value in ["0", "yes", ""] {
-        let out = Command::new(harness())
-            .args(args)
-            .current_dir(repo_root())
-            .env("MEMVEIL_BUDGET_DIAG", value)
-            .output()
-            .expect("run harness");
-        assert_eq!(out.status.code(), Some(0));
-        assert!(
-            String::from_utf8_lossy(&out.stderr).is_empty(),
-            "value {value:?} must stay silent"
-        );
-    }
 }
 
 #[test]

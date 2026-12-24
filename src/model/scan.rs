@@ -14,7 +14,7 @@
 //! failures (string escapes, booleans, integers, brackets, commas,
 //! colons, truncated input, excessive depth) name the enclosing schema
 //! object in `what`, keep the scanner message verbatim, and carry the
-//! cursor byte offset, so they render as the Mojo
+//! cursor byte offset, so they render as
 //! `ScanError(offset=..., message=...)`. Offsets step exactly like the
 //! scanner ported: a consumed offending byte reports the position
 //! behind the cursor (`pos - 1`), anything else reports the cursor
@@ -673,7 +673,7 @@ mod tests {
 
     #[test]
     fn integer_failures_are_bare_scan_errors() {
-        // Mojo raises bare ScanError(offset, message): the field
+        // Integer failures carry the offset only: the field
         // names the reading for the struct but never wraps.
         for (bad, offset) in [("", 0), ("-", 1), ("x", 0), ("-x", 1)] {
             let err = scan(bad).parse_int("observer.cpu").unwrap_err();

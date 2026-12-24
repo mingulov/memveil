@@ -16,8 +16,6 @@ pub(crate) mod journal_timing;
 pub mod json;
 pub mod markdown;
 mod observations;
-// The dispatch module keeps its Mojo source basename (`render.mojo`),
-// which collides with this directory module by design.
 #[allow(clippy::module_inception)]
 pub mod render;
 pub(crate) mod shared;

@@ -7,12 +7,11 @@
 //!
 //! [`ValidationError`] is the shared scalar-failure type for the whole
 //! model layer: later document parsers reuse it unchanged. Semantic
-//! failures render as the Mojo original
+//! failures render as
 //! (`ValidationError(what=..., message=...)`), and relabeling sites nest
-//! the inner rendering inside the new message, exactly as the Mojo
-//! `ValidationError(what, String(e))` chain does. Structural scanner
-//! failures carry the cursor byte offset and render as the Mojo scanner
-//! error (`ScanError(offset=..., message=...)`).
+//! the inner rendering inside the new message. Structural scanner
+//! failures carry the cursor byte offset and render as
+//! (`ScanError(offset=..., message=...)`).
 
 use std::fmt;
 
@@ -40,7 +39,7 @@ impl ValidationError {
     /// Build a structural scanner error at byte `offset`.
     ///
     /// `what` still names the enclosing schema object for diagnostics;
-    /// the rendering drops it, exactly like the Mojo original
+    /// the rendering drops it
     /// (`ScanError(offset=..., message=...)`).
     pub fn scan(offset: usize, what: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
@@ -313,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn error_display_matches_mojo_rendering() {
+    fn error_display_names_the_type_field_and_message() {
         let err = ValidationError::new("u64", "leading zero");
         assert_eq!(err.offset, None);
         assert_eq!(
@@ -323,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_error_renders_mojo_offset_form() {
+    fn scan_error_renders_the_offset() {
         let err = ValidationError::scan(1, "event", "expected byte 34");
         assert_eq!(err.offset, Some(1));
         assert_eq!(
