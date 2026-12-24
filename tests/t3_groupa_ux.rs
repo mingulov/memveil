@@ -79,12 +79,13 @@ fn t31_no_args_stderr_equals_help_stdout() {
 }
 
 #[test]
-fn t31_bogus_verb_stderr_equals_help_stdout() {
+fn t31_bogus_verb_is_named_before_the_help() {
     let bogus = run(&bin(), &["bogus-verb"]);
     assert_eq!(bogus.status.code(), Some(2));
     assert!(bogus.stdout.is_empty());
     let help = run(&bin(), &["--help"]);
-    assert_eq!(bogus.stderr, help.stdout);
+    let named = b"memveil: unknown command: bogus-verb\n";
+    assert_eq!(bogus.stderr, [&named[..], &help.stdout].concat());
 }
 
 #[test]
