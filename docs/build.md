@@ -146,7 +146,7 @@ runtime.
 No shared library ships: musl, libunwind and the Rust
 standard library are linked into the program from the
 pinned toolchain. See
-[third-party notices](../THIRD-PARTY-NOTICES.md).
+[third-party notices](https://github.com/mingulov/memveil/blob/main/THIRD-PARTY-NOTICES.md).
 
 ## Packages
 
@@ -156,7 +156,7 @@ tests/package/install_matrix.sh dist   # needs podman or docker
 ```
 
 The first command builds the program and writes all six
-files of a [release](../RELEASING.md) into the new directory
+files of a [release](https://github.com/mingulov/memveil/blob/main/RELEASING.md) into the new directory
 `dist`. It needs the target `x86_64-unknown-linux-musl` of the
 pinned Rust toolchain. One list in the script, `TREES`, says
 what the archive, the DEB and the RPM hold. They hold the same

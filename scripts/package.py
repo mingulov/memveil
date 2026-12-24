@@ -81,13 +81,13 @@ def cargo_env():
     """The pinned compiler, no flags of this person, no path of this machine."""
     env = {key: value for key, value in os.environ.items()
            if key not in ("RUSTUP_TOOLCHAIN", "RUSTFLAGS")}
-    home = env["HOME"]
+    home = env.get("HOME", "")
     # The last flag that fits wins. build.rs does the same.
     flags = ["--remap-path-prefix=%s=%s" % pair for pair in (
         (home, "/build-prefix"),
         (env.get("CARGO_HOME") or home + "/.cargo", "/build-cargo"),
         (env.get("RUSTUP_HOME") or home + "/.rustup", "/build-rustup"),
-        (ROOT, "/build-root"))]
+        (ROOT, "/build-root")) if pair[0]]
     return {**env, "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags)}
 
 
@@ -145,8 +145,9 @@ def check_runtime_notices(rust):
 def crates(manifest, package):
     """Every crate inside the program: name, version, licence, directory."""
     where = ("--locked", "--manifest-path", ROOT / manifest)
-    tree = run("cargo", "tree", *where, "-p", package, "--edges", "normal",
-               "--prefix", "none", "--format", "{p}", env=cargo_env())
+    tree = run("cargo", "tree", *where, "-p", package,
+               "--edges", "normal,no-proc-macro", "--prefix", "none",
+               "--format", "{p}", env=cargo_env())
     used = {tuple(line.split()[:2]) for line in tree.splitlines() if line}
     data = json.loads(run("cargo", "metadata", "--format-version", "1",
                           *where, env=cargo_env()))
@@ -160,7 +161,7 @@ def crates(manifest, package):
             raise SystemExit("package: %s is not from crates.io"
                              % entry["name"])
         found.append({"name": entry["name"], "version": entry["version"],
-                      "license": entry["license"],
+                      "license": entry["license"] or "NOASSERTION",
                       "dir": Path(entry["manifest_path"]).parent})
     return found
 
@@ -169,7 +170,7 @@ def licence_texts(found):
     """THIRD-PARTY-LICENSES.txt: each text once, with those that use it."""
     texts, aya = {}, []
     for path in sorted((ROOT / "packaging/runtime").iterdir()):
-        texts[path.read_text()] = ["the static runtime: " + path.name]
+        texts[path.read_text("utf-8")] = ["the static runtime: " + path.name]
     for crate in found:
         name = "%(name)s %(version)s" % crate
         files = sorted(path for path in crate["dir"].iterdir()
@@ -182,7 +183,8 @@ def licence_texts(found):
         if not files:
             raise SystemExit("package: %s has no licence text" % name)
         for path in files:
-            texts.setdefault(path.read_text(), []).append(name)
+            text = path.read_text("utf-8", "replace")
+            texts.setdefault(text, []).append(name)
     lines = ["Licences of the parts inside the program memveil.", "",
              "MemVeil itself: LICENSE, and LICENSES for its eBPF programs.",
              "", "The static runtime, from the Rust target %s:" % TARGET]
@@ -349,7 +351,9 @@ def sbom(version, build, found, files, epoch):
     package("memveil", "memveil", version,
             "GPL-3.0-or-later AND GPL-2.0-only",
             lambda ident: ("SPDXRef-DOCUMENT", "DESCRIBES", ident),
-            downloadLocation="git+%s@%s" % (PAGE, build["source_commit"]))
+            downloadLocation="git+%s@%s" % (PAGE, build["source_commit"])
+            if re.fullmatch("[0-9a-f]{40}", build["source_commit"])
+            else "NOASSERTION")
     for crate in found:
         name, number = crate["name"], crate["version"]
         package("crate-%s-%s" % (name, number), name, number,

@@ -88,8 +88,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          passed=$(gh api --jq .total_count \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&status=success&head_sha=$HEAD")
+          # A fork can have a branch `main` too, so no pull request counts.
+          passed=$(gh api \
+            --jq '[.workflow_runs[] | select(.event != "pull_request")] | length' \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&head_sha=$HEAD")
           if [ "$passed" -eq 0 ]; then
             echo "no green run of the workflow ci on main for $HEAD"
             exit 1

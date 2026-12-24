@@ -2945,7 +2945,8 @@ mod tests {
             profiles_dir(),
             "attempt-trace",
         );
-        let rep = assess_doctor(&opts);
+        let mut rep = assess_doctor(&opts);
+        rep.example = checkout_example();
         assert_eq!(rep.verdict, "unavailable");
         assert!(rep.has_profile);
         assert_eq!(rep.euid, 0);
@@ -2998,7 +2999,8 @@ mod tests {
             profiles_dir(),
             "attempt-trace",
         );
-        let rep = assess_doctor(&opts);
+        let mut rep = assess_doctor(&opts);
+        rep.example = checkout_example();
         assert_eq!(rep.verdict, "unavailable");
         assert!(rep.has_profile);
         let text = render_doctor_text2(&rep);

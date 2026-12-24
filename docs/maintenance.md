@@ -12,7 +12,7 @@ For the person who keeps MemVeil alive without changing its code.
 2. Merge the pull requests of Dependabot that are green.
 3. `tools/kernel-row --newest` names the newest kernel. If the tests do not
    have it: `tools/kernel-row v7.5 --numbers`, and a pull request.
-4. If something changed for users, release: [RELEASING.md](../RELEASING.md).
+4. If something changed for users, release: [RELEASING.md](https://github.com/mingulov/memveil/blob/main/RELEASING.md).
 
 ## One command for each change
 
@@ -48,5 +48,5 @@ The main compiler can move at any time. The rest belongs together:
 | `numbers` | Do not release. A number of the program is wrong on this kernel |
 | `install` | A distribution changed its image or its package tool. The files of the release may still be good: try one by hand |
 | `next-compiler` | Nothing now. Do not move the nightly past the last good one |
-| `release`: no green run of `ci` | Run `ci` on `main` again and wait for it |
-| `release`: another hash | [RELEASING.md](../RELEASING.md), operator order, step 3 |
+| `release`: no green run of `ci` | Run `ci` on `main`, wait for it, then run the failed job of `release` again |
+| `release`: another hash | [RELEASING.md](https://github.com/mingulov/memveil/blob/main/RELEASING.md), operator order, step 3 |
