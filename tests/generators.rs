@@ -841,30 +841,3 @@ fn gen_completions_zsh_syntax() {
     assert!(status.success(), "zsh parses the completion");
     let _ = std::fs::remove_dir_all(&dir);
 }
-
-fn staged_files(root: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut found = Vec::new();
-    let mut dirs = vec![root.to_path_buf()];
-    while let Some(dir) = dirs.pop() {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|err| panic!("{} reads: {err}", dir.display()))
-            .map(|entry| entry.expect("dir entry").path())
-            .collect();
-        entries.sort();
-        for path in entries {
-            if path.is_dir() {
-                dirs.push(path);
-            } else {
-                let name = path
-                    .strip_prefix(root)
-                    .expect("staged under root")
-                    .to_str()
-                    .expect("UTF-8 name")
-                    .to_string();
-                found.push((name, std::fs::read(&path).expect("staged file reads")));
-            }
-        }
-    }
-    found.sort();
-    found
-}

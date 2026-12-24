@@ -20,7 +20,8 @@ use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGB
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::resolve_btf_member;
-use crate::platform::live_hooks::{SET_MEMORY_HOOKS, check_live_hooks};
+use crate::platform::hooks;
+use crate::platform::live_hooks::check_live_hooks;
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
 use crate::platform::profiles::read_live_btf;
@@ -122,17 +123,12 @@ pub const LT_OVERFLOW_OVERLAP_BIT: u32 = 15;
 
 /// Attach specs in attach order (the frozen `attach` list).
 pub fn lifetimes_attach_specs() -> Vec<AttachSpec> {
-    crate::bpf::attach::lifetimes_specs()
+    hooks::specs(hooks::LIFETIMES.hooks)
 }
 
 /// The optional program that names the caller of a share.
 fn name_spec() -> AttachSpec {
-    AttachSpec::new(
-        "mv_lt_dec_name",
-        AttachKind::FEntry,
-        "set_memory_decrypted",
-        "",
-    )
+    hooks::LIFETIMES.optional[0].spec()
 }
 
 /// Stands for a frame whose text was cut; no name looks like it.
@@ -537,7 +533,7 @@ pub fn lifetimes_preflight(root: &str) -> PreflightVerdict {
         birth_offset: 0,
         reason,
     };
-    if let Err(reason) = check_live_hooks(root, &SET_MEMORY_HOOKS) {
+    if let Err(reason) = check_live_hooks(root, hooks::LIFETIMES.hooks) {
         return refused(format!("lifetimes hooks not usable: {reason}"));
     }
     let reader = match open_evidence_reader(root) {

@@ -7,27 +7,13 @@
 
 use crate::platform::artifact_files::join_root;
 use crate::platform::btf::read_btf_func_sig;
+use crate::platform::hooks::Hook;
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::profiles::{MAX_KALLSYMS_BYTES, frozen_sig_matches};
 use crate::platform::reader::read_host_file;
 
-/// One traced function with the signature its probe was written for.
-pub type LiveHook = (&'static str, &'static str);
-
-/// The conversion wrappers the lifetimes probe traces.
-pub const SET_MEMORY_HOOKS: [LiveHook; 2] = [
-    (
-        "set_memory_decrypted",
-        "int set_memory_decrypted(unsigned long addr, int numpages)",
-    ),
-    (
-        "set_memory_encrypted",
-        "int set_memory_encrypted(unsigned long addr, int numpages)",
-    ),
-];
-
 /// Check every hook under `root`; the error names the first thing missing.
-pub fn check_live_hooks(root: &str, hooks: &[LiveHook]) -> Result<(), String> {
+pub fn check_live_hooks(root: &str, hooks: &[Hook]) -> Result<(), String> {
     let btf = read_host_file(
         &join_root(root, "/sys/kernel/btf/vmlinux"),
         "btf",
@@ -44,13 +30,18 @@ pub fn check_live_hooks(root: &str, hooks: &[LiveHook]) -> Result<(), String> {
 }
 
 /// The decision over evidence already read.
-pub fn check_hooks(btf: &[u8], symbols: &str, hooks: &[LiveHook]) -> Result<(), String> {
-    for (function, signature) in hooks {
+pub fn check_hooks(btf: &[u8], symbols: &str, hooks: &[Hook]) -> Result<(), String> {
+    for hook in hooks {
+        let function = hook.target.name;
         let live = read_btf_func_sig(btf, function);
         if !live.ok {
             return Err(format!("{function}: {}", live.message));
         }
-        if !frozen_sig_matches(&live, signature, function) {
+        let known = hook.target.signatures;
+        if !known
+            .iter()
+            .any(|sig| frozen_sig_matches(&live, sig, function))
+        {
             return Err(format!(
                 "{function}: this kernel declares other arguments or another return type than \
                  the probe reads"
@@ -96,6 +87,7 @@ fn check_symbol(symbols: &str, function: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::hooks::LIFETIMES;
 
     const ONE: &str = "0 T set_memory_decrypted\n0 t set_memory_decrypted.cold\n\
                        0 T __pfx_set_memory_decrypted\n0 r __ksymtab_set_memory_decrypted\n\
@@ -166,7 +158,7 @@ mod tests {
     fn hooks_are_judged_by_signature() {
         let names = ["set_memory_decrypted", "set_memory_encrypted"];
         let symbols = "0 T set_memory_decrypted\n0 T set_memory_encrypted\n";
-        let check = |btf: &[u8]| check_hooks(btf, symbols, &SET_MEMORY_HOOKS);
+        let check = |btf: &[u8]| check_hooks(btf, symbols, LIFETIMES.hooks);
         assert_eq!(check(&btf(&names, false)), Ok(()));
         let other = check(&btf(&names, true)).expect_err("other arguments");
         let words = "other arguments or another return type";
@@ -177,12 +169,7 @@ mod tests {
 
     #[test]
     fn broken_btf_refuses_by_name() {
-        let got = check_hooks(
-            &[0x42; 256],
-            ONE,
-            &[("set_memory_decrypted", "int set_memory_decrypted(void)")],
-        )
-        .expect_err("broken BTF");
+        let got = check_hooks(&[0x42; 256], ONE, LIFETIMES.hooks).expect_err("broken BTF");
         assert!(got.starts_with("set_memory_decrypted: "), "{got}");
     }
 }
