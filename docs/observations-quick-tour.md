@@ -20,7 +20,7 @@ Run both commands from the unpacked bundle.
 ```
 
 Look for the interval around 26 to 27 seconds. Both pool readings show
-0 bytes in use, and 182 copies lie between them: the pool was busy and
+0 bytes in use, and 190 copies lie between them: the pool was busy and
 empty again before the next sample. These records describe activity
 across the capture. They do not identify a pool or device.
 
@@ -31,19 +31,19 @@ For a machine-readable breakdown, run the following command and look at
 ./bin/memveil activity examples/lifecycle-copy --bins 16 --format json
 ```
 
-| Measurement | Full capture (60.20 s) | Eighth interval (3.76 s) |
+| Measurement | Full capture (60.21 s) | Eighth interval (3.76 s) |
 | --- | ---: | ---: |
-| Bounce attempts | 168 | 85 |
-| Bytes requested | 688,128 | 348,160 |
-| CPU copies | 268 | 170 |
-| Bytes copied into bounce buffers | 688,128 | 348,160 |
-| Bytes copied back to original buffers | 409,600 | 348,160 |
+| Bounce attempts | 168 | 66 |
+| Bytes requested | 688,128 | 270,336 |
+| CPU copies | 268 | 132 |
+| Bytes copied into bounce buffers | 688,128 | 270,336 |
+| Bytes copied back to original buffers | 409,600 | 270,336 |
 
 `map_level` says what `map_successes` and `map_failures` count: `bounce`
 for bounce-pool allocations, `dma-api` for DMA API calls, or `null` when
 the recording has no mapping result.
 
-The eighth interval holds 85 of the 100 disk reads of 4 KiB. Each read cost two
+The eighth interval holds 66 of the 100 disk reads of 4 KiB. Each read cost two
 copies, one in each direction. The CPU copied **1,097,728 bytes** in
 total. Adding both directions measures copying work. It does not tell
 you how many distinct bytes left the guest. The capture is verified but

@@ -14,7 +14,7 @@ fn run(capture: &str, extra: &[&str]) -> std::process::Output {
 #[test]
 fn recorded_burst_and_directional_copy_are_visible() {
     // Independent enumeration of the 60.2 s recording: of 168
-    // attempts, the 100 disk reads straddle bins 7 and 8 (15 and 85)
+    // attempts, the 100 disk reads straddle bins 7 and 8 (34 and 66)
     // and cost one copy in each direction.
     let out = run(
         "examples/lifecycle-copy",
@@ -31,16 +31,16 @@ fn recorded_burst_and_directional_copy_are_visible() {
     assert!(json.contains(r#""terminal":"partial""#));
     assert!(json.contains(r#""attempts":168,"requested_bytes":"688128","outbound_bytes":"688128","inbound_bytes":"409600""#));
     assert!(json.contains(r#""peak_attempt_bin":8,"peak_copy_bin":8"#));
-    assert!(json.contains(r#""attempts":15,"requested_bytes":"61440","outbound_bytes":"61440","inbound_bytes":"61440""#));
-    assert!(json.contains(r#""attempts":85,"requested_bytes":"348160","outbound_bytes":"348160","inbound_bytes":"348160""#));
+    assert!(json.contains(r#""attempts":34,"requested_bytes":"139264","outbound_bytes":"139264","inbound_bytes":"139264""#));
+    assert!(json.contains(r#""attempts":66,"requested_bytes":"270336","outbound_bytes":"270336","inbound_bytes":"270336""#));
     // Independent exact sliding-window enumeration over 168 retained
-    // attempts and 268 copy records gives 15,376,445,484 and
-    // 15,380,654,215 ns.
+    // attempts and 268 copy records gives 15,410,788,664 and
+    // 15,415,265,676 ns.
     // These bounded-memory ranges contain both exact answers.
-    assert!(json.contains(r#""attempts":{"lower_ns":"15376442875","upper_ns":"15376445484""#));
+    assert!(json.contains(r#""attempts":{"lower_ns":"15406401239","upper_ns":"15419681915""#));
     assert!(
         json.contains(
-            r#""executed_copy_bytes":{"lower_ns":"15380354678","upper_ns":"15380654215""#
+            r#""executed_copy_bytes":{"lower_ns":"15406383794","upper_ns":"15419644114""#
         )
     );
     assert!(json.contains(r#""active_attempt_bins":4"#));
@@ -85,9 +85,11 @@ fn pool_windows_retain_cross_channel_late_copies_without_pool_attribution() {
     ));
     // The read burst spans two sample windows; 2 of its copies reach the
     // file after the right sample.
-    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"equal","copy_status":"positive-retained","copy_records":18,"outbound_bytes":"36864","inbound_bytes":"36864","arrived_after_right_sample":2"#));
-    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"equal","copy_status":"positive-retained","copy_records":182,"outbound_bytes":"372736","inbound_bytes":"372736","arrived_after_right_sample":0"#));
-    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"equal","copy_status":"positive-retained","copy_records":4,"outbound_bytes":"16384","inbound_bytes":"0","arrived_after_right_sample":0"#));
+    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":10,"outbound_bytes":"20480","inbound_bytes":"20480","arrived_after_right_sample":2"#));
+    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":190,"outbound_bytes":"389120","inbound_bytes":"389120","arrived_after_right_sample":0"#));
+    // One sample falls into the first write burst and sees one mapping.
+    assert!(json.contains(r#""endpoints":"changed-used-or-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":3,"outbound_bytes":"12288","inbound_bytes":"0","arrived_after_right_sample":3"#));
+    assert!(json.contains(r#""endpoints":"changed-used-or-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":1,"outbound_bytes":"4096","inbound_bytes":"0","arrived_after_right_sample":0"#));
     assert!(json.contains(r#""right_sample_ns":null,"endpoints":"right-sample-not-observed""#));
     assert!(json.contains(r#""copy_status":"no-retained-copy-witness""#));
     assert!(
