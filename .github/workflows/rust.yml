@@ -329,8 +329,9 @@ jobs:
     if: github.event.action != 'closed'
     needs: rust-test
     runs-on: ubuntu-26.04
-    # Room for a second run of a kernel that skipped a probe.
-    timeout-minutes: 30
+    # Room for two kernels and a second run of one, each at the limit of
+    # tools/vm-numbers without KVM. With KVM a hang ends after 6 minutes.
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:

@@ -699,10 +699,19 @@ READY = ("ready", "ready-other-user", "ready-rights-only")
 SOURCES = ("attempt-trace", "mapping-lifecycle", "copy-actual")
 
 
+# Here `doctor` runs only with --load-check: without it, it says nothing new.
+LOAD_ONLY = ("ready-other-user", "ready-rights-only", "no-ftrace")
+
+
+def ways(name):
+    """How `doctor` is asked in this case."""
+    return ("load",) if name in LOAD_ONLY else ("passive", "load")
+
+
 def asked(out, name, verdict, code, codes):
     """Failures of `doctor`, with and without --load-check."""
     fails = []
-    for way in ("passive", "load"):
+    for way in ways(name):
         doc = read_json(out, "doctor-%s-%s.json" % (name, way))
         found = {c["id"]: c["reason_code"] for c in doc["capabilities"]}
         want = dict(zip(SOURCES, codes))

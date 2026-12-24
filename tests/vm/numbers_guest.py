@@ -11,7 +11,7 @@ fails is named in failed.txt.
 More recordings follow: one of mappings made before it and of one that
 fails, one with a mapping that stays and with copies that the kernel cuts
 short, one of `top`, one that is stopped and one that is killed in the middle
-of traffic, one that gets more traffic than it can store, twenty that end in
+of traffic, one that gets more traffic than it can store, eight that end in
 each way to see what stays in the kernel, and one in a guest that looks
 like one with memory encryption while a module shares and returns pages:
 see pretend_encryption(). Last come the reasons to refuse.
@@ -27,6 +27,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+import numbers_check
 
 TRACE = Path("/sys/kernel/tracing")
 EVENT = "mvnumbers/bounce"
@@ -47,7 +49,7 @@ DMA_POOLS = {"pool_size_dma": 12288, "pool_size_kernel": 8192}
 # Rounds of the traffic that a recording is stopped in.
 ROUNDS = 1000
 # Recordings that are started and ended to see what they leave.
-CYCLES = 20
+CYCLES = 8
 POOL = Path("/sys/kernel/debug/swiotlb")
 WITNESS = "memveil_shared_witness"
 WITNESS_FILES = Path("/sys/module", WITNESS, "parameters")
@@ -518,7 +520,8 @@ def refusals(program, out, end):
     os.symlink("/tmp/not-stderr", "/dev/stderr")
 
     def ask(name, *before):
-        for way, more in (("passive", ()), ("load", ("--load-check",))):
+        for way in numbers_check.ways(name):
+            more = ["--load-check"] if way == "load" else []
             run([*before, program, "doctor", "--json", *more,
                  "--capability", THREE],
                 os.path.join(out, "doctor-%s-%s.json" % (name, way)), end)

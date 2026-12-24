@@ -238,7 +238,7 @@ def _ended(name):
 def _doctor(name, verdict, codes):
     """What `doctor` says, without and with --load-check."""
     files = {}
-    for way in ("passive", "load"):
+    for way in nc.ways(name):
         said = codes
         if way == "passive":
             said = [nc.PASSIVE_CODES.get(code, code) for code in codes]
@@ -906,8 +906,8 @@ def test_a_wrong_exit_code_of_a_cycle_fails(run, kind):
                          nc.CYCLE_ENDS[kind], "71: why")
 
 
-@pytest.mark.parametrize("way", ["passive", "load"])
-@pytest.mark.parametrize("name", [*nc.READY, *nc.REASONS])
+@pytest.mark.parametrize("name,way", [
+    (name, way) for name in (*nc.READY, *nc.REASONS) for way in nc.ways(name)])
 def test_a_wrong_answer_of_doctor_fails(run, name, way):
     path = run / ("doctor-%s-%s.json" % (name, way))
     right = json.loads(path.read_text())
