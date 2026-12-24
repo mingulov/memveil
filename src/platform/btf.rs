@@ -2272,30 +2272,6 @@ pub fn btf_funcs_present(data: &[u8], names: &[&str]) -> Option<Vec<bool>> {
     Some(present)
 }
 
-/// One BTF struct member read (offsets valid iff ok).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BtfMember {
-    /// True when the member resolved to a plain extent.
-    pub ok: bool,
-    /// Refusal detail; empty on success.
-    pub message: String,
-    /// Bit offset of the member.
-    pub bit_offset: i64,
-    /// Bit width of the member type.
-    pub bit_size: i64,
-}
-
-impl BtfMember {
-    fn new() -> Self {
-        Self {
-            ok: false,
-            message: String::new(),
-            bit_offset: 0,
-            bit_size: 0,
-        }
-    }
-}
-
 /// One decoded member offset word.
 struct MemberPos {
     bit_offset: i64,
@@ -2319,107 +2295,6 @@ fn member_pos(word: i64, kflag: i64) -> MemberPos {
             bitfield_size: 0,
         }
     }
-}
-
-/// Find STRUCT struct_name's member field_name in a raw BTF blob.
-///
-/// The blob is a header-at-zero BTF image such as
-/// /sys/kernel/btf/vmlinux. The member's bit offset comes
-/// straight from its record; its bit size is the member
-/// type's byte width times eight, resolved through
-/// typedefs and modifiers (pointers are 8 bytes, integers
-/// use their size field). Anything else refuses with the
-/// exact cause.
-pub fn read_btf_member(data: &[u8], struct_name: &str, field_name: &str) -> BtfMember {
-    let mut out = BtfMember::new();
-    let walk = walk_btf(data, 0, data.len() as i64);
-    if !walk.ok {
-        out.message = walk.message.clone();
-        return out;
-    }
-    let mut found: i64 = -1;
-    for i in 0..walk.offsets.len() {
-        if walk.kinds[i] != 4 {
-            continue;
-        }
-        let Some(text) = walk.type_name(data, i) else {
-            out.message = "BTF strings corrupt".to_string();
-            return out;
-        };
-        if text == struct_name {
-            if found >= 0 {
-                out.message = format!("duplicate struct {struct_name}");
-                return out;
-            }
-            found = i as i64;
-        }
-    }
-    if found < 0 {
-        out.message = format!("struct {struct_name} not found");
-        return out;
-    }
-    let base = walk.offsets[found as usize];
-    let mut member_tid: i64 = -1;
-    let mut member_off = 0;
-    let mut member_found = false;
-    for m in 0..walk.vlens[found as usize] {
-        let name_off = u32le(data, base + 12 + m * 12);
-        let Some(text) = table_text(data, walk.str_base, walk.str_end, name_off) else {
-            out.message = "BTF strings corrupt".to_string();
-            return out;
-        };
-        if text == field_name {
-            member_tid = u32le(data, base + 12 + m * 12 + 4);
-            member_off = u32le(data, base + 12 + m * 12 + 8);
-            member_found = true;
-            break;
-        }
-    }
-    if !member_found {
-        out.message = format!("member {field_name} not found in {struct_name}");
-        return out;
-    }
-    let pos = member_pos(member_off, walk.kflags[found as usize]);
-    if pos.bitfield_size != 0 {
-        out.message = format!("bitfield member {struct_name}.{field_name} unsupported");
-        return out;
-    }
-    let mut size_bytes: i64 = -1;
-    let mut cur = member_tid;
-    for _ in 0..MAX_SPELL_DEPTH {
-        if !walk.rec_valid(cur) {
-            out.message = "type id out of range".to_string();
-            return out;
-        }
-        let kind = walk.kinds[(cur - 1) as usize];
-        if kind == 2 {
-            size_bytes = 8;
-            break;
-        }
-        if kind == 1 {
-            size_bytes = walk.sizes[(cur - 1) as usize];
-            let enc = u32le(data, walk.offsets[(cur - 1) as usize] + 12) & 0xFF;
-            if enc != size_bytes * 8 || pos.bit_offset % 8 != 0 {
-                out.message = format!("bitfield member {struct_name}.{field_name} unsupported");
-                return out;
-            }
-            break;
-        }
-        if kind != 8 && kind != 9 && kind != 10 && kind != 11 && kind != 18 {
-            out.message = format!("unsupported member type kind {kind}");
-            return out;
-        }
-        cur = walk.sizes[(cur - 1) as usize];
-    }
-    if size_bytes < 0 {
-        out.message = "type graph too deep".to_string();
-        return out;
-    }
-    out.ok = true;
-    out.message = String::new();
-    out.bit_offset = pos.bit_offset;
-    out.bit_size = size_bytes * 8;
-    out
 }
 
 /// One resolved member type: kind word plus bit width.
@@ -3024,12 +2899,10 @@ pub fn resolve_member(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_KERNEL_BTF_BYTES, check_btf_health, classify_btf_message, read_btf_copy_fb,
-        read_btf_func_proto, read_btf_func_sig, read_btf_maps, read_btf_maps_ring, read_btf_member,
-        read_object_map_bytes, resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
+        check_btf_health, classify_btf_message, read_btf_copy_fb, read_btf_func_proto,
+        read_btf_func_sig, read_btf_maps, read_btf_maps_ring, read_object_map_bytes,
+        resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
     };
-    use crate::platform::evidence::evidence_btf_cap;
-    use crate::platform::narrow::{MAX_NARROW_BTF_BYTES, verify_object_program};
     use crate::platform::test_support::repo_root;
 
     fn fixture(rel: &str) -> Vec<u8> {
@@ -3382,61 +3255,6 @@ mod tests {
     }
 
     #[test]
-    fn btf_member_pool() {
-        let raw = btf("swiotlb-live.bin");
-        let s = read_btf_member(&raw, "io_tlb_pool", "start");
-        assert!(s.ok);
-        assert_eq!(s.message, "");
-        assert_eq!(s.bit_offset, 0);
-        assert_eq!(s.bit_size, 64);
-        let n = read_btf_member(&raw, "io_tlb_pool", "nslabs");
-        assert!(n.ok);
-        assert_eq!(n.bit_offset, 192);
-        assert_eq!(n.bit_size, 64);
-        let q = read_btf_member(&raw, "io_tlb_pool", "slots");
-        assert!(q.ok);
-        assert_eq!(q.bit_offset, 448);
-        assert_eq!(q.bit_size, 64);
-    }
-
-    #[test]
-    fn btf_member_slot() {
-        let raw = btf("swiotlb-live.bin");
-        let o = read_btf_member(&raw, "io_tlb_slot", "orig_addr");
-        assert!(o.ok);
-        assert_eq!(o.bit_offset, 0);
-        assert_eq!(o.bit_size, 64);
-        let a = read_btf_member(&raw, "io_tlb_slot", "alloc_size");
-        assert!(a.ok);
-        assert_eq!(a.bit_offset, 64);
-        assert_eq!(a.bit_size, 64);
-    }
-
-    #[test]
-    fn btf_member_device() {
-        let raw = btf("swiotlb-live.bin");
-        let m = read_btf_member(&raw, "device_dma_parameters", "min_align_mask");
-        assert!(m.ok);
-        assert_eq!(m.bit_offset, 32);
-        assert_eq!(m.bit_size, 32);
-        let d = read_btf_member(&raw, "device", "dma_parms");
-        assert!(d.ok);
-        assert_eq!(d.bit_offset, 5056);
-        assert_eq!(d.bit_size, 64);
-    }
-
-    #[test]
-    fn btf_member_not_found() {
-        let raw = btf("swiotlb-live.bin");
-        let s = read_btf_member(&raw, "no_such_struct", "start");
-        assert!(!s.ok);
-        assert_eq!(s.message, "struct no_such_struct not found");
-        let m = read_btf_member(&raw, "io_tlb_pool", "no_such_field");
-        assert!(!m.ok);
-        assert_eq!(m.message, "member no_such_field not found in io_tlb_pool");
-    }
-
-    #[test]
     fn btf_copy_fallback_declared() {
         // Retargeted: the Mojo test reads the built copy object
         // out of build/bpf/; the Rust port reads the checked-in
@@ -3445,10 +3263,6 @@ mod tests {
         let fb = read_btf_copy_fb(&raw);
         assert!(fb.ok);
         assert_eq!(fb.message, "");
-        let e = verify_object_program(&raw, "mv_bounce", "fentry/");
-        assert!(e.ok);
-        let x = verify_object_program(&raw, "mv_bounce_exit", "fexit/");
-        assert!(x.ok);
     }
 
     #[test]
@@ -3533,17 +3347,6 @@ mod tests {
     }
 
     #[test]
-    fn member_legacy_refuses_bitfield() {
-        let raw = btf("members.bin");
-        let v = read_btf_member(&raw, "mvt_dev", "offline_disabled");
-        assert!(!v.ok);
-        assert_eq!(
-            v.message,
-            "bitfield member mvt_dev.offline_disabled unsupported"
-        );
-    }
-
-    #[test]
     fn member_dag_fast() {
         // Shared anonymous subtypes fan the search out 2**32
         // and 8**12 paths; memoization answers in milliseconds.
@@ -3595,13 +3398,6 @@ mod tests {
         assert!(!m.ok);
         assert_eq!(m.code, "btf-malformed");
         assert_eq!(m.message, "bad BTF header");
-    }
-
-    #[test]
-    fn btf_cap_single() {
-        assert_eq!(MAX_KERNEL_BTF_BYTES, 67_108_864);
-        assert_eq!(MAX_NARROW_BTF_BYTES, MAX_KERNEL_BTF_BYTES);
-        assert_eq!(evidence_btf_cap(), MAX_KERNEL_BTF_BYTES);
     }
 
     #[test]

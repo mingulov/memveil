@@ -2504,7 +2504,7 @@ mod tests {
         w.append(&line(0x41, 100)).expect("append");
         w.checkpoint(b"one").expect("ckpt1");
         let mut reader = RecoveryFiles::new();
-        let err = reader.open(target.to_str().unwrap()).unwrap_err();
+        let err = reader.open_os(target.as_os_str()).unwrap_err();
         assert_eq!(err.message, "active writer or unavailable capture lock");
         std::fs::rename(
             target.join("checkpoint.json"),

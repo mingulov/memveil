@@ -6,7 +6,7 @@
 //! hands its span back for the caller to resume, `EINTR` retries,
 //! `EAGAIN` yields to the caller, EOF sticks, and a total visit bound plus
 //! an optional deadline cut the scan short with an explicit outcome
-//! instead of silent truncation. Cancel refuses further reads; close is
+//! instead of silent truncation. Close is
 //! idempotent; drop closes exactly once.
 //!
 //! The module is transport only: it knows bytes, fds, and bounds, and
@@ -16,12 +16,9 @@
 //! clock or source they choose.
 
 use std::os::unix::io::RawFd;
-use std::path::Path;
 
 /// I/O failure opening or reading the source.
 pub const ITER_IO: u32 = 1;
-/// The iterator was cancelled; reads refuse.
-pub const ITER_CANCELLED: u32 = 2;
 /// The iterator is closed; reads refuse.
 pub const ITER_CLOSED: u32 = 3;
 
@@ -106,7 +103,7 @@ fn last_errno() -> i32 {
 
 /// One owned iterator fd with total visit and deadline bounds.
 ///
-/// The handle owns the fd from `open`/`from_fd` until `close` or drop.
+/// The handle owns the fd from `from_fd` until `close` or drop.
 /// Reads append raw bytes to a caller buffer; bound hits surface as
 /// [`IterOutcome::VisitBound`]/[`IterOutcome::Deadline`] with the partial
 /// span intact.
@@ -116,39 +113,10 @@ pub struct FdIterator {
     visited: u64,
     max_visit: u64,
     deadline_ns: Option<u64>,
-    cancelled: bool,
     eof: bool,
 }
 
 impl FdIterator {
-    /// Open `path` read-only with close-on-exec set atomically.
-    pub fn open(path: &Path, nonblocking: bool) -> Result<Self, IterError> {
-        use std::os::unix::ffi::OsStrExt;
-        let bytes = path.as_os_str().as_bytes();
-        if bytes.contains(&0) {
-            return Err(IterError {
-                code: ITER_IO,
-                message: format!("cannot open iterator source (errno {})", libc::EINVAL),
-            });
-        }
-        let mut body = Vec::with_capacity(bytes.len() + 1);
-        body.extend_from_slice(bytes);
-        body.push(0);
-        let mut flags = libc::O_RDONLY | libc::O_CLOEXEC;
-        if nonblocking {
-            flags |= libc::O_NONBLOCK;
-        }
-        // SAFETY: NUL-terminated path; no mode needed for a read-only open.
-        let fd = unsafe { libc::open(body.as_ptr().cast::<libc::c_char>(), flags) };
-        if fd < 0 {
-            return Err(IterError {
-                code: ITER_IO,
-                message: format!("cannot open iterator source (errno {})", last_errno()),
-            });
-        }
-        Ok(Self::from_fd(fd))
-    }
-
     /// Take ownership of a live readable fd (a shim pipe end in tests).
     ///
     /// A negative fd marks the handle closed at once; no close runs.
@@ -158,7 +126,6 @@ impl FdIterator {
             visited: 0,
             max_visit: u64::MAX,
             deadline_ns: None,
-            cancelled: false,
             eof: false,
         }
     }
@@ -194,7 +161,7 @@ impl FdIterator {
     /// caller rests instead of spinning.
     ///
     /// On `Err`, bytes appended earlier in the same call stay in `out`
-    /// and count in [`FdIterator::visited`]; the handle stays usable
+    /// and count toward the visit bound; the handle stays usable
     /// and the next call reads again.
     pub fn read_into(
         &mut self,
@@ -206,12 +173,6 @@ impl FdIterator {
             return Err(IterError {
                 code: ITER_CLOSED,
                 message: "iterator is closed".to_string(),
-            });
-        }
-        if self.cancelled {
-            return Err(IterError {
-                code: ITER_CANCELLED,
-                message: "iterator is cancelled".to_string(),
             });
         }
         if self.eof {
@@ -324,11 +285,6 @@ impl FdIterator {
         }
     }
 
-    /// Refuse further reads; the fd stays owned until `close` or drop.
-    pub fn cancel(&mut self) {
-        self.cancelled = true;
-    }
-
     /// Close the owned fd exactly once; safe to repeat.
     pub fn close(&mut self) {
         if self.fd >= 0 {
@@ -338,21 +294,6 @@ impl FdIterator {
             }
             self.fd = -1;
         }
-    }
-
-    /// `true` once `close` has run (or a negative fd was adopted).
-    pub fn is_closed(&self) -> bool {
-        self.fd < 0
-    }
-
-    /// Total bytes moved across all calls.
-    pub fn visited(&self) -> u64 {
-        self.visited
-    }
-
-    /// The owned fd, borrowed; the caller must never close it.
-    pub fn raw_fd(&self) -> RawFd {
-        self.fd
     }
 }
 

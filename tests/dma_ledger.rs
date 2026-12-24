@@ -17,14 +17,23 @@ use memveil::capture::correlation::CorrelationRegistry;
 use memveil::capture::dma_ledger::{
     BounceAttempt, DM_CALLER_UNOBSERVED, DM_FACT_DMA_OPERATION, DM_FACT_QUEUE_TRANSITION,
     DM_FACT_QUEUE_USE_WINDOW, DM_HOOK_NAMES, DM_NAMESPACE_GPHYS, DM_OP_ALLOC, DM_OP_FREE,
-    DM_OP_MAP, DM_OP_UNMAP, DM_OUTCOME_ALLOCATED, DM_OUTCOME_FAILED, DM_OUTCOME_MAPPED,
-    DM_OUTCOME_RELEASED, DM_OUTCOME_UNMAPPED, DM_PATH_BOUNCED, DM_PATH_DIRECT, DM_PATH_UNKNOWN,
-    DM_QUEUE_CREATE, DM_QUEUE_RETIRE, DM_QUEUE_USE, DM_STATE_ACTIVE, DM_STATE_IDLE,
-    DM_STATE_PRE_EXISTING, DM_STATE_RETIRED, DM_USE_ADD, DM_USE_COMPLETE, DM_USE_KICK,
-    DM_USE_NOTIFY, DMA_MAX_LINES, OpCompletion, OpInput, QueueInput, QueueObservation,
-    admit_dma_hooks, link_attempts, resolve_dma_operations, resolve_dma_queues,
+    DM_OP_MAP, DM_OP_UNMAP, DM_PATH_BOUNCED, DM_PATH_DIRECT, DM_PATH_UNKNOWN, DM_QUEUE_CREATE,
+    DM_QUEUE_RETIRE, DM_QUEUE_USE, DM_STATE_ACTIVE, DM_STATE_IDLE, DM_STATE_PRE_EXISTING,
+    DM_STATE_RETIRED, DM_USE_ADD, DM_USE_COMPLETE, DM_USE_KICK, DM_USE_NOTIFY, DMA_JOIN_MAX_PAIRS,
+    DMA_MAX_LINES, OpCompletion, OpInput, QueueInput, QueueObservation, admit_dma_hooks,
+    link_attempts_bounded, resolve_dma_operations, resolve_dma_queues,
 };
 use memveil::model::event::Event;
+use memveil::model::exposure::ExposureFact;
+
+fn link_attempts(completions: &[OpCompletion], attempts: &[BounceAttempt]) -> Vec<Option<usize>> {
+    link_attempts_bounded(completions, attempts, DMA_JOIN_MAX_PAIRS).links
+}
+
+/// The path that a fact says: the last word of its direction.
+fn path(fact: &ExposureFact) -> &str {
+    fact.direction.rsplit('-').next().expect("a direction")
+}
 
 fn op(
     token: u64,
@@ -38,7 +47,6 @@ fn op(
     OpCompletion {
         epoch: 7,
         token,
-        dev_token: 3,
         kind,
         size_bytes: Ok(size_bytes),
         dir: 1,
@@ -47,7 +55,6 @@ fn op(
         entry_ns,
         exit_ns,
         result,
-        seq: ordinal,
         ordinal,
     }
 }
@@ -98,7 +105,6 @@ fn queue(
         entry_ns,
         exit_ns,
         result: 0,
-        seq: ordinal,
         ordinal,
     }
 }
@@ -211,11 +217,9 @@ fn dma_bounced_op_pairs_with_attempt() {
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
     let operation = &out.operations[0];
-    assert_eq!(operation.path, DM_PATH_BOUNCED);
-    assert_eq!(operation.outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(path(&out.facts[0]), DM_PATH_BOUNCED);
     assert_eq!(operation.operation_id, "op-bounce-1");
     assert_eq!(operation.attempt.as_deref(), Some("op-bounce-1"));
-    assert!(operation.shared);
     assert_eq!(out.facts.len(), 1);
     let fact = &out.facts[0];
     assert_eq!(fact.kind, DM_FACT_DMA_OPERATION);
@@ -263,11 +267,9 @@ fn dma_direct_op_pairs_without_attempt() {
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
     let operation = &out.operations[0];
-    assert_eq!(operation.path, DM_PATH_DIRECT);
-    assert_eq!(operation.outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(path(&out.facts[0]), DM_PATH_DIRECT);
     assert!(!operation.operation_id.is_empty());
     assert_eq!(operation.attempt, None);
-    assert!(!operation.shared);
     assert_eq!(out.facts.len(), 1);
     assert_eq!(out.facts[0].direction, "map-to-device-direct");
     assert_eq!(out.facts[0].peer_class, "none-observed");
@@ -312,8 +314,7 @@ fn dma_failed_outer_keeps_copy_without_mapping() {
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
     let operation = &out.operations[0];
-    assert_eq!(operation.path, DM_PATH_BOUNCED);
-    assert_eq!(operation.outcome, DM_OUTCOME_FAILED);
+    assert_eq!(path(&out.facts[0]), DM_PATH_BOUNCED);
     assert_eq!(operation.operation_id, "op-fail-1");
     assert_eq!(out.facts.len(), 1);
     assert_eq!(out.facts[0].direction, "map-to-device-bounced");
@@ -357,7 +358,6 @@ fn dma_coherent_never_auto_shared() {
                 entry_ns: 200,
                 exit_ns: 250,
                 ordinal: 1,
-                seq: 1,
                 ..op(11, DM_OP_ALLOC, 8192, 100, 150, 0, 0)
             },
         ],
@@ -365,14 +365,6 @@ fn dma_coherent_never_auto_shared() {
     );
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 2);
-    assert_eq!(out.operations[0].outcome, DM_OUTCOME_ALLOCATED);
-    assert_eq!(out.operations[1].outcome, DM_OUTCOME_RELEASED);
-    for operation in &out.operations {
-        assert!(
-            !operation.shared,
-            "coherent alone claims no sharing: {operation:?}"
-        );
-    }
     assert_eq!(out.facts.len(), 2);
     for fact in &out.facts {
         assert_eq!(fact.peer_class, "none-observed");
@@ -388,7 +380,6 @@ fn dma_coherent_never_auto_shared() {
     // leg at all.
     let beside = op_input(vec![op(11, DM_OP_ALLOC, 8192, 100, 150, 0, 0)], Vec::new());
     let out = resolve_dma_operations(&beside);
-    assert!(!out.operations[0].shared);
     assert_eq!(out.facts[0].peer_class, "none-observed");
 }
 
@@ -521,7 +512,7 @@ fn dma_unlinked_use_never_mints() {
         .find(|object| object.object_token == "q-9")
         .expect("stray token keeps its own pre-existing line");
     assert_eq!(stray.state, DM_STATE_PRE_EXISTING);
-    assert!(out.unlinked.is_empty(), "use-before-create is not unlinked");
+    assert_eq!(out.unlinked, 0, "use-before-create is not unlinked");
     // A use that names a retired generation joins the
     // retired line exactly: the token resolves, so the
     // event is attributed, and a use never unretires —
@@ -534,7 +525,7 @@ fn dma_unlinked_use_never_mints() {
         queue(5, 1, DM_QUEUE_USE, DM_USE_ADD, 400, 400, 3),
     ]);
     let out = resolve_dma_queues(&input);
-    assert!(out.unlinked.is_empty(), "a resolved token joins");
+    assert_eq!(out.unlinked, 0, "a resolved token joins");
     assert_eq!(out.objects.len(), 2);
     let retired = out
         .objects
@@ -542,15 +533,12 @@ fn dma_unlinked_use_never_mints() {
         .find(|object| object.generation == 1)
         .expect("retired line persists");
     assert_eq!(retired.state, DM_STATE_RETIRED);
-    let retired_line = out
-        .lines
-        .iter()
-        .find(|line| line.generation == 1)
-        .expect("retired line detail persists");
-    assert_eq!(retired_line.adds, 1);
+    // Lines and objects have one order.
+    let at = out.objects.iter().position(|o| o.generation == 1);
+    assert_eq!(out.lines[at.expect("retired line")].adds, 1);
     // Retention overflow stays unlinked unknown: past the
-    // line cap no line can mint, so the sample keeps
-    // alias_unknown and never borrows a sibling line.
+    // line cap no line can mint, so the sample is counted
+    // and never borrows a sibling line.
     let mut observations = Vec::new();
     for token in 0..=(DMA_MAX_LINES as u64) {
         observations.push(queue(
@@ -565,9 +553,7 @@ fn dma_unlinked_use_never_mints() {
     }
     let out = resolve_dma_queues(&queue_input(observations));
     assert_eq!(out.objects.len(), DMA_MAX_LINES);
-    assert_eq!(out.unlinked.len(), 1);
-    assert!(out.unlinked[0].alias_unknown);
-    assert_eq!(out.unlinked[0].token, 1000 + DMA_MAX_LINES as u64);
+    assert_eq!(out.unlinked, 1);
 }
 
 #[test]
@@ -590,8 +576,7 @@ fn dma_sg_with_subsize_attempts_resolves_unknown() {
     );
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
-    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
-    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
     assert_eq!(out.operations[0].attempt, None);
     assert_eq!(out.facts[0].direction, "map-to-device-unknown");
 }
@@ -606,8 +591,7 @@ fn dma_unselected_attempt_source_resolves_unknown() {
     input.attempt_coverage = false;
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
-    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
-    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
     assert_eq!(out.facts[0].direction, "map-to-device-unknown");
 }
 
@@ -621,8 +605,7 @@ fn dma_size_mismatched_overlap_resolves_unknown() {
     );
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
-    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
-    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
     assert_eq!(out.operations[0].attempt, None);
 }
 
@@ -649,8 +632,8 @@ fn dma_join_asymmetric_overlap_stays_unlinked() {
     );
     let out = resolve_dma_operations(&op_input(completions, attempts));
     assert_eq!(out.operations.len(), 2);
-    for operation in &out.operations {
-        assert_eq!(operation.path, DM_PATH_UNKNOWN);
+    for (operation, fact) in out.operations.iter().zip(&out.facts) {
+        assert_eq!(path(fact), DM_PATH_UNKNOWN);
         assert_eq!(operation.attempt, None);
     }
 }
@@ -684,7 +667,7 @@ fn dma_sparse_join_keeps_all_separated_bounces() {
     );
     assert_eq!(out.operations.len(), 1100);
     for (i, operation) in out.operations.iter().enumerate() {
-        assert_eq!(operation.path, DM_PATH_BOUNCED);
+        assert_eq!(path(&out.facts[i]), DM_PATH_BOUNCED);
         assert_eq!(
             operation.attempt.as_deref(),
             Some(format!("op-t{i}").as_str())
@@ -703,8 +686,7 @@ fn unknown_size_never_joins_and_is_never_zero() {
     let alone = op_input(vec![unknown.clone()], vec![attempt("op-a", 4096, 105, 145)]);
     let out = resolve_dma_operations(&alone);
     assert_eq!(out.operations[0].attempt, None);
-    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
-    assert_eq!(out.operations[0].size_bytes, Err("scatter-list-too-long"));
+    assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
     assert_eq!(out.facts[0].length_bytes, None);
     assert_eq!(out.facts[0].length_bytes_reason, "scatter-list-too-long");
     out.facts[0].validate().expect("an unknown size validates");
@@ -817,8 +799,8 @@ fn dma_join_truncation_forces_unknown() {
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1100);
     assert!(out.join_truncated, "the budget exhaustion flags");
-    for operation in &out.operations {
-        assert_eq!(operation.path, DM_PATH_UNKNOWN);
+    for (operation, fact) in out.operations.iter().zip(&out.facts) {
+        assert_eq!(path(fact), DM_PATH_UNKNOWN);
         assert_eq!(operation.attempt, None);
     }
     // Join exhaustion degrades fact quality like
@@ -849,8 +831,7 @@ fn dma_ambiguous_outer_stays_unlinked() {
     );
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
-    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
-    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
     assert_eq!(out.operations[0].attempt, None);
     assert_eq!(out.facts[0].direction, "map-to-device-unknown");
 }
@@ -872,7 +853,6 @@ fn dma_release_never_inherits_mapping() {
                 entry_ns: 200,
                 exit_ns: 210,
                 ordinal: 1,
-                seq: 1,
                 ..op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)
             },
             OpCompletion {
@@ -881,7 +861,6 @@ fn dma_release_never_inherits_mapping() {
                 entry_ns: 220,
                 exit_ns: 230,
                 ordinal: 2,
-                seq: 2,
                 ..op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)
             },
         ],
@@ -889,10 +868,7 @@ fn dma_release_never_inherits_mapping() {
     );
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 3);
-    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
     for release in &out.operations[1..] {
-        assert_eq!(release.path, DM_PATH_UNKNOWN);
-        assert_eq!(release.outcome, DM_OUTCOME_UNMAPPED);
         assert_eq!(release.mapping_token, None);
         assert_ne!(
             release.operation_id, out.operations[0].operation_id,
@@ -913,8 +889,7 @@ fn dma_release_never_inherits_mapping() {
     );
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
-    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
-    assert_eq!(out.operations[0].outcome, DM_OUTCOME_UNMAPPED);
+    assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
 }
 
 #[test]
@@ -928,8 +903,7 @@ fn dma_transport_loss_voids_direct() {
     input.transport_loss = true;
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
-    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
-    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
     assert_eq!(out.facts[0].direction, "map-to-device-unknown");
 }
 
@@ -965,11 +939,9 @@ fn dma_lossy_singleton_never_mints_bounced() {
         let out = resolve_dma_operations(&lossy);
         assert_eq!(out.operations.len(), 1);
         let operation = &out.operations[0];
-        assert_eq!(operation.path, DM_PATH_UNKNOWN);
-        assert_eq!(operation.outcome, DM_OUTCOME_MAPPED);
+        assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
         assert_eq!(operation.operation_id, "op-dm-0");
         assert_eq!(operation.attempt, None);
-        assert!(!operation.shared);
         assert_eq!(out.facts.len(), 1);
         assert_eq!(out.facts[0].direction, "map-to-device-unknown");
         assert_eq!(out.facts[0].peer_class, "none-observed");
@@ -981,7 +953,7 @@ fn dma_lossy_singleton_never_mints_bounced() {
         vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
         vec![attempt("op-survivor", 4096, 105, 145)],
     ));
-    assert_eq!(out.operations[0].path, DM_PATH_BOUNCED);
+    assert_eq!(path(&out.facts[0]), DM_PATH_BOUNCED);
     assert_eq!(out.operations[0].operation_id, "op-survivor");
 }
 

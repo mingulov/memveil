@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Map geometry: the frozen per-channel map sets and the two map gates.
+//! Map geometry: the frozen per-channel map sets and the map gate.
 //!
-//! The gates run over loader-owned [`MapSpec`] rows. The ELF-time
-//! [`check_maps`] pins shipped objects exactly (tests parse with
-//! `aya-obj` and convert); the load-time [`check_maps_loaded`] runs
-//! over live kernel `map_info` converted by the session and leaves
-//! ring capacity to record admission (upper bound) plus the
-//! collector gate (live size versus the admitted size).
+//! The load-time [`check_maps_loaded`] runs over live kernel `map_info`
+//! that the session converts to [`MapSpec`] rows. It leaves ring capacity
+//! to record admission (upper bound) plus the collector gate (live size
+//! versus the admitted size).
 
-use super::attach::{ProgramSpec, check_programs};
 use super::session::{Channel, SessionError, refusal_name};
 
 /// `BPF_MAP_TYPE_HASH` (`linux/bpf.h`).
@@ -23,9 +20,9 @@ pub const BPF_MAP_TYPE_LRU_HASH: u32 = 9;
 /// BPF map types the session info gate accepts. `array_data` in
 /// `session.rs` admits exactly these variants; keep the two lists
 /// in sync (a frozen map whose type leaves this list loads in the
-/// kernel and then fails the post-load geometry walk live). The
-/// offline regression test is the only consumer.
-#[allow(dead_code)]
+/// kernel and then fails the post-load geometry walk live). Only
+/// a test reads this one.
+#[cfg(test)]
 pub(crate) const INFO_SUPPORTED_MAP_TYPES: &[u32] = &[
     BPF_MAP_TYPE_ARRAY,
     BPF_MAP_TYPE_HASH,
@@ -141,49 +138,6 @@ pub fn shared_identity_bytes() -> i64 {
         .sum()
 }
 
-/// Exact-set map gate: every expected map present with its exact geometry,
-/// no unexpected maps. Ring rows compare type and capacity only: ring
-/// buffers carry no key/value sizes. ELF-time only: [`check_maps_loaded`]
-/// is the load-time gate.
-pub fn check_maps(channel: Channel, actual: &[MapSpec]) -> Result<(), SessionError> {
-    let expected = expected_maps(channel);
-    for want in &expected {
-        let Some(got) = actual.iter().find(|spec| spec.name == want.name) else {
-            return Err(SessionError::Geometry(format!(
-                "{channel} channel: missing map {}",
-                refusal_name(&want.name)
-            )));
-        };
-        let ring = want.map_type == BPF_MAP_TYPE_RINGBUF;
-        let same = got.map_type == want.map_type
-            && got.max_entries == want.max_entries
-            && (ring || (got.key_size, got.value_size) == (want.key_size, want.value_size));
-        if !same {
-            return Err(SessionError::Geometry(format!(
-                "{channel} channel: map {}: want type={} key={} value={} entries={}, got type={} key={} value={} entries={}",
-                refusal_name(&want.name),
-                want.map_type,
-                want.key_size,
-                want.value_size,
-                want.max_entries,
-                got.map_type,
-                got.key_size,
-                got.value_size,
-                got.max_entries
-            )));
-        }
-    }
-    for got in actual {
-        if !expected.iter().any(|want| want.name == got.name) {
-            return Err(SessionError::Geometry(format!(
-                "{channel} channel: unexpected map {}",
-                refusal_name(&got.name)
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Load-time check against one expected set: every
 /// expected map present, no unexpected maps, non-ring geometry exact,
 /// ring type exact, ring capacity upper-bounded by the frozen size.
@@ -252,27 +206,9 @@ pub fn check_maps_loaded(channel: Channel, actual: &[MapSpec]) -> Result<(), Ses
         .map_err(|reason| SessionError::Geometry(format!("{channel} channel: {reason}")))
 }
 
-/// Whole-object geometry gate: programs then maps.
-pub fn check_channel_geometry(
-    channel: Channel,
-    programs: &[ProgramSpec],
-    maps: &[MapSpec],
-) -> Result<(), SessionError> {
-    check_programs(channel, programs)?;
-    check_maps(channel, maps)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn frozen_sets_pass() {
-        for channel in [Channel::Attempt, Channel::Lifecycle, Channel::Copy] {
-            let expected = expected_maps(channel);
-            check_maps(channel, &expected).expect("frozen set must pass");
-        }
-    }
 
     fn tamper(channel: Channel, map: &str, f: impl FnOnce(&mut MapSpec)) -> Vec<MapSpec> {
         let mut maps = expected_maps(channel);
@@ -282,34 +218,6 @@ mod tests {
             .unwrap_or_else(|| panic!("no {map} row for {channel}"));
         f(row);
         maps
-    }
-
-    #[test]
-    fn wrong_geometries_refused_naming_map() {
-        let maps = tamper(Channel::Attempt, "mv_attempts", |row| row.max_entries += 1);
-        let error = check_maps(Channel::Attempt, &maps).expect_err("ring size must be gated");
-        assert!(error.to_string().contains("mv_attempts"));
-        let maps = tamper(Channel::Attempt, "mv_offsets", |row| row.value_size = 25);
-        let error = check_maps(Channel::Attempt, &maps).expect_err("table size must be gated");
-        assert!(error.to_string().contains("mv_offsets"));
-        let maps = tamper(Channel::Copy, "mv_copy_offs", |row| row.value_size = 113);
-        let error = check_maps(Channel::Copy, &maps).expect_err("copy table must be gated");
-        assert!(error.to_string().contains("mv_copy_offs"));
-        let maps = tamper(Channel::Lifecycle, "mv_gen_table", |row| row.map_type = 2);
-        let error = check_maps(Channel::Lifecycle, &maps).expect_err("map type must be gated");
-        assert!(error.to_string().contains("mv_gen_table"));
-    }
-
-    #[test]
-    fn missing_and_extra_refused() {
-        let mut maps = expected_maps(Channel::Copy);
-        maps.retain(|row| row.name != "mv_claims");
-        let error = check_maps(Channel::Copy, &maps).expect_err("missing must be refused");
-        assert!(error.to_string().contains("mv_claims"));
-        let mut maps = expected_maps(Channel::Copy);
-        maps.push(MapSpec::named("mv_extra", BPF_MAP_TYPE_ARRAY, 4, 8, 1));
-        let error = check_maps(Channel::Copy, &maps).expect_err("extra must be refused");
-        assert!(error.to_string().contains("mv_extra"));
     }
 
     /// Ring map name per channel.
@@ -324,15 +232,11 @@ mod tests {
     #[test]
     fn loaded_gate_admits_test_ring_size() {
         // Every saturation `-test` object carries a 4096-byte ring:
-        // the load-time gate admits that shape while the ELF-time
-        // gate still pins the frozen capacity.
+        // the load-time gate admits that shape.
         for channel in [Channel::Attempt, Channel::Lifecycle, Channel::Copy] {
             let ring = ring_name(channel);
             let maps = tamper(channel, ring, |row| row.max_entries = 4096);
             check_maps_loaded(channel, &maps).expect("test ring size must load");
-            let error =
-                check_maps(channel, &maps).expect_err("ELF-time gate must still pin capacity");
-            assert!(error.to_string().contains(ring));
         }
     }
 

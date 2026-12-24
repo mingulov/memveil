@@ -24,29 +24,6 @@ use crate::model::validate::format_u64;
 
 const MAX_POOL_DETAIL: usize = 256;
 
-/// One pool lookup failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PoolError {
-    /// Human-readable failure.
-    pub message: String,
-}
-
-impl PoolError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-}
-
-impl std::fmt::Display for PoolError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for PoolError {}
-
 #[derive(Debug, Clone, Default)]
 struct PoolState {
     streak: usize,
@@ -107,23 +84,6 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
             return "partial".to_string();
         }
         "complete_for_scope".to_string()
-    }
-
-    /// Current proved streak for one pool generation.
-    pub fn streak_of(&self, pool: &str) -> Result<usize, PoolError> {
-        self.pools
-            .get(pool)
-            .map(|st| st.streak)
-            .ok_or_else(|| PoolError::new(format!("unknown pool {pool}")))
-    }
-
-    /// Pool ids with a proved pressure streak, in sorted order.
-    pub fn pressured_pools(&self) -> Vec<String> {
-        self.pools
-            .iter()
-            .filter(|(_, st)| st.streak >= 3)
-            .map(|(name, _)| name.clone())
-            .collect()
     }
 
     /// Pools beyond the per-pool detail budget: their gauges
@@ -399,6 +359,23 @@ impl<const POOL_N: usize> Default for PoolTracker<POOL_N> {
 }
 
 #[cfg(test)]
+impl<const POOL_N: usize> PoolTracker<POOL_N> {
+    /// Current proved streak for one pool generation.
+    fn streak_of(&self, pool: &str) -> Option<usize> {
+        self.pools.get(pool).map(|st| st.streak)
+    }
+
+    /// Pool ids with a proved pressure streak, in sorted order.
+    fn pressured_pools(&self) -> Vec<String> {
+        self.pools
+            .iter()
+            .filter(|(_, st)| st.streak >= 3)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::event::{Event, Gap, PoolSample};
@@ -549,7 +526,7 @@ mod tests {
         t.consume(&sample("p1", true, 1, true, 100, "bytes", 1));
         t.consume(&sample("p2", true, 1, true, 100, "bytes", 2));
         assert_eq!(t.streak_of("p1").unwrap(), 0);
-        assert!(t.streak_of("p2").is_err());
+        assert!(t.streak_of("p2").is_none());
         assert!(!t.limitations().is_empty());
     }
 

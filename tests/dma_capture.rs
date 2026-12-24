@@ -103,18 +103,12 @@ impl KernelSource for IdleKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         self.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
         SnapOut {
             ok: true,
             vals: vec![0, 0, 0, 0, 0, 0],
             message: String::new(),
         }
-    }
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        self.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
     }
     fn detach(&mut self) -> OpOut {
         ok()
@@ -231,7 +225,7 @@ impl KernelSource for AttemptKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         self.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
         let vals = if self.served {
             vec![1, 64, 1, 64, 0, 0]
         } else {
@@ -242,12 +236,6 @@ impl KernelSource for AttemptKernel {
             vals,
             message: String::new(),
         }
-    }
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        self.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
     }
     fn detach(&mut self) -> OpOut {
         ok()
@@ -1194,19 +1182,13 @@ impl KernelSource for ScriptedKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         self.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
         let served = self.served as u64;
         SnapOut {
             ok: true,
             vals: vec![served, served * 64, served, served * 64, 0, 0],
             message: String::new(),
         }
-    }
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        self.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
     }
     fn detach(&mut self) -> OpOut {
         ok()
@@ -1859,7 +1841,7 @@ impl KernelSource for LateAttemptKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         self.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
         let vals = if self.served {
             vec![1, 64, 1, 64, 0, 0]
         } else {
@@ -1870,12 +1852,6 @@ impl KernelSource for LateAttemptKernel {
             vals,
             message: String::new(),
         }
-    }
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        self.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
     }
     fn detach(&mut self) -> OpOut {
         self.detached = true;
@@ -2053,7 +2029,7 @@ impl KernelSource for LossyKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         self.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
         // The end cut balances too: observed equals
         // emitted plus submit failures, and emitted
         // equals the received delta. Start snapshots
@@ -2076,12 +2052,6 @@ impl KernelSource for LossyKernel {
             ],
             message: String::new(),
         }
-    }
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        self.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
     }
     fn detach(&mut self) -> OpOut {
         self.detached = true;
@@ -2213,14 +2183,8 @@ impl KernelSource for MissMoveKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         IdleKernel.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
-        IdleKernel.read_full()
-    }
     fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        IdleKernel.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
+        IdleKernel.read_full_at(0)
     }
     fn detach(&mut self) -> OpOut {
         ok()
@@ -2311,7 +2275,7 @@ impl KernelSource for BadIdentityKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         IdleKernel.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
         let vals = if self.detached {
             vec![7, 448, 0, 0, 0, 0]
         } else {
@@ -2322,12 +2286,6 @@ impl KernelSource for BadIdentityKernel {
             vals,
             message: String::new(),
         }
-    }
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        self.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
     }
     fn detach(&mut self) -> OpOut {
         self.detached = true;
@@ -2535,14 +2493,8 @@ impl KernelSource for DetachFailKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         IdleKernel.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
-        IdleKernel.read_full()
-    }
     fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        IdleKernel.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
+        IdleKernel.read_full_at(0)
     }
     fn detach(&mut self) -> OpOut {
         OpOut {
@@ -2643,14 +2595,8 @@ impl KernelSource for FlakyStatsKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         IdleKernel.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
-        IdleKernel.read_full()
-    }
     fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        IdleKernel.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
+        IdleKernel.read_full_at(0)
     }
     fn detach(&mut self) -> OpOut {
         self.detached = true;
@@ -3071,7 +3017,7 @@ impl KernelSource for BadFlagsKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         IdleKernel.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
         let vals = if self.detached {
             vec![5, 320, 5, 320, 0, 1]
         } else {
@@ -3082,12 +3028,6 @@ impl KernelSource for BadFlagsKernel {
             vals,
             message: String::new(),
         }
-    }
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        self.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
     }
     fn detach(&mut self) -> OpOut {
         self.detached = true;
@@ -3172,7 +3112,7 @@ impl KernelSource for FailEndKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         IdleKernel.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
         if self.detached {
             return SnapOut {
                 ok: false,
@@ -3180,13 +3120,7 @@ impl KernelSource for FailEndKernel {
                 message: "end cut unreadable".to_string(),
             };
         }
-        IdleKernel.read_full()
-    }
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        self.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
+        IdleKernel.read_full_at(0)
     }
     fn detach(&mut self) -> OpOut {
         self.detached = true;

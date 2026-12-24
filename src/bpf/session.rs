@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One channel object under Aya: open, load, attach, poll, maps, detach,
-//! close. [`Channels`] attaches every present channel inner-first with
-//! rollback, mirroring the old kernel source.
+//! close.
 //!
 //! State machine per session: opened (ELF parsed and sanity-checked) then
 //! loaded (kernel maps created, live geometry verified) then attached
 //! (programs linked). `close` releases everything and is idempotent;
 //! dropping a session releases it too.
 
-use super::attach::{
-    ATTACH_ORDER, AttachKind, AttachSpec, DETACH_ORDER, attempt_specs, copy_specs, lifecycle_specs,
-};
+use super::attach::{AttachKind, AttachSpec, attempt_specs, copy_specs, lifecycle_specs};
 use super::maps::{BPF_MAP_TYPE_RINGBUF, MapGeometry, MapSpec, check_maps_loaded, expected_maps};
 use super::offsets::{encode_copy_offsets, validate_copy_offsets};
 use super::poll::{Frame, Stats, decode_frame, open_consumer};
@@ -69,24 +66,6 @@ pub enum Channel {
 }
 
 impl Channel {
-    /// Channel index matching the old kernel source (0/1/2).
-    pub fn index(self) -> u32 {
-        match self {
-            Channel::Attempt => 0,
-            Channel::Lifecycle => 1,
-            Channel::Copy => 2,
-        }
-    }
-
-    /// Frozen ring map name.
-    pub fn ring_name(self) -> &'static str {
-        match self {
-            Channel::Attempt => RING_ATTEMPT,
-            Channel::Lifecycle => RING_LIFECYCLE,
-            Channel::Copy => RING_COPY,
-        }
-    }
-
     /// Channel for a ring name, if frozen.
     pub fn from_ring(ring: &str) -> Option<Channel> {
         match ring {
@@ -696,16 +675,6 @@ impl Session {
     /// map private to this object.
     pub fn set_shared_pins(&mut self, dir: Option<std::path::PathBuf>) {
         self.pin_dir = dir;
-    }
-
-    /// This session's channel.
-    pub fn channel(&self) -> Channel {
-        self.channel
-    }
-
-    /// This session's ring map name.
-    pub fn ring(&self) -> &str {
-        &self.ring
     }
 
     /// True once [`Session::load`] succeeded.
@@ -1602,158 +1571,6 @@ pub(crate) fn diagnose_program_loads(
         }
     }
     Ok(())
-}
-
-/// All present channel sessions: attempt plus optional lifecycle/copy.
-pub struct Channels {
-    attempt: Session,
-    lifecycle: Option<Session>,
-    copy: Option<Session>,
-}
-
-impl Channels {
-    /// Bundle one attempt session with optional lifecycle/copy sessions.
-    pub fn new(attempt: Session, lifecycle: Option<Session>, copy: Option<Session>) -> Self {
-        Self {
-            attempt,
-            lifecycle,
-            copy,
-        }
-    }
-
-    /// True while the attempt session holds links.
-    pub fn attempt_attached(&self) -> bool {
-        self.attempt.attached()
-    }
-
-    /// True while the lifecycle session holds links (absent counts as no).
-    pub fn lifecycle_attached(&self) -> bool {
-        self.lifecycle.as_ref().is_some_and(Session::attached)
-    }
-
-    /// True while the copy session holds links (absent counts as no).
-    pub fn copy_attached(&self) -> bool {
-        self.copy.as_ref().is_some_and(Session::attached)
-    }
-
-    /// Attach every present channel inner-first ([`ATTACH_ORDER`]), or none:
-    /// a failed channel detaches the channels this call attached, in
-    /// reverse, and the error names every failure.
-    pub fn attach_all(&mut self, tp_system: &str, tp_event: &str) -> Result<(), SessionError> {
-        use super::attach::attempt_specs;
-        self.attach_all_with(&attempt_specs(tp_system, tp_event))
-    }
-
-    /// [`Channels::attach_all`] with explicit attempt specs (the attempt
-    /// site comes from the profile; lifecycle and copy stay frozen).
-    pub fn attach_all_with(&mut self, attempt: &[AttachSpec]) -> Result<(), SessionError> {
-        use super::attach::{copy_specs, lifecycle_specs};
-        let mut done: Vec<Channel> = Vec::new();
-        for channel in ATTACH_ORDER {
-            let result = match channel {
-                Channel::Attempt => self.attempt.attach(attempt),
-                Channel::Lifecycle => match self.lifecycle.as_mut() {
-                    Some(session) => session.attach(&lifecycle_specs()),
-                    None => continue,
-                },
-                Channel::Copy => match self.copy.as_mut() {
-                    Some(session) => session.attach(&copy_specs()),
-                    None => continue,
-                },
-            };
-            match result {
-                Ok(()) => done.push(channel),
-                Err(error) => return Err(self.rollback(done, channel, error)),
-            }
-        }
-        Ok(())
-    }
-
-    /// Detach the channels of a failed [`Channels::attach_all`] in reverse
-    /// completion order, folding rollback failures into the message.
-    fn rollback(
-        &mut self,
-        done: Vec<Channel>,
-        failed: Channel,
-        error: SessionError,
-    ) -> SessionError {
-        let mut message = format!("ch{} {error}", failed.index());
-        for channel in done.iter().rev() {
-            // `done` only records channels this call attached, so a
-            // missing session is unreachable; degrade to a message
-            // rather than panicking out of error handling.
-            let session = match channel {
-                Channel::Attempt => Some(&mut self.attempt),
-                Channel::Lifecycle => self.lifecycle.as_mut(),
-                Channel::Copy => self.copy.as_mut(),
-            };
-            let Some(session) = session else {
-                message.push_str(&format!("; rollback ch{}: session absent", channel.index()));
-                continue;
-            };
-            if let Err(error) = session.detach() {
-                message.push_str(&format!("; rollback ch{}: {error}", channel.index()));
-            }
-        }
-        SessionError::Attach(message)
-    }
-
-    /// Detach every present channel outer-first ([`DETACH_ORDER`]),
-    /// attempting each channel and reporting all failures.
-    pub fn detach_all(&mut self) -> Result<(), SessionError> {
-        let mut failed = false;
-        let mut message = String::new();
-        for channel in DETACH_ORDER {
-            let session = match channel {
-                Channel::Attempt => Some(&mut self.attempt),
-                Channel::Lifecycle => self.lifecycle.as_mut(),
-                Channel::Copy => self.copy.as_mut(),
-            };
-            let Some(session) = session else {
-                continue;
-            };
-            if let Err(error) = session.detach() {
-                failed = true;
-                if !message.is_empty() {
-                    message.push_str("; ");
-                }
-                message.push_str(&format!("ch{} {error}", channel.index()));
-            }
-        }
-        if failed {
-            Err(SessionError::Attach(message))
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Close every present channel; see [`Session::close`].
-    pub fn close_all(&mut self) -> Result<(), SessionError> {
-        let mut failed = false;
-        let mut message = String::new();
-        for channel in DETACH_ORDER {
-            let session = match channel {
-                Channel::Attempt => Some(&mut self.attempt),
-                Channel::Lifecycle => self.lifecycle.as_mut(),
-                Channel::Copy => self.copy.as_mut(),
-            };
-            let Some(session) = session else {
-                continue;
-            };
-            if let Err(error) = session.close() {
-                failed = true;
-                if !message.is_empty() {
-                    message.push_str("; ");
-                }
-                message.push_str(&format!("ch{} {error}", channel.index()));
-            }
-        }
-        if failed {
-            Err(SessionError::Attach(message))
-        } else {
-            Ok(())
-        }
-    }
 }
 
 #[cfg(test)]

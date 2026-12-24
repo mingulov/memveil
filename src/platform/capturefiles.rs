@@ -268,11 +268,6 @@ impl RecoveryFiles {
         rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT)
     }
 
-    /// Pin the capture directory and both members.
-    pub fn open(&mut self, path: &str) -> Result<(), CaptureError> {
-        self.open_os(OsStr::new(path))
-    }
-
     /// Pin the capture directory and both members over raw bytes.
     ///
     /// The byte-level open: lock, ownership, member, and verify
@@ -446,7 +441,7 @@ mod tests {
 
     fn open_capture(tmp: &TestDir) -> RecoveryFiles {
         let mut files = RecoveryFiles::new();
-        files.open(tmp.as_str()).expect("capture opens");
+        files.open_os(tmp.as_str().as_ref()).expect("capture opens");
         files
     }
 
@@ -514,7 +509,7 @@ mod tests {
         let locked = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
         assert_eq!(locked, 0);
         let mut files = RecoveryFiles::new();
-        let err = files.open(tmp.as_str()).unwrap_err();
+        let err = files.open_os(tmp.as_str().as_ref()).unwrap_err();
         assert_eq!(err.message, "active writer or unavailable capture lock");
         // SAFETY: closing releases the lock.
         unsafe {
@@ -533,7 +528,7 @@ mod tests {
         )
         .expect("symlink events");
         let mut files = RecoveryFiles::new();
-        let err = files.open(tmp.as_str()).unwrap_err();
+        let err = files.open_os(tmp.as_str().as_ref()).unwrap_err();
         assert_eq!(err.message, "events.ndjson: member is a symlink");
     }
 
@@ -553,7 +548,7 @@ mod tests {
                 std::fs::create_dir(&ev).expect("mkdir events");
             }
             let mut files = RecoveryFiles::new();
-            let err = files.open(tmp.as_str()).unwrap_err();
+            let err = files.open_os(tmp.as_str().as_ref()).unwrap_err();
             assert_eq!(
                 err.message, "events.ndjson: not a singly linked regular file",
                 "kind {kind}"
@@ -570,7 +565,7 @@ mod tests {
         )
         .expect("hard link");
         let mut files = RecoveryFiles::new();
-        let err = files.open(tmp.as_str()).unwrap_err();
+        let err = files.open_os(tmp.as_str().as_ref()).unwrap_err();
         assert_eq!(
             err.message,
             "events.ndjson: not a singly linked regular file"
@@ -583,14 +578,14 @@ mod tests {
         std::fs::write(tmp.path().join("events.ndjson"), b"{}\n").expect("write events");
         let mut files = RecoveryFiles::new();
         assert_eq!(
-            files.open(tmp.as_str()).unwrap_err().message,
+            files.open_os(tmp.as_str().as_ref()).unwrap_err().message,
             "checkpoint.json: cannot open regular capture file"
         );
         std::fs::write(tmp.path().join("checkpoint.json"), b"{}").expect("write checkpoint");
         std::fs::remove_file(tmp.path().join("events.ndjson")).expect("remove events");
         let mut files = RecoveryFiles::new();
         assert_eq!(
-            files.open(tmp.as_str()).unwrap_err().message,
+            files.open_os(tmp.as_str().as_ref()).unwrap_err().message,
             "events.ndjson: cannot open regular capture file"
         );
     }
@@ -627,7 +622,7 @@ mod tests {
         std::fs::write(cap.join("events.ndjson"), b"{}\n").expect("write events");
         let path = cap.to_str().unwrap().to_string();
         let mut files = RecoveryFiles::new();
-        files.open(&path).expect("capture opens");
+        files.open_os(path.as_ref()).expect("capture opens");
         let moved = tmp.path().join("cap-moved");
         std::fs::rename(&cap, &moved).expect("move dir away");
         std::fs::create_dir(&cap).expect("mkdir replacement");
@@ -654,7 +649,7 @@ mod tests {
         std::fs::write(tmp.path().join("session.json"), b"{}").expect("write session");
         let mut files = RecoveryFiles::new();
         assert_eq!(
-            files.open(tmp.as_str()).unwrap_err().message,
+            files.open_os(tmp.as_str().as_ref()).unwrap_err().message,
             "final session appeared during recovery; retry finalized capture"
         );
     }
@@ -749,13 +744,6 @@ mod tests {
                 via_str.map_err(|e| e.message),
                 via_os.map_err(|e| e.message),
                 "open spellings must agree for {path}"
-            );
-            let mut a = RecoveryFiles::new();
-            let mut b = RecoveryFiles::new();
-            assert_eq!(
-                a.open(&path).map_err(|e| e.message),
-                b.open_os(OsStr::new(&path)).map_err(|e| e.message),
-                "RecoveryFiles spellings must agree for {path}"
             );
         }
     }

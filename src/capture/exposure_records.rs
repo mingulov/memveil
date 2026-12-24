@@ -7211,7 +7211,7 @@ mod tests {
             "ordinary-linux",
             100,
             200,
-            &DmaCapture::new(),
+            &DmaCapture::default(),
             &DmaCloseHealth::clean(),
         );
         assert_eq!(row.status, "available");

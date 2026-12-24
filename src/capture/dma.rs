@@ -169,12 +169,6 @@ pub(crate) fn unrecorded_paths(btf: &[u8], phys: bool) -> Vec<String> {
 /// Live BTF path for offset resolution.
 const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
 
-/// Declared non-per-CPU charge in bytes: control 52,
-/// counts 240, sequence key 4, tasks 196608, ops 294912,
-/// queues 40960, devs 24576, ring 8388608, offsets 72.
-pub const DMA_MAPS_NONPERCPU: u64 = 8946032;
-/// Declared per-CPU charge in bytes per CPU: one u64 sequence slot.
-pub const DMA_PERCPU_BYTES_PER_CPU: u64 = 8;
 /// Most observations retained per capture; completions past it are sampled.
 pub const DMA_MAX_RETAINED: usize = 65536;
 /// Most ring records one poll tick drains: a chatty
@@ -186,8 +180,6 @@ pub const DMA_MAX_RETAINED: usize = 65536;
 pub const DMA_DRAIN_PER_TICK: usize = 10_000;
 /// Native counter count.
 pub const DMA_NATIVE_COUNTERS: usize = 20;
-/// DMA ring capacity in bytes.
-pub const DMA_RING_BYTES: u32 = 8388608;
 
 /// Expected live map geometry: (name, type, key, value, max).
 pub const EXPECTED_DM_MAPS: [(&str, u32, u32, u32, u32); 9] = [
@@ -202,14 +194,8 @@ pub const EXPECTED_DM_MAPS: [(&str, u32, u32, u32, u32); 9] = [
     ("mv_dm_offs", BPF_MAP_TYPE_ARRAY, 4, 8, DMA_OFFSETS as u32),
 ];
 
-/// Counter indices in probe order.
-pub const DM_CNT_ENTRIES: usize = 0;
 /// Exit observations.
 pub const DM_CNT_EXITS: usize = 1;
-/// Matched exits.
-pub const DM_CNT_MATCHED: usize = 2;
-/// Unmatched exits.
-pub const DM_CNT_UNMATCHED: usize = 3;
 /// Emitted records.
 pub const DM_CNT_EMITTED: usize = 4;
 /// Ring reserve failures.
@@ -228,26 +214,14 @@ pub const DM_CNT_NESTING_EXHAUSTION: usize = 10;
 pub const DM_CNT_OVERFLOW: usize = 11;
 /// Currently retained operations.
 pub const DM_CNT_ACTIVE: usize = 12;
-/// Last assigned token.
-pub const DM_CNT_NEXT_TOKEN: usize = 13;
 /// Quarantined records emitted.
 pub const DM_CNT_QUARANTINED: usize = 14;
-/// Filtered NULL get_buf completions.
-pub const DM_CNT_NULL_COMPLETION: usize = 15;
 /// Unattributable queue-use observations.
 pub const DM_CNT_UNLINKED_USE: usize = 16;
 /// Device-table budget exhaustion.
 pub const DM_CNT_DEV_EXHAUSTION: usize = 17;
-/// Saturated queue nums emitted.
-pub const DM_CNT_SATURATED_NUM: usize = 18;
 /// Reserved counter.
 pub const DM_CNT_PHYS_EXITS: usize = 19;
-
-/// Sticky overflow bit: a queue-row update took the
-/// generation-overlap fallback. Bits 0-14 keep their
-/// counter-wrap meaning; the existing whole-word fold
-/// grades this bit as transport loss.
-pub const DM_OVERFLOW_OVERLAP_BIT: u32 = 15;
 
 /// Attach specs in attach order (the frozen `attach` list).
 pub fn dma_attach_specs() -> Vec<AttachSpec> {
@@ -374,7 +348,6 @@ pub fn normalize_dma(record: &Dma, ordinal: u64) -> Option<DmaObservation> {
                 entry_ns: record.entry_ns,
                 exit_ns: record.exit_ns,
                 result: record.result,
-                seq: record.seq,
                 ordinal,
             }))
         }
@@ -385,7 +358,6 @@ pub fn normalize_dma(record: &Dma, ordinal: u64) -> Option<DmaObservation> {
             Some(DmaObservation::Op(OpCompletion {
                 epoch: 0,
                 token: record.token,
-                dev_token: 0,
                 kind: record.kind,
                 size_bytes: op_size(record),
                 dir: record.dir,
@@ -398,7 +370,6 @@ pub fn normalize_dma(record: &Dma, ordinal: u64) -> Option<DmaObservation> {
                 entry_ns: record.entry_ns,
                 exit_ns: record.exit_ns,
                 result: record.result,
-                seq: record.seq,
                 ordinal,
             }))
         }
@@ -1199,11 +1170,6 @@ pub struct DmaCapture {
 }
 
 impl DmaCapture {
-    /// An empty capture.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub(crate) fn for_scope(scope: DmaScope) -> Self {
         Self {
             scope,
@@ -1532,9 +1498,7 @@ mod tests {
             }
         }
         assert_eq!(EXPECTED_DM_MAPS.len(), 9);
-        assert_eq!(nonpercpu, DMA_MAPS_NONPERCPU);
         assert_eq!(nonpercpu, 8946032);
-        assert_eq!(percpu_per_cpu, DMA_PERCPU_BYTES_PER_CPU);
         assert_eq!(percpu_per_cpu, 8);
     }
 
@@ -1732,7 +1696,7 @@ mod tests {
                 &DmaCloseHealth::clean(),
             )
         };
-        let mut capture = DmaCapture::new();
+        let mut capture = DmaCapture::default();
         assert_eq!(row(&capture).status, "available");
         capture.unrecorded = vec!["dma_map_sgtable".to_string()];
         let gap = row(&capture);
@@ -1750,14 +1714,16 @@ mod tests {
 
     #[test]
     fn records_past_the_bound_are_counted_apart() {
-        let mut capture = DmaCapture::new();
-        capture.ops = vec![
-            match normalize_dma(&sample_op(), 0) {
-                Some(DmaObservation::Op(op)) => op,
-                _ => unreachable!("sample is an operation"),
-            };
-            DMA_MAX_RETAINED
-        ];
+        let mut capture = DmaCapture {
+            ops: vec![
+                match normalize_dma(&sample_op(), 0) {
+                    Some(DmaObservation::Op(op)) => op,
+                    _ => unreachable!("sample is an operation"),
+                };
+                DMA_MAX_RETAINED
+            ],
+            ..DmaCapture::default()
+        };
         let raw = encode_dma(&sample_op());
         assert_eq!(capture.consume(&raw, 1), Consumed::Capped);
         assert_eq!((capture.not_retained, capture.invalid_records), (1, 1));
@@ -1768,7 +1734,7 @@ mod tests {
 
     #[test]
     fn detail_past_the_bound_spans_the_whole_window() {
-        let mut capture = DmaCapture::new();
+        let mut capture = DmaCapture::default();
         let raw = encode_dma(&sample_op());
         let total = 4 * DMA_MAX_RETAINED as u64;
         for _ in 0..total {
@@ -2147,7 +2113,7 @@ mod tests {
 
     #[test]
     fn capture_consumes_and_folds() {
-        let mut capture = DmaCapture::new();
+        let mut capture = DmaCapture::default();
         assert_eq!(
             capture.consume(&encode_dma(&sample_queue()), 7),
             Consumed::Observation
@@ -2166,7 +2132,7 @@ mod tests {
         // Counter folds: drops, exhaustion, identity
         // failure, and overflow (including the overlap
         // bit) are all transport loss.
-        let mut clean = DmaCapture::new();
+        let mut clean = DmaCapture::default();
         clean.fold_counters(&DmaCounters {
             ok: true,
             values: vec![0u64; DMA_NATIVE_COUNTERS],
@@ -2182,7 +2148,7 @@ mod tests {
             DM_CNT_OVERFLOW,
             DM_CNT_DEV_EXHAUSTION,
         ] {
-            let mut lossy = DmaCapture::new();
+            let mut lossy = DmaCapture::default();
             let mut values = vec![0u64; DMA_NATIVE_COUNTERS];
             values[index] = 1;
             lossy.fold_counters(&DmaCounters { ok: true, values });
@@ -2190,12 +2156,8 @@ mod tests {
         }
         // Quarantined emissions and filtered NULL
         // completions are accounted outcomes, not loss.
-        for index in [
-            DM_CNT_QUARANTINED,
-            DM_CNT_NULL_COMPLETION,
-            DM_CNT_SATURATED_NUM,
-        ] {
-            let mut accounted = DmaCapture::new();
+        for index in [DM_CNT_QUARANTINED, 15, 18] {
+            let mut accounted = DmaCapture::default();
             let mut values = vec![0u64; DMA_NATIVE_COUNTERS];
             values[index] = 1;
             accounted.fold_counters(&DmaCounters { ok: true, values });
@@ -2205,15 +2167,17 @@ mod tests {
 
     #[test]
     fn coverage_grades_close_and_loss() {
-        let capture = DmaCapture::new();
+        let capture = DmaCapture::default();
         let clean = build_dma_coverage("p", "cell", 1, 2, &capture, &DmaCloseHealth::clean());
         assert_eq!(clean.status, "available");
         assert_eq!(clean.reason, "none");
         assert_eq!(clean.source_id, "dma-virtio-paths");
         assert_eq!(clean.capability, "dma-paths");
         assert_eq!(clean.subject_id, "guest-driver-virtio");
-        let mut lossy_capture = DmaCapture::new();
-        lossy_capture.transport_loss = true;
+        let lossy_capture = DmaCapture {
+            transport_loss: true,
+            ..DmaCapture::default()
+        };
         let partial =
             build_dma_coverage("p", "cell", 1, 2, &lossy_capture, &DmaCloseHealth::clean());
         assert_eq!(partial.status, "partial");

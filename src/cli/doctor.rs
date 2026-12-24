@@ -1576,28 +1576,6 @@ fn default_profile(root: &str, kernel: &KernelInfo, profiles: &[Profile]) -> Pro
     out
 }
 
-pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
-    // Selection refusals precede journal dispatch, like
-    // record: every refused set — unwired requests without
-    // the journal included — never probes journal inputs
-    // (zero evaluations).
-    let ask = parse_requested_caps(&opts.capabilities);
-    let journal_selected = ask.ok && ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
-    let host_selected = ask.ok && ask.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES);
-    let skip_for_selection = doctor_selection_refusal(&ask).is_some();
-    let dispatch = if skip_for_selection {
-        None
-    } else {
-        journal_dispatch_for(opts, journal_selected)
-    };
-    let host_dispatch = if skip_for_selection {
-        None
-    } else {
-        host_dispatch_for(opts, host_selected)
-    };
-    assess_doctor_inner(opts, dispatch, host_dispatch)
-}
-
 /// Judge one report over a precomputed journal decision.
 ///
 /// `journal_dispatch` is the report's one passive journal
@@ -3049,23 +3027,6 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
     out
 }
 
-/// Run the doctor flow against explicit roots; return exit code.
-///
-/// `root` is the evidence root ("" for the live host) and
-/// `profiles_dir` holds `manifest.txt`. Wrapper over the
-/// admission-judging pipeline with discovery for every object and
-/// capabilities `all`. It opens no
-/// environment-selected stream. The report goes to stdout;
-/// failures go to stderr with exit 2.
-pub fn run_doctor_with(root: &str, profiles_dir: &str, as_json: bool) -> i64 {
-    run_doctor_opts(&DoctorOptions {
-        root: root.to_string(),
-        profiles_dir: profiles_dir.to_string(),
-        as_json,
-        ..DoctorOptions::default()
-    })
-}
-
 /// Run the admission-judging doctor flow; return exit code.
 ///
 /// Argv validates before the world is probed: a malformed
@@ -3533,6 +3494,29 @@ pub fn run_doctor_os(args: &[OsString]) -> i64 {
     }
 }
 
+/// Judge every requested capability and return the report.
+pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
+    // Selection refusals precede journal dispatch, like
+    // record: every refused set — unwired requests without
+    // the journal included — never probes journal inputs
+    // (zero evaluations).
+    let ask = parse_requested_caps(&opts.capabilities);
+    let journal_selected = ask.ok && ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
+    let host_selected = ask.ok && ask.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES);
+    let skip_for_selection = doctor_selection_refusal(&ask).is_some();
+    let dispatch = if skip_for_selection {
+        None
+    } else {
+        journal_dispatch_for(opts, journal_selected)
+    };
+    let host_dispatch = if skip_for_selection {
+        None
+    } else {
+        host_dispatch_for(opts, host_selected)
+    };
+    assess_doctor_inner(opts, dispatch, host_dispatch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -3543,7 +3527,6 @@ mod tests {
         profiles_dir_for, profiles_discoveries, render_doctor_json2, render_doctor_text2,
         reset_host_dispatch_evals, reset_journal_dispatch_evals, reset_ordinary_manifest_loads,
         reset_profiles_discoveries, resolve_profiles_dir, run_doctor, run_doctor_opts,
-        run_doctor_with,
     };
     use crate::capture::run::decide_record;
     use crate::platform::evidence::detect_environment;
@@ -4538,6 +4521,15 @@ mod tests {
         let tx = render_doctor_text2(&drep);
         assert!(!tx.contains('\u{1b}'));
         assert!(tx.contains("7.0/evil"));
+    }
+
+    fn run_doctor_with(root: &str, profiles_dir: &str, as_json: bool) -> i64 {
+        run_doctor_opts(&DoctorOptions {
+            root: root.to_string(),
+            profiles_dir: profiles_dir.to_string(),
+            as_json,
+            ..DoctorOptions::default()
+        })
     }
 
     #[test]

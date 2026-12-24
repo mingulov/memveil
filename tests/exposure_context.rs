@@ -419,7 +419,7 @@ fn empty_swap_inventory_requires_successful_unambiguous_metadata() {
     assert_eq!(projected.semantics, "inventory");
     projected.validate().expect("inventory fact validates");
     use memveil::model::{
-        encode::encode_event,
+        encode::encode_event_line,
         event::{Event, parse_event},
     };
     let event = Event {
@@ -437,8 +437,8 @@ fn empty_swap_inventory_requires_successful_unambiguous_metadata() {
         fact: projected.clone(),
         ..Default::default()
     };
-    let wire = encode_event(&event).expect("encodes event");
-    let replayed = parse_event(wire.as_bytes()).expect("replays event");
+    let wire = encode_event_line(&event).expect("encodes event");
+    let replayed = parse_event(&wire).expect("replays event");
     assert_eq!(replayed.fact, projected);
     for wrong in [
         input.replace("\"native_result\":0", "\"native_result\":-13"),

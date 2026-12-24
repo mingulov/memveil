@@ -53,18 +53,6 @@ impl std::fmt::Display for PoolSamplerError {
 
 impl std::error::Error for PoolSamplerError {}
 
-/// Accept only allowlisted allocator field names.
-pub fn check_field_admitted(field: &str, admitted: &[String]) -> Result<(), PoolSamplerError> {
-    for allow in admitted {
-        if allow == field {
-            return Ok(());
-        }
-    }
-    Err(PoolSamplerError::new(format!(
-        "field not admitted: {field}"
-    )))
-}
-
 /// Convert allocator units to bytes with a verified size.
 ///
 /// Raises without a verified positive size or on overflow.
@@ -363,9 +351,8 @@ pub fn pool_sample_pressured(sample: &NormalizedPoolSample) -> bool {
 mod tests {
     use super::{
         NormalizedPoolSample, POOL_SWIOTLB_ALLOCATOR, POOL_SWIOTLB_HIWATER, POOL_SWIOTLB_NSLABS,
-        POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT, POOL_SWIOTLB_USED, check_field_admitted,
-        normalize_pool_sample, pool_sample_pressured, read_pool_counters, sample_default_pool,
-        slots_to_bytes,
+        POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT, POOL_SWIOTLB_USED, normalize_pool_sample,
+        pool_sample_pressured, read_pool_counters, sample_default_pool, slots_to_bytes,
     };
     use crate::platform::reader::open_evidence_reader;
     use crate::platform::test_support::{TestDir, repo_root};
@@ -648,13 +635,6 @@ mod tests {
             got.notes,
             "usage unavailable from swiotlb debugfs; capacity unavailable from swiotlb debugfs"
         );
-    }
-
-    #[test]
-    fn field_admission_allowlist() {
-        let admitted = vec!["used".to_string(), "nslabs".to_string()];
-        check_field_admitted("used", &admitted).expect("admitted");
-        assert!(check_field_admitted("other", &admitted).is_err());
     }
 
     fn pressured(used: u64, cap: u64) -> bool {

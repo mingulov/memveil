@@ -12,40 +12,6 @@
 //! caller uses the embedded bytes. Discovery never loads
 //! anything.
 
-/// Lexical parent: "/a/b" -> "/a", "a/b" -> "a".
-///
-/// Paths without "/" have no directory part (""); "/x" has
-/// parent "/".
-fn dirname(path: &str) -> String {
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() < 2 {
-        return String::new();
-    }
-    let mut out = parts[0].to_string();
-    for part in &parts[1..parts.len() - 1] {
-        out += &format!("/{part}");
-    }
-    if out.is_empty() {
-        return "/".to_string();
-    }
-    out
-}
-
-/// Tree root above the executable.
-///
-/// Packaged layout keeps the binary one directory below the
-/// tree root (``<root>/bin/memveil``), so the root is the
-/// parent-of-parent. "" when no parent-of-parent exists (a
-/// bare name or a shallow relative path cannot name a tree);
-/// callers then skip the executable-relative candidate.
-pub fn exe_root(exe_path: &str) -> String {
-    let parent = dirname(exe_path);
-    if parent.is_empty() {
-        return String::new();
-    }
-    dirname(&parent)
-}
-
 /// Embedded Aya ELF bytes for one channel, or None.
 ///
 /// The twelve channel objects compile into the binary
@@ -68,33 +34,6 @@ pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
         "host-tdx" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_HOST_TDX_PATH"))),
         "host-vmbus" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_HOST_VMBUS_PATH"))),
         "loss-check" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_LOSS_CHECK_PATH"))),
-        _ => None,
-    }
-}
-
-/// Build-baked SHA-256 of one channel's embedded object, or None.
-///
-/// The build script hashes the same staged copy
-/// [`embedded_object`] embeds, so this digest names exactly
-/// the bytes the runtime serves — the identity the packager
-/// binds inspection copies to. `kind` is `attempt`,
-/// `lifecycle`, `copy`, `journal`, `direct-map`,
-/// `lifetimes`, `dma`, `buffers`, `host-ghcb`, `host-tdx`,
-/// `host-vmbus`, or `loss-check`; anything else has no artifact.
-pub fn embedded_digest(kind: &str) -> Option<&'static str> {
-    match kind {
-        "attempt" => Some(env!("DEP_MEMVEIL_EBPF_ATTEMPT_DIGEST")),
-        "lifecycle" => Some(env!("DEP_MEMVEIL_EBPF_LIFECYCLE_DIGEST")),
-        "copy" => Some(env!("DEP_MEMVEIL_EBPF_COPY_DIGEST")),
-        "journal" => Some(env!("DEP_MEMVEIL_EBPF_JOURNAL_DIGEST")),
-        "direct-map" => Some(env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_DIGEST")),
-        "lifetimes" => Some(env!("DEP_MEMVEIL_EBPF_LIFETIMES_DIGEST")),
-        "dma" => Some(env!("DEP_MEMVEIL_EBPF_DMA_DIGEST")),
-        "buffers" => Some(env!("DEP_MEMVEIL_EBPF_BUFFERS_DIGEST")),
-        "host-ghcb" => Some(env!("DEP_MEMVEIL_EBPF_HOST_GHCB_DIGEST")),
-        "host-tdx" => Some(env!("DEP_MEMVEIL_EBPF_HOST_TDX_DIGEST")),
-        "host-vmbus" => Some(env!("DEP_MEMVEIL_EBPF_HOST_VMBUS_DIGEST")),
-        "loss-check" => Some(env!("DEP_MEMVEIL_EBPF_LOSS_CHECK_DIGEST")),
         _ => None,
     }
 }
@@ -134,7 +73,7 @@ pub fn discover_object(_kind: &str, explicit: &str, has_explicit: bool, _exe_pat
 
 #[cfg(test)]
 mod tests {
-    use super::{discover_object, embedded_digest, embedded_manifest, embedded_object, exe_root};
+    use super::{discover_object, embedded_manifest, embedded_object};
     use crate::platform::hash::sha256_hex;
 
     const EXE: &str = "tests/fixtures/runtime/bin/memveil";
@@ -235,23 +174,9 @@ mod tests {
             ]
         );
         for (channel, digest) in manifest {
-            assert_eq!(Some(digest), embedded_digest(channel));
             let bytes = embedded_object(channel).expect("channel embedded");
             assert_eq!(digest, sha256_hex(bytes), "kind {channel}");
             assert_eq!(digest.len(), 64, "kind {channel}");
         }
-        assert!(embedded_digest("bogus").is_none());
-        assert!(embedded_digest("").is_none());
-    }
-
-    #[test]
-    fn exe_root_cases() {
-        assert_eq!(exe_root(EXE), "tests/fixtures/runtime");
-        assert_eq!(exe_root("/root/bin/memveil"), "/root");
-        assert_eq!(exe_root("/usr/bin/memveil"), "/usr");
-        assert_eq!(exe_root("/memveil"), "/");
-        assert_eq!(exe_root("bin/memveil"), "");
-        assert_eq!(exe_root("memveil"), "");
-        assert_eq!(exe_root(""), "");
     }
 }

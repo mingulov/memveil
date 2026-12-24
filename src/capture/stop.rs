@@ -150,52 +150,6 @@ impl StopController {
         self.ready = true;
     }
 
-    /// Admit one writer; false once admission closed.
-    pub fn writer_begin(&mut self) -> Result<bool, StopError> {
-        if !self.ready {
-            return Err(StopError::new("writer_begin before mark_ready"));
-        }
-        if self.closed {
-            return Ok(false);
-        }
-        self.in_flight += 1;
-        Ok(true)
-    }
-
-    /// Record one writer entering its reserve step.
-    pub fn writer_reserve(&mut self) -> Result<(), StopError> {
-        if self.in_flight <= 0 {
-            return Err(StopError::new("writer_reserve with no live writer"));
-        }
-        self.reserved += 1;
-        Ok(())
-    }
-
-    /// Record one reserved writer submitting its record.
-    pub fn writer_submit(&mut self) -> Result<(), StopError> {
-        if self.reserved <= 0 {
-            return Err(StopError::new("writer_submit with no reservation"));
-        }
-        self.reserved -= 1;
-        if self.closed {
-            self.late_submits += 1;
-        }
-        if self.has_drained {
-            self.submit_after_drain = true;
-        }
-        Ok(())
-    }
-
-    /// Record one admitted writer exiting cleanly.
-    pub fn writer_settle(&mut self) -> Result<(), StopError> {
-        if self.in_flight <= 0 {
-            return Err(StopError::new("writer_settle with no live writer"));
-        }
-        self.in_flight -= 1;
-        self.settled += 1;
-        Ok(())
-    }
-
     /// Close admission; no new writer may begin.
     pub fn close_admission(&mut self) -> Result<(), StopError> {
         if !self.ready {
@@ -267,11 +221,6 @@ impl StopController {
     pub fn sample_counters(&mut self, ok: bool) {
         self.sampled = true;
         self.counters_ok = ok;
-    }
-
-    /// Finalize with 0 elapsed ms (budget met by construction).
-    pub fn finalize(&mut self, open_mappings: i64) -> Result<StopEvidence, StopError> {
-        self.finalize_over_budget(0, open_mappings)
     }
 
     /// Build terminal evidence; partial unless all stages proved.
@@ -350,84 +299,10 @@ mod tests {
         ctl.observe_quiescence().expect("quiesce");
         ctl.drain(0, false).expect("drain");
         ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
+        let ev = ctl.finalize_over_budget(0, 0).expect("finalize");
         assert_eq!(ev.outcome, "complete");
         assert_eq!(ev.stop_budget_ms, STOP_BUDGET_MS);
         assert!(ev.counters_valid);
-    }
-
-    #[test]
-    fn writer_between_admission_and_count_settles() {
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        assert!(ctl.writer_begin().expect("begin"));
-        ctl.close_admission().expect("close");
-        ctl.writer_settle().expect("settle");
-        ctl.observe_quiescence().expect("quiesce");
-        ctl.drain(1, false).expect("drain");
-        ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
-        assert_eq!(ev.outcome, "complete");
-        assert_eq!(ev.writers_settled, 1);
-    }
-
-    #[test]
-    fn admission_after_close_refused() {
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        ctl.close_admission().expect("close");
-        assert!(!ctl.writer_begin().expect("begin"));
-        ctl.observe_quiescence().expect("quiesce");
-        ctl.drain(0, false).expect("drain");
-        ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
-        assert_eq!(ev.outcome, "complete");
-    }
-
-    #[test]
-    fn stop_during_reserve_drains_late_submit() {
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        assert!(ctl.writer_begin().expect("begin"));
-        ctl.writer_reserve().expect("reserve");
-        ctl.close_admission().expect("close");
-        ctl.writer_submit().expect("submit");
-        ctl.writer_settle().expect("settle");
-        ctl.observe_quiescence().expect("quiesce");
-        ctl.drain(1, false).expect("drain");
-        ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
-        assert_eq!(ev.outcome, "complete");
-        assert_eq!(ev.late_submits_drained, 1);
-    }
-
-    #[test]
-    fn delayed_submit_past_drain_bound_partial() {
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        assert!(ctl.writer_begin().expect("begin"));
-        ctl.writer_reserve().expect("reserve");
-        ctl.close_admission().expect("close");
-        // The writer never submits: quiescence is unproven, so the
-        // drain cannot cover its record and the stop stays partial.
-        assert!(!ctl.try_quiescence());
-        ctl.drain(0, false).expect("drain");
-        ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
-        assert_eq!(ev.outcome, "partial");
-        assert!(!ev.reason.is_empty());
-    }
-
-    #[test]
-    fn missing_writer_decrement_partial() {
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        assert!(ctl.writer_begin().expect("begin"));
-        ctl.close_admission().expect("close");
-        assert!(!ctl.try_quiescence());
-        let ev = ctl.finalize(1).expect("finalize");
-        assert_eq!(ev.outcome, "partial");
-        assert_eq!(ev.in_flight_at_close, 1);
     }
 
     #[test]
@@ -438,7 +313,7 @@ mod tests {
         ctl.observe_quiescence().expect("quiesce");
         ctl.drain(0, false).expect("drain");
         ctl.sample_counters(false);
-        let ev = ctl.finalize(0).expect("finalize");
+        let ev = ctl.finalize_over_budget(0, 0).expect("finalize");
         assert_eq!(ev.outcome, "partial");
         assert!(!ev.counters_valid);
     }
@@ -451,7 +326,7 @@ mod tests {
         ctl.observe_quiescence().expect("quiesce");
         ctl.drain(0, true).expect("drain");
         ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
+        let ev = ctl.finalize_over_budget(0, 0).expect("finalize");
         assert_eq!(ev.outcome, "partial");
         assert!(ev.busy_at_drain);
     }
@@ -460,13 +335,12 @@ mod tests {
     fn quiet_ring_without_quiescence_never_complete() {
         let mut ctl = StopController::new();
         ctl.mark_ready();
-        assert!(ctl.writer_begin().expect("begin"));
         ctl.close_admission().expect("close");
-        // Zero drained records with a writer still in flight proves
-        // nothing: finalizing without observed quiescence is partial.
+        // Zero drained records prove nothing: finalizing without
+        // observed quiescence is partial.
         ctl.drain(0, false).expect("drain");
         ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
+        let ev = ctl.finalize_over_budget(0, 0).expect("finalize");
         assert_eq!(ev.outcome, "partial");
     }
 
@@ -478,7 +352,7 @@ mod tests {
         ctl.observe_quiescence().expect("quiesce");
         ctl.drain(0, false).expect("drain");
         ctl.sample_counters(true);
-        let ev = ctl.finalize(7).expect("finalize");
+        let ev = ctl.finalize_over_budget(0, 7).expect("finalize");
         assert_eq!(ev.outcome, "complete");
         assert_eq!(ev.open_mappings, 7);
     }
@@ -500,7 +374,7 @@ mod tests {
     fn finalize_requires_close() {
         let mut ctl = StopController::new();
         ctl.mark_ready();
-        assert!(ctl.finalize(0).is_err());
+        assert!(ctl.finalize_over_budget(0, 0).is_err());
     }
 
     #[test]
@@ -519,129 +393,6 @@ mod tests {
     }
 
     #[test]
-    fn barrier_submit_after_drain_partial() {
-        // Barrier interleaving: writer A reserves before the
-        // close; the drain claims an empty boundary while the
-        // reservation is still held; A submits late. The drain's
-        // boundary claim is stale, so the stop stays partial even
-        // though every writer settles and the transport never
-        // reported BUSY. The late submit is observed but covered
-        // by no drain.
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        assert!(ctl.writer_begin().expect("begin"));
-        ctl.writer_reserve().expect("reserve");
-        ctl.close_admission().expect("close");
-        ctl.drain(0, false).expect("drain");
-        ctl.writer_submit().expect("submit");
-        ctl.writer_settle().expect("settle");
-        ctl.observe_quiescence().expect("quiesce");
-        ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
-        assert_eq!(ev.outcome, "partial");
-        assert_eq!(ev.reason, "late submit past drain");
-        assert_eq!(ev.late_submits_drained, 0);
-        assert_eq!(ev.drained_records, 0);
-    }
-
-    #[test]
-    fn barrier_two_writers_staggered_complete() {
-        // Two writers advance on independent barriers: A
-        // reserves before the close while B only begins; both
-        // submit and settle after the close. Quiescence polls
-        // between barriers stay false until the last settle.
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        assert!(ctl.writer_begin().expect("a"));
-        ctl.writer_reserve().expect("reserve");
-        assert!(ctl.writer_begin().expect("b"));
-        ctl.close_admission().expect("close");
-        assert!(!ctl.try_quiescence());
-        ctl.writer_submit().expect("submit");
-        ctl.writer_settle().expect("settle");
-        assert!(!ctl.try_quiescence());
-        ctl.writer_reserve().expect("reserve");
-        ctl.writer_submit().expect("submit");
-        assert!(!ctl.try_quiescence());
-        ctl.writer_settle().expect("settle");
-        ctl.observe_quiescence().expect("quiesce");
-        ctl.drain(2, false).expect("drain");
-        ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
-        assert_eq!(ev.outcome, "complete");
-        assert_eq!(ev.writers_settled, 2);
-        assert_eq!(ev.in_flight_at_close, 2);
-        assert_eq!(ev.late_submits_drained, 2);
-        assert_eq!(ev.drained_records, 2);
-    }
-
-    #[test]
-    fn barrier_begin_races_close() {
-        // A begin racing the close is refused while an
-        // admitted writer is still mid-callback; the admitted
-        // writer settles and the stop completes with exact
-        // in-flight accounting.
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        assert!(ctl.writer_begin().expect("a"));
-        ctl.close_admission().expect("close");
-        assert!(!ctl.writer_begin().expect("late"));
-        assert!(!ctl.try_quiescence());
-        ctl.writer_settle().expect("settle");
-        ctl.observe_quiescence().expect("quiesce");
-        ctl.drain(0, false).expect("drain");
-        ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
-        assert_eq!(ev.outcome, "complete");
-        assert_eq!(ev.writers_settled, 1);
-        assert_eq!(ev.in_flight_at_close, 1);
-    }
-
-    #[test]
-    fn barrier_redrain_covers_late_submit() {
-        // A drain re-run after a late submit re-proves the
-        // boundary: the stale claim is replaced, not sticky.
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        assert!(ctl.writer_begin().expect("begin"));
-        ctl.writer_reserve().expect("reserve");
-        ctl.close_admission().expect("close");
-        ctl.drain(0, false).expect("drain");
-        ctl.writer_submit().expect("submit");
-        ctl.writer_settle().expect("settle");
-        ctl.observe_quiescence().expect("quiesce");
-        ctl.drain(1, false).expect("redrain");
-        ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
-        assert_eq!(ev.outcome, "complete");
-        assert_eq!(ev.late_submits_drained, 1);
-        assert_eq!(ev.drained_records, 1);
-    }
-
-    #[test]
-    fn barrier_redrain_invalidates_sample() {
-        // Stage order is drain, then sample: a counter sample
-        // taken before the last drain cannot cover later
-        // activity, so finalizing without re-sampling stays
-        // partial even though every writer settles.
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        assert!(ctl.writer_begin().expect("begin"));
-        ctl.writer_reserve().expect("reserve");
-        ctl.close_admission().expect("close");
-        ctl.drain(0, false).expect("drain");
-        ctl.sample_counters(true);
-        ctl.writer_submit().expect("submit");
-        ctl.writer_settle().expect("settle");
-        ctl.observe_quiescence().expect("quiesce");
-        ctl.drain(1, false).expect("redrain");
-        let ev = ctl.finalize(0).expect("finalize");
-        assert_eq!(ev.outcome, "partial");
-        assert_eq!(ev.reason, "final counter sample failed");
-        assert!(!ev.counters_valid);
-    }
-
-    #[test]
     fn finalize_seals_evidence() {
         // Finalization is terminal: a second finalize raises
         // instead of erasing an established failure. A budget
@@ -657,28 +408,7 @@ mod tests {
             .expect("finalize");
         assert_eq!(ev.outcome, "partial");
         assert_eq!(ev.reason, "stop budget exhausted");
-        assert!(ctl.finalize(0).is_err());
-    }
-
-    #[test]
-    fn barrier_in_flight_snapshot_at_close() {
-        // in_flight_at_close snapshots writers live at the
-        // close: a writer that settles before the close is
-        // settled, not in flight.
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        assert!(ctl.writer_begin().expect("a"));
-        ctl.writer_settle().expect("settle a");
-        assert!(ctl.writer_begin().expect("b"));
-        ctl.close_admission().expect("close");
-        ctl.writer_settle().expect("settle b");
-        ctl.observe_quiescence().expect("quiesce");
-        ctl.drain(0, false).expect("drain");
-        ctl.sample_counters(true);
-        let ev = ctl.finalize(0).expect("finalize");
-        assert_eq!(ev.outcome, "complete");
-        assert_eq!(ev.writers_settled, 2);
-        assert_eq!(ev.in_flight_at_close, 1);
+        assert!(ctl.finalize_over_budget(0, 0).is_err());
     }
 
     #[test]

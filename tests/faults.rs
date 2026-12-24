@@ -335,13 +335,9 @@ impl KernelSource for ScriptKernel {
         }
     }
 
-    fn read_full(&mut self) -> SnapOut {
-        self.next_snap()
-    }
-
     fn read_full_at(&mut self, channel: i64) -> SnapOut {
         if channel == 0 {
-            return self.read_full();
+            return self.next_snap();
         }
         self.snaps_done += 1;
         if channel == 1 {
@@ -359,10 +355,6 @@ impl KernelSource for ScriptKernel {
             vals: Vec::new(),
             message: "bad channel".to_string(),
         }
-    }
-
-    fn channel_count(&self) -> i64 {
-        self.channels
     }
 
     fn detach(&mut self) -> OpOut {

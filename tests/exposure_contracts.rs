@@ -13,8 +13,8 @@ use memveil::capture::exposure_records::{
 };
 use memveil::model::encode::canonical_commitment;
 use memveil::model::exposure::{
-    BaselineSample, CLOCK_DOMAINS, ComparisonResult, CoverageSource, ExposureFact, ExposureObject,
-    PolicyResult, SEMANTICS, is_exposure_version,
+    BaselineSample, CLOCK_DOMAINS, CoverageSource, ExposureFact, ExposureObject, PolicyResult,
+    SEMANTICS, is_exposure_version,
 };
 use memveil::model::session::parse_session;
 use memveil::platform::hash::sha256_hex;
@@ -1038,7 +1038,6 @@ fn record_shapes_validate_frozen_fields() {
     ExposureObject::example().validate().unwrap();
     BaselineSample::example().validate().unwrap();
     PolicyResult::example().validate().unwrap();
-    ComparisonResult::example().validate().unwrap();
 
     let mut bad = CoverageSource::example();
     bad.status = "made_up".to_string();
@@ -1058,10 +1057,6 @@ fn record_shapes_validate_frozen_fields() {
 
     let mut bad = PolicyResult::example();
     bad.result = "conforms_maybe".to_string();
-    assert!(bad.validate().is_err());
-
-    let mut bad = ComparisonResult::example();
-    bad.compatibility = "close_enough".to_string();
     assert!(bad.validate().is_err());
 }
 

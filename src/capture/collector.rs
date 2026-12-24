@@ -173,8 +173,6 @@ pub const FLAG_EMITTED_WRAP: u64 = 4;
 pub const FLAG_EMITTED_BYTES_WRAP: u64 = 8;
 /// Flag: submit-fail count wrapped.
 pub const FLAG_SUBMIT_WRAP: u64 = 16;
-/// Flag: byte coverage void.
-pub const FLAG_BYTE_COVERAGE: u64 = 32;
 /// Flag: argument count mismatch.
 pub const FLAG_ARGCNT: u64 = 64;
 
@@ -341,12 +339,8 @@ pub trait KernelSource {
     fn stats(&mut self) -> StatsOut;
     /// One channel's stats.
     fn stats_at(&mut self, channel: i64) -> StatsOut;
-    /// Channel-0 full counter read.
-    fn read_full(&mut self) -> SnapOut;
     /// One channel's full counter read.
     fn read_full_at(&mut self, channel: i64) -> SnapOut;
-    /// Present channel count.
-    fn channel_count(&self) -> i64;
     /// Detach every present channel.
     fn detach(&mut self) -> OpOut;
     /// Runs the kernel skipped (trampoline recursion), summed.
@@ -1254,11 +1248,6 @@ impl Collector {
     /// Install the optional receipt pipe before capture starts.
     pub(crate) fn set_workload(&mut self, workload: Option<super::workload::WorkloadTracker>) {
         self.workload = workload;
-    }
-
-    /// Send the ready line somewhere other than stdout.
-    pub fn set_ready_out(&mut self, out: Box<dyn std::io::Write>) {
-        self.ready_out = Some(out);
     }
 
     /// Say that every selected source listens: the ready line.
@@ -4659,30 +4648,6 @@ impl Collector {
         String::new()
     }
 
-    /// Transactional start; "" means ready, else the reason.
-    pub fn startup<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
-        &mut self,
-        kernel: &mut K,
-        clock: &mut C,
-        signal: &mut G,
-        writer: &mut W,
-    ) -> String {
-        let mut journal = NativeJournalKernel::new();
-        let mut lifetimes = NativeLifetimes::new();
-        let mut dma = NativeDma::new();
-        let mut buffers = NativeBuffers::new();
-        self.startup_with_journal(
-            kernel,
-            &mut journal,
-            &mut lifetimes,
-            &mut dma,
-            &mut buffers,
-            clock,
-            signal,
-            writer,
-        )
-    }
-
     /// Ordinary startup phase: open, load, map geometries,
     /// offsets, channel maps, start snapshots, start stats.
     /// Runs as the Ordinary body of the shared startup path,
@@ -5351,30 +5316,6 @@ impl Collector {
             };
         }
         retry
-    }
-
-    /// Collect until a latch; error-path/unfinalizable/closed.
-    pub fn poll_loop<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
-        &mut self,
-        kernel: &mut K,
-        clock: &mut C,
-        signal: &mut G,
-        writer: &mut W,
-    ) -> String {
-        let mut journal = NativeJournalKernel::new();
-        let mut lifetimes = NativeLifetimes::new();
-        let mut dma = NativeDma::new();
-        let mut buffers = NativeBuffers::new();
-        self.poll_loop_with_journal(
-            kernel,
-            &mut journal,
-            &mut lifetimes,
-            &mut dma,
-            &mut buffers,
-            clock,
-            signal,
-            writer,
-        )
     }
 
     /// Collect with an explicit journal source.
@@ -10456,10 +10397,6 @@ pub(crate) mod script {
             self.ring_geom.clone()
         }
 
-        fn channel_count(&self) -> i64 {
-            self.channels
-        }
-
         fn install_offsets(&mut self, table: &[u8]) -> OpOut {
             self.install_calls += 1;
             self.installed = table.to_vec();
@@ -10583,20 +10520,6 @@ pub(crate) mod script {
             self.stats()
         }
 
-        fn read_full(&mut self) -> SnapOut {
-            self.snaps_done += 1;
-            if self.snap_idx >= self.snaps.len() {
-                return SnapOut {
-                    ok: false,
-                    vals: Vec::new(),
-                    message: "script exhausted: snap".to_string(),
-                };
-            }
-            let out = self.snaps[self.snap_idx].clone();
-            self.snap_idx += 1;
-            out
-        }
-
         fn read_full_at(&mut self, channel: i64) -> SnapOut {
             if channel < 0 || channel >= self.channels {
                 return bad_channel_snap();
@@ -10659,6 +10582,22 @@ pub(crate) mod script {
         fn close(&mut self) -> OpOut {
             self.closes_done += 1;
             self.close_out.clone()
+        }
+    }
+
+    impl ScriptKernel {
+        fn read_full(&mut self) -> SnapOut {
+            self.snaps_done += 1;
+            if self.snap_idx >= self.snaps.len() {
+                return SnapOut {
+                    ok: false,
+                    vals: Vec::new(),
+                    message: "script exhausted: snap".to_string(),
+                };
+            }
+            let out = self.snaps[self.snap_idx].clone();
+            self.snap_idx += 1;
+            out
         }
     }
 
@@ -12027,6 +11966,61 @@ pub(crate) mod script {
 #[cfg(test)]
 #[path = "ordinary_examples.rs"]
 mod ordinary_examples;
+
+impl Collector {
+    /// Transactional start; "" means ready, else the reason.
+    pub fn startup<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
+        &mut self,
+        kernel: &mut K,
+        clock: &mut C,
+        signal: &mut G,
+        writer: &mut W,
+    ) -> String {
+        let mut journal = NativeJournalKernel::new();
+        let mut lifetimes = NativeLifetimes::new();
+        let mut dma = NativeDma::new();
+        let mut buffers = NativeBuffers::new();
+        self.startup_with_journal(
+            kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut dma,
+            &mut buffers,
+            clock,
+            signal,
+            writer,
+        )
+    }
+
+    /// Collect until a latch; error-path/unfinalizable/closed.
+    pub fn poll_loop<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
+        &mut self,
+        kernel: &mut K,
+        clock: &mut C,
+        signal: &mut G,
+        writer: &mut W,
+    ) -> String {
+        let mut journal = NativeJournalKernel::new();
+        let mut lifetimes = NativeLifetimes::new();
+        let mut dma = NativeDma::new();
+        let mut buffers = NativeBuffers::new();
+        self.poll_loop_with_journal(
+            kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut dma,
+            &mut buffers,
+            clock,
+            signal,
+            writer,
+        )
+    }
+
+    /// Send the ready line somewhere other than stdout.
+    pub fn set_ready_out(&mut self, out: Box<dyn std::io::Write>) {
+        self.ready_out = Some(out);
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -21129,7 +21123,6 @@ mod tests {
         collector.dma_data.ops.push(OpCompletion {
             epoch: 1,
             token: 7,
-            dev_token: 1,
             kind: DM_OP_MAP,
             size_bytes: Ok(4096),
             dir: 1,
@@ -21138,7 +21131,6 @@ mod tests {
             entry_ns: 200,
             exit_ns: 300,
             result: 0,
-            seq: 1,
             ordinal: 1,
         });
         let mut writer = ScriptWriter::new();

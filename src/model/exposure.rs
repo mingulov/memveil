@@ -15,12 +15,8 @@
 
 /// Event contract version carrying exposure records.
 pub const EXPOSURE_EVENT_VERSION: &str = "0.3.0";
-/// Report contract version carrying exposure records.
-pub const EXPOSURE_REPORT_VERSION: &str = "0.3.0";
 /// Standalone authored-policy contract version.
 pub const EXPOSURE_POLICY_VERSION: &str = "0.2.0";
-/// Frozen exposure catalog version these shapes follow.
-pub const EXPOSURE_CATALOG_VERSION: &str = "0.1.2";
 
 /// True for the session version carrying exposure records.
 pub fn is_exposure_version(version: &str) -> bool {
@@ -33,10 +29,6 @@ pub fn is_combined_version(version: &str) -> bool {
     version == super::session::SESSION_SCHEMA_VERSION_COMBINED
 }
 
-/// Live objects per inventory scan.
-pub const MAX_OBJECTS: u64 = 65_536;
-/// Reference edges per inventory scan.
-pub const MAX_EDGES: u64 = 262_144;
 /// Visited entries per scan: the largest admitted scan (the
 /// direct-map traversal visited cap); smaller scans use small
 /// fractions, and corrupt huge values still refuse.
@@ -343,76 +335,6 @@ fn is_one_of(value: &str, table: &[&str]) -> bool {
     table.contains(&value)
 }
 
-/// True for a frozen fact semantic.
-pub fn is_semantics(value: &str) -> bool {
-    is_one_of(value, &SEMANTICS)
-}
-
-/// True for a frozen observation phase.
-pub fn is_phase(value: &str) -> bool {
-    is_one_of(value, &PHASES)
-}
-
-/// True for a frozen source status.
-pub fn is_source_status(value: &str) -> bool {
-    is_one_of(value, &SOURCE_STATUSES)
-}
-
-/// True for a frozen policy result.
-pub fn is_policy_result(value: &str) -> bool {
-    is_one_of(value, &POLICY_RESULTS)
-}
-
-/// True for a frozen comparison outcome.
-pub fn is_compatibility(value: &str) -> bool {
-    is_one_of(value, &COMPATIBILITIES)
-}
-
-/// True for a frozen sample atomicity label.
-pub fn is_atomicity(value: &str) -> bool {
-    is_one_of(value, &ATOMICITIES)
-}
-
-/// True for a frozen clock domain.
-pub fn is_clock_domain(value: &str) -> bool {
-    is_one_of(value, &CLOCK_DOMAINS)
-}
-
-/// True for a frozen address namespace.
-pub fn is_address_namespace(value: &str) -> bool {
-    is_one_of(value, &ADDRESS_NAMESPACES)
-}
-
-/// True for a frozen object class.
-pub fn is_object_class(value: &str) -> bool {
-    is_one_of(value, &OBJECT_CLASSES)
-}
-
-/// True for a frozen lifecycle status.
-pub fn is_lifecycle_status(value: &str) -> bool {
-    is_one_of(value, &LIFECYCLE_STATUSES)
-}
-
-/// True for a frozen subject class.
-pub fn is_subject_class(value: &str) -> bool {
-    is_one_of(value, &SUBJECT_CLASSES)
-}
-
-/// True for a frozen peer class.
-pub fn is_peer_class(value: &str) -> bool {
-    is_one_of(value, &PEER_CLASSES)
-}
-
-/// True for a frozen unit.
-pub fn is_unit(value: &str) -> bool {
-    is_one_of(value, &UNITS)
-}
-
-/// True for a planned exposure capability identifier.
-pub fn is_exposure_capability(value: &str) -> bool {
-    is_one_of(value, &EXPOSURE_CAPABILITIES)
-}
-
 /// True for an implemented collection channel.
 pub fn is_ordinary_capability(value: &str) -> bool {
     is_one_of(value, &ORDINARY_CAPABILITIES)
@@ -507,26 +429,6 @@ pub fn is_platform_independent(capability: &str) -> bool {
 /// and the census, which shows the encryption mark of any type.
 pub fn may_be_unverified(capability: &str) -> bool {
     is_platform_independent(capability) || capability == CAP_CENSUS
-}
-
-/// True for an exact platform cell.
-pub fn is_platform_cell(value: &str) -> bool {
-    is_one_of(value, &PLATFORM_CELLS)
-}
-
-/// True for a source reason code.
-pub fn is_source_reason(value: &str) -> bool {
-    is_one_of(value, &SOURCE_REASONS)
-}
-
-/// True for an expected-boundary type.
-pub fn is_boundary_type(value: &str) -> bool {
-    is_one_of(value, &BOUNDARY_TYPES)
-}
-
-/// True for a record quality status.
-pub fn is_quality_status(value: &str) -> bool {
-    is_one_of(value, &QUALITY_STATUSES)
 }
 
 /// True for a frozen envelope measurement label.
@@ -624,20 +526,6 @@ pub fn is_exception_ref(value: &str) -> bool {
         }
         _ => false,
     }
-}
-
-/// True for a bounded hyphen slug: lowercase alphanumeric segments joined
-/// by hyphens, at most [`MAX_ID_LEN`] characters.
-pub fn is_slug(value: &str) -> bool {
-    let raw = value.as_bytes();
-    if raw.is_empty() || raw.len() > MAX_ID_LEN {
-        return false;
-    }
-    if !raw[0].is_ascii_lowercase() && !raw[0].is_ascii_digit() {
-        return false;
-    }
-    raw.iter()
-        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
 /// True for bounded human-readable text: no ASCII control characters,
@@ -1290,74 +1178,6 @@ impl PolicyResult {
     }
 }
 
-/// One per-metric before/after comparison outcome.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ComparisonResult {
-    /// Compared metric.
-    pub metric_id: String,
-    /// Frozen compatibility outcome.
-    pub compatibility: String,
-    /// Per-metric compatibility reason.
-    pub reason: String,
-    /// Left-capture evidence handle.
-    pub left_evidence: String,
-    /// Right-capture evidence handle.
-    pub right_evidence: String,
-    /// Signed delta; absent for incompatible metrics.
-    pub delta: Maybe<i64>,
-    /// Delta unit.
-    pub unit: String,
-    /// Deferred comparison scope.
-    pub scope: String,
-    /// Per-comparison quality.
-    pub quality: Quality,
-}
-
-impl ComparisonResult {
-    /// A valid compatible comparison with a zero delta.
-    pub fn example() -> Self {
-        Self {
-            metric_id: "shared-pages".to_string(),
-            compatibility: "compatible".to_string(),
-            reason: "Same identity, profile, workload, window and unit.".to_string(),
-            left_evidence: "ev-left".to_string(),
-            right_evidence: "ev-right".to_string(),
-            delta: Maybe {
-                present: true,
-                value: Some(0),
-                reason: String::new(),
-            },
-            unit: "bytes".to_string(),
-            scope: "direct-map".to_string(),
-            quality: example_quality(),
-        }
-    }
-
-    /// Check frozen fields closed and the delta shape honest.
-    pub fn validate(&self) -> Result<(), ExposureError> {
-        check_id("metric_id", &self.metric_id)?;
-        check_closed("compatibility", &self.compatibility, &COMPATIBILITIES)?;
-        if !is_bounded_text(&self.reason, 1024) {
-            return Err(ExposureError::new("reason", "invalid text"));
-        }
-        check_id("left_evidence", &self.left_evidence)?;
-        check_id("right_evidence", &self.right_evidence)?;
-        self.delta.validate_shape("delta")?;
-        if !self.delta.present && self.compatibility == "compatible" {
-            return Err(ExposureError::new("delta", "absent for compatible metric"));
-        }
-        if self.delta.present && self.compatibility == "incompatible" {
-            return Err(ExposureError::new("delta", "delta for incompatible metric"));
-        }
-        if self.delta.value.is_some() && self.compatibility != "compatible" {
-            return Err(ExposureError::new("delta", "delta for incompatible metric"));
-        }
-        check_closed("unit", &self.unit, &UNITS)?;
-        check_id("scope", &self.scope)?;
-        validate_quality(&self.quality, "quality")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1384,11 +1204,7 @@ mod tests {
         assert!(!is_exposure_version("0.3.3"));
         assert!(!is_exposure_version("0.1.7"));
         assert_eq!(EXPOSURE_EVENT_VERSION, "0.3.0");
-        assert_eq!(EXPOSURE_REPORT_VERSION, "0.3.0");
         assert_eq!(EXPOSURE_POLICY_VERSION, "0.2.0");
-        assert_eq!(EXPOSURE_CATALOG_VERSION, "0.1.2");
-        assert_eq!(MAX_OBJECTS, 65_536);
-        assert_eq!(MAX_EDGES, 262_144);
         assert_eq!(MAX_VISITED, 4_294_967_296);
         assert_eq!(MAX_RETURNED, 4_294_967_296);
         assert_eq!(POLICY_MAX_BYTES, 1_048_576);
@@ -1438,85 +1254,10 @@ mod tests {
 
     #[test]
     fn frozen_vocabularies_pin_closed_lists() {
-        for value in SEMANTICS {
-            assert!(is_semantics(value));
-        }
-        assert!(!is_semantics("guess"));
-        for value in PHASES {
-            assert!(is_phase(value));
-        }
-        assert!(!is_phase("later"));
-        for value in SOURCE_STATUSES {
-            assert!(is_source_status(value));
-        }
-        assert!(!is_source_status("made_up"));
-        for value in POLICY_RESULTS {
-            assert!(is_policy_result(value));
-        }
-        assert!(!is_policy_result("conforms_maybe"));
-        for value in COMPATIBILITIES {
-            assert!(is_compatibility(value));
-        }
-        assert!(!is_compatibility("close_enough"));
-        for value in ATOMICITIES {
-            assert!(is_atomicity(value));
-        }
-        assert!(!is_atomicity("sometimes"));
-        for value in CLOCK_DOMAINS {
-            assert!(is_clock_domain(value));
-        }
-        assert!(!is_clock_domain("wall_clock"));
-        for value in ADDRESS_NAMESPACES {
-            assert!(is_address_namespace(value));
-        }
-        assert!(!is_address_namespace("physical"));
-        for value in OBJECT_CLASSES {
-            assert!(is_object_class(value));
-        }
-        assert!(!is_object_class("heap"));
-        for value in LIFECYCLE_STATUSES {
-            assert!(is_lifecycle_status(value));
-        }
-        assert!(!is_lifecycle_status("gone"));
-        for value in SUBJECT_CLASSES {
-            assert!(is_subject_class(value));
-        }
-        assert!(!is_subject_class("guest-user"));
-        for value in PEER_CLASSES {
-            assert!(is_peer_class(value));
-        }
-        assert!(!is_peer_class("host-everything"));
-        for value in UNITS {
-            assert!(is_unit(value));
-        }
-        assert!(!is_unit("pages"));
-        for value in EXPOSURE_CAPABILITIES {
-            assert!(is_exposure_capability(value));
-        }
-        assert!(!is_exposure_capability("conversion-observe"));
         for value in EXPOSURE_SOURCES {
             assert!(is_exposure_source(value));
         }
         assert!(!is_exposure_source("conversion-results"));
-        for value in PLATFORM_CELLS {
-            assert!(is_platform_cell(value));
-        }
-        assert!(!is_platform_cell("6.11.0"));
-        // Unverified is the absence of a cell, never a cell a
-        // policy or catalog can name.
-        assert!(!is_platform_cell(UNVERIFIED_CELL));
-        for value in SOURCE_REASONS {
-            assert!(is_source_reason(value));
-        }
-        assert!(!is_source_reason("no-reason"));
-        for value in BOUNDARY_TYPES {
-            assert!(is_boundary_type(value));
-        }
-        assert!(!is_boundary_type("whenever"));
-        for value in QUALITY_STATUSES {
-            assert!(is_quality_status(value));
-        }
-        assert!(!is_quality_status("complete"));
         for value in MEASUREMENTS {
             assert!(is_measurement(value));
         }
@@ -1613,7 +1354,7 @@ mod tests {
         else {
             panic!("catalog carries a version string");
         };
-        assert_eq!(version, EXPOSURE_CATALOG_VERSION);
+        assert_eq!(version, "0.1.2");
         let Some(Json::Arr(entries)) = top
             .iter()
             .find(|(name, _)| name == "capabilities")
@@ -1703,10 +1444,6 @@ mod tests {
         assert!(!is_opaque_id(".lead"));
         assert!(!is_opaque_id("has space"));
         assert!(!is_opaque_id(&"a".repeat(129)));
-        assert!(is_slug("sharing-census"));
-        assert!(!is_slug("Sharing-Census"));
-        assert!(!is_slug("has_space"));
-        assert!(!is_slug(""));
         assert!(is_bounded_text("next: check the ledger.", 1024));
         assert!(!is_bounded_text("", 1024));
         assert!(!is_bounded_text("has\nnewline", 1024));
@@ -1777,7 +1514,7 @@ mod tests {
         example.validate().unwrap();
         for (source, capability) in SOURCE_CAPABILITIES {
             assert!(is_exposure_source(source));
-            assert!(is_exposure_capability(capability));
+            assert!(EXPOSURE_CAPABILITIES.contains(&capability));
             assert_eq!(source_capability(source), Some(capability));
             let mut owned = CoverageSource::example();
             owned.source_id = source.to_string();
@@ -1869,38 +1606,5 @@ mod tests {
         sample.visited = 1;
         sample.counts.push(("shared-pages".to_string(), 1));
         assert!(sample.validate().is_err());
-    }
-
-    #[test]
-    fn comparison_delta_rules() {
-        let mut good = ComparisonResult::example();
-        good.validate().unwrap();
-        good.compatibility = "incompatible".to_string();
-        good.delta = Maybe {
-            present: false,
-            value: None,
-            reason: String::new(),
-        };
-        good.validate().unwrap();
-        good.delta = Maybe {
-            present: true,
-            value: Some(3),
-            reason: String::new(),
-        };
-        assert!(good.validate().is_err());
-        good.delta = Maybe {
-            present: true,
-            value: None,
-            reason: "uncomputable".to_string(),
-        };
-        assert!(good.validate().is_err());
-        good.compatibility = "compatible".to_string();
-        good.validate().unwrap();
-        good.delta = Maybe {
-            present: false,
-            value: None,
-            reason: String::new(),
-        };
-        assert!(good.validate().is_err());
     }
 }
