@@ -19,6 +19,8 @@ for any machine or kernel.
 | 0.6.0 | AWS SEV-SNP | AlmaLinux 10, SELinux enforcing | 6.12.0-264.24.1.el10_3 | 2026-12-23 | shared totals: all equal (RPM) |
 | 0.6.0 | AWS SEV-SNP | Amazon Linux 2023 | 6.12.120 | 2026-12-23 | shared totals: all equal |
 | 0.6.0 | AWS SEV-SNP | Amazon Linux 2023 | 6.1.193 | 2026-12-23 | shared totals: all equal |
+| 0.6.1 | AWS SEV-SNP | Ubuntu 24.04 | 7.0.0-1021-aws | 2026-12-24 | shared totals: all equal; which disks are reported as encrypted |
+| 0.6.1 | AWS SEV-SNP | AlmaLinux 9, FIPS mode, SELinux enforcing | 5.14.0-741.27.1.el9_9 | 2026-12-24 | shared totals: all equal (RPM) |
 | 0.6.0 | local VM | CentOS Stream 9 and Rocky Linux 9 | 5.14 | 2026-12-21 | attempts, lifecycle and copies are recorded |
 | 0.6.0 | Hyper-V, ordinary VM | Ubuntu 26.04 | 7.0.0-48-generic | 2026-12-21 | all probe programs load there; how the guest is identified |
 | 0.6.0 and 0.6.1 | local VM, on every change | mainline kernels | 6.0, 6.12, 7.2 | since 2026-12-21 | the kernel accepts every probe program; nothing is recorded |
@@ -30,10 +32,10 @@ for any machine or kernel.
 A version was tested only where the table names it. 0.6.1 was not tested again on
 Hyper-V: the results there are of 0.6.0.
 
-Every AWS guest of the 0.6.0 rows was AMD SEV-SNP at VMPL0: c6a.large with 2
-CPUs and 4 GiB of memory, and once r6a.4xlarge with 16 CPUs and 128 GiB. These
-tests ran the released 0.6.0 program. "All equal" means that each of these was
-the same as an independent count:
+Every AWS guest was AMD SEV-SNP at VMPL0: c6a.large with 2 CPUs and 4 GiB of
+memory, and once, with 0.6.0, r6a.4xlarge with 16 CPUs and 128 GiB. These tests
+ran the released program of the version in the row. "All equal" means that each of
+these was the same as an independent count:
 
 - the shared total: a test kernel module that walks the page tables itself
 - where the shared memory is: the kernel's own counters
@@ -43,7 +45,8 @@ the same as an independent count:
 - a page that the test gave back 2 seconds after the command had ended
 - `--since`: exactly the 256 pages that the test had shared more, and `same` when
   nothing had changed
-- the calls that the [conversion journal](conversion-journal.md) lists: `bpftrace`
+- the calls that the [conversion journal](conversion-journal.md) lists: `bpftrace`,
+  with 0.6.0 only
 
 Not tested:
 

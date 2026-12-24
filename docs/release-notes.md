@@ -130,6 +130,8 @@ are no longer written.
   reported as lost. See [the runs](support.md#linux-73-and-74).
 - Every change is now checked on two kernels: the numbers of a report must equal
   the kernel's own counters.
+- 0.6.1 was tested on AWS SEV-SNP, on Ubuntu 24.04 and on AlmaLinux 9 with FIPS mode
+  and SELinux. The shared totals were the same as an independent count.
 - 0.6.1 was not tested again on Hyper-V: the results there are of 0.6.0. The table
   in [support](support.md#what-06x-was-tested-on) names the version for each test
   on AWS and elsewhere.
