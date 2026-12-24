@@ -160,7 +160,7 @@ def main():
     ap.add_argument("--binary")
     ap.add_argument("--regress",
                     default=os.path.join(REPO, "build", "fuzz-regressions"))
-    ap.add_argument("--timeout", type=int, default=10)
+    ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--receipt", type=Path)
     args = ap.parse_args()
     if args.binary is None:

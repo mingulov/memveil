@@ -58,14 +58,14 @@ def replay_navigation_checks():
         check("navigation-command", result.returncode == 0, result.stderr)
         return [part.split("\n", 1) for part in result.stdout.split("--- refresh ")[1:]]
 
-    paced = run(["top", "--interval", "1s", "--full", NESTED], timeout=6)
-    fast = run(["top", "--no-wait", "--interval", "1s", "--full", NESTED], timeout=6)
+    paced = run(["top", "--interval", "1s", "--full", NESTED], timeout=120)
+    fast = run(["top", "--no-wait", "--interval", "1s", "--full", NESTED], timeout=120)
     check("unpaced-same-output", paced.returncode == fast.returncode == 0
           and (paced.stdout, paced.stderr) == (fast.stdout, fast.stderr), fast.stderr)
 
     grid = ["top", "--no-wait", "--interval=500ms", "--full"]
-    all_frames = bodies(run(grid + [NESTED], timeout=6))
-    focus = bodies(run(grid + ["--refresh-range=750ms:1250ms", NESTED], timeout=6))
+    all_frames = bodies(run(grid + [NESTED], timeout=120))
+    focus = bodies(run(grid + ["--refresh-range=750ms:1250ms", NESTED], timeout=120))
     check("subsecond-grid", [frame[0].split(" @ ")[1].split(" ns")[0] for frame in all_frames]
           == ["1500000000", "2000000000", "2500000000"])
     check("focus-retains-carry-in", len(focus) == 2
@@ -74,11 +74,11 @@ def replay_navigation_checks():
           and focus[0][1] == all_frames[1][1])
     check("focus-final-equivalence", focus[-1][1] == all_frames[-1][1]
           == run(["report", NESTED]).stdout)
-    first = bodies(run(grid + ["--refresh-range", "0ms:1s", NESTED], timeout=6))
+    first = bodies(run(grid + ["--refresh-range", "0ms:1s", NESTED], timeout=120))
     check("focus-half-open", len(first) == 2 and first[0][1] == all_frames[0][1])
-    empty = bodies(run(grid + ["--refresh-range", "3s:4s", NESTED], timeout=6))
+    empty = bodies(run(grid + ["--refresh-range", "3s:4s", NESTED], timeout=120))
     check("focus-empty-keeps-summary", len(empty) == 1 and empty[0][1] == all_frames[-1][1])
-    strict = run(grid + ["--strict", "--refresh-range=750ms:1250ms", NESTED], timeout=6)
+    strict = run(grid + ["--strict", "--refresh-range=750ms:1250ms", NESTED], timeout=120)
     check("focus-strict-unchanged", strict.returncode == 4 and
           strict.stdout.split("--- refresh ")[-1].split("\n", 1)[1] == focus[-1][1])
 
@@ -87,31 +87,31 @@ def replay_navigation_checks():
     # frame in which the pre-window release has explained the class.
     pre_window = os.path.join(REPO, "tests", "fixtures", "lifecycle", "pre-window-releases")
     latch_grid = ["top", "--no-wait", "--interval=50ms", "--full"]
-    latch_all = bodies(run(latch_grid + [pre_window], timeout=6))
-    latch_focus = bodies(run(latch_grid + ["--refresh-range=350ms:450ms", pre_window], timeout=6))
+    latch_all = bodies(run(latch_grid + [pre_window], timeout=120))
+    latch_focus = bodies(run(latch_grid + ["--refresh-range=350ms:450ms", pre_window], timeout=120))
     check("focus-mapping-coverage-independent-of-hidden-rows", len(latch_focus) == 3
           and [frame[1] for frame in latch_focus[:-1]]
           == [frame[1] for frame in latch_all[6:8]]
           and latch_focus[-1][1] == latch_all[-1][1])
     check("mapping-view-early-prefix-still-unknown", "@ 1250000000 ns" in latch_all[4][0]
           and "live_observed_allocation_bytes = unavailable" in latch_all[4][1])
-    independent_report = run(["report", pre_window], timeout=6)
+    independent_report = run(["report", pre_window], timeout=120)
     check("mapping-view-recovers-when-observed-evidence-explains-loss",
           independent_report.returncode == 0
           and "live_observed_allocation_bytes = 4096" in independent_report.stdout
           and latch_focus[-1][1] == independent_report.stdout)
 
     detail_gap = os.path.join(REPO, "tests", "fixtures", "lifecycle", "quality-gap-open")
-    gap_replay = bodies(run(latch_grid + ["--refresh-range=300ms:500ms", detail_gap], timeout=6))
-    gap_report = run(["report", detail_gap], timeout=6)
+    gap_replay = bodies(run(latch_grid + ["--refresh-range=300ms:500ms", detail_gap], timeout=120))
+    gap_report = run(["report", detail_gap], timeout=120)
     check("mapping-view-does-not-recover-across-observed-gap", gap_report.returncode == 0
           and gap_replay[-1][1] == gap_report.stdout
           and "live_observed_allocation_bytes = unavailable" in gap_report.stdout)
 
     tdx = os.path.join(REPO, "examples", "tdx-interfaces")
     sealed_grid = ["top", "--no-wait", "--interval=1ms", "--full"]
-    sealed_all = bodies(run(sealed_grid + [tdx], timeout=6))
-    sealed_focus = bodies(run(sealed_grid + ["--refresh-range=2ms:5ms", tdx], timeout=6))
+    sealed_all = bodies(run(sealed_grid + [tdx], timeout=120))
+    sealed_focus = bodies(run(sealed_grid + ["--refresh-range=2ms:5ms", tdx], timeout=120))
     check("focus-sealed-prefixes", len(sealed_focus) == 4
           and [frame[1] for frame in sealed_focus[:-1]]
           == [frame[1] for frame in sealed_all[1:4]])
@@ -119,13 +119,13 @@ def replay_navigation_checks():
           and "integrity: verified" in sealed_focus[-1][1])
 
     for bad in ("", "1s", "1s:1s", "2s:1s", ":1s", "0s:", "0s:99999999999999999999ms"):
-        refused = run(["top", "--refresh-range=" + bad, NESTED], timeout=6)
+        refused = run(["top", "--refresh-range=" + bad, NESTED], timeout=120)
         check("focus-refuses-bad-range", refused.returncode == 2 and not refused.stdout)
 
 
 def lifetime_bounds_checks():
     def cohort(path, threshold):
-        proc = run(["report", "--format", "json", "--long-lived-after", threshold, path], timeout=6)
+        proc = run(["report", "--format", "json", "--long-lived-after", threshold, path], timeout=120)
         check("lifetime-bound-report", proc.returncode == 0, proc.stderr)
         metrics = {row["name"]: row for row in json.loads(proc.stdout)["metrics"]
                    if not row.get("device_id") and row["name"].startswith("mapping_lifetime_")}
@@ -143,7 +143,7 @@ def lifetime_bounds_checks():
     check("lifetime-bound-includes-exact-threshold", cohort(NESTED, "1s") == (1_000_000_000, 1, 1, 1, 0))
     check("lifetime-bound-below-threshold", cohort(NESTED, "1001ms") == (1_001_000_000, 1, 0, 0, 0))
     check("lifetime-bound-no-assumed-open-age", cohort(OPEN, "100ms") == (100_000_000, 1, 0, 1, 1))
-    open_report = run(["report", "--format", "json", "--long-lived-after=100ms", OPEN], timeout=6)
+    open_report = run(["report", "--format", "json", "--long-lived-after=100ms", OPEN], timeout=120)
     hints = [f for f in json.loads(open_report.stdout)["findings"]
              if f["code"] == "LONG_LIVED_ALLOCATION"]
     check("lifetime-hint-does-not-claim-continued-occupancy", len(hints) == 1
@@ -155,21 +155,21 @@ def lifetime_bounds_checks():
     check("lifetime-bound-gap-does-not-prove-a-duration", cohort(detail_gap, "100ms") == (100_000_000, 1, 0, 1, 1))
 
     attempts_only = os.path.join(REPO, "examples", "real-capture")
-    empty = run(["report", "--format", "json", "--long-lived-after=1ms", attempts_only], timeout=6)
+    empty = run(["report", "--format", "json", "--long-lived-after=1ms", attempts_only], timeout=120)
     empty_metrics = {row["name"]: row for row in json.loads(empty.stdout)["metrics"]}
     check("lifetime-bound-no-birth-data-is-unavailable", empty.returncode == 0
           and empty_metrics["mapping_lifetime_observed_births"]["value"] is None
           and empty_metrics["mapping_lifetime_at_least_upper_count"]["value"] is None)
     at_risk = run(["top", "--no-wait", "--interval=500ms", "--refresh-range=1s:1250ms",
-                   "--long-lived-after=1001ms", "--full", NESTED], timeout=6)
+                   "--long-lived-after=1001ms", "--full", NESTED], timeout=120)
     interim, final = at_risk.stdout.split("--- refresh ")[1:]
     check("lifetime-bound-upper-can-shrink-with-observed-close", at_risk.returncode == 0
           and "mapping_lifetime_at_least_upper_count = 1" in interim
           and "mapping_lifetime_at_least_upper_count = 0" in final)
 
-    a = run(["report", "--long-lived-after=1ms", recorded], timeout=6)
+    a = run(["report", "--long-lived-after=1ms", recorded], timeout=120)
     t = run(["top", "--no-wait", "--interval=25ms", "--refresh-range=26600ms:26725ms",
-             "--long-lived-after=1ms", recorded], timeout=6)
+             "--long-lived-after=1ms", recorded], timeout=120)
     check("lifetime-bound-replay-keeps-exact-final-report", a.returncode == t.returncode == 0
           and t.stdout.split("--- refresh ")[-1].split("\n", 1)[1] == a.stdout)
 

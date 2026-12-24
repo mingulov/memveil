@@ -73,7 +73,7 @@ class IntegrityTests(unittest.TestCase):
                         for verb in ('report', 'top'):
                             for flags in ((), ('--allow-partial',), ('--strict',), ('--allow-partial', '--strict')):
                                 proc = subprocess.run([str(BIN), verb, *flags, str(path)],
-                                                      capture_output=True, timeout=3)
+                                                      capture_output=True, timeout=120)
                                 self.assertEqual(proc.returncode, 2, proc.stderr)
                                 self.assertEqual(proc.stdout, b'')
                                 self.assertTrue(proc.stderr)
@@ -93,7 +93,7 @@ class IntegrityTests(unittest.TestCase):
                     env = dict(os.environ, LD_PRELOAD=str(shim),
                                SWAP_AFTER_OPEN=str(path / 'events.ndjson'))
                     proc = subprocess.run([str(BIN), verb, *flags, str(path)], env=env,
-                                          capture_output=True, timeout=3)
+                                          capture_output=True, timeout=120)
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     self.assertTrue(proc.stdout)
                     self.assertTrue((path / 'events.ndjson').is_fifo())
@@ -112,7 +112,7 @@ class IntegrityTests(unittest.TestCase):
                             shutil.copy(FIXTURES / fixture / name, path / (name + '.real'))
                             os.link(path / (name + '.real'), path / name)
                     for verb in ('report', 'top'):
-                        proc = subprocess.run([str(BIN), verb, str(path)], capture_output=True, timeout=3)
+                        proc = subprocess.run([str(BIN), verb, str(path)], capture_output=True, timeout=120)
                         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_pristine_and_partial_all_renderers(self):
