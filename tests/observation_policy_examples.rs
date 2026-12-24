@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Original historical policies are templates with a literal profile pin.
+//! The shipped policy and four made-up ones name a literal profile pin.
 //! Exercise the real CLI against a sealed and explicitly synthetic example.
 use std::path::Path;
 use std::process::Command;
@@ -31,10 +31,13 @@ fn five_authored_examples_preserve_scope_and_missing_evidence() {
         ("pre-attach-baseline", 1, "inconclusive", true),
         ("seeded-sharing", 1, "unavailable", false),
     ] {
-        let authored = root
-            .join("examples/exposure")
-            .join(name)
-            .join("policy.json");
+        // Only this one ships; the others are made-up inputs.
+        let folder = if name == "incomplete-observation" {
+            "examples/policies"
+        } else {
+            "tests/fixtures/made-up-policies"
+        };
+        let authored = root.join(folder).join(format!("{name}.json"));
         let run = |policy: &Path, strict: bool| {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_memveil"));
             cmd.args(["report", "--format", "json", "--policy"])

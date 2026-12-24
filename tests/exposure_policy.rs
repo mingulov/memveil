@@ -2185,19 +2185,16 @@ fn policy_required_source_without_binding_refuses_code_built() {
     assert_eq!(err.code, "missing-binding");
 }
 
-/// Every shipped exposure policy binds exactly the sources it
-/// requires.
+/// Every shipped exposure policy, and every made-up one kept as a
+/// test input, binds exactly the sources it requires.
 #[test]
 fn shipped_example_policies_bind_their_required_sources() {
-    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut paths = Vec::new();
-    for name in sorted_names(&examples.join("policies"), ".json") {
-        paths.push(examples.join("policies").join(name));
-    }
-    for case in fs::read_dir(examples.join("exposure")).expect("exposure examples") {
-        let path = case.expect("dir entry").path().join("policy.json");
-        if path.is_file() {
-            paths.push(path);
+    for folder in ["examples/policies", "tests/fixtures/made-up-policies"] {
+        let folder = root.join(folder);
+        for name in sorted_names(&folder, ".json") {
+            paths.push(folder.join(name));
         }
     }
     assert_eq!(paths.len(), 9);

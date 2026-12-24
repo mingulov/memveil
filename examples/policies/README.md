@@ -1,72 +1,75 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Authored policy examples
+# Policy examples
 
-Three small policies show the format that `docs/exposure-policy.md` explains:
-a closed scope with one exception, a rule about released queues, and a
-configuration rule. Each file says what it needs and what it can find. They name
-the profile `synthetic-offline`, which no shipped capture has: put the profile of
-each source of your capture there. Test cases for the same rules are under
-`tests/exposure/fixtures/policy/` in the source tree.
+A policy is a small file that says which records a recording may hold. These
+three show the format that `docs/exposure-policy.md` explains.
 
-The `request` records that `closed-scope.json` selects are not made by a
-`dma-paths` recording today, so on a real recording it matches nothing.
+A policy does not tell you which memory your host can read. For that, run
+`memveil shared`.
 
-## closed-scope.json
+No recording of this version is complete enough for a policy result of
+`conforms`. A real recording gives `violates`, `inconclusive` or `unavailable`,
+so a policy can prove that something was there, not that it was absent.
 
-[closed-scope policy](closed-scope.json) admits nothing
-except requests from the named device peer.
+## Use one with your own recording
 
-- prerequisites: platform cell `ordinary-linux`, workload
-  "synthetic offline bundle with virtio queue requests".
-- expected findings: an uncovered queue request is a
-  violation; a request from the admitted device peer is a
-  known deviation; an empty finalized capture with
-  complete sources conforms.
-- test cases: `case-conforms`, `case-deviates`,
-  `case-violates-loss`, `case-inconclusive-peer`,
-  `case-unavailable`.
+Two of the files name the profile `pinned-at-execution`, which no recording
+has. Put the profile of your recording there: it is `profile_id` under
+`exposure.sources` in `session.json`. Set `platform` to the platform of your
+guest. Choose both before you look at the result.
 
-## lifecycle-boundary.json
+```sh
+sudo memveil record --output DIR --capability exposure-context
+```
 
-[lifecycle-boundary policy](lifecycle-boundary.json)
-requires every selected queue to reach `released`.
+```sh
+sed 's/"pinned-at-execution"/"PROFILE_ID"/g' examples/policies/config-deviation.json > my-policy.json
+```
 
-- prerequisites: platform cell `ordinary-linux`, workload
-  "synthetic offline bundle with queue lifetime records".
-- expected findings: a queue still live at a finalized
-  capture is a violation; released queues conform; an
-  unfinalized capture is inconclusive, never teardown.
-- test case: `case-boundary-ok`.
+```sh
+memveil report --policy my-policy.json DIR
+```
 
 ## config-deviation.json
 
-[config-deviation policy](config-deviation.json) flags
-configuration state records outside the authored
-constraints.
+[config-deviation policy](config-deviation.json) allows no configuration
+record of the source `egress-controls`.
 
-- prerequisites: platform cell `ordinary-linux`, workload
-  "synthetic offline bundle with configuration state
-  records".
-- expected findings: an unexpected configuration state
-  record is a violation; the constraints never widen from
-  observation.
-- test case: `case-config-deviation`.
+- prerequisites: platform cell `ordinary-linux`, a recording with
+  `--capability exposure-context`.
+- expected findings: a configuration record is a violation. Such a recording
+  has several, about disks, crash dumps and hibernation for example, so it is
+  violated. Without the source the result is `unavailable`.
 
-## dma-queue-demo.json: apply a real rule to a synthetic native capture
+## incomplete-observation.json
 
-This policy pins the source profile already present in the shipped
-`ordinary-dma-synthetic` capture. Neither input needs editing:
+[incomplete-observation policy](incomplete-observation.json) has the same rule
+and also requires the source `sharing-census`, which gives no record to any
+rule. It shows what a missing source does.
+
+- prerequisites: platform cell `ordinary-linux`, a recording that lacks a
+  required source.
+- expected findings: a recording with `--capability exposure-context` violates
+  the rule, and the reason names the missing source too. Without any record the
+  result is `unavailable`, never `conforms`.
+
+## dma-queue-demo.json
+
+[dma-queue-demo policy](dma-queue-demo.json) is made for the made-up recording
+`ordinary-dma-synthetic` that ships with the package. Neither file needs a
+change:
 
 ```sh
 ./bin/memveil report --policy examples/policies/dma-queue-demo.json \
   --format json examples/ordinary-dma-synthetic
 ```
 
-The two rules deliberately ask different questions of the same captured
-queue use. `no-queue-use` **violates**: a retained use fact proves at least
-one use in the scoped window. `device-peer-permitted` admits that fact
-under its named exception but remains **inconclusive**: the source's
-detail loss is unknown, so there is no proof that every unseen use would
-also have been permitted. Non-strict exit is 0; add `--strict` for exit
-5 because a violation was proved. These are findings about authored
-synthetic evidence, not an actual device, security incident or host.
+- prerequisites: platform cell `ordinary-linux`, the recording above.
+- expected findings: the rule `no-queue-use` is `violates`, because the
+  recording holds a use of a virtio queue. The rule `device-peer-permitted`
+  allows that use by an exception but stays `inconclusive`: records may have
+  been lost, so other uses cannot be ruled out.
+
+The command exits 0; with `--strict` it exits 5, because a violation was
+proved. The recording is made up: this says nothing about a real device or
+host.

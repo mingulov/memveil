@@ -182,7 +182,7 @@ def verify(bundle, image):
                       "--left-workload", "example", "--right-workload", "example", "--left-epoch", "0",
                       "--right-epoch", "0", "--format", "json", expected=(2,))
         require(not compare.stdout and "no-requested-metrics" in compare.stderr, "compare accepted a capture without its metrics")
-        policy = cli("report", "--policy", root / "examples/policies/closed-scope.json", capture, expected=(2,))
+        policy = cli("report", "--policy", root / "examples/policies/config-deviation.json", capture, expected=(2,))
         require(not policy.stdout and "snapshot exposure" in policy.stderr, "policy accepted a capture without exposure evidence")
         verify_synthetic_replays(cli, root, version)
     print(f"{image or 'local'}: {digest}; {len(files)} embedded objects; doctor={doctor['verdict']}; "
@@ -236,7 +236,7 @@ def verify_hookless(bundle):
         eligible = sum(q["outcome"] in ("observed", "measured-zero") for q in questions.values())
         print(f"hookless first use: {eligible}/{len(questions)} descriptive questions witnessed; "
               "no reference or attestation, unrecorded copy and host access remain unknown")
-        authored = bundle / "examples/exposure/incomplete-observation/policy.json"
+        authored = bundle / "examples/policies/incomplete-observation.json"
         policy = run("report", "--format", "json", "--policy", authored, capture)
         if policy.returncode == 2:
             category = next((name for needle, name in (

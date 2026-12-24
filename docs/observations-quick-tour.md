@@ -103,11 +103,11 @@ that device. It stays `inconclusive` because the trace cannot account for
 possible missing events. A single observed event can contradict a rule
 even when the same trace cannot establish compliance with another.
 
-The five worked policies in `examples/exposure/README.md` include a
-literal profile placeholder. The recipe binds *copies* to the
-declared synthetic demo profile and shows the five expected results.
-Non-strict exit 0 means the evaluation ran, not that the policy passed.
-Strict incomplete evidence returns 4; a proved violation returns 5.
+The other policies in `examples/policies/README.md` are for a recording of your
+own; write its profile into a copy first. No recording of this version is
+complete enough for `conforms`. Non-strict exit 0 means the evaluation ran,
+not that the policy passed. Strict incomplete evidence returns 4; a proved
+violation returns 5.
 When a source has another profile than the policy names, a rule over that
 source is `inconclusive`, or `unavailable` if a required source is missing as
 well. For a required source this holds for every rule. Never substitute a

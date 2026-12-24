@@ -29,8 +29,6 @@ Layout of ``dist/memveil-<version>/``::
                            (worked example)
     examples/policies/     authored policy files (worked examples
                            for the offline policy evaluator)
-    examples/exposure/     example exposure policies (index plus
-                           one policy and page per case)
     LICENSE, LICENSES/   MemVeil's own license texts
     licenses/              GCC texts for the Rust target's startup
                            objects
@@ -2130,29 +2128,10 @@ def main(argv):
                 if not os.path.isfile(src):
                     fail("missing %s" % src)
         policies = os.path.join(staged, "examples", "policies")
-        if not os.path.isfile(os.path.join(policies, "README.md")):
-            fail("missing %s" % os.path.join(policies, "README.md"))
-        if not [name for name in sorted(os.listdir(policies))
-                if name.endswith(".json")]:
-            fail("no policy files under %s" % policies)
-        # Exposure examples: the index plus one directory per
-        # case, each carrying its worked policy. Cases ship no
-        # captures by design, so the gate mirrors the policies
-        # branch (index README plus README + policy.json per
-        # case), never the capture branch; the whole tree ships
-        # pages included.
-        exposure = os.path.join(staged, "examples", "exposure")
-        if not os.path.isfile(os.path.join(exposure, "README.md")):
-            fail("missing %s" % os.path.join(exposure, "README.md"))
-        cases = sorted(name for name in os.listdir(exposure)
-                       if os.path.isdir(os.path.join(exposure, name)))
-        if not cases:
-            fail("no exposure cases under %s" % exposure)
-        for case in cases:
-            case_dir = os.path.join(exposure, case)
-            for name in ("README.md", "policy.json"):
-                if not os.path.isfile(os.path.join(case_dir, name)):
-                    fail("missing %s" % os.path.join(case_dir, name))
+        for name in ("README.md", "config-deviation.json",
+                     "dma-queue-demo.json", "incomplete-observation.json"):
+            if not os.path.isfile(os.path.join(policies, name)):
+                fail("missing %s" % os.path.join(policies, name))
         # License texts: MemVeil's own plus the static runtime's.
         # A missing text fails the package.
         src = os.path.join(root, "LICENSE")

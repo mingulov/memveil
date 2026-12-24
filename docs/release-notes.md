@@ -163,7 +163,12 @@
   on keeping test evidence and the recipe for one test kernel.
   [support.md](support.md#what-06x-was-tested-on) has one table of what was
   tested. The DMA profile for drivers' page and coherent mappings is named where
-  virtio is a module.
+  virtio is a module. [troubleshooting.md](troubleshooting.md#codes) lists every
+  refusal code.
+- **Only policy examples that can give a result remain.** `examples/exposure/`
+  and the closed-scope and lifecycle-boundary policies are gone: their rules
+  could not match or judge a real recording. `examples/policies/` holds three
+  that can.
 
 ## 0.6.0 - What the host can read, on one screen
 

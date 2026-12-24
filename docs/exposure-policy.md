@@ -1,29 +1,39 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Authored sharing policy
+# Policies: rules for a recording
 
-This page describes the policy file format, how it is
-evaluated and what `compare` checks. Policy
-files are local, written by you and fixed for a run. There
-is no learning and no automatic broadening of an
-allowlist. `memveil report --policy FILE` evaluates it and
-shows per-rule results beside the report. `memveil compare`
-reads no policy: it explains metric differences between two
-captures.
+A policy is a small JSON file that you write. It says what a recording may
+hold, for example "no virtio queue was used" or "at most 4096 bytes were
+copied". `memveil report --policy FILE DIR` checks a saved recording against
+it and shows one result for each rule.
+
+| Result | Meaning |
+| --- | --- |
+| `violates` | the recording holds something that the rule forbids |
+| `inconclusive` | MemVeil cannot tell, for example because records may be missing |
+| `unavailable` | the recording lacks the source that the rule needs |
+| `deviates_known` | only things that you listed as exceptions |
+| `conforms` | nothing forbidden, and nothing missed |
+
+No recording of this version is complete enough for `conforms`; a real one
+gives `violates`, `inconclusive` or `unavailable`. So a policy can show that
+something happened, not that it did not. A rule that requires an object to
+reach a state (an obligation rule) on DMA, shared buffers or object lifetimes
+can neither pass nor fail on a real recording.
+
+A policy does not tell you which memory your host can read. For that, run
+[`memveil shared`](shared.md).
 
 ## Status
 
-Policies are experimental in the 0.x series. Run
-`memveil report --policy FILE DIR` to show the result of each
-rule beside the report, adding `--strict` to get exit codes
-that enforce it. In JSON the results are part of the
-exposure report. Refusal codes and reason text are not stable
-and may change between 0.x releases; only the verdict
-ladder (violates, inconclusive, deviates_known,
-conforms, unavailable) and the fail-closed direction are
-promised. A proved violation under `--policy --strict`
-exits 5; incomplete strict evidence exits 4; recovery
-exits 4 in both modes. See [Known limits](#known-limits) before
-citing a result.
+Policies are experimental in the 0.x series. A policy is fixed for a run:
+nothing is learned and no list of exceptions grows by itself. In JSON the
+results are part of the report. Refusal codes and reason text may change
+between 0.x releases. The five results above, their order and the rule that
+doubt never becomes `conforms` stay. A proved violation under
+`--policy --strict` exits 5, incomplete strict evidence exits 4, and recovery
+exits 4 with or without `--strict`. `memveil compare` reads no policy: it
+explains how the numbers of two recordings differ. See
+[Known limits](#known-limits) before citing a result.
 
 ## Directional CPU copy cap
 
@@ -75,26 +85,24 @@ or a physical state transition.
 
 ## File format
 
-An exposure count policy (0.2.0, schema `schemas/policy-v0.2.0.schema.json`
-in the source tree) carries schema and version, a policy id, a
-subject scope, the platform, one profile for each source, the
-required sources, a clock contract, logical-role
-bindings, rules and bounded exceptions:
+A policy that limits records has schema version `0.2.0`
+(`schemas/policy-v0.2.0.schema.json` in the source tree). This one forbids any
+use of a virtio queue:
 
 ```json
 {
   "schema": "policy",
   "schema_version": "0.2.0",
-  "policy_id": "example-snp-virtio",
-  "subject_scope": "virtio-queue-lifetimes",
-  "applies_to": {"platform": "sev-snp", "source_profiles": {"dma-virtio-paths": "pinned"}},
+  "policy_id": "example-virtio",
+  "subject_scope": "virtio-queues",
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"dma-virtio-paths": "PROFILE_ID"}},
   "required_sources": ["dma-virtio-paths"],
   "clock": "guest_monotonic_active",
-  "role_bindings": {"queue": "snapshot-role-1"},
+  "role_bindings": {},
   "rules": [
     {
-      "rule_id": "no-unexpected-queue",
-      "selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"},
+      "rule_id": "no-queue-use",
+      "selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "state"},
       "permitted": "allowlisted-only",
       "limit": {"window": "capture", "max": "0"},
       "obligation": null
@@ -103,6 +111,11 @@ bindings, rules and bounded exceptions:
   "exceptions": []
 }
 ```
+
+To try it, record with `--capability dma-paths`, put the profile of that
+source (`profile_id` under `exposure.sources` in `session.json`) in place of
+`PROFILE_ID`, set `platform` to the platform of your guest and run `report
+--policy`. A recording in which a queue was used violates the rule.
 
 Each source belongs to one capability:
 
@@ -131,21 +144,21 @@ refused with exit 2.
 Rules have stable ids, selector AND constraints over
 finite enumerated fields and exact labels, a permitted
 operation and direction, per-operation or window limits,
-and an optional admitted lifecycle obligation. Selector
+and an optional required lifecycle state. Selector
 fields take only the values that the catalog lists; kind,
 direction, caller and counter labels cannot be used.
 There are no arbitrary
 expressions and no unrestricted patterns. All applicable
 rules intersect; an exception names one rule, one field,
-and the admitted values, and cannot bypass others.
+and the allowed values, and cannot bypass others.
 Applied exceptions render as `rule:exception` references;
 neither half may contain a colon.
 
 ## Evaluation
 
-Duplicate keys, conflicting rules, unknown kinds, an
-empty required scope and unresolved selectors can never
-produce a vacuous pass. An unknown selector is
+A policy with duplicate keys, conflicting rules, unknown
+kinds, no required source or a selector that cannot be
+resolved never passes a rule. An unknown selector is
 inconclusive, never an allowlist match. Known
 out-of-allowlist activity inside a closed declared
 scope is a violation; activity outside the scope is
@@ -211,8 +224,13 @@ reversed endpoints) blocks wherever it sits. Objects the
 session itself marks uncertain stay out of verdicts the same
 way. An evaluation without any rule result is inconclusive.
 A rule that no record matches can conform, when its sources are
-complete. (The snapshot verdict answers another question,
-whether the collection ran, not whether the policy holds.) Results keep absent and lossy sources in
+complete. No recording of this version gets that far: a real one gives
+`violates`, `inconclusive` or `unavailable`. A rule that requires a state of DMA
+objects, shared buffers or object lifetimes can neither pass nor fail on a real
+recording. The snapshot verdict answers another question, whether the collection
+ran, not whether the policy holds.
+
+Results keep absent and lossy sources in
 separate fields: `missing_sources` names required sources
 without usable evidence, while `detail_gaps` names sources
 the rule reasons over whose detail stream is incomplete. A
@@ -263,14 +281,14 @@ Use `--show-samples` to see each side's literal retained count even when
 an unsettled capture bars a delta. It requires a verified session commitment
 and exactly one available or partial source row covering the sample. Each
 value carries its own unit, capture-relative bounds and quality. The
-synthetic marker is the capture’s declaration, not a provenance guarantee.
+synthetic marker is the capture's declaration, not a provenance guarantee.
 A retained zero is not a missing value. This option changes neither delta nor exit;
 it does not estimate a rate or infer a change between runs.
 
 ## Bounds
 
 A policy file is at most 1 MiB with at most 1,024
-rules, 64 exceptions per rule, and 64 admitted labels
+rules, 64 exceptions per rule, and 64 allowed values
 per exception; identifiers are at most 64 ASCII
 characters. See
 [exposure coverage](exposure-coverage.md) for the
@@ -278,16 +296,9 @@ capabilities a policy can require.
 
 ## Worked policies
 
-Five example policies in this file format ship in
-`examples/exposure/`: an allowlist with one exception,
-a strict allowlist, a lifecycle rule, a baseline rule
-and a rule over settings.
-Each names the placeholder profile `pinned-at-execution`
-for each source; write the capture's profile there before
-`report --policy`. With the placeholder no rule can conform
-or violate.
-See `examples/exposure/README.md`;
-each case directory holds its policy beside its page.
+Example policies in this format ship in `examples/policies/`; see
+`examples/policies/README.md`. None of them names your profile: write it into
+a copy before `report --policy`.
 
 ## Known limits
 

@@ -103,9 +103,9 @@ fn tarball_layout() {
     }
     for name in [
         "README.md",
-        "closed-scope.json",
         "config-deviation.json",
-        "lifecycle-boundary.json",
+        "dma-queue-demo.json",
+        "incomplete-observation.json",
     ] {
         assert!(
             set.bundle
@@ -115,33 +115,6 @@ fn tarball_layout() {
                 .is_file(),
             "bundle lacks examples/policies/{name}"
         );
-    }
-    assert!(
-        set.bundle
-            .join("examples")
-            .join("exposure")
-            .join("README.md")
-            .is_file(),
-        "bundle lacks examples/exposure/README.md"
-    );
-    for case in [
-        "cleanup-quarantine",
-        "healthy-sharing",
-        "incomplete-observation",
-        "pre-attach-baseline",
-        "seeded-sharing",
-    ] {
-        for name in ["README.md", "policy.json"] {
-            assert!(
-                set.bundle
-                    .join("examples")
-                    .join("exposure")
-                    .join(case)
-                    .join(name)
-                    .is_file(),
-                "bundle lacks examples/exposure/{case}/{name}"
-            );
-        }
     }
     // Known deltas: no bridge, no conda/pixi runtime, no Mojo texts.
     let mut bridge = Vec::new();
@@ -2542,10 +2515,10 @@ fn validate_tag_rejects() {
 }
 
 #[test]
-fn malformed_exposure_refuses() {
-    // The exposure staging gate mirrors the policies branch: a
-    // missing index README or a case without its worked policy
-    // refuses the seal fail-closed, never a partial bundle.
+fn malformed_policies_refuses() {
+    // The policies staging gate: a missing index README or a
+    // missing worked policy refuses the seal fail-closed,
+    // never a partial bundle.
     // Each damage runs the real packager against a git-free
     // export of the pinned tree, so the refusal proves the
     // seal path itself, not a helper alone.
@@ -2554,13 +2527,13 @@ fn malformed_exposure_refuses() {
     let bpf = h::bpf_out_dir();
     let script = h::scripts_dir().join("package-tarball.py");
     for (damage, remove) in [
-        ("missing-index", "examples/exposure/README.md"),
+        ("missing-index", "examples/policies/README.md"),
         (
-            "case-without-policy",
-            "examples/exposure/healthy-sharing/policy.json",
+            "missing-policy",
+            "examples/policies/incomplete-observation.json",
         ),
     ] {
-        let tmp = h::scratch(&format!("exposure-{damage}"));
+        let tmp = h::scratch(&format!("policies-{damage}"));
         let export = tmp.join("root");
         fs::create_dir_all(&export).unwrap();
         let archive = tmp.join("tree.tar");

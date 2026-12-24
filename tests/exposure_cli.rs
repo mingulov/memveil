@@ -2459,7 +2459,7 @@ fn report_policy_strict_healthy_conforms_exit0() {
 // reads only the exposure session versions.
 #[test]
 fn report_policy_refuses_a_workload_recording_by_its_version() {
-    let policy = Path::new("examples/exposure/healthy-sharing/policy.json");
+    let policy = Path::new("tests/fixtures/made-up-policies/healthy-sharing.json");
     for name in ["mixed-short", "mixed-baseline"] {
         let dir = Path::new("tests/fixtures/regions/copy-model-050").join(name);
         let out = run_report(&[dir.to_string_lossy().into_owned()]);
