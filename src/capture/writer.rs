@@ -29,7 +29,7 @@ pub const RESIDUAL_DIR: u8 = 2;
 
 /// One writer failure: `kind` routes the collector decision.
 ///
-/// Kinds: exists (output present), budget (range), io (create/stat failure),
+/// Kinds: exists (output present), not usable (not ours), budget (range), io (create/stat failure),
 /// refused (size gate, no write attempted), append_failed (attempted append
 /// failed; prefix recovered), fatal (unrecoverable mid-append), misuse (use
 /// after finalize/close).
@@ -448,13 +448,13 @@ impl EventWriter {
             ));
         }
         if let Err(e) = require_private_empty_dir(dir_fd) {
-            // A refusal ("exists") proves the name holds a foreign dir
-            // swapped in after our mkdir: leave it untouched (never unlink
+            // A refusal proves that the name holds a dir that is not ours,
+            // or no longer: leave it untouched (never unlink
             // what we did not create) and close up. A check failure ("io")
             // leaves an unprovable dir behind: attempt the same by-name
             // rmdir unwind as a failed open so no residual stands behind
             // the error.
-            if e.kind != "exists" {
+            if e.kind == "io" {
                 sys_unlinkat(parent_fd, base_cstr.as_ptr(), libc::AT_REMOVEDIR, "dir");
             }
             close_quiet(dir_fd);
@@ -1560,9 +1560,11 @@ fn require_private_empty_dir(dir_fd: i32) -> Result<(), WriteError> {
     // SAFETY: pure id query.
     let me = unsafe { libc::geteuid() } as u64;
     if me != ids[4] {
+        // A file server that maps root to another user does this too.
         return Err(WriteError::new(
-            "exists",
-            "output dir owned by another user",
+            "not usable",
+            "the new directory belongs to another user, as on a network share; \
+             name a directory on a local disk with --output",
         ));
     }
     let mut buf = [0u8; DIRENT_BUF_SIZE];

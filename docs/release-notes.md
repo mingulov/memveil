@@ -169,6 +169,9 @@
   and the closed-scope and lifecycle-boundary policies are gone: their rules
   could not match or judge a real recording. `examples/policies/` holds three
   that can.
+- When nothing can be recorded, `shared` says first what stops everything. In a
+  directory on a network share it named a missing SEV-SNP guest; now it says that
+  the new directory belongs to another user, and `record` does too.
 - `compare`, `profile save` and `profile compare` name the missing metadata
   commitment with the same sentence as `report`.
 - The recorded text of the mapping source counts the records of the bounce

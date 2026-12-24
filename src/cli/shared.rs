@@ -590,9 +590,19 @@ fn narrowed(refusals: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// What to say when none did: the widest one names what is missing.
-fn all_refused(refusals: &[String]) -> impl Iterator<Item = &str> {
-    refusals.first().into_iter().flat_map(|words| words.lines())
+/// What to say when none did: the narrowest one names what stops everything.
+fn all_refused(refusals: &[String]) -> Vec<String> {
+    let (Some(widest), Some(narrowest)) = (refusals.first(), refusals.last()) else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = narrowest.lines().map(str::to_string).collect();
+    let why = widest.lines().next().unwrap_or_default();
+    if narrowest.lines().next().unwrap_or_default() != why {
+        lines.push(format!(
+            "without that, not everything could be recorded either: {why}"
+        ));
+    }
+    lines
 }
 
 /// Run the shared verb; return the process exit code.
@@ -653,7 +663,14 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
             Ok(Outcome::Stopped) => {
                 return refused("stopped before the recording began", EXIT_REFUSAL);
             }
-            Ok(Outcome::Refused(words)) => refusals.push(words),
+            Ok(Outcome::Refused(words)) => {
+                refusals.push(words);
+                // The recorder made the directory and could not use it: the
+                // next one would only say that it exists.
+                if std::fs::symlink_metadata(&options.output).is_ok() {
+                    break;
+                }
+            }
             Ok(Outcome::Recorded(ran)) => {
                 for line in narrowed(&refusals) {
                     say(&line);
@@ -663,7 +680,7 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
         }
     }
     for line in all_refused(&refusals) {
-        say(line);
+        say(&line);
     }
     EXIT_REFUSAL
 }
@@ -889,8 +906,30 @@ mod tests {
             ]
         );
         assert!(narrowed(&[]).is_empty());
-        let all: Vec<&str> = all_refused(&both).collect();
-        assert_eq!(all, ["no hook", "code: no-hook", "fix: turn it on"]);
+        let same = [first.to_string(), first.to_string()];
+        let one = ["no hook", "code: no-hook", "fix: turn it on"];
+        assert_eq!(all_refused(&same), one);
+        assert_eq!(all_refused(&same[..1]), one);
+    }
+
+    #[test]
+    fn what_stops_every_recording_is_said_first() {
+        let refusals = [
+            "needs a guest\ncode: g\nfix: run in a guest\n",
+            "between\n",
+            "no room\ncode: r\nfix: make room\n",
+        ]
+        .map(str::to_string);
+        assert_eq!(
+            all_refused(&refusals),
+            [
+                "no room",
+                "code: r",
+                "fix: make room",
+                "without that, not everything could be recorded either: needs a guest"
+            ]
+        );
+        assert!(all_refused(&[]).is_empty());
     }
 
     fn known(mode: &str, detection: &str) -> Session {
