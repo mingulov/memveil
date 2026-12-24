@@ -27,10 +27,11 @@ writes the capture. The `stop` object of the session says what was proved:
 
 - admission closed: the hooks were detached;
 - quiescence: every running probe had finished. The kernel has no interface
-  that shows this. MemVeil concludes it only for a recording of attempts without
-  `mapping-lifecycle`, `copy-actual` and `object-lifetimes` (those hook function
-  returns, which can run at any later time) in which nothing moved after the
-  detach: the buffers, the counters and the statistics read the same;
+  that shows this. MemVeil concludes it only for a recording that has attempts
+  and none of `mapping-lifecycle`, `copy-actual` and `object-lifetimes` (those
+  hook function returns, which can run at any later time), and only when nothing
+  moved after the detach: the buffers, the counters and the statistics read the
+  same;
 - drain: the buffers were emptied in time;
 - counter sample: the final reading worked.
 
@@ -47,8 +48,10 @@ and names the first one that failed, in this order:
 7. `stop budget exhausted`: stopping took more than 5,000 ms.
 
 The terminal quality of such a capture is `partial` with `stop partial: ...`; it
-still exits 0, and `--strict` exits 4. Recordings with lifecycle or copy records
-are therefore always `partial` at their end.
+still exits 0, and `--strict` exits 4. So a recording is always `partial` at its
+end when it has `mapping-lifecycle`, `copy-actual`, `object-lifetimes` or
+`conversion-journal`, and when it records no attempts. The conversion journal
+gives its own reason, `Journal closure unproved`.
 
 The 5,000 ms budget is the total from the detach to the end stamp; it bounds the
 claim, not the wait. The end stamp is taken before the capture is written, so

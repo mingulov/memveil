@@ -112,7 +112,7 @@ runs for each of `attempt-record-summary`, actual `live-top-1s`, no-stack
 `journal-summary`, and `journal-callers-detail`. Summary targets remain at
 most 5% throughput decrease and 10% p99 increase. Caller-enabled journal
 detail is reported separately. Live top must cover the measured window with
-one-second refreshes: adjacent refreshes must remain within 0.5–1.5 seconds,
+one-second refreshes: adjacent refreshes must remain within 0.5 to 1.5 seconds,
 both window edges within 1.5 seconds, and at least 59 refreshes for a
 sixty-second window. Missing middle intervals or startup bursts fail. Missing
 or refused journal support skips its row with a recorded reason;

@@ -108,7 +108,7 @@ The JSON `comparison_context` shows both sets of labels, their
 remain visible. Use identical labels and omit `--vary` for a repeat.
 
 - Pass each `--context KEY=ID` once. The seven keys above are the complete
-  set. Use 1–128 ASCII letters, digits, underscores, dots or hyphens,
+  set. Use 1 to 128 ASCII letters, digits, underscores, dots or hyphens,
   starting with a letter, digit or underscore. Use short non-sensitive
   labels. Never include a path, command line, payload or secret.
 - Use `unknown` when you lack evidence. Missing fields or an unknown value
