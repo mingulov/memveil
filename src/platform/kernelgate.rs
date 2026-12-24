@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Kernel gate probes: tracefs root, hook identity, ftrace state.
 //!
-//! The tracefs root follows libbpf's probe order (debugfs
-//! first, sys second), so admission and the loader agree on
-//! which tree they read. Hook identity counts exact
+//! The tracefs root is the one `tracefs` chooses, so admission
+//! and the loader read the same tree. Hook identity counts exact
 //! first-token matches in available_filter_functions;
 //! dotted clones and longer names never count. Denied
 //! evidence is never absence: every probe reports unknown

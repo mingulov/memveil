@@ -14,9 +14,7 @@
 //! collectable. A missing, zero, or inconsistent table fails closed: counted
 //! reject, never a misread.
 //!
-//! Behavior source: `bpf/programs/swiotlb_attempt.bpf.c` — this module ports
-//! its logic step for step, including the exact counter order, wrap checks,
-//! and refusal paths. Counter updates go through the shared
+//! Counter updates go through the shared
 //! [`crate::common`] helpers: the BPF backend has no `AtomicU64`
 //! read-modify-write methods, so fetching adds (wrap detection) and the
 //! non-fetch flag OR lower to BPF ATOMIC insns via intrinsics instead.

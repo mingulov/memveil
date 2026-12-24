@@ -3607,8 +3607,8 @@ mod tests {
             let tail: Vec<&str> = words.collect();
             match (*kind, tag) {
                 (1, "ctx") => {
-                    // Raw tracepoint contexts carry no wire magic; the
-                    // context extractor lands in a later task.
+                    // Raw tracepoint contexts carry no wire magic, so
+                    // they are not decoded here.
                     ctx_skipped += 1;
                 }
                 (2, "payload") => match verdict_error(verdict) {
@@ -3644,7 +3644,7 @@ mod tests {
                 },
                 (3, "tctx") => {
                     // The leading 24 bytes are the load-time offset
-                    // table; the trailing context decodes in a later task.
+                    // table; the trailing context is not decoded here.
                     let table = decode_offsets_table(&bytes[..24]);
                     if verdict == "OK" {
                         table.expect("table decodes");
@@ -3783,7 +3783,7 @@ mod tests {
                 },
                 (3, "effective") => {
                     // 25-byte effective-rule inputs, not wire records;
-                    // the rule helper lands in a later task.
+                    // only their length is checked here.
                     assert_eq!(verdict, "OK", "line {idx}");
                     assert_eq!(bytes.len(), 25, "line {idx}");
                     effective_skipped += 1;

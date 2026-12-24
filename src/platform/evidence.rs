@@ -1120,17 +1120,6 @@ pub fn parse_kernel_triple(release: &str) -> KernelTriple {
     }
 }
 
-/// True when a parsed triple reaches `major.minor`.
-pub fn triple_ge(t: &KernelTriple, major: i64, minor: i64) -> bool {
-    if !t.ok {
-        return false;
-    }
-    if t.major != major {
-        return t.major > major;
-    }
-    t.minor >= minor
-}
-
 /// The running kernel's identity. The release is recorded and never
 /// a gate: checks on the running kernel decide what it can do.
 fn kernel_info(release: &str, arch: &str) -> KernelInfo {

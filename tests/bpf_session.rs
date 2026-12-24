@@ -19,10 +19,8 @@
 //! decoded frame FAILS. Silence and breakage are never confused.
 //!
 //! Copy-table resolution needs no privilege but does need a supported host:
-//! tests using it SKIP loudly when kernel BTF is unreadable or when the
-//! kernel carries a half-present private-pool chain, which the loader
-//! refuses instead of silently downgrading. Any other resolution failure
-//! FAILS.
+//! tests using it SKIP loudly when kernel BTF is unreadable. Any other
+//! resolution failure FAILS.
 
 use memveil::bpf::{
     ATTACH_ORDER, AttachKind, AttachSpec, Channel, Channels, DETACH_ORDER, Frame, MapSpec,
@@ -351,11 +349,8 @@ fn attempt_offsets_resolve_live() {
 }
 
 /// Resolve the live copy table for `test`, or skip it loudly when the
-/// host cannot resolve by design: no readable kernel BTF, or a
-/// half-present private-pool chain (exactly one of
-/// `device.dma_io_tlb_mem` / `io_tlb_mem.cc_shared` exists), which the
-/// loader refuses instead of silently downgrading. Any other failure is
-/// a real regression and panics.
+/// host has no readable kernel BTF. Any other failure is a real
+/// regression and panics.
 fn live_copy_table_or_skip(test: &str) -> Option<CopyOffsets> {
     match resolve_copy_offsets(true) {
         Ok(table) => Some(table),
@@ -363,12 +358,6 @@ fn live_copy_table_or_skip(test: &str) -> Option<CopyOffsets> {
             // Path mirrors the loader's `KERNEL_BTF`.
             if std::fs::File::open("/sys/kernel/btf/vmlinux").is_err() {
                 eprintln!("SKIP {test}: no readable /sys/kernel/btf/vmlinux ({error})");
-                return None;
-            }
-            if error.to_string().contains("half-present") {
-                eprintln!(
-                    "SKIP {test}: host kernel has a half-present private-pool chain, which the loader refuses ({error})"
-                );
                 return None;
             }
             panic!("{test}: live kernel BTF must resolve: {error}");
