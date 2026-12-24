@@ -6796,13 +6796,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn load_check_hookless_rows_satisfy_verdict_live() {
         // Hookless rows have nothing to load: under
         // --load-check on the live host they satisfy
         // the verdict at load-unchecked instead of
-        // failing it. Unprivileged is fine (no tracefs,
-        // no BPF); needs an ordinary host whose guest
-        // verdict maps to a cell.
+        // failing it. No tracefs, no BPF.
         let mut opts = doctor2_opts(
             String::new(),
             profiles_dir(),
@@ -6816,13 +6815,11 @@ mod tests {
         assert_eq!(rep.mode, "load-check");
         for id in ["census", "mapping-inventory"] {
             let cap = rep.caps.iter().find(|c| c.id == id).expect("row");
-            if cap.status != "available-load-unchecked" {
-                eprintln!(
-                    "SKIP load_check_hookless_rows_satisfy_verdict_live: {id} not admitted here ({})",
-                    cap.reason
-                );
-                return;
-            }
+            assert_eq!(
+                cap.status, "available-load-unchecked",
+                "{id}: {}",
+                cap.reason
+            );
         }
         assert!(
             rep.load.is_empty(),
@@ -6844,16 +6841,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn load_check_falls_back_to_embedded() {
         // Zero-config load-check on the live host judges the
         // embedded bytes like admission instead of synthesizing
         // "object unreadable at load". Needs root: unprivileged
         // the tracefs gate refuses before the load phase runs.
-        // SAFETY: pure id query.
-        if unsafe { libc::geteuid() } != 0 {
-            eprintln!("SKIP load_check_falls_back_to_embedded: requires root");
-            return;
-        }
         let mut opts = doctor2_opts(String::new(), profiles_dir(), "attempt-trace", "", "", "");
         opts.load_check = true;
         let rep = assess_doctor(&opts);
@@ -6863,14 +6856,7 @@ mod tests {
             .iter()
             .find(|l| l.object == "attempt")
             .expect("attempt load entry");
-        if entry.detail == "passive checks did not pass" {
-            eprintln!("SKIP load_check_falls_back_to_embedded: attempt-trace not admitted here");
-            return;
-        }
-        assert_ne!(
-            entry.detail, "object unreadable at load",
-            "load-check must resolve the embedded object"
-        );
+        assert_eq!(entry.state, "loaded", "{}", entry.detail);
     }
 
     #[test]
@@ -6977,16 +6963,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn load_check_lifecycle_dma_verify_passes_live() {
         // End to end through assess_doctor: on a kernel carrying the
         // frozen 0/1/2 encodings the threaded verify passes and a
         // loaded lifecycle row reads available. Needs root: only
         // privilege reaches the load phase.
-        // SAFETY: pure id query.
-        if unsafe { libc::geteuid() } != 0 {
-            eprintln!("SKIP load_check_lifecycle_dma_verify_passes_live: requires root");
-            return;
-        }
         let mut opts = doctor2_opts(
             String::new(),
             profiles_dir(),
@@ -7003,13 +6985,7 @@ mod tests {
             .iter()
             .find(|l| l.object == "lifecycle")
             .expect("lifecycle load entry");
-        if entry.state != "loaded" {
-            eprintln!(
-                "SKIP load_check_lifecycle_dma_verify_passes_live: lifecycle not loaded here ({})",
-                entry.detail
-            );
-            return;
-        }
+        assert_eq!(entry.state, "loaded", "{}", entry.detail);
         let cap = rep
             .caps
             .iter()
@@ -7019,17 +6995,13 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn load_check_copy_preflight_passes_live() {
         // End to end through assess_doctor: on a kernel whose BTF
         // resolves the copy table the threaded preflight passes and
         // a loaded copy row reads available — the same verdict
         // record's install reaches. Needs root: only privilege
         // reaches the load phase.
-        // SAFETY: pure id query.
-        if unsafe { libc::geteuid() } != 0 {
-            eprintln!("SKIP load_check_copy_preflight_passes_live: requires root");
-            return;
-        }
         let mut opts = doctor2_opts(
             String::new(),
             profiles_dir(),
@@ -7046,13 +7018,7 @@ mod tests {
             .iter()
             .find(|l| l.object == "copy")
             .expect("copy load entry");
-        if entry.state != "loaded" {
-            eprintln!(
-                "SKIP load_check_copy_preflight_passes_live: copy not loaded here ({})",
-                entry.detail
-            );
-            return;
-        }
+        assert_eq!(entry.state, "loaded", "{}", entry.detail);
         let cap = rep
             .caps
             .iter()

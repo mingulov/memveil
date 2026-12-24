@@ -2958,10 +2958,7 @@ mod tests {
         // paths. Root reads through file modes, so the case
         // only runs unprivileged.
         // SAFETY: pure id query.
-        if unsafe { libc::geteuid() } == 0 {
-            eprintln!("SKIP reader_unreadable_members_name_denial: requires non-root");
-            return;
-        }
+        assert_ne!(unsafe { libc::geteuid() }, 0, "run this as a normal user");
         use std::os::unix::fs::PermissionsExt;
         let tmp = TestDir::create("memveil-unreadable").expect("mkdtemp");
         let denied = std::fs::Permissions::from_mode(0o000);

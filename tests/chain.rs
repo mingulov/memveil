@@ -8,11 +8,9 @@
 //! is byte-identical to the text report.
 //!
 //! `capture_report_top_chain` runs offline over a checked-in fixture.
-//! `record_report_top_live_chain` records a real 2 s capture first and needs
-//! `MEMVEIL_CHAIN_LIVE=1` plus root with BTF and the Aya attempt object;
-//! without them it reports SKIP.
+//! `record_report_top_live_chain` records for 2 s first, as root in a guest.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn bin() -> PathBuf {
@@ -143,38 +141,12 @@ fn capture_report_top_chain() {
     }
 }
 
-/// Root check for the live leg: BPF load needs privilege.
-fn is_root() -> bool {
-    // SAFETY: geteuid takes no arguments and cannot fail.
-    unsafe { libc::geteuid() == 0 }
-}
-
 #[test]
+#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn record_report_top_live_chain() {
-    if std::env::var("MEMVEIL_CHAIN_LIVE").as_deref() != Ok("1") {
-        eprintln!("SKIP record_report_top_live_chain: set MEMVEIL_CHAIN_LIVE=1 as root");
-        return;
-    }
-    if !is_root() {
-        eprintln!("SKIP record_report_top_live_chain: needs root for BPF load");
-        return;
-    }
-    if !Path::new("/sys/kernel/btf/vmlinux").is_file() {
-        eprintln!("SKIP record_report_top_live_chain: host BTF missing");
-        return;
-    }
     let root = repo_root();
     let aya_obj = PathBuf::from(env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH"));
     let profiles = root.join("profiles");
-    for (tag, path) in [("Aya object", &aya_obj), ("profiles dir", &profiles)] {
-        if !path.exists() {
-            eprintln!(
-                "SKIP record_report_top_live_chain: {tag} missing: {}",
-                path.display()
-            );
-            return;
-        }
-    }
     let work = workdir("live");
     let cap = work.join("cap");
     // Leg 0: record a real 2 s capture.

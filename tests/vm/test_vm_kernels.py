@@ -354,25 +354,25 @@ def test_update_lock_writes_what_the_kernel_did(tmp_path):
 def test_the_root_tests_are_found_in_the_sources(tmp_path):
     tool = _load("tools/vm-root-tests")
     tests = tool.root_tests()
-    assert set(tests) == {"lib", "bpf_session", "chain"}
-    assert sum(map(len, tests.values())) >= 17
+    assert set(tests) == {"lib", "bpf_session", "chain", "shared_cli"}
+    assert sum(map(len, tests.values())) >= 19
     (tmp_path / "src").mkdir()
     (tmp_path / "tests").mkdir()
+    mark = '#[ignore = "needs root: tools/vm-root-tests runs it"]\n'
     (tmp_path / "src/a.rs").write_text(
-        'eprintln!("SKIP one: requires root (x)");\n'
-        'eprintln!("SKIP two: running as root");\n')
-    (tmp_path / "tests/b.rs").write_text(
-        'eprintln!(\n    "SKIP three: set MEMVEIL_X=1 and run privileged"\n);\n')
+        "    #[test]\n    " + mark + "    fn one() {}\n"
+        '    #[ignore = "slow"]\n    fn two() {}\n')
+    (tmp_path / "tests/b.rs").write_text(mark + "fn three() {}\n")
     assert tool.root_tests(tmp_path) == {"lib": ["one"], "b": ["three"]}
 
 
-def test_a_root_test_that_is_skipped_or_missing_fails():
+def test_a_root_test_that_fails_or_is_missing_fails():
     tool = _load("tools/vm-root-tests")
     tests = {"chain": ["a"], "lib": ["b", "c"]}
     done = "test result: ok. %d passed; 0 failed; 0 ignored; 0 measured\n"
     good = "== chain\n" + done % 1 + "== lib\n" + done % 2
     assert tool.judge(tests, good) == []
-    for bad in (good + "SKIP b: no traffic\n", "", good.replace("2 passed",
+    for bad in (good + "thread b panicked at x\n", "", good.replace("2 passed",
                 "1 passed"), good.replace("ok. 1", "FAILED. 1"),
                 "== chain\n" + done % 1, "== lib\n" + done % 2):
         assert tool.judge(tests, bad), bad

@@ -2367,36 +2367,6 @@ fn violates_policy() -> String {
     )
 }
 
-/// The seeded violation with its device inventory admitted:
-/// every observed fact rides an exception, so the run reads
-/// an explicitly permitted deviation.
-fn deviates_policy() -> String {
-    format!(
-        r#"{{
-  "schema": "policy",
-  "schema_version": "0.2.0",
-  "policy_id": "admitted-scan",
-  "subject_scope": "{POLICY_SCOPE}",
-  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"mapping-inventory-scan": "{POLICY_PROFILE}"}}}},
-  "required_sources": ["mapping-inventory-scan"],
-  "clock": "guest_monotonic_active",
-  "role_bindings": {{}},
-  "rules": [
-    {{
-      "rule_id": "no-unexpected-scan",
-      "selector": {{"source_id": "mapping-inventory-scan", "semantics": "inventory"}},
-      "permitted": "allowlisted-only",
-      "limit": {{"window": "capture", "max": "0"}},
-      "obligation": null
-    }}
-  ],
-  "exceptions": [
-    {{"exception_id": "admitted-device-scan", "rule_id": "no-unexpected-scan", "field": "peer_class", "values": ["device"], "reason": "admitted device inventory"}}
-  ]
-}}"#
-    )
-}
-
 /// Policy over a source the capture never ran:
 /// the dependent rule stays inconclusive with the source
 /// named, never conforms and never violates.
@@ -2423,33 +2393,6 @@ fn missing_coverage_policy() -> String {
   "exceptions": []
 }}"#
     )
-}
-
-// Strict healthy workload pins exit 0 `conforms`.
-//
-// BLOCKED on independently witnessed live route evidence
-// (the Section-4 record owner holds the healthy input):
-// un-ignore at Step 5 beside the recaptured input. A minted
-// capture can never satisfy this pin, so it stays ignored
-// rather than failing through the wiring commits.
-#[test]
-#[ignore]
-fn report_policy_strict_healthy_conforms_exit0() {
-    let dir =
-        std::env::var("MEMVEIL_B8_HEALTHY_DIR").expect("BLOCKED: healthy input arrives at Step 5");
-    let policy = std::env::var("MEMVEIL_B8_HEALTHY_POLICY")
-        .expect("BLOCKED: healthy policy arrives at Step 5");
-    let out = run_report(&report_policy_args(
-        std::path::Path::new(&dir),
-        std::path::Path::new(&policy),
-        &["--strict"],
-    ));
-    assert_eq!(out.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("overall=conforms"),
-        "healthy run conforms: {stdout}"
-    );
 }
 
 // A workload recording has exposure rows and a good seal, but a policy
@@ -2598,32 +2541,6 @@ fn report_policy_invalid_policy_or_schema_exit2() {
             "report diagnostic names the policy refusal ({name}): {stderr:?}"
         );
     }
-}
-
-// Strict permitted deviation pins exit 0 `deviates_known`.
-//
-// BLOCKED on complete-observation input: the frozen outcome
-// ladder ranks detail gaps above applied exceptions, so a
-// fully admitted rule over a point-scan source still reads
-// inconclusive ("re-run with complete observation"). No
-// recorded source is detail-complete (all partial or
-// point-span), and minting complete spans plus complete
-// quality would fabricate the observation the verdict
-// reasons about. Un-ignore beside a complete-observation
-// input (live family) or a design amendment.
-#[test]
-#[ignore]
-fn report_policy_strict_permitted_deviation_exit0() {
-    let dir = mint_policy_capture("p-deviates", true, true, |_| {});
-    let policy = write_policy("p-deviates", &deviates_policy());
-    let out = run_report(&report_policy_args(&dir, &policy, &["--strict"]));
-    assert_eq!(out.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("overall=deviates_known")
-            && stdout.contains("no-unexpected-scan:admitted-device-scan"),
-        "permitted deviation shown: {stdout}"
-    );
 }
 
 // Recovered unfinalized capture plus a policy finding pins

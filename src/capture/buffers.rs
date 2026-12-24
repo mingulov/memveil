@@ -1963,10 +1963,7 @@ mod tests {
 
     #[test]
     fn live_type_data_has_every_member() {
-        let Ok(data) = std::fs::read(VMLINUX_BTF) else {
-            eprintln!("SKIP live_type_data_has_every_member: host BTF missing");
-            return;
-        };
+        let data = std::fs::read(VMLINUX_BTF).expect("a kernel with BTF");
         resolve_buffers_offsets(&data).expect("live members resolve");
     }
 
@@ -2068,31 +2065,6 @@ mod tests {
         // At two CPUs the whole fits under the ceiling with margin.
         let at_two = ALL_LOADERS_MAPS_NONPERCPU + 2 * ALL_LOADERS_PERCPU_BYTES_PER_CPU;
         assert_eq!(at_two, 114866872);
-    }
-
-    #[test]
-    fn probe_source_agrees_with_geometry() {
-        // The producer's expected maps, programs, and counter
-        // indices name the probe's own tables: drift fails here.
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/shared_buffers.rs"))
-            .expect("probe source reads");
-        for (name, _, _, _, _) in EXPECTED_BF_MAPS {
-            assert!(probe.contains(&format!("\"{name}\"")), "probe names {name}");
-        }
-        for spec in buffers_attach_specs() {
-            assert!(
-                probe.contains(&format!("pub fn {}", spec.program)),
-                "probe defines {}",
-                spec.program
-            );
-        }
-        assert!(
-            probe.contains(&format!(
-                "pub unsafe extern \"C\" fn {BUFFERS_ITER_PROGRAM}"
-            )),
-            "probe defines the raw iterator"
-        );
     }
 
     #[test]

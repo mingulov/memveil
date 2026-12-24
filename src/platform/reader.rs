@@ -1563,9 +1563,7 @@ mod tests {
 
     #[test]
     fn eacces_parent_is_denied() {
-        if geteuid_live() == 0 {
-            return;
-        }
+        assert_ne!(geteuid_live(), 0, "run this as a normal user");
         let base = TestDir::create("memveil-m1-perm").expect("mkdtemp");
         let sub = base.path().join("sub");
         std::fs::create_dir(&sub).expect("mkdir sub");

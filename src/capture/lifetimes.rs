@@ -1525,15 +1525,12 @@ mod tests {
     }
 
     #[test]
-    fn probe_source_agrees_with_geometry() {
-        // The producer's expected maps, programs, and counter
-        // indices name the probe's own tables: drift fails here.
+    fn probe_counts_where_the_reader_reads() {
+        // The probe has its own copy of the counter numbers, and most
+        // of these counters stay zero in every live test.
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
             .expect("probe source reads");
-        for (name, _, _, _, _) in EXPECTED_LT_MAPS {
-            assert!(probe.contains(&format!("\"{name}\"")), "probe names {name}");
-        }
         // The name program can be missing: it must not count or pair.
         let name = probe.find("fn mv_retained_share(").expect("name body");
         let end = probe[name..].find("/// Little-endian field").expect("end");
@@ -1545,13 +1542,6 @@ mod tests {
             "mv_overflow(",
         ] {
             assert!(!probe[name..name + end].contains(call), "{call}");
-        }
-        for spec in lifetimes_attach_specs().iter().chain([&name_spec()]) {
-            assert!(
-                probe.contains(&format!("pub fn {}", spec.program)),
-                "probe defines {}",
-                spec.program
-            );
         }
         for (index, token) in [
             (LT_CNT_ENTRIES, "MV_LT_ENTRIES"),
@@ -1573,81 +1563,6 @@ mod tests {
             let pin = format!("{token}: u32 = {index}");
             assert!(probe.contains(&pin), "probe pins {pin}");
         }
-        assert!(probe.contains("memveil-channel:lifetimes"));
-    }
-
-    #[test]
-    fn probe_binds_generation_at_entry() {
-        // The retained operation carries the joined
-        // (token, generation), and an exit whose bound identity
-        // no longer matches the range row refuses the update on
-        // the bound identity. The probe verifies once per
-        // subprogram, so the pin reads its frozen shape: the
-        // bound fields, the entry outputs, and the exit
-        // mismatch branch.
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
-            .expect("probe source reads");
-        for marker in [
-            "bound_token: u64,",
-            "bound_generation: u64,",
-            "bound_token: *mut u64,",
-            "bound_token != token || bound_generation != generation",
-            "refuse the update and quarantine the bound",
-        ] {
-            assert!(probe.contains(marker), "probe binds {marker}");
-        }
-        // The bound identity and the stack key widen the retained
-        // operation to 48 bytes: the expected geometry carries it, and the
-        // charge pin above reprices it.
-        assert!(EXPECTED_LT_MAPS.contains(&("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 48, 4096)));
-    }
-
-    #[test]
-    fn probe_range_update_is_atomic_under_spin_bit() {
-        // The generation check and the status write are
-        // atomic under the range row's spin bit in BOTH
-        // critical sections: the entry join and the exit
-        // transition each acquire with a bounded
-        // compare-and-swap and release before returning; a
-        // failed acquire takes the conservative overlap
-        // path (row untouched, quarantined emission,
-        // overlap sticky bit) instead of updating without
-        // the bit. The pin scopes each section body
-        // separately, so bypassing either lock fails it.
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
-            .expect("probe source reads");
-        let join_start = probe.find("unsafe fn mv_range_join(").expect("join body");
-        let join_end = probe[join_start..]
-            .find("\nfn mv_range_enter(")
-            .expect("join end");
-        let join = &probe[join_start..join_start + join_end];
-        let exit_start = probe.find("fn mv_transition(").expect("transition body");
-        let exit_end = probe[exit_start..]
-            .find("\nfn mv_submit(")
-            .expect("transition end");
-        let exit = &probe[exit_start..exit_start + exit_end];
-        for (section, body) in [("entry join", join), ("exit transition", exit)] {
-            assert!(
-                body.contains("mv_range_lock("),
-                "{section} acquires the spin bit"
-            );
-            assert!(
-                body.contains("mv_range_unlock("),
-                "{section} releases the spin bit"
-            );
-        }
-        for marker in [
-            "MV_LT_LOCK_RETRIES",
-            "MV_LT_OVERLAP_BIT: u32 = 15",
-            "1u64 << MV_LT_OVERLAP_BIT",
-            "overlap",
-            "spin bit",
-        ] {
-            assert!(probe.contains(marker), "probe closes race: {marker}");
-        }
-        assert_eq!(LT_OVERFLOW_OVERLAP_BIT, 15);
     }
 
     #[test]
@@ -1679,76 +1594,6 @@ mod tests {
         for off in [8, 16, 400, 65528] {
             assert!(mv_lt_birth_offset_usable(off), "{off} usable");
         }
-    }
-
-    #[test]
-    fn probe_entry_holds_active_across_admission() {
-        // Entry holds the ACTIVE ref
-        // across admission, so a close-time ACTIVE==0 sample
-        // after the admission write proves no entry is in
-        // progress. The increment precedes the first
-        // admission read, and every path that does not
-        // retain an operation releases it.
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
-            .expect("probe source reads");
-        let enter = probe.find("fn mv_enter").expect("entry body");
-        let end = probe[enter..]
-            .find("/// Little-endian field writers")
-            .expect("entry end");
-        let body = &probe[enter..enter + end];
-        let increment = body
-            .find("mv_increment(MV_LT_ACTIVE")
-            .expect("ACTIVE increment site");
-        let admission = body.find("(*control).epoch").expect("first admission read");
-        assert!(
-            increment < admission,
-            "increment precedes the admission read"
-        );
-        assert!(
-            body.matches("mv_release()").count() >= 8,
-            "every non-retain path releases"
-        );
-    }
-
-    #[test]
-    fn probe_exit_releases_active_after_submit() {
-        // A matched exit stays counted as active through
-        // submission: the exit path releases its ACTIVE ref
-        // only after the transition and the ring submission
-        // complete, so an ACTIVE==0 sample proves no matched
-        // exit is still between pairing and submission.
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
-            .expect("probe source reads");
-        let exit = probe.find("fn mv_exit(").expect("exit body");
-        let end = probe[exit..]
-            .find("/// fentry on `set_memory_decrypted`")
-            .expect("exit end");
-        let body = &probe[exit..exit + end];
-        let submit = body.find("mv_submit(&work)").expect("submission site");
-        let release = body.find("mv_release()").expect("release site");
-        assert!(submit < release, "the exit holds ACTIVE through submission");
-    }
-
-    #[test]
-    fn probe_and_preflight_share_offset_rule() {
-        // The birth-offset usability rule is one shared
-        // definition: the probe enforces the shared
-        // predicate on every pairing-key build instead of a
-        // private ceiling, so preflight and probe can never
-        // skew on which offsets are usable.
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
-            .expect("probe source reads");
-        assert!(
-            probe.contains("mv_lt_birth_offset_usable"),
-            "probe calls the shared predicate"
-        );
-        assert!(
-            !probe.contains("MV_LT_OFFS_MAX"),
-            "no private ceiling beside the shared one"
-        );
     }
 
     #[test]

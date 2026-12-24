@@ -3,44 +3,19 @@
 //! ELFs, offsets install, arm/disarm, attach order with rollback, and the
 //! live smoke.
 //!
-//! Unprivileged tests run on every `cargo test`. Live tests need
-//! `MEMVEIL_TEST_BPF_LIVE=1` plus privilege (object load and attach issue
-//! privileged syscalls); without the variable they print a SKIP reason and
-//! return. Run the live subset by building with
-//! `cargo test --test bpf_session --no-run` (it prints the test binary's
-//! `Executable` path) and then invoking that binary directly under sudo,
-//! e.g. `sudo env MEMVEIL_TEST_BPF_LIVE=1 <binary> --test-threads=1`.
-//!
-//! The live environment cannot synthesize DMA bounce activity (no IOMMU-less
-//! device, no force knob, and the oracle kernel module loads only inside the
-//! disposable VM gate), so the record-receipt assertions are conditional on
-//! the kernel-side `mv_counts` observed counter: zero observed means the
-//! window was silent and the test SKIPs loudly; nonzero observed with no
-//! decoded frame FAILS. Silence and breakage are never confused.
-//!
-//! Copy-table resolution needs no privilege but does need a supported host:
-//! tests using it SKIP loudly when kernel BTF is unreadable. Any other
-//! resolution failure FAILS.
+//! The live tests load and attach as root, in a guest whose disk goes through
+//! the bounce buffer: `tools/vm-root-tests` runs them. A guest without that
+//! traffic fails them.
 
 use memveil::bpf::{
     ATTACH_ORDER, AttachKind, AttachSpec, Channel, Channels, DETACH_ORDER, Frame, MapSpec,
     ProgramSpec, Session, attempt_specs, check_channel_geometry, copy_specs, lifecycle_specs,
     resolve_attempt_offsets, resolve_copy_offsets, sentinel_copy_offsets, validate_copy_offsets,
 };
-use memveil_ebpf_common::{
-    CopyOffsets, MV_FLAG_BYTE_COVERAGE, MV_OFF_TABLE_MAGIC, decode_offsets_table,
-};
+use memveil_ebpf_common::{MV_FLAG_BYTE_COVERAGE, MV_OFF_TABLE_MAGIC, decode_offsets_table};
 
 /// ELF `e_machine` for BPF objects (`EM_BPF`).
 const EM_BPF: u16 = 247;
-
-/// Live-gate variable: live tests run only when it equals `"1"`.
-const LIVE_VAR: &str = "MEMVEIL_TEST_BPF_LIVE";
-
-/// True when the live subset is requested.
-fn live_enabled() -> bool {
-    std::env::var(LIVE_VAR).as_deref() == Ok("1")
-}
 
 /// Read one channel ELF from its `build.rs`-published path.
 fn channel_bytes(channel: Channel) -> Vec<u8> {
@@ -329,15 +304,10 @@ fn channel_orders_pinned() {
 }
 
 #[test]
+#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn attempt_offsets_resolve_live() {
     // The tracefs format file needs privilege on this host; the pinned and
     // drifted layouts are covered unprivileged by the loader unit tests.
-    if !live_enabled() {
-        eprintln!(
-            "SKIP attempt_offsets_resolve_live: set MEMVEIL_TEST_BPF_LIVE=1 and run privileged"
-        );
-        return;
-    }
     let resolved = resolve_attempt_offsets().expect("live tracefs format must resolve");
     let table = decode_offsets_table(&resolved.table).expect("resolved table must decode");
     eprintln!(
@@ -348,28 +318,9 @@ fn attempt_offsets_resolve_live() {
     assert_eq!(&resolved.table[..4], &MV_OFF_TABLE_MAGIC.to_le_bytes());
 }
 
-/// Resolve the live copy table for `test`, or skip it loudly when the
-/// host has no readable kernel BTF. Any other failure is a real
-/// regression and panics.
-fn live_copy_table_or_skip(test: &str) -> Option<CopyOffsets> {
-    match resolve_copy_offsets(true) {
-        Ok(table) => Some(table),
-        Err(error) => {
-            // Path mirrors the loader's `KERNEL_BTF`.
-            if std::fs::File::open("/sys/kernel/btf/vmlinux").is_err() {
-                eprintln!("SKIP {test}: no readable /sys/kernel/btf/vmlinux ({error})");
-                return None;
-            }
-            panic!("{test}: live kernel BTF must resolve: {error}");
-        }
-    }
-}
-
 #[test]
 fn copy_offsets_resolve_live_btf() {
-    let Some(table) = live_copy_table_or_skip("copy_offsets_resolve_live_btf") else {
-        return;
-    };
+    let table = resolve_copy_offsets(true).expect("kernel types");
     validate_copy_offsets(&table).expect("resolved table must validate");
     eprintln!(
         "copy offsets: pool={}/{}/{} slots={} slot_size={} parms={} mask={} flags={:#x} dir={}/{}/{}",
@@ -471,11 +422,8 @@ fn poll_window(session: &mut Session, budget_ms: u32) -> (Vec<Frame>, [u64; 6]) 
 }
 
 #[test]
+#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn live_attempt_smoke() {
-    if !live_enabled() {
-        eprintln!("SKIP live_attempt_smoke: set MEMVEIL_TEST_BPF_LIVE=1 and run privileged");
-        return;
-    }
     let bytes = channel_bytes(Channel::Attempt);
     let mut session = Session::open(&bytes, "mv_attempts").expect("open");
     assert_eq!(session.channel(), Channel::Attempt);
@@ -517,54 +465,40 @@ fn live_attempt_smoke() {
     );
     assert_eq!(counters[4], 0, "valid table must never submit_fail");
     assert_eq!(counters[5], 0, "valid table must never raise flags");
-    if counters[0] == 0 {
-        eprintln!(
-            "SKIP live_attempt_smoke records: kernel observed 0 firings in 6s; \
-             this host performs no swiotlb DMA (IOMMU active, io_tlb_used=0)"
-        );
-    } else {
-        assert_eq!(counters[2], counters[0], "every observed firing must emit");
-        assert!(!frames.is_empty(), "observed firings must deliver frames");
-        let mut last_seq: Option<u64> = None;
-        for frame in &frames {
-            let Frame::Attempt(record) = frame else {
-                panic!("attempt channel must only deliver attempt frames");
-            };
-            assert!(record.ktime > 0, "ktime must be sane");
-            if let Some(previous) = last_seq {
-                assert!(
-                    record.seq >= previous,
-                    "seq must be non-decreasing, got {} after {}",
-                    record.seq,
-                    previous
-                );
-            }
-            last_seq = Some(record.seq);
+    assert!(counters[0] > 0, "no traffic through the bounce buffer");
+    assert_eq!(counters[2], counters[0], "every observed firing must emit");
+    assert!(!frames.is_empty(), "observed firings must deliver frames");
+    let mut last_seq: Option<u64> = None;
+    for frame in &frames {
+        let Frame::Attempt(record) = frame else {
+            panic!("attempt channel must only deliver attempt frames");
+        };
+        assert!(record.ktime > 0, "ktime must be sane");
+        if let Some(previous) = last_seq {
+            assert!(
+                record.seq >= previous,
+                "seq must be non-decreasing, got {} after {}",
+                record.seq,
+                previous
+            );
         }
-        let stats = session.stats();
-        assert_eq!(stats.delivered as usize, frames.len());
-        assert_eq!(stats.malformed, 0);
+        last_seq = Some(record.seq);
     }
+    let stats = session.stats();
+    assert_eq!(stats.delivered as usize, frames.len());
+    assert_eq!(stats.malformed, 0);
     session.close().expect("close");
     // close() is idempotent; further calls succeed.
     session.close().expect("second close");
 }
 
 #[test]
+#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn live_copy_install_and_armed() {
-    if !live_enabled() {
-        eprintln!(
-            "SKIP live_copy_install_and_armed: set MEMVEIL_TEST_BPF_LIVE=1 and run privileged"
-        );
-        return;
-    }
     let bytes = channel_bytes(Channel::Copy);
     let mut session = Session::open(&bytes, "mv_copies").expect("open");
     session.load().expect("load");
-    let Some(table) = live_copy_table_or_skip("live_copy_install_and_armed") else {
-        session.close().expect("close after skip");
-        return;
-    };
+    let table = resolve_copy_offsets(true).expect("kernel types");
     session.install_copy_offsets(&table).expect("install");
     let back = session
         .map_read("mv_copy_offs", 0, 112)
@@ -592,16 +526,9 @@ fn live_copy_install_and_armed() {
 }
 
 #[test]
+#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn live_lifecycle_and_copy_wait_for_the_gate() {
-    if !live_enabled() {
-        eprintln!(
-            "SKIP live_lifecycle_and_copy_wait_for_the_gate: set MEMVEIL_TEST_BPF_LIVE=1 and run privileged"
-        );
-        return;
-    }
-    let Some(table) = live_copy_table_or_skip("live_lifecycle_and_copy_wait_for_the_gate") else {
-        return;
-    };
+    let table = resolve_copy_offsets(true).expect("kernel types");
     for (channel, ring, specs) in [
         (Channel::Copy, "mv_copies", copy_specs()),
         (Channel::Lifecycle, "mv_lifecycle", lifecycle_specs()),
@@ -627,25 +554,14 @@ fn live_lifecycle_and_copy_wait_for_the_gate() {
         );
         assert_eq!(counters[0], counters[2] + counters[4], "{channel}");
         session.close().expect("close");
-        if counters[0] == 0 {
-            eprintln!(
-                "SKIP live_lifecycle_and_copy_wait_for_the_gate {channel}: no DMA \
-                 through the bounce buffer, so the closed gate is not tested"
-            );
-            continue;
-        }
+        assert!(counters[0] > 0, "{channel}: no traffic");
         assert!(!frames.is_empty(), "{channel}: counted but not recorded");
     }
 }
 
 #[test]
+#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn live_attach_rollback_and_reattach() {
-    if !live_enabled() {
-        eprintln!(
-            "SKIP live_attach_rollback_and_reattach: set MEMVEIL_TEST_BPF_LIVE=1 and run privileged"
-        );
-        return;
-    }
     let mut attempt =
         Session::open(&channel_bytes(Channel::Attempt), "mv_attempts").expect("open attempt");
     let mut lifecycle =
@@ -671,12 +587,7 @@ fn live_attach_rollback_and_reattach() {
     );
     let offsets = resolve_attempt_offsets().expect("resolve attempt offsets");
     attempt.install_offsets(&offsets.table).expect("install");
-    let Some(table) = live_copy_table_or_skip("live_attach_rollback_and_reattach") else {
-        attempt.close().expect("close attempt after skip");
-        lifecycle.close().expect("close lifecycle after skip");
-        copy.close().expect("close copy after skip");
-        return;
-    };
+    let table = resolve_copy_offsets(true).expect("kernel types");
     copy.install_copy_offsets(&table).expect("install");
     let mut channels = Channels::new(attempt, Some(lifecycle), Some(copy));
     // Sabotage the last channel in attach order: the attempt attach must
@@ -715,13 +626,8 @@ fn live_attach_rollback_and_reattach() {
 }
 
 #[test]
+#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn live_negative_corrupt_attempt_table() {
-    if !live_enabled() {
-        eprintln!(
-            "SKIP live_negative_corrupt_attempt_table: set MEMVEIL_TEST_BPF_LIVE=1 and run privileged"
-        );
-        return;
-    }
     let bytes = channel_bytes(Channel::Attempt);
     let mut session = Session::open(&bytes, "mv_attempts").expect("open");
     session.load().expect("load");
@@ -746,37 +652,26 @@ fn live_negative_corrupt_attempt_table() {
         counters[5],
         frames.len()
     );
-    if counters[0] == 0 {
-        eprintln!(
-            "SKIP live_negative_corrupt_attempt_table: kernel observed 0 firings in 6s; \
-             BYTE_COVERAGE needs a firing this host cannot synthesize"
-        );
-    } else {
-        assert_eq!(counters[2], 0, "corrupt table must emit nothing");
-        assert!(
-            counters[5] & MV_FLAG_BYTE_COVERAGE != 0,
-            "corrupt table must raise BYTE_COVERAGE, flags={:#x}",
-            counters[5]
-        );
-        assert!(
-            counters[4] > 0,
-            "every refused firing must submit_fail, got {}",
-            counters[4]
-        );
-        assert!(frames.is_empty(), "no frames must arrive");
-    }
+    assert!(counters[0] > 0, "no traffic through the bounce buffer");
+    assert_eq!(counters[2], 0, "corrupt table must emit nothing");
+    assert!(
+        counters[5] & MV_FLAG_BYTE_COVERAGE != 0,
+        "corrupt table must raise BYTE_COVERAGE, flags={:#x}",
+        counters[5]
+    );
+    assert!(
+        counters[4] > 0,
+        "every refused firing must submit_fail, got {}",
+        counters[4]
+    );
+    assert!(frames.is_empty(), "no frames must arrive");
     session.detach().expect("detach");
     session.close().expect("close");
 }
 
 #[test]
+#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn live_load_rejects_tampered_geometry() {
-    if !live_enabled() {
-        eprintln!(
-            "SKIP live_load_rejects_tampered_geometry: set MEMVEIL_TEST_BPF_LIVE=1 and run privileged"
-        );
-        return;
-    }
     // A table-size tamper loads (ARRAY 1x25 is valid) but the live geometry
     // gate refuses it, naming the map.
     let bytes = channel_bytes(Channel::Attempt);

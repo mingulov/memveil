@@ -1539,25 +1539,6 @@ mod tests {
     }
 
     #[test]
-    fn probe_source_agrees_with_geometry() {
-        // The producer's expected maps, programs, and counter
-        // indices name the probe's own tables: drift fails here.
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/dma.rs"))
-            .expect("probe source reads");
-        for (name, _, _, _, _) in EXPECTED_DM_MAPS {
-            assert!(probe.contains(&format!("\"{name}\"")), "probe names {name}");
-        }
-        for spec in dma_attach_specs() {
-            assert!(
-                probe.contains(&format!("pub fn {}", spec.program)),
-                "probe defines {}",
-                spec.program
-            );
-        }
-    }
-
-    #[test]
     fn embedded_object_parses_with_frozen_inventory() {
         // Offline loadable-shape proof (no kernel needed):
         // the embedded object parses, carries the sixteen

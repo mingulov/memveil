@@ -84,7 +84,7 @@ jobs:
       - name: Install system dependencies
         run: |
           scripts/install-ci-packages.sh \
-            binutils cpio file python3-jsonschema rpm \
+            binutils cpio file lintian python3-jsonschema rpm \
             zsh
           # Slim images exclude docs/man at install time; real
           # installs ship them, so clear the exclusion to prove

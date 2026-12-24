@@ -671,17 +671,11 @@ fn no_state_dir_is_staged() {
 
 #[test]
 fn lintian_gate() {
-    match j::tool_gate(
+    j::need_tool(
         "lintian",
         h::tool_present("lintian"),
         "the error-scan gate needs it",
-    ) {
-        j::JourneyGate::Proceed => {}
-        j::JourneyGate::Skip(reason) => {
-            eprintln!("skip: {reason}");
-            return;
-        }
-    }
+    );
     let deb = h::ensure_deb();
     let out = h::run("lintian", &[deb.to_str().unwrap()], None);
     let combined = format!(
@@ -779,30 +773,6 @@ fn ci_asks_for_the_install_journeys() {
         .find(|step| step.contains("cargo test --workspace --locked"))
         .expect("the step that runs the suite");
     assert!(step.contains("MV_INSTALL_JOURNEY: \"1\""), "{step}");
-}
-
-#[test]
-fn tool_gate_matrix() {
-    // Present tooling proceeds; absence skips naming the
-    // missing tool. Both suites share the gate.
-    for (tool, need) in [
-        ("rpm", "header pins need `rpm -qp`"),
-        ("rpm2cpio/cpio", "cannot extract the payload"),
-        ("rpmspec", "the spec check needs `rpmspec -P`"),
-        ("lintian", "the error-scan gate needs it"),
-    ] {
-        assert_eq!(
-            j::tool_gate(tool, true, need),
-            j::JourneyGate::Proceed,
-            "{tool}"
-        );
-        match j::tool_gate(tool, false, need) {
-            j::JourneyGate::Skip(reason) => {
-                assert!(reason.contains(tool), "{tool}: {reason}");
-            }
-            other => panic!("{tool}: must skip cleanly, got {other:?}"),
-        }
-    }
 }
 
 #[test]

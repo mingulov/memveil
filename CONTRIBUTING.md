@@ -56,8 +56,7 @@ means that a download failed.
 
 `tools/vm-root-tests` runs the Rust tests that need
 root or live probes in such a guest. A plain
-`cargo test` skips them; there a skip fails. CI runs
-it on 7.4.
+`cargo test` lists them as ignored. CI runs it on 7.4.
 
 A change to a probe, to the collector or to a report
 total also needs `tools/vm-numbers`: in two pinned

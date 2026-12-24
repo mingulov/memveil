@@ -56,9 +56,6 @@ pub fn journey_setting() -> Option<String> {
 pub const NOT_ASKED_REASON: &str =
     "the install journey changes this machine; set MV_INSTALL_JOURNEY=1 to run it";
 
-/// Skip reason of the container journey.
-pub const OPT_OUT_REASON: &str = "MV_INSTALL_JOURNEY=0 opts out of the container journey";
-
 /// Install-journey entry verdict.
 #[derive(Debug, PartialEq, Eq)]
 pub enum JourneyGate {
@@ -89,17 +86,9 @@ pub fn journey_gate(
     Ok(JourneyGate::Proceed)
 }
 
-/// Decide a tool-presence gate entry (pure: test the matrix directly).
-///
-/// `tool` names the missing binary (or bundle, e.g.
-/// "rpm2cpio/cpio") and `need` says what the gated check
-/// needs it for. Absence skips with a reason.
-pub fn tool_gate(tool: &str, present: bool, need: &str) -> JourneyGate {
-    if present {
-        return JourneyGate::Proceed;
-    }
-    let reason = format!("{tool} absent on this host: {need}");
-    JourneyGate::Skip(reason)
+/// Fail a test whose tool is missing: a skip is no pass.
+pub fn need_tool(tool: &str, present: bool, need: &str) {
+    assert!(present, "{tool} is missing: {need}");
 }
 
 /// Cross-process install lock: held across install/run/uninstall.

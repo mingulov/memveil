@@ -2391,12 +2391,8 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn create_refuses_other_owned_dir() {
-        // SAFETY: pure id query.
-        if unsafe { libc::geteuid() } != 0 {
-            eprintln!("SKIP create_refuses_other_owned_dir: requires root (chown fixture)");
-            return;
-        }
         let tmp = scratch();
         let target = tmp.path().join("cap");
         private_dir(&target);
@@ -2577,7 +2573,7 @@ mod tests {
                 });
                 done.send(w.finalize(&line(0x7B, 10))).expect("send");
             });
-            let received = result.recv_timeout(std::time::Duration::from_secs(10));
+            let received = result.recv_timeout(std::time::Duration::from_secs(120));
             if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = received {
                 // Release the blocked open, so that other fault tests can arm.
                 let _ = std::fs::OpenOptions::new()

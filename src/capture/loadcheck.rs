@@ -1183,10 +1183,7 @@ mod tests {
 
     #[test]
     fn check_eperm_unprivileged() {
-        if unsafe { libc::geteuid() } == 0 {
-            eprintln!("SKIP check_eperm_unprivileged: running as root");
-            return;
-        }
+        assert_ne!(unsafe { libc::geteuid() }, 0, "run this as a normal user");
         let results = load_check(&[attempt_target()]);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].state, "failed");
@@ -1468,16 +1465,13 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn check_verifier_rejected_control() {
         // The load-check runs the verifier: a geometry-clean object
         // whose program jumps out of range fails with the verifier
         // errno plus a bounded tail — never `loaded`, never a bare
         // geometry refusal. Needs root: only privilege reaches the
         // verifier.
-        if unsafe { libc::geteuid() } != 0 {
-            eprintln!("SKIP check_verifier_rejected_control: needs root");
-            return;
-        }
         let target = LoadTarget {
             kind: "attempt".to_string(),
             elf: verifier_rejected_attempt_elf(),
@@ -1599,14 +1593,11 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn diagnose_loaded_object_reports_loaded() {
         // The honest suffix path: a replay that loads everything
         // reports loaded with an empty errno. Needs root: only
         // privilege reaches past map creation.
-        if unsafe { libc::geteuid() } != 0 {
-            eprintln!("SKIP diagnose_loaded_object_reports_loaded: needs root");
-            return;
-        }
         let target = attempt_target();
         let diag = diagnose_load(&target.elf, &target.programs);
         assert_eq!(diag.status, ReplayStatus::Loaded);
