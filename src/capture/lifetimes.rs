@@ -997,6 +997,7 @@ impl LifetimesKernel for NativeLifetimes {
 /// fixtures rebase scripted epochs and timestamps onto the
 /// installed control block, so scripted joins stay exact
 /// under any scripted clock.
+#[cfg(feature = "test-door")]
 pub struct FixtureLifetimes {
     /// Scripted records in serve order.
     records: Vec<Lifetime>,
@@ -1016,6 +1017,7 @@ pub struct FixtureLifetimes {
     stacks: Option<Vec<(u64, Vec<String>)>>,
 }
 
+#[cfg(feature = "test-door")]
 impl FixtureLifetimes {
     /// Script one record/counter outcome.
     pub fn new(records: Vec<Lifetime>, counters: Vec<u64>) -> Self {
@@ -1076,6 +1078,7 @@ impl FixtureLifetimes {
     }
 }
 
+#[cfg(feature = "test-door")]
 impl LifetimesKernel for FixtureLifetimes {
     fn prepare(&mut self, _control: &[u8]) -> OpOut {
         self.open = true;

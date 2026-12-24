@@ -1389,6 +1389,7 @@ impl NativeTraversal {
     }
 
     /// Probe calls of the last sweep.
+    #[allow(dead_code)] // only tests ask
     pub fn calls(&self) -> u64 {
         self.calls
     }

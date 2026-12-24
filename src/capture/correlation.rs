@@ -1180,6 +1180,7 @@ impl CorrelationRegistry {
     }
 }
 
+#[cfg(feature = "test-door")]
 impl CorrelationRegistry {
     /// Number of live mappings.
     pub fn active_count(&self) -> usize {

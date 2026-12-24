@@ -114,6 +114,9 @@ jobs:
         run: |
           export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
           cargo clippy --locked --all-targets -- -D warnings
+          # Without the tests the library is private: this one finds code
+          # that nothing in the program reaches.
+          cargo clippy --locked -- -D warnings
       - name: Warm the cargo cache for offline queries
         run: |
           cargo fetch --locked

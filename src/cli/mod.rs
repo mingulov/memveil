@@ -6,6 +6,7 @@
 //! verb builds on: exit codes, scrubbed stderr writers, diagnostic
 //! escaping, and refusal lines.
 
+#[allow(dead_code)] // tests reach parts of it that the program does not
 pub mod compare;
 pub mod doctor;
 pub mod durations;

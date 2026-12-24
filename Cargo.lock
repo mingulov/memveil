@@ -129,6 +129,7 @@ dependencies = [
  "aya-obj",
  "crc32fast",
  "libc",
+ "memveil",
  "memveil-ebpf-common",
  "memveil-release-entry",
  "memveil-remap-flags",

@@ -10,10 +10,13 @@ pub(crate) mod buffer_residency;
 pub(crate) mod changes;
 pub mod diagnostics;
 pub mod engine;
+#[allow(dead_code)] // tests reach parts of it that the program does not
 pub mod exposure_compare;
 pub mod exposure_context;
 pub mod exposure_mappings;
+#[allow(dead_code)] // tests reach parts of it that the program does not
 pub mod exposure_policy;
+#[allow(dead_code)] // tests reach parts of it that the program does not
 pub mod exposure_quality;
 pub(crate) mod exposure_timeline;
 pub(crate) mod first_run;

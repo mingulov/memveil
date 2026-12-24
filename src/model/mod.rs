@@ -10,6 +10,7 @@ pub mod fingerprint;
 pub mod host;
 pub mod identity;
 pub mod integrity;
+#[allow(dead_code)] // tests reach parts of it that the program does not
 pub mod journal;
 pub mod journal_event;
 pub mod journal_session;

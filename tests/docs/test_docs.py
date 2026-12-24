@@ -5,7 +5,7 @@
 Scans README.md, AGENTS.md, the root governance files,
 docs/**, and examples/**. Every local link in user-facing
 Markdown resolves to a file and, for anchored links, a heading; every documented `memveil <verb>`
-names a verb from the usage line in main.rs and every flag
+names a verb from the usage line in program.rs and every flag
 beside it exists in that verb's built --help; no document
 carries placeholder markers; the support envelope and
 the agent instructions carry the identical ratified floor
@@ -281,6 +281,8 @@ VERSION_TOML = (
     ("crates/remap-flags/Cargo.toml",
      ("package", "version")),
     ("Cargo.toml",
+     ("dev-dependencies", "memveil", "version")),
+    ("Cargo.toml",
      ("dev-dependencies", "memveil-release-entry", "version")),
     ("Cargo.toml",
      ("dev-dependencies", "memveil-remap-flags", "version")),
@@ -533,7 +535,7 @@ def main():
     check("docs-present", len(docs) >= 8, "%d docs" % len(docs))
 
     usage_src = open(os.path.join(
-        ROOT, "src", "main.rs")).read()
+        ROOT, "src", "program.rs")).read()
     match = re.search(r"usage: memveil <([^>]+)>", usage_src)
     check("verbs-from-source", bool(match))
     verbs = set(match.group(1).split("|"))

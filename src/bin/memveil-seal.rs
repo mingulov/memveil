@@ -8,9 +8,7 @@
 //! and the reader use, so test scripts need no copy of it. This target is
 //! excluded from every package (pinned by the packaging suite).
 
-use memveil::model::encode::canonical_commitment;
-use memveil::model::session::parse_session;
-use memveil::platform::hash::sha256_hex;
+use memveil::helpers::{canonical_commitment, parse_session, sha256_hex};
 use std::io::Read;
 
 fn digest() -> Result<String, String> {

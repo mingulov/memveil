@@ -1454,7 +1454,7 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
     out.push_str(&escape_text(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
-    out.push_str("\n");
+    out.push('\n');
     out.push_str(NO_ATTESTATION);
     out.push('\n');
     for source in ["kernel.release", "profile.decision", "measurement_scope"] {
@@ -1741,7 +1741,7 @@ pub fn render_journal_text(
     out.push_str(&escape_text(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
-    out.push_str("\n");
+    out.push('\n');
     out.push_str(NO_ATTESTATION);
     out.push('\n');
     for source in ["kernel.release", "profile.decision", "measurement_scope"] {

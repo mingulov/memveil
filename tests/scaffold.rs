@@ -89,7 +89,6 @@ fn usage_paths_exit_invalid() {
 
 #[test]
 fn support_text_is_one_sentence() {
-    let line = memveil::SUPPORT_LINE;
     let help = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_memveil"))
             .args(args)
@@ -98,6 +97,11 @@ fn support_text_is_one_sentence() {
         assert!(out.status.success(), "{args:?}");
         String::from_utf8(out.stdout).expect("utf-8 help")
     };
+    let usage = help(&["--help"]);
+    let line = usage
+        .lines()
+        .find(|line| line.starts_with("Tested on "))
+        .expect("the support line");
     let doc = |name: &str| {
         std::fs::read_to_string(format!("{}/{name}", env!("CARGO_MANIFEST_DIR")))
             .unwrap_or_else(|e| panic!("read {name}: {e}"))
@@ -110,7 +114,7 @@ fn support_text_is_one_sentence() {
         ),
         ("docs/quickstart.md", doc("docs/quickstart.md")),
         ("README.md", doc("README.md")),
-        ("--help", help(&["--help"])),
+        ("--help", usage.clone()),
         ("record --help", help(&["record", "--help"])),
         ("report --help", help(&["report", "--help"])),
         ("top --help", help(&["top", "--help"])),

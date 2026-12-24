@@ -11908,6 +11908,7 @@ pub(crate) mod script {
 #[path = "ordinary_examples.rs"]
 mod ordinary_examples;
 
+#[cfg(feature = "test-door")]
 impl Collector {
     /// Transactional start; "" means ready, else the reason.
     pub fn startup<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
@@ -13512,8 +13513,8 @@ mod tests {
             exposure: parsed.exposure.clone(),
             ..Default::default()
         };
-        let text = crate::render::render_text(&report, "");
-        let json = crate::render::render_json(&report, "");
+        let text = crate::render::text::render_text(&report, "");
+        let json = crate::render::json::render_json(&report, "");
         for view in [&text, &json] {
             assert!(view.contains("access-denied"));
             assert!(
