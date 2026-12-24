@@ -56,22 +56,6 @@ recording's directory lists the workload.
 |---|---|---|
 | `./bin/memveil report examples/real-capture` | 30 bounce attempts, 122,880 requested bytes, verdict complete | Real ordinary-guest evidence from 30 disk requests. Requested bytes are not executed copies. |
 | `./bin/memveil report examples/lifecycle-copy` | 168 attempts; 688,128 copied bytes in one direction, 409,600 in the other | Another real recording, not the same workload or observation window. |
-| `./bin/memveil report examples/ordinary-dma-synthetic` | 3 map/allocation results (2 successful, 1 failed), 1 linked bounce and 2 covered nonmatches. 2 queue generations; one use window with 3 observed hook calls. | **Synthetic native collector replay**. Hook calls are not I/O requests, and a covered nonmatch does not establish a physical DMA path. |
-| `./bin/memveil report --format json examples/ordinary-dma-synthetic` | `observations.sources` gives window, status/reason and separate detail/aggregate/identity/baseline/terminal channels; `fact_counts` counts retained facts | Schema 0.4.0 summarizes capture-wide evidence without exposing object tokens or offsets. A null loss count is not a measured zero. Read the capture for full records. |
-
-## Compare: changed, quiet and missing
-
-```sh
-EX=examples/observations-compare
-./bin/memveil compare "$EX/reference" "$EX/changed" \
-  --left-role baseline --right-role candidate \
-  --left-workload synthetic-demo --right-workload synthetic-demo \
-  --left-epoch 1 --right-epoch 1 --metric pool-used-bytes
-```
-
-This **synthetic** pair gives a +4,096-byte delta. Use `reference` on
-both sides for exact zero, or `missing` on the right for unavailable
-and exit 4. Workload and epoch are your assertions, not measurements.
 
 ## Set a limit on the JSON report
 
@@ -102,8 +86,8 @@ For a before-and-after test, write down the expected change first.
 For example, after a driver update, does the same disk read still use
 the same I/O path? Keep the workload, duration and device fixed. Record
 an idle control as well as a workload run for each version. Save the
-kernel version, profile and coverage with each report. Use `compare` for
-compatible measurements only. If coverage changes, investigate that
+kernel version, profile and coverage with each report. `report --since OLD
+NEW` [says what changed](comparison-context.md). If coverage changes, investigate that
 change before drawing conclusions about the workload.
 
 For DMA, follow the [direct read example](ordinary-io.md#virtio-and-swiotlb).
@@ -120,8 +104,7 @@ MEMVEIL="$PWD/bin/memveil" MEMVEIL_PROFILES_DIR="$PWD/profiles" \
 The helper deliberately creates two **separate** windows, first idle,
 then a bounded file write on your chosen scratch filesystem. Check
 `workload-window.json` for timing containment; it does not attribute I/O
-or prove coverage. A comparison may still be unable
-to bind a verified, complete scope. A passive source check is not a
+or prove coverage. A passive source check is not a
 guarantee that recording will pass its clock or finalization checks.
 Read the per-source reasons; do not turn an unavailable channel into zero.
 

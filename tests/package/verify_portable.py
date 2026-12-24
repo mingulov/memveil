@@ -26,67 +26,6 @@ def dead_links(bundle):
     return [link for page in pages for link in links.dead_links(str(page), str(bundle))]
 
 
-def verify_synthetic_replays(cli, root, schema_version):
-    """Check sealed operator examples with the installed binary, not a source build."""
-    examples = root / "examples"
-
-    def report(name, strict_rc, events, groups):
-        capture = examples / name
-        document = json.loads(cli("report", "--format", "json", "--strict", capture,
-                                  expected=(strict_rc,)).stdout)
-        integrity = document["integrity"]
-        require(document["schema_version"] == schema_version and document["synthetic"] is True,
-                f"{name}: wrong report schema or missing synthetic provenance")
-        require(integrity["status"] == "verified" and integrity["commitment"] == "verified"
-                and integrity["verified_events"] == str(events),
-                f"{name}: unexpected event integrity or seal")
-        rows = document["observations"]["fact_counts"]
-        actual = {(row["source_id"], row["semantics"]): row["retained"] for row in rows}
-        require(len(rows) == len(groups) and actual == groups, f"{name}: unexpected fact groups: {actual}")
-        available = {row["source_id"] for row in document["observations"]["sources"]
-                     if row["status"] == "available"}
-        require({source for source, _ in groups} <= available, f"{name}: a fixture source is unavailable")
-        return document
-
-    def bounce_scope(document, known_count):
-        metric, = [metric for metric in document["metrics"] if metric["name"] == "bounce_attempts"
-                   and metric["dimensions"]["device_id"] is None]
-        if known_count is None:
-            require(document["capabilities"]["bounce_attempts"]["status"] == "unavailable"
-                    and metric["value"] is None and metric["measurement"] == "unavailable",
-                    "absent attempt source was rendered as a measured value")
-        else:
-            require(metric["value"] == str(known_count) and metric["measurement"] == "observed",
-                    "scripted SWIOTLB attempt disappeared")
-
-    dma = "ordinary-dma-synthetic"
-    bounce_scope(report(dma, 0, 17, {
-        ("dma-virtio-paths", "lifecycle"): "3",
-        ("dma-virtio-paths", "result"): "5",
-        ("dma-virtio-paths", "state"): "1",
-    }), 1)
-    dma_text = cli("report", "--format", "text", examples / dma).stdout
-    require("1 linked bounce, 2 no matched bounce with coverage" in dma_text
-            and "2 retained generations, 1 use window, 3 observed use-hook calls" in dma_text,
-            "DMA/virtio summary lost the bounce link or queue-use distinction")
-    comparison = examples / "observations-compare"
-    for case, rc, compatibility, reason, delta in (
-        ("changed", 0, "compatible", "compatible", 4096),
-        ("reference", 0, "compatible", "compatible", 0),
-        ("missing", 4, "unavailable", "metric-missing", None),
-    ):
-        result = json.loads(cli("compare", comparison / "reference", comparison / case,
-                                "--left-role", "baseline", "--right-role", "candidate",
-                                "--left-workload", "synthetic-demo", "--right-workload", "synthetic-demo",
-                                "--left-epoch", "1", "--right-epoch", "1", "--metric", "pool-used-bytes",
-                                "--format", "json", expected=(rc,)).stdout)
-        row, = result["rows"]
-        require(result["workload_provenance"] == "caller-asserted"
-                and (row["source"], row["metric"], row["scope"]) == ("sharing-census", "pool-used-bytes", "guest-view")
-                and (row["compatibility"], row["reason"], row["delta"]) == (compatibility, reason, delta),
-                f"{case}: comparison confused changed, quiet, and missing observations")
-
-
 def verify(bundle, image):
     stamp = json.loads((bundle / "BUILD.json").read_text(encoding="utf-8"))
     executable = bundle / "bin/memveil"
@@ -139,16 +78,8 @@ def verify(bundle, image):
         top = cli("top", "--interval", "3m", root / "examples/lifecycle-copy").stdout
         require("bounce_attempts = 168 count" in top and "copy_original_to_bounce_bytes = 688128 bytes" in top,
                 "top replay lost its known attempt/copy totals")
-        # An attempt-only capture holds no evidence for either interpreter.
-        # Verify refusal; never present this as a positive run.
-        compare = cli("compare", capture, capture, "--left-role", "original", "--right-role", "replay",
-                      "--left-workload", "example", "--right-workload", "example", "--left-epoch", "0",
-                      "--right-epoch", "0", "--format", "json", expected=(2,))
-        require(not compare.stdout and "no-requested-metrics" in compare.stderr, "compare accepted a capture without its metrics")
-        verify_synthetic_replays(cli, root, version)
     print(f"{image or 'local'}: {digest}; {len(files)} embedded objects; doctor={doctor['verdict']}; "
-          "report=30 attempts; top=168 attempts and 688128 copy bytes; compare refuses input without evidence; "
-          "sealed DMA and changed/quiet/missing controls verified")
+          "report=30 attempts; top=168 attempts and 688128 copy bytes")
 
 
 def verify_hookless(bundle):
@@ -173,6 +104,7 @@ def verify_hookless(bundle):
         require(report.returncode == 0, f"hookless report: unexpected exit {report.returncode}")
         doc = json.loads(report.stdout)
         require(doc["integrity"]["status"] == "verified", "hookless report did not verify event integrity")
+        require(doc["schema_version"] == "0.4.0", "hookless report is not of the packaged 0.4.0 schema")
         session = json.loads((capture / "session.json").read_bytes())
         require(session["capture"]["finalized"], "hookless capture did not finalize")
         exposure = session["exposure"]

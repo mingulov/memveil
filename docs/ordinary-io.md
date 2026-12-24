@@ -10,13 +10,6 @@ name without its directory and `.json`.
 will work: the live checks decide. If `doctor` reports unavailable, keep the reason and do not interpret a
 missing capture as zero activity.
 
-To see both report forms without a guest or kernel attachment, use the
-[observation tour](observations-quick-tour.md) to replay the synthetic DMA
-and virtio capture. The fixture notes are
-`ordinary-dma-synthetic/README.md` under `examples/` in an unpacked bundle or
-`/usr/share/memveil/docs/examples/` after a DEB or RPM install.
-The example was written by hand; it is not a result from a device.
-
 ## Try one narrower source on a test machine
 
 From the unpacked bundle root, use the page/coherent profile. It

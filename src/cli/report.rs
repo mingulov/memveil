@@ -11,9 +11,9 @@
 //! failure on an accepted report is an internal error and exits 1.
 //! An oversized render exits 2 via report_failed, mirroring invalid input.
 
+use crate::analysis::copy_replay::{CopyReadout, CopyReplay, Verification};
 use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
-use crate::analysis::profile_copy::{CopyReadout, CopyReplay, Verification};
 use crate::capture::reader::{
     CaptureReader, DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
     ReaderLimits, read_capture, read_capture_os, read_remedy,

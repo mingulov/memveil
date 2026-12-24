@@ -10035,8 +10035,8 @@ pub(crate) mod script {
 }
 
 #[cfg(test)]
-#[path = "ordinary_examples.rs"]
-mod ordinary_examples;
+#[path = "dma_record_tests.rs"]
+mod dma_record_tests;
 
 #[cfg(feature = "test-door")]
 impl Collector {
@@ -10090,12 +10090,25 @@ mod tests {
         detail_loss_total, detail_reason_known, detail_reason_unknown, detection_for, env_mode_for,
         identity_estimate, op_limited, stable_cut, submit_valid,
     };
-    use crate::capture::exposure_records::{snapshot_json, verify_sealed_snapshot};
     use crate::capture::live::WriterSource;
     use crate::model::exposure::{DETAIL, TERMINAL};
     use crate::model::session::{Session, parse_session};
     use crate::platform::outcome::OpOut;
     use crate::platform::test_support::TestDir;
+
+    /// The reader of `report` takes the capture as whole and sealed.
+    fn assert_reader_verifies(tmp: &TestDir, what: &str) {
+        use crate::capture::reader::{default_limits, read_capture};
+        let cap = format!("{}/cap", tmp.as_str());
+        let mut reader = read_capture(&cap, false, default_limits()).expect(what);
+        while reader.has_more().expect(what) {
+            reader.next_event().expect(what);
+        }
+        assert!(
+            reader.integrity_verified && reader.commitment_verified,
+            "{what}"
+        );
+    }
 
     fn stop_session(cap: &str) -> Session {
         let raw = std::fs::read(format!("{cap}/session.json")).expect("read session");
@@ -11369,8 +11382,7 @@ mod tests {
     }
 
     #[test]
-    fn mapping_only_dax_listing_replays_as_independent_retained_count() {
-        use crate::analysis::exposure_compare::extract_side_with_readouts;
+    fn mapping_only_dax_listing_records_its_retained_count() {
         use crate::capture::reader::{default_limits, read_capture};
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
@@ -11470,21 +11482,6 @@ mod tests {
                 "{case}"
             );
             assert_eq!(sample.returned, 0, "{case}: listing is not a mapping fact");
-
-            let side = extract_side_with_readouts(&output, "synthetic-dax-only", 0, true)
-                .expect("independent committed readout");
-            assert!(!side.usable, "{case}");
-            let readout =
-                side.retained_readout("mapping-inventory-scan/mapping-sweep-count/dax-devices");
-            if let Some(count) = expected {
-                let (value, evidence) = readout.expect("measured retained count");
-                assert_eq!(value, count, "{case}");
-                assert!(evidence.synthetic && !evidence.terminal_settled);
-                assert_eq!(evidence.source_status, "partial");
-                assert_eq!(evidence.scope, "guest-view");
-            } else {
-                assert_eq!(readout, Err("source-unavailable"), "{case}");
-            }
         }
     }
 
@@ -18741,7 +18738,7 @@ mod tests {
     #[test]
     fn marked_native_copy_reaches_verified_reader_as_a_retained_observation() {
         use super::script::{LiveOpts, live_attach, live_clock_values, run_live_case};
-        use crate::analysis::profile_copy::{CopyReplay, Verification};
+        use crate::analysis::copy_replay::{CopyReplay, Verification};
         use crate::capture::reader::{default_limits, read_capture};
         let tmp = TestDir::create("memveil-marked-copy").unwrap();
         let times = live_clock_values(1000000000, false, true);
@@ -20832,10 +20829,8 @@ mod tests {
     fn scripted_complete_capture_reaches_settled() {
         let mut script = QRun::base("s22-e2e");
         script.census = true;
-        let (_tmp, s, events, session_text) = script.run();
-        let snapshot = snapshot_json(&session_text, &events);
-        let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
-        assert!(seal.verified(), "settled scope");
+        let (_tmp, s, _, _) = script.run();
+        assert_reader_verifies(&_tmp, "settled scope");
         assert_eq!(s.q_terminal.status, "complete_for_scope", "settled scope");
         assert_eq!(
             s.q_terminal
@@ -20862,7 +20857,7 @@ mod tests {
         // seals, so its bundle must verify and bind.
         let mut script = QRun::base("seal-lines-census");
         script.census = true;
-        let (_tmp, session, events, session_text) = script.run();
+        let (_tmp, session, events, _) = script.run();
         assert!(session.has_exposure, "census run carries exposure");
         for line in events.lines() {
             assert!(
@@ -20870,15 +20865,13 @@ mod tests {
                 "exposure stamp on every line: {line}"
             );
         }
-        let snapshot = snapshot_json(&session_text, &events);
-        let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
-        assert!(seal.verified(), "exposure bundle verifies");
+        assert_reader_verifies(&_tmp, "exposure bundle verifies");
         assert_eq!(session.q_terminal.status, "complete_for_scope");
         assert!(session.finalized);
         // Legacy control: a run with no exposure selection keeps
         // legacy stamps and still verifies under the legacy contract.
         let plain = QRun::base("seal-lines-plain");
-        let (_tmp, session, events, session_text) = plain.run();
+        let (_tmp, session, events, _) = plain.run();
         assert!(!session.has_exposure, "plain run carries no exposure");
         assert!(
             !events
@@ -20886,16 +20879,14 @@ mod tests {
                 .any(|line| line.contains("\"schema_version\":\"0.3.0\"")),
             "no exposure stamp leaks into legacy runs"
         );
-        let snapshot = snapshot_json(&session_text, &events);
-        let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
-        assert!(seal.verified(), "legacy bundle still verifies");
+        assert_reader_verifies(&_tmp, "legacy bundle still verifies");
     }
 
     /// Exposure stamp selection predicts the assembled session.
     ///
     /// Each exposure selection arms the stamp on its own; a
     /// bare channel flag without its admission cell arms nothing. A
-    /// dropped selection under-stamps its runs, and the seal refuses.
+    /// dropped selection under-stamps its runs, and the reader refuses.
     #[test]
     fn exposure_stamp_selection_matches_armed_runs() {
         use super::CollectorConfig;

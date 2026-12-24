@@ -12,7 +12,7 @@ from individual sources. See [requirements](support.md#requirements).
 | Verb | Needs | Touches |
 |---|---|---|
 | `doctor` | none by default | passive checks. The optional `--load-check` tries loading selected BPF objects without attaching. |
-| `activity`, `compare` | read access to input captures | offline analysis of saved records |
+| `activity` | read access to input captures | offline analysis of saved records |
 | `report` | read access to the capture directory | reads `session.json` + `events.ndjson` |
 | `top DIR` (replay) | read access to the capture directory | same as `report`, repeatedly |
 | `top --output` (live) | root: same admission as `record` | retains a capture while printing prefix summaries |

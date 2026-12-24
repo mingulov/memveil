@@ -33,8 +33,7 @@ has `profile.source` and `profile.profile_sha256`. With
 `profile.decision` evidence with both, such as
 `; profile built-in sha256:...`. The source is `built-in`, `directory` for a document the
 manifest lists, or `file`. The profile id and digest do not
-depend on the source, and `report` and `compare` treat such
-captures as the same profile.
+depend on the source.
 
 `--profile` takes the id of a shipped profile, else a file. Name
 a file with a path, such as `./my-host.json`: a file in the

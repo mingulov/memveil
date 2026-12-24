@@ -2,8 +2,8 @@
 //! Sealed exposure record shapes for the 0.3.0 milestone.
 //!
 //! These are the frozen record types every exposure capability shares:
-//! coverage sources, exposure facts, exposure objects, baseline samples,
-//! and comparison results. Field lists follow the frozen
+//! coverage sources, exposure facts, exposure objects and baseline
+//! samples. Field lists follow the frozen
 //! exposure catalog; closed vocabularies are checked here, while labels
 //! whose vocabularies freeze with adapter admission (kinds, directions,
 //! caller classes, scopes, object states, counter names, null reasons)
@@ -15,10 +15,6 @@
 
 /// Event contract version carrying exposure records.
 pub const EXPOSURE_EVENT_VERSION: &str = "0.3.0";
-/// True for the session version carrying exposure records.
-pub fn is_exposure_version(version: &str) -> bool {
-    version == super::session::SESSION_SCHEMA_VERSION_EXPOSURE
-}
 
 /// Visited entries per scan: the largest admitted scan (the
 /// direct-map traversal visited cap); smaller scans use small
@@ -27,8 +23,6 @@ pub const MAX_VISITED: u64 = 1 << 32;
 /// Returned records per scan: same largest-scan bound as
 /// [`MAX_VISITED`].
 pub const MAX_RETURNED: u64 = 1 << 32;
-/// Short identifier length cap in ASCII characters.
-pub const SHORT_ID_LEN: usize = 64;
 /// Opaque identifier length cap in characters.
 pub const MAX_ID_LEN: usize = 128;
 /// Detail channel index into [`Quality`].
@@ -59,8 +53,6 @@ pub const SOURCE_STATUSES: [&str; 5] = [
     "not_applicable",
     "disabled",
 ];
-/// Frozen comparison outcomes.
-pub const COMPATIBILITIES: [&str; 3] = ["compatible", "incompatible", "unavailable"];
 /// Frozen sample atomicity labels.
 pub const ATOMICITIES: [&str; 2] = ["interval", "unknown"];
 /// Frozen clock domains.
@@ -137,9 +129,6 @@ pub const PLANNED_CAPABILITIES: [&str; 5] = [
     CAP_MAPPING_INVENTORY,
     CAP_EXPOSURE_CONTEXT,
 ];
-/// Default selection when the capability list is absent.
-#[allow(dead_code)] // of the comparison of two recordings
-pub const DEFAULT_CAPABILITY: &str = CAP_ATTEMPT_TRACE;
 /// Each catalog source with its owning capability.
 pub const SOURCE_CAPABILITIES: [(&str, &str); 6] = [
     ("sharing-census", CAP_CENSUS),
@@ -189,10 +178,6 @@ pub const BLOCK_SCANNER: &str = "block-scanner";
 pub const BOUNDARY_TYPES: [&str; 1] = ["revert_boundary"];
 /// Record quality statuses.
 pub const QUALITY_STATUSES: [&str; 3] = ["complete_for_scope", "partial", "unavailable"];
-/// Frozen envelope measurement labels.
-pub const MEASUREMENTS: [&str; 3] = ["observed", "derived", "estimated"];
-/// Frozen envelope correlation labels.
-pub const CORRELATIONS: [&str; 2] = ["direct", "unpaired"];
 
 fn is_one_of(value: &str, table: &[&str]) -> bool {
     table.contains(&value)
@@ -258,16 +243,6 @@ pub fn may_be_unverified(capability: &str) -> bool {
     is_platform_independent(capability) || capability == CAP_CENSUS
 }
 
-/// True for a frozen envelope measurement label.
-pub fn is_measurement(value: &str) -> bool {
-    is_one_of(value, &MEASUREMENTS)
-}
-
-/// True for a frozen envelope correlation label.
-pub fn is_correlation(value: &str) -> bool {
-    is_one_of(value, &CORRELATIONS)
-}
-
 /// One record validation failure naming its field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExposureError {
@@ -305,14 +280,6 @@ fn is_id_start(byte: u8) -> bool {
 
 fn is_id_rest(byte: u8) -> bool {
     is_id_start(byte) || byte == b'.' || byte == b'-'
-}
-
-/// True for a bounded printable identifier: 1..=64 ASCII
-/// identifier bytes.
-pub fn is_id(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= SHORT_ID_LEN
-        && text.bytes().all(|b| (0x21..=0x7E).contains(&b))
 }
 
 /// True for a bounded opaque identifier: an alphanumeric or underscore
@@ -552,7 +519,7 @@ pub struct ExposureFact {
     pub evidence_id: String,
     /// Catalog source entry.
     pub source_id: String,
-    /// Measurement epoch; resets break comparability.
+    /// Measurement epoch; counters restart with it.
     pub epoch: u64,
     /// Operation handle; exists before any object token.
     pub operation_id: String,
@@ -880,14 +847,9 @@ mod tests {
 
     #[test]
     fn versions_and_bounds_match_contract() {
-        assert!(!is_exposure_version("0.3.0"));
-        assert!(is_exposure_version("0.3.2"));
-        assert!(!is_exposure_version("0.3.3"));
-        assert!(!is_exposure_version("0.1.7"));
         assert_eq!(EXPOSURE_EVENT_VERSION, "0.3.0");
         assert_eq!(MAX_VISITED, 4_294_967_296);
         assert_eq!(MAX_RETURNED, 4_294_967_296);
-        assert_eq!(SHORT_ID_LEN, 64);
         assert_eq!(
             CHANNELS,
             ["detail", "aggregate", "identity", "baseline", "terminal"]
@@ -904,14 +866,6 @@ mod tests {
             assert!(source_capability(value).is_some());
         }
         assert!(source_capability("conversion-results").is_none());
-        for value in MEASUREMENTS {
-            assert!(is_measurement(value));
-        }
-        assert!(!is_measurement("guess"));
-        for value in CORRELATIONS {
-            assert!(is_correlation(value));
-        }
-        assert!(!is_correlation("guess"));
         for value in ORDINARY_CAPABILITIES {
             assert!(is_ordinary_capability(value));
         }
@@ -932,7 +886,6 @@ mod tests {
             let kinds = [is_ordinary_capability(id), is_planned_capability(id)];
             assert_eq!(kinds.iter().filter(|kind| **kind).count(), 1, "id {id}");
         }
-        assert!(ORDINARY_CAPABILITIES.contains(&DEFAULT_CAPABILITY));
     }
 
     #[test]
@@ -973,62 +926,71 @@ mod tests {
         // The frozen catalog is the documented source for
         // capability ids; the model lists must match it by
         // kind, in order, with the frozen statuses.
-        use crate::platform::strict_json::{Json, parse_json};
+        use crate::model::scan::{
+            Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
+        };
+        const WHAT: &str = "catalog";
+        /// The next key of an object, with the cursor left on its value.
+        fn key(scan: &mut Scanner) -> String {
+            scan.skip_ws();
+            let name = scan.parse_string(WHAT).expect("key");
+            expect_colon(scan, WHAT).expect("colon");
+            name
+        }
         let catalog = include_str!("../../profiles/exposure/catalog.json");
-        let parsed = parse_json(catalog).expect("catalog parses");
-        let Json::Obj(top) = parsed else {
-            panic!("catalog top level is an object");
-        };
-        let Some(Json::Str(version)) = top
-            .iter()
-            .find(|(name, _)| name == "exposure_catalog_version")
-            .map(|(_, value)| value)
-        else {
-            panic!("catalog carries a version string");
-        };
-        assert_eq!(version, "0.1.2");
-        let Some(Json::Arr(entries)) = top
-            .iter()
-            .find(|(name, _)| name == "capabilities")
-            .map(|(_, value)| value)
-        else {
-            panic!("catalog carries a capabilities array");
-        };
-        let mut ordinary = Vec::new();
-        let mut exposure = Vec::new();
-        for entry in entries {
-            let Json::Obj(fields) = entry else {
-                panic!("capability entry is an object");
-            };
-            let get = |key: &str| {
-                fields
-                    .iter()
-                    .find(|(name, _)| name == key)
-                    .unwrap_or_else(|| panic!("entry lacks '{key}'"))
-                    .1
-                    .clone()
-            };
-            let Json::Str(id) = get("id") else {
-                panic!("entry id is a string");
-            };
-            let Json::Str(kind) = get("kind") else {
-                panic!("entry kind is a string");
-            };
-            let Json::Str(status) = get("status") else {
-                panic!("entry status is a string");
-            };
-            match kind.as_str() {
-                "ordinary" => {
-                    assert_eq!(status, "implemented", "id {id}");
-                    ordinary.push(id);
+        let mut scan = Scanner::new(catalog.as_bytes());
+        let (mut version, mut ordinary, mut exposure) = (String::new(), Vec::new(), Vec::new());
+        scan.begin_object(WHAT)
+            .expect("catalog top level is an object");
+        loop {
+            match key(&mut scan).as_str() {
+                "exposure_catalog_version" => {
+                    version = scan.parse_string(WHAT).expect("version string");
                 }
-                "exposure" => {
-                    assert_eq!(status, "implemented", "id {id}");
-                    exposure.push(id);
+                "capabilities" => {
+                    scan.begin_array(WHAT).expect("capabilities array");
+                    assert!(!array_is_empty(&mut scan, WHAT).expect("array"));
+                    loop {
+                        scan.skip_ws();
+                        scan.begin_object(WHAT).expect("entry is an object");
+                        assert!(!object_is_empty(&mut scan, WHAT).expect("entry"));
+                        let (mut id, mut kind, mut status) = (None, None, None);
+                        loop {
+                            let slot = match key(&mut scan).as_str() {
+                                "id" => Some(&mut id),
+                                "kind" => Some(&mut kind),
+                                "status" => Some(&mut status),
+                                _ => None,
+                            };
+                            match slot {
+                                Some(slot) => *slot = Some(scan.parse_string(WHAT).expect("text")),
+                                None => scan.skip_value(WHAT).expect("value"),
+                            }
+                            if !object_next(&mut scan, WHAT).expect("entry") {
+                                break;
+                            }
+                        }
+                        scan.end_object(WHAT).expect("entry end");
+                        let id: String = id.expect("entry lacks 'id'");
+                        assert_eq!(status.expect("status"), "implemented", "id {id}");
+                        match kind.expect("kind").as_str() {
+                            "ordinary" => ordinary.push(id),
+                            "exposure" => exposure.push(id),
+                            other => panic!("unknown catalog kind '{other}'"),
+                        }
+                        if !array_next(&mut scan, WHAT).expect("array") {
+                            break;
+                        }
+                    }
+                    scan.end_array(WHAT).expect("array end");
                 }
-                other => panic!("unknown catalog kind '{other}'"),
+                _ => scan.skip_value(WHAT).expect("value"),
+            }
+            if !object_next(&mut scan, WHAT).expect("catalog") {
+                break;
             }
         }
+        assert_eq!(version, "0.1.2");
         assert_eq!(ordinary, ORDINARY_CAPABILITIES.to_vec());
         exposure.sort_unstable();
         let mut want = PLANNED_CAPABILITIES.to_vec();

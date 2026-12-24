@@ -33,21 +33,12 @@ class RefusalTests(unittest.TestCase):
         whole = FIXTURES / 'sealed-complete'
         doc = json.loads((whole / 'session.json').read_text())
         del doc['capture']['commitment']
-        work = ('--workload', 'w', '--epoch', '1')
         with tempfile.TemporaryDirectory(prefix='memveil-unsealed-') as tmp:
-            bare, reference = Path(tmp) / 'bare', Path(tmp) / 'reference'
+            bare = Path(tmp) / 'bare'
             bare.mkdir()
             shutil.copy(whole / 'events.ndjson', bare)
             (bare / 'session.json').write_text(json.dumps(doc))
-            save = [BIN, 'profile', 'save', whole, '--output', reference, *work]
-            subprocess.run(save, check=True, capture_output=True)
-            for args in (
-                    ('report', bare), ('top', bare), ('activity', bare),
-                    ('compare', whole, bare, '--left-role', 'a', '--right-role', 'b',
-                     '--left-workload', 'w', '--right-workload', 'w',
-                     '--left-epoch', '1', '--right-epoch', '2', '--metric', 'x'),
-                    ('profile', 'save', bare, '--output', Path(tmp) / 'new', *work),
-                    ('profile', 'compare', reference, bare, *work)):
+            for args in (('report', bare), ('top', bare), ('activity', bare)):
                 with self.subTest(args=args[:2]):
                     proc = subprocess.run([BIN, *args], text=True, capture_output=True)
                     self.assertEqual((proc.returncode, proc.stdout), (2, ''))
@@ -186,8 +177,8 @@ class IntegrityTests(unittest.TestCase):
         # One recording per accepted version, and the two kinds of checkpoint.
         captures = {
             '0.1.7': (FIXTURES / 'sealed-complete', FIXTURES / 'open-checkpoint'),
-            '0.3.2': (ROOT / 'examples/observations-compare/reference',),
-            '0.3.4': (ROOT / 'examples/copy-profile-050/baseline',),
+            '0.3.2': (ROOT / 'tests/fixtures/ordinary-dma-synthetic',),
+            '0.3.4': (ROOT / 'tests/fixtures/copy-recordings/baseline',),
         }
         keys = (('quality', 'correlation', 'relations'), ('stop', 'checkpoint_failures'))
         for version, sources in captures.items():

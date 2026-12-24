@@ -108,7 +108,7 @@ def replay_navigation_checks():
           and gap_replay[-1][1] == gap_report.stdout
           and "live_observed_allocation_bytes = unavailable" in gap_report.stdout)
 
-    sealed = os.path.join(REPO, "examples", "ordinary-dma-synthetic")
+    sealed = os.path.join(REPO, "tests", "fixtures", "ordinary-dma-synthetic")
     sealed_grid = ["top", "--no-wait", "--interval=1ms", "--full"]
     sealed_all = bodies(run(sealed_grid + [sealed], timeout=120))
     sealed_focus = bodies(run(sealed_grid + ["--refresh-range=2ms:5ms", sealed], timeout=120))

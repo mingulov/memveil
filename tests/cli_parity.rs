@@ -93,7 +93,7 @@ fn no_verb_prints_usage_to_stderr() {
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with(
-        "usage: memveil <shared|record|report|compare|profile|activity|top|doctor|help|version> [args]\n"
+        "usage: memveil <shared|record|report|activity|top|doctor|help|version> [args]\n"
     ));
 }
 
@@ -144,44 +144,10 @@ fn verb_help_flags_exit_zero() {
 }
 
 #[test]
-fn the_removed_profile_modes_are_usage_errors() {
-    // A capture both modes read before, so only the mode is at fault.
-    let capture = repo_root().join("examples/lifecycle-copy");
-    let capture = capture.to_str().unwrap();
-    for args in [
-        vec!["profile"],
-        vec!["profile", "bogus"],
-        vec!["profile", "residence", capture],
-        vec![
-            "profile",
-            "cleanup",
-            capture,
-            "--expect",
-            "temporary-private",
-            "--deadline",
-            "10ms",
-        ],
-    ] {
-        let out = run(&bin(), &args);
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
-        assert!(out.stdout.is_empty(), "{args:?}");
-        assert!(
-            err.starts_with("memveil profile: expected save or compare\n"),
-            "{args:?}: {err}"
-        );
-        assert!(
-            err.contains("usage: memveil profile save "),
-            "{args:?}: {err}"
-        );
-    }
-}
-
-#[test]
 fn the_removed_commands_are_usage_errors() {
     // Without words, with --help, with the options they took, and as a help topic.
     let usage = run(&bin(), &["--help"]).stdout;
-    for verb in ["qualify", "bind-profile"] {
+    for verb in ["qualify", "bind-profile", "compare", "profile"] {
         for rest in [
             vec![],
             vec!["--help"],
@@ -443,15 +409,13 @@ fn help_bytes_pinned_rust() {
     // --version byte-pinned. Help prose describes the shipped
     // product (embedded objects, explicit-only
     // minting); any wording change re-pins here deliberately.
-    const TOP_HELP: &str = r#"usage: memveil <shared|record|report|compare|profile|activity|top|doctor|help|version> [args]
+    const TOP_HELP: &str = r#"usage: memveil <shared|record|report|activity|top|doctor|help|version> [args]
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   shared        show what memory the host can read, on one screen
   doctor        check which observations are available (passive by default)
   record        capture selected guest activity (root for eBPF tracing)
   report        inspect a capture offline
-  compare       compare compatible measurements across two captures
-  profile       save and compare a local workload reference
   activity      find bounce and copy bursts, including between pool samples
   top           watch live, or replay a capture over time
 Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
@@ -466,15 +430,13 @@ evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
-    const HELP_VERB: &str = r#"usage: memveil <shared|record|report|compare|profile|activity|top|doctor|help|version> [args]
+    const HELP_VERB: &str = r#"usage: memveil <shared|record|report|activity|top|doctor|help|version> [args]
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   shared        show what memory the host can read, on one screen
   doctor        check which observations are available (passive by default)
   record        capture selected guest activity (root for eBPF tracing)
   report        inspect a capture offline
-  compare       compare compatible measurements across two captures
-  profile       save and compare a local workload reference
   activity      find bounce and copy bursts, including between pool samples
   top           watch live, or replay a capture over time
 Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
@@ -518,37 +480,6 @@ never means that all is fine. 1: error, 2: usage, 3: cannot record,
 4: unknown lines under --strict. With --since and a screen, 2: DIR cannot be
 compared, for example another guest or RAM size. See docs/shared.md.
 MemVeil performs no attestation and cannot observe host reads.
-"#;
-    const COMPARE_HELP: &str = r#"usage: memveil compare LEFT RIGHT --left-role ROLE --right-role ROLE \
-  --left-workload ID --right-workload ID --left-epoch N --right-epoch N \
-  [--metric ID ...] [--format text|json] [--show-samples] [--explain]
-
-Compare two captures metric by metric over paired baseline samples.
-Use --metric NAME across samples or --metric SOURCE/SAMPLE/NAME for one printed row.
-Each side binds a logical role, a caller-asserted workload id, and an
-explicit epoch; no side defaults. Compatible metrics carry exact
-deltas; the rest refuse per metric with a typed reason and no delta.
---explain adds interpretation and next checks, not a safety verdict;
-it includes the retained samples and labels caller-asserted context.
---show-samples adds retained values and their scope on each side. It
-does not change deltas, refusals, or exits.
-Each side must be sealed: sealed means its local integrity digest
-verifies. Roles are logical names, never capture ids. Exits: 0 exact rows,
-2 invalid request or capture with no rows, 4 refused rows.
-"#;
-    const PROFILE_HELP: &str = r#"usage: memveil profile save CAPTURE --output REFERENCE --workload ID --epoch N
-       [--completed-bytes BYTES] [--input-class ID] [--context KEY=ID ...]
-   or: memveil profile compare REFERENCE CANDIDATE --workload ID --epoch N
-       [--completed-bytes BYTES] [--input-class ID] [--context KEY=ID ...] [--vary ID]
-       [--metric ID ...] [--format text|json]
-
-Save a standalone copy of a sealed capture with a versioned reference.
-Workload is an opaque name, never a path; it, epoch and completed bytes are caller assertions.
-For live comparisons declare kernel, device, driver, runtime, settings, concurrency and background.
-Use --vary KEY for one changed context field. Missing or unknown fields withhold deltas.
-The reference includes the capture; no overwrite. Compare re-verifies it.
-A local integrity digest establishes consistency, not authenticity.
-Results are descriptive; a single pair is not a regression or safety verdict.
 "#;
     const RECORD_HELP: &str = r#"usage: memveil record --output DIR [--object PATH]
        [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]
@@ -825,8 +756,6 @@ Example:
         (&["--help"], TOP_HELP, 0),
         (&["help"], HELP_VERB, 0),
         (&["shared", "--help"], SHARED_HELP, 0),
-        (&["compare", "--help"], COMPARE_HELP, 0),
-        (&["profile", "--help"], PROFILE_HELP, 0),
         (&["record", "--help"], RECORD_HELP, 0),
         (&["report", "--help"], REPORT_HELP, 0),
         (&["top", "--help"], TOP_VERB_HELP, 0),

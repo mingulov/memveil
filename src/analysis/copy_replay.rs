@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Retained, guest-wide SWIOTLB copies, partitioned by a committed local
-//! controller boundary where one is supported. These are CPU copy
-//! directions, not DMA directions, process attribution, or host access.
-
-use std::num::NonZeroU64;
+//! Retained, guest-wide SWIOTLB copies of the capture window, for
+//! `report --assessment`. These are CPU copy directions, not DMA
+//! directions, process attribution, or host access.
 
 use crate::capture::lifecycle::{HOOK_BOUNCE as COPY_HOOK, HOOK_BOUNCE_EXIT};
 use crate::model::{
@@ -23,17 +21,6 @@ pub struct Verification {
     pub recovered: bool,
 }
 
-/// Selected guest-clock window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    /// Retained copies in the declared capture window.
-    Capture,
-    /// From recorder readiness up to, but not including, earliest completion.
-    ReadinessToCompletion,
-    /// Strictly after latest completion and within the common fixed follow-up.
-    PostCompletion,
-}
-
 /// Exact counts and byte totals over retained executed-copy rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DirectionalCopies {
@@ -47,16 +34,6 @@ pub struct DirectionalCopies {
     pub bounce_to_original_bytes: u128,
 }
 
-impl DirectionalCopies {
-    /// Exact numerator and denominator for bytes per declared completed MiB.
-    /// This does not verify the caller's completed-byte assertion.
-    pub fn outbound_per_declared_mib(self, completed_bytes: NonZeroU64) -> Option<(u128, u64)> {
-        self.original_to_bounce_bytes
-            .checked_mul(1_048_576)
-            .map(|scaled| (scaled, completed_bytes.get()))
-    }
-}
-
 /// One recorded source description. No device or process joins are made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CopySource {
@@ -68,7 +45,7 @@ pub struct CopySource {
     pub profile: String,
 }
 
-/// Reason this comparison is withheld, separate from descriptive retained rows.
+/// Reason the retained rows do not qualify, separate from the rows themselves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyRefusal {
     /// The capture or required metadata did not verify at EOF.
@@ -81,32 +58,24 @@ pub enum CopyRefusal {
     SourceMismatch,
     /// Detail or terminal completeness is not established.
     CoverageIncomplete,
-    /// No eligible committed workload boundary is available.
-    WorkloadBoundaryUnavailable,
-    /// The required common post-completion horizon did not fit the active window.
-    FollowUpIncomplete,
-    /// Some retained observations sit in the uncertain completion band.
-    CompletionBoundaryAmbiguous,
-    /// Windows do not have equivalent phase lengths or bounds semantics.
+    /// The capture window is empty.
     WindowMismatch,
-    /// Synthetic and other provenance (or unknown provenance) are not comparable.
-    ProvenanceMismatch,
     /// Arithmetic could not be represented.
     Overflow,
 }
 
-/// A phase can retain observations without being comparable.
+/// A window can retain observations without qualifying.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CopyWindow {
     /// Raw retained counts, absent when there is no useful observed value.
     pub retained: Option<DirectionalCopies>,
-    /// Capture-clock endpoints; completion-boundary ties are not assigned to a phase.
+    /// Capture-clock endpoints.
     pub bounds_ns: Option<(u64, u64)>,
-    /// None only for a qualified candidate comparison window.
+    /// None only for a qualified window.
     pub refusal: Option<CopyRefusal>,
 }
 
-/// The independent descriptive and phase-qualified copy information.
+/// The descriptive copy information of one recording.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CopyReadout {
     /// Positive retained capture work has a bound exact source; this does
@@ -114,65 +83,12 @@ pub struct CopyReadout {
     pub(crate) positive_capture_bound: bool,
     /// Guest-wide records in the recorded capture window.
     pub capture: CopyWindow,
-    /// From readiness to the earliest completion bound.
-    pub readiness_to_completion: CopyWindow,
-    /// Fixed-length follow-up after the latest completion bound.
-    pub post_completion: CopyWindow,
-    /// Retained rows in the excluded completion uncertainty band.
-    pub boundary_ambiguous: Option<DirectionalCopies>,
     /// Unique source when one was recorded and no competing source was seen.
     pub source: Option<CopySource>,
-    /// Bound synthetic declaration, not independent workload or platform identity.
-    pub synthetic: Option<bool>,
-    /// Clock uncertainty in the committed completion interval.
-    pub completion_uncertainty_ns: Option<u64>,
-}
-
-impl CopyReadout {
-    /// Read one event-time scope.
-    pub fn window(&self, phase: Phase) -> &CopyWindow {
-        match phase {
-            Phase::Capture => &self.capture,
-            Phase::ReadinessToCompletion => &self.readiness_to_completion,
-            Phase::PostCompletion => &self.post_completion,
-        }
-    }
-
-    /// Check only source, timing, provenance and measurement compatibility.
-    /// The caller still checks workload context and denominator compatibility.
-    pub fn compare_eligibility(&self, other: &Self, phase: Phase) -> Result<(), CopyRefusal> {
-        let a = self.window(phase);
-        let b = other.window(phase);
-        if let Some(reason) = a.refusal.or(b.refusal) {
-            return Err(reason);
-        }
-        if self.source.is_none() || self.source != other.source {
-            return Err(CopyRefusal::SourceMismatch);
-        }
-        if self.synthetic.is_none() || self.synthetic != other.synthetic {
-            return Err(CopyRefusal::ProvenanceMismatch);
-        }
-        let duration = |w: &CopyWindow| {
-            w.bounds_ns
-                .and_then(|(start, end)| end.checked_sub(start))
-                .filter(|n| *n > 0)
-        };
-        if duration(a).is_none()
-            || duration(a) != duration(b)
-            || (phase != Phase::Capture
-                && self.completion_uncertainty_ns != other.completion_uncertainty_ns)
-        {
-            return Err(CopyRefusal::WindowMismatch);
-        }
-        if a.retained.is_none() || b.retained.is_none() {
-            return Err(CopyRefusal::SourceUnavailable);
-        }
-        Ok(())
-    }
 }
 
 impl CopyRefusal {
-    /// Stable reason code suitable for profile JSON.
+    /// Stable reason code.
     pub fn code(self) -> &'static str {
         match self {
             Self::WindowUnverified => "copy-window-unverified",
@@ -180,11 +96,7 @@ impl CopyRefusal {
             Self::CapabilityUnbound => "copy-capability-unbound",
             Self::SourceMismatch => "copy-source-mismatch",
             Self::CoverageIncomplete => "copy-coverage-incomplete",
-            Self::WorkloadBoundaryUnavailable => "copy-workload-boundary-unavailable",
-            Self::FollowUpIncomplete => "copy-follow-up-incomplete",
-            Self::CompletionBoundaryAmbiguous => "copy-completion-boundary-ambiguous",
             Self::WindowMismatch => "copy-window-mismatch",
-            Self::ProvenanceMismatch => "copy-provenance-mismatch",
             Self::Overflow => "copy-arithmetic-overflow",
         }
     }
@@ -256,53 +168,12 @@ impl Retained {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Marker {
-    ready: u64,
-    earliest: u64,
-    latest: u64,
-    follow_up: u64,
-    active_end: u64,
-}
-
-impl Marker {
-    fn from_session(session: &Session) -> Option<Self> {
-        let boundary = session.workload_boundary?;
-        if boundary.rejected {
-            return None;
-        }
-        boundary
-            .validate(session.window_start_ns, session.window_end_ns)
-            .ok()?;
-        let receipt = boundary.receipt?;
-        Some(Self {
-            ready: boundary.readiness_ns,
-            earliest: receipt.completion_earliest_ns,
-            latest: receipt.completion_latest_ns,
-            follow_up: boundary.requested_follow_up_ns,
-            active_end: boundary.active_end_ns,
-        })
-    }
-
-    fn plan_end(self) -> Option<u64> {
-        self.latest.checked_add(self.follow_up)
-    }
-
-    fn end(self) -> u64 {
-        self.plan_end().unwrap_or(u64::MAX).min(self.active_end)
-    }
-}
-
 /// Constant-memory reducer fed during the existing checked reader loop.
 pub struct CopyReplay {
     session_id: String,
     from: u64,
     through: u64,
-    marker: Option<Marker>,
     captured: Retained,
-    before: Retained,
-    after: Retained,
-    ambiguous: Retained,
     source: Option<CopySource>,
     foreign: bool,
     unsupported_copy: bool,
@@ -310,17 +181,13 @@ pub struct CopyReplay {
 }
 
 impl CopyReplay {
-    /// Seed the tentative phase coordinates from the same capture session.
+    /// Take the window and the identity from the same capture session.
     pub fn new(session: &Session) -> Self {
         Self {
             session_id: session.session_id.clone(),
             from: session.window_start_ns,
             through: session.window_end_ns,
-            marker: Marker::from_session(session),
             captured: Retained::default(),
-            before: Retained::default(),
-            after: Retained::default(),
-            ambiguous: Retained::default(),
             source: None,
             foreign: false,
             unsupported_copy: false,
@@ -359,22 +226,12 @@ impl CopyReplay {
             });
         }
         self.captured.observe(direction, event.copy.bytes);
-        let Some(marker) = self.marker else { return };
-        let t = event.ts_ns;
-        if t >= marker.ready && t < marker.earliest {
-            self.before.observe(direction, event.copy.bytes);
-        } else if marker.earliest <= t && t <= marker.latest {
-            self.ambiguous.observe(direction, event.copy.bytes);
-        } else if marker.latest < t && t < marker.end() {
-            self.after.observe(direction, event.copy.bytes);
-        }
     }
 
     fn same_header(&self, session: &Session) -> bool {
         self.session_id == session.session_id
             && self.from == session.window_start_ns
             && self.through == session.window_end_ns
-            && self.marker == Marker::from_session(session)
             && !self.foreign
     }
 
@@ -441,39 +298,11 @@ impl CopyReplay {
             } else {
                 native_source
             },
-            synthetic: bound.then_some(session.synthetic),
-            ..CopyReadout::default()
         };
         if self.foreign {
             readout.capture.retained = None;
         }
 
-        let Some(marker) = self.marker.filter(|_| bound) else {
-            let refusal = base_refusal.or(Some(CopyRefusal::WorkloadBoundaryUnavailable));
-            readout.readiness_to_completion.refusal = refusal;
-            readout.post_completion.refusal = refusal;
-            return readout;
-        };
-        readout.completion_uncertainty_ns = Some(marker.latest - marker.earliest);
-        let phase_refusal = base_refusal.or(if self.ambiguous.overflow {
-            Some(CopyRefusal::Overflow)
-        } else if self.ambiguous.has_rows() {
-            Some(CopyRefusal::CompletionBoundaryAmbiguous)
-        } else {
-            None
-        });
-        readout.boundary_ambiguous = (!self.ambiguous.overflow && self.ambiguous.has_rows())
-            .then_some(self.ambiguous.copies);
-        readout.readiness_to_completion = self.before.window(
-            Some((marker.ready, marker.earliest)),
-            phase_refusal
-                .or((marker.ready == marker.earliest).then_some(CopyRefusal::WindowMismatch)),
-        );
-        let before_horizon = marker.plan_end().is_none_or(|end| end > marker.active_end);
-        readout.post_completion = self.after.window(
-            Some((marker.latest, marker.end())),
-            phase_refusal.or(before_horizon.then_some(CopyRefusal::FollowUpIncomplete)),
-        );
         readout
     }
 }
@@ -521,5 +350,5 @@ fn qualifying_source(session: &Session) -> Option<CopySource> {
 }
 
 #[cfg(test)]
-#[path = "profile_copy_tests.rs"]
+#[path = "copy_replay_tests.rs"]
 mod tests;

@@ -27,6 +27,9 @@ Removed:
 - `report --policy` with policy files, their schemas and examples, report 0.3.0,
   exit status 5, and `report --format conversion-timing`, `virtio-hook-mix` and
   `source-quality`.
+- The commands `compare` and `profile`, stored references and declared context.
+  `report --since` and `shared --since` stay.
+- The made-up examples. `real-capture` and `lifecycle-copy` stay.
 - The example scripts in `examples/ordinary-storage-io/`.
 - The targets for replay rate and recording overhead in `docs/performance.md`:
   nothing measured them.
@@ -414,7 +417,7 @@ helper it uses.
 
 ## 0.5.0
 
-Add [behavior profiles](docs/behavior-profile.md): portable local references,
+Add behavior profiles: portable local references,
 per-metric explanations, independent source-quality gates, an optional committed
 workload boundary, and six synthetic cleanup-policy controls. Existing
 unmarked recordings and the whole-report strict verdict remain unchanged.

@@ -342,12 +342,6 @@ pub(crate) fn closing_row(
     last.then_some((row, close))
 }
 
-/// Whether a sweep of the page tables read all of its range and adds up. It
-/// reads state, so nothing that happens after it can change what it says.
-pub(crate) fn is_finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> bool {
-    finished(session, row, close).is_some()
-}
-
 /// The closing sweep when it is complete and adds up.
 fn closing_sweep(session: &Session) -> Option<Sweep> {
     let (row, close) = closing_row(&session.exposure)?;

@@ -238,8 +238,6 @@ EOF
 /usr/share/man/man1/memveil-shared.1
 /usr/share/man/man1/memveil-record.1
 /usr/share/man/man1/memveil-report.1
-/usr/share/man/man1/memveil-compare.1
-/usr/share/man/man1/memveil-profile.1
 /usr/share/man/man1/memveil-activity.1
 /usr/share/man/man1/memveil-top.1
 /usr/share/man/man1/memveil-doctor.1
