@@ -119,6 +119,43 @@ fn usage_errors_refuse_before_recording() {
     }
 }
 
+/// Root on a file server that maps root to another user: the program sees
+/// euid 0, and what it creates belongs to the user of this test.
+#[test]
+fn a_directory_of_another_user_is_named_as_the_reason() {
+    let at = dir("foreign");
+    let source = at.join("root.c");
+    let shim = at.join("root.so");
+    std::fs::write(&source, "unsigned geteuid(void) { return 0; }\n").unwrap();
+    let built = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .args([&shim, &source])
+        .status();
+    if is_root() || !built.is_ok_and(|status| status.success()) {
+        eprintln!("NOT RUN: needs a user other than root, and cc");
+        return;
+    }
+    let cap = at.join("cap");
+    let got = shared(&cap, &["--duration", "1"])
+        .env("LD_PRELOAD", &shim)
+        .output()
+        .expect("runs");
+    let text = err(&got);
+    assert_eq!(got.status.code(), Some(3), "{text}");
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some(
+            "memveil shared: output not usable: the new directory belongs to another user, \
+             as on a network share; name a directory on a local disk with --output"
+        ),
+        "{text}"
+    );
+    let wide = "memveil shared: without that, not everything could be recorded either: ";
+    assert!(lines.next().is_some_and(|l| l.starts_with(wide)), "{text}");
+    assert_eq!(lines.next(), None, "{text}");
+}
+
 #[test]
 fn missing_command_is_a_usage_error() {
     let at = dir("missing");
@@ -580,10 +617,17 @@ fn wait_for(path: &Path) {
 fn started(at: &Path, script: &str) -> Child {
     let marker = at.join("started");
     let script = format!("echo $$ > {}; {script}", marker.display());
-    let child = shared(&at.join("cap"), &["--", "sh", "-c", &script])
-        .process_group(0)
-        .spawn()
-        .expect("spawns");
+    let mut command = shared(&at.join("cap"), &["--", "sh", "-c", &script]);
+    command.process_group(0);
+    // A test run in the background may inherit an ignored SIGINT.
+    // SAFETY: signal is async-signal-safe and touches no memory of this process.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let child = command.spawn().expect("spawns");
     wait_for(&marker);
     std::thread::sleep(Duration::from_millis(200));
     child
