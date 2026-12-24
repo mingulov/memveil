@@ -31,7 +31,6 @@ pub const MV_OFF_NAME_LEN: usize = 32;
 pub const MV_OFF_NAME: usize = 34;
 
 /// Tracepoint context bounds (`swiotlb_bounced`).
-pub const MV_CTX_FIXED: usize = 41;
 pub const MV_CTX_READ_CAP: usize = 512;
 
 /* Load-time trace-offset table: 24 bytes, little-endian, packed. */
@@ -1800,11 +1799,7 @@ pub const MV_DMA_USE_ADD: u16 = 1;
 pub const MV_DMA_USE_COMPLETE: u16 = 2;
 pub const MV_DMA_USE_KICK: u16 = 3;
 pub const MV_DMA_USE_NOTIFY: u16 = 4;
-/// DMA directions: raw `dma_data_direction` 0..3 on op
-/// kinds, 0 on queue kinds.
-pub const MV_DMA_DIR_BIDIRECTIONAL: u16 = 0;
-pub const MV_DMA_DIR_TO_DEVICE: u16 = 1;
-pub const MV_DMA_DIR_FROM_DEVICE: u16 = 2;
+/// The last raw `dma_data_direction` (`DMA_NONE`); queue kinds carry 0.
 pub const MV_DMA_DIR_NONE: u16 = 3;
 /// DMA flags bit: queue num saturated at 0xFFFF. Queue
 /// kinds only.
@@ -1831,14 +1826,6 @@ pub const MV_SG_UNREAD: u16 = 3;
 /// branches open and the kernel's verifier keeps at most 8192, so about 2700
 /// is the limit; the rest is room for the program around the walk.
 pub const MV_SG_STEPS: u32 = 2560;
-/// Saturated queue num spelling.
-pub const MV_DMA_NUM_SATURATED: u16 = 0xFFFF;
-/// In-probe queue row states: active, idle, retired,
-/// pre-existing.
-pub const MV_DMA_STATE_ACTIVE: u16 = 1;
-pub const MV_DMA_STATE_IDLE: u16 = 2;
-pub const MV_DMA_STATE_RETIRED: u16 = 3;
-pub const MV_DMA_STATE_PRE_EXISTING: u16 = 4;
 /// Largest assignable token and generation.
 pub const MV_DMA_ID_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFE;
 /// DMA field offsets.
@@ -3239,7 +3226,7 @@ mod tests {
         let dm = Dma {
             kind: MV_DMA_OP_MAP,
             flags: 0,
-            dir: MV_DMA_DIR_TO_DEVICE,
+            dir: 1,
             seq: 4,
             entry_ns: 200,
             exit_ns: 260,
@@ -3262,7 +3249,7 @@ mod tests {
         assert_eq!(queue.num_or_nents, 256);
         let op = decode_dma(&dma_op_bytes()).expect("valid op record");
         assert_eq!(op.kind, MV_DMA_OP_MAP);
-        assert_eq!(op.dir, MV_DMA_DIR_TO_DEVICE);
+        assert_eq!(op.dir, 1);
         assert_eq!((op.token, op.idem), (9, 4096));
         // Releases carry token 0; saturation flags a
         // queue record only.
@@ -3274,11 +3261,10 @@ mod tests {
         let mut saturated = dma_queue_bytes();
         saturated[MV_DMA_OFF_FLAGS..MV_DMA_OFF_FLAGS + 2]
             .copy_from_slice(&MV_DMA_FLAG_NUM_SATURATED.to_le_bytes());
-        saturated[MV_DMA_OFF_NUM..MV_DMA_OFF_NUM + 2]
-            .copy_from_slice(&MV_DMA_NUM_SATURATED.to_le_bytes());
+        saturated[MV_DMA_OFF_NUM..MV_DMA_OFF_NUM + 2].copy_from_slice(&u16::MAX.to_le_bytes());
         let record = decode_dma(&saturated).expect("saturated queue decodes");
         assert_eq!(record.flags, MV_DMA_FLAG_NUM_SATURATED);
-        assert_eq!(record.num_or_nents, MV_DMA_NUM_SATURATED);
+        assert_eq!(record.num_or_nents, u16::MAX);
     }
 
     #[test]

@@ -308,6 +308,16 @@ impl<
     const RETIRED_N: usize,
 > MappingTracker<ACTIVE_N, PENDING_N, DEVICE_N, RESOLVED_N, RETIRED_N>
 {
+    /// Rows without a horizon.
+    #[cfg(test)]
+    fn metrics(
+        &self,
+        window: &str,
+        overlay_detail_loss: bool,
+    ) -> Result<Vec<Metric>, MappingError> {
+        self.metrics_horizon(window, 0, overlay_detail_loss)
+    }
+
     /// Empty tracker.
     pub fn new() -> Self {
         Self {
@@ -1402,21 +1412,6 @@ impl<
             scope,
             notes,
         )
-    }
-
-    /// One deterministic row set; shared by snapshot/finish.
-    ///
-    /// Without a horizon the oldest-open age stays unavailable;
-    /// pass the horizon explicitly for age-aware rows. The
-    /// overlay renders call-local detail uncertainty (a
-    /// dropped tail) without latching tracker state, so a
-    /// partial snapshot cannot alter later facts.
-    pub fn metrics(
-        &self,
-        window: &str,
-        overlay_detail_loss: bool,
-    ) -> Result<Vec<Metric>, MappingError> {
-        self.metrics_horizon(window, 0, overlay_detail_loss)
     }
 
     /// Bound only the recorded cohort with paired, identified births.

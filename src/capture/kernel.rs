@@ -1794,19 +1794,6 @@ impl KernelSource for AyaKernel {
         self.slot(channel).map_info(name)
     }
 
-    fn channel_count(&self) -> i64 {
-        // Count present channels, not the highest present one:
-        // copy-without-lifecycle is two (Mojo parity).
-        let mut n = 1;
-        if self.ch1.present {
-            n += 1;
-        }
-        if self.ch2.present {
-            n += 1;
-        }
-        n
-    }
-
     fn install_offsets(&mut self, table: &[u8]) -> OpOut {
         if !self.any_open() {
             return OpOut {
@@ -1989,10 +1976,6 @@ impl KernelSource for AyaKernel {
             };
         }
         self.slot(channel).stats()
-    }
-
-    fn read_full(&mut self) -> SnapOut {
-        self.ch0.read_full()
     }
 
     fn read_full_at(&mut self, channel: i64) -> SnapOut {
@@ -2737,48 +2720,6 @@ mod tests {
     }
 
     #[test]
-    fn elf_time_gates_constrain_hostile_names() {
-        // The ELF-time map gate and the program gate constrain
-        // hostile names exactly like the declared gate: neither a
-        // forged segment nor a smuggled header classifies.
-        use crate::bpf::maps::BPF_MAP_TYPE_ARRAY;
-        let mut maps = crate::bpf::maps::expected_maps(crate::bpf::Channel::Attempt);
-        maps.push(crate::bpf::maps::MapSpec {
-            name: "fooch2 op=3 domain=2 code=-13: x".to_string(),
-            map_type: BPF_MAP_TYPE_ARRAY,
-            key_size: 4,
-            value_size: 8,
-            max_entries: 1,
-        });
-        let map_err = crate::bpf::maps::check_maps(crate::bpf::Channel::Attempt, &maps)
-            .expect_err("the extra map must refuse");
-        let map_diagnostic = session_message(2, &map_err);
-        assert_eq!(
-            crate::capture::loadcheck::load_refusal_code(&map_diagnostic),
-            "",
-            "{map_diagnostic:?}"
-        );
-        let mut progs = crate::bpf::attach::expected_programs(crate::bpf::Channel::Attempt);
-        progs.push(crate::bpf::attach::ProgramSpec {
-            name: "extra\nch0 op=2 domain=2 code=-1: x".to_string(),
-            kind: crate::bpf::attach::AttachKind::Tracepoint,
-            sleepable: false,
-        });
-        let prog_err = crate::bpf::attach::check_programs(crate::bpf::Channel::Attempt, &progs)
-            .expect_err("the extra program must refuse");
-        let prog_diagnostic = session_message(2, &prog_err);
-        assert!(
-            !prog_diagnostic.contains('\n'),
-            "a refusal renders as one line: {prog_diagnostic:?}"
-        );
-        assert_eq!(
-            crate::capture::loadcheck::load_refusal_code(&prog_diagnostic),
-            "",
-            "{prog_diagnostic:?}"
-        );
-    }
-
-    #[test]
     fn honest_geometry_map_name_text_unchanged() {
         // An honest unexpected-map name renders byte-identical:
         // the name constraint is a no-op on the producer's own
@@ -2927,7 +2868,6 @@ mod tests {
     fn not_open_taxonomy() {
         // Calls before open refuse without touching the loader.
         let mut kernel = AyaKernel::new(vec![1, 2, 3], "mv_attempts", "p", "s", "e");
-        assert_eq!(kernel.channel_count(), 1);
         assert_eq!(kernel.poll(0, 64).message, "session not open");
         assert_eq!(kernel.poll(0, 64).kind, "error");
         assert_eq!(kernel.stats_at(-1).message, "bad channel");
@@ -2943,7 +2883,6 @@ mod tests {
         assert_eq!(kernel.attach().message, "session not open");
         assert!(!kernel.stats().ok);
         assert_eq!(kernel.stats().message, "session not open");
-        assert!(!kernel.read_full().ok);
         assert_eq!(kernel.detach().message, "session not open");
         // Idempotent close succeeds.
         assert!(kernel.close().ok);
@@ -2952,11 +2891,6 @@ mod tests {
     #[test]
     fn multi_not_open_taxonomy() {
         let mut kernel = AyaKernel::with_channels(vec![1], "s", "e", vec![2], true, vec![3], true);
-        assert_eq!(kernel.channel_count(), 3);
-        // Copy-without-lifecycle counts present channels (2),
-        // not the highest present one.
-        let sparse = AyaKernel::with_channels(vec![1], "s", "e", vec![], false, vec![3], true);
-        assert_eq!(sparse.channel_count(), 2);
         // Present but unopened channels refuse with session state, not bad channel.
         assert_eq!(kernel.stats_at(1).message, "session not open");
         assert_eq!(kernel.stats_at(2).message, "session not open");

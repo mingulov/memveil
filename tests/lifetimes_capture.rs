@@ -19,8 +19,8 @@ use memveil::capture::collector::{
 use memveil::capture::journal_capture::{JournalKernel, JournalPoll, encode_journal_control};
 use memveil::capture::lifetimes::{
     CONTROL_LEN, FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_ACTIVE, LT_CNT_EMITTED,
-    LT_CNT_EXITS, LT_CNT_OVERFLOW, LT_CNT_UNMATCHED, LT_OVERFLOW_OVERLAP_BIT, LifetimesCounters,
-    LifetimesKernel, LifetimesPoll, NativeLifetimes, encode_lifetimes_control,
+    LT_CNT_OVERFLOW, LT_CNT_UNMATCHED, LT_OVERFLOW_OVERLAP_BIT, LifetimesCounters, LifetimesKernel,
+    LifetimesPoll, NativeLifetimes, encode_lifetimes_control,
 };
 use memveil::capture::live::LiveWriter;
 use memveil::model::encode::{canonical_commitment, encode_session};
@@ -114,18 +114,12 @@ impl KernelSource for IdleKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         self.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
         SnapOut {
             ok: true,
             vals: vec![0, 0, 0, 0, 0, 0],
             message: String::new(),
         }
-    }
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        self.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
     }
     fn detach(&mut self) -> OpOut {
         ok()
@@ -243,7 +237,7 @@ impl KernelSource for EmittingKernel {
     fn stats_at(&mut self, _channel: i64) -> StatsOut {
         self.stats()
     }
-    fn read_full(&mut self) -> SnapOut {
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
         let vals = if self.served {
             vec![1, 64, 1, 64, 0, 0]
         } else {
@@ -254,12 +248,6 @@ impl KernelSource for EmittingKernel {
             vals,
             message: String::new(),
         }
-    }
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        self.read_full()
-    }
-    fn channel_count(&self) -> i64 {
-        0
     }
     fn detach(&mut self) -> OpOut {
         ok()
@@ -2324,12 +2312,9 @@ impl KernelSource for LcCpKernel {
             },
         }
     }
-    fn read_full(&mut self) -> SnapOut {
-        IdleKernel.read_full()
-    }
     fn read_full_at(&mut self, channel: i64) -> SnapOut {
         match channel {
-            0 => self.read_full(),
+            0 => IdleKernel.read_full_at(0),
             1 => self.lc_snap(),
             2 => self.cp_snap(),
             _ => SnapOut {
@@ -2338,9 +2323,6 @@ impl KernelSource for LcCpKernel {
                 message: "bad channel".to_string(),
             },
         }
-    }
-    fn channel_count(&self) -> i64 {
-        3
     }
     fn detach(&mut self) -> OpOut {
         ok()
@@ -3520,7 +3502,8 @@ fn live_calls_after_the_close_are_no_gap() {
         assert!(counters.ok && kernel.close().ok);
         std::fs::write(WITNESS, "return 9 0 1").expect("returns");
         (
-            counters.values[LT_CNT_EXITS],
+            // The probe counts exits second.
+            counters.values[1],
             counters.values[LT_CNT_UNMATCHED],
         )
     };

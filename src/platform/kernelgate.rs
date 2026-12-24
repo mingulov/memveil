@@ -14,39 +14,16 @@ use super::reader::{
     E_TOO_BIG, EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text,
     exists_f_ok, file_state, read_evidence,
 };
-use super::tracefs::{TRACEFS_SYS, TracefsProbe, probe_tracefs, tracefs_translate};
+use super::tracefs::{TracefsProbe, probe_tracefs};
 
 /// available_filter_functions read cap: 8 MiB.
 pub const MAX_FILTER_FUNCS_BYTES: usize = 8_388_608;
-/// Hook count state when the file reads but resists parsing.
-pub const HOOK_STATE_UNREADABLE: i32 = 3;
 
 const MOUNTS_CAP: usize = 1_048_576;
 const FTRACE_CAP: usize = 1024;
 const FTRACE_TEXT_KEEP: usize = 64;
 const LOCKDOWN_CAP: usize = 4096;
 const CMDLINE_CAP: usize = 65_536;
-
-/// One filter-file hook count: state plus matches.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HookCount {
-    /// Evidence state (or HOOK_STATE_UNREADABLE).
-    pub state: i32,
-    /// Exact first-token matches.
-    pub count: i64,
-    /// Dotted-clone first tokens.
-    pub clones: i64,
-}
-
-impl HookCount {
-    fn new() -> Self {
-        Self {
-            state: EVIDENCE_ABSENT,
-            count: 0,
-            clones: 0,
-        }
-    }
-}
 
 /// The line up to its first space, or the whole line.
 fn first_token(line: &str) -> String {
@@ -65,53 +42,6 @@ fn first_token(line: &str) -> String {
 /// clones ("fn.isra.0") and longer names never do.
 pub fn filter_line_counts(line: &str, function: &str) -> bool {
     first_token(line) == function
-}
-
-/// True when the first token is a dotted clone of function.
-fn filter_line_is_clone(line: &str, function: &str) -> bool {
-    let tok = line.split(' ').next().unwrap_or("");
-    if tok == function {
-        return false;
-    }
-    tok.len() > function.len()
-        && tok.starts_with(function)
-        && tok.as_bytes()[function.len()] == b'.'
-}
-
-/// Count one function in available_filter_functions.
-///
-/// The file is read under the probed root; state carries
-/// absent, denied, or unreadable without counting, and
-/// clones count separately, never as matches.
-pub fn count_filter_function(
-    reader: &EvidenceReader,
-    probe: &TracefsProbe,
-    function: &str,
-) -> HookCount {
-    let mut out = HookCount::new();
-    let fpath = tracefs_translate(probe, &format!("{TRACEFS_SYS}/available_filter_functions"));
-    let st = file_state(reader, &fpath);
-    if st != EVIDENCE_OK {
-        out.state = st;
-        return out;
-    }
-    let raw = match read_evidence(reader, &fpath, MAX_FILTER_FUNCS_BYTES) {
-        Ok(raw) => raw,
-        Err(_) => {
-            out.state = HOOK_STATE_UNREADABLE;
-            return out;
-        }
-    };
-    let text = bytes_to_text(&raw);
-    for line in text.split('\n') {
-        if filter_line_counts(line, function) {
-            out.count += 1;
-        } else if filter_line_is_clone(line, function) {
-            out.clones += 1;
-        }
-    }
-    out.state = EVIDENCE_OK;
-    out
 }
 
 /// One ftrace_enabled read: 1, 0, absent, denied, malformed.
@@ -740,12 +670,11 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
 #[cfg(test)]
 mod tests {
     use super::{
-        GateVerdict, LockdownState, count_filter_function, filter_line_counts, kernel_gate,
-        read_ftrace_enabled, read_ftrace_text, read_lockdown, remedy_for,
+        GateVerdict, LockdownState, filter_line_counts, kernel_gate, read_ftrace_enabled,
+        read_ftrace_text, read_lockdown, remedy_for,
     };
     use crate::platform::reader::open_evidence_reader;
     use crate::platform::test_support::{TestDir, gate_fixture};
-    use crate::platform::tracefs::probe_tracefs;
 
     fn lockdown_of(name: &str) -> LockdownState {
         let r = open_evidence_reader(&gate_fixture(name)).expect("fixture opens");
@@ -775,23 +704,6 @@ mod tests {
             "mapping-lifecycle".to_string(),
             "copy-actual".to_string(),
         ]
-    }
-
-    #[test]
-    fn hook_identity_shapes() {
-        let dup = open_evidence_reader(&gate_fixture("aff-dup")).expect("fixture opens");
-        let hd = count_filter_function(&dup, &probe_tracefs(&dup), "swiotlb_tbl_map_single");
-        assert_eq!(hd.count, 2);
-        let module = open_evidence_reader(&gate_fixture("aff-module")).expect("fixture opens");
-        let hm = count_filter_function(&module, &probe_tracefs(&module), "swiotlb_tbl_map_single");
-        assert_eq!(hm.count, 1);
-        let clone = open_evidence_reader(&gate_fixture("aff-clone")).expect("fixture opens");
-        let hc = count_filter_function(&clone, &probe_tracefs(&clone), "swiotlb_tbl_map_single");
-        assert_eq!(hc.count, 0);
-        assert_eq!(hc.clones, 1);
-        let prefix = open_evidence_reader(&gate_fixture("aff-prefix")).expect("fixture opens");
-        let hp = count_filter_function(&prefix, &probe_tracefs(&prefix), "swiotlb_tbl_map_single");
-        assert_eq!(hp.count, 1);
     }
 
     #[test]

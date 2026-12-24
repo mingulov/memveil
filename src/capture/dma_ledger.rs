@@ -72,17 +72,6 @@ pub const DM_PATH_DIRECT: &str = "direct";
 /// Path: unlinked or ambiguous.
 pub const DM_PATH_UNKNOWN: &str = "unknown";
 
-/// Outcome: map completed.
-pub const DM_OUTCOME_MAPPED: &str = "mapped";
-/// Outcome: unmap completed.
-pub const DM_OUTCOME_UNMAPPED: &str = "unmapped";
-/// Outcome: alloc completed.
-pub const DM_OUTCOME_ALLOCATED: &str = "allocated";
-/// Outcome: release completed.
-pub const DM_OUTCOME_RELEASED: &str = "released";
-/// Outcome: outer failed.
-pub const DM_OUTCOME_FAILED: &str = "failed";
-
 /// Fact kind: one per queue create/retire transition.
 pub const DM_FACT_QUEUE_TRANSITION: &str = "queue-transition";
 /// Fact kind: one windowed use aggregate per queue.
@@ -132,9 +121,8 @@ pub const DM_HOOK_NAMES: [&str; 16] = [
 pub const DM_DIRECT_HOOK_NAMES: [&str; 2] = ["fexit:dma_map_phys", "fentry:dma_unmap_phys"];
 
 /// Most queue lines retained per window: the in-probe
-/// table size. Events for further identities stay
-/// unlinked unknown samples with alias_unknown instead
-/// of minting.
+/// table size. Events for further identities are
+/// counted as unlinked.
 pub const DMA_MAX_LINES: usize = 1024;
 
 /// Admit every dma hook name under gphys: the only
@@ -164,8 +152,6 @@ pub struct OpCompletion {
     pub epoch: u64,
     /// Op token (0 on unmap/free: paired userside).
     pub token: u64,
-    /// Device token (probe-side; never on the wire).
-    pub dev_token: u64,
     /// Wire kind: map/unmap/alloc/free.
     pub kind: u16,
     /// Requested size in bytes.
@@ -182,8 +168,6 @@ pub struct OpCompletion {
     pub exit_ns: u64,
     /// Boolean result: 0 success, -1 failed.
     pub result: i32,
-    /// Wire sequence (diagnostic only).
-    pub seq: u64,
     /// Capture ordinal; ties break stably.
     pub ordinal: u64,
 }
@@ -231,8 +215,6 @@ pub struct DmaOperation {
     pub operation_id: String,
     /// Wire kind: map/unmap/alloc/free.
     pub kind: u16,
-    /// Wire token (0 on releases).
-    pub token: u64,
     /// Mapped nents for op-map, released nents for
     /// op-unmap, else 0.
     pub nents: u16,
@@ -240,15 +222,6 @@ pub struct DmaOperation {
     /// for successful maps, the paired mapping's token
     /// for paired releases, else None.
     pub mapping_token: Option<u64>,
-    /// Requested size in bytes.
-    pub size_bytes: OpSize,
-    /// Resolved path: bounced, direct, or unknown.
-    pub path: String,
-    /// Resolved outcome.
-    pub outcome: String,
-    /// True only with operation-specific bounce
-    /// evidence (the linked attempt).
-    pub shared: bool,
     /// Cited attempt id when linked.
     pub attempt: Option<String>,
     /// Capture ordinal.
@@ -298,8 +271,6 @@ pub struct QueueObservation {
     pub exit_ns: u64,
     /// Boolean result: 0 success, -1 failed.
     pub result: i32,
-    /// Wire sequence (diagnostic only).
-    pub seq: u64,
     /// Capture ordinal; ties break stably.
     pub ordinal: u64,
 }
@@ -322,12 +293,6 @@ pub struct QueueInput {
 /// One resolved queue line (ledger-level detail).
 #[derive(Debug, Clone)]
 pub struct QueueLine {
-    /// Queue token.
-    pub token: u64,
-    /// Queue generation.
-    pub generation: u64,
-    /// Resolved state.
-    pub state: String,
     /// Adds observed.
     pub adds: u64,
     /// Completions observed.
@@ -336,21 +301,6 @@ pub struct QueueLine {
     pub kicks: u64,
     /// Notifies observed.
     pub notifies: u64,
-}
-
-/// One event that names no line and cannot mint one:
-/// retention overflow. It never mints, never merges, and
-/// never borrows a sibling line's identity.
-#[derive(Debug, Clone)]
-pub struct UnlinkedUse {
-    /// Queue token.
-    pub token: u64,
-    /// Queue generation.
-    pub generation: u64,
-    /// Capture ordinal.
-    pub ordinal: u64,
-    /// Always true: the sample is unattributed.
-    pub alias_unknown: bool,
 }
 
 /// Queue ledger output.
@@ -362,8 +312,8 @@ pub struct ResolvedQueues {
     pub facts: Vec<ExposureFact>,
     /// Resolved line detail.
     pub lines: Vec<QueueLine>,
-    /// Unlinked unknown samples.
-    pub unlinked: Vec<UnlinkedUse>,
+    /// Events past the line cap: counted, never given to another line.
+    pub unlinked: u64,
     /// Events outside the window (or undecodable),
     /// counted, never silent.
     pub dropped_out_of_window: u64,
@@ -449,7 +399,7 @@ impl VirtioHookMix {
         }
         let mix = Self {
             sites,
-            uncatalogued: u64::try_from(queues.unlinked.len()).ok()?,
+            uncatalogued: queues.unlinked,
             outside_window: queues.dropped_out_of_window,
             producer_unlinked,
         };
@@ -750,16 +700,6 @@ pub fn link_attempts_bounded(
     }
 }
 
-/// Pre-pass join over small inputs: exact, unbounded.
-/// Production resolution uses [`link_attempts_bounded`]
-/// with [`DMA_JOIN_MAX_PAIRS`].
-pub fn link_attempts(
-    completions: &[OpCompletion],
-    attempts: &[BounceAttempt],
-) -> Vec<Option<usize>> {
-    link_attempts_bounded(completions, attempts, usize::MAX).links
-}
-
 /// True inside the half-open capture window.
 fn in_window(entry_ns: u64, exit_ns: u64, start_ns: u64, end_ns: u64) -> bool {
     entry_ns >= start_ns && exit_ns < end_ns
@@ -784,19 +724,6 @@ fn dir_label(dir: u16) -> Option<&'static str> {
         2 => Some("from-device"),
         3 => Some("none"),
         _ => None,
-    }
-}
-
-/// Outcome for one (kind, result) pair.
-fn outcome_label(kind: u16, result: i32) -> &'static str {
-    if result != 0 {
-        return DM_OUTCOME_FAILED;
-    }
-    match kind {
-        DM_OP_MAP => DM_OUTCOME_MAPPED,
-        DM_OP_UNMAP => DM_OUTCOME_UNMAPPED,
-        DM_OP_ALLOC => DM_OUTCOME_ALLOCATED,
-        _ => DM_OUTCOME_RELEASED,
     }
 }
 
@@ -950,7 +877,6 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
         } else {
             mapping_token
         };
-        let outcome = outcome_label(completion.kind, completion.result);
         let shared = path == DM_PATH_BOUNCED;
         facts.push(ExposureFact {
             evidence_id: format!("dmo-{}-{}", completion.token, completion.ordinal),
@@ -983,13 +909,8 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
         operations.push(DmaOperation {
             operation_id,
             kind: completion.kind,
-            token: completion.token,
             nents: completion.nents,
             mapping_token,
-            size_bytes: completion.size_bytes,
-            path,
-            outcome: outcome.to_string(),
-            shared,
             attempt: linked,
             ordinal: completion.ordinal,
         });
@@ -1038,7 +959,7 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
     let mut order: Vec<usize> = (0..input.observations.len()).collect();
     order.sort_by_key(|&i| input.observations[i].ordinal);
     let mut lines: BTreeMap<(u64, u64), LineAccum> = BTreeMap::new();
-    let mut unlinked = Vec::new();
+    let mut unlinked = 0u64;
     let mut dropped = 0u64;
     // First pass: group events onto lines, minting
     // pre-existing lines for use-before-create.
@@ -1068,12 +989,7 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
             // Retention overflow: the event names no line
             // and no line can mint, so it stays an
             // unlinked unknown sample.
-            unlinked.push(UnlinkedUse {
-                token: obs.token,
-                generation: obs.generation,
-                ordinal: obs.ordinal,
-                alias_unknown: true,
-            });
+            unlinked += 1;
             continue;
         }
         let line = lines.entry(key).or_insert_with(|| LineAccum {
@@ -1243,9 +1159,6 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
             },
         });
         detail.push(QueueLine {
-            token: *token,
-            generation: *generation,
-            state: state.to_string(),
             adds: line.adds,
             completions: line.completions,
             kicks: line.kicks,

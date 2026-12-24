@@ -6,7 +6,7 @@
 //! never guesses which loader to use. The frozen lists pin the exact
 //! programs, kinds, and targets the probes were built for.
 
-use super::session::{Channel, SessionError, refusal_name};
+use super::session::Channel;
 
 /// How one program attaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,14 +402,6 @@ pub const BUFFERS_ITER_PROGRAM: &str = "mv_bf_iter";
 /// Buffers iterator attach target (`bpf_iter_<target>`).
 pub const BUFFERS_ITER_TARGET: &str = "dmabuf";
 
-/// Multi-channel attach order, inner channels first: copies execute inside
-/// map, sync, and unmap, so the copy hooks are live before any outer hook
-/// can fire.
-pub const ATTACH_ORDER: [Channel; 3] = [Channel::Copy, Channel::Lifecycle, Channel::Attempt];
-
-/// Multi-channel detach order, outer channels first.
-pub const DETACH_ORDER: [Channel; 3] = [Channel::Attempt, Channel::Lifecycle, Channel::Copy];
-
 /// One expected program: name, section kind, and sleepable flag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProgramSpec {
@@ -436,89 +428,4 @@ pub fn expected_programs(channel: Channel) -> Vec<ProgramSpec> {
             sleepable: false,
         })
         .collect()
-}
-
-/// Exact-set program gate: every expected program present in its section
-/// kind and non-sleepable, no unexpected programs.
-pub fn check_programs(channel: Channel, actual: &[ProgramSpec]) -> Result<(), SessionError> {
-    let expected = expected_programs(channel);
-    for want in &expected {
-        let Some(got) = actual.iter().find(|spec| spec.name == want.name) else {
-            return Err(SessionError::Geometry(format!(
-                "{channel} channel: missing program {}",
-                refusal_name(&want.name)
-            )));
-        };
-        if got.kind != want.kind {
-            return Err(SessionError::Geometry(format!(
-                "{channel} channel: program {}: want section {:?}, got {:?}",
-                refusal_name(&want.name),
-                want.kind,
-                got.kind
-            )));
-        }
-        if got.sleepable {
-            return Err(SessionError::Geometry(format!(
-                "{channel} channel: program {} must not be sleepable",
-                refusal_name(&want.name)
-            )));
-        }
-    }
-    for got in actual {
-        if !expected.iter().any(|want| want.name == got.name) {
-            return Err(SessionError::Geometry(format!(
-                "{channel} channel: unexpected program {}",
-                refusal_name(&got.name)
-            )));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn spec(name: &str, kind: AttachKind, sleepable: bool) -> ProgramSpec {
-        ProgramSpec {
-            name: name.to_owned(),
-            kind,
-            sleepable,
-        }
-    }
-
-    #[test]
-    fn frozen_sets_pass() {
-        for channel in [Channel::Attempt, Channel::Lifecycle, Channel::Copy] {
-            let expected = expected_programs(channel);
-            check_programs(channel, &expected).expect("frozen set must pass");
-        }
-    }
-
-    #[test]
-    fn wrong_kind_sleepable_and_extra_refused() {
-        let error = check_programs(
-            Channel::Attempt,
-            &[spec("mv_swiotlb_attempt", AttachKind::FEntry, false)],
-        )
-        .expect_err("wrong section kind must be refused");
-        assert!(error.to_string().contains("mv_swiotlb_attempt"));
-        let error = check_programs(
-            Channel::Attempt,
-            &[spec("mv_swiotlb_attempt", AttachKind::Tracepoint, true)],
-        )
-        .expect_err("sleepable must be refused");
-        assert!(error.to_string().contains("sleepable"));
-        let error = check_programs(Channel::Attempt, &[]).expect_err("missing must be refused");
-        assert!(error.to_string().contains("missing"));
-        let error = check_programs(
-            Channel::Attempt,
-            &[
-                spec("mv_swiotlb_attempt", AttachKind::Tracepoint, false),
-                spec("mv_extra", AttachKind::Tracepoint, false),
-            ],
-        )
-        .expect_err("extra must be refused");
-        assert!(error.to_string().contains("mv_extra"));
-    }
 }

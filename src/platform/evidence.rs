@@ -118,26 +118,7 @@ pub const P_BOOT_CONFIG_PREFIX: &str = "/boot/config-";
 const VMPL_CAP: usize = 64;
 const OS_RELEASE_CAP: usize = 65_536;
 const BTF_CAP: usize = MAX_KERNEL_BTF_BYTES;
-const TRIPLE_BOUND: i64 = 2_147_483_647;
 const OS_VALUE_KEEP: usize = 64;
-
-/// The kernel BTF read cap, one shared value.
-pub fn evidence_btf_cap() -> usize {
-    MAX_KERNEL_BTF_BYTES
-}
-
-/// A parsed kernel release triple. `ok` is false when unparseable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KernelTriple {
-    /// True when leading digits parsed.
-    pub ok: bool,
-    /// Major component.
-    pub major: i64,
-    /// Minor component, default 0.
-    pub minor: i64,
-    /// Patch component, default 0.
-    pub patch: i64,
-}
 
 /// Kernel identity. The release is recorded, never a gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1061,65 +1042,6 @@ impl PreflightFacts {
     }
 }
 
-/// Parse `major[.minor[.patch]]` from a release string.
-///
-/// Leading digits are the major (required); an optional dotted
-/// minor and patch default to 0. Anything after the parsed triple
-/// (`-34-generic`, `.0-...`) is ignored. No leading digits
-/// means `ok` is false. Components are bounded; overflow makes
-/// the release unparseable rather than wrapping.
-pub fn parse_kernel_triple(release: &str) -> KernelTriple {
-    let bad = KernelTriple {
-        ok: false,
-        major: 0,
-        minor: 0,
-        patch: 0,
-    };
-    let mut parts = Vec::new();
-    let mut acc: i64 = 0;
-    let mut have_digit = false;
-    let mut failed = false;
-    for &b in release.as_bytes() {
-        if b.is_ascii_digit() {
-            let digit = i64::from(b - b'0');
-            if acc > (TRIPLE_BOUND - digit) / 10 {
-                failed = true;
-                break;
-            }
-            acc = acc * 10 + digit;
-            have_digit = true;
-        } else if b == 0x2E && parts.len() < 2 {
-            if !have_digit {
-                failed = true;
-                break;
-            }
-            parts.push(acc);
-            acc = 0;
-            have_digit = false;
-        } else {
-            break;
-        }
-    }
-    if failed || !have_digit {
-        return bad;
-    }
-    parts.push(acc);
-    let mut minor = 0;
-    let mut patch = 0;
-    if parts.len() > 1 {
-        minor = parts[1];
-    }
-    if parts.len() > 2 {
-        patch = parts[2];
-    }
-    KernelTriple {
-        ok: true,
-        major: parts[0],
-        minor,
-        patch,
-    }
-}
-
 /// The running kernel's identity. The release is recorded and never
 /// a gate: checks on the running kernel decide what it can do.
 fn kernel_info(release: &str, arch: &str) -> KernelInfo {
@@ -1779,8 +1701,8 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
 mod tests {
     use super::{
         CpuScan, FlagHits, GuestInfo, HypervInfo, P_SEV_DEVICE, cross_assertion_conflict,
-        detect_environment, detect_hyperv, evidence_btf_cap, parse_kernel_triple,
-        platform_cell_for_environment, platform_cell_for_guest, topology_matches,
+        detect_environment, detect_hyperv, platform_cell_for_environment, platform_cell_for_guest,
+        topology_matches,
     };
     use crate::platform::reader::{
         EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceReader, open_evidence_reader,
@@ -2638,28 +2560,6 @@ mod tests {
                 "hyperv {hyperv_asserted:?} guest {guest_asserted:?}"
             );
         }
-    }
-
-    #[test]
-    fn triple_parse() {
-        let t = parse_kernel_triple("7.0.0-34-generic");
-        assert!(t.ok);
-        assert_eq!(t.major, 7);
-        assert_eq!(t.minor, 0);
-        assert_eq!(t.patch, 0);
-        let u = parse_kernel_triple("6.8.0");
-        assert!(u.ok && u.major == 6 && u.minor == 8 && u.patch == 0);
-        let v = parse_kernel_triple("7");
-        assert!(v.ok && v.major == 7 && v.minor == 0 && v.patch == 0);
-        let w = parse_kernel_triple("8.1");
-        assert!(w.ok && w.major == 8 && w.minor == 1);
-        assert!(!parse_kernel_triple("nope").ok);
-        assert!(!parse_kernel_triple("").ok);
-        assert!(!parse_kernel_triple("7.").ok);
-        assert!(!parse_kernel_triple(".7").ok);
-        let x = parse_kernel_triple("7.0.0.0");
-        assert!(x.ok && x.major == 7 && x.minor == 0 && x.patch == 0);
-        assert!(!parse_kernel_triple("123456789012345678901234567890").ok);
     }
 
     #[test]
@@ -3690,11 +3590,6 @@ mod tests {
         let env = detect_environment(&r);
         assert_eq!(env.guest.tech, "unknown");
         assert!(!env.guest.conflict.is_empty());
-    }
-
-    #[test]
-    fn btf_cap_is_shared() {
-        assert_eq!(evidence_btf_cap(), 67_108_864);
     }
 
     #[test]

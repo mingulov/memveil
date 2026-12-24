@@ -9,11 +9,9 @@
 //! interval fallback (co-recorded sample windows plus the
 //! traversal enc-marked delta). It emits [`ExposureObject`]
 //! lines keyed by `(token, generation)` plus one [`ExposureFact`]
-//! detail line per resolved transition. Offline replay stays in
-//! `analysis::exposure_lineage`; this module mirrors its contract
-//! (reuse ⇒ new generation, ambiguous joins fail, capture-end ≠
-//! teardown, failed restore ⇒ quarantine) over live capture
-//! inputs instead of duplicating it.
+//! detail line per resolved transition. Reuse ⇒ new generation,
+//! ambiguous joins fail, capture-end ≠ teardown, failed restore ⇒
+//! quarantine.
 //!
 //! Join rule (exact, no tolerance): an observation links a journal
 //! row iff same `(epoch, direction, pages)`, overlapping
@@ -52,6 +50,7 @@ pub const LT_QUARANTINED: u16 = 4;
 /// Wire direction: share (decrypt).
 pub const LT_DIR_SHARE: u16 = 1;
 /// Wire direction: restore (encrypt).
+#[cfg(test)]
 pub const LT_DIR_RESTORE: u16 = 2;
 
 /// Deferred fact kind for lifetime transitions.

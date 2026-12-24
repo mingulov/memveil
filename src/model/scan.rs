@@ -56,10 +56,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// Open a cursor with an explicit depth cap.
-    ///
-    /// Kept for document parsers that need a custom cap; the event and
-    /// session parsers use the default.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn with_max_depth(data: &'a [u8], max_depth: usize) -> Self {
         Self {
             data,

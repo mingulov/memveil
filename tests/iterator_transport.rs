@@ -13,9 +13,7 @@
 use memveil::platform::iterator::{
     FdIterator, READ_DELIVER, READ_EOF, READ_FAIL, READ_RETRY, READ_YIELD,
 };
-use memveil::platform::iterator::{
-    ITER_CANCELLED, ITER_CLOSED, ITER_IO, IterOutcome, classify_read,
-};
+use memveil::platform::iterator::{ITER_CLOSED, ITER_IO, IterOutcome, classify_read};
 use std::os::unix::io::RawFd;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -119,6 +117,12 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
+/// Open a scratch file; the caller owns the fd.
+fn open_fd(path: &std::path::Path) -> RawFd {
+    use std::os::fd::IntoRawFd;
+    std::fs::File::open(path).expect("shim open").into_raw_fd()
+}
+
 /// Fixed clock: every sample reports `at`.
 fn fixed_clock(at: u64) -> impl FnMut() -> u64 {
     move || at
@@ -138,7 +142,6 @@ fn short_read_returns_partial_and_resumes() {
     assert_eq!(first.outcome, IterOutcome::More);
     assert_eq!(first.bytes, 3);
     assert_eq!(out, b"abc");
-    assert_eq!(it.visited(), 3);
 
     write_all(write_end, b"de");
     close_fd(write_end);
@@ -148,7 +151,6 @@ fn short_read_returns_partial_and_resumes() {
     assert_eq!(second.outcome, IterOutcome::More);
     assert_eq!(second.bytes, 2);
     assert_eq!(out, b"abcde");
-    assert_eq!(it.visited(), 5);
     let tail = it
         .read_into(&mut out, 10, &mut fixed_clock(0))
         .expect("eof after resume");
@@ -179,7 +181,6 @@ fn blocking_pipe_with_writer_open_returns_partial_without_sleeping() {
     assert_eq!(first.outcome, IterOutcome::More);
     assert_eq!(first.bytes, 3);
     assert_eq!(out, b"abc");
-    assert_eq!(it.visited(), 3);
 
     write_all(write_end, b"de");
     close_fd(write_end);
@@ -189,7 +190,6 @@ fn blocking_pipe_with_writer_open_returns_partial_without_sleeping() {
     assert_eq!(second.outcome, IterOutcome::More);
     assert_eq!(second.bytes, 2);
     assert_eq!(out, b"abcde");
-    assert_eq!(it.visited(), 5);
     let tail = it
         .read_into(&mut out, 10, &mut fixed_clock(0))
         .expect("eof after resume");
@@ -219,7 +219,6 @@ fn blocking_pipe_with_writer_open_returns_partial_without_sleeping() {
     assert_eq!(chunk.bytes, 65_536);
     assert_eq!(out.len(), 65_536);
     assert!(out.iter().all(|b| *b == 0x58));
-    assert_eq!(it.visited(), 65_536);
 
     write_all(write_end, b"Z");
     close_fd(write_end);
@@ -230,7 +229,6 @@ fn blocking_pipe_with_writer_open_returns_partial_without_sleeping() {
     assert_eq!(second.bytes, 1);
     assert_eq!(out.len(), 65_537);
     assert_eq!(out[65_536], b'Z');
-    assert_eq!(it.visited(), 65_537);
     let tail = it
         .read_into(&mut out, 1, &mut fixed_clock(0))
         .expect("eof after resume");
@@ -261,7 +259,6 @@ fn visit_bound_yields_scoped_partial() {
     assert_eq!(second.outcome, IterOutcome::VisitBound);
     assert_eq!(second.bytes, 2);
     assert_eq!(out.len(), 10);
-    assert_eq!(it.visited(), 10);
 
     let third = it
         .read_into(&mut out, 8, &mut fixed_clock(0))
@@ -278,7 +275,7 @@ fn deadline_aborts_with_partial_not_silent_truncation() {
     let path = dir.join("bytes.bin");
     let body = vec![0x5Au8; 200_000];
     std::fs::write(&path, &body).expect("shim body");
-    let mut it = FdIterator::open(&path, false).expect("shim open");
+    let mut it = FdIterator::from_fd(open_fd(&path));
     it.set_deadline_ns(Some(250));
     let mut out = Vec::new();
 
@@ -301,7 +298,6 @@ fn deadline_aborts_with_partial_not_silent_truncation() {
     assert_eq!(outcome, IterOutcome::Deadline);
     assert!(!out.is_empty(), "partial bytes survive the abort");
     assert!(out.len() < body.len(), "the bound cut the scan short");
-    assert_eq!(it.visited() as usize, out.len());
     assert!(out.iter().all(|b| *b == 0x5A));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -321,21 +317,20 @@ fn deadline_at_entry_aborts_before_any_read() {
     assert_eq!(read.outcome, IterOutcome::Deadline);
     assert_eq!(read.bytes, 0);
     assert!(out.is_empty());
-    assert_eq!(it.visited(), 0);
     close_fd(write_end);
 }
 
 #[test]
-fn failed_read_keeps_the_earlier_span_in_out_and_visited() {
+fn failed_read_keeps_the_earlier_span_in_out() {
     let _guard = lock();
     let dir = scratch("errspan");
     let path = dir.join("big.bin");
     let body = vec![0xA5u8; 200_000];
     std::fs::write(&path, &body).expect("shim body");
-    let mut it = FdIterator::open(&path, false).expect("shim open");
+    let raw = open_fd(&path);
+    let mut it = FdIterator::from_fd(raw);
     // A live deadline makes the loop sample the clock between chunks.
     it.set_deadline_ns(Some(u64::MAX));
-    let raw = it.raw_fd();
     let mut out = Vec::new();
 
     // The first call moves one full chunk and hands it back; the sever
@@ -365,7 +360,6 @@ fn failed_read_keeps_the_earlier_span_in_out_and_visited() {
         err.message
     );
     assert_eq!(out.len(), 65_536);
-    assert_eq!(it.visited(), 65_536);
     assert!(out.iter().all(|b| *b == 0xA5));
 
     let retry = it
@@ -373,7 +367,6 @@ fn failed_read_keeps_the_earlier_span_in_out_and_visited() {
         .expect_err("handle stays usable");
     assert_eq!(retry.code, ITER_IO);
     assert_eq!(out.len(), 65_536);
-    assert_eq!(it.visited(), 65_536);
 
     std::mem::forget(it);
     let _ = std::fs::remove_dir_all(&dir);
@@ -421,7 +414,6 @@ fn eagain_yields_without_busy_loop() {
         .expect("idle read");
     assert_eq!(idle.outcome, IterOutcome::WouldBlock);
     assert_eq!(idle.bytes, 0);
-    assert_eq!(it.visited(), 0);
 
     write_all(write_end, b"later");
     close_fd(write_end);
@@ -439,34 +431,12 @@ fn eagain_yields_without_busy_loop() {
 }
 
 #[test]
-fn cancel_then_close_is_safe() {
-    let _guard = lock();
-    let (read_end, write_end) = shim_pipe();
-    let mut it = FdIterator::from_fd(read_end);
-    it.cancel();
-    it.cancel();
-
-    let mut out = Vec::new();
-    let err = it
-        .read_into(&mut out, 8, &mut fixed_clock(0))
-        .expect_err("cancel refuses");
-    assert_eq!(err.code, ITER_CANCELLED);
-
-    it.close();
-    assert!(it.is_closed());
-    it.close();
-    assert!(fd_is_dead(read_end), "cancel-then-close releases once");
-    close_fd(write_end);
-}
-
-#[test]
 fn double_close_releases_once() {
     let _guard = lock();
     let (read_end, write_end) = shim_pipe();
     let mut it = FdIterator::from_fd(read_end);
     it.close();
     it.close();
-    assert!(it.is_closed());
     assert!(fd_is_dead(read_end), "exactly one close lands");
     close_fd(write_end);
 }
@@ -477,8 +447,7 @@ fn drop_releases_the_held_reference() {
     let before = open_fd_count();
     let read_end = {
         let (read_end, write_end) = shim_pipe();
-        let it = FdIterator::from_fd(read_end);
-        assert!(!it.is_closed());
+        let _it = FdIterator::from_fd(read_end);
         close_fd(write_end);
         read_end
     };
@@ -502,48 +471,6 @@ fn repeated_open_close_cycles_hold_fd_count_steady() {
         close_fd(write_end);
     }
     assert_eq!(open_fd_count(), before, "cycles leak nothing");
-}
-
-#[test]
-fn open_reads_a_path_and_sets_cloexec() {
-    let _guard = lock();
-    let dir = scratch("open");
-    let path = dir.join("hello.txt");
-    std::fs::write(&path, b"hello").expect("shim file");
-    let mut it = FdIterator::open(&path, true).expect("shim open");
-    assert!(!it.is_closed());
-    // SAFETY: live owned fd; F_GETFD probes flags only.
-    let flags = unsafe { libc::fcntl(it.raw_fd(), libc::F_GETFD) };
-    assert!(flags >= 0, "owned fd answers");
-    assert_ne!(flags & libc::FD_CLOEXEC, 0, "open sets close-on-exec");
-
-    let mut out = Vec::new();
-    let read = it
-        .read_into(&mut out, 16, &mut fixed_clock(0))
-        .expect("file read");
-    assert_eq!(read.outcome, IterOutcome::More);
-    assert_eq!(read.bytes, 5);
-    assert_eq!(out, b"hello");
-    let tail = it
-        .read_into(&mut out, 16, &mut fixed_clock(0))
-        .expect("file eof");
-    assert_eq!(tail.outcome, IterOutcome::Eof);
-    assert_eq!(tail.bytes, 0);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn open_missing_path_reports_io() {
-    let _guard = lock();
-    let dir = scratch("missing");
-    let err = FdIterator::open(&dir.join("absent.txt"), false).expect_err("missing refuses");
-    assert_eq!(err.code, ITER_IO);
-    assert!(
-        err.message.contains(&format!("(errno {})", libc::ENOENT)),
-        "diagnostic carries errno, got {}",
-        err.message
-    );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -52,8 +52,6 @@ pub const LIFETIMES_SUBJECT_ID: &str = "guest-kernel-allocator";
 pub const LIFETIMES_NAMESPACE: &str = "session_token";
 /// Capture phase of the producer.
 pub const LIFETIMES_PHASE: &str = "observed";
-/// Deferred scan scope of lifetime samples.
-pub const LIFETIMES_SCOPE: &str = "guest-view";
 
 /// Refusal code: default or otherwise unbound selection.
 pub const LIFETIMES_PROFILE_NOT_ADMITTED: &str = "lifetimes_profile_not_admitted";
@@ -90,14 +88,6 @@ pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 11] = [
     (".rodata", BPF_MAP_TYPE_ARRAY, 4, 4, 1),
 ];
 
-/// Declared maximum aggregate charge, non-per-CPU bytes: control
-/// 52 + counts 180 + sequence key 4 + tasks 196608 + ops
-/// 327680 + ranges 163840 + ring 8388608 + offs 36 + stacks
-/// 2244608 + scratch key 4 + constants 8.
-pub const LIFETIMES_MAPS_NONPERCPU: u64 = 11321628;
-/// Declared maximum aggregate charge per possible CPU.
-pub const LIFETIMES_PERCPU_PER_CPU: u64 = 2336;
-
 /// Retained observations per capture: the persistence cap for
 /// identity lines doubles as the memory bound. Overflow drops
 /// counted with transport loss; detail past the bound is
@@ -110,12 +100,6 @@ pub const LIFETIMES_MAX_CORROBORATION: usize = 4096;
 
 /// Native counter count.
 pub const LIFETIMES_NATIVE_COUNTERS: usize = 15;
-/// Counter index: entries.
-pub const LT_CNT_ENTRIES: usize = 0;
-/// Counter index: exits.
-pub const LT_CNT_EXITS: usize = 1;
-/// Counter index: matched exits.
-pub const LT_CNT_MATCHED: usize = 2;
 /// Counter index: unmatched exits.
 pub const LT_CNT_UNMATCHED: usize = 3;
 /// Counter index: emitted records.
@@ -136,10 +120,6 @@ pub const LT_CNT_NESTING_EXHAUSTION: usize = 10;
 pub const LT_CNT_OVERFLOW: usize = 11;
 /// Counter index: currently retained operations.
 pub const LT_CNT_ACTIVE: usize = 12;
-/// Counter index: last assigned object token.
-pub const LT_CNT_NEXT_TOKEN: usize = 13;
-/// Counter index: quarantined records emitted.
-pub const LT_CNT_QUARANTINED: usize = 14;
 /// Sticky overflow bit: a range-row update took the
 /// generation-overlap fallback. Bits
 /// 0-14 keep their counter-wrap meaning; the existing
@@ -1515,9 +1495,7 @@ mod tests {
             }
         }
         assert_eq!(EXPECTED_LT_MAPS.len(), 11);
-        assert_eq!(nonpercpu, LIFETIMES_MAPS_NONPERCPU);
         assert_eq!(nonpercpu, 11321628);
-        assert_eq!(percpu_per_cpu, LIFETIMES_PERCPU_PER_CPU);
         assert_eq!(percpu_per_cpu, 2336);
         let guard = crate::capture::budget::BudgetLoader::Lifetimes;
         assert_eq!(guard.declared_nonpercpu(), nonpercpu);
@@ -1544,9 +1522,9 @@ mod tests {
             assert!(!probe[name..name + end].contains(call), "{call}");
         }
         for (index, token) in [
-            (LT_CNT_ENTRIES, "MV_LT_ENTRIES"),
-            (LT_CNT_EXITS, "MV_LT_EXITS"),
-            (LT_CNT_MATCHED, "MV_LT_MATCHED"),
+            (0, "MV_LT_ENTRIES"),
+            (1, "MV_LT_EXITS"),
+            (2, "MV_LT_MATCHED"),
             (LT_CNT_UNMATCHED, "MV_LT_UNMATCHED"),
             (LT_CNT_EMITTED, "MV_LT_EMITTED"),
             (LT_CNT_RING_DROPS, "MV_LT_RING_DROPS"),
@@ -1557,8 +1535,8 @@ mod tests {
             (LT_CNT_NESTING_EXHAUSTION, "MV_LT_NESTING_EXHAUSTION"),
             (LT_CNT_OVERFLOW, "MV_LT_OVERFLOW"),
             (LT_CNT_ACTIVE, "MV_LT_ACTIVE"),
-            (LT_CNT_NEXT_TOKEN, "MV_LT_NEXT_TOKEN"),
-            (LT_CNT_QUARANTINED, "MV_LT_QUARANTINED"),
+            (13, "MV_LT_NEXT_TOKEN"),
+            (14, "MV_LT_QUARANTINED"),
         ] {
             let pin = format!("{token}: u32 = {index}");
             assert!(probe.contains(&pin), "probe pins {pin}");

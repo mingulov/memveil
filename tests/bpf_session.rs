@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Session loader + event flow: geometry gates over the three per-channel
-//! ELFs, offsets install, arm/disarm, attach order with rollback, and the
-//! live smoke.
+//! ELFs, offsets install, arm/disarm, and the live smoke.
 //!
 //! The live tests load and attach as root, in a guest whose disk goes through
 //! the bounce buffer: `tools/vm-root-tests` runs them. A guest without that
 //! traffic fails them.
 
-use memveil::bpf::{
-    ATTACH_ORDER, AttachKind, AttachSpec, Channel, Channels, DETACH_ORDER, Frame, MapSpec,
-    ProgramSpec, Session, attempt_specs, check_channel_geometry, copy_specs, lifecycle_specs,
-    resolve_attempt_offsets, resolve_copy_offsets, sentinel_copy_offsets, validate_copy_offsets,
+use memveil::bpf::attach::{
+    AttachKind, ProgramSpec, attempt_specs, copy_specs, expected_programs, lifecycle_specs,
 };
-use memveil_ebpf_common::{MV_FLAG_BYTE_COVERAGE, MV_OFF_TABLE_MAGIC, decode_offsets_table};
+use memveil::bpf::maps::{MapSpec, check_maps_loaded};
+use memveil::bpf::offsets::{resolve_copy_offsets, validate_copy_offsets};
+use memveil::bpf::{Channel, Frame, Session};
+use memveil::platform::narrow::{encode_offsets_table, probe_trace_offsets};
+use memveil_ebpf_common::{MV_FLAG_BYTE_COVERAGE, MV_OFF_TABLE_MAGIC};
 
 /// ELF `e_machine` for BPF objects (`EM_BPF`).
 const EM_BPF: u16 = 247;
@@ -83,7 +84,10 @@ fn check_elf(channel: Channel) {
     let object = aya_obj::Object::parse(&bytes)
         .unwrap_or_else(|error| panic!("aya-obj must parse the {channel:?} ELF: {error}"));
     let (programs, maps) = lib_specs(&object);
-    check_channel_geometry(channel, &programs, &maps)
+    let mut expected = expected_programs(channel);
+    expected.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(programs, expected, "{channel:?} programs");
+    check_maps_loaded(channel, &maps)
         .unwrap_or_else(|error| panic!("{channel:?} ELF must match frozen geometry: {error}"));
 }
 
@@ -185,9 +189,8 @@ fn assert_tamper_rejected(channel: Channel, old: u32, new: u32, map: &str) {
     let tampered = tamper_map_u32(&bytes, old, new);
     let object = aya_obj::Object::parse(&tampered)
         .expect("tampered ELF must still parse so the gate does the refusing");
-    let (programs, maps) = lib_specs(&object);
-    let error = check_channel_geometry(channel, &programs, &maps)
-        .expect_err("tampered geometry must be rejected");
+    let (_, maps) = lib_specs(&object);
+    let error = check_maps_loaded(channel, &maps).expect_err("tampered geometry must be rejected");
     let message = error.to_string();
     assert!(
         message.contains(map),
@@ -291,31 +294,20 @@ fn frozen_specs_pinned() {
     }
 }
 
-#[test]
-fn channel_orders_pinned() {
-    assert_eq!(
-        ATTACH_ORDER,
-        [Channel::Copy, Channel::Lifecycle, Channel::Attempt]
-    );
-    assert_eq!(
-        DETACH_ORDER,
-        [Channel::Attempt, Channel::Lifecycle, Channel::Copy]
-    );
-}
-
-#[test]
-#[ignore = "needs root: tools/vm-root-tests runs it"]
-fn attempt_offsets_resolve_live() {
-    // The tracefs format file needs privilege on this host; the pinned and
-    // drifted layouts are covered unprivileged by the loader unit tests.
-    let resolved = resolve_attempt_offsets().expect("live tracefs format must resolve");
-    let table = decode_offsets_table(&resolved.table).expect("resolved table must decode");
-    eprintln!(
-        "attempt offsets: loc={} size={} force={} fixed_end={} moved={}",
-        table.loc_off, table.size_off, table.force_off, table.fixed_end, resolved.moved
-    );
-    // The probe trusts magic/version only; extents were validated at resolve.
-    assert_eq!(&resolved.table[..4], &MV_OFF_TABLE_MAGIC.to_le_bytes());
+/// Attempt table from the running kernel's tracepoint format.
+fn live_attempt_table() -> [u8; 24] {
+    let format = std::fs::read("/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/format")
+        .expect("tracepoint format must read");
+    let probe = probe_trace_offsets(&format);
+    assert!(probe.ok, "{}", probe.message);
+    encode_offsets_table(
+        probe.loc_off,
+        probe.size_off,
+        probe.force_off,
+        probe.fixed_end,
+    )
+    .try_into()
+    .expect("24 bytes")
 }
 
 #[test]
@@ -381,17 +373,6 @@ fn copy_offsets_resolve_live_btf() {
     }
 }
 
-#[test]
-fn sentinel_copy_offsets_refused() {
-    let sentinel = sentinel_copy_offsets();
-    assert_ne!(
-        sentinel.magic,
-        memveil_ebpf_common::MV_COPY_OFFS_MAGIC,
-        "sentinel must fail the probe trust check"
-    );
-    validate_copy_offsets(&sentinel).expect_err("installer must refuse the sentinel");
-}
-
 /// Best-effort DMA stimulus for the poll window: direct-IO file traffic.
 /// Returns after `rounds` of small reads/writes; never fails the test.
 fn stir_io(rounds: u32) {
@@ -426,20 +407,17 @@ fn poll_window(session: &mut Session, budget_ms: u32) -> (Vec<Frame>, [u64; 6]) 
 fn live_attempt_smoke() {
     let bytes = channel_bytes(Channel::Attempt);
     let mut session = Session::open(&bytes, "mv_attempts").expect("open");
-    assert_eq!(session.channel(), Channel::Attempt);
     assert!(!session.is_loaded());
     session.load().expect("load");
     assert!(session.is_loaded());
     let info = session.map_info("mv_attempts").expect("ring map info");
     assert_eq!(info.max_entries, 8_388_608);
-    let resolved = resolve_attempt_offsets().expect("resolve attempt offsets");
-    session
-        .install_offsets(&resolved.table)
-        .expect("install offsets");
+    let table = live_attempt_table();
+    session.install_offsets(&table).expect("install offsets");
     let back = session
         .map_read("mv_offsets", 0, 24)
         .expect("read back offsets");
-    assert_eq!(back.as_slice(), resolved.table.as_slice());
+    assert_eq!(back.as_slice(), table.as_slice());
     session
         .attach(&attempt_specs("swiotlb", "swiotlb_bounced"))
         .expect("attach");
@@ -560,80 +538,13 @@ fn live_lifecycle_and_copy_wait_for_the_gate() {
 }
 
 #[test]
-#[ignore = "needs root: tools/vm-root-tests runs it"]
-fn live_attach_rollback_and_reattach() {
-    let mut attempt =
-        Session::open(&channel_bytes(Channel::Attempt), "mv_attempts").expect("open attempt");
-    let mut lifecycle =
-        Session::open(&channel_bytes(Channel::Lifecycle), "mv_lifecycle").expect("open lifecycle");
-    let mut copy = Session::open(&channel_bytes(Channel::Copy), "mv_copies").expect("open copy");
-    attempt.load().expect("load attempt");
-    lifecycle.load().expect("load lifecycle");
-    copy.load().expect("load copy");
-    // Pin the info gate's LRU arm live: the retired-proofs
-    // map must report its frozen geometry through map_info.
-    // (`BPF_MAP_TYPE_LRU_HASH` is 9; the const is crate-only.)
-    let retired = lifecycle
-        .map_info("mv_lc_retired")
-        .expect("retired map info");
-    assert_eq!(
-        (
-            retired.map_type,
-            retired.key_size,
-            retired.value_size,
-            retired.max_entries
-        ),
-        (9, 16, 8, 1024)
-    );
-    let offsets = resolve_attempt_offsets().expect("resolve attempt offsets");
-    attempt.install_offsets(&offsets.table).expect("install");
-    let table = resolve_copy_offsets(true).expect("kernel types");
-    copy.install_copy_offsets(&table).expect("install");
-    let mut channels = Channels::new(attempt, Some(lifecycle), Some(copy));
-    // Sabotage the last channel in attach order: the attempt attach must
-    // fail and roll copy + lifecycle back to detached.
-    let mut bad = attempt_specs("swiotlb", "swiotlb_bounced");
-    bad[0] = AttachSpec::new(
-        "mv_no_such_program",
-        AttachKind::Tracepoint,
-        "swiotlb",
-        "swiotlb_bounced",
-    );
-    let error = channels
-        .attach_all_with(&bad)
-        .expect_err("sabotaged attach must fail");
-    eprintln!("rollback refusal: {error}");
-    assert!(!channels.copy_attached(), "copy must roll back");
-    assert!(!channels.lifecycle_attached(), "lifecycle must roll back");
-    assert!(!channels.attempt_attached(), "attempt must stay detached");
-    // The good order attaches all three, detaches in reverse, and
-    // re-attaches: detach leaves every session reusable.
-    channels
-        .attach_all("swiotlb", "swiotlb_bounced")
-        .expect("attach all");
-    assert!(channels.attempt_attached());
-    assert!(channels.lifecycle_attached());
-    assert!(channels.copy_attached());
-    channels.detach_all().expect("detach all");
-    assert!(!channels.attempt_attached());
-    assert!(!channels.lifecycle_attached());
-    assert!(!channels.copy_attached());
-    channels
-        .attach_all("swiotlb", "swiotlb_bounced")
-        .expect("re-attach all");
-    channels.detach_all().expect("final detach");
-    channels.close_all().expect("close all");
-}
-
-#[test]
-#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn live_negative_corrupt_attempt_table() {
     let bytes = channel_bytes(Channel::Attempt);
     let mut session = Session::open(&bytes, "mv_attempts").expect("open");
     session.load().expect("load");
     // Pre-seed a corrupt table (bad magic) with a raw write: the installer
     // itself would refuse this, which is exactly the point.
-    let mut corrupt = resolve_attempt_offsets().expect("resolve").table;
+    let mut corrupt = live_attempt_table();
     corrupt[0] ^= 0xff;
     assert_ne!(&corrupt[..4], &MV_OFF_TABLE_MAGIC.to_le_bytes());
     session

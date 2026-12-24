@@ -223,29 +223,6 @@ impl CorrelationRegistry {
         Ok(())
     }
 
-    /// Number of live mappings.
-    pub fn active_count(&self) -> usize {
-        self._active.len()
-    }
-
-    /// Generation of one mapping token, live or retired.
-    pub fn generation_of(
-        &self,
-        device: &str,
-        namespace: &str,
-        mapping: &str,
-    ) -> Result<u64, CorrelationError> {
-        let _ = device;
-        let key = format!("{namespace}|{mapping}");
-        if let Some(m) = self._active.get(&key) {
-            return Ok(m.generation);
-        }
-        if let Some(generation) = self._retired.get(&key) {
-            return Ok(*generation);
-        }
-        Err(CorrelationError::new(format!("unknown mapping {mapping}")))
-    }
-
     /// Correlation quality: aggregate rollup plus classes.
     pub fn health_full(&self) -> CorrelationHealth {
         let mapping_release = self.class_channel(CLS_MAPPING);
@@ -279,11 +256,6 @@ impl CorrelationRegistry {
             &causes(&health.copy_attribution, &self._cause_order_copy),
             &causes(&health.sync_attribution, &self._cause_order_sync),
         )
-    }
-
-    /// Correlation quality aggregate: paired scope or causes.
-    pub fn health(&self) -> Channel {
-        self.health_full().aggregate
     }
 
     /// Validate one event's pairing and label it.
@@ -1198,6 +1170,41 @@ pub(crate) fn rollup_correlation(
         out.evidence_refs.push(r.clone());
     }
     out
+}
+
+impl CorrelationRegistry {}
+
+#[cfg(test)]
+impl CorrelationRegistry {
+    /// Correlation quality aggregate: paired scope or causes.
+    pub fn health(&self) -> Channel {
+        self.health_full().aggregate
+    }
+}
+
+impl CorrelationRegistry {
+    /// Number of live mappings.
+    pub fn active_count(&self) -> usize {
+        self._active.len()
+    }
+
+    /// Generation of one mapping token, live or retired.
+    pub fn generation_of(
+        &self,
+        device: &str,
+        namespace: &str,
+        mapping: &str,
+    ) -> Result<u64, CorrelationError> {
+        let _ = device;
+        let key = format!("{namespace}|{mapping}");
+        if let Some(m) = self._active.get(&key) {
+            return Ok(m.generation);
+        }
+        if let Some(generation) = self._retired.get(&key) {
+            return Ok(*generation);
+        }
+        Err(CorrelationError::new(format!("unknown mapping {mapping}")))
+    }
 }
 
 #[cfg(test)]

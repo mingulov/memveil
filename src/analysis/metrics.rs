@@ -34,15 +34,6 @@ impl std::fmt::Display for MetricsError {
 
 impl std::error::Error for MetricsError {}
 
-/// Sum with overflow refused instead of wrapped.
-pub fn checked_sum(values: &[u64]) -> Result<u64, MetricsError> {
-    let mut acc = 0u64;
-    for v in values {
-        acc = checked_add(acc, *v).map_err(|e| MetricsError::new(e.message))?;
-    }
-    Ok(acc)
-}
-
 /// Floor-division mean; a zero sample count raises.
 pub fn floor_mean(total: u64, count: u64) -> Result<u64, MetricsError> {
     if count == 0 {
@@ -107,11 +98,6 @@ impl QuantileBuckets {
         }
     }
 
-    /// Samples recorded.
-    pub fn count(&self) -> u64 {
-        self.total
-    }
-
     /// Record one duration.
     pub fn add(&mut self, v: u64) -> Result<(), MetricsError> {
         let b = bucket_of(v);
@@ -144,18 +130,6 @@ impl Default for QuantileBuckets {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn checked_sum_ok() {
-        assert_eq!(checked_sum(&[1, 2, 3]).unwrap(), 6);
-        let empty: [u64; 0] = [];
-        assert_eq!(checked_sum(&empty).unwrap(), 0);
-    }
-
-    #[test]
-    fn checked_sum_overflow() {
-        assert!(checked_sum(&[u64::MAX, 1]).is_err());
-    }
 
     #[test]
     fn floor_mean_basic() {
@@ -211,7 +185,6 @@ mod tests {
         h.add(2).unwrap();
         h.add(3).unwrap();
         h.add(4).unwrap();
-        assert_eq!(h.count(), 4);
         assert_eq!(h.estimate(50, 100).unwrap(), 3);
         assert_eq!(h.estimate(99, 100).unwrap(), 7);
     }

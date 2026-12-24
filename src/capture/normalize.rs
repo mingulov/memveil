@@ -17,8 +17,6 @@ use crate::platform::reader::is_valid_utf8;
 
 /// Product payload length in bytes.
 pub const PAYLOAD_LEN: usize = 98;
-/// Maximum device-name length excluding the NUL terminator.
-pub const NAME_MAX: usize = 63;
 /// Maximum distinct devices interned per capture.
 pub const DEVICE_MAX: usize = 4096;
 
@@ -254,16 +252,6 @@ impl DeviceTable {
         }
     }
 
-    /// Number of distinct names interned so far.
-    pub fn len(&self) -> usize {
-        self.index.len()
-    }
-
-    /// True when no name has been interned yet.
-    pub fn is_empty(&self) -> bool {
-        self.index.is_empty()
-    }
-
     /// Intern one raw name, returning its stable device id.
     pub fn device_for(&mut self, name: &[u8]) -> Result<String, NormalizeError> {
         let key = bytes_to_hex(name);
@@ -452,7 +440,6 @@ mod tests {
         assert_eq!(table.device_for(b"eth0").unwrap(), "d000001");
         assert_eq!(table.device_for(b"wlan0").unwrap(), "d000002");
         assert_eq!(table.device_for(b"eth0").unwrap(), "d000001");
-        assert_eq!(table.len(), 2);
     }
 
     #[test]
@@ -482,7 +469,6 @@ mod tests {
         let err = normalize_attempt(&decoded, &mut table).expect_err("must reject");
         assert_eq!(err.reason, "UTF8");
         assert!(!err.fatal);
-        assert_eq!(table.len(), 0);
     }
 
     #[test]
@@ -492,7 +478,6 @@ mod tests {
             let nm = format!("d{i}");
             table.device_for(nm.as_bytes()).expect("interns");
         }
-        assert_eq!(table.len(), DEVICE_MAX);
         let err = table.device_for(b"one-too-many").expect_err("must reject");
         assert_eq!(err.reason, "EXHAUSTED");
         assert!(err.fatal);
@@ -514,7 +499,6 @@ mod tests {
     #[test]
     fn payload_constants() {
         assert_eq!(PAYLOAD_LEN, 98);
-        assert_eq!(NAME_MAX, 63);
     }
 
     #[test]

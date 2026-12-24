@@ -1,21 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Lifecycle/copy wire decode, Event mapping, and the ledger.
+//! Lifecycle/copy wire decode and Event mapping.
 //!
 //! Decodes the 44-byte MVLC v2 and 56-byte MVCP v2 records produced
 //! by the swiotlb lifecycle and copy probes. Wire decoding delegates to the
 //! shared wire crate; this module maps verdicts onto the shared
-//! reason vocabulary, normalizes records onto Events, and keeps
-//! the per-event ledger.
+//! reason vocabulary and normalizes records onto Events.
 //!
-//! MVLC v2 carries an opaque mapping generation (0 = unknown);
-//! the ledger pairs map/unmap only on nonzero generations and
-//! reports lifetimes as eligible-but-incomplete after misses,
-//! loss, or an invalid epoch. MVCP carries the generation of the
-//! mapping when the probe found it.
+//! MVLC v2 carries an opaque mapping generation (0 = unknown).
+//! MVCP carries the generation of the mapping when the probe found it.
 
 use crate::capture::normalize::{DecodeError, NormalizeError};
 use crate::model::event::Event;
-use crate::model::validate::{ValidationError, checked_add, format_u64};
+use crate::model::validate::format_u64;
 
 /// MVLC v2 record length in bytes.
 pub const LC_LEN: usize = 44;
@@ -115,19 +111,6 @@ pub struct DecodedCopy {
     pub generation: u64,
     /// Executed length.
     pub effective: u64,
-}
-
-/// Replicated swiotlb_bounce length outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EffectiveOut {
-    /// Executed copy length.
-    pub effective: u64,
-    /// Effective length was clamped to the room.
-    pub clamped: bool,
-    /// Invalid slot, nothing copied.
-    pub early_zero: bool,
-    /// Offset ran past the allocation (wrapped room).
-    pub offset_past: bool,
 }
 
 /// Decode and strictly validate one MVLC v2 record.
@@ -232,216 +215,6 @@ pub fn copy_unknown_reason_name(reason: u16) -> String {
         CP_REASON_LAYOUT => "LAYOUT".to_string(),
         CP_REASON_SHIFT => "SHIFT".to_string(),
         _ => format!("REASON_{}", format_u64(u64::from(reason))),
-    }
-}
-
-/// Replicate the hook tlb_offset math for cross-checks.
-///
-/// Mirrors the C reference: both masked terms fit in s32, so the
-/// signed difference is exact.
-pub fn tlb_offset(tlb_addr: u64, orig_addr: u64, min_align_mask: u32) -> i64 {
-    let lo = (tlb_addr & 2047) as i64;
-    let masked = (orig_addr & u64::from(min_align_mask) & 2047) as i64;
-    lo - masked
-}
-
-/// Replicate the swiotlb_bounce length rule for cross-checks.
-///
-/// Mirrors the C reference: an invalid slot copies nothing (hook
-/// early return); otherwise the room is alloc_size - tlb_offset
-/// in wrapping u64 arithmetic exactly like the hook's
-/// alloc_size -= tlb_offset in size_t, including the wrap when
-/// the offset runs past the allocation.
-pub fn effective_bytes(
-    size: u64,
-    tlb_offset: i64,
-    alloc_size: u64,
-    orig_valid: bool,
-) -> EffectiveOut {
-    if !orig_valid {
-        return EffectiveOut {
-            effective: 0,
-            clamped: false,
-            early_zero: true,
-            offset_past: false,
-        };
-    }
-    // Same formula as the C reference, including INT64_MIN:
-    // tlb_offset + 1 cannot overflow, so its negation fits and
-    // the +1 widening lands exactly at 2**63; no special case.
-    let room = if tlb_offset < 0 {
-        let widen = (0i64.wrapping_sub(tlb_offset.wrapping_add(1)) as u64).wrapping_add(1);
-        alloc_size.wrapping_add(widen)
-    } else {
-        alloc_size.wrapping_sub(tlb_offset as u64)
-    };
-    let past = tlb_offset > 0 && (tlb_offset as u64) > alloc_size;
-    if size > room {
-        EffectiveOut {
-            effective: room,
-            clamped: true,
-            early_zero: false,
-            offset_past: past,
-        }
-    } else {
-        EffectiveOut {
-            effective: size,
-            clamped: false,
-            early_zero: false,
-            offset_past: past,
-        }
-    }
-}
-
-/// Per-event lifecycle/copy facts plus wire-gen pairing scope.
-///
-/// Wire generations render as gen-N tokens; the ledger counts
-/// unknown identities (unassigned maps, missed unmaps)
-/// separately so they can never hide inside a paired total. The
-/// open estimate stays maps minus unmaps saturated at zero and
-/// is never a pairing claim; pairing itself lives in the
-/// correlation registry. Totals use checked u64 arithmetic: a
-/// note that would overflow raises and changes nothing.
-#[derive(Debug, Default)]
-pub struct LifecycleLedger {
-    /// Successful maps.
-    pub maps_ok: u64,
-    /// Successful mapped bytes.
-    pub maps_ok_bytes: u64,
-    /// Failed maps.
-    pub maps_failed: u64,
-    /// Successful maps without an assigned generation.
-    pub maps_unassigned: u64,
-    /// Unmaps.
-    pub unmaps: u64,
-    /// Unmapped bytes.
-    pub unmaps_bytes: u64,
-    /// Unmaps that skipped the sync.
-    pub unmaps_skip_sync: u64,
-    /// Unmaps with a missed generation.
-    pub unmaps_gen_miss: u64,
-    /// Sync requests.
-    pub sync_requests: u64,
-    /// Known copies.
-    pub copies_known: u64,
-    /// Known effective bytes.
-    pub copies_known_effective_bytes: u64,
-    /// Private-pool effective bytes.
-    pub copies_private_effective_bytes: u64,
-    /// Offset-past-allocation copies.
-    pub copies_offset_past: u64,
-    /// Unknown copies.
-    pub copies_unknown: u64,
-    /// True once any wire generation is observed.
-    pub saw_wire_gen: bool,
-}
-
-impl LifecycleLedger {
-    /// An empty ledger.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Count one lifecycle record; report its wire token.
-    ///
-    /// Returns the gen-N token for a known-generation map, or
-    /// the empty string for failed maps, unassigned maps, and
-    /// all unmaps (unknown identities never mint and never pair
-    /// here). Raises without changing the ledger if any total
-    /// would exceed u64.
-    pub fn note_lifecycle(&mut self, d: &DecodedLifecycle) -> Result<String, ValidationError> {
-        if d.kind == memveil_ebpf_common::MV_LC_KIND_MAP {
-            if d.ok {
-                let count = checked_add(self.maps_ok, 1)?;
-                let total = checked_add(self.maps_ok_bytes, d.size)?;
-                let mut unassigned = self.maps_unassigned;
-                if d.generation == 0 {
-                    unassigned = checked_add(self.maps_unassigned, 1)?;
-                } else {
-                    self.saw_wire_gen = true;
-                }
-                self.maps_ok = count;
-                self.maps_ok_bytes = total;
-                self.maps_unassigned = unassigned;
-                if d.generation == 0 {
-                    return Ok(String::new());
-                }
-                return Ok(wire_gen_token(d.generation));
-            }
-            self.maps_failed = checked_add(self.maps_failed, 1)?;
-            return Ok(String::new());
-        }
-        let ucount = checked_add(self.unmaps, 1)?;
-        let utotal = checked_add(self.unmaps_bytes, d.size)?;
-        let mut scount = self.unmaps_skip_sync;
-        if d.skip_sync {
-            scount = checked_add(self.unmaps_skip_sync, 1)?;
-        }
-        let mut miss = self.unmaps_gen_miss;
-        if d.generation == 0 {
-            miss = checked_add(self.unmaps_gen_miss, 1)?;
-        } else {
-            self.saw_wire_gen = true;
-        }
-        self.unmaps = ucount;
-        self.unmaps_bytes = utotal;
-        self.unmaps_skip_sync = scount;
-        self.unmaps_gen_miss = miss;
-        Ok(String::new())
-    }
-
-    /// Count one copy record; sum effective bytes when KNOWN.
-    ///
-    /// Sync requests and unknown copies never contribute
-    /// executed bytes; unknown copies count separately so a
-    /// quiet effective total cannot hide missing evidence.
-    /// Raises without changing the ledger if any total would
-    /// exceed u64.
-    pub fn note_copy(&mut self, d: &DecodedCopy) -> Result<(), ValidationError> {
-        if d.kind == memveil_ebpf_common::MV_CP_KIND_SYNC {
-            self.sync_requests = checked_add(self.sync_requests, 1)?;
-            return Ok(());
-        }
-        if d.known {
-            let count = checked_add(self.copies_known, 1)?;
-            let total = checked_add(self.copies_known_effective_bytes, d.effective)?;
-            let mut priv_total = self.copies_private_effective_bytes;
-            if d.private_pool {
-                priv_total = checked_add(priv_total, d.effective)?;
-            }
-            let mut past = self.copies_offset_past;
-            if d.offset_past {
-                past = checked_add(past, 1)?;
-            }
-            self.copies_known = count;
-            self.copies_known_effective_bytes = total;
-            self.copies_private_effective_bytes = priv_total;
-            self.copies_offset_past = past;
-        } else {
-            self.copies_unknown = checked_add(self.copies_unknown, 1)?;
-        }
-        Ok(())
-    }
-
-    /// Maps minus unmaps, saturated: never a pairing claim.
-    pub fn open_estimate(&self) -> u64 {
-        self.maps_ok.saturating_sub(self.unmaps)
-    }
-
-    /// Eligible once any wire generation is observed.
-    pub fn lifetimes_available(&self) -> bool {
-        self.saw_wire_gen
-    }
-
-    /// Human-readable lifetime eligibility reason.
-    pub fn lifetimes_reason(&self) -> String {
-        if self.saw_wire_gen {
-            "wire generations present; map/unmap pairing eligible (misses and loss still caveat \
-             completeness)"
-                .to_string()
-        } else {
-            "no wire mapping identity observed; pairing unavailable".to_string()
-        }
     }
 }
 
@@ -773,114 +546,6 @@ mod tests {
     }
 
     #[test]
-    fn effective_rule() {
-        let e = effective_bytes(4096, 0, 4096, false);
-        assert_eq!(e.effective, 0);
-        assert!(e.early_zero);
-        assert!(!e.clamped);
-        let e = effective_bytes(4096, 3072, 4096, true);
-        assert_eq!(e.effective, 1024);
-        assert!(e.clamped);
-        let e = effective_bytes(1024, 0, 4096, true);
-        assert_eq!(e.effective, 1024);
-        assert!(!e.clamped);
-        let e = effective_bytes(100, -50, 100, true);
-        assert_eq!(e.effective, 100);
-        assert!(!e.clamped);
-        let e = effective_bytes(4096, 4096, 4096, true);
-        assert_eq!(e.effective, 0);
-        assert!(e.clamped);
-    }
-
-    #[test]
-    fn canonical_nested_copies() {
-        let mut ledger = LifecycleLedger::new();
-        let a = decode_copy(&cp_raw(2, 3, 1, 1, 1, 4096, 4096, 0)).unwrap();
-        let b = decode_copy(&cp_raw(2, 3, 1, 2, 2, 1024, 1024, 0)).unwrap();
-        ledger.note_copy(&a).unwrap();
-        ledger.note_copy(&b).unwrap();
-        assert_eq!(ledger.copies_known, 2);
-        assert_eq!(ledger.copies_known_effective_bytes, 5120);
-    }
-
-    #[test]
-    fn canonical_copy_before_failed_map() {
-        let mut ledger = LifecycleLedger::new();
-        let cp = decode_copy(&cp_raw(2, 3, 1, 1, 1, 4096, 4096, 0)).unwrap();
-        let mp = decode_lifecycle(&lc_raw(1, 0, 1, 1, 2, 4096, 0)).unwrap();
-        ledger.note_copy(&cp).unwrap();
-        ledger.note_lifecycle(&mp).unwrap();
-        assert_eq!(ledger.copies_known_effective_bytes, 4096);
-        assert_eq!(ledger.maps_ok, 0);
-        assert_eq!(ledger.maps_failed, 1);
-    }
-
-    #[test]
-    fn canonical_sync_invents_nothing() {
-        let mut ledger = LifecycleLedger::new();
-        let s = decode_copy(&cp_raw(1, 1, 1, 1, 1, 4096, 0, 4)).unwrap();
-        ledger.note_copy(&s).unwrap();
-        assert_eq!(ledger.sync_requests, 1);
-        assert_eq!(ledger.copies_known, 0);
-        assert_eq!(ledger.copies_known_effective_bytes, 0);
-    }
-
-    #[test]
-    fn canonical_clamp_and_early_return() {
-        let mut ledger = LifecycleLedger::new();
-        let c = decode_copy(&cp_raw(2, 7, 1, 1, 1, 4096, 1024, 0)).unwrap();
-        assert!(c.clamped);
-        ledger.note_copy(&c).unwrap();
-        let z = decode_copy(&cp_raw(2, 11, 2, 2, 2, 512, 0, 0)).unwrap();
-        assert!(z.early_zero);
-        ledger.note_copy(&z).unwrap();
-        assert_eq!(ledger.copies_known_effective_bytes, 1024);
-    }
-
-    #[test]
-    fn reuse_reports_distinct_wire_generations() {
-        let mut ledger = LifecycleLedger::new();
-        let a = decode_lifecycle(&lc_raw(1, 1, 1, 11, 1, 4096, 41)).unwrap();
-        let b = decode_lifecycle(&lc_raw(1, 1, 1, 12, 2, 4096, 42)).unwrap();
-        let ga = ledger.note_lifecycle(&a).unwrap();
-        let gb = ledger.note_lifecycle(&b).unwrap();
-        assert_eq!(ga, "gen-41");
-        assert_eq!(gb, "gen-42");
-        assert_ne!(ga, gb);
-    }
-
-    #[test]
-    fn unknown_identities_never_mint() {
-        let mut ledger = LifecycleLedger::new();
-        let ua = decode_lifecycle(&lc_raw(1, 9, 1, 1, 1, 8, 0)).unwrap();
-        assert_eq!(ledger.note_lifecycle(&ua).unwrap(), "");
-        let miss = decode_lifecycle(&lc_raw(2, 5, 1, 2, 2, 8, 0)).unwrap();
-        assert_eq!(ledger.note_lifecycle(&miss).unwrap(), "");
-        assert_eq!(ledger.maps_ok, 1);
-        assert_eq!(ledger.maps_unassigned, 1);
-        assert_eq!(ledger.unmaps, 1);
-        assert_eq!(ledger.unmaps_gen_miss, 1);
-        assert!(!ledger.lifetimes_available());
-    }
-
-    #[test]
-    fn lifetimes_available_on_wire_gen() {
-        let mut ledger = LifecycleLedger::new();
-        let m = decode_lifecycle(&lc_raw(1, 1, 1, 1, 1, 8, 7)).unwrap();
-        let u = decode_lifecycle(&lc_raw(2, 1, 1, 2, 2, 8, 7)).unwrap();
-        ledger.note_lifecycle(&m).unwrap();
-        ledger.note_lifecycle(&u).unwrap();
-        assert!(ledger.lifetimes_available());
-        assert!(!ledger.lifetimes_reason().is_empty());
-        assert_eq!(ledger.open_estimate(), 0);
-        let lone = decode_lifecycle(&lc_raw(2, 5, 1, 3, 3, 8, 0)).unwrap();
-        ledger.note_lifecycle(&lone).unwrap();
-        assert_eq!(ledger.open_estimate(), 0);
-        assert_eq!(ledger.unmaps, 2);
-        assert_eq!(ledger.unmaps_gen_miss, 1);
-    }
-
-    #[test]
     fn decode_precedence_multi_fault() {
         let mut bad = lc_raw(9, 1, 0, 1, 1, 1, 1);
         bad[0] = 0;
@@ -974,187 +639,6 @@ mod tests {
     #[test]
     fn decode_copy_flag_0x40_rejected() {
         expect_cp(&cp_raw(2, 66, 1, 1, 1, 8, 8, 0), "PAY_FLAGS");
-    }
-
-    #[test]
-    fn unknown_copy_reasons_exclude_bytes() {
-        let mut ledger = LifecycleLedger::new();
-        for reason in 1..4u16 {
-            let d =
-                decode_copy(&cp_raw(2, 0, 1, u64::from(reason), 1, 4096, 4096, reason)).unwrap();
-            assert!(!d.known);
-            ledger.note_copy(&d).unwrap();
-        }
-        assert_eq!(ledger.copies_unknown, 3);
-        assert_eq!(ledger.copies_known, 0);
-        assert_eq!(ledger.copies_known_effective_bytes, 0);
-    }
-
-    #[test]
-    fn empty_ledger() {
-        let ledger = LifecycleLedger::new();
-        assert_eq!(ledger.maps_ok, 0);
-        assert_eq!(ledger.maps_ok_bytes, 0);
-        assert_eq!(ledger.maps_failed, 0);
-        assert_eq!(ledger.maps_unassigned, 0);
-        assert_eq!(ledger.unmaps, 0);
-        assert_eq!(ledger.unmaps_bytes, 0);
-        assert_eq!(ledger.unmaps_skip_sync, 0);
-        assert_eq!(ledger.unmaps_gen_miss, 0);
-        assert_eq!(ledger.sync_requests, 0);
-        assert_eq!(ledger.copies_known, 0);
-        assert_eq!(ledger.copies_known_effective_bytes, 0);
-        assert_eq!(ledger.copies_unknown, 0);
-        assert_eq!(ledger.open_estimate(), 0);
-        assert!(!ledger.lifetimes_available());
-        assert!(!ledger.lifetimes_reason().is_empty());
-    }
-
-    #[test]
-    fn unmap_before_map() {
-        let mut ledger = LifecycleLedger::new();
-        let u = decode_lifecycle(&lc_raw(2, 5, 1, 1, 1, 8, 0)).unwrap();
-        ledger.note_lifecycle(&u).unwrap();
-        assert_eq!(ledger.open_estimate(), 0);
-        let m = decode_lifecycle(&lc_raw(1, 1, 1, 2, 2, 8, 3)).unwrap();
-        ledger.note_lifecycle(&m).unwrap();
-        assert_eq!(ledger.maps_ok, 1);
-        assert_eq!(ledger.unmaps, 1);
-        assert_eq!(ledger.open_estimate(), 0);
-        let m2 = decode_lifecycle(&lc_raw(1, 1, 1, 3, 3, 8, 4)).unwrap();
-        ledger.note_lifecycle(&m2).unwrap();
-        assert_eq!(ledger.open_estimate(), 1);
-    }
-
-    #[test]
-    fn large_values_stay_exact() {
-        let mut ledger = LifecycleLedger::new();
-        let big = 9_007_199_254_740_993u64;
-        let a = decode_copy(&cp_raw(2, 2, 1, 1, 1, big, big, 0)).unwrap();
-        assert_eq!(a.effective, big);
-        let b = decode_copy(&cp_raw(2, 2, 1, 2, 2, 1, 1, 0)).unwrap();
-        ledger.note_copy(&a).unwrap();
-        ledger.note_copy(&b).unwrap();
-        assert_eq!(ledger.copies_known_effective_bytes, 9_007_199_254_740_994);
-    }
-
-    #[test]
-    fn effective_int64_min() {
-        let e = effective_bytes(u64::MAX, i64::MIN, 0, true);
-        assert_eq!(e.effective, 9_223_372_036_854_775_808);
-        assert!(e.clamped);
-        assert!(!e.early_zero);
-        let e = effective_bytes(u64::MAX, i64::MIN, 100, true);
-        assert_eq!(e.effective, 9_223_372_036_854_775_908);
-        assert!(e.clamped);
-    }
-
-    #[test]
-    fn effective_negative_saturation() {
-        let e = effective_bytes(u64::MAX, -1, u64::MAX, true);
-        assert_eq!(e.effective, 0);
-        assert!(e.clamped);
-        assert!(!e.early_zero);
-        assert!(!e.offset_past);
-    }
-
-    #[test]
-    fn effective_offset_negative() {
-        let e = effective_bytes(100, -16, 64, true);
-        assert_eq!(e.effective, 80);
-        assert!(e.clamped);
-        assert!(!e.early_zero);
-        assert!(!e.offset_past);
-    }
-
-    #[test]
-    fn effective_offset_zero() {
-        let e = effective_bytes(100, 0, 64, true);
-        assert_eq!(e.effective, 64);
-        assert!(e.clamped);
-        assert!(!e.early_zero);
-        assert!(!e.offset_past);
-    }
-
-    #[test]
-    fn effective_offset_equals_alloc() {
-        let e = effective_bytes(8, 64, 64, true);
-        assert_eq!(e.effective, 0);
-        assert!(e.clamped);
-        assert!(!e.early_zero);
-        assert!(!e.offset_past);
-    }
-
-    #[test]
-    fn effective_offset_past_alloc() {
-        let e = effective_bytes(8, 9, 8, true);
-        assert_eq!(e.effective, 8);
-        assert!(!e.clamped);
-        assert!(!e.early_zero);
-        assert!(e.offset_past);
-    }
-
-    #[test]
-    fn effective_size_over_room() {
-        let e = effective_bytes(4096, 0, 1024, true);
-        assert_eq!(e.effective, 1024);
-        assert!(e.clamped);
-        assert!(!e.early_zero);
-        assert!(!e.offset_past);
-    }
-
-    #[test]
-    fn tlb_offset_mask() {
-        assert_eq!(tlb_offset(0x1200, 0x31FF, 0xFFF), 1);
-        assert_eq!(tlb_offset(0x1200, 0x31FF, 0), 0x200);
-    }
-
-    #[test]
-    fn copy_bytes_overflow_raises() {
-        let mut ledger = LifecycleLedger::new();
-        let a = decode_copy(&cp_raw(2, 2, 1, 1, 1, u64::MAX, u64::MAX, 0)).unwrap();
-        let b = decode_copy(&cp_raw(2, 2, 1, 2, 2, 1, 1, 0)).unwrap();
-        ledger.note_copy(&a).unwrap();
-        assert!(ledger.note_copy(&b).is_err());
-        assert_eq!(ledger.copies_known, 1);
-        assert_eq!(ledger.copies_known_effective_bytes, u64::MAX);
-    }
-
-    #[test]
-    fn map_bytes_overflow_raises() {
-        let mut ledger = LifecycleLedger::new();
-        let m = decode_lifecycle(&lc_raw(1, 1, 1, 1, 1, u64::MAX, 5)).unwrap();
-        ledger.note_lifecycle(&m).unwrap();
-        let m2 = decode_lifecycle(&lc_raw(1, 1, 1, 2, 2, 1, 6)).unwrap();
-        assert!(ledger.note_lifecycle(&m2).is_err());
-        assert_eq!(ledger.maps_ok, 1);
-        assert_eq!(ledger.maps_ok_bytes, u64::MAX);
-    }
-
-    #[test]
-    fn ledger_private_overflow_raises() {
-        let mut ledger = LifecycleLedger::new();
-        let a = decode_copy(&cp_raw(2, 51, 1, 1, 1, u64::MAX, u64::MAX, 0)).unwrap();
-        let b = decode_copy(&cp_raw(2, 35, 1, 2, 2, 1, 1, 0)).unwrap();
-        ledger.note_copy(&a).unwrap();
-        assert_eq!(ledger.copies_private_effective_bytes, u64::MAX);
-        assert_eq!(ledger.copies_offset_past, 1);
-        assert!(ledger.note_copy(&b).is_err());
-        assert_eq!(ledger.copies_known, 1);
-        assert_eq!(ledger.copies_known_effective_bytes, u64::MAX);
-        assert_eq!(ledger.copies_private_effective_bytes, u64::MAX);
-        assert_eq!(ledger.copies_offset_past, 1);
-    }
-
-    #[test]
-    fn unmap_bytes_overflow_raises() {
-        let mut ledger = LifecycleLedger::new();
-        let u = decode_lifecycle(&lc_raw(2, 1, 1, 1, 1, u64::MAX, 5)).unwrap();
-        ledger.note_lifecycle(&u).unwrap();
-        let u2 = decode_lifecycle(&lc_raw(2, 1, 1, 2, 2, 1, 6)).unwrap();
-        assert!(ledger.note_lifecycle(&u2).is_err());
-        assert_eq!(ledger.unmaps, 1);
-        assert_eq!(ledger.unmaps_bytes, u64::MAX);
     }
 
     #[test]
@@ -1368,10 +852,6 @@ mod tests {
 
     use super::super::read_u32_le;
 
-    fn read_u64_le(blob: &[u8], pos: usize) -> u64 {
-        u64::from_le_bytes(blob[pos..pos + 8].try_into().unwrap())
-    }
-
     fn corpus_field<'a>(tail: &[&'a str], key: &str) -> &'a str {
         for tok in tail {
             if let Some(rest) = tok.strip_prefix(key) {
@@ -1528,28 +1008,11 @@ mod tests {
                         Err(err) => assert_eq!(err.reason, verdict, "line {idx}"),
                     }
                 }
+                // The byte rule runs in the kernel program; the C test checks these.
                 (3, "effective") => {
                     seen_eff += 1;
                     assert_eq!(rlen, 25, "line {idx}: effective input length");
                     assert_eq!(verdict, "OK", "line {idx}");
-                    let size = read_u64_le(inp, 0);
-                    let off = read_u64_le(inp, 8) as i64;
-                    let alloc = read_u64_le(inp, 16);
-                    let valid = inp[24] != 0;
-                    let e = effective_bytes(size, off, alloc, valid);
-                    assert_eq!(tail.len(), 4, "line {idx}: field count");
-                    assert_eq!(
-                        e.effective,
-                        corpus_field(&tail, "effective=").parse::<u64>().unwrap(),
-                        "line {idx}"
-                    );
-                    assert_eq!(e.clamped, corpus_bit(&tail, "clamped="), "line {idx}");
-                    assert_eq!(e.early_zero, corpus_bit(&tail, "earlyzero="), "line {idx}");
-                    assert_eq!(
-                        e.offset_past,
-                        corpus_bit(&tail, "offsetpast="),
-                        "line {idx}"
-                    );
                 }
                 _ => panic!("line {idx}: bad kind/tag {kind}/{tag}"),
             }

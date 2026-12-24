@@ -12,7 +12,6 @@ pub mod diagnostics;
 pub mod engine;
 pub mod exposure_compare;
 pub mod exposure_context;
-pub mod exposure_lineage;
 pub mod exposure_mappings;
 pub mod exposure_policy;
 pub mod exposure_quality;

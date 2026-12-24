@@ -192,8 +192,7 @@ impl std::error::Error for ReadError {}
 enum JsonValue {
     Null,
     // Kept so literals parse; no control field reads a boolean.
-    #[allow(dead_code)]
-    Bool(bool),
+    Bool,
     Num(i64),
     Str(String),
     Array(Vec<JsonValue>),
@@ -247,8 +246,8 @@ impl<'a> Parser<'a> {
             Some(byte) if byte == b'-' || byte.is_ascii_digit() => {
                 Ok(JsonValue::Num(self.parse_integer()?))
             }
-            Some(b't') => self.parse_literal("true", JsonValue::Bool(true)),
-            Some(b'f') => self.parse_literal("false", JsonValue::Bool(false)),
+            Some(b't') => self.parse_literal("true", JsonValue::Bool),
+            Some(b'f') => self.parse_literal("false", JsonValue::Bool),
             Some(b'n') => self.parse_literal("null", JsonValue::Null),
             _ => Err(ReadError::new("snapshot", "unexpected byte")),
         }

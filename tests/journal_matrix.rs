@@ -142,22 +142,13 @@ impl KernelSource for ScriptKernel {
         self.stats()
     }
 
-    fn read_full(&mut self) -> SnapOut {
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
         self.calls.push("read_full".to_string());
         SnapOut {
             ok: true,
             vals: vec![0, 0, 0, 0, 0, 0],
             message: String::new(),
         }
-    }
-
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        self.calls.push("read_full_at".to_string());
-        self.read_full()
-    }
-
-    fn channel_count(&self) -> i64 {
-        1
     }
 
     fn detach(&mut self) -> OpOut {

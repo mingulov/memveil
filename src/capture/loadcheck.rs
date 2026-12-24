@@ -274,16 +274,6 @@ pub fn parse_load_refusal(diagnostic: &str) -> Option<LoadRefusal> {
     }
 }
 
-/// Machine code for a load/attach refusal diagnostic, else `""`.
-///
-/// The code half of [`parse_load_refusal`]: record stamps from
-/// the same parse it routes and replays from.
-pub fn load_refusal_code(diagnostic: &str) -> String {
-    parse_load_refusal(diagnostic)
-        .map(|refusal| refusal.code)
-        .unwrap_or_default()
-}
-
 /// Escape one line: backslash n/t/r, U+FFFD for C0/DEL.
 fn escape_line(s: &str) -> String {
     let mut out: Vec<u8> = Vec::new();
@@ -734,6 +724,17 @@ pub fn load_check(objects: &[LoadTarget]) -> Vec<LoadResult> {
         let _ = sess.close();
     }
     out
+}
+
+/// Machine code for a load/attach refusal diagnostic, else `""`.
+///
+/// The code half of [`parse_load_refusal`]: record stamps from
+/// the same parse it routes and replays from.
+#[cfg(test)]
+pub fn load_refusal_code(diagnostic: &str) -> String {
+    parse_load_refusal(diagnostic)
+        .map(|refusal| refusal.code)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

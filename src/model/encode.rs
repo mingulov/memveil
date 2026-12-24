@@ -75,11 +75,6 @@ impl fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
-/// Canonical bare JSON integer, i64 range.
-pub fn format_i64(v: i64) -> String {
-    v.to_string()
-}
-
 fn hex_lo(v: u8) -> u8 {
     if v < 10 { b'0' + v } else { b'a' + v - 10 }
 }
@@ -608,20 +603,6 @@ fn put_event(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
     Ok(())
 }
 
-/// Encode one event in canonical form (no trailing newline).
-pub fn encode_event(ev: &Event) -> Result<String, EncodeError> {
-    let mut buf = Vec::with_capacity(LINE_RESERVE);
-    put_event(&mut buf, ev)?;
-    if buf.len() + 1 > MAX_LINE_BYTES {
-        return Err(EncodeError::new(
-            "event",
-            "line exceeds 64 KiB including newline",
-        ));
-    }
-    // Every string was validated by put_span.
-    Ok(String::from_utf8(buf).expect("canonical event bytes are valid UTF-8"))
-}
-
 /// Encode one event plus the NDJSON trailing newline.
 pub fn encode_event_line(ev: &Event) -> Result<Vec<u8>, EncodeError> {
     let mut buf = Vec::with_capacity(LINE_RESERVE);
@@ -818,16 +799,6 @@ fn put_integrity(buf: &mut Vec<u8>, value: &Integrity) -> Result<(), EncodeError
     }
     buf.extend_from_slice(b"}}");
     Ok(())
-}
-
-/// Encode one integrity object in canonical form.
-pub fn encode_integrity(value: &Integrity) -> Result<String, EncodeError> {
-    value
-        .validate()
-        .map_err(|e| EncodeError::new("capture.integrity", e.to_string()))?;
-    let mut buf = Vec::new();
-    put_integrity(&mut buf, value)?;
-    Ok(String::from_utf8(buf).expect("canonical integrity bytes are valid UTF-8"))
 }
 
 fn put_commitment(buf: &mut Vec<u8>, value: &Commitment) -> Result<(), EncodeError> {
@@ -2110,6 +2081,32 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     Ok(String::from_utf8(buf).expect("canonical session bytes are valid UTF-8"))
 }
 
+/// Encode one event in canonical form (no trailing newline).
+#[cfg(test)]
+pub fn encode_event(ev: &Event) -> Result<String, EncodeError> {
+    let mut buf = Vec::with_capacity(LINE_RESERVE);
+    put_event(&mut buf, ev)?;
+    if buf.len() + 1 > MAX_LINE_BYTES {
+        return Err(EncodeError::new(
+            "event",
+            "line exceeds 64 KiB including newline",
+        ));
+    }
+    // Every string was validated by put_span.
+    Ok(String::from_utf8(buf).expect("canonical event bytes are valid UTF-8"))
+}
+
+/// Encode one integrity object in canonical form.
+#[cfg(test)]
+pub fn encode_integrity(value: &Integrity) -> Result<String, EncodeError> {
+    value
+        .validate()
+        .map_err(|e| EncodeError::new("capture.integrity", e.to_string()))?;
+    let mut buf = Vec::new();
+    put_integrity(&mut buf, value)?;
+    Ok(String::from_utf8(buf).expect("canonical integrity bytes are valid UTF-8"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::event::parse_event;
@@ -2164,15 +2161,6 @@ mod tests {
     fn quote_utf8() {
         assert_eq!(quote_json("é"), "\"é\"");
         assert_eq!(quote_json("€ 中文 😀"), "\"€ 中文 😀\"");
-    }
-
-    #[test]
-    fn format_i64_edges() {
-        assert_eq!(format_i64(0), "0");
-        assert_eq!(format_i64(42), "42");
-        assert_eq!(format_i64(-1), "-1");
-        assert_eq!(format_i64(i64::MAX), "9223372036854775807");
-        assert_eq!(format_i64(i64::MIN), "-9223372036854775808");
     }
 
     #[test]
@@ -3356,7 +3344,7 @@ mod tests {
 
     fn ref_opt_i64(has: bool, v: i64) -> String {
         if has {
-            format_i64(v)
+            v.to_string()
         } else {
             "null".to_string()
         }
@@ -3447,7 +3435,7 @@ mod tests {
             if t.has_resolution {
                 parts.push(ref_member("resolution", ref_quote(&t.resolution)));
             }
-            parts.push(ref_member("generation", format_i64(t.generation)));
+            parts.push(ref_member("generation", t.generation.to_string()));
             parts
         } else if kind == "pool_sample" {
             let p = &ev.pool;
